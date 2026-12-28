@@ -12,7 +12,14 @@ import {
   type SendReminderNowResult,
   ServiceSchedule,
 } from '@firmivra/types';
-import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
+import {
+  Access,
+  CurrentAuth,
+  CurrentTenant,
+  FIRM_MANAGERS,
+  FIRM_STAFF,
+  Roles,
+} from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { actorOf, clientAccountOf } from '../workspaces/common.js';
@@ -80,7 +87,10 @@ export class DeadlineSchedulesController {
   }
 }
 
-/** D01: the firm's default schedule for each service. */
+/**
+ * D01: the firm's default schedule for each service. It sets the target of every client with no
+ * schedule of their own, so only Owners and Admins change it; Staff read it.
+ */
 @Controller('business/compliance/service-schedules')
 @Access('COMPLIANCE')
 @Roles(...FIRM_STAFF)
@@ -94,6 +104,7 @@ export class FirmSchedulesController {
 
   @Put(':serviceId')
   @Access('COMPLIANCE', 'EDIT')
+  @Roles(...FIRM_MANAGERS)
   save(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -105,6 +116,7 @@ export class FirmSchedulesController {
 
   @Delete(':serviceId')
   @Access('COMPLIANCE', 'EDIT')
+  @Roles(...FIRM_MANAGERS)
   remove(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,

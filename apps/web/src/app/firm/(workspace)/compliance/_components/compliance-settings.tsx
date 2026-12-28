@@ -8,7 +8,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../lib/errors';
-import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation } from '../../../../../lib/query';
 import { useSettings } from './compliance-data';
 import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, Label, field, quiet } from './compliance-shared';
@@ -27,6 +26,7 @@ import {
   policyValue,
 } from './firm-policies';
 import { FirmPolicyFields, SETTING_POLICIES } from './firm-policy-fields';
+import { FirmSchedulesDialog } from './target-date-card';
 
 const SETTINGS_ERRORS = {
   ...COMPLIANCE_ERRORS,
@@ -44,7 +44,6 @@ function savePolicy(
   if (value !== null) return api.settingPolicies.set({ key, value, locked, version });
   return version === null ? undefined : api.settingPolicies.reset({ key, version });
 }
-import { FirmSchedulesDialog } from './target-date-card';
 
 interface Draft {
   dueSoonDays: string;
@@ -111,7 +110,6 @@ function SettingsForm({
   const [form, setForm] = useState<Draft>(initial);
   // Compliance Review 3, D01: opened over the settings, so an edit in progress here is kept.
   const [schedules, setSchedules] = useState(false);
-  const can = useMyGrants();
   const [policies, setPolicies] = useState<PolicyEdits>({});
   const client = useQueryClient();
   const save = useApiMutation(
@@ -280,12 +278,7 @@ function SettingsForm({
             {errorMessage(save.error, SETTINGS_ERRORS)}
           </p>
         ) : null}
-        {schedules ? (
-          <FirmSchedulesDialog
-            edit={can('COMPLIANCE', 'EDIT')}
-            onClose={() => setSchedules(false)}
-          />
-        ) : null}
+        {schedules ? <FirmSchedulesDialog onClose={() => setSchedules(false)} /> : null}
       </div>
     </Modal>
   );

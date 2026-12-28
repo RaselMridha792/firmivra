@@ -5,6 +5,7 @@ import {
   type ComplianceDueDates,
   type ComplianceInternalTarget,
   type ComplianceTargetBasis,
+  type ComplianceTargetSource,
   serviceTargetOn,
 } from '@firmivra/types';
 import { plus, today } from './compliance-base';
@@ -23,6 +24,28 @@ function businessDaysBefore(date: string, count: number): string {
   return day;
 }
 
+/** The due date the firm chose on the deadline, when it is another day than the official one. */
+function firmDateOf(d: ComplianceDeadline, dates: ComplianceDueDates): string | null {
+  const unadjusted = dates.adjusted.date !== null && d.dueOn === dates.original.date;
+  return d.extendedDueOn === null && d.dueOn !== officialOf(dates) && !unadjusted ? d.dueOn : null;
+}
+const officialOf = (dates: ComplianceDueDates): string =>
+  dates.extendedFiling.date ?? dates.adjusted.date ?? dates.original.date;
+
+/** D01: the schedule's target, never after the official date or the one the firm chose. */
+export function mockScheduledTarget(
+  d: ComplianceDeadline,
+  dates: ComplianceDueDates,
+  item: MockSchedule | undefined,
+): { on: string; source: Exclude<ComplianceTargetSource, 'AUTHORITY'> } | null {
+  if (!item?.schedule || item.source === 'AUTHORITY') return null;
+  const on = serviceTargetOn(item.schedule, officialOf(dates));
+  const firmDate = firmDateOf(d, dates);
+  return firmDate !== null && on > firmDate
+    ? { on: firmDate, source: 'FIRM_DATE' }
+    : { on, source: item.source };
+}
+
 /** D01: the schedule that counts for a deadline, as mocks/compliance-schedules.ts gives it. */
 export type MockSchedule = Pick<ClientServiceSchedule, 'source' | 'schedule'>;
 
@@ -33,7 +56,7 @@ export function mockTargets(
   scheduled?: MockSchedule,
 ): Pick<ComplianceDeadlineOverview, 'officialDueOn' | 'internalTarget' | 'paymentTarget'> {
   const lead = mockLeadTimes();
-  const officialDueOn = dates.extendedFiling.date ?? dates.adjusted.date ?? dates.original.date;
+  const officialDueOn = officialOf(dates);
   const open = ['UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'].includes(d.status);
   const target = (
     on: string,
@@ -58,21 +81,10 @@ export function mockTargets(
     days === 0 && cutoffTime === null
       ? null
       : target(businessDaysBefore(officialOn, days), officialOn, basis, days, cutoffTime);
-  const unadjusted = dates.adjusted.date !== null && d.dueOn === dates.original.date;
-  const firmDate =
-    d.extendedDueOn === null && d.dueOn !== officialDueOn && !unadjusted
-      ? target(d.dueOn, officialDueOn, 'FIRM_DATE', null, null)
-      : null;
-  const byService =
-    scheduled?.schedule && scheduled.source !== 'AUTHORITY'
-      ? target(
-          serviceTargetOn(scheduled.schedule, officialDueOn),
-          officialDueOn,
-          scheduled.source,
-          null,
-          null,
-        )
-      : null;
+  const chosen = firmDateOf(d, dates);
+  const firmDate = chosen === null ? null : target(chosen, officialDueOn, 'FIRM_DATE', null, null);
+  const item = mockScheduledTarget(d, dates, scheduled);
+  const byService = item && target(item.on, officialDueOn, item.source, null, null);
   const isPayment = d.type === 'ESTIMATED_TAX' || d.type === 'SALES_TAX';
   const payOn =
     dates.payment.date ?? (isPayment ? (dates.adjusted.date ?? dates.original.date) : null);

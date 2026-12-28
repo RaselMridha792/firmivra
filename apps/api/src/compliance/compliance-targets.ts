@@ -3,6 +3,7 @@ import {
   type ComplianceDeadlineOverview,
   type ComplianceInternalTarget,
   type ComplianceTargetBasis,
+  type ComplianceTargetSource,
   type DeadlineStatus,
   type DeadlineType,
   serviceTargetOn,
@@ -100,10 +101,36 @@ export type DeadlineTargets = Pick<
   'officialDueOn' | 'internalTarget' | 'paymentTarget'
 >;
 
+/** The due date the firm chose on this deadline, when it is another day than the official one. */
+function firmDateOf(d: DueDateFields): string | null {
+  const dates = dueDatesOf(d);
+  const working = isoDay(d.dueOn);
+  return d.extendedDueOn === null && working !== officialDueOf(dates) && !isUnadjusted(d, dates)
+    ? working
+    : null;
+}
+
+/**
+ * D01: the target a service's schedule gives a deadline, or null with no schedule. It is never
+ * after the official due date, nor after the due date the firm chose on this deadline: that is the
+ * target then (FIRM_DATE).
+ */
+export function scheduledTarget(
+  d: DueDateFields,
+  item: Pick<DeadlineSchedule, 'source' | 'schedule'> | undefined,
+): { on: string; source: Exclude<ComplianceTargetSource, 'AUTHORITY'> } | null {
+  if (!item?.schedule || item.source === 'AUTHORITY') return null;
+  const on = serviceTargetOn(item.schedule, officialDueOf(dueDatesOf(d)));
+  const firmDate = firmDateOf(d);
+  return firmDate !== null && on > firmDate
+    ? { on: firmDate, source: 'FIRM_DATE' }
+    : { on, source: item.source };
+}
+
 /**
  * A deadline's official due date and the firm's targets next to it:
  * - D01: the schedule of the client's service (the client's own preference, then the client's
- *   schedule, then the firm default) wins over the rest, and is never after the official date;
+ *   schedule, then the firm default) wins over the rest, within the limits of scheduledTarget;
  * - the firm's own due date on the deadline, when it chose another day, wins over a lead time;
  * - a payroll deadline is planned from its official due date by the payroll lead time;
  * - a tax payment is planned from its own official date by the tax payment lead time and cut-off:
@@ -151,21 +178,10 @@ export function targetsOf(
           cutoffTime,
         );
 
-  const working = isoDay(d.dueOn);
-  const firmDate =
-    d.extendedDueOn === null && working !== officialDueOn && !isUnadjusted(d, dates)
-      ? target(working, officialDueOn, 'FIRM_DATE', null, null)
-      : null;
-  const scheduled =
-    schedule?.schedule && schedule.source !== 'AUTHORITY'
-      ? target(
-          serviceTargetOn(schedule.schedule, officialDueOn),
-          officialDueOn,
-          schedule.source,
-          null,
-          null,
-        )
-      : null;
+  const chosen = firmDateOf(d);
+  const firmDate = chosen === null ? null : target(chosen, officialDueOn, 'FIRM_DATE', null, null);
+  const byService = scheduledTarget(d, schedule);
+  const scheduled = byService && target(byService.on, officialDueOn, byService.source, null, null);
   const isPayment = TAX_PAYMENT_TYPES.includes(d.type);
   const payOn =
     dates.payment.date ?? (isPayment ? (dates.adjusted.date ?? dates.original.date) : null);

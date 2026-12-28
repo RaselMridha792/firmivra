@@ -12,10 +12,10 @@ import {
   SendReminderNowRequest,
   type SendReminderNowResult,
   ServiceSchedule,
-  serviceTargetOn,
 } from '@firmivra/types';
 import { mockMe } from './appointments';
 import { CLIENTS, fail, nowIso, uuid } from './compliance-base';
+import type { mockScheduledTarget, MockSchedule } from './compliance-targets';
 
 /**
  * The calls Compliance Review 3 adds for D01 (schedules), D04 (reminders from the firm default)
@@ -29,6 +29,10 @@ interface Context {
   /** 403 FORBIDDEN for Staff. */
   staffBlocked: () => void;
   officialDueOn: (d: ComplianceDeadline) => string;
+  scheduledTarget: (
+    d: ComplianceDeadline,
+    item: MockSchedule,
+  ) => ReturnType<typeof mockScheduledTarget>;
 }
 
 const SERVICES: ScheduleService[] = [
@@ -67,6 +71,7 @@ export function createSchedulesMock({
   settings,
   staffBlocked,
   officialDueOn: officialDueOf,
+  scheduledTarget,
 }: Context) {
   const firm = new Map<string, ServiceSchedule>([
     [BOOKS.id, { cadence: 'MONTHLY', dayOfMonth: 15 }],
@@ -187,12 +192,13 @@ export function createSchedulesMock({
         const d = find(deadlineId);
         const officialDueOn = officialDueOf(d);
         const item = scheduleOf(d);
+        const target = scheduledTarget(d, item) ?? { on: officialDueOn, source: item.source };
         return {
           deadlineId: d.id,
           service: item.service,
-          source: item.source,
+          source: target.source,
           schedule: item.schedule,
-          targetOn: item.schedule ? serviceTargetOn(item.schedule, officialDueOn) : officialDueOn,
+          targetOn: target.on,
           officialDueOn,
         };
       }),

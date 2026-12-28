@@ -126,7 +126,7 @@ describe('targetsOf: the schedule of the client service (D01)', () => {
     schedule: { cadence: 'MONTHLY' as const, dayOfMonth },
   });
 
-  it('counts before the date the firm chose and a lead time, never after the official date', () => {
+  it('counts before the date the firm chose and a lead time, never after either date', () => {
     const chosen = fields({ statutoryDueOn: d('2026-11-20'), dueOn: d('2026-11-18') });
     expect(targetsOf(chosen, lead, early, on(10))).toEqual({
       officialDueOn: '2026-11-20',
@@ -140,7 +140,23 @@ describe('targetsOf: the schedule of the client service (D01)', () => {
       },
       paymentTarget: null,
     });
-    expect(targetsOf(chosen, lead, early, on(28)).internalTarget?.on).toBe('2026-11-20');
+    // On the firm's date itself the schedule still says why; after it, the firm's date counts.
+    expect(targetsOf(chosen, lead, early, on(18)).internalTarget).toMatchObject({
+      on: '2026-11-18',
+      basis: 'PORTAL',
+    });
+    for (const day of [19, 28]) {
+      expect(targetsOf(chosen, lead, early, on(day)).internalTarget).toMatchObject({
+        on: '2026-11-18',
+        officialOn: '2026-11-20',
+        basis: 'FIRM_DATE',
+      });
+    }
+    const official = fields({ statutoryDueOn: d('2026-11-20'), dueOn: d('2026-11-20') });
+    expect(targetsOf(official, lead, early, on(28)).internalTarget).toMatchObject({
+      on: '2026-11-20',
+      basis: 'PORTAL',
+    });
   });
 
   it('with no schedule leaves the date the firm chose, then the lead time', () => {

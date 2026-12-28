@@ -13,8 +13,9 @@ import {
 
 /**
  * PORTAL, CLIENT, INTAKE and FIRM_DEFAULT: the schedule of the client's service (D01, see
- * ScheduleSource), which counts before the others. FIRM_DATE: the due date the firm chose on this deadline. PAYROLL_LEAD_TIME: the lead time in
- * Payroll Settings (payroll deadlines). TAX_PAYMENT_LEAD_TIME: the one in Tax Payment Settings.
+ * ScheduleSource), which counts before the others but is never after FIRM_DATE. FIRM_DATE: the due
+ * date the firm chose on this deadline. PAYROLL_LEAD_TIME: the lead time in Payroll Settings
+ * (payroll deadlines). TAX_PAYMENT_LEAD_TIME: the one in Tax Payment Settings.
  */
 export const ComplianceTargetBasis = z.enum([
   'PORTAL',

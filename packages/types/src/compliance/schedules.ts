@@ -177,12 +177,20 @@ export type MyServiceSchedule = z.infer<typeof MyServiceSchedule>;
 export const MyServiceSchedules = z.object({ items: z.array(MyServiceSchedule) });
 export type MyServiceSchedules = z.infer<typeof MyServiceSchedules>;
 
+/**
+ * Why a deadline's target is that day: its schedule's source, or FIRM_DATE when the due date the
+ * firm chose on this deadline comes before the scheduled day.
+ */
+export const ComplianceTargetSource = z.enum([...ScheduleSource.options, 'FIRM_DATE']);
+export type ComplianceTargetSource = z.infer<typeof ComplianceTargetSource>;
+
 /** GET /business/compliance/deadlines/{id}/target: the firm's target date and why it is that day. */
 export const ComplianceTarget = z.object({
   deadlineId: z.uuid(),
   /** The service the schedule is for; null when the deadline is not tied to one service. */
   service: ScheduleService.nullable(),
-  source: ScheduleSource,
+  source: ComplianceTargetSource,
+  /** The schedule on file, also when the date the firm chose counts before it. */
   schedule: ServiceSchedule.nullable(),
   targetOn: ComplianceDay,
   /** The official due date, which a schedule never moves. */

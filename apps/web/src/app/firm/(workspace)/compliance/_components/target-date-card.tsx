@@ -8,6 +8,7 @@ import {
 } from '@firmivra/types';
 import { Button, Modal } from '@firmivra/ui';
 import { useState } from 'react';
+import { useFirm } from '../../../../../components/firm-context';
 import { ScheduleRow } from '../../../../../components/schedule-row';
 import { api } from '../../../../../lib/api';
 import { useMyGrants } from '../../../../../lib/my-grants';
@@ -30,6 +31,9 @@ function targetNote(t: ComplianceTarget, other: ComplianceInternalTarget | null)
     return other
       ? 'No schedule is on file for this service.'
       : 'No schedule is on file for this service, so the target is the official due date.';
+  }
+  if (t.source === 'FIRM_DATE') {
+    return 'The scheduled day comes after the due date your firm set on this deadline, so the target is that date.';
   }
   return scheduledDayFor(t.schedule, t.officialDueOn) > t.officialDueOn
     ? 'The scheduled day comes after the official due date, so the target is the official due date.'
@@ -87,9 +91,7 @@ export function TargetDateCard({
       {open === 'client' ? (
         <ClientSchedulesDialog clientId={clientId} edit={edit} onClose={() => setOpen(undefined)} />
       ) : null}
-      {open === 'firm' ? (
-        <FirmSchedulesDialog edit={edit} onClose={() => setOpen(undefined)} />
-      ) : null}
+      {open === 'firm' ? <FirmSchedulesDialog onClose={() => setOpen(undefined)} /> : null}
     </DetailCard>
   );
 }
@@ -163,8 +165,15 @@ function ClientSchedulesDialog({
   );
 }
 
-/** The firm's default schedule for each service, for clients with none of their own. */
-export function FirmSchedulesDialog({ edit, onClose }: { edit: boolean; onClose: () => void }) {
+/**
+ * The firm's default schedule for each service, for clients with none of their own. It moves the
+ * target of all of them, so Owners and Admins change it and Staff read it.
+ */
+export function FirmSchedulesDialog({ onClose }: { onClose: () => void }) {
+  const { role } = useFirm();
+  const can = useMyGrants();
+  const manager = role === 'OWNER' || role === 'ADMIN';
+  const edit = manager && can('COMPLIANCE', 'EDIT');
   const query = useApiQuery([...COMPLIANCE_KEY, 'firm-schedules'], () =>
     api.compliance.firmSchedules(),
   );
@@ -178,6 +187,7 @@ export function FirmSchedulesDialog({ edit, onClose }: { edit: boolean; onClose:
       footer={<Close onClose={onClose} />}
     >
       <div className="grid gap-3" data-testid="firm-schedules">
+        {manager ? null : <p className={quiet}>Only Owners and Admins can change these.</p>}
         {!items || items.length === 0 ? (
           <p className={quiet}>
             {items

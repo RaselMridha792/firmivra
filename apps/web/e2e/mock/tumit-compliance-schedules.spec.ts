@@ -127,6 +127,66 @@ test('D01: a client with no schedule follows the firm default as it changes', as
   await expect(page.getByTestId('headline-target')).toContainText('May 20, 2031');
 });
 
+test('D01: the target is never after the date the team chose on the deadline', async ({ page }) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Deadline Name *').fill('D01 Early Payroll');
+  await page.locator('#df-type').selectOption('PAYROLL');
+  const id = await page
+    .locator('#df-client option', { hasText: 'Acme Widgets LLC (fake)' })
+    .first()
+    .getAttribute('value');
+  await page.locator('#df-client').selectOption(id!);
+  await page.getByLabel('Government / Statutory').check();
+  await page.locator('#df-due').fill('2031-05-12');
+  await page.getByLabel('Statutory due date').fill('2031-05-20');
+  await page
+    .getByLabel('Reason for changing the statutory date *')
+    .fill('The team files a week early (fake)');
+  await page.getByTestId('deadline-save').click();
+  await expect(page.getByTestId('headline-official')).toHaveText('May 20, 2031');
+
+  const card = page.getByTestId('detail-target');
+  const setDefault = async (day: string) => {
+    await card.getByRole('button', { name: 'Firm Defaults' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Firm Default Schedules' });
+    const row = dialog.getByTestId('schedule-row').filter({ hasText: 'Payroll' });
+    await row.getByLabel('How often for Payroll').selectOption('MONTHLY');
+    await row.getByLabel('By which day for Payroll').selectOption(day);
+    await row.getByRole('button', { name: 'Save Schedule' }).click();
+    await expect(row.getByText('Saved.')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close' }).last().click();
+  };
+  // A schedule day before the team's own date counts; one after it does not.
+  await setDefault('5');
+  await expect(card).toContainText('May 5, 2031');
+  await expect(card).toContainText('Firm default for this service');
+  await setDefault('15');
+  await expect(page.getByTestId('headline-target')).toHaveText('May 12, 2031');
+  await expect(page.getByTestId('headline-target-basis')).toHaveText(
+    'The due date your firm set on this deadline.',
+  );
+  await expect(card).toContainText('The due date your firm set on this deadline');
+  await expect(card).toContainText('Monthly, by the 15th of every month');
+  await expect(card).toContainText('so the target is that date');
+  await shot(page, 'd01-firm-date');
+  await fits(page);
+});
+
+test('D01: Staff read the firm defaults and cannot change them', async ({ page }) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  await page.goto(base);
+  const first = page.locator('a[href^="/compliance/0"]').first();
+  await first.click();
+  const card = page.getByTestId('detail-target');
+  await card.getByRole('button', { name: 'Firm Defaults' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Firm Default Schedules' });
+  await expect(dialog).toContainText('Only Owners and Admins can change these.');
+  await expect(dialog.getByTestId('schedule-row').first()).toBeVisible();
+  await expect(dialog.getByLabel('How often for Bookkeeping')).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Save Schedule' })).toHaveCount(0);
+  await shot(page, 'd01-firm-defaults-staff');
+});
+
 test('D01: the client sets and removes a preference in My Profile', async ({ page }) => {
   await page.goto(profile);
   const card = page.getByTestId('service-schedule-card');

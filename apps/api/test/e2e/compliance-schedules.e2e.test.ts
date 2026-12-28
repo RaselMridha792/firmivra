@@ -315,10 +315,10 @@ describe('D01: schedules by service and the target date', () => {
       officialDueOn: '2031-05-20',
     });
 
-    // The firm default, from staff with the edit right.
+    // The firm default.
     const firm = exact(
       FirmServiceScheduleList,
-      await call('put', `${FIRM}/${svc.books}`, people.staffA, monthly(15)),
+      await call('put', `${FIRM}/${svc.books}`, people.adminA, monthly(15)),
     );
     expect(firm.items.find((i) => i.service.id === svc.books)?.schedule).toEqual(monthly(15));
     expect(await target(d.id)).toMatchObject({ source: 'FIRM_DEFAULT', targetOn: '2031-05-15' });
@@ -452,6 +452,65 @@ describe('D01: schedules by service and the target date', () => {
     // A type that is no service's own work has no schedule.
     const other = await mkDeadline({ type: 'OTHER' });
     expect(await target(other.id)).toMatchObject({ service: null, source: 'AUTHORITY' });
+  });
+
+  it('is never after the date the team chose on the deadline, in every place it shows', async () => {
+    const d = await mkDeadline({
+      source: 'GOVERNMENT',
+      statutoryDueOn: '2031-05-20',
+      dueOn: '2031-05-12',
+      dueOverrideReason: 'Fake: filed a week early',
+    });
+    const shown = async () => {
+      const card = await target(d.id);
+      const header = exact(
+        ComplianceDeadlineOverview,
+        await call('get', `/compliance/deadlines/${d.id}/overview`, people.ownerA),
+      );
+      const search = `search=${encodeURIComponent(d.name)}`;
+      const list = exact(
+        ComplianceDeadlinePage,
+        await call('get', `/compliance/deadlines?${search}`, people.ownerA),
+      );
+      const csv = await call('get', `/compliance/deadlines/export?${search}`, people.ownerA);
+      expect(csv.status).toBe(200);
+      const [head, line] = csv.text.split('\r\n').map((l) => l.split(','));
+      const cell = line![head!.indexOf('Internal target')]!;
+      expect([card.officialDueOn, header.officialDueOn]).toEqual(['2031-05-20', '2031-05-20']);
+      expect(list.items).toHaveLength(1);
+      return [
+        [card.targetOn, card.source],
+        [header.internalTarget?.on, header.internalTarget?.basis],
+        [list.items[0]!.internalTarget?.on, list.items[0]!.internalTarget?.basis],
+        cell,
+      ];
+    };
+    const everywhere = (on: string, why: string) => [
+      [on, why],
+      [on, why],
+      [on, why],
+      expect.stringContaining(on),
+    ];
+    const path = `${ofClient()}/${svc.tax}`;
+    exact(ClientServiceSchedules, await call('put', path, people.ownerA, monthly(8)));
+    expect(await shown()).toEqual(everywhere('2031-05-08', 'CLIENT'));
+    exact(ClientServiceSchedules, await call('put', path, people.ownerA, monthly(15)));
+    expect(await shown()).toEqual(everywhere('2031-05-12', 'FIRM_DATE'));
+    expect((await target(d.id)).schedule).toEqual(monthly(15));
+  });
+
+  it('only Owners and Admins change the firm default; Staff read it', async () => {
+    const path = `${FIRM}/${svc.unused}`;
+    exact(FirmServiceScheduleList, await call('put', path, people.ownerA, monthly(9)));
+    expectError(await call('put', path, people.staffA, monthly(2)), 403, 'FORBIDDEN');
+    expectError(await call('delete', path, people.staffA), 403, 'FORBIDDEN');
+    const read = async (who: Who) =>
+      exact(FirmServiceScheduleList, await call('get', FIRM, who)).items.find(
+        (i) => i.service.id === svc.unused,
+      )?.schedule;
+    expect(await read(people.staffA)).toEqual(monthly(9));
+    exact(FirmServiceScheduleList, await call('delete', path, people.adminA));
+    expect(await read(people.staffA)).toBeNull();
   });
 
   it('keeps each side to its own: roles, reach, logins and firms', async () => {

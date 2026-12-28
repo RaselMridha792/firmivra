@@ -7,7 +7,6 @@ import {
   type FirmServiceScheduleList,
   type MyServiceSchedules,
   type ServiceSchedule,
-  serviceTargetOn,
 } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
@@ -21,6 +20,7 @@ import {
   scheduleSelect,
   serviceSelect,
 } from './compliance-schedule-lookup.js';
+import { scheduledTarget } from './compliance-targets.js';
 import { errors, inFirm } from './compliance.shared.js';
 
 const byName = (a: { service: { name: string } }, b: { service: { name: string } }) =>
@@ -50,7 +50,7 @@ export class ComplianceSchedulesService {
     return inFirm(this.database, businessId, (tx) => this.firmList(tx, businessId));
   }
 
-  /** Saves (`schedule`) or removes (null) the firm's default for a service (Compliance edit right). */
+  /** Saves (`schedule`) or removes (null) the firm's default for a service (Owners and Admins). */
   saveFirm(
     businessId: string,
     actor: ComplianceActor,
@@ -220,18 +220,19 @@ export class ComplianceSchedulesService {
       if (!d) throw errors.notFound();
       const officialDueOn = officialDueOnOf(d);
       const item = (await deadlineSchedules(tx, businessId, [d])).get(d.id)!;
+      const target = scheduledTarget(d, item) ?? { on: officialDueOn, source: item.source };
       await this.audit.logIn(
         tx,
         'compliance.deadline.target-viewed',
         { type: 'compliance_deadline', id: d.id },
-        { clientId: d.clientId, source: item.source },
+        { clientId: d.clientId, source: target.source },
       );
       return {
         deadlineId: d.id,
         service: item.service,
-        source: item.source,
+        source: target.source,
         schedule: item.schedule,
-        targetOn: item.schedule ? serviceTargetOn(item.schedule, officialDueOn) : officialDueOn,
+        targetOn: target.on,
         officialDueOn,
       };
     });

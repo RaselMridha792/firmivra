@@ -51,7 +51,7 @@ import {
 import { createLibraryMock, seedLibrary } from './compliance-library';
 import { createReview3bMock, mockDueDates } from './compliance-review3b';
 import { createSchedulesMock, followDefault } from './compliance-schedules';
-import { mockTargets } from './compliance-targets';
+import { mockScheduledTarget, mockTargets } from './compliance-targets';
 
 /**
  * Mock data for `api.compliance` (R57 contract, Compliance & Deadlines). It checks input with the
@@ -298,6 +298,7 @@ export function createComplianceMock({
     staffBlocked,
     settings: () => store.settings,
     officialDueOn: (d) => mockTargets(d, mockDueDates(d, store.recurrences)).officialDueOn,
+    scheduledTarget: (d, item) => mockScheduledTarget(d, mockDueDates(d, store.recurrences), item),
   });
   const review3b = createReview3bMock({
     scheduleOf: schedules.scheduleOf,
