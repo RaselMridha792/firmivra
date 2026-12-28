@@ -31,7 +31,7 @@ const rateLimited = () =>
   );
 
 /** An advisory try-lock for this transaction: busy is a burst, refused (as R4's submit does). */
-async function tryLock(tx: TxClient, key: string): Promise<boolean> {
+export async function tryLock(tx: TxClient, key: string): Promise<boolean> {
   const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
     SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS ok`;
   return row?.ok === true;
