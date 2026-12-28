@@ -236,7 +236,8 @@ export class AnnouncementUnsubscribeController {
   constructor(private readonly links: TemplateLinksService) {}
 
   @Get(':token')
-  info(@Param('token') token: string): Promise<{ expiresAt: string }> {
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  info(@Param('token') token: string): Promise<{ expiresAt: string; firmSlug: string }> {
     return this.links.unsubscribeInfo(token);
   }
 

@@ -55,6 +55,10 @@ export function makeUnsubscribeToken(businessId: string): string {
   return `${businessId}.${randomUUID()}${randomUUID()}`;
 }
 
+/** R3-R05 (#75 approval): an unsubscribe link works for 30 days. */
+export const UNSUBSCRIBE_TOKEN_DAYS = 30;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Templates Review 3 DB items: tenant-scoped links for agreement -> Firm Sign, announcement
  * audiences and opt-outs, structure -> workflow, service/package -> template and bookkeeping
@@ -230,8 +234,35 @@ export class TemplateLinksService {
     await this.audit.log(`${ACTION[kind]}.deleted`, { type: ACTION[kind], id }, {});
   }
 
-  /** No-login check of an unsubscribe token: never names a client, never changes a row. */
-  unsubscribeInfo(token: string): Promise<{ expiresAt: string }> {
+  /**
+   * R3-R05: a new no-login unsubscribe token for one client of the firm, for an announcement
+   * email's link. Only its SHA-256 hash is stored; the raw token is returned once.
+   */
+  async issueUnsubscribeToken(
+    businessId: string,
+    clientId: string,
+  ): Promise<{ token: string; expiresAt: string }> {
+    const token = makeUnsubscribeToken(businessId);
+    const expiresAt = new Date(Date.now() + UNSUBSCRIBE_TOKEN_DAYS * 24 * 60 * 60 * 1000);
+    await this.inFirm(businessId, async (tx) => {
+      await this.exists(tx, businessId, 'client', clientId);
+      await tx.announcementUnsubscribeToken.create({
+        data: {
+          businessId,
+          tokenHash: hashUnsubscribeToken(token),
+          recipientId: clientId,
+          expiresAt,
+        },
+      });
+    });
+    return { token, expiresAt: expiresAt.toISOString() };
+  }
+
+  /**
+   * No-login check of an unsubscribe token: never names a client, never changes a row. The
+   * firm's slug lets the page refuse a link opened on another firm's portal address.
+   */
+  unsubscribeInfo(token: string): Promise<{ expiresAt: string; firmSlug: string }> {
     const { businessId, hash } = this.parseToken(token);
     return this.inFirm(businessId, async (tx) => {
       const row = await tx.announcementUnsubscribeToken.findFirst({
@@ -239,7 +270,11 @@ export class TemplateLinksService {
         select: { expiresAt: true },
       });
       if (!row) throw notFound();
-      return { expiresAt: row.expiresAt.toISOString() };
+      const firm = await tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { slug: true },
+      });
+      return { expiresAt: row.expiresAt.toISOString(), firmSlug: firm.slug };
     });
   }
 
@@ -285,7 +320,8 @@ export class TemplateLinksService {
 
   private parseToken(token: string): { businessId: string; hash: string } {
     const dot = token.indexOf('.');
-    if (dot <= 0 || dot === token.length - 1) throw notFound();
+    // A malformed firm id is the same 404 as an unknown token, never a database error.
+    if (dot <= 0 || dot === token.length - 1 || !UUID.test(token.slice(0, dot))) throw notFound();
     return { businessId: token.slice(0, dot), hash: hashUnsubscribeToken(token) };
   }
 }

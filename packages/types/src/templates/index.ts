@@ -6,4 +6,8 @@ export {
   type TemplatesClient,
   createTemplateLinksClient,
   type TemplateLinksClient,
+  AnnouncementUnsubscribeInfo,
+  AnnouncementUnsubscribeToken,
+  createAnnouncementUnsubscribeClient,
+  type AnnouncementUnsubscribeClient,
 } from './client.js';

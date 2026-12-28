@@ -14,6 +14,8 @@ import { loadEnv } from '../../src/config/env.js';
 import {
   hashUnsubscribeToken,
   makeUnsubscribeToken,
+  TemplateLinksService,
+  UNSUBSCRIBE_TOKEN_DAYS,
 } from '../../src/templates/template-links.service.js';
 
 const fx = inject('fixtures');
@@ -391,5 +393,44 @@ describe('Templates Review 3 DB items', () => {
       404,
       'NOT_FOUND',
     );
+  });
+
+  it('issues a hashed 30-day unsubscribe token for the firm’s own client only (R3-R05)', async () => {
+    const links = app.get(TemplateLinksService);
+    const issued = await links.issueUnsubscribeToken(firms.a, ids.clienta);
+    expect(issued.token.startsWith(`${firms.a}.`)).toBe(true);
+    const days = (Date.parse(issued.expiresAt) - Date.now()) / (24 * 60 * 60 * 1000);
+    expect(days).toBeGreaterThan(29.9);
+    expect(days).toBeLessThanOrEqual(UNSUBSCRIBE_TOKEN_DAYS);
+    const stored = await inFirm('a', (tx) =>
+      tx.announcementUnsubscribeToken.findFirstOrThrow({
+        where: { tokenHash: hashUnsubscribeToken(issued.token) },
+        select: { tokenHash: true, recipientId: true },
+      }),
+    );
+    expect(stored.recipientId).toBe(ids.clienta);
+    expect(stored.tokenHash).not.toContain(issued.token.slice(firms.a.length + 1));
+
+    const info = await request(app.getHttpServer())
+      .get(`/api/v1/announcement-unsubscribe/${issued.token}`)
+      .set('x-forwarded-for', viewer());
+    expect(info.status, JSON.stringify(info.body)).toBe(200);
+    expect(info.body.firmSlug).toEqual(expect.any(String));
+    expect(JSON.stringify(info.body)).not.toContain(ids.clienta);
+
+    // Another firm's client never gets a token from this firm.
+    await expect(links.issueUnsubscribeToken(firms.a, ids.clientb)).rejects.toMatchObject({
+      status: 404,
+    });
+    // A malformed firm prefix is a plain 404, not a database error.
+    for (const bad of ['not-a-uuid.abc', `${firms.a}.`, 'nodot']) {
+      expectError(
+        await request(app.getHttpServer())
+          .get(`/api/v1/announcement-unsubscribe/${bad}`)
+          .set('x-forwarded-for', viewer()),
+        404,
+        'NOT_FOUND',
+      );
+    }
   });
 });

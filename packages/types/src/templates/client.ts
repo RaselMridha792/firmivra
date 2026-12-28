@@ -354,3 +354,32 @@ export function createTemplateLinksClient(request: ApiRequest) {
   };
 }
 export type TemplateLinksClient = ReturnType<typeof createTemplateLinksClient>;
+
+/** R3-R05: what an open no-login unsubscribe link says. It never names the client. */
+export const AnnouncementUnsubscribeInfo = z.object({
+  expiresAt: z.iso.datetime(),
+  firmSlug: z.string().min(1),
+});
+export type AnnouncementUnsubscribeInfo = z.infer<typeof AnnouncementUnsubscribeInfo>;
+
+/** The raw token from the email link: `{firm id}.{random}`; anything else is refused early. */
+export const AnnouncementUnsubscribeToken = z
+  .string()
+  .regex(/^[0-9a-f-]{36}\.[0-9a-f-]{8,200}$/i, 'Not an unsubscribe link');
+
+/**
+ * R3-R05: `api.announcementUnsubscribe`, the public page behind an announcement email's
+ * unsubscribe link. Opening it only checks the link; `confirm` is the one action that opts out.
+ */
+export function createAnnouncementUnsubscribeClient(request: ApiRequest) {
+  const path = (token: string) =>
+    `/announcement-unsubscribe/${encodeURIComponent(parseInput(AnnouncementUnsubscribeToken, token))}`;
+  return {
+    info: async (token: string): Promise<AnnouncementUnsubscribeInfo> =>
+      request(AnnouncementUnsubscribeInfo, path(token)),
+    confirm: async (token: string): Promise<void> => {
+      await request(OkResponse, `${path(token)}/confirm`, { method: 'POST' });
+    },
+  };
+}
+export type AnnouncementUnsubscribeClient = ReturnType<typeof createAnnouncementUnsubscribeClient>;
