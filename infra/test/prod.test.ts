@@ -46,6 +46,8 @@ describe('prod config', () => {
   it("uses firmivra.com's Route 53 zone (made and delegated on Oct 24)", () => {
     expect(config.customDomain).toBe(FIRMIVRA_COM);
     expect(config.customDomain?.hostedZoneId).toBe('Z06906951XI9J0KSHI8TO');
+    // No public website on prod until Octavia approves it.
+    expect(config.customDomain?.websiteHost).toBeUndefined();
     expect(config.customDomain?.hosts).toEqual({
       admin: 'admin.firmivra.com',
       app: 'app.firmivra.com',
