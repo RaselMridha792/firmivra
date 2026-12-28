@@ -25,22 +25,9 @@ import {
 } from './compliance.mappers.js';
 import { fiscalBasisOf } from './compliance-fiscal.js';
 import { manualChecksOf, ruleInputsOf } from './compliance-explain.js';
-import {
-  changePreviewOf,
-  headerOf,
-  judgedDueOn,
-  nextActionOf,
-  riskReasonsOf,
-} from './compliance-overview.js';
-import {
-  addDays,
-  day,
-  daysBetween,
-  errors,
-  isoDay,
-  OPEN_STATUSES,
-  parseDay,
-} from './compliance.shared.js';
+import { changePreviewOf, headerOf, nextActionOf, riskReasonsOf } from './compliance-overview.js';
+import { firmNow, loadLeadTimes, targetSelect, targetsOf } from './compliance-targets.js';
+import { addDays, day, errors, isoDay, OPEN_STATUSES, parseDay } from './compliance.shared.js';
 
 /**
  * Compliance Review 3 (firmivra-team #91, part 2): what Compliance works out beyond the stored
@@ -60,7 +47,7 @@ export class ComplianceInsightsService {
   }
 
   /**
-   * D05 and Red-N1: the deadline header (the official due date, the firm's internal target, the
+   * D05, P18 and Red-N1: the deadline header (the official due date, the firm's targets, the
    * next action and the next reminder) and its original, weekend/holiday-adjusted, extended filing
    * and payment dates.
    */
@@ -74,13 +61,11 @@ export class ComplianceInsightsService {
       select: {
         id: true,
         clientId: true,
+        type: true,
         source: true,
-        recurrence: { select: { holidayRule: true } },
-        statutoryDueOn: true,
+        ...targetSelect,
         dueOn: true,
-        extensionFiledOn: true,
         extendedDueOn: true,
-        paymentDueOn: true,
         status: true,
         assignedUserId: true,
         reminders: { select: { daysBefore: true, inApp: true, channels: true } },
@@ -92,7 +77,9 @@ export class ComplianceInsightsService {
       { type: 'compliance_deadline', id },
       { clientId: d.clientId },
     );
-    return { id: d.id, ...headerOf(d, await this.firmDay(businessId)) };
+    const db = txOf(this.tenantPrisma.db);
+    const [now, lead] = await Promise.all([firmNow(db, businessId), loadLeadTimes(db, businessId)]);
+    return { id: d.id, ...targetsOf(d, lead, now), ...headerOf(d, now.today) };
   }
 
   /**
@@ -122,10 +109,7 @@ export class ComplianceInsightsService {
       },
       select: {
         ...rowSelect,
-        statutoryDueOn: true,
-        extensionFiledOn: true,
-        paymentDueOn: true,
-        recurrence: { select: { holidayRule: true } },
+        ...targetSelect,
       },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
       take: 1000,
@@ -134,19 +118,14 @@ export class ComplianceInsightsService {
     const all: ComplianceWorkQueueItem[] = rows
       .map((r) => {
         const deadline = toRow(r, at, settings.dueSoonDays);
-        // As the header judges it: a weekend original is not past due before its official date.
-        const effectiveDue = judgedDueOn(r);
         return {
           deadline,
-          reasons: riskReasonsOf(
-            { ...deadline, daysUntilDue: daysBetween(at, parseDay(effectiveDue)) },
-            settings.atRiskDays,
-          ),
+          reasons: riskReasonsOf(deadline, settings.atRiskDays),
           nextAction: nextActionOf(
             {
               status: deadline.status,
               assignedUserId: deadline.assignedTo?.userId ?? null,
-              effectiveDue,
+              effectiveDue: deadline.effectiveDueOn,
             },
             today,
           ),

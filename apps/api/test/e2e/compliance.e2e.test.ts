@@ -2020,11 +2020,24 @@ describe('the overview, lists, calendar and exports', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     const lines = res.text.trim().split('\r\n');
     expect(lines[0]).toBe(
-      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to',
+      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to,' +
+        'Official due date,Internal target,Official payment date,Payment internal target',
     );
     expect(lines).toHaveLength(1 + 4);
     expect(lines.slice(1).every((l) => l.includes("'=SUM(A1)"))).toBe(true);
     expect(res.text).not.toMatch(/,=SUM/);
+    // R09: statuses in the screens' words, so a passed date reads Past Due.
+    const past = await call(
+      'get',
+      '/compliance/deadlines/export?status=OVERDUE',
+      people.ownerA,
+      undefined,
+      ids.firmC,
+    );
+    const pastLines = past.text.trim().split('\r\n').slice(1);
+    expect(pastLines).toHaveLength(2);
+    expect(pastLines.every((l) => l.includes(',Past Due,'))).toBe(true);
+    expect(past.text).not.toMatch(/overdue,/i);
     expect(
       (
         await asOwner(ids.firmD, (tx) =>

@@ -5,6 +5,7 @@ import type {
   ComplianceErrorCode,
   ComplianceRepeatRule,
   DeadlineFrequency,
+  DeadlineSource,
   HolidayRule,
   RecurrenceEnd,
 } from '@firmivra/types';
@@ -161,18 +162,27 @@ export function federalHolidays(year: number): Set<string> {
   return new Set(days.map(isoDay));
 }
 
+/** Each year's holidays, worked out once: a list judges every deadline's date against them. */
+const holidaysByYear = new Map<number, ReadonlySet<string>>();
+function isHoliday(date: Date): boolean {
+  const y = date.getUTCFullYear();
+  const on = isoDay(date);
+  // New Year's Day on a Saturday is observed on Dec 31 of the year before.
+  return [y, y + 1].some((year) => {
+    const known = holidaysByYear.get(year) ?? federalHolidays(year);
+    holidaysByYear.set(year, known);
+    return known.has(on);
+  });
+}
+
 /** Moves a date off a weekend or federal holiday by the rule (the unadjusted date is kept by the caller). */
 export function adjustForHoliday(date: Date, rule: HolidayRule): Date {
   if (rule === 'NONE') return date;
   const step = rule === 'NEXT_BUSINESS_DAY' ? 1 : -1;
-  const holidays = new Set<string>();
-  for (const y of [date.getUTCFullYear() - 1, date.getUTCFullYear(), date.getUTCFullYear() + 1]) {
-    for (const h of federalHolidays(y)) holidays.add(h);
-  }
   let d = date;
   for (let i = 0; i < 10; i += 1) {
     const wd = d.getUTCDay();
-    if (wd !== 0 && wd !== 6 && !holidays.has(isoDay(d))) return d;
+    if (wd !== 0 && wd !== 6 && !isHoliday(d)) return d;
     d = addDays(d, step);
   }
   return d;
@@ -285,13 +295,40 @@ export const OPEN_STATUSES = ['UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'] as
 export const CLOSED_STATUSES = ['COMPLETED', 'NOT_APPLICABLE', 'CANCELLED'] as const;
 const isOpen = (status: string) => (OPEN_STATUSES as readonly string[]).includes(status);
 
+/** The stored fields the date a deadline is judged by comes from (see dateSelect). */
 export interface DateFields {
   dueOn: Date;
   extendedDueOn: Date | null;
+  statutoryDueOn: Date | null;
+  source: DeadlineSource;
+  recurrence: { holidayRule: HolidayRule } | null;
 }
 
-/** The date a deadline is judged by: the extended filing date when an extension was filed. */
-export const effectiveDue = (d: DateFields): Date => d.extendedDueOn ?? d.dueOn;
+export const dateSelect = {
+  dueOn: true,
+  extendedDueOn: true,
+  statutoryDueOn: true,
+  source: true,
+  recurrence: { select: { holidayRule: true } },
+} satisfies Prisma.ComplianceDeadlineSelect;
+
+/**
+ * Whether a weekend or holiday moves the deadline's official date: never when its recurring
+ * definition says not to, nor for the firm's own internal date.
+ */
+export const movesOffWeekends = (d: Pick<DateFields, 'source' | 'recurrence'>): boolean =>
+  d.recurrence ? d.recurrence.holidayRule !== 'NONE' : d.source !== 'FIRM';
+
+/**
+ * The date a deadline is judged by, everywhere: the extended filing date when an extension was
+ * filed; else the due date, moved to the next business day when it is only the original date and
+ * falls on a weekend or holiday. A due date the firm set itself stays where it is.
+ */
+export function effectiveDue(d: DateFields): Date {
+  if (d.extendedDueOn) return d.extendedDueOn;
+  const firmSet = d.statutoryDueOn !== null && d.statutoryDueOn.getTime() !== d.dueOn.getTime();
+  return adjustForHoliday(d.dueOn, !firmSet && movesOffWeekends(d) ? 'NEXT_BUSINESS_DAY' : 'NONE');
+}
 
 /** Overdue and Due Soon are never stored: they come from the date, the threshold and the status. */
 export function displayStatusOf(
@@ -306,26 +343,76 @@ export function displayStatusOf(
   return d.status as ComplianceDisplayStatus;
 }
 
+/** The statuses in the words the screens use, for the CSV (R09: a passed date reads Past Due). */
+export const STATUS_TEXT: Record<ComplianceDisplayStatus, string> = {
+  UPCOMING: 'Upcoming',
+  DUE_SOON: 'Due Soon',
+  IN_PROGRESS: 'In Progress',
+  WAITING_ON_CLIENT: 'Waiting on Client',
+  OVERDUE: 'Past Due',
+  COMPLETED: 'Completed',
+  NOT_APPLICABLE: 'Not Applicable',
+  CANCELLED: 'Cancelled',
+};
+
 type Where = Prisma.ComplianceDeadlineWhereInput;
-const before = (d: Date): Where => ({
-  OR: [{ extendedDueOn: { lt: d } }, { extendedDueOn: null, dueOn: { lt: d } }],
-});
-const onOrAfter = (d: Date): Where => ({
-  OR: [{ extendedDueOn: { gte: d } }, { extendedDueOn: null, dueOn: { gte: d } }],
-});
-const onOrBefore = (d: Date): Where => ({
-  OR: [{ extendedDueOn: { lte: d } }, { extendedDueOn: null, dueOn: { lte: d } }],
-});
+
+/**
+ * The deadlines stored before `d` that effectiveDue moves to `d` or later: those on the weekend
+ * days and holidays that run right up to `d`. None when the day before is a business day.
+ */
+function movedPast(d: Date): Where | null {
+  const days: Date[] = [];
+  for (let x = addDays(d, -1); adjustForHoliday(x, 'NEXT_BUSINESS_DAY') >= d; x = addDays(x, -1)) {
+    days.push(x);
+  }
+  if (days.length === 0) return null;
+  return {
+    AND: [
+      {
+        OR: days.map((x) => ({ dueOn: x, OR: [{ statutoryDueOn: null }, { statutoryDueOn: x }] })),
+      },
+      {
+        OR: [
+          { recurrence: { is: { holidayRule: { not: 'NONE' } } } },
+          { recurrenceId: null, source: { not: 'FIRM' } },
+        ],
+      },
+    ],
+  };
+}
+
+// The same rule as effectiveDue, as filters.
+const before = (d: Date): Where => {
+  const moved = movedPast(d);
+  return {
+    OR: [
+      { extendedDueOn: { lt: d } },
+      { extendedDueOn: null, dueOn: { lt: d }, ...(moved ? { NOT: moved } : {}) },
+    ],
+  };
+};
+const onOrAfter = (d: Date): Where => {
+  const moved = movedPast(d);
+  return {
+    OR: [
+      { extendedDueOn: { gte: d } },
+      { extendedDueOn: null, dueOn: { gte: d } },
+      ...(moved ? [{ extendedDueOn: null, ...moved }] : []),
+    ],
+  };
+};
+const onOrBefore = (d: Date): Where => before(addDays(d, 1));
 
 /**
  * CD-F02 (Octavia, Oct 28): every date range (the list's, the Tax Calendar's) is on the effective
- * due date, the extended date when an extension was filed, as the KPIs already were.
+ * due date (see effectiveDue), as the KPIs already were.
  */
 export const effectiveBetween = (from: Date | null, to: Date | null): Where => ({
   AND: [...(from ? [onOrAfter(from)] : []), ...(to ? [onOrBefore(to)] : [])],
 });
 
-/** Overdue: open and past its (extended) date. */
+/** Overdue: open and past the date it is judged by. */
 export const overdueWhere = (today: Date): Where => ({
   status: { in: [...OPEN_STATUSES] },
   ...before(today),

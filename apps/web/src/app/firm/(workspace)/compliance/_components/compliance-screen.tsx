@@ -248,7 +248,7 @@ export function ComplianceScreen() {
   const set = (change: Partial<Filters>) => go({ ...filterParams(change), risk: null });
   const query: ComplianceDeadlinesQuery = {
     // CD-F02 (Octavia, Oct 28): the overview's list is what is still to do (no Completed or Not
-    // Applicable), like its Upcoming card; every range is on the effective due date.
+    // Applicable), like its Upcoming card; every range is on the adjusted or extended effective date.
     tab: tab === 'completed' ? 'COMPLETED' : tab === 'overview' ? 'UPCOMING' : 'ALL',
     range: custom ? 'ALL' : filters.range,
     ...(filters.search.trim() ? { search: filters.search.trim() } : {}),
@@ -445,7 +445,7 @@ export function ComplianceScreen() {
         {card('next30', Warning, 'red', 'Upcoming (Next 30 Days)', s?.kpis.next30Days, () =>
           choose('overview'),
         )}
-        {card('overdue', Warning, 'amber', 'Overdue', s?.kpis.overdue, () =>
+        {card('overdue', Warning, 'amber', 'Past Due', s?.kpis.overdue, () =>
           choose('all', { ...BLANK, range: 'ALL', status: 'OVERDUE' }),
         )}
         {card(
@@ -689,8 +689,8 @@ export function ComplianceScreen() {
                     data-testid="date-basis"
                   >
                     {tab === 'overview'
-                      ? 'Open deadlines only, by effective due date (the extended date when an extension was filed).'
-                      : 'Dates and ranges use the effective due date (the extended date when an extension was filed).'}
+                      ? 'Open deadlines only, by effective due date (after a weekend or holiday move, or the extended filing date).'
+                      : 'Dates and ranges use the effective due date (after a weekend or holiday move, or the extended filing date).'}
                   </span>
                 </span>
               </h2>

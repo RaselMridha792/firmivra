@@ -355,7 +355,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
       ],
       ['Client reminders', x.remindClient ? 'On' : 'Off'],
       ['Past due notice', x.sendPastDueNotice ? 'On' : 'Off'],
-      ['Escalate if overdue', x.escalateToManager ? 'On' : 'Off'],
+      ['Escalate if past due', x.escalateToManager ? 'On' : 'Off'],
       [
         'Create task',
         !x.createTask
@@ -1190,7 +1190,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                 <RemindersEditor value={s.reminders} onChange={(reminders) => set({ reminders })} />
               ) : null}
               {check1('Send past due notification if not marked complete', 'sendPastDueNotice')}
-              {check1('Escalate to manager if overdue', 'escalateToManager')}
+              {check1('Escalate to manager if past due', 'escalateToManager')}
             </div>
           </section>
 

@@ -7,6 +7,7 @@ import {
   CompliancePage,
   compliancePageQuery,
 } from './schemas.js';
+import { ComplianceInternalTarget } from './targets.js';
 
 // Compliance & Deadlines Review 3 (firmivra-team #91, part 2): the deadline's four due dates and
 // what it shows next to them. Firm routes under /api/v1/business/compliance, with the same reach as
@@ -101,11 +102,14 @@ export const ComplianceDeadlineOverview = z.object({
    */
   officialDueOn: ComplianceDay,
   /**
-   * N1: the firm's own working date (the deadline's due date) when it is not the official due
-   * date; null when they are the same day, or when the due date is only the original date before
-   * it moved off a weekend or holiday.
+   * N1 and P18 / D05: the day the firm aims for next to the official due date: its own due date on
+   * the deadline when that is another day (never just the original date before it moved off a
+   * weekend or holiday), otherwise the firm's lead time before the official date. Null when the
+   * firm works to the official date.
    */
-  internalTargetOn: ComplianceDay.nullable(),
+  internalTarget: ComplianceInternalTarget.nullable(),
+  /** P18 / D05: the same for the tax payment, when it has an official date of its own. */
+  paymentTarget: ComplianceInternalTarget.nullable(),
   nextAction: ComplianceNextAction,
   /** N1: null when the deadline is closed or no reminder is still to come. */
   nextReminder: ComplianceNextReminder.nullable(),

@@ -249,7 +249,7 @@ describe('D05: four separate due dates', () => {
     const firm = await mkDeadline({ dueOn: '2031-07-04' });
     expect(await overview(firm.id)).toMatchObject({
       officialDueOn: '2031-07-04',
-      internalTargetOn: null,
+      internalTarget: null,
       dueDates: { adjusted: { date: null, movedFor: null, applies: false } },
     });
   });
@@ -303,7 +303,7 @@ describe('Red-N1: the deadline header', () => {
     const h = await overview(d.id);
     expect(h).toMatchObject({
       officialDueOn: '2031-03-17',
-      internalTargetOn: '2031-03-10',
+      internalTarget: { on: '2031-03-10', officialOn: '2031-03-17', basis: 'FIRM_DATE' },
       nextAction: 'START_WORK',
       nextReminder: { on: '2031-02-24', daysBefore: 14, inApp: true, channels: [] },
     });
@@ -318,7 +318,7 @@ describe('Red-N1: the deadline header', () => {
     });
     expect(await overview(d.id)).toMatchObject({
       officialDueOn: '2031-03-17',
-      internalTargetOn: null,
+      internalTarget: null,
       nextAction: 'ASSIGN_OWNER',
     });
   });
@@ -330,7 +330,7 @@ describe('Red-N1: the deadline header', () => {
     expect((await overview(d.id)).nextAction).toBe('FOLLOW_UP_CLIENT');
     const late = await mkDeadline({ dueOn: plus(-5), assignedUserId: people.adminA.id });
     const lateHeader = await overview(late.id);
-    expect(lateHeader).toMatchObject({ nextAction: 'FILE_OR_EXTEND', internalTargetOn: null });
+    expect(lateHeader).toMatchObject({ nextAction: 'FILE_OR_EXTEND', internalTarget: null });
     expect(
       (await act(late.id, 'not-applicable', { reason: 'Fake: the client closed' })).status,
     ).toBe(200);
@@ -349,7 +349,7 @@ describe('Red-N1: the deadline header', () => {
     ).toBe(200);
     expect(await overview(d.id)).toMatchObject({
       officialDueOn: '2031-10-15',
-      internalTargetOn: null,
+      internalTarget: null,
       nextAction: 'START_WORK',
       nextReminder: { on: '2031-10-14', daysBefore: 1 },
     });

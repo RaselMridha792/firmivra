@@ -33,7 +33,6 @@ import {
   blankDeadline,
   copy,
   DEFAULT_SETTINGS,
-  effectiveDue,
   statutoryAfter,
   fail,
   fiscalFactsOf,
@@ -50,7 +49,8 @@ import {
   uuid,
 } from './compliance-base';
 import { createLibraryMock, seedLibrary } from './compliance-library';
-import { createReview3bMock } from './compliance-review3b';
+import { createReview3bMock, mockDueDates } from './compliance-review3b';
+import { mockTargets } from './compliance-targets';
 
 /**
  * Mock data for `api.compliance` (R57 contract, Compliance & Deadlines). It checks input with the
@@ -147,7 +147,7 @@ export function createComplianceMock({
     if (!d) throw fail(404, 'NOT_FOUND', 'That deadline was not found.');
     return d;
   };
-  const view = (d: ComplianceDeadline) => fresh(d, store.settings);
+  const view = (d: ComplianceDeadline) => fresh(d, store.settings, store.recurrences);
   const live = () => store.deadlines.map(view);
   const open = (d: ComplianceDeadline) => OPEN.includes(d.status);
   const touch = (d: ComplianceDeadline) => {
@@ -193,7 +193,7 @@ export function createComplianceMock({
     ).length;
     const waiting = rows.filter((d) => d.status === 'WAITING_ON_CLIENT').length;
     if (overdue + high + waiting === 0) return null;
-    const next = rows.map(effectiveDue).sort()[0] ?? null;
+    const next = rows.map((d) => d.effectiveDueOn).sort()[0] ?? null;
     return {
       client: CLIENTS.find((c) => c.id === clientId)!,
       overdueCount: overdue,
@@ -350,14 +350,15 @@ export function createComplianceMock({
         const rows = live().filter(
           (d) =>
             !d.archived &&
-            effectiveDue(d).startsWith(month) &&
+            d.effectiveDueOn.startsWith(month) &&
             (!q.type || d.type === q.type) &&
             (!q.clientId || d.client.id === q.clientId) &&
             (!q.assignedUserId || d.assignedTo?.userId === q.assignedUserId) &&
             (!q.mine || d.assignedTo?.userId === mockMe.userId),
         );
         const days = new Map<string, ComplianceDeadline[]>();
-        for (const d of rows) days.set(effectiveDue(d), [...(days.get(effectiveDue(d)) ?? []), d]);
+        for (const d of rows)
+          days.set(d.effectiveDueOn, [...(days.get(d.effectiveDueOn) ?? []), d]);
         return {
           month,
           truncated: false,
@@ -402,7 +403,7 @@ export function createComplianceMock({
               overdue: mine.filter((d) => d.displayStatus === 'OVERDUE').length,
               dueSoon: mine.filter((d) => d.displayStatus === 'DUE_SOON').length,
               completed: mine.filter((d) => d.status === 'COMPLETED').length,
-              nextDueOn: openRows.map(effectiveDue).sort()[0] ?? null,
+              nextDueOn: openRows.map((d) => d.effectiveDueOn).sort()[0] ?? null,
               atRisk: atRiskOf(c.id) !== null,
             };
           })
@@ -447,7 +448,7 @@ export function createComplianceMock({
           )
           .filter(
             (d) =>
-              inRange(effectiveDue(d), q.range, q.from, q.to) &&
+              inRange(d.effectiveDueOn, q.range, q.from, q.to) &&
               (!q.type || d.type === q.type) &&
               (!q.status || d.displayStatus === q.status) &&
               (!q.clientId || d.client.id === q.clientId) &&
@@ -468,7 +469,7 @@ export function createComplianceMock({
                 d.client.displayName.toLowerCase().includes(term)),
           );
         const key = {
-          dueOn: (d: ComplianceDeadline) => effectiveDue(d),
+          dueOn: (d: ComplianceDeadline) => d.effectiveDueOn,
           name: (d: ComplianceDeadline) => d.name,
           client: (d: ComplianceDeadline) => d.client.displayName,
           type: (d: ComplianceDeadline) => d.type,
@@ -482,7 +483,13 @@ export function createComplianceMock({
           const c = x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name);
           return q.direction === 'desc' ? -c : c;
         });
-        return page(rows.map(toRow), q);
+        return page(
+          rows.map((d) => ({
+            ...toRow(d),
+            ...mockTargets(d, mockDueDates(d, store.recurrences)),
+          })),
+          q,
+        );
       }),
     createDeadline: (body) =>
       run(() => {
@@ -631,7 +638,7 @@ export function createComplianceMock({
         // CD-F01: as the API, one task per deadline (and template): asking again returns it.
         if (d.tasks.some((t) => t.madeHere)) return view(d);
         const taskId = id('5a00');
-        const due = plus(effectiveDue(d), -3);
+        const due = plus(d.extendedDueOn ?? d.dueOn, -3);
         d.tasks.push({
           id: taskId,
           title: input.title ?? `Prepare ${d.name}`,

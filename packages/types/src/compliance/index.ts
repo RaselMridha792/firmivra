@@ -4,6 +4,7 @@ export * from './library.js';
 export * from './rules.js';
 export * from './classifications.js';
 export * from './review3.js';
+export * from './targets.js';
 export {
   createComplianceClient,
   createMyFiscalYearClient,

@@ -4,13 +4,14 @@ import {
   changePreviewOf,
   dueDatesOf,
   type DueDateFields,
-  headerOf,
+  headerOf as headerFactsOf,
   judgedDueOn,
   type HeaderFields,
   nextActionOf,
   riskReasonsOf,
 } from '../../src/compliance/compliance-overview.js';
 import { manualChecksOf, ruleInputsOf } from '../../src/compliance/compliance-explain.js';
+import { targetsOf } from '../../src/compliance/compliance-targets.js';
 import { parseDay } from '../../src/compliance/compliance.shared.js';
 
 const d = parseDay;
@@ -106,6 +107,16 @@ const header = (over: Partial<HeaderFields> = {}): HeaderFields => ({
   ...over,
 });
 
+/** The header as the overview sends it, for a firm with no lead times. */
+const headerOf = (h: HeaderFields, today: string) => ({
+  ...targetsOf(
+    { ...h, type: 'TAX_FILING' },
+    { payrollDays: 0, taxPaymentDays: 0, taxPaymentCutoff: null },
+    { today, time: '12:00' },
+  ),
+  ...headerFactsOf(h, today),
+});
+
 describe('Red-N1: headerOf', () => {
   it('puts the adjusted date first and the firm date apart as the internal target', () => {
     // Statutory Saturday 2031-03-15 (official Monday the 17th); the firm works to the 10th.
@@ -114,7 +125,7 @@ describe('Red-N1: headerOf', () => {
       '2031-03-01',
     );
     expect(h.officialDueOn).toBe('2031-03-17');
-    expect(h.internalTargetOn).toBe('2031-03-10');
+    expect(h.internalTarget).toMatchObject({ on: '2031-03-10', basis: 'FIRM_DATE' });
     expect(h.dueDates.original.date).toBe('2031-03-15');
   });
 
@@ -128,7 +139,7 @@ describe('Red-N1: headerOf', () => {
       '2031-05-01',
     );
     expect(h.officialDueOn).toBe('2031-10-15');
-    expect(h.internalTargetOn).toBeNull();
+    expect(h.internalTarget).toBeNull();
     expect(h.nextAction).toBe('START_WORK');
   });
 
@@ -137,7 +148,7 @@ describe('Red-N1: headerOf', () => {
     const on = (day: string) => headerOf(saturday, day);
     expect(on('2031-03-10')).toMatchObject({
       officialDueOn: '2031-03-17',
-      internalTargetOn: null,
+      internalTarget: null,
     });
     // Sunday the 16th and Monday the 17th are not past due; Tuesday is.
     expect(on('2031-03-16').nextAction).toBe('START_WORK');
@@ -152,13 +163,13 @@ describe('Red-N1: headerOf', () => {
       headerOf(header({ source: 'FIRM', dueOn: d('2031-03-15') }), '2031-03-16'),
     ).toMatchObject({
       officialDueOn: '2031-03-15',
-      internalTargetOn: null,
+      internalTarget: null,
       nextAction: 'FILE_OR_EXTEND',
     });
   });
 
   it('has no internal target when the firm works to the official date', () => {
-    expect(headerOf(header(), '2031-07-01').internalTargetOn).toBeNull();
+    expect(headerOf(header(), '2031-07-01').internalTarget).toBeNull();
   });
 
   it('picks the earliest reminder still to come, from the firm day', () => {

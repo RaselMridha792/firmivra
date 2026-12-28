@@ -1,6 +1,10 @@
 'use client';
 
-import type { ComplianceDeadlineRow, ComplianceDeadlinesQuery } from '@firmivra/types';
+import type {
+  ComplianceDeadlineListItem,
+  ComplianceDeadlineRow,
+  ComplianceDeadlinesQuery,
+} from '@firmivra/types';
 import { ActionMenu, BulkBar, type Column, Table, Toast } from '@firmivra/ui';
 import {
   Archive,
@@ -32,6 +36,36 @@ import {
   timeText,
 } from './compliance-shared';
 import { type BulkKind, BulkDialog, DeadlineDialog, type SingleKind } from './deadline-dialogs';
+import { targetText } from './internal-target';
+
+/** P18 / D05: a row's official due date with the firm's targets under it, when it has any. */
+function TargetLines({ d }: { d: ComplianceDeadlineListItem }) {
+  if (!d.internalTarget && !d.paymentTarget) return null;
+  return (
+    <span className="block text-xs text-muted">
+      {d.internalTarget ? (
+        <>
+          <span className="block" data-testid="row-official">
+            Official due date: {dayText(d.officialDueOn)}
+          </span>
+          <span className="block" data-testid="row-target">
+            Internal target: {targetText(d.internalTarget)}
+          </span>
+        </>
+      ) : null}
+      {d.paymentTarget ? (
+        <>
+          <span className="block" data-testid="row-payment-official">
+            Official payment date: {dayText(d.paymentTarget.officialOn)}
+          </span>
+          <span className="block" data-testid="row-payment-target">
+            Payment target: {targetText(d.paymentTarget)}
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
+}
 
 type Dialog =
   | { kind: SingleKind; row: ComplianceDeadlineRow }
@@ -80,7 +114,7 @@ export function DeadlineTable({
   const page = Number(query.page ?? 1);
   const sort = { id: query.sort ?? 'dueOn', descending: query.direction === 'desc' };
 
-  const columns: Column<ComplianceDeadlineRow>[] = [
+  const columns: Column<ComplianceDeadlineListItem>[] = [
     {
       id: 'dueOn',
       label: 'Date',
@@ -90,7 +124,7 @@ export function DeadlineTable({
           data-overdue={d.displayStatus === 'OVERDUE' || undefined}
           aria-label={
             d.displayStatus === 'OVERDUE'
-              ? `${dayText(d.extendedDueOn ?? d.dueOn)} (overdue)`
+              ? `${dayText(d.extendedDueOn ?? d.dueOn)} (past due)`
               : undefined
           }
           className="whitespace-nowrap"
@@ -99,6 +133,7 @@ export function DeadlineTable({
           {d.dueTime ? (
             <span className="block text-xs text-muted">{timeText(d.dueTime)}</span>
           ) : null}
+          <TargetLines d={d} />
         </span>
       ),
     },

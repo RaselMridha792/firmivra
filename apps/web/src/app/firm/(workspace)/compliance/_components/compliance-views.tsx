@@ -21,7 +21,7 @@ import {
 
 const frame = 'min-w-0 rounded-xl bg-surface p-4 shadow-md';
 
-/** By Client: every client with deadlines, how many are open, overdue or due soon. */
+/** By Client: every client with deadlines, how many are open, past due or due soon. */
 export function ByClientView() {
   const [search, setSearch] = useState('');
   const [risk, setRisk] = useState(false);
@@ -44,7 +44,7 @@ export function ByClientView() {
     { id: 'open', label: 'Open', cell: (r) => r.open },
     {
       id: 'overdue',
-      label: 'Overdue',
+      label: 'Past Due',
       cell: (r) => (
         <span className={r.overdue ? 'font-semibold text-danger' : ''}>{r.overdue}</span>
       ),
@@ -167,7 +167,7 @@ export function ByTypeView() {
                 </OriginLink>
                 <span className="text-muted">{d.client.displayName}</span>
                 <span className={d.displayStatus === 'OVERDUE' ? 'text-danger' : 'text-text'}>
-                  {dayText(d.extendedDueOn ?? d.dueOn)}
+                  {dayText(d.effectiveDueOn)}
                 </span>
                 <StatusPill status={d.displayStatus} />
               </li>

@@ -291,16 +291,16 @@ test('Red-N2: the At Risk queue says why, who and what next, and filters without
   await expect(rows.locator('li').first()).toBeVisible();
   await expect(queue.getByTestId('queue-count-ALL')).toHaveText(/\(\d+\)/);
 
-  await queue.getByRole('button', { name: /^Overdue/ }).click();
+  await queue.getByRole('button', { name: /^Past Due/ }).click();
   await expect(page).toHaveURL(/[?&]queue=OVERDUE/);
-  await expect(queue.getByRole('button', { name: /^Overdue/ })).toHaveAttribute(
+  await expect(queue.getByRole('button', { name: /^Past Due/ })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
   const overdue = rows.locator('li');
   await expect(overdue.first()).toBeVisible();
   for (const row of await overdue.all()) {
-    await expect(row.getByText('Overdue', { exact: true })).toBeVisible();
+    await expect(row.getByText('Past Due', { exact: true })).toBeVisible();
     await expect(row.getByTestId('queue-action')).toHaveText(
       'File it or file an extension: it is past due',
     );
@@ -318,16 +318,16 @@ test('Red-N2: the At Risk queue says why, who and what next, and filters without
   await expect(unowned.getByTestId('queue-action')).toHaveText('Assign an owner');
 
   // Opening a deadline from the queue and coming Back keeps the filter.
-  await queue.getByRole('button', { name: /^Overdue/ }).click();
+  await queue.getByRole('button', { name: /^Past Due/ }).click();
   await expect(page).toHaveURL(/[?&]queue=OVERDUE/);
   const firstOverdue = rows.locator('li').first();
-  await expect(firstOverdue.getByText('Overdue', { exact: true })).toBeVisible();
+  await expect(firstOverdue.getByText('Past Due', { exact: true })).toBeVisible();
   const list = page.url();
   await firstOverdue.getByTestId('queue-link').click();
   await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
   await page.getByTestId('back-to-origin').click();
   await expect(page).toHaveURL(list);
-  await expect(queue.getByRole('button', { name: /^Overdue/ })).toHaveAttribute(
+  await expect(queue.getByRole('button', { name: /^Past Due/ })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -492,7 +492,7 @@ test('Red-N4: a reminder or task change of a recurring deadline is reviewed too'
 }) => {
   await page.goto(`${base}/recurring/new?edit=0199c0f0-3e00-7000-8000-000000000001`);
   await expect(page.getByLabel('Deadline Name')).not.toHaveValue('');
-  const escalate = page.getByLabel('Escalate to manager if overdue');
+  const escalate = page.getByLabel('Escalate to manager if past due');
   const was = await escalate.isChecked();
   await escalate.setChecked(!was);
   await page.getByTestId('reminders').getByRole('spinbutton').first().fill('21');
@@ -500,7 +500,7 @@ test('Red-N4: a reminder or task change of a recurring deadline is reviewed too'
   const dialog = page.getByRole('dialog', { name: 'Review Schedule Change' });
   const settings = dialog.getByTestId('schedule-settings');
   await expect(settings.locator('li', { hasText: 'Reminders' })).toContainText('21 days before');
-  await expect(settings.locator('li', { hasText: 'Escalate if overdue' })).toContainText(
+  await expect(settings.locator('li', { hasText: 'Escalate if past due' })).toContainText(
     was ? 'On → Off' : 'Off → On',
   );
   // The schedule itself is the same before and after.

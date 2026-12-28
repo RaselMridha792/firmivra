@@ -12,6 +12,7 @@ import type {
   ComplianceDeadline,
   ComplianceDeadlinePage,
   ComplianceDeadlinesQuery,
+  ComplianceInternalTarget,
   ComplianceSummary,
   ClientComplianceQuery,
 } from '@firmivra/types';
@@ -37,6 +38,7 @@ import {
   changePercent,
   CLOSED_STATUSES,
   csvRow,
+  dateSelect,
   day,
   displayStatusOf,
   displayStatusWhere,
@@ -49,7 +51,9 @@ import {
   overdueWhere,
   parseDay,
   percent,
+  STATUS_TEXT,
 } from './compliance.shared.js';
+import { firmNow, loadLeadTimes, targetSelect, targetsOf } from './compliance-targets.js';
 
 type ListQuery = z.output<typeof ComplianceDeadlinesQuery>;
 type Where = Prisma.ComplianceDeadlineWhereInput;
@@ -58,6 +62,10 @@ type Where = Prisma.ComplianceDeadlineWhereInput;
 const READ_CAP = 20_000;
 const EXPORT_CAP = 10_000;
 const CALENDAR_CAP = 1_000;
+
+/** A target in the CSV: its day, with the firm's cut-off time when there is one. */
+const targetCell = (t: ComplianceInternalTarget | null) =>
+  t && (t.cutoffTime ? `${t.on} ${t.cutoffTime}` : t.on);
 
 const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d));
 
@@ -206,15 +214,17 @@ export class ComplianceDeadlinesService {
     const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
     const where = this.whereOf(businessId, actor, q, today, settings.dueSoonDays);
-    const [rows, total] = await Promise.all([
+    const [rows, total, lead, now] = await Promise.all([
       db.complianceDeadline.findMany({
         where,
-        select: rowSelect,
+        select: { ...rowSelect, ...targetSelect },
         orderBy: sortOf(q.sort, q.direction),
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
       }),
       db.complianceDeadline.count({ where }),
+      loadLeadTimes(txOf(db), businessId),
+      firmNow(txOf(db), businessId),
     ]);
     await this.audit.log(
       'compliance.deadlines.listed',
@@ -222,7 +232,11 @@ export class ComplianceDeadlinesService {
       { count: rows.length },
     );
     return {
-      items: rows.map((r) => toRow(r, today, settings.dueSoonDays)),
+      // P18 / D05: the official due date and the firm's targets, apart from the date it works to.
+      items: rows.map((r) => ({
+        ...toRow(r, today, settings.dueSoonDays),
+        ...targetsOf(r, lead, now),
+      })),
       total,
       page: q.page,
       pageSize: q.pageSize,
@@ -234,12 +248,16 @@ export class ComplianceDeadlinesService {
     const db = this.tenantPrisma.db;
     const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
-    const rows = await db.complianceDeadline.findMany({
-      where: this.whereOf(businessId, actor, q, today, settings.dueSoonDays),
-      select: rowSelect,
-      orderBy: sortOf(q.sort, q.direction),
-      take: EXPORT_CAP,
-    });
+    const [rows, lead, now] = await Promise.all([
+      db.complianceDeadline.findMany({
+        where: this.whereOf(businessId, actor, q, today, settings.dueSoonDays),
+        select: { ...rowSelect, ...targetSelect },
+        orderBy: sortOf(q.sort, q.direction),
+        take: EXPORT_CAP,
+      }),
+      loadLeadTimes(txOf(db), businessId),
+      firmNow(txOf(db), businessId),
+    ]);
     const lines = [
       csvRow([
         'Due date',
@@ -253,9 +271,14 @@ export class ComplianceDeadlinesService {
         'Status',
         'Priority',
         'Assigned to',
+        'Official due date',
+        'Internal target',
+        'Official payment date',
+        'Payment internal target',
       ]),
       ...rows.map((r) => {
         const row = toRow(r, today, settings.dueSoonDays);
+        const t = targetsOf(r, lead, now);
         return csvRow([
           row.extendedDueOn ?? row.dueOn,
           row.name,
@@ -265,9 +288,13 @@ export class ComplianceDeadlinesService {
           row.relatedForm,
           row.taxYear,
           row.state,
-          row.displayStatus,
+          STATUS_TEXT[row.displayStatus],
           row.priority,
           row.assignedTo?.name,
+          t.officialDueOn,
+          targetCell(t.internalTarget),
+          t.paymentTarget?.officialOn ?? day(r.paymentDueOn),
+          targetCell(t.paymentTarget),
         ]);
       }),
     ];
@@ -294,8 +321,7 @@ export class ComplianceDeadlinesService {
         clientId: true,
         status: true,
         priority: true,
-        dueOn: true,
-        extendedDueOn: true,
+        ...dateSelect,
         client: { select: { id: true, displayName: true, clientNumber: true, accountType: true } },
       },
       take: READ_CAP,
@@ -427,8 +453,7 @@ export class ComplianceDeadlinesService {
         clientId: true,
         status: true,
         priority: true,
-        dueOn: true,
-        extendedDueOn: true,
+        ...dateSelect,
         client: { select: { id: true, displayName: true, clientNumber: true, accountType: true } },
       },
       take: READ_CAP,
@@ -499,7 +524,7 @@ export class ComplianceDeadlinesService {
         archivedAt: null,
         status: { notIn: ['CANCELLED', 'NOT_APPLICABLE'] },
         client: { archivedAt: null },
-        // CD-F02: a deadline sits on its effective date (the extended one when filed).
+        // CD-F02: a deadline sits on its effective date (see effectiveDue).
         ...effectiveBetween(utc(y, m - 1, 1), utc(y, m, 0)),
         ...(q.type ? { type: q.type } : {}),
         ...(q.clientId ? { clientId: q.clientId } : {}),
@@ -514,7 +539,7 @@ export class ComplianceDeadlinesService {
     const days = new Map<string, ComplianceCalendarMonth['days'][number]>();
     for (const r of rows.slice(0, CALENDAR_CAP)) {
       const row = toRow(r, today, settings.dueSoonDays);
-      const on = row.extendedDueOn ?? row.dueOn;
+      const on = row.effectiveDueOn;
       const entry = days.get(on) ?? {
         date: on,
         counts: { upcoming: 0, overdue: 0, dueSoon: 0, completed: 0 },

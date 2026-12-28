@@ -14,11 +14,14 @@ import { LIVE_TASK } from '../tasks/task-common.js';
 import { memberNames } from '../workspaces/common.js';
 import {
   addDays,
+  type DateFields,
+  dateSelect,
   daysBetween,
   day,
   displayStatusOf,
   effectiveDue,
   errors,
+  isoDay,
   OPEN_STATUSES,
   parseDay,
 } from './compliance.shared.js';
@@ -80,11 +83,9 @@ export const rowSelect = {
   id: true,
   name: true,
   type: true,
-  source: true,
   agency: true,
-  dueOn: true,
+  ...dateSelect,
   dueTime: true,
-  extendedDueOn: true,
   status: true,
   priority: true,
   taxYear: true,
@@ -110,6 +111,7 @@ export function toRow(d: DeadlineRowData, today: Date, dueSoonDays: number): Com
     dueOn: day(d.dueOn) as string,
     dueTime: timeOf(d.dueTime),
     extendedDueOn: day(d.extendedDueOn),
+    effectiveDueOn: isoDay(effectiveDue(d)),
     status: d.status,
     displayStatus: displayStatusOf(d, today, dueSoonDays),
     daysUntilDue: daysBetween(today, effectiveDue(d)),
@@ -146,7 +148,7 @@ export const detailInclude = {
       },
     },
   },
-  recurrence: { select: { id: true, name: true } },
+  recurrence: { select: { id: true, name: true, holidayRule: true } },
   reminders: { orderBy: { daysBefore: 'desc' } },
   documents: {
     orderBy: { createdAt: 'asc' },
@@ -171,14 +173,14 @@ export const detailInclude = {
   links: {
     select: {
       relatedDeadline: {
-        select: { id: true, name: true, dueOn: true, extendedDueOn: true, status: true },
+        select: { id: true, name: true, status: true, ...dateSelect },
       },
     },
   },
   linkedFrom: {
     select: {
       deadline: {
-        select: { id: true, name: true, dueOn: true, extendedDueOn: true, status: true },
+        select: { id: true, name: true, status: true, ...dateSelect },
       },
     },
   },
@@ -242,7 +244,7 @@ export async function toDetail(
           }
         : null,
     applicabilityReason: d.applicabilityReason,
-    recurrence: d.recurrence,
+    recurrence: d.recurrence && { id: d.recurrence.id, name: d.recurrence.name },
     createdBy: memberRefOf(names, d.createdByUserId),
     reminders: d.reminders.map((r) => ({
       daysBefore: r.daysBefore,
@@ -340,13 +342,11 @@ export function remindersOf(value: unknown): ComplianceSettings['defaultReminder
 
 // ---------- Risk ----------
 
-export interface RiskInput {
+export interface RiskInput extends DateFields {
   clientId: string;
   client: ComplianceClientRef;
   status: string;
   priority: string;
-  dueOn: Date;
-  extendedDueOn: Date | null;
 }
 
 /**

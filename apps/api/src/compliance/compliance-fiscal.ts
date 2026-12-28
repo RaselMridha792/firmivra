@@ -61,7 +61,7 @@ export function fiscalReason(due: FiscalDue): string {
     case 'CALENDAR_FALLBACK':
       return `calendar-year fallback: no fiscal year-end saved, so the year ending ${dayText(due.yearEnd)} is used, due ${dayText(due.dueOn)}`;
     case 'UNKNOWN':
-      return `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayText(due.dueOn)} is shown until it is`;
+      return `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayText(due.dueOn)} is shown until one is saved`;
   }
 }
 
