@@ -22,6 +22,8 @@ import {
   ReportRecipientsQuery,
   ReportRunHistoryQuery,
   ReportSchedulesQuery,
+  ReportVersionsQuery,
+  RestoreReportVersionRequest,
   UpdateReportScheduleRequest,
   UpdateSavedReportRequest,
   describeSchedule,
@@ -43,6 +45,7 @@ import {
   type ReportRowLink,
   type ReportRunHistoryRow,
   type ReportRunStatusView,
+  type ReportVersionDetail,
   type ReportScheduleDetail,
   type ReportSettingsView,
   type ReportsClient,
@@ -2226,6 +2229,44 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     persistSavedReports(savedReports);
     return r;
   };
+  /** Row 14: each saved report's definitions, newest first; a report's first is made when asked. */
+  const versionsOf = new Map<string, ReportVersionDetail[]>();
+  const keptOf = (r: SavedReportDetail) => {
+    if (!versionsOf.has(r.id))
+      versionsOf.set(r.id, [
+        {
+          version: 1,
+          savedAt: r.updatedAt,
+          savedBy: r.owner,
+          restoredFrom: null,
+          current: true,
+          definition: copy(r.definition),
+        },
+      ]);
+    return versionsOf.get(r.id)!;
+  };
+  /** Changes a report's definition, keeping what it was; the same one again keeps nothing new. */
+  const redefine = (r: SavedReportDetail, d: ReportDefinitionView, restoredFrom: number | null) => {
+    const kept = keptOf(r);
+    if (JSON.stringify(d) === JSON.stringify(r.definition)) return;
+    r.definition = copy(d);
+    versionsOf.set(r.id, [
+      {
+        version: kept[0]!.version + 1,
+        savedAt: nowIso(),
+        savedBy: person,
+        restoredFrom,
+        current: true,
+        definition: copy(d),
+      },
+      ...kept.map((v) => ({ ...v, current: false })),
+    ]);
+  };
+  const versionOf = (r: SavedReportDetail, version: number) => {
+    const v = keptOf(r).find((x) => x.version === version);
+    if (!v) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+    return v;
+  };
   const findSaved = (sid: string) => {
     const r = savedReports.find((x) => x.id === sid);
     if (!r) throw fail(404, 'NOT_FOUND', 'That report was not found.');
@@ -2580,7 +2621,34 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         }
         if (input.description !== undefined) r.description = input.description;
         if (input.visibility) r.visibility = input.visibility;
-        if (input.definition) r.definition = viewOf(input.definition as never);
+        if (input.definition) redefine(r, viewOf(input.definition as never), null);
+        r.etag = `e${next++}`;
+        r.updatedAt = nowIso();
+        persistSavedReports(savedReports);
+        return r;
+      }),
+    versions: (sid, q = {}) =>
+      run(() => {
+        manage();
+        const query = parseInput(ReportVersionsQuery, q);
+        const rows = keptOf(findSaved(sid)).map(({ definition: _definition, ...v }) => v);
+        return page(rows, query.page, query.pageSize);
+      }),
+    version: (sid, version) =>
+      run(() => {
+        manage();
+        return versionOf(findSaved(sid), version);
+      }),
+    restoreVersion: (sid, version, body) =>
+      run(() => {
+        manage();
+        const { etag } = parseInput(RestoreReportVersionRequest, body);
+        const r = findSaved(sid);
+        if (etag !== r.etag)
+          throw fail(409, 'SAVE_CONFLICT', 'Someone saved this report after you opened it.');
+        if (r.archived)
+          throw fail(409, 'REPORT_ARCHIVED', 'Restore the report before changing it.');
+        redefine(r, versionOf(r, version).definition, version);
         r.etag = `e${next++}`;
         r.updatedAt = nowIso();
         persistSavedReports(savedReports);

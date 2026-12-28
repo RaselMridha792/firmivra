@@ -38,6 +38,7 @@ import {
 } from './reports-shared';
 import { ReportHelp } from './report-help';
 import { ScheduleHistoryDialog } from './schedule-history';
+import { VersionHistoryDialog } from './version-history';
 
 const TABS = [
   { id: 'recent', label: 'Recent Reports' },
@@ -120,6 +121,7 @@ export function ReportsLibrary() {
   const [editing, setEditing] = useState<string>();
   const [history, setHistory] = useState<ReportScheduleRow>();
   const [renaming, setRenaming] = useState<SavedReportRow>();
+  const [versions, setVersions] = useState<SavedReportRow>();
   // RP-Y16 (Octavia, Oct 28): Archive asks first, and the report just archived can come back
   // from the note it leaves (Undo), as well as from Show archived reports and Restore.
   const [archiving, setArchiving] = useState<SavedReportRow>();
@@ -539,6 +541,7 @@ export function ReportsLibrary() {
                                   onSelect: () =>
                                     router.push(open(`/reports/builder?edit=${r.id}`)),
                                 },
+                                { label: 'Version History', onSelect: () => setVersions(r) },
                               ]),
                           {
                             label: 'Duplicate',
@@ -667,6 +670,13 @@ export function ReportsLibrary() {
         <EditScheduleDialog
           id={editing}
           onClose={() => setEditing(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
+      {versions ? (
+        <VersionHistoryDialog
+          report={versions}
+          onClose={() => setVersions(undefined)}
           onNotice={(text, tone) => setMessage({ text, tone })}
         />
       ) : null}

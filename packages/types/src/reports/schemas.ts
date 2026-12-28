@@ -744,6 +744,39 @@ export type UpdateSavedReportRequest = z.input<typeof UpdateSavedReportRequest>;
 export const DuplicateSavedReportRequest = z.strictObject({ name: text(120).optional() });
 export type DuplicateSavedReportRequest = z.input<typeof DuplicateSavedReportRequest>;
 
+// ---------- Earlier versions of a saved report (Reports Review 3 row 14) ----------
+
+/** One kept definition. `savedBy` null: kept by Firmivra, not saved by a person. */
+export const ReportVersionRow = z.object({
+  version: z.number().int().min(1),
+  savedAt: DateTime,
+  savedBy: PersonRef.nullable(),
+  /** This version put an earlier one back. */
+  restoredFrom: z.number().int().nullable(),
+  /** It is the report's definition now. */
+  current: z.boolean(),
+});
+export type ReportVersionRow = z.infer<typeof ReportVersionRow>;
+export const ReportVersionNumber = z.coerce.number().int().min(1).max(1_000_000);
+/** GET .../saved/{id}/versions: newest first, for whoever may change the report (403 NOT_THE_OWNER). */
+export const ReportVersionsQuery = z.strictObject({
+  page: z.coerce.number().int().min(1).optional().default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).optional().default(10),
+});
+export type ReportVersionsQuery = z.input<typeof ReportVersionsQuery>;
+export const ReportVersionPage = z.object({ items: z.array(ReportVersionRow).max(50), ...Page });
+export type ReportVersionPage = z.infer<typeof ReportVersionPage>;
+/** GET .../saved/{id}/versions/{version}: the definition itself, to compare with the report's. */
+export const ReportVersionDetail = ReportVersionRow.extend({ definition: ReportDefinitionView });
+export type ReportVersionDetail = z.infer<typeof ReportVersionDetail>;
+/**
+ * POST .../saved/{id}/versions/{version}/restore: puts that definition back on the same report, as
+ * a new version. The name, schedules and sharing stay. 409 SAVE_CONFLICT when someone saved after
+ * `etag` was read; 400 INVALID_DEFINITION when it uses a field Firmivra no longer has.
+ */
+export const RestoreReportVersionRequest = z.strictObject({ etag: z.string().min(1).max(100) });
+export type RestoreReportVersionRequest = z.input<typeof RestoreReportVersionRequest>;
+
 // ---------- Exports and print ----------
 
 /**

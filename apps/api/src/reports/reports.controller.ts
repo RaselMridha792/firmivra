@@ -28,6 +28,9 @@ import {
   type ReportSchedulePage,
   type ReportSettingsView,
   type ReportsDashboard,
+  type ReportVersionDetail,
+  ReportVersionNumber,
+  type ReportVersionPage,
   type SavedReportDetail,
   SavedReportId,
   type SavedReportPage,
@@ -46,6 +49,7 @@ import {
   HistoryQuery,
   LookupQuery,
   RecentQuery,
+  RestoreVersionBody,
   RunBody,
   SaveBody,
   SavedQuery,
@@ -54,12 +58,14 @@ import {
   SettingsBody,
   UpdateSavedBody,
   UpdateScheduleBody,
+  VersionsQuery,
 } from './reports-input.js';
 import { ReportsSavedService } from './reports-saved.service.js';
 import { ReportsSchedulesService } from './reports-schedules.service.js';
 import { ReportsService } from './reports.service.js';
 
 const savedPipe = new ZodValidationPipe(SavedReportId);
+const versionPipe = new ZodValidationPipe(ReportVersionNumber);
 const schedulePipe = new ZodValidationPipe(ReportScheduleId);
 const runPipe = new ZodValidationPipe(ReportRunId);
 type Out<S extends z.ZodType> = z.output<S>;
@@ -235,6 +241,41 @@ export class ReportsController {
   ): Promise<SavedReportDetail> {
     const { userId } = who(auth, tenant);
     return this.saved.setArchived(tenant.businessId, tenant, userId, id, false);
+  }
+
+  @Get('saved/:id/versions')
+  versions(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', savedPipe) id: string,
+    @Query(new ZodValidationPipe(VersionsQuery)) query: Out<typeof VersionsQuery>,
+  ): Promise<ReportVersionPage> {
+    const { userId } = who(auth, tenant);
+    return this.saved.versions(tenant.businessId, tenant, userId, id, query);
+  }
+
+  @Get('saved/:id/versions/:version')
+  version(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', savedPipe) id: string,
+    @Param('version', versionPipe) version: number,
+  ): Promise<ReportVersionDetail> {
+    const { userId } = who(auth, tenant);
+    return this.saved.version(tenant.businessId, tenant, userId, id, version);
+  }
+
+  @Post('saved/:id/versions/:version/restore')
+  @HttpCode(200)
+  restoreVersion(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', savedPipe) id: string,
+    @Param('version', versionPipe) version: number,
+    @Body(new ZodValidationPipe(RestoreVersionBody)) body: Out<typeof RestoreVersionBody>,
+  ): Promise<SavedReportDetail> {
+    const { userId } = who(auth, tenant);
+    return this.saved.restoreVersion(tenant.businessId, tenant, userId, id, version, body);
   }
 
   @Put('saved/:id/favorite')

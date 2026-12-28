@@ -2,6 +2,8 @@ import {
   CancelReportRunRequest as CancelRunContract,
   ReportDownloadQuery as DownloadContract,
   ReportRunHistoryQuery as HistoryContract,
+  ReportVersionsQuery as VersionsContract,
+  RestoreReportVersionRequest as RestoreVersionContract,
   CreateReportScheduleRequest as CreateScheduleContract,
   DuplicateSavedReportRequest as DuplicateContract,
   ExportReportRequest as ExportContract,
@@ -49,5 +51,7 @@ export const SchedulesQuery = clean(SchedulesContract);
 export const CreateScheduleBody = clean(CreateScheduleContract);
 export const UpdateScheduleBody = clean(UpdateScheduleContract);
 export const HistoryQuery = clean(HistoryContract);
+export const VersionsQuery = clean(VersionsContract);
+export const RestoreVersionBody = clean(RestoreVersionContract);
 export const CancelRunBody = clean(CancelRunContract);
 export const DownloadQuery = clean(DownloadContract);

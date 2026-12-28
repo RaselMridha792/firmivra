@@ -28,6 +28,11 @@ import {
   ReportsDashboard,
   ReportsDashboardQuery,
   RunReportRequest,
+  ReportVersionDetail,
+  ReportVersionNumber,
+  ReportVersionPage,
+  ReportVersionsQuery,
+  RestoreReportVersionRequest,
   SaveReportRequest,
   SaveReportSettingsRequest,
   SavedReportDetail,
@@ -105,6 +110,28 @@ export function createReportsClient(request: ApiRequest) {
       request(SavedReportDetail, `${saved(id)}/archive`, post()),
     restoreSaved: async (id: string): Promise<SavedReportDetail> =>
       request(SavedReportDetail, `${saved(id)}/restore`, post()),
+    /** Its definitions so far, newest first; 403 NOT_THE_OWNER. */
+    versions: async (id: string, query: ReportVersionsQuery = {}): Promise<ReportVersionPage> =>
+      request(
+        ReportVersionPage,
+        `${saved(id)}/versions${toQuery(parseInput(ReportVersionsQuery, query))}`,
+      ),
+    version: async (id: string, version: number): Promise<ReportVersionDetail> =>
+      request(
+        ReportVersionDetail,
+        `${saved(id)}/versions/${parseInput(ReportVersionNumber, version)}`,
+      ),
+    /** On the same report; 409 SAVE_CONFLICT, REPORT_ARCHIVED; 400 INVALID_DEFINITION. */
+    restoreVersion: async (
+      id: string,
+      version: number,
+      body: RestoreReportVersionRequest,
+    ): Promise<SavedReportDetail> =>
+      request(
+        SavedReportDetail,
+        `${saved(id)}/versions/${parseInput(ReportVersionNumber, version)}/restore`,
+        post(parseInput(RestoreReportVersionRequest, body)),
+      ),
     favorite: async (id: string): Promise<SavedReportDetail> =>
       request(SavedReportDetail, `${saved(id)}/favorite`, { method: 'PUT' }),
     unfavorite: async (id: string): Promise<SavedReportDetail> =>

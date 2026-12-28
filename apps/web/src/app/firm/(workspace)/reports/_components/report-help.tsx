@@ -44,7 +44,7 @@ const HELP = {
   },
   library: {
     topic: 'Saved reports and sharing',
-    text: 'Save Changes keeps the same report for everyone it is shared with; Save As makes a copy that is yours. Only its owner, an Owner or an Admin changes or archives a report. Archived ones can be restored.',
+    text: 'Save Changes keeps the same report for everyone it is shared with; Save As makes a copy that is yours. Only its owner, an Owner or an Admin changes or archives a report. Archived ones can be restored. Version History shows earlier definitions and can put one back.',
   },
   schedules: {
     topic: 'Scheduled reports',

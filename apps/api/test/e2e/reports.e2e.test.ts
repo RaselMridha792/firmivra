@@ -29,6 +29,8 @@ import {
   ReportSchedulePage,
   ReportSettingsView,
   ReportsDashboard,
+  ReportVersionDetail,
+  ReportVersionPage,
   SavedReportDetail,
   SavedReportPage,
 } from '@firmivra/types';
@@ -1573,6 +1575,131 @@ describe('custom schedules (Reports Review 3 row 17)', () => {
   });
 });
 
+describe('earlier versions of a saved report (Reports Review 3 row 14)', () => {
+  const path = (id: string, version?: number) =>
+    `/reports/saved/${id}/versions${version ? `/${version}` : ''}`;
+  const list = async (id: string, who: Who = people.ownerA) =>
+    ReportVersionPage.parse(ok(await call('get', path(id), who)));
+  const change = async (r: SavedReportDetail, body: object, who: Who = people.ownerA) =>
+    SavedReportDetail.parse(
+      ok(await call('patch', `/reports/saved/${r.id}`, who, { ...body, etag: r.etag })),
+    );
+  const restore = (id: string, version: number, etag: string, who: Who = people.ownerA) =>
+    call('post', `${path(id, version)}/restore`, who, { etag });
+
+  it('restores a definition on the same report; its schedule, sharing and name stay', async () => {
+    const first = await saveReport({
+      visibility: 'SELECTED',
+      sharedWithUserIds: [people.staffA.id],
+    });
+    const schedule = ReportScheduleDetail.parse(
+      ok(
+        await call('post', '/reports/schedules', people.ownerA, {
+          target: { kind: 'SAVED', id: first.id },
+          name: mark('Kept'),
+          frequency: 'DAILY',
+          runTime: '08:00',
+          datePreset: 'last_30_days',
+          formats: ['CSV'],
+          recipientUserIds: [people.adminA.id],
+          deliverInApp: true,
+          deliverEmail: false,
+        }),
+        201,
+      ),
+    );
+    const fixed = { rule: 'FIXED', from: '2026-01-01', to: '2026-03-31' };
+    const second = await change(
+      first,
+      { definition: def({ columns: ['name', 'status'], date: fixed }) },
+      people.adminA,
+    );
+    // A new name or description alone is no new definition.
+    const third = await change(second, { name: mark('New name'), description: 'Words' });
+    const before = await list(first.id);
+    expect(before.total).toBe(2);
+    expect(before.items).toMatchObject([
+      { version: 2, current: true, savedBy: { userId: people.adminA.id }, restoredFrom: null },
+      { version: 1, current: false, savedBy: { userId: people.ownerA.id }, restoredFrom: null },
+    ]);
+    const one = ReportVersionDetail.parse(ok(await call('get', path(first.id, 1), people.ownerA)));
+    expect(one.definition).toEqual(first.definition);
+
+    const back = SavedReportDetail.parse(ok(await restore(first.id, 1, third.etag)));
+    expect(back).toMatchObject({
+      id: first.id,
+      name: third.name,
+      description: 'Words',
+      visibility: 'SELECTED',
+      scheduleCount: 1,
+      definition: first.definition,
+    });
+    expect(back.sharedWith.map((p) => p.userId)).toEqual([people.staffA.id]);
+    const kept = ReportScheduleDetail.parse(
+      ok(await call('get', `/reports/schedules/${schedule.id}`, people.ownerA)),
+    );
+    expect(kept).toMatchObject({ active: true, nextRunAt: schedule.nextRunAt, recipientCount: 1 });
+    const after = await list(first.id);
+    expect(after.items.map((v) => [v.version, v.restoredFrom, v.current])).toEqual([
+      [3, 1, true],
+      [2, null, false],
+      [1, null, false],
+    ]);
+    // Dates and all, the other version comes back too; the same one again changes nothing.
+    const again = SavedReportDetail.parse(ok(await restore(first.id, 2, back.etag)));
+    expect(again.definition).toEqual(second.definition);
+    const same = SavedReportDetail.parse(ok(await restore(first.id, 2, again.etag)));
+    expect(same.etag).toBe(again.etag);
+    expect((await list(first.id)).total).toBe(4);
+    expect(
+      (await auditActions(first.id)).filter((a) => a.action === 'report.version_restored'),
+    ).toHaveLength(2);
+  });
+
+  it('is for whoever may change the report, and refuses a stale or archived one', async () => {
+    const r = await saveReport({ visibility: 'COMPANY' });
+    const next = await change(r, { definition: def({ columns: ['name'] }) });
+    expectError(await restore(r.id, 1, r.etag), 409, 'SAVE_CONFLICT');
+    expectError(await restore(r.id, 9, next.etag), 404, 'NOT_FOUND');
+    for (const who of [people.staffA, people.managerA]) {
+      expectError(await call('get', path(r.id), who), 403, 'FORBIDDEN');
+      expectError(await call('get', path(r.id, 1), who), 403, 'FORBIDDEN');
+      expectError(await restore(r.id, 1, next.etag, who), 403, 'FORBIDDEN');
+    }
+    for (const res of [
+      await call('get', path(r.id), people.ownerB, undefined, 'b'),
+      await call('get', path(r.id, 1), people.ownerB, undefined, 'b'),
+      await call('post', `${path(r.id, 1)}/restore`, people.ownerB, { etag: next.etag }, 'b'),
+    ])
+      expectError(res, 404, 'NOT_FOUND');
+    const archived = SavedReportDetail.parse(
+      ok(await call('post', `/reports/saved/${r.id}/archive`, people.ownerA)),
+    );
+    expectError(await restore(r.id, 1, archived.etag), 409, 'REPORT_ARCHIVED');
+  });
+
+  it('keeps a definition that was saved without a version before changing it', async () => {
+    const r = await saveReport();
+    // As an older release would have saved it.
+    await inFirm('a', (tx) =>
+      tx.reportDefinition.update({ where: { id: r.id }, data: { columns: ['name', 'status'] } }),
+    );
+    const now = SavedReportDetail.parse(
+      ok(await call('get', `/reports/saved/${r.id}`, people.ownerA)),
+    );
+    expect((await list(r.id)).items).toMatchObject([{ version: 1, current: false }]);
+    await change(now, { definition: def({ columns: ['name'] }) });
+    const { items } = await list(r.id);
+    expect(items.map((v) => [v.version, v.savedBy?.userId ?? null])).toEqual([
+      [3, people.ownerA.id],
+      [2, null],
+      [1, people.ownerA.id],
+    ]);
+    const kept = ReportVersionDetail.parse(ok(await call('get', path(r.id, 2), people.ownerA)));
+    expect(kept.definition).toEqual(now.definition);
+  });
+});
+
 describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', () => {
   const MIN = 60_000;
   const history = async (id: string, who: Who = people.ownerA) =>
@@ -2638,6 +2765,15 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
         staff: 'FORBIDDEN',
         manager: 'FORBIDDEN',
         body: {},
+      },
+      { method: 'get', path: `${saved}/versions`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
+      { method: 'get', path: `${saved}/versions/1`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
+      {
+        method: 'post',
+        path: `${saved}/versions/1/restore`,
+        body: { etag: 'x' },
+        staff: 'FORBIDDEN',
+        manager: 'FORBIDDEN',
       },
       { method: 'post', path: `${saved}/archive`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
       { method: 'post', path: `${saved}/restore`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
