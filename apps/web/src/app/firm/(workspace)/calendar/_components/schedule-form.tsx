@@ -918,6 +918,13 @@ function FormBody({
   // In a side panel the page's address is the workspace's: nothing is kept for it.
   const [kept] = useState<Form | null>(() => (embedded ? null : readKept()));
   const [form, setForm] = useState<Form>(() => kept ?? start);
+  // BA-01: the service a Schedule link named when the firm has no appointment type that fits it.
+  const [noTypeService] = useState(() => {
+    if (record || !prefill || pickPrefill(o, prefill).typeId) return null;
+    const id = pickPrefill(o, prefill).serviceId;
+    const service = o.services.find((x) => x.id === id);
+    return service ? { id: service.id, name: service.name } : null;
+  });
   // Review 2 (TX-F06; F06 R56): Link to Tax Return, any of the client's returns, with or without
   // its service (the appointment names the exact return).
   const linkClientId = form.contact?.kind === 'CLIENT' ? form.contact.id : null;
@@ -1714,6 +1721,27 @@ function FormBody({
               onChange={(e) => set('serviceId', e.target.value)}
             />
           </div>
+          {/* Business Advisory Review 3 BA-01: a Schedule link for a service the firm has no appointment
+              type for leaves the type unchosen and says so; Owners and Admins can manage the types.
+              No type is ever made for it. */}
+          {noTypeService && !form.typeId && form.serviceId === noTypeService.id ? (
+            <p className="text-sm text-muted" data-testid="service-no-type">
+              {noTypeService.name} has no appointment type yet. Choose a type above.{' '}
+              {role === 'OWNER' || role === 'ADMIN' ? (
+                <a
+                  href="/calendar/types"
+                  target="_blank"
+                  rel="noopener"
+                  className="font-medium text-link underline"
+                  onClick={() => {
+                    typesBeforeRef.current = new Set(o.types.map((t) => t.id));
+                  }}
+                >
+                  Manage Appointment Types
+                </a>
+              ) : null}
+            </p>
+          ) : null}
           {/* Advisory B19 (Octavia, Oct 25): a missing type is made in a new tab, so this draft is
               kept; Check again reads the types once more and chooses the one just made. */}
           <p

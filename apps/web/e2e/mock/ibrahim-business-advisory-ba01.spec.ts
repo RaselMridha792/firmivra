@@ -41,3 +41,29 @@ test('BA-01: Schedule Meeting from Advisory preselects the advisory appointment 
   await expect(type).not.toHaveValue('');
   await expect(page.getByLabel('Related Service')).not.toHaveValue('');
 });
+
+test('BA-01: a service with no appointment type leaves the type unchosen and says so', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  // Business Formation: a service of the mock firm that no appointment type fits.
+  await page.goto(
+    `http://app.localhost:${port}/calendar/new?serviceId=0199c0b0-0e20-7000-8000-000000000005`,
+  );
+  const type = page.getByLabel('Appointment Type *');
+  await expect(type).toBeVisible({ timeout: 60_000 });
+  await expect(type).toHaveValue('');
+  await expect(page.getByLabel('Related Service')).toHaveValue(
+    '0199c0b0-0e20-7000-8000-000000000005',
+  );
+  const note = page.getByTestId('service-no-type');
+  await expect(note).toContainText('Business Formation has no appointment type yet.');
+  // The Owner can manage the types; none is made for the service.
+  await expect(note.getByRole('link', { name: 'Manage Appointment Types' })).toHaveAttribute(
+    'href',
+    '/calendar/types',
+  );
+  // Choosing a type clears the note.
+  await type.selectOption({ label: 'Consultation' });
+  await expect(note).toBeHidden();
+});
