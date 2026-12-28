@@ -5829,6 +5829,9 @@ enum EsignEventType {
   DOWNLOADED
   IN_PERSON_STARTED
   IN_PERSON_ENDED
+  /// FS-014: the recipient's email client loaded its open pixel. Never the same as VIEWED (the
+  /// document); not recorded while the firm's Read receipts setting is Off.
+  EMAIL_OPENED
 }
 
 enum EsignActorKind {
