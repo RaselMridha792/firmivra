@@ -167,7 +167,9 @@ test('D04: a deadline follows the firm default until it has reminders of its own
     return page.getByRole('dialog', { name: 'Compliance Settings' });
   };
   const back = async () => {
-    await page.getByRole('tab', { name: 'All Deadlines' }).click();
+    const allDeadlines = page.getByRole('tab', { name: 'All Deadlines' });
+    await allDeadlines.click();
+    await expect(allDeadlines).toHaveAttribute('aria-selected', 'true');
     await page.getByPlaceholder('Deadline, client or form').fill('D04 Inherits');
     await page.getByRole('link', { name: 'D04 Inherits' }).first().click();
     await expect(source).toBeVisible();

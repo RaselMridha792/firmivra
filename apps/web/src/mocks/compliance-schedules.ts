@@ -137,6 +137,13 @@ export function createSchedulesMock({
     clientBlocked: d.clientVisible ? null : 'NOT_VISIBLE',
     history: history.get(d.id) ?? [],
   });
+  const restoreDefaultReminders = (deadlineId: string) =>
+    run(() => {
+      const d = find(deadlineId);
+      d.remindersInherited = true;
+      d.reminders = structuredClone(settings().defaultReminders);
+      return touch(d);
+    });
 
   return {
     firmSchedules: () => run(firmList),
@@ -187,13 +194,7 @@ export function createSchedulesMock({
           officialDueOn,
         };
       }),
-    useDefaultReminders: (deadlineId) =>
-      run(() => {
-        const d = find(deadlineId);
-        d.remindersInherited = true;
-        d.reminders = structuredClone(settings().defaultReminders);
-        return touch(d);
-      }),
+    useDefaultReminders: restoreDefaultReminders,
     reminderNowPreview: (deadlineId) => run(() => preview(find(deadlineId))),
     sendReminderNow: (deadlineId, body) =>
       run(() => {
