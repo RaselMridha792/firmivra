@@ -598,7 +598,11 @@ describe('the official date decides what is past due', () => {
     // These stay on the Saturday: the firm's own date, a date it set, and an extended date.
     await mk('firm date', { dueOn: '2031-03-15', source: 'FIRM' });
     await mk('firm set', { dueOn: '2031-03-15' }, { statutoryDueOn: utc('2031-03-20') });
-    await mk('extended', { dueOn: '2031-02-14' }, { extendedDueOn: utc('2031-03-15') });
+    await mk(
+      'extended',
+      { dueOn: '2031-02-14' },
+      { extensionFiledOn: utc('2031-02-10'), extendedDueOn: utc('2031-03-15') },
+    );
 
     const all = ['extended', 'firm date', 'firm set', 'monday', 'moved', 'moved, statutory'];
     const own = ['extended', 'firm date', 'firm set'];
