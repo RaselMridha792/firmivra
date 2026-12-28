@@ -304,6 +304,19 @@ export class IntegrationsController {
     return this.reader.run(tenant.businessId, id, runId);
   }
 
+  /** Integrations Review 3 (R11): sends the run's failed records again, and only those. */
+  @Post('connections/:id/history/:runId/retry')
+  @HttpCode(200)
+  retryFailed(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('runId', runPipe) runId: string,
+  ): Promise<IntegrationSyncRun> {
+    const { userId } = staff(auth, tenant);
+    return this.integrations.retryFailed(tenant.businessId, tenant, userId, id, runId);
+  }
+
   @Get('connections/:id/mappings')
   mappings(
     @CurrentTenant() tenant: TenantContext,
