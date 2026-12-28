@@ -1,3 +1,9 @@
+import {
+  type PublicInquiry,
+  SUPPORT_CATEGORIES,
+  type SupportRequestCategory,
+} from '@firmivra/types';
+
 /** One Help & Support topic (FIR-70 H13), word for word from the design. */
 export interface SupportTopic {
   id: string;
@@ -97,4 +103,40 @@ export function moveTab(current: number, key: string, count: number): number | n
     default:
       return null;
   }
+}
+
+/** Help & Support > Request Support as typed (FIR-70 H13). */
+export interface SupportRequestForm {
+  category: SupportRequestCategory | '';
+  name: string;
+  email: string;
+  message: string;
+  website: string;
+}
+
+export const EMPTY_SUPPORT_REQUEST: SupportRequestForm = {
+  category: '',
+  name: '',
+  email: '',
+  message: '',
+  website: '',
+};
+
+export const SUPPORT_REQUEST_FIELDS = ['category', 'name', 'email', 'message'] as const;
+
+/** A topic tab's id as the request's category, when it is one. */
+export function supportCategoryOf(topicId: string): SupportRequestCategory | '' {
+  return topicId in SUPPORT_CATEGORIES ? (topicId as SupportRequestCategory) : '';
+}
+
+/** The request POST /public/inquiries takes: a contact inquiry "Support: <category>" on the API. */
+export function supportRequestBody(form: SupportRequestForm): PublicInquiry {
+  return {
+    kind: 'SUPPORT',
+    category: (form.category || undefined) as SupportRequestCategory,
+    name: form.name,
+    email: form.email,
+    message: form.message,
+    ...(form.website ? { website: form.website } : {}),
+  };
 }

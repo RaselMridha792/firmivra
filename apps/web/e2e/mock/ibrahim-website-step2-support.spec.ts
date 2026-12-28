@@ -1,8 +1,10 @@
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
-// FIR-70 H13: Help & Support.
+// FIR-70 H13: Help & Support, and Request Support sent through POST /public/inquiries.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const site = (path = '/') => `http://localhost:${port}${path}`;
+const kept = (page: Page) =>
+  page.evaluate(() => JSON.parse(sessionStorage.getItem('fv-mock-inquiries') ?? '[]') as unknown[]);
 
 test.describe('Website H13: Help & Support', () => {
   test('opens from the header with its title, hero and topics', async ({ page }) => {
@@ -83,5 +85,71 @@ test.describe('Website H13: Help & Support', () => {
     );
     expect(overflow).toBeLessThanOrEqual(0);
     await expect(page.getByRole('tab', { name: /Technical help/ })).toBeVisible();
+  });
+
+  test("a topic's Request Support starts on that category, reviews and sends", async ({ page }) => {
+    await page.goto(site('/support'));
+    await page.getByRole('tab', { name: /Billing/ }).click();
+    const opener = page.getByRole('button', { name: 'Request Support about Billing' });
+    await opener.click();
+    const dialog = page.locator('#support-request-dialog');
+    await expect(dialog).toHaveAccessibleName('Let’s outline the question.');
+    await expect(dialog.getByLabel('Category')).toHaveValue('billing');
+    await expect(dialog.getByLabel('Category')).toBeFocused();
+
+    await dialog.getByRole('button', { name: 'Review support request' }).click();
+    await expect(dialog.getByText('Enter your name.')).toBeVisible();
+    await expect(dialog.getByText('Enter your question.')).toBeVisible();
+    await expect(dialog.getByLabel('Name')).toBeFocused();
+
+    await dialog.getByLabel('Name').fill('Taylor Example');
+    await dialog.getByLabel('Email', { exact: true }).fill('taylor@example.com');
+    await dialog.getByLabel('Question').fill('Where is my last invoice?');
+    await dialog.getByRole('button', { name: 'Review support request' }).click();
+    await expect(
+      dialog.getByRole('heading', { name: 'Check your support request.' }),
+    ).toBeFocused();
+    await expect(dialog).toContainText('Billing');
+    await dialog.getByRole('button', { name: 'Send support request' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Support request sent.' })).toBeFocused();
+    expect(await kept(page)).toEqual([
+      {
+        kind: 'SUPPORT',
+        category: 'billing',
+        name: 'Taylor Example',
+        email: 'taylor@example.com',
+        message: 'Where is my last invoice?',
+      },
+    ]);
+    await dialog.getByRole('button', { name: 'Back to support' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  });
+
+  test('the hero and closing Request Support use the selected topic; a failed send says so', async ({
+    page,
+  }) => {
+    await page.addInitScript(() =>
+      sessionStorage.setItem('fv-mock-fail', 'publicInquiries.create'),
+    );
+    await page.goto(site('/support'));
+    await page.getByRole('tab', { name: /Workspace/ }).click();
+    const buttons = page.getByRole('button', { name: 'Request Support', exact: true });
+    await expect(buttons).toHaveCount(2);
+    await buttons.first().click();
+    const dialog = page.locator('#support-request-dialog');
+    await expect(dialog.getByLabel('Category')).toHaveValue('workspace');
+    await dialog.getByLabel('Name').fill('Taylor Example');
+    await dialog.getByLabel('Email', { exact: true }).fill('taylor@example.com');
+    await dialog.getByLabel('Question').fill('A view is missing.');
+    await dialog.getByRole('button', { name: 'Review support request' }).click();
+    await dialog.getByRole('button', { name: 'Send support request' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText(
+      'Your support request could not be sent. Please try again.',
+    );
+    await page.keyboard.press('Escape');
+    await buttons.last().click();
+    await expect(dialog.getByLabel('Category')).toHaveValue('workspace');
+    await expect(dialog.getByLabel('Name')).toHaveValue('');
   });
 });

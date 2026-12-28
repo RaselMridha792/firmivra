@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Image from 'next/image';
 import Link from 'next/link';
 import hero from './_components/art/hero.webp';
+import { SupportRequestButton, SupportRequestProvider } from './_components/support-request';
 import { SupportTopics } from './_components/support-topics';
 
 export const metadata: Metadata = {
@@ -12,13 +13,13 @@ export const metadata: Metadata = {
 };
 
 /**
- * FIR-70 H13: Help & Support. The design's Request Support form and the Video Tutorials links
- * wait for a place to keep website support requests and for the tutorial library (asked on the
- * tab issue), so the page has no button that leads nowhere.
+ * FIR-70 H13: Help & Support. Request Support (hero, each topic, closing section) sends a support
+ * request to Super Admin > Leads & CRM > Website Inquiries (a contact inquiry "Support: <category>").
+ * Video Tutorials stay out in this phase (no tutorial content yet).
  */
 export default function SupportPage() {
   return (
-    <>
+    <SupportRequestProvider>
       <section
         aria-labelledby="support-title"
         className="relative -mt-19 overflow-hidden bg-[radial-gradient(ellipse_at_93%_8%,color-mix(in_srgb,var(--color-site-glow)_50%,transparent),transparent_50%),linear-gradient(115deg,var(--color-site-ink),var(--color-site-deep)_65%,var(--color-site-teal))] pt-19 text-white"
@@ -42,9 +43,12 @@ export default function SupportPage() {
               request.
             </p>
             <div className="mt-7 flex flex-wrap gap-4">
+              <SupportRequestButton className="inline-flex min-h-12 items-center gap-3 rounded-xl bg-site-mint px-6 text-base font-bold text-on-site-mint shadow-md hover:bg-site-mint-hover focus-visible:outline-white">
+                Request Support <ArrowRight size={16} weight="bold" aria-hidden />
+              </SupportRequestButton>
               <Link
                 href="/faq"
-                className="inline-flex min-h-12 items-center gap-3 rounded-xl bg-site-mint px-6 text-base font-bold text-on-site-mint shadow-md hover:bg-site-mint-hover focus-visible:outline-white"
+                className="inline-flex min-h-12 items-center gap-3 rounded-xl border border-white/60 px-6 text-base font-bold text-white hover:bg-white/10 focus-visible:outline-white"
               >
                 Browse FAQ <ArrowUpRight size={16} weight="bold" aria-hidden />
               </Link>
@@ -115,6 +119,9 @@ export default function SupportPage() {
             </p>
           </div>
           <div className="flex flex-col gap-3">
+            <SupportRequestButton className="inline-flex min-h-11 items-center justify-between gap-6 rounded-xl bg-site-mint px-5 font-bold text-on-site-mint hover:bg-site-mint-hover focus-visible:outline-white">
+              Request Support <ArrowRight size={16} weight="bold" aria-hidden />
+            </SupportRequestButton>
             <Link
               href="/faq"
               className="inline-flex min-h-11 items-center justify-between gap-6 rounded-xl border border-white/40 px-5 font-bold hover:bg-white/10 focus-visible:outline-white"
@@ -130,6 +137,6 @@ export default function SupportPage() {
           </div>
         </div>
       </section>
-    </>
+    </SupportRequestProvider>
   );
 }

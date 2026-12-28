@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ArrowRight,
   CaretRight,
   CreditCard,
   type Icon,
@@ -10,8 +11,9 @@ import {
   Wrench,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useRef, useState } from 'react';
-import { moveTab, SUPPORT_TOPICS } from '../../../../lib/site-support';
+import { useRef } from 'react';
+import { moveTab, supportCategoryOf, SUPPORT_TOPICS } from '../../../../lib/site-support';
+import { SupportRequestButton, useSupportTopics } from './support-request';
 
 const ICONS: Record<string, { icon: Icon; tone: string }> = {
   'getting-started': { icon: RocketLaunch, tone: 'bg-info-soft text-info' },
@@ -23,10 +25,10 @@ const ICONS: Record<string, { icon: Icon; tone: string }> = {
 
 /**
  * FIR-70 H13: "What can we help you clarify?" Five topic tabs (WAI-ARIA tabs: arrows, Home and
- * End move and select) and the selected topic's details to prepare.
+ * End move and select) and the selected topic's details to prepare, with Request Support for it.
  */
 export function SupportTopics() {
-  const [selected, setSelected] = useState(0);
+  const { selected, setSelected } = useSupportTopics();
   const tabButtonsRef = useRef<(HTMLButtonElement | null)[]>([]);
   const topic = SUPPORT_TOPICS[selected] ?? SUPPORT_TOPICS[0]!;
 
@@ -119,6 +121,13 @@ export function SupportTopics() {
               </li>
             ))}
           </ul>
+          <SupportRequestButton
+            category={supportCategoryOf(topic.id) || undefined}
+            className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-control border border-action px-5 font-semibold text-action hover:bg-brand-50"
+          >
+            Request Support<span className="sr-only"> about {topic.name}</span>
+            <ArrowRight size={16} weight="bold" aria-hidden />
+          </SupportRequestButton>
         </div>
       </section>
     </div>
