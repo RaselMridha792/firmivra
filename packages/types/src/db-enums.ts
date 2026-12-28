@@ -1062,6 +1062,7 @@ export const EsignEventType = z.enum([
   'DOWNLOADED',
   'IN_PERSON_STARTED',
   'IN_PERSON_ENDED',
+  'EMAIL_OPENED',
 ]);
 export type EsignEventType = z.infer<typeof EsignEventType>;
 
