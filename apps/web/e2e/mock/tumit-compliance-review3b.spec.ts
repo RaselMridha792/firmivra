@@ -592,20 +592,48 @@ test('P08: Back from the Tax Calendar returns to its month and day, and survives
   await page.getByRole('button', { name: 'Tax Calendar' }).click();
   await expect(page).toHaveURL(/[?&]view=tax-calendar/);
   const calendar = page.getByTestId('tax-calendar');
-  await calendar.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page).toHaveURL(/[?&]cal=\d{4}-\d{2}/);
-  await calendar.getByRole('button', { name: 'Previous', exact: true }).click();
-  // A day is picked, then a deadline of the month opened.
-  await calendar
-    .getByRole('button', { name: /, \d{4}$/ })
-    .nth(10)
-    .click();
+  // Pick the known open seed deadline, regardless of the current month's day layout. Choosing
+  // an arbitrary date could land on one of the completed seed deadlines, whose edit form is
+  // intentionally read-only until it is reopened.
+  const openTitles = [
+    'Q3 Estimated Tax Payment',
+    'Form 1065 Partnership Return',
+    'Annual Registration',
+    'Form 1120-S S Corporation Return',
+    'Quarterly Payroll Tax Deposit',
+    'Q4 Estimated Tax Payment',
+    'Form 940 Annual Unemployment Tax',
+    'Document Request Cut-off',
+    'Form 1040 Individual Return',
+  ];
+  const findOpenDeadline = async () => {
+    const gridMonth = await calendar.getByRole('grid').getAttribute('aria-label');
+    for (const title of openTitles) {
+      const candidate = calendar.getByRole('button', { name: new RegExp(`${title},`) });
+      if ((await candidate.count()) === 0) continue;
+      const dayLabel = await candidate
+        .locator('xpath=ancestor::*[@role="gridcell"][1]')
+        .getAttribute('aria-label');
+      const eventMonth = dayLabel
+        ? new Date(dayLabel).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+        : undefined;
+      if (eventMonth === gridMonth) return { title, button: candidate };
+    }
+    return undefined;
+  };
+  await expect
+    .poll(async () => Boolean(await findOpenDeadline()), {
+      message: 'an open seeded deadline should appear in the current month',
+    })
+    .toBe(true);
+  const openDeadline = await findOpenDeadline();
+  if (!openDeadline) throw new Error('No open seeded deadline appeared in the current month.');
+  await expect(openDeadline.button).toBeVisible();
+  const eventDay = openDeadline.button.locator('xpath=ancestor::*[@role="gridcell"][1]');
+  await eventDay.getByRole('button').first().click();
   await expect(page).toHaveURL(/[?&]calDay=\d{4}-\d{2}-\d{2}/);
   const from = page.url();
-  await calendar
-    .getByRole('button', { name: /\d:\d\d/ })
-    .first()
-    .click();
+  await calendar.getByRole('link', { name: openDeadline.title, exact: true }).click();
   await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
   const detail = page.url();
 

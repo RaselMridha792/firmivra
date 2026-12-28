@@ -66,7 +66,7 @@ const calendar = (status: 'DRAFT' | 'VERIFIED' | 'SUPERSEDED'): RecordDef => ({
   },
 });
 
-const recurrence = (status: 'ACTIVE' | 'PAUSED'): RecordDef => ({
+const recurrence = (status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED'): RecordDef => ({
   async create({ tx, businessId }) {
     const row = await tx.complianceRecurrence.create({
       data: {
@@ -76,7 +76,8 @@ const recurrence = (status: 'ACTIVE' | 'PAUSED'): RecordDef => ({
         frequency: 'MONTHLY',
         repeatRule: { dayOfMonth: 15 },
         startOn: new Date('2030-01-01T00:00:00.000Z'),
-        ...(status === 'PAUSED' ? { status: 'PAUSED', pausedAt: new Date() } : {}),
+        ...(status === 'PAUSED' ? { status, pausedAt: new Date() } : {}),
+        ...(status === 'ARCHIVED' ? { status, endedAt: new Date() } : {}),
       },
     });
     return row.id;
@@ -161,6 +162,7 @@ export const records: CaseModule['records'] = {
   },
   complianceRecurrence: recurrence('ACTIVE'),
   complianceRecurrencePaused: recurrence('PAUSED'),
+  complianceRecurrenceArchived: recurrence('ARCHIVED'),
   /** A rule for `complianceCalendarEntry`; it suggests for every client. */
   complianceRule: {
     async create({ tx, businessId, get }) {

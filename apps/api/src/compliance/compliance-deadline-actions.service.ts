@@ -856,8 +856,10 @@ export class ComplianceDeadlineActionsService {
    * Compliance Review 3, R07: moves the chosen linked tasks to a new due date, each in its own
    * transaction, so a task that cannot move never stops the others or undoes the ones that moved.
    * Every task answers with its outcome and, when it failed, why; a task not chosen is not
-   * touched, and one that is not linked to this deadline (any more) fails on its own. A retry
-   * sends only the failed tasks: a task is changed in place, never made again.
+   * touched, and one of the firm's that is not linked to this deadline (any more) fails on its
+   * own. An id that is no task of this firm refuses the whole request first, as a bulk action
+   * does, so it never reaches a result or the audit log. A retry sends only the failed tasks: a
+   * task is changed in place, never made again.
    */
   async updateLinkedTaskDates(
     businessId: string,
@@ -872,6 +874,8 @@ export class ComplianceDeadlineActionsService {
       });
       if (!row) throw errors.notFound();
       if (row.archivedAt) throw errors.deadlineState('This deadline is archived');
+      const known = await tx.task.count({ where: { businessId, id: { in: body.taskIds } } });
+      if (known !== body.taskIds.length) throw errors.notFound();
       return row;
     });
     const results: LinkedTaskDateResult[] = [];

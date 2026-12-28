@@ -10,7 +10,8 @@ const Int = z.number().int();
 /**
  * POST /business/compliance/deadlines/{id}/tasks/due-dates: moves the chosen linked tasks to a
  * new due date, each on its own, so one that cannot move never stops the others. A retry sends
- * only the tasks that failed; a task is changed in place, never made again.
+ * only the tasks that failed; a task is changed in place, never made again. An id that is no task
+ * of this firm refuses the whole request with 404 NOT_FOUND, and nothing changes.
  */
 export const UpdateLinkedTaskDatesRequest = z.strictObject({
   dueOn: ComplianceDay,

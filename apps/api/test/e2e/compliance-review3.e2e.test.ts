@@ -398,6 +398,42 @@ describe('R07: linked task date update results', () => {
       'NOT_FOUND',
     );
   });
+
+  it("refuses the whole request for another firm's task or an unknown id, before any change or audit entry", async () => {
+    const d = await mkDeadline({ dueOn: plus(60) });
+    const mkTask = (businessId: string, clientId: string, extra: object = {}) =>
+      asOwner(
+        businessId,
+        async (tx) =>
+          (
+            await tx.task.create({
+              data: { businessId, clientId, title: 'Fake task', ...extra },
+              select: { id: true },
+            })
+          ).id,
+      );
+    const linked = await mkTask(ids.firmA, s.c1, { deadlineId: d.id });
+    const foreign = await mkTask(ids.firmB, s.b1);
+    const path = `/compliance/deadlines/${d.id}/tasks/due-dates`;
+    const answers: { code: string; message: string }[] = [];
+    for (const refused of [foreign, randomUUID()]) {
+      const res = await call('post', path, people.ownerA, {
+        dueOn: plus(5),
+        taskIds: [linked, refused],
+      });
+      expectError(res, 404, 'NOT_FOUND');
+      expect(JSON.stringify(res.body)).not.toContain(refused);
+      const { code, message } = (res.body as { error: { code: string; message: string } }).error;
+      answers.push({ code, message });
+    }
+    expect(answers[0]).toEqual(answers[1]);
+    const dueOf = (businessId: string, id: string) =>
+      asOwner(businessId, async (tx) => (await tx.task.findUniqueOrThrow({ where: { id } })).dueOn);
+    expect(await dueOf(ids.firmA, linked)).toBeNull();
+    expect(await dueOf(ids.firmB, foreign)).toBeNull();
+    expect(await auditMetadata(d.id, 'compliance.deadline.task-dates-updated')).toEqual([]);
+    expect(await auditMetadata(linked, 'task.updated')).toEqual([]);
+  });
 });
 
 describe('R08 and R09: fiscal-year due dates and the liability year a rule needs', () => {
