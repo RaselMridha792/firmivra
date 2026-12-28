@@ -137,6 +137,12 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
     value: 'quickbooks',
     routes: /\/business\/integrations\/providers\/:provider(\/connect|\/companies)?$/,
   },
+  // Each saved report record has version 1 (cases/report-builder.ts).
+  {
+    param: 'version',
+    value: '1',
+    routes: /\/business\/reports\/saved\/:id\/versions\/:version(\/restore)?$/,
+  },
   // Each tax plan record has a version 1 (cases/tax-planning.ts).
   {
     param: 'version',
