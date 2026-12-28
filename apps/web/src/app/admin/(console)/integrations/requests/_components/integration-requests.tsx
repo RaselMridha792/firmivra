@@ -10,6 +10,7 @@ import { loadError, QuietLine } from '../../_components/integration-states';
 import { IntegrationsHeader, IntegrationsNav } from '../../_components/integrations-shell';
 import { REQUEST_STATUSES, RequestStatusBadge, statusLabel } from './request-parts';
 import { RequestDrawer } from './request-drawer';
+import { WebsiteInquiriesTable } from '../../../crm/_components/website-inquiries-panel';
 
 /**
  * Integration Requests (Integrations Review 3: R07, B02, O13): the tools firms asked Firmivra to
@@ -17,6 +18,7 @@ import { RequestDrawer } from './request-drawer';
  * newest first. Search by the tool's name or the reference the firm quotes (IR-01A1E79C), and
  * narrow by status or firm; a request opens in a side panel to review it (status and internal
  * note) and see its history. Only Available and Declined tell the requester.
+ * Below them, the requests visitors sent from the public website (FIR-70 H08), which have no firm.
  */
 
 const PAGE_SIZE = 25;
@@ -237,6 +239,19 @@ export function IntegrationRequests({ initialRequest }: { initialRequest: string
           summary={`Showing ${first} – ${last} of ${page.total} requests`}
         />
       ) : null}
+
+      <section aria-labelledby="website-integration-requests-title" className="flex flex-col gap-3">
+        <div>
+          <h2 id="website-integration-requests-title" className="text-lg font-bold text-heading">
+            From the website
+          </h2>
+          <p className="text-sm text-muted">
+            Custom integration requests sent from the public website, with or without a Firmivra
+            account. Mark each one handled when the team has replied.
+          </p>
+        </div>
+        <WebsiteInquiriesTable kind="INTEGRATION_REQUEST" />
+      </section>
 
       {open ? <RequestDrawer requestId={open} onClose={() => setOpen(null)} /> : null}
     </div>

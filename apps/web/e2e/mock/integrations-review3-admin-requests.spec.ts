@@ -39,17 +39,25 @@ test('the list shows every firm’s requests, newest first, under its own Integr
   await expect(rows(page).last()).toContainText('Xero');
   await expect(rows(page).last()).toContainText('Available');
   for (const heading of ['Reference', 'Firm', 'Tool', 'Requested by', 'Submitted', 'Status'])
-    await expect(page.getByRole('columnheader', { name: heading })).toBeVisible();
+    await expect(
+      page.getByTestId('integration-requests').getByRole('columnheader', { name: heading }),
+    ).toBeVisible();
 });
 
 test('filters by status, firm, tool and reference', async ({ page }) => {
   await page.goto(admin('/integrations/requests'));
   await expect(rows(page)).toHaveCount(5);
 
-  await page.getByRole('combobox', { name: 'Status' }).selectOption('PLANNED');
+  await page
+    .getByTestId('request-filters')
+    .getByRole('combobox', { name: 'Status' })
+    .selectOption('PLANNED');
   await expect(rows(page)).toHaveCount(1);
   await expect(rows(page).first()).toContainText('Canopy');
-  await page.getByRole('combobox', { name: 'Status' }).selectOption('');
+  await page
+    .getByTestId('request-filters')
+    .getByRole('combobox', { name: 'Status' })
+    .selectOption('');
 
   await page.getByRole('combobox', { name: 'Firm' }).selectOption({ label: 'Example CPA Studio' });
   await expect(rows(page)).toHaveCount(1);

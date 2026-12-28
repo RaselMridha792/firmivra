@@ -5,6 +5,23 @@ export type InquiryErrors = Partial<Record<string, string>>;
 
 const EMAIL_FIELDS = new Set(['email', 'accountEmail']);
 
+/**
+ * An optional field is a union with `undefined`: its real message is in the other branch, not
+ * zod's "Invalid input".
+ */
+function messageOf(issue: {
+  code: string;
+  message: string;
+  errors?: { message: string; code: string }[][];
+}): string {
+  if (issue.code !== 'invalid_union' || !issue.errors) return issue.message;
+  for (const branch of issue.errors) {
+    const real = branch.find((i) => !(i.code === 'invalid_type' && /undefined/.test(i.message)));
+    if (real) return real.message;
+  }
+  return issue.message;
+}
+
 /** A sentence: the schema's messages have no full stop. */
 const sentence = (message: string) => (/[.!?]$/.test(message) ? message : `${message}.`);
 
@@ -28,7 +45,7 @@ export function checkInquiry(
       errors[field] =
         'Enter the phone number with its area code (and country code outside the US).';
     } else {
-      errors[field] = sentence(issue.message);
+      errors[field] = sentence(messageOf(issue));
     }
   }
   return { ok: false, errors };

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { siteAccountLinks } from '../../lib/site-links';
 import { Hero } from './_components/hero';
 import { ClosingCta, HowItWorks, Integrations } from './_components/home-sections';
+import { IntegrationRequestButton } from './_components/integration-request';
 import { PeopleBand, PlatformOverview } from './_components/platform-sections';
 import { PlatformVision } from './_components/platform-vision';
 import { ToolStack } from './_components/tool-stack';
@@ -23,7 +24,7 @@ export default function HomePage() {
       <ToolStack />
       <PlatformVision />
       <HowItWorks signUpHref={signUp} />
-      <Integrations />
+      <Integrations request={<IntegrationRequestButton />} />
       <ClosingCta trialHref={trial} />
     </>
   );
