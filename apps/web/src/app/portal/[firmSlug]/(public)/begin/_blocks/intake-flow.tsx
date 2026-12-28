@@ -62,6 +62,7 @@ import {
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
+  resumeStep,
   issueKey,
   screenValues,
   type ScreenValue,
@@ -771,10 +772,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   const steps = definition.steps.filter((s) => shown.steps.has(s.key));
-  const [stepKey, setStepKey] = useState(() => {
-    const open = steps.find((s) => !draft.savedSteps.includes(s.key));
-    return (open ?? steps.at(-1))?.key ?? '';
-  });
+  const [stepKey, setStepKey] = useState(() =>
+    resumeStep(definition, steps, draft.savedSteps, values, uploads),
+  );
 
   // The cached draft is only what the page opened with: once the person leaves, drop it, so a
   // return within the cache's lifetime loads the saved answers instead of overwriting them.
