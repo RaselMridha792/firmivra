@@ -17,15 +17,18 @@ import {
 } from '@phosphor-icons/react';
 import { type ReactNode, useId, useRef, useState } from 'react';
 import { RowMenu } from '../../../../team/_components/row-menu';
+import { TemplatePicker } from '../../../../../../../components/template-picker';
 import { ClientPicker } from '../../../upload/_components/client-picker';
 import {
   CUSTOM,
   type DraftErrors,
   type DraftItem,
   itemKey,
+  MESSAGE_KINDS,
   MESSAGE_MAX,
   REMINDER_DAYS,
   type RequestDraft,
+  withMessage,
 } from './request-draft';
 
 export type Patch = (next: Partial<RequestDraft>) => void;
@@ -401,12 +404,12 @@ export function DocumentsSection({
   return (
     <Section
       title="3. Documents Requested"
-      subtitle="Select the documents you need. You can choose from a template or add custom items."
+      subtitle="Select the documents you need. You can choose from a checklist or add custom items."
       testId="documents-requested"
     >
       <div className="grid gap-3 md:grid-cols-2">
         <Select
-          label="Use a Template (Optional)"
+          label="Use a Checklist (Optional)"
           hideLabel
           value=""
           disabled={!templates?.length}
@@ -415,9 +418,9 @@ export function DocumentsSection({
             {
               value: '',
               label: !templates
-                ? 'Templates could not be loaded'
+                ? 'Checklists could not be loaded'
                 : templates.length
-                  ? 'Use a Template (Optional)'
+                  ? 'Use a Checklist (Optional)'
                   : 'No templates yet',
             },
             ...(templates ?? []).map((t) => ({
@@ -599,6 +602,31 @@ export function MessageSection({
         error={errors['subject']}
         onChange={(e) => onChange({ subject: e.target.value, subjectEdited: true })}
       />
+      {/* Templates Review 3 M06: the delivery message has its own templates, apart from the
+          checklist's. They are written to a client, so they are filled from the one chosen. */}
+      {draft.recipientKind === 'CLIENT' ? (
+        <div className="flex flex-wrap items-center gap-2" data-testid="message-template">
+          {draft.client ? (
+            <TemplatePicker
+              kind={MESSAGE_KINDS}
+              target="Message to Recipient"
+              channel="Message in the document request the client receives"
+              maxLength={MESSAGE_MAX}
+              context={{ clientId: draft.client.id }}
+              onPick={(t) => onChange(withMessage(t))}
+            />
+          ) : (
+            <span className="text-sm text-muted">
+              Choose the client first to use a message template.
+            </span>
+          )}
+          {draft.messageTemplate ? (
+            <span className="text-xs text-muted" data-testid="message-template-note">
+              From “{draft.messageTemplate.name}”. Edit it here; the template is not changed.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
           <label htmlFor="request-message" className="text-sm font-semibold text-heading">

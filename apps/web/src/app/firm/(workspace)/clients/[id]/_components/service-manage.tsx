@@ -5,6 +5,7 @@ import {
   type ClientService,
   type Engagement,
   type EngagementActivityAction,
+  roleCan,
   type TeamMember,
 } from '@firmivra/types';
 import { ActionMenu, Button, Input, Modal, Select, Textarea } from '@firmivra/ui';
@@ -13,6 +14,7 @@ import {
   CheckCircle,
   ClockCounterClockwise,
   DotsThree,
+  FileText,
   PauseCircle,
   PencilSimple,
   PlayCircle,
@@ -20,11 +22,13 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useFirm } from '../../../../../../components/firm-context';
 import { ServiceBillingDialog } from '../../../../../../components/service-billing-dialog';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useFirmZone, zonedDayKey } from '../../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../../lib/query';
+import { RequestTemplatesDialog } from '../../../documents/requests/_components/request-templates-dialog';
 import { TEAM } from '../../../../setup/_components/shared';
 import { dateText } from '../../_components/client-parts';
 
@@ -244,7 +248,7 @@ export function EnrollDialog({
   );
 }
 
-type Dialog = 'edit' | 'billing' | 'end' | 'complete' | 'reactivate' | 'history';
+type Dialog = 'request' | 'edit' | 'billing' | 'end' | 'complete' | 'reactivate' | 'history';
 
 /** A service row's actions; only for a row that is an engagement (an advisory workstream isn't). */
 export function ServiceRowActions({
@@ -265,6 +269,7 @@ export function ServiceRowActions({
   /** Opened from the row's package or staff link. */
   open?: { dialog: Dialog; onClosed: () => void };
 }) {
+  const { role } = useFirm();
   const [own, setOwn] = useState<Dialog>();
   const dialog = open?.dialog ?? own;
   const close = () => {
@@ -294,6 +299,10 @@ export function ServiceRowActions({
     ...(live
       ? [
           { label: 'Edit Details', icon: PencilSimple, onSelect: () => setOwn('edit') },
+          // Templates Review 3 M06: a request is for a service in progress.
+          ...(engagement.status === 'ACTIVE' && role && roleCan(role, 'DOCUMENTS', 'CREATE')
+            ? [{ label: 'Request Documents', icon: FileText, onSelect: () => setOwn('request') }]
+            : []),
           { label: 'Service & Billing', icon: PauseCircle, onSelect: () => setOwn('billing') },
           { label: 'Mark Completed', icon: CheckCircle, onSelect: () => setOwn('complete') },
           { label: 'End Service', icon: StopCircle, danger: true, onSelect: () => setOwn('end') },
@@ -319,6 +328,14 @@ export function ServiceRowActions({
         trigger={<DotsThree aria-hidden weight="bold" className="size-5 text-heading" />}
         sections={[{ items }]}
       />
+      {dialog === 'request' ? (
+        <RequestTemplatesDialog
+          clientId={clientId}
+          serviceId={engagement.id}
+          serviceName={name}
+          onClose={close}
+        />
+      ) : null}
       {dialog === 'edit' ? (
         <EditServiceDialog
           clientId={clientId}

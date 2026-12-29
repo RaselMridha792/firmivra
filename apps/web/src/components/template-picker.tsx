@@ -17,19 +17,26 @@ import { toPlainText } from './template-text';
 const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string }>> = {
   APPOINTMENT: { slug: 'appointment', noun: 'Appointment' },
   INVOICE_PAYMENT: { slug: 'invoice-payment', noun: 'Invoice & Payment' },
+  DOCUMENT_REQUEST: { slug: 'document-request', noun: 'Document Request' },
+  EMAIL: { slug: 'email', noun: 'Email' },
 };
 
 /** What the picker gives back: the template's words, and any field it could not fill. */
 export interface PickedTemplate {
   templateId: string;
   name: string;
+  /** The template's subject line, filled in; null for a kind that has none. */
+  subject: string | null;
   text: string;
   unresolved: string[];
 }
 
 interface TemplatePickerProps {
-  /** The one kind that fits here (Appointment for an appointment, Invoice & Payment for invoices). */
-  kind: MessageTemplateKind;
+  /**
+   * The kind that fits here (Appointment for an appointment, Invoice & Payment for invoices), or a
+   * few when more than one does (M06); the first is where a missing one is set up.
+   */
+  kind: MessageTemplateKind | readonly MessageTemplateKind[];
   /** The record and client its fields are filled from, when known. */
   context: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId'>;
   onPick: (picked: PickedTemplate) => void;
@@ -92,7 +99,7 @@ function PickerDialog({
   onClose,
   onPick,
 }: {
-  kind: MessageTemplateKind;
+  kind: TemplatePickerProps['kind'];
   context: TemplatePickerProps['context'];
   channel: string;
   maxLength: number;
@@ -101,19 +108,25 @@ function PickerDialog({
 }) {
   // R3-R03: the chosen template, filled, shown for review before it is used.
   const [review, setReview] = useState<{ id: string; name: string; rendered: RenderedTemplate }>();
-  const library = LIBRARY[kind];
-  const list = useApiQuery(['templates', 'picker', kind], () =>
-    api.templates.list({
-      tab: 'all',
-      kind,
-      status: 'ACTIVE',
-      sort: 'name',
-      direction: 'asc',
-      page: 1,
-      pageSize: 100,
-    }),
-  );
-  const items = list.data?.items ?? [];
+  const kinds: readonly MessageTemplateKind[] = typeof kind === 'string' ? [kind] : kind;
+  const library = kinds[0] ? LIBRARY[kinds[0]] : undefined;
+  const list = useApiQuery(['templates', 'picker', ...kinds], async () => {
+    const pages = await Promise.all(
+      kinds.map((k) =>
+        api.templates.list({
+          tab: 'all',
+          kind: k,
+          status: 'ACTIVE',
+          sort: 'name',
+          direction: 'asc',
+          page: 1,
+          pageSize: 100,
+        }),
+      ),
+    );
+    return pages.flatMap((p) => p.items);
+  });
+  const items = list.data ?? [];
   const forbidden = list.isError && errorCode(list.error) === 'FORBIDDEN';
   const setUp = library ? `/templates/library/${library.slug}` : '/templates';
 
@@ -140,6 +153,7 @@ function PickerDialog({
           onPick({
             templateId: review.id,
             name: review.name,
+            subject: review.rendered.subject,
             text,
             unresolved: review.rendered.unresolved,
           })
