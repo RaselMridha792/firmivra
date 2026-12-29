@@ -147,6 +147,7 @@ const USE_PURPOSE = {
   COMMUNICATION: 'Communication',
   MESSAGE: 'Message',
   AUTOMATION: 'Automation',
+  WORKFLOW: 'Workflow',
 } as const;
 
 /** Recent Uses: a readable module name, never a raw entity type or record id. */
@@ -154,6 +155,8 @@ const USED_IN_MODULE: Record<string, string> = {
   communication: 'Communications',
   outbound_message: 'Messages',
   message_thread: 'Messages',
+  bookkeeping_period: 'Bookkeeping',
+  task: 'Tasks',
 };
 const usedInName = (module: string) =>
   USED_IN_MODULE[module] ?? module.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());

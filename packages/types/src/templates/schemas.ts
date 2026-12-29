@@ -194,8 +194,8 @@ export const LinkedModuleTemplate = z.object({
 });
 export type LinkedModuleTemplate = z.infer<typeof LinkedModuleTemplate>;
 
-/** Templates Review Two Y04/Y09: what a use of a template was for. */
-export const TemplateUsePurpose = z.enum(['COMMUNICATION', 'MESSAGE', 'AUTOMATION']);
+/** Templates Review Two Y04/Y09 (and Review 3 M11, a workflow): what a use of a template was for. */
+export const TemplateUsePurpose = z.enum(['COMMUNICATION', 'MESSAGE', 'AUTOMATION', 'WORKFLOW']);
 export type TemplateUsePurpose = z.infer<typeof TemplateUsePurpose>;
 
 /** One use: the version that went out, for what, by whom (null: a background step) and when. */

@@ -522,6 +522,13 @@ export const cases: CaseModule['cases'] = {
     params: client,
     body: { kind: 'MONTH', periodStart: '2035-03-01', periodEnd: '2035-03-31' },
   },
+  // M11: the firm's own template, but an email one: found, then refused with a 409.
+  [`POST ${BASE}/clients/:id/workflows`]: {
+    params: client,
+    bodyIds: { templateId: 'tpl' },
+    body: { workflow: 'MONTHLY_CLOSE', steps: ['Fake step'], periodStart: '2036-03-01' },
+    expect: 409,
+  },
   [`GET ${BASE}/periods/:id`]: { params: periodId },
   [`PATCH ${BASE}/periods/:id`]: {
     params: periodId,

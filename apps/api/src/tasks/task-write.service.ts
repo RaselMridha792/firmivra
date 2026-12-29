@@ -393,8 +393,16 @@ export class TaskWriteService {
 
   // ---------- Create ----------
 
-  /** A new task; with `idempotencyKey`, a retry returns the task the first save made. */
-  async create(businessId: string, actor: ClientsActor, body: CreateBody): Promise<TaskDetail> {
+  /**
+   * A new task; with `idempotencyKey`, a retry returns the task the first save made.
+   * `after` runs in the same transaction as a new task, never on a retry that finds the first.
+   */
+  async create(
+    businessId: string,
+    actor: ClientsActor,
+    body: CreateBody,
+    after?: (tx: TxClient, taskId: string) => Promise<void>,
+  ): Promise<TaskDetail> {
     return keyedSave(
       this.database,
       businessId,
@@ -426,6 +434,7 @@ export class TaskWriteService {
             ...(body.templateId ? { templateId: body.templateId.toLowerCase() } : {}),
           },
         );
+        if (after) await after(tx, task.id);
         return task;
       },
       this.newTaskErrors(body),

@@ -52,8 +52,10 @@ describe('templateUse', () => {
     expect(templateUse(row('TAX_WORKFLOW'), true)).toEqual({
       reason: expect.stringMatching(/^Tax Returns cannot start from a template yet/) as string,
     });
+    // Review 3 M11: it starts on a client's Bookkeeping page.
     expect(templateUse(row('BOOKKEEPING'), true)).toEqual({
-      reason: expect.stringMatching(/^Bookkeeping cannot start from a template yet/) as string,
+      href: '/bookkeeping',
+      label: 'Open Bookkeeping',
     });
   });
 

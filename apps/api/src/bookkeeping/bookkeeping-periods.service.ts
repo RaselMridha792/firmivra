@@ -1,19 +1,20 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import type {
-  BookkeepingPeriod,
-  BookkeepingPeriodList,
-  BookkeepingPeriodsQuery,
-  BookkeepingReconciliation,
-  BookkeepingReconciliationItems,
-  BookkeepingReconciliationList,
-  ClearBookkeepingReconciliationItemsRequest,
-  CreateBookkeepingPeriodRequest,
-  CreateBookkeepingReconciliationRequest,
-  UpdateBookkeepingCloseItemRequest,
-  UpdateBookkeepingPeriodRequest,
-  UpdateBookkeepingReconciliationRequest,
-  SetBookkeepingReviewRequest,
+import {
+  closeItemsFromSteps,
+  type BookkeepingPeriod,
+  type BookkeepingPeriodList,
+  type BookkeepingPeriodsQuery,
+  type BookkeepingReconciliation,
+  type BookkeepingReconciliationItems,
+  type BookkeepingReconciliationList,
+  type ClearBookkeepingReconciliationItemsRequest,
+  type CreateBookkeepingPeriodRequest,
+  type CreateBookkeepingReconciliationRequest,
+  type UpdateBookkeepingCloseItemRequest,
+  type UpdateBookkeepingPeriodRequest,
+  type UpdateBookkeepingReconciliationRequest,
+  type SetBookkeepingReviewRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -287,6 +288,8 @@ export class BookkeepingPeriodsService {
     actor: BookkeepingActor,
     clientId: string,
     body: z.output<typeof CreateBookkeepingPeriodRequest>,
+    /** M11: the reviewed steps of a template, and what is saved with the period. */
+    from?: { steps: string[]; after: (tx: TxClient, periodId: string) => Promise<void> },
   ): Promise<BookkeepingPeriod> {
     const id = await inFirm(this.database, businessId, async (tx) => {
       const p = await lockProfile(tx, businessId, actor, clientId);
@@ -321,7 +324,9 @@ export class BookkeepingPeriodsService {
           throw errors.duplicate('This period already exists for the client');
         return mapBookkeepingDbError(e);
       }
-      const steps = closeChecklistOf(settings);
+      const steps = from
+        ? closeItemsFromSteps(from.steps, closeChecklistOf(settings))
+        : closeChecklistOf(settings);
       await tx.bookkeepingCloseItem.createMany({
         data: steps.map((s, position) => ({
           businessId,
@@ -350,6 +355,7 @@ export class BookkeepingPeriodsService {
         { type: 'bookkeeping_period', id: created.id },
         { clientId: p.engagement.clientId },
       );
+      if (from) await from.after(tx, created.id);
       return created.id;
     });
     return this.get(businessId, actor, id, false);
