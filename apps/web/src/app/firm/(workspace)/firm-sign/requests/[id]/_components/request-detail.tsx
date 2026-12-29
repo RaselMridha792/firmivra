@@ -11,10 +11,12 @@ import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
 import { EsignGate } from '../../../../../../../components/esign/esign-gate';
+import { filedFiles } from '../../../../../../../components/esign/filed-to';
 import { inPersonWhy } from '../../../../../../../components/esign/in-person-why';
 import { canCreate, isOwnerOrAdmin } from '../../../../../../../components/esign/esign-role';
 import { shortDate } from '../../../../../../../components/esign/format';
 import { StatusBadge } from '../../../../../../../components/esign/status-badge';
+import { OriginLink } from '../../../../../../../components/origin-link';
 import { PageState } from '../../../../../../../components/page-state';
 import { useFirmTimeZone } from '../../../../intake-forms/_components/expiry';
 import { useMe } from '../../../../../../../components/signed-in';
@@ -189,6 +191,7 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
     isOwnerOrAdmin(role) ||
     r.sender.userId === me.user.id ||
     r.allowedActions.some((a) => !APPROVER_ONLY.includes(a));
+  const filed = filedFiles(r);
   const rows: [string, string][] = [
     ['Engagement', r.engagement?.title ?? '–'],
     [r.status === 'DRAFT' ? 'Prepared by' : 'Sent by', r.sender.name],
@@ -221,6 +224,31 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
             )}
           </dd>
         </div>
+        {clientLink && r.client && filed.length > 0 && (
+          // FS-R32: the signed PDF and certificate as filed in the client's Documents.
+          <div className="contents">
+            <dt className="text-muted">Filed in Documents</dt>
+            <dd data-testid="request-filed" className="flex flex-col items-start gap-1">
+              {filed.map((f) => (
+                <OriginLink
+                  key={f.id}
+                  href={`/documents/${f.id}`}
+                  data-testid={f.testId}
+                  className="text-link hover:underline"
+                >
+                  {f.label}
+                </OriginLink>
+              ))}
+              <Link
+                href={`/clients/${r.client.id}/documents`}
+                data-testid="filed-client-documents"
+                className="text-link hover:underline"
+              >
+                {"All of the client's documents"}
+              </Link>
+            </dd>
+          </div>
+        )}
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
             <dt className="text-muted">{k}</dt>

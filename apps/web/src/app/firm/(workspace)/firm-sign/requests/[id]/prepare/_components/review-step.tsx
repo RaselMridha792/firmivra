@@ -12,6 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { filedPath } from '../../../../../../../../components/esign/filed-to';
 import { phone } from '../../../../../../../../components/esign/format';
 import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
@@ -152,6 +153,11 @@ export function ReviewStep({ r }: { r: EsignRequestDetail }) {
           data-testid="review-summary"
           className="grid gap-x-6 gap-y-2 text-sm md:grid-cols-[auto_1fr]"
         >
+          {/* FS-R32: the folder the signed copy goes to, before sending. */}
+          <dt className="text-muted">Signed copy goes to</dt>
+          <dd data-testid="review-filed-to" className="break-words text-text">
+            {filedPath(r) ?? 'Choose the client and the service above'}
+          </dd>
           <dt className="text-muted">Sender</dt>
           <dd className="text-text">{r.sender.name}</dd>
           <dt className="text-muted">Signing Order</dt>

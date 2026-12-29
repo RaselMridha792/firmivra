@@ -129,6 +129,25 @@ describe('Firm Sign signing on PostgreSQL', () => {
       expect([key, files[key]]).toEqual([key, expect.any(String)]);
       expect([key, files[key]]).toEqual([key, filed.request[key]]);
     }
+    // FS-R32: each filed file in the client's Documents names the request it came from.
+    const cabinet = await w.call(
+      'get',
+      `/api/v1/business/clients/${w.a.ids.client}/documents`,
+      w.a.people.staff,
+    );
+    expect(cabinet.status, JSON.stringify(cabinet.body)).toBe(200);
+    const cabinetItems = (
+      cabinet.body as { items: { id: string; esignRequestId?: string | null }[] }
+    ).items;
+    for (const docId of [filed.request.finalDocumentId, filed.request.certificateDocumentId]) {
+      expect(cabinetItems.find((x) => x.id === docId)?.esignRequestId).toBe(d.id);
+    }
+    const one = await w.call(
+      'get',
+      `/api/v1/business/documents/${filed.request.finalDocumentId}`,
+      w.a.people.staff,
+    );
+    expect((one.body as { esignRequestId?: string }).esignRequestId).toBe(d.id);
     // A portal client gets the copy in their Signature center, not by a copy link.
     expect(filed.copies).toBe(0);
     // A second run finds nothing due.
