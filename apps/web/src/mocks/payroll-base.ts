@@ -20,6 +20,7 @@ import {
   type MemberRef,
 } from '@firmivra/types';
 import { mockMe } from './appointments';
+import { mockLeadTimes } from './lead-times';
 import { teamFixtures } from './team';
 import { registerServiceEngagement } from './service-engagements';
 
@@ -176,6 +177,8 @@ export interface Store {
     defaultAssignee: MemberRef | null;
     reminderDaysBefore: number;
     submitDaysBefore: number;
+    /** Compliance Review 3 P18: kept for the tab, as Compliance reads it too. */
+    processingLeadBusinessDays: number;
     staleAfterHours: number;
     updatedAt: string | null;
   };
@@ -518,6 +521,7 @@ export function seedStore(empty: boolean): Store {
       defaultAssignee: null,
       reminderDaysBefore: 3,
       submitDaysBefore: 2,
+      processingLeadBusinessDays: mockLeadTimes().payrollDays,
       staleAfterHours: 48,
       updatedAt: null,
     },

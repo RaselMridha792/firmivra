@@ -7,6 +7,7 @@ import {
   ComplianceCalendarEntryInput,
   type ComplianceCalendarRow,
   ComplianceCalendarsQuery,
+  type ComplianceClientRef,
   type ComplianceClient,
   type ComplianceDeadline,
   type ComplianceDiffEntry,
@@ -21,6 +22,7 @@ import {
   CreateComplianceRecurrenceRequest,
   DismissSuggestionRequest,
   GenerateSuggestionsRequest,
+  type GenerateSuggestionsResult,
   ImportComplianceCalendarRequest,
   parseInput,
   PreviewRecurrenceRequest,
@@ -46,6 +48,7 @@ import {
   plus,
   today,
   uuid,
+  fiscalFactsOf,
 } from './compliance-base';
 
 /** The library half of the Compliance mock: calendars, recurrences, rules, suggestions, logs, settings. */
@@ -193,6 +196,50 @@ function calendarAt(
 }
 
 type Library = Pick<Store, 'calendars' | 'recurrences' | 'rules' | 'suggestions' | 'logs'>;
+
+const dayWords = (iso: string) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+/** R08: as the API's fiscalDueDate and fiscalReason, for the mock clients. */
+export function mockFiscalDue(
+  rule: { monthsAfterYearEnd: number; day: number },
+  effectiveYear: number,
+  client: ComplianceClientRef,
+) {
+  const saved = fiscalFactsOf(client.id);
+  const month = saved.fiscalYearEndMonth;
+  const basis =
+    month !== null
+      ? ('FISCAL_YEAR' as const)
+      : client.accountType === 'INDIVIDUAL'
+        ? ('CALENDAR_FALLBACK' as const)
+        : ('UNKNOWN' as const);
+  const endMonth = month ?? 12;
+  const endDay = month !== null ? (saved.fiscalYearEndDay ?? 31) : 31;
+  const last = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const at = (y: number, m: number, d: number) =>
+    `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d, last(y, m))).padStart(2, '0')}`;
+  // The due date falls in the calendar's year; the year-end is that many whole years before.
+  const offset = endMonth - 1 + rule.monthsAfterYearEnd;
+  const dueOn = at(effectiveYear, (offset % 12) + 1, rule.day);
+  const yearEnd = at(effectiveYear - Math.floor(offset / 12), endMonth, endDay);
+  const reason =
+    basis === 'FISCAL_YEAR'
+      ? `fiscal year-end ${dayWords(yearEnd)} (saved on the client), due ${dayWords(dueOn)}`
+      : basis === 'CALENDAR_FALLBACK'
+        ? `calendar-year fallback: no fiscal year-end saved, so the year ending ${dayWords(yearEnd)} is used, due ${dayWords(dueOn)}`
+        : `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayWords(dueOn)} is shown until one is saved`;
+  return { dueOn, yearEnd, basis, reason };
+}
+
+/** Closed by a later run of its rule, not dismissed by a person. */
+const closedByRule = (s: Store['suggestions'][number]) =>
+  s.decision === 'DISMISSED' && !s.decidedBy;
 
 export function seedLibrary(empty: boolean): Library {
   if (empty) return { calendars: [], recurrences: [], rules: [], suggestions: [], logs: [] };
@@ -410,6 +457,23 @@ export function seedLibrary(empty: boolean): Library {
       createdAt: nowIso(),
       updatedAt: nowIso(),
     },
+    // Compliance Review 3, R09: a rule that needs last year's liability.
+    {
+      id: uuid('7a00', 3),
+      name: 'Estimated tax: prior-year liability',
+      target: { kind: 'CALENDAR_ENTRY', id: entryId(5), name: 'Estimated Tax Q3' },
+      outcome: 'SUGGEST',
+      entityTypes: [],
+      states: [],
+      services: [],
+      excludeStatuses: [],
+      priorYearLiabilityOverCents: 100_000,
+      criteria: { liabilityTaxYear: y - 1 },
+      active: true,
+      version: 1,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    },
   ];
   const sug = (
     n: number,
@@ -451,6 +515,17 @@ export function seedLibrary(empty: boolean): Library {
       30,
       'NEEDS_REVIEW',
       'The entity type is missing on the client.',
+    ),
+    // Compliance Review 3, R09: a 2024-only liability for a rule that needs 2025, on a date
+    // already gone: Needs review, the original date kept, shown as Past Due.
+    sug(
+      4,
+      5,
+      2,
+      'Estimated Tax Q3',
+      -20,
+      'NEEDS_REVIEW',
+      `Rule "Estimated tax: prior-year liability" v1: the client's prior-year liability is for ${y - 2}; this rule needs the ${y - 1} liability`,
     ),
   ];
   const logs = (
@@ -971,7 +1046,6 @@ export function createLibraryMock(ctx: Context) {
         const rows = store.recurrences
           .filter(
             (r) =>
-              r.status !== 'ARCHIVED' &&
               (!q.status || r.status === q.status) &&
               (q.templates === undefined || r.isTemplate === q.templates) &&
               (!q.type || r.type === q.type) &&
@@ -1122,7 +1196,7 @@ export function createLibraryMock(ctx: Context) {
     archiveRecurrence: (recurrenceId) =>
       run(() => {
         const r = recurrence(recurrenceId);
-        if (r.status === 'ACTIVE')
+        if (r.status === 'ACTIVE' && !r.isTemplate)
           throw fail(409, 'RECURRENCE_STATE', 'End or pause it before archiving.');
         r.status = 'ARCHIVED';
         return nextOf(r);
@@ -1219,7 +1293,84 @@ export function createLibraryMock(ctx: Context) {
         const input = parseInput(GenerateSuggestionsRequest, body);
         const r = rule(input.ruleId);
         if (!r.active) throw fail(409, 'RULE_INACTIVE', 'Turn the rule on before generating.');
+        // Compliance Review 3, R08: a formula entry asked for with no date counts from each
+        // client's saved fiscal year-end (fiscalFactsOf), as the API does.
+        const formula =
+          !input.dueOn && r.target.kind === 'CALENDAR_ENTRY'
+            ? store.calendars
+                .flatMap((cal) => cal.entries.map((e) => ({ e, year: cal.effectiveYear })))
+                .find((x) => x.e.id === r.target.id && x.e.ruleKind === 'FORMULA' && x.e.rule)
+            : undefined;
+        if (formula) {
+          const items: GenerateSuggestionsResult['items'] = [];
+          let suggested = 0;
+          let needsReview = 0;
+          let decided = 0;
+          for (const c of clientsFor(r)) {
+            const f = mockFiscalDue(formula.e.rule!, formula.year, c);
+            const review = f.basis === 'UNKNOWN';
+            // As the API: a review whose date was calculated is decided again from the client's
+            // record as it is now; any other record is left alone.
+            const earlier = store.suggestions.filter(
+              (s) => s.client.id === c.id && s.rule.id === r.id && !closedByRule(s),
+            );
+            const waiting = earlier.filter(
+              (s) => s.decision === 'NEEDS_REVIEW' && s.reason.includes('fiscal year-end unknown'),
+            );
+            if (earlier.length > waiting.length || (review && waiting.length > 0)) {
+              decided += 1;
+              continue;
+            }
+            for (const s of waiting) {
+              s.decision = 'DISMISSED';
+              s.decidedAt = nowIso();
+              s.reason = `Replaced: the due date is now ${dayWords(f.dueOn)}`;
+            }
+            store.suggestions = store.suggestions.filter(
+              (s) =>
+                !(
+                  s.client.id === c.id &&
+                  s.rule.id === r.id &&
+                  s.dueOn === f.dueOn &&
+                  closedByRule(s)
+                ),
+            );
+            store.suggestions.push({
+              id: id('8b00'),
+              client: c,
+              rule: { id: r.id, name: r.name, version: r.version },
+              name: r.target.name,
+              dueOn: f.dueOn,
+              decision: review ? 'NEEDS_REVIEW' : 'SUGGESTED',
+              reason: `Rule "${r.name}" v${r.version} applies; ${f.reason}`,
+              deadlineId: null,
+              decidedBy: null,
+              decidedAt: null,
+              createdAt: nowIso(),
+            });
+            items.push({
+              client: c,
+              dueOn: f.dueOn,
+              decision: review ? 'NEEDS_REVIEW' : 'SUGGESTED',
+              fiscalYearEnd: f.yearEnd,
+              basis: f.basis,
+            });
+            if (review) needsReview += 1;
+            else suggested += 1;
+          }
+          log('GENERATE', 'SUCCESS', `Generated ${items.length} suggestions from “${r.name}”.`);
+          return {
+            ruleId: r.id,
+            dueOn: null,
+            suggested,
+            needsReview,
+            applied: 0,
+            alreadyDecided: decided,
+            items,
+          };
+        }
         const dueOn = input.dueOn ?? plus(today(), 30);
+        const items: GenerateSuggestionsResult['items'] = [];
         let suggested = 0;
         let needsReview = 0;
         let decided = 0;
@@ -1246,6 +1397,13 @@ export function createLibraryMock(ctx: Context) {
             decidedAt: null,
             createdAt: nowIso(),
           });
+          items.push({
+            client: c,
+            dueOn,
+            decision: review ? 'NEEDS_REVIEW' : 'SUGGESTED',
+            fiscalYearEnd: null,
+            basis: null,
+          });
           if (review) needsReview += 1;
           else suggested += 1;
         }
@@ -1254,7 +1412,15 @@ export function createLibraryMock(ctx: Context) {
           'SUCCESS',
           `Generated ${suggested + needsReview} suggestions from “${r.name}”.`,
         );
-        return { ruleId: r.id, dueOn, suggested, needsReview, applied: 0, alreadyDecided: decided };
+        return {
+          ruleId: r.id,
+          dueOn,
+          suggested,
+          needsReview,
+          applied: 0,
+          alreadyDecided: decided,
+          items,
+        };
       }),
     confirmSuggestion: (suggestionId, body = {}) =>
       run(() => {
@@ -1263,6 +1429,21 @@ export function createLibraryMock(ctx: Context) {
         if (!s) throw fail(404, 'NOT_FOUND', 'That suggestion was not found.');
         if (s.decision !== 'SUGGESTED' && s.decision !== 'NEEDS_REVIEW') {
           throw fail(409, 'SUGGESTION_STATE', 'This suggestion is already decided.');
+        }
+        // As the API: the calendar-year date of a review is refused once the year-end is saved.
+        const target = store.rules.find((x) => x.id === s.rule.id)?.target;
+        const from = store.calendars
+          .flatMap((cal) => cal.entries.map((e) => ({ e, year: cal.effectiveYear })))
+          .find((x) => x.e.id === target?.id && x.e.rule);
+        if (from?.e.rule && s.reason.includes('fiscal year-end unknown')) {
+          const now = mockFiscalDue(from.e.rule, from.year, s.client);
+          if (now.basis === 'FISCAL_YEAR' && now.dueOn !== s.dueOn) {
+            throw fail(
+              409,
+              'SUGGESTION_OUTDATED',
+              'The fiscal year-end was saved after this suggestion was made.',
+            );
+          }
         }
         const d = blankDeadline(id('2d00'), s.client, {
           name: s.name,
@@ -1280,7 +1461,7 @@ export function createLibraryMock(ctx: Context) {
         s.deadlineId = d.id;
         s.decidedBy = mockMe;
         s.decidedAt = nowIso();
-        return fresh(d, store.settings);
+        return fresh(d, store.settings, store.recurrences);
       }),
     dismissSuggestion: (suggestionId, body) =>
       run(() => {

@@ -3,6 +3,7 @@
 import type {
   IntegrationConnectionDetail,
   IntegrationSyncRun,
+  IntegrationSyncRunDetail,
   IntegrationSyncRunStatus,
 } from '@firmivra/types';
 import { Badge, Button, Card, Drawer, HelpTip, Pagination, Select } from '@firmivra/ui';
@@ -14,24 +15,28 @@ import {
   WarningCircle,
   type Icon,
 } from '@phosphor-icons/react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../../../../../lib/api';
-import { useApiQuery } from '../../../../../../../lib/query';
+import { errorMessage } from '../../../../../../../lib/errors';
+import { useApiMutation } from '../../../../../../../lib/query';
 import {
   EmptyLine,
   FIRM_COMPANY_LABEL,
   formatDate,
   hasClientCompanies,
+  INTEGRATION_ERROR_TEXTS,
   ranAt,
   shortTime,
+  syncBlockedReason,
 } from '../../_components/manage-integration-shared';
 import { integrationError, ManageShell, Notice } from '../../_components/manage-shell';
 
 /**
  * Sync History (the spec: result, time, record count and status of every run; a failed run opens
  * useful error details). Filters by result, object and who started it; `?status=FAILED` opens it
- * filtered (Troubleshooting links here). A run opens its detail with the provider's guidance.
+ * filtered (Troubleshooting links here). A run opens its detail with the provider's guidance and,
+ * when records failed, Retry failed records (Integrations Review 3 R11).
  */
 
 const PAGE_SIZE = 20;
@@ -304,6 +309,8 @@ function History({
           integrationId={integrationId}
           runId={runId}
           company={company}
+          detail={detail}
+          onOpenRun={setRunId}
           onClose={() => setRunId(null)}
         />
       ) : null}
@@ -315,18 +322,50 @@ function RunDrawer({
   integrationId,
   runId,
   company,
+  detail,
+  onOpenRun,
   onClose,
 }: {
   integrationId: string;
   runId: string;
   /** R06: whose books the run updates, for an accounting provider; else null. */
   company: string | null;
+  detail: IntegrationConnectionDetail | null;
+  onOpenRun: (runId: string) => void;
   onClose: () => void;
 }) {
-  const query = useApiQuery(['integrations', 'run', integrationId, runId], () =>
-    api.integrations.run(integrationId, runId),
-  );
+  const client = useQueryClient();
+  const query = useQuery({
+    queryKey: ['integrations', 'run', integrationId, runId],
+    queryFn: () => api.integrations.run(integrationId, runId),
+    // A run that is still going is followed until it finishes.
+    refetchInterval: ({ state }) => (state.data && unfinished(state.data) ? 2_000 : false),
+  });
   const run = query.data;
+  const retry = useApiMutation((id: string) => api.integrations.retryFailed(integrationId, id), {
+    invalidate: ['integrations'],
+    // The retry is a run of its own: show its progress and result.
+    onSuccess: (started) => onOpenRun(started.id),
+  });
+  // The button turns off a moment after a click: a double click still sends one retry.
+  const sendingRef = useRef(false);
+  const retryRun = (id: string) => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    retry.mutate(id, {
+      onSettled: () => {
+        sendingRef.current = false;
+      },
+    });
+  };
+  const isRetry = !!run?.retryOfRunId || retry.data?.id === runId;
+  // Once the retry shown here finishes, the list behind it and the connection's status follow.
+  const finishedRetry = retry.data?.id === runId && !!run && !unfinished(run);
+  useEffect(() => {
+    if (!finishedRetry) return;
+    void client.invalidateQueries({ queryKey: ['integrations', 'history', integrationId] });
+    void client.invalidateQueries({ queryKey: ['integrations', 'connection', integrationId] });
+  }, [client, finishedRetry, integrationId]);
   return (
     <Drawer
       open
@@ -343,6 +382,7 @@ function RunDrawer({
       ) : (
         <div data-testid="run-detail" className="flex flex-col gap-4 text-sm">
           <RunStatus status={run.status} />
+          {isRetry ? <RetryResult run={run} /> : null}
           <dl className="grid grid-cols-2 gap-3">
             {[
               ...(company ? [['Company', company]] : []),
@@ -375,8 +415,123 @@ function RunDrawer({
               </ol>
             </div>
           ) : null}
+          {run.failedCount ? (
+            <FailedRecords
+              run={run}
+              detail={detail}
+              busy={retry.isPending}
+              error={retry.isError && retry.variables === run.id ? retry.error : null}
+              onRetry={() => retryRun(run.id)}
+            />
+          ) : null}
         </div>
       )}
     </Drawer>
+  );
+}
+
+const unfinished = (run: IntegrationSyncRun) => run.status === 'QUEUED' || run.status === 'RUNNING';
+const recordsText = (count: number) => `${count} ${count === 1 ? 'record' : 'records'}`;
+
+/** R11: what a retry did, in one line. */
+function RetryResult({ run }: { run: IntegrationSyncRunDetail }) {
+  const sent = run.recordCount - run.failedCount;
+  const [tone, text] = unfinished(run)
+    ? ['bg-info-soft text-info', 'Retrying the failed records of the earlier run…']
+    : run.status === 'FAILED'
+      ? [
+          'bg-danger-soft text-danger',
+          'The retry did not go through. The failed records are still waiting: retry them from the earlier run.',
+        ]
+      : run.failedCount === 0
+        ? ['bg-success-soft text-success', `Retry finished: ${recordsText(sent)} synced.`]
+        : [
+            'bg-warning-soft text-warning',
+            `Retry finished: ${sent} of ${recordsText(run.recordCount)} synced, ${run.failedCount} failed again.`,
+          ];
+  return (
+    <p role="status" data-testid="retry-result" className={`rounded-control px-3 py-2 ${tone}`}>
+      {text}
+    </p>
+  );
+}
+
+/**
+ * Integrations Review 3 (R11): why records failed, and Retry failed records, which sends only
+ * those again. Where that is not possible, it says why.
+ */
+function FailedRecords({
+  run,
+  detail,
+  busy,
+  error,
+  onRetry,
+}: {
+  run: IntegrationSyncRunDetail;
+  detail: IntegrationConnectionDetail | null;
+  busy: boolean;
+  error: Error | null;
+  onRetry: () => void;
+}) {
+  const provider = detail?.provider.name ?? 'This provider';
+  const available = run.retry?.state === 'AVAILABLE';
+  const blocked =
+    syncBlockedReason(detail?.status) ??
+    (detail?.syncing ? 'A sync is running. Wait for it to finish, then retry.' : null);
+  const note = !run.retry
+    ? null
+    : {
+        AVAILABLE: `Sends only the ${recordsText(run.retry.records)} that failed. Records that already synced are not sent again.`,
+        DONE: 'Every failed record of this run was retried or has synced since.',
+        NOT_SUPPORTED: `${provider} can't retry failed records on their own yet.`,
+        NOT_LISTED:
+          "This run kept no list of its failed records, so they can't be retried on their own.",
+        RECONNECTED:
+          "The integration was reconnected after this run, so its records can't be retried on their own. Use Sync Now instead.",
+      }[run.retry.state];
+  return (
+    <section aria-labelledby="failed-records" data-testid="failed-records">
+      <h3 id="failed-records" className="font-semibold text-heading">
+        Failed records
+      </h3>
+      {run.failures.length ? (
+        <ul className="mt-1 divide-y divide-divider">
+          {run.failures.map((failure) => (
+            <li key={failure.message} className="flex justify-between gap-3 py-1.5">
+              <span className="text-text">{failure.message}</span>
+              <span className="font-medium text-heading">{failure.count}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {note ? <p className="mt-2 text-muted">{note}</p> : null}
+      {available && detail?.canManage ? (
+        <div className="mt-3 flex flex-col items-start gap-2">
+          <Button
+            disabled={busy || !!blocked}
+            aria-describedby={blocked ? 'retry-blocked' : undefined}
+            onClick={onRetry}
+          >
+            {busy ? 'Retrying…' : 'Retry failed records'}
+          </Button>
+          {blocked ? (
+            <p id="retry-blocked" className="text-muted">
+              {blocked}
+            </p>
+          ) : null}
+        </div>
+      ) : available && detail ? (
+        <p className="mt-2 text-muted">Only someone who can manage integrations can retry them.</p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="mt-2 text-danger">
+          {errorMessage(error, {
+            ...INTEGRATION_ERROR_TEXTS,
+            NOT_SUPPORTED: `${provider} can't retry failed records on their own yet.`,
+            INVALID_CONFIGURATION: `${run.entityLabel} is switched off for this connection. Switch it on in Sync Settings first.`,
+          })}
+        </p>
+      ) : null}
+    </section>
   );
 }

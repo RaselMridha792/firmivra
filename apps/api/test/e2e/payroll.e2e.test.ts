@@ -3144,6 +3144,7 @@ describe('settings', () => {
       defaultAssignee: null,
       reminderDaysBefore: 3,
       submitDaysBefore: 2,
+      processingLeadBusinessDays: 0,
       staleAfterHours: 48,
       updatedAt: null,
     });

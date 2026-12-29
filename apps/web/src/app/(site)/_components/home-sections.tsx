@@ -2,6 +2,7 @@ import { ArrowRight, ArrowUpRight } from '@phosphor-icons/react/dist/ssr';
 import Image, { type StaticImageData } from 'next/image';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { ScheduleDemoButton } from './schedule-demo';
 import adp from './art/integrations/adp.svg';
 import googleCalendar from './art/integrations/google-calendar.png';
 import gusto from './art/integrations/gusto.svg';
@@ -168,6 +169,9 @@ export function ClosingCta({ trialHref }: { trialHref: string }) {
           >
             View Plans &amp; Pricing <ArrowUpRight size={16} weight="bold" aria-hidden />
           </Link>
+          <ScheduleDemoButton className="inline-flex min-h-11 items-center justify-between gap-3 rounded-xl border border-white/60 px-5 text-sm font-bold text-white hover:bg-white/10 focus-visible:outline-white">
+            Schedule a Demo <ArrowUpRight size={16} weight="bold" aria-hidden />
+          </ScheduleDemoButton>
         </div>
       </div>
     </section>

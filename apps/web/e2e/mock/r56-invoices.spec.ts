@@ -77,7 +77,9 @@ test('Create Invoice: a two-line draft, then send it', async ({ page }) => {
   await page.getByRole('button', { name: 'Save Draft' }).click();
   await expect(page.getByTestId('invoice-detail')).toContainText('Draft');
   await expect(page.getByTestId('invoice-balance')).toHaveText('$500.00');
-  await page.getByRole('button', { name: 'Send Invoice' }).click();
+  // Invoices Review 3 R08: Send to Client asks first.
+  await page.getByRole('button', { name: 'Send to Client' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Send to Client' }).click();
   await expect(page.getByTestId('invoice-detail')).toContainText('Sent');
 });
 
@@ -268,6 +270,8 @@ test('Row menu by status: Resend and Copy Payment Link while unpaid, Send Receip
   );
   await menuOf('INV-2026-0098');
   await page.getByRole('menuitem', { name: 'Resend Invoice' }).click();
+  // Invoices Review 3 R07: the last send is shown first; the dialog's own button sends.
+  await page.getByRole('dialog').getByRole('button', { name: 'Resend' }).click();
   await expect(page.getByText('INV-2026-0098 sent to the client again.')).toBeVisible();
 
   // Paid: no resend or link; the receipt and the refund are on the invoice's Payments.
