@@ -857,7 +857,12 @@ describe('R13: every promo state is named and the choice is kept', () => {
     const notStarted = await quote(pkg.id, { promoCode: codes.NOT_STARTED });
     expect(notStarted.promo).toMatchObject({
       timeZone,
-      promotion: { startsAt: soon.toISOString(), endsAt: null },
+      promotion: {
+        startsAt: soon.toISOString(),
+        endsAt: null,
+        // The day in the firm's zone, not in UTC.
+        startsOn: new Intl.DateTimeFormat('en-CA', { timeZone }).format(soon),
+      },
     });
     expect(errorOf(await place(pkg.id, { promoCode: codes.NOT_STARTED }))?.message).toContain(
       `it starts on ${inZone(soon)}`,
