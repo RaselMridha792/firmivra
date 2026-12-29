@@ -5,6 +5,7 @@ import { Badge, Button, Card, Modal } from '@firmivra/ui';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { LinkDownload, planPdfName } from '../../../../../../../components/link-download';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -60,7 +61,16 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
             {p.targetYear} · Version {p.version} · Delivered {dayText(p.deliveredAt)}
           </p>
         </div>
-        <Badge tone={PLAN_STATE_TONE[p.state]}>{MY_ADVISORY_PLAN_STATE_LABELS[p.state]}</Badge>
+        <div className="flex flex-col items-end gap-1">
+          <Badge tone={PLAN_STATE_TONE[p.state]}>{MY_ADVISORY_PLAN_STATE_LABELS[p.state]}</Badge>
+          {/* BA-07: this version as a PDF, the same words as here. */}
+          <LinkDownload
+            label="Download PDF"
+            name={`${p.name}, version ${p.version}, as a PDF`}
+            fileName={planPdfName(p.name, p.version)}
+            fetchLink={() => api.myAdvisory(slug).planPdf(p.id)}
+          />
+        </div>
       </header>
       {notice ? (
         <p

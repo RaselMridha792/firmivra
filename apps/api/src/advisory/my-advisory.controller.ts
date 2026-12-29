@@ -48,6 +48,16 @@ export class MyAdvisoryController {
     return this.mine.plan(caller(auth, tenant), id);
   }
 
+  /** BA-07: the plan version the client reads, as a PDF behind a 5-minute link. */
+  @Get('plans/:id/pdf')
+  planPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(AdvisoryPlanId)) id: string,
+  ): Promise<DownloadLink> {
+    return this.mine.planPdf(caller(auth, tenant), id);
+  }
+
   /** B10: approve the exact version awaiting the client's approval. */
   @Post('plans/:id/approve')
   @HttpCode(200)

@@ -31,6 +31,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDeferredValue, useState } from 'react';
+import { LinkDownload, planPdfName } from '../../../../../components/link-download';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { ErrorLine, useMembers } from './ba-dialogs';
@@ -525,6 +526,13 @@ export function VersionsDialog({ plan, onClose }: { plan: AdvisoryPlanRow; onClo
                 >
                   {open === v.versionNo ? 'Hide Snapshot' : 'View Snapshot'}
                 </Button>
+                {/* BA-07: the version as the PDF the client gets. */}
+                <LinkDownload
+                  label="Download PDF"
+                  name={`Version ${v.versionNo} as a PDF`}
+                  fileName={planPdfName(plan.name, v.versionNo)}
+                  fetchLink={() => api.advisory.versionPdf(plan.id, v.versionNo)}
+                />
                 {v.deliveredAt ? (
                   <Badge tone="purple">
                     Sent {dayText(v.deliveredAt)} ·{' '}

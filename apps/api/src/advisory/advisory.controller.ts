@@ -481,6 +481,18 @@ export class AdvisoryController {
     return this.plans.version(w.businessId, w.tenant, w.userId, id, version);
   }
 
+  /** BA-07: the version as the PDF the client gets, behind a 5-minute link. */
+  @Get('plans/:id/versions/:version/pdf')
+  versionPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('version', versionPipe) version: number,
+  ): Promise<DownloadLink> {
+    const w = who(auth, tenant);
+    return this.plans.versionPdf(w.businessId, w.tenant, w.userId, id, version);
+  }
+
   // ----- Financial analysis -----
 
   @Get('financials')

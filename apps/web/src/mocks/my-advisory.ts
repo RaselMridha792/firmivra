@@ -294,6 +294,17 @@ export function createMyAdvisoryMock(options: { enrolled?: boolean } = {}): MyAd
       if (!p) throw notFound();
       return copy(p);
     },
+    // BA-07, as the API: the plan version the client reads, as a PDF (another plan is 404).
+    planPdf: async (id) => {
+      await mockDelay();
+      const planId = parseInput(AdvisoryPlanId, id);
+      const p = options.enrolled === false ? undefined : all().plans.find((x) => x.id === planId);
+      if (!p) throw notFound();
+      return {
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock PDF: ${p.name}, version ${p.version}`)}`,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+    },
     // B28, as the API: only a resource sent as a PDF downloads (404 otherwise).
     resourcePdf: async (key) => {
       await mockDelay();

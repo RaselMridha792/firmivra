@@ -9,7 +9,7 @@ const NAVY = rgb(0.06, 0.13, 0.33);
 const GREY = rgb(0.4, 0.42, 0.47);
 
 /** The standard fonts draw WinAnsi only: anything else becomes "?" rather than failing. */
-const winAnsi = (s: string) =>
+export const winAnsi = (s: string) =>
   s
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"')
@@ -18,7 +18,7 @@ const winAnsi = (s: string) =>
     .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
 
 /** `text` broken into lines of at most `width` points. */
-function lines(text: string, font: PDFFont, size: number, width: number): string[] {
+export function lines(text: string, font: PDFFont, size: number, width: number): string[] {
   const out: string[] = [];
   let line = '';
   for (const word of winAnsi(text).split(/\s+/).filter(Boolean)) {

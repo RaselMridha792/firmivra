@@ -263,6 +263,12 @@ export function createAdvisoryClient(request: ApiRequest) {
       request(AdvisoryPlanDetail, `${plan(id)}/restore`, post()),
     versions: async (id: string): Promise<AdvisoryVersionList['items']> =>
       (await request(AdvisoryVersionList, `${plan(id)}/versions`)).items,
+    /** BA-07: the version as the PDF the client gets (a 5-minute link). Audited. */
+    versionPdf: async (id: string, version: number): Promise<DownloadLink> =>
+      request(
+        DownloadLink,
+        `${plan(id)}/versions/${parseInput(AdvisoryVersionNumber, version)}/pdf`,
+      ),
     version: async (id: string, version: number): Promise<AdvisoryVersionDetail> =>
       request(
         AdvisoryVersionDetail,

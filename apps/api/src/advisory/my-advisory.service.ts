@@ -1,8 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
-  AdvisoryArea,
   ApproveMyAdvisoryPlanRequest,
   DownloadLink,
   MyAdvisory,
@@ -21,30 +19,14 @@ import { visible } from '../storage/my-documents.service.js';
 import { day, memberNames, notFound } from '../workspaces/common.js';
 import { advErrors, DISCLAIMER, todayIn } from './advisory.common.js';
 import { AdvisoryResourcesService } from './advisory-resources.service.js';
+import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
 import { renderResourcePdf } from './resource-pdf.js';
 
-/** What a version keeps (advisory-plans.service.ts `Content`), as the client may read it. */
-interface Kept {
-  planName?: string;
-  targetYear?: number;
-  profile?: { businessName?: unknown };
-  strategy?: { summary?: unknown; areas?: unknown };
-  goals?: { title: string; area: string | null; targetDate: string | null; status: string }[];
-  recommendations?: {
-    title: string;
-    rationale: string | null;
-    impactLabel: string | null;
-    status: string;
-    clientVisible?: boolean;
-  }[];
-  workstreams?: { serviceName: string; status: string }[];
-  disclaimer?: string;
-}
+type Kept = KeptPlan;
 
 /** A plan in staff hands (a revision being prepared), as the client's view words it. */
 const PREPARING: readonly string[] = ['DRAFT', 'IN_REVIEW'];
 const OPEN_ACTION: readonly string[] = ['NOT_STARTED', 'IN_PROGRESS'];
-const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
 
 const advisorySelect = {
   id: true,
@@ -322,42 +304,9 @@ export class MyAdvisoryService {
       return { advisoryClientId: found.advisory.id, version };
     });
     const { version } = out;
-    const kept = version.content as Kept;
-    const areas = Array.isArray(kept.strategy?.areas)
-      ? (kept.strategy.areas as { area?: unknown; objective?: unknown }[])
-      : [];
     const view: MyAdvisoryPlan = {
       ...this.planRow(version),
-      businessName: text(kept.profile?.businessName),
-      summary: text(kept.strategy?.summary),
-      // An area's own notes are the firm's: only the area and its objective.
-      focusAreas: areas.flatMap((a) =>
-        typeof a.area === 'string' && typeof a.objective === 'string'
-          ? [{ area: a.area as AdvisoryArea, objective: a.objective }]
-          : [],
-      ),
-      goals: (kept.goals ?? []).map((g) => ({
-        title: g.title,
-        area: g.area,
-        targetDate: g.targetDate,
-        status: g.status as MyAdvisoryPlan['goals'][number]['status'],
-      })),
-      // Only the recommendations the version kept as shown to the client.
-      recommendations: (kept.recommendations ?? [])
-        .filter((r) => r.clientVisible === true)
-        .map((r) => ({
-          title: r.title,
-          rationale: r.rationale,
-          impactLabel: r.impactLabel,
-          status: r.status as MyAdvisoryPlan['recommendations'][number]['status'],
-        })),
-      services: (kept.workstreams ?? [])
-        .filter((w) => w.status !== 'DECLINED')
-        .map((w) => ({
-          name: w.serviceName,
-          status: w.status as MyAdvisoryPlan['services'][number]['status'],
-        })),
-      disclaimer: kept.disclaimer ?? DISCLAIMER,
+      ...clientContent(version.content as Kept),
       // B10: while the plan waits, the version delivered is the one sent for approval (the firm
       // can neither finalize nor send another until the client answers or it is withdrawn).
       can: { approve: version.plan.status === 'AWAITING_CLIENT_APPROVAL' },
@@ -370,6 +319,59 @@ export class MyAdvisoryService {
       );
     }
     return view;
+  }
+
+  /**
+   * BA-07: the version of the plan the client can read (the newest delivered) as a PDF, behind a
+   * 5-minute link: the same words as the portal's view. A plan the client can't see is 404.
+   * Audited.
+   */
+  async planPdf(caller: PortalCaller, id: string): Promise<DownloadLink> {
+    const { businessId } = caller;
+    const found = await this.inFirm(businessId, async (tx) => {
+      const mine = await this.mine(tx, caller);
+      if (!mine) throw notFound();
+      const version = (await this.delivered(tx, businessId, mine.advisory.id)).find(
+        (v) => v.planId === id,
+      );
+      if (!version) throw notFound();
+      const firm = await tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { name: true },
+      });
+      const zone = await firmTimeZone(tx, businessId);
+      return { advisoryClientId: mine.advisory.id, version, firm: firm.name, zone };
+    });
+    const { version, zone } = found;
+    const { clientApprovedAt, clientApprovedVersion } = version.plan;
+    const content = clientContent(version.content as Kept);
+    const bytes = await renderPlanPdf({
+      firmName: found.firm,
+      content,
+      version: version.versionNo,
+      deliveredOn: todayIn(zone, version.deliveredAt!),
+      approvedOn:
+        clientApprovedAt && clientApprovedVersion === version.versionNo
+          ? todayIn(zone, clientApprovedAt)
+          : null,
+    });
+    const link = await pdfLink(
+      this.files,
+      businessId,
+      bytes,
+      `${planFileName(content.name, version.versionNo)}.pdf`,
+    );
+    await this.audit.log(
+      'advisory_plan.downloaded',
+      { type: 'advisory_plan', id },
+      {
+        advisoryClientId: found.advisoryClientId,
+        version: version.versionNo,
+        format: 'PDF',
+        by: 'CLIENT',
+      },
+    );
+    return link;
   }
 
   /**
@@ -473,30 +475,13 @@ export class MyAdvisoryService {
       sentOn: found.sentOn,
       disclaimer: DISCLAIMER,
     });
-    const file = `tenant/${businessId}/reports/advisory-resource-${randomUUID()}.pdf`;
-    let url: string;
-    try {
-      await this.files.put(file, bytes, 'application/pdf');
-      url = await this.files.presignDownload({
-        key: file,
-        fileName: `${key}.pdf`,
-        contentType: 'application/pdf',
-      });
-    } catch {
-      throw new HttpException(
-        {
-          code: 'FILE_STORE_UNAVAILABLE',
-          message: 'The file could not be saved. Try again shortly.',
-        },
-        HttpStatus.SERVICE_UNAVAILABLE,
-      );
-    }
+    const link = await pdfLink(this.files, businessId, bytes, `${key}.pdf`, 'advisory-resource');
     await this.audit.log(
       'advisory_resource.downloaded',
       { type: 'advisory_client', id: found.advisoryClientId },
       { advisoryClientId: found.advisoryClientId, resourceKey: key, format: 'PDF', by: 'CLIENT' },
     );
-    return { url, expiresAt: new Date(Date.now() + 300_000).toISOString() };
+    return link;
   }
 
   /**

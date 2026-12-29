@@ -210,6 +210,8 @@ export function createMyAdvisoryClient(request: ApiRequest, firmSlug: string) {
         `${plan(id)}/approve`,
         post(parseInput(ApproveMyAdvisoryPlanRequest, body)),
       ),
+    /** BA-07: the plan version the client reads, as a PDF (a 5-minute link). Audited. */
+    planPdf: (id: string): Promise<DownloadLink> => request(DownloadLink, `${plan(id)}/pdf`),
     resourcePdf: (key: string): Promise<MyAdvisoryResourcePdf> =>
       request(
         MyAdvisoryResourcePdf,

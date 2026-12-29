@@ -2350,6 +2350,16 @@ export function createAdvisoryMock({
         if (!v) throw notFound();
         return canViewFinancials ? v : { ...v, financials: null };
       }),
+    // BA-07, as the API: the version as the PDF the client gets.
+    versionPdf: (planId, versionNo) =>
+      run(() => {
+        const p = findPlan(planId);
+        if (!p.versions.some((x) => x.versionNo === versionNo)) throw notFound();
+        return {
+          url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock PDF: ${p.name}, version ${versionNo}`)}`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        };
+      }),
 
     // ----- Financial analysis -----
     financials: (q = {}) =>

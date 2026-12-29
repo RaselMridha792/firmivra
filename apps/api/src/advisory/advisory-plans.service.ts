@@ -6,6 +6,7 @@ import type {
   AdvisoryPlanPage,
   AdvisoryVersionDetail,
   AdvisoryVersionRow,
+  DownloadLink,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -15,6 +16,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
 import { day, memberNames, memberRef, notFound, sentFields } from '../workspaces/common.js';
 import { type AdvisoryCtx, AdvisoryReadService, clientInclude } from './advisory-read.service.js';
 import type {
@@ -33,7 +35,9 @@ import {
   effectiveGoalStatus,
   iso,
   mergeDocument,
+  todayIn,
 } from './advisory.common.js';
+import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -150,6 +154,7 @@ export class AdvisoryPlansService {
     private readonly audit: AuditService,
     private readonly messages: MessagesService,
     @Inject(ENV) private readonly env: Env,
+    @Inject(REPORT_FILES) private readonly files: ReportFiles,
   ) {}
 
   private run<T>(
@@ -1070,5 +1075,59 @@ export class AdvisoryPlansService {
       { advisoryClientId: out.advisoryClientId, version: versionNo },
     );
     return out.detail;
+  }
+
+  /**
+   * BA-07: a version as the PDF the client gets (the portal's words of it: no area notes, figures
+   * or staff-only recommendations), behind a 5-minute link. Whoever reads the plan downloads it.
+   * Audited.
+   */
+  async versionPdf(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    versionNo: number,
+  ): Promise<DownloadLink> {
+    const out = await this.run(businessId, tenant, userId, async (ctx) => {
+      const p = await this.load(ctx, id);
+      const r = await ctx.tx.advisoryPlanVersion.findFirst({
+        where: { businessId, planId: id, versionNo },
+        select: { content: true, deliveredAt: true },
+      });
+      if (!r) throw notFound();
+      const plan = await ctx.tx.advisoryPlan.findFirstOrThrow({
+        where: { businessId, id },
+        select: { clientApprovedAt: true, clientApprovedVersion: true },
+      });
+      const firm = await ctx.tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { name: true },
+      });
+      const content = clientContent(r.content as KeptPlan);
+      const bytes = await renderPlanPdf({
+        firmName: firm.name,
+        content,
+        version: versionNo,
+        deliveredOn: r.deliveredAt ? todayIn(ctx.timezone, r.deliveredAt) : null,
+        approvedOn:
+          plan.clientApprovedAt && plan.clientApprovedVersion === versionNo
+            ? todayIn(ctx.timezone, plan.clientApprovedAt)
+            : null,
+      });
+      return { advisoryClientId: p.advisoryClientId, bytes, name: content.name };
+    });
+    const link = await pdfLink(
+      this.files,
+      businessId,
+      out.bytes,
+      `${planFileName(out.name, versionNo)}.pdf`,
+    );
+    await this.audit.log(
+      'advisory_plan.downloaded',
+      { type: 'advisory_plan', id },
+      { advisoryClientId: out.advisoryClientId, version: versionNo, format: 'PDF', by: 'STAFF' },
+    );
+    return link;
   }
 }
