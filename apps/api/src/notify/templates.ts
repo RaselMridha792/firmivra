@@ -866,6 +866,24 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       (firm) => `Missed appointment with ${firm}`,
     ),
 
+  // Reports Review 3 row 02: a scheduled report is ready (its name and dates; the link signs in).
+  'report.scheduled': (d, b, o) => ({
+    channel: 'email',
+    subject: `Report ready: ${required(d, 'title')}`,
+    blocks: [
+      hello(d),
+      text(`A scheduled report is ready at ${b.name}.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Report', required(d, 'title')],
+          ['Dates', `${calendarDate(required(d, 'from'))} to ${calendarDate(required(d, 'to'))}`],
+        ],
+      },
+      button('Open the report', link(d, 'link', o)),
+    ],
+  }),
+
   // Tax Planning Review 2 (Project Deadlines): a member's reminder, never the description.
   // Tasks T-D12: a task assigned to the member is coming due (its title and due date only).
   'task.reminder': (d, b, o) => ({

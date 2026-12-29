@@ -125,6 +125,13 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     timeZone: 'America/Chicago',
     link,
   },
+  'report.scheduled': {
+    name: 'Fake Member',
+    title: 'Fake monthly report',
+    from: '2026-11-01',
+    to: '2026-11-30',
+    link: 'https://app.example.test/reports/runs/00000000-0000-4000-8000-000000000000',
+  },
   'task.reminder': {
     name: 'Fake Member',
     title: 'Fake task',

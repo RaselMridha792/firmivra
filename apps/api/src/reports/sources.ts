@@ -1,12 +1,20 @@
 import type { TxClient } from '@firmivra/db';
 import {
+  BookkeepingStatus,
+  BookkeepingSyncStatus,
   ClientStatus,
+  CommunicationChannel,
+  ComplianceDisplayStatus,
+  DeadlineType,
+  EngagementStatus,
   InvoiceStatus,
   LeadSource,
   LeadStatus,
   MembershipRole,
   MembershipStatus,
   PaymentStatus,
+  PayrollRunStatus,
+  ReportCadence,
   type ReportCategory,
   type ReportDataSource,
   type ReportField,
@@ -16,6 +24,18 @@ import {
   TaxPlanStatus,
   TaxReturnStatus,
 } from '@firmivra/types';
+import { readSettings } from '../bookkeeping/bookkeeping-status.service.js';
+import { providerLabel, syncStatusOf } from '../bookkeeping/bookkeeping.shared.js';
+import { DEFAULT_SETTINGS } from '../compliance/compliance.mappers.js';
+import {
+  dateSelect,
+  daysBetween,
+  displayStatusOf,
+  effectiveDue,
+  OPEN_STATUSES,
+  parseDay,
+} from '../compliance/compliance.shared.js';
+import { providerLabel as payrollProviderLabel } from '../payroll/payroll.shared.js';
 import { categoryOf, planInclude } from '../tax-planning/plan-read.service.js';
 import { planTotals } from '../tax-planning/tax-planning.common.js';
 import { LIVE_TASK, liveClient } from '../tasks/task-common.js';
@@ -64,6 +84,21 @@ export interface SourceDef {
   restricted: boolean;
   /** The breakdown chart's field when the report has no grouping (else the first status field). */
   breakdownBy?: string;
+  /** The money field a report leads with when it shows it: its first card, chart and breakdown. */
+  measure?: string;
+  /** What the report's figures are, said under its title. */
+  basis?: string;
+  /**
+   * Percent fields that are a share of the rows: the yes/no (1 or 0) number field each counts. Worked
+   * out for a group, the total and the card, never added up.
+   */
+  rates?: Readonly<Record<string, string>>;
+  /** What its rows are called on the count card, when the label is not that ("Deadlines"). */
+  rowsLabel?: string;
+  /** What a field counts, said under the title of a report that shows it. */
+  fieldBasis?: Readonly<Record<string, string>>;
+  /** Status fields whose options are in order (aging): sorted and drawn that way, not by letter. */
+  ordered?: readonly string[];
   load(ctx: LoadContext): Promise<Row[]>;
 }
 
@@ -132,6 +167,17 @@ export const MONEY_BASIS: Readonly<Record<string, string>> = {
   'invoices_payments.tax': 'Invoiced: the tax on the invoices issued in the range.',
   'invoices_payments.total':
     'Invoiced: the invoices issued in the range, by invoice date, paid or not, tax included.',
+  'receivables.balanceDue':
+    'Still owed today: the invoice total, tax included, less the payments received on it.',
+  'receivables.originalTotal':
+    'The unpaid invoices as billed, before any discount, tax included. Less discount and paid, it is the balance due.',
+  'receivables.discount': 'Discounts given on the unpaid invoices, taken off once.',
+  'receivables.total': 'The full amount of the unpaid invoices, after any discount, tax included.',
+  'receivables.paid': 'Payments received so far on the unpaid invoices, online or recorded.',
+  'payroll_runs.grossPay': 'Confirmed gross pay of the submitted runs paid in the range.',
+  'payroll_runs.netPay': 'Confirmed net pay of the submitted runs paid in the range.',
+  'payroll_runs.totalCost':
+    'Confirmed gross pay plus employer taxes and benefits, of the submitted runs paid in the range.',
   'payments_received.amount':
     'Collected: payments received in the range, by paid date, including any tax they paid; tips are apart.',
   'payments_received.tip': 'Collected: tips paid with payments received in the range.',
@@ -283,6 +329,126 @@ const invoices: SourceDef = {
         },
         links: [link('INVOICE', r.id), link('CLIENT', r.clientId)],
       };
+    });
+  },
+};
+
+// ---------- Receivables (AR Aging, Reports Review 3 R04) ----------
+
+/** The aging buckets, in order. The words are the values, so a filter, a cell and a file agree. */
+export const AGING_BUCKETS = [
+  'Current',
+  '1-30 days',
+  '31-60 days',
+  '61-90 days',
+  '91+ days',
+] as const;
+
+/** Whole days past the due date; 0 on the day itself, before it, or with no due date. */
+export const daysPastDue = (dueOn: string | null, today: string): number =>
+  dueOn && dueOn < today ? Math.round((Date.parse(today) - Date.parse(dueOn)) / 86_400_000) : 0;
+
+/** An invoice's bucket by its due date, never its invoice date: not yet due is Current. */
+export function agingBucketOf(dueOn: string | null, today: string): (typeof AGING_BUCKETS)[number] {
+  const days = daysPastDue(dueOn, today);
+  if (days === 0) return 'Current';
+  if (days <= 30) return '1-30 days';
+  if (days <= 60) return '31-60 days';
+  if (days <= 90) return '61-90 days';
+  return '91+ days';
+}
+
+/**
+ * The open invoices with money still owed, as they stand today: what is owed does not depend on
+ * when it was invoiced, so there is no date to range by. Paid is the invoice's own formula
+ * (app_invoice_paid_cents): succeeded and later refunded payments, and recorded ones not voided.
+ */
+const receivables: SourceDef = {
+  key: 'receivables',
+  category: 'FINANCIAL',
+  label: 'Unpaid Invoices',
+  description: 'Open invoices with a balance due today, aged from their due date.',
+  dateField: null,
+  defaultColumns: ['number', 'client', 'dueOn', 'agingBucket', 'total', 'paid', 'balanceDue'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: true,
+  breakdownBy: 'agingBucket',
+  measure: 'balanceDue',
+  ordered: ['agingBucket'],
+  basis:
+    'All unpaid balances as of today, aged from each invoice’s due date. Not yet due, or with no due date, is Current.',
+  fields: [
+    field('number', 'Invoice Number', 'TEXT', { locked: true, groupable: false }),
+    field('client', 'Client', 'TEXT'),
+    field('agingBucket', 'Aging Bucket', 'STATUS', { options: AGING_BUCKETS }),
+    // R-N02: original less discount less paid is the balance; `total` already has the discount off.
+    field('originalTotal', 'Original Invoice Total', 'MONEY'),
+    field('discount', 'Discount', 'MONEY'),
+    field('balanceDue', 'Balance Due', 'MONEY'),
+    field('total', 'Invoice Total', 'MONEY'),
+    field('paid', 'Amount Paid', 'MONEY'),
+    field('dueOn', 'Due Date', 'DATE', { groupable: false }),
+    field('daysOverdue', 'Days Overdue', 'NUMBER', { aggregatable: false }),
+    field('issuedOn', 'Invoice Date', 'DATE', { groupable: false }),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const today = localDay(new Date(), c.timezone)!;
+    const rows = await c.tx.invoice.findMany({
+      where: {
+        businessId: c.businessId,
+        status: 'OPEN',
+        ...(c.reachOnly ? { client: { assignedUserId: c.actor.userId } } : {}),
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        number: true,
+        discountCents: true,
+        totalCents: true,
+        issuedAt: true,
+        dueOn: true,
+        assignedUserId: true,
+        clientId: true,
+        client: { select: { displayName: true } },
+        payments: {
+          where: { status: { in: ['SUCCEEDED', 'REFUNDED'] } },
+          select: { amountCents: true },
+        },
+        offlinePayments: { where: { voidedAt: null }, select: { amountCents: true } },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.assignedUserId),
+    );
+    return rows.flatMap((r) => {
+      const paid = [...r.payments, ...r.offlinePayments].reduce((n, p) => n + p.amountCents, 0);
+      const balanceDue = r.totalCents - paid;
+      if (balanceDue <= 0) return [];
+      const dueOn = r.dueOn?.toISOString().slice(0, 10) ?? null;
+      return [
+        {
+          id: r.id,
+          cells: {
+            number: r.number,
+            client: r.client.displayName,
+            agingBucket: agingBucketOf(dueOn, today),
+            originalTotal: r.totalCents + r.discountCents,
+            discount: r.discountCents,
+            balanceDue,
+            total: r.totalCents,
+            paid,
+            dueOn,
+            daysOverdue: daysPastDue(dueOn, today) || null,
+            issuedOn: localDay(r.issuedAt, c.timezone),
+            assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
+          },
+          links: [link('INVOICE', r.id), link('CLIENT', r.clientId)],
+        },
+      ];
     });
   },
 };
@@ -627,6 +793,20 @@ const taxPlans: SourceDef = {
 
 // ---------- Tasks (team productivity) ----------
 
+/**
+ * Task Age (Reports Review 3 R-N02), in the firm's whole days: it starts the day the task is created
+ * (0 that day) and stops the day it is completed; an open one runs to today. When a task was
+ * canceled is not recorded, so a canceled one has none.
+ */
+export function taskAge(
+  t: { status: string; createdOn: string; completedOn: string | null },
+  today: string,
+): number | null {
+  const end = t.status === 'OPEN' ? today : t.status === 'DONE' ? t.completedOn : null;
+  if (!end) return null;
+  return Math.max(0, Math.round((Date.parse(end) - Date.parse(t.createdOn)) / 86_400_000));
+}
+
 const tasks: SourceDef = {
   key: 'tasks',
   category: 'TEAM_PRODUCTIVITY',
@@ -637,6 +817,10 @@ const tasks: SourceDef = {
   supportsComparison: true,
   supportsTaxToggle: false,
   restricted: true,
+  fieldBasis: {
+    taskAge:
+      'Task Age is whole days from the day a task is created: to today while it is open, or to the day it is completed. A reopened task counts from its creation again; a canceled task has no age.',
+  },
   fields: [
     field('title', 'Task', 'TEXT', { locked: true, groupable: false }),
     field('client', 'Client', 'TEXT'),
@@ -647,6 +831,7 @@ const tasks: SourceDef = {
     field('dueOn', 'Due Date', 'DATE', { groupable: false }),
     field('completedOn', 'Completed', 'DATE', { groupable: false }),
     field('overdue', 'Overdue', 'BOOLEAN'),
+    field('taskAge', 'Task Age (days)', 'NUMBER', { aggregatable: false }),
   ],
   async load(c) {
     const today = localDay(new Date(), c.timezone)!;
@@ -679,6 +864,8 @@ const tasks: SourceDef = {
     );
     return rows.map((r) => {
       const due = r.dueOn?.toISOString().slice(0, 10) ?? null;
+      const createdOn = localDay(r.createdAt, c.timezone)!;
+      const completedOn = localDay(r.completedAt, c.timezone);
       return {
         id: r.id,
         cells: {
@@ -687,10 +874,11 @@ const tasks: SourceDef = {
           status: r.status,
           priority: r.priority,
           assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
-          createdOn: localDay(r.createdAt, c.timezone),
+          createdOn,
           dueOn: due,
-          completedOn: localDay(r.completedAt, c.timezone),
+          completedOn,
           overdue: !!due && due < today && r.status !== 'DONE' && r.status !== 'CANCELLED',
+          taskAge: taskAge({ status: r.status, createdOn, completedOn }, today),
         },
         links: [link('TASK', r.id), link('CLIENT', liveClient(r.clientId))],
       };
@@ -789,13 +977,608 @@ const team: SourceDef = {
   },
 };
 
+// ---------- Compliance & Deadlines ----------
+
+/**
+ * Reports Review 3 R-N02: the firm's deadlines, with the status and the effective date the
+ * Compliance module shows. A list as of today, not ranged: the ranges end today, and most deadlines
+ * are still to come (the effective due date is a field to filter on). Archived ones, and those of
+ * archived clients, are left out, as Compliance leaves them out.
+ */
+const deadlines: SourceDef = {
+  key: 'compliance_deadlines',
+  category: 'TAX',
+  label: 'Compliance & Deadlines',
+  rowsLabel: 'Deadlines',
+  description: 'Every deadline with its status and effective due date.',
+  basis:
+    'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date (an official date on a weekend or holiday moves to the next business day).',
+  dateField: null,
+  defaultColumns: ['deadline', 'client', 'type', 'status', 'effectiveDue', 'assignedTo'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'status',
+  fields: [
+    field('deadline', 'Deadline', 'TEXT', { locked: true, groupable: false }),
+    field('client', 'Client', 'TEXT'),
+    field('type', 'Type', 'STATUS', { options: DeadlineType.options }),
+    field('status', 'Status', 'STATUS', { options: ComplianceDisplayStatus.options }),
+    field('effectiveDue', 'Effective Due Date', 'DATE', { groupable: false }),
+    field('daysLeft', 'Days Left', 'NUMBER', { aggregatable: false }),
+    field('dueOn', 'Due Date', 'DATE', { groupable: false }),
+    field('extendedDueOn', 'Extended Due Date', 'DATE', { groupable: false }),
+    field('extensionFiledOn', 'Extension Filed', 'DATE', { groupable: false }),
+    field('paymentDueOn', 'Payment Due Date', 'DATE', { groupable: false }),
+    field('completedOn', 'Completed', 'DATE', { groupable: false }),
+    field('agency', 'Agency', 'TEXT'),
+    field('relatedForm', 'Form', 'TEXT'),
+    field('taxYear', 'Tax Year', 'NUMBER', { aggregatable: false, groupable: true }),
+    field('priority', 'Priority', 'STATUS', { options: TaskPriority.options }),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const today = parseDay(localDay(new Date(), c.timezone)!);
+    const settings = await c.tx.complianceSettings.findUnique({
+      where: { businessId: c.businessId },
+      select: { dueSoonDays: true },
+    });
+    const dueSoonDays = settings?.dueSoonDays ?? DEFAULT_SETTINGS.dueSoonDays;
+    const rows = await c.tx.complianceDeadline.findMany({
+      where: {
+        businessId: c.businessId,
+        archivedAt: null,
+        client: {
+          archivedAt: null,
+          ...(c.reachOnly ? { assignedUserId: c.actor.userId } : {}),
+        },
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        clientId: true,
+        name: true,
+        type: true,
+        status: true,
+        // What the date a deadline is judged by comes from, as in Compliance.
+        ...dateSelect,
+        extensionFiledOn: true,
+        paymentDueOn: true,
+        completedAt: true,
+        agency: true,
+        relatedForm: true,
+        taxYear: true,
+        priority: true,
+        assignedUserId: true,
+        client: { select: { displayName: true } },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.assignedUserId),
+    );
+    const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
+    return rows.map((r) => ({
+      id: r.id,
+      cells: {
+        deadline: r.name,
+        client: r.client.displayName,
+        type: r.type,
+        status: displayStatusOf(r, today, dueSoonDays),
+        effectiveDue: day(effectiveDue(r)),
+        // Below zero is overdue; a closed deadline has no days left.
+        daysLeft: (OPEN_STATUSES as readonly string[]).includes(r.status)
+          ? daysBetween(today, effectiveDue(r))
+          : null,
+        dueOn: day(r.dueOn),
+        extendedDueOn: day(r.extendedDueOn),
+        extensionFiledOn: day(r.extensionFiledOn),
+        paymentDueOn: day(r.paymentDueOn),
+        completedOn: localDay(r.completedAt, c.timezone),
+        agency: r.agency,
+        relatedForm: r.relatedForm,
+        taxYear: r.taxYear,
+        priority: r.priority,
+        assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
+      },
+      links: [link('DEADLINE', r.id), link('CLIENT', r.clientId)],
+    }));
+  },
+};
+
+// ---------- Client retention, lifecycle and services ----------
+
+/** A client's stage is their status, in the order the work goes, or Archived. Nothing is derived. */
+export const LIFECYCLE_STAGES = [...ClientStatus.options, 'ARCHIVED'] as const;
+
+/** Still a client today: not archived, and not set Inactive. On Hold is still a client. */
+export const isRetained = (stage: string) => stage !== 'ARCHIVED' && stage !== 'INACTIVE';
+
+const clientLifeFields: ReportField[] = [
+  field('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+  field('cohort', 'Joined Month', 'TEXT'),
+  field('joinedOn', 'Joined', 'DATE', { groupable: false }),
+  field('stage', 'Lifecycle Stage', 'STATUS', { options: LIFECYCLE_STAGES }),
+  field('stageSince', 'In Stage Since', 'DATE', { groupable: false }),
+  field('accountType', 'Client Type', 'STATUS', { options: ['INDIVIDUAL', 'BUSINESS'] }),
+  field('assignedTo', 'Assigned To', 'TEXT'),
+  field('retained', 'Retained', 'NUMBER'),
+  field('left', 'Left', 'NUMBER'),
+  field('retentionRate', 'Retention Rate', 'PERCENT', { sortable: false, filterable: false }),
+];
+
+/** One row a client, archived ones too; `ranged` loads only those who joined in the range. */
+async function loadClientLife(c: LoadContext, ranged: boolean): Promise<Row[]> {
+  const joined = windowOf(c.from, c.to);
+  const where = {
+    businessId: c.businessId,
+    ...(c.reachOnly ? { assignedUserId: c.actor.userId } : {}),
+    ...(ranged ? { OR: [{ clientSince: joined }, { clientSince: null, createdAt: joined }] } : {}),
+  };
+  const rows = await c.tx.client.findMany({
+    where,
+    take: MAX_ROWS + 1,
+    select: {
+      id: true,
+      displayName: true,
+      accountType: true,
+      status: true,
+      assignedUserId: true,
+      clientSince: true,
+      createdAt: true,
+      archivedAt: true,
+    },
+  });
+  // The newest status change of each; a client from before the history was kept has none.
+  const changes = await c.tx.clientStatusHistory.findMany({
+    where: { businessId: c.businessId, client: where },
+    orderBy: [{ clientId: 'asc' }, { seq: 'desc' }],
+    distinct: ['clientId'],
+    select: { clientId: true, changedAt: true },
+  });
+  const changedAt = new Map(changes.map((h) => [h.clientId, h.changedAt]));
+  const names = await memberNames(
+    c.tx,
+    c.businessId,
+    rows.map((r) => r.assignedUserId),
+  );
+  return rows.map((r) => {
+    const joinedOn =
+      r.clientSince?.toISOString().slice(0, 10) ?? localDay(r.createdAt, c.timezone)!;
+    const stage = r.archivedAt ? 'ARCHIVED' : r.status;
+    const retained = isRetained(stage);
+    return {
+      id: r.id,
+      cells: {
+        client: r.displayName,
+        cohort: joinedOn.slice(0, 7),
+        joinedOn,
+        stage,
+        stageSince: localDay(r.archivedAt ?? changedAt.get(r.id), c.timezone),
+        accountType: r.accountType,
+        assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
+        retained: retained ? 1 : 0,
+        left: retained ? 0 : 1,
+        // A share of a group: one client has none.
+        retentionRate: null,
+      },
+      links: [link('CLIENT', r.id)],
+    };
+  });
+}
+
+/** Reports Review 3 R04, Item 11: retention by the month clients joined. */
+const clientRetention: SourceDef = {
+  key: 'client_retention',
+  category: 'CLIENT',
+  label: 'Client Retention',
+  rowsLabel: 'Clients Joined',
+  description: 'Clients by the month they joined, and how many are still clients today.',
+  basis:
+    'Clients who joined in the range, by the month they joined: Client Since, or the day they were added when it is blank. Retained means still a client today: not archived and not Inactive. Archived clients are counted as left.',
+  dateField: 'joinedOn',
+  defaultColumns: ['client', 'joinedOn', 'stage', 'retained', 'left'],
+  supportsComparison: true,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'stage',
+  ordered: ['stage'],
+  rates: { retentionRate: 'retained' },
+  fields: clientLifeFields,
+  load: (c) => loadClientLife(c, true),
+};
+
+/** Reports Review 3 R04, Item 11: where every client stands today. */
+const clientLifecycle: SourceDef = {
+  key: 'client_lifecycle',
+  category: 'CLIENT',
+  label: 'Client Lifecycle',
+  rowsLabel: 'Clients',
+  description: 'Every client at the stage they are in today, and since when.',
+  basis:
+    'Every client as of today, archived ones too. The stage is the client’s own status today, or Archived. It is not limited to a date range.',
+  dateField: null,
+  defaultColumns: ['client', 'stage', 'stageSince', 'joinedOn', 'assignedTo'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'stage',
+  ordered: ['stage'],
+  rates: { retentionRate: 'retained' },
+  fields: clientLifeFields,
+  load: (c) => loadClientLife(c, false),
+};
+
+/** Which of a client's engagements of one service speaks for it: the one that is most current. */
+const SERVICE_STATUS_ORDER = ['ACTIVE', 'PENDING', 'COMPLETED', 'CANCELLED'] as const;
+
+/** Reports Review 3 R04, Item 11: one row a client and service, however many engagements it has. */
+const clientServices: SourceDef = {
+  key: 'client_services',
+  category: 'CLIENT',
+  label: 'Client Services',
+  description: 'Each client’s services, with their status and when they were added.',
+  basis:
+    'Clients who have each service as of today. A client with two services counts once in each, so the total can be more than your number of clients. Archived clients are left out.',
+  dateField: null,
+  defaultColumns: ['client', 'service', 'serviceStatus', 'addedOn', 'assignedTo'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'service',
+  fields: [
+    field('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+    field('service', 'Service', 'TEXT'),
+    field('serviceStatus', 'Service Status', 'STATUS', { options: EngagementStatus.options }),
+    field('addedOn', 'Service Added', 'DATE', { groupable: false }),
+    field('clientStatus', 'Client Status', 'STATUS', { options: ClientStatus.options }),
+    field('accountType', 'Client Type', 'STATUS', { options: ['INDIVIDUAL', 'BUSINESS'] }),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const rows = await c.tx.engagement.findMany({
+      where: {
+        businessId: c.businessId,
+        client: {
+          archivedAt: null,
+          ...(c.reachOnly ? { assignedUserId: c.actor.userId } : {}),
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        clientId: true,
+        status: true,
+        createdAt: true,
+        service: { select: { name: true } },
+        client: {
+          select: { displayName: true, status: true, accountType: true, assignedUserId: true },
+        },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.client.assignedUserId),
+    );
+    const place = (s: string) => (SERVICE_STATUS_ORDER as readonly string[]).indexOf(s);
+    // The first added gives the date; the most current gives the status.
+    const byService = new Map<string, Row>();
+    for (const r of rows) {
+      const key = JSON.stringify([r.clientId, r.service.name]);
+      const seen = byService.get(key);
+      if (seen) {
+        if (place(r.status) < place(String(seen.cells.serviceStatus)))
+          seen.cells.serviceStatus = r.status;
+        continue;
+      }
+      byService.set(key, {
+        id: r.id,
+        cells: {
+          client: r.client.displayName,
+          service: r.service.name,
+          serviceStatus: r.status,
+          addedOn: localDay(r.createdAt, c.timezone),
+          clientStatus: r.client.status,
+          accountType: r.client.accountType,
+          assignedTo: r.client.assignedUserId ? (names.get(r.client.assignedUserId) ?? null) : null,
+        },
+        links: [link('CLIENT', r.clientId)],
+      });
+    }
+    // Past the most rows a report loads, the engagements themselves say so.
+    return rows.length > MAX_ROWS
+      ? rows.map((r) => ({ id: r.id, cells: {}, links: [] }))
+      : [...byService.values()];
+  },
+};
+
+// ---------- Bookkeeping ----------
+
+/**
+ * Reports Review 3 R03: the firm's bookkeeping clients as the Bookkeeping module lists them, as of
+ * today. Software and sync are "Not connected" for a client with no connection, never made up.
+ */
+const bookkeeping: SourceDef = {
+  key: 'bookkeeping_clients',
+  category: 'BOOKKEEPING',
+  label: 'Bookkeeping Clients',
+  description: 'Bookkeeping clients with their status, accounting software, sync and next report.',
+  basis: 'Bookkeeping clients as of today, as the Bookkeeping page lists them.',
+  dateField: null,
+  defaultColumns: ['client', 'status', 'software', 'syncStatus', 'lastSyncOn', 'nextReportDueOn'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'status',
+  fields: [
+    field('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+    field('status', 'Status', 'STATUS', { options: BookkeepingStatus.options }),
+    field('software', 'Accounting Software', 'TEXT'),
+    field('syncStatus', 'Sync Status', 'STATUS', { options: BookkeepingSyncStatus.options }),
+    field('lastSyncOn', 'Last Synced', 'DATE', { groupable: false }),
+    field('plan', 'Plan', 'TEXT'),
+    field('cadence', 'Report Cadence', 'STATUS', { options: ReportCadence.options }),
+    field('nextReportDueOn', 'Next Report Due', 'DATE', { groupable: false }),
+    field('paused', 'Paused', 'BOOLEAN'),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const { staleSyncHours } = await readSettings(c.tx, c.businessId);
+    const rows = await c.tx.bookkeepingProfile.findMany({
+      where: {
+        businessId: c.businessId,
+        archivedAt: null,
+        ...(c.reachOnly ? { engagement: { client: { assignedUserId: c.actor.userId } } } : {}),
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        status: true,
+        cadence: true,
+        nextReportDueOn: true,
+        pausedAt: true,
+        engagement: {
+          select: {
+            clientId: true,
+            package: true,
+            assignedUserId: true,
+            client: { select: { displayName: true } },
+            bookkeepingConnections: {
+              where: { status: { not: 'DISCONNECTED' } },
+              orderBy: { connectedAt: 'desc' },
+              select: { provider: true, status: true, lastSuccessfulSyncAt: true },
+            },
+          },
+        },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.engagement.assignedUserId),
+    );
+    const now = new Date();
+    return rows.map((r) => {
+      const e = r.engagement;
+      // The connection the Bookkeeping list shows: a connected one first, else the newest.
+      const live = e.bookkeepingConnections;
+      const shown = live.find((x) => x.status === 'CONNECTED') ?? live[0] ?? null;
+      return {
+        id: r.id,
+        cells: {
+          client: e.client.displayName,
+          status: r.status,
+          software: providerLabel(shown?.provider ?? null),
+          syncStatus: syncStatusOf(shown, staleSyncHours, now),
+          lastSyncOn: localDay(shown?.lastSuccessfulSyncAt, c.timezone),
+          plan: e.package,
+          cadence: r.cadence,
+          nextReportDueOn: r.nextReportDueOn?.toISOString().slice(0, 10) ?? null,
+          paused: r.pausedAt !== null,
+          assignedTo: e.assignedUserId ? (names.get(e.assignedUserId) ?? null) : null,
+        },
+        links: [link('CLIENT', e.clientId)],
+      };
+    });
+  },
+};
+
+// ---------- Payroll ----------
+
+/** The runs whose figures count, as the Payroll overview counts them (payroll-clients.service.ts). */
+const PROCESSED_RUNS: readonly string[] = ['SUBMITTED', 'PROCESSING', 'COMPLETED'];
+
+/**
+ * Reports Review 3 R03: pay runs by pay date. Payroll amounts are money data, so only those who may
+ * see money open it. A run's amounts show only once confirmed and submitted; before that, blank.
+ */
+const payroll: SourceDef = {
+  key: 'payroll_runs',
+  category: 'PAYROLL',
+  label: 'Payroll Runs',
+  description: 'Pay runs by pay date, with their status and confirmed amounts.',
+  basis:
+    'Pay runs by pay date. Amounts are the confirmed figures of submitted runs only: a run not confirmed yet has none.',
+  dateField: 'payDate',
+  defaultColumns: ['client', 'payDate', 'status', 'employees', 'grossPay', 'netPay', 'totalCost'],
+  supportsComparison: true,
+  supportsTaxToggle: false,
+  restricted: true,
+  fields: [
+    field('client', 'Client', 'TEXT', { locked: true }),
+    field('payDate', 'Pay Date', 'DATE', { groupable: false }),
+    field('periodStart', 'Period Start', 'DATE', { groupable: false }),
+    field('periodEnd', 'Period End', 'DATE', { groupable: false }),
+    field('status', 'Status', 'STATUS', { options: PayrollRunStatus.options }),
+    field('provider', 'Payroll Provider', 'TEXT'),
+    field('employees', 'Employees', 'NUMBER', { aggregatable: false }),
+    field('grossPay', 'Gross Pay', 'MONEY'),
+    field('netPay', 'Net Pay', 'MONEY'),
+    field('totalCost', 'Total Cost', 'MONEY'),
+  ],
+  async load(c) {
+    const rows = await c.tx.payrollRun.findMany({
+      where: {
+        businessId: c.businessId,
+        payDate: windowOf(c.from, c.to),
+        payrollClient: {
+          status: { not: 'ARCHIVED' },
+          ...(c.reachOnly ? { client: { assignedUserId: c.actor.userId } } : {}),
+        },
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        payDate: true,
+        periodStart: true,
+        periodEnd: true,
+        status: true,
+        figuresConfirmed: true,
+        employeeCount: true,
+        grossCents: true,
+        netCents: true,
+        totalCostCents: true,
+        payrollClient: {
+          select: {
+            clientId: true,
+            providerKey: true,
+            client: { select: { displayName: true } },
+          },
+        },
+      },
+    });
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    return rows.map((r) => {
+      const counts = r.figuresConfirmed && PROCESSED_RUNS.includes(r.status);
+      return {
+        id: r.id,
+        cells: {
+          client: r.payrollClient.client.displayName,
+          payDate: day(r.payDate),
+          periodStart: day(r.periodStart),
+          periodEnd: day(r.periodEnd),
+          status: r.status,
+          provider: r.payrollClient.providerKey
+            ? payrollProviderLabel(r.payrollClient.providerKey)
+            : null,
+          employees: counts ? r.employeeCount : null,
+          grossPay: counts ? r.grossCents : null,
+          netPay: counts ? r.netCents : null,
+          totalCost: counts ? r.totalCostCents : null,
+        },
+        links: [link('CLIENT', r.payrollClient.clientId)],
+      };
+    });
+  },
+};
+
+// ---------- Communications ----------
+
+/** Recipient states that prove a delivery (communications-results.service.ts). */
+const DELIVERED: readonly string[] = ['DELIVERED', 'OPENED', 'CLICKED', 'UNSUBSCRIBED'];
+
+/**
+ * Reports Review 3 R03: the campaigns that went out, counted from their recipients as a campaign's
+ * own Results page counts them. Staff see the campaigns they made and the announcements, as in
+ * Communications. Never a recipient's name or address, nor a message's text.
+ */
+const campaigns: SourceDef = {
+  key: 'campaigns',
+  category: 'COMMUNICATIONS',
+  label: 'Campaigns',
+  description: 'Emails, texts and announcements sent, with their delivery results.',
+  dateField: 'sentOn',
+  defaultColumns: ['campaign', 'channel', 'sentOn', 'sent', 'delivered', 'failed', 'opened'],
+  supportsComparison: true,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'channel',
+  fieldBasis: {
+    delivered: 'Delivered counts only the deliveries the channel confirmed.',
+    opened: 'Opened is blank when the channel reported none.',
+    clicked: 'Clicked is blank when the channel reported none.',
+  },
+  fields: [
+    field('campaign', 'Campaign', 'TEXT', { locked: true, groupable: false }),
+    field('channel', 'Channel', 'STATUS', { options: CommunicationChannel.options }),
+    field('sentOn', 'Sent On', 'DATE', { groupable: false }),
+    field('createdBy', 'Created By', 'TEXT'),
+    field('sent', 'Sent', 'NUMBER'),
+    field('delivered', 'Delivered', 'NUMBER'),
+    field('failed', 'Failed', 'NUMBER'),
+    field('opened', 'Opened', 'NUMBER', { aggregatable: false }),
+    field('clicked', 'Clicked', 'NUMBER', { aggregatable: false }),
+  ],
+  async load(c) {
+    const where = {
+      businessId: c.businessId,
+      archivedAt: null,
+      status: 'SENT' as const,
+      sentAt: windowOf(c.from, c.to),
+      ...(c.reachOnly
+        ? { OR: [{ createdByUserId: c.actor.userId }, { channel: 'ANNOUNCEMENT' as const }] }
+        : {}),
+    };
+    const rows = await c.tx.communication.findMany({
+      where,
+      take: MAX_ROWS + 1,
+      select: { id: true, name: true, channel: true, sentAt: true, createdByUserId: true },
+    });
+    // One row per campaign and state; an open or a click is counted once a recipient.
+    const groups = await c.tx.communicationRecipient.groupBy({
+      by: ['communicationId', 'status'],
+      where: { businessId: c.businessId, communication: where },
+      _count: { _all: true, firstOpenedAt: true, firstClickedAt: true },
+    });
+    const byCampaign = new Map<string, typeof groups>();
+    for (const g of groups)
+      byCampaign.set(g.communicationId, [...(byCampaign.get(g.communicationId) ?? []), g]);
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.createdByUserId),
+    );
+    return rows.map((r) => {
+      const mine = byCampaign.get(r.id) ?? [];
+      const count = (is: (status: string) => boolean) =>
+        mine.filter((g) => is(g.status)).reduce((n, g) => n + g._count._all, 0);
+      return {
+        id: r.id,
+        cells: {
+          campaign: r.name,
+          channel: r.channel,
+          sentOn: localDay(r.sentAt, c.timezone),
+          createdBy: names.get(r.createdByUserId) ?? null,
+          sent: count((s) => s !== 'QUEUED' && s !== 'NOT_SENT'),
+          delivered: count((s) => DELIVERED.includes(s)),
+          failed: count((s) => s === 'FAILED' || s === 'BOUNCED'),
+          opened: mine.reduce((n, g) => n + g._count.firstOpenedAt, 0) || null,
+          clicked: mine.reduce((n, g) => n + g._count.firstClickedAt, 0) || null,
+        },
+        links: [link('CAMPAIGN', r.id)],
+      };
+    });
+  },
+};
+
 export const SOURCES: readonly SourceDef[] = [
   clients,
+  clientRetention,
+  clientLifecycle,
+  clientServices,
   invoices,
+  receivables,
   payments,
   leads,
   taxReturns,
   taxPlans,
+  deadlines,
+  bookkeeping,
+  payroll,
+  campaigns,
   tasks,
   team,
 ];
@@ -815,4 +1598,5 @@ export const toCatalog = (s: SourceDef, includeSensitive: boolean): ReportDataSo
   dateField: s.dateField,
   supportsComparison: s.supportsComparison,
   supportsTaxToggle: s.supportsTaxToggle,
+  restricted: s.restricted,
 });

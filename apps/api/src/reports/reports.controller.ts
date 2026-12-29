@@ -20,12 +20,17 @@ import {
   type ReportLookupList,
   type ReportResult,
   ReportRunId,
+  type ReportRunHistory,
   type ReportRunStatusView,
+  type ReportRecipientList,
   type ReportScheduleDetail,
   ReportScheduleId,
   type ReportSchedulePage,
   type ReportSettingsView,
   type ReportsDashboard,
+  type ReportVersionDetail,
+  ReportVersionNumber,
+  type ReportVersionPage,
   type SavedReportDetail,
   SavedReportId,
   type SavedReportPage,
@@ -35,25 +40,32 @@ import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { ReportsExportService } from './reports-export.service.js';
 import {
+  CancelRunBody,
   CreateScheduleBody,
   DashboardQuery,
+  DownloadQuery,
   DuplicateBody,
   ExportBody,
+  HistoryQuery,
   LookupQuery,
   RecentQuery,
+  RestoreVersionBody,
   RunBody,
   SaveBody,
   SavedQuery,
+  RecipientsQuery,
   SchedulesQuery,
   SettingsBody,
   UpdateSavedBody,
   UpdateScheduleBody,
+  VersionsQuery,
 } from './reports-input.js';
 import { ReportsSavedService } from './reports-saved.service.js';
 import { ReportsSchedulesService } from './reports-schedules.service.js';
 import { ReportsService } from './reports.service.js';
 
 const savedPipe = new ZodValidationPipe(SavedReportId);
+const versionPipe = new ZodValidationPipe(ReportVersionNumber);
 const schedulePipe = new ZodValidationPipe(ReportScheduleId);
 const runPipe = new ZodValidationPipe(ReportRunId);
 type Out<S extends z.ZodType> = z.output<S>;
@@ -98,8 +110,8 @@ export class ReportsController {
   }
 
   @Get('sources')
-  sources(@CurrentTenant() tenant: TenantContext): ReportDataSourceList {
-    return { items: this.reports.sources(tenant) };
+  async sources(@CurrentTenant() tenant: TenantContext): Promise<ReportDataSourceList> {
+    return { items: await this.reports.sources(tenant.businessId, tenant) };
   }
 
   @Get('lookups')
@@ -231,6 +243,41 @@ export class ReportsController {
     return this.saved.setArchived(tenant.businessId, tenant, userId, id, false);
   }
 
+  @Get('saved/:id/versions')
+  versions(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', savedPipe) id: string,
+    @Query(new ZodValidationPipe(VersionsQuery)) query: Out<typeof VersionsQuery>,
+  ): Promise<ReportVersionPage> {
+    const { userId } = who(auth, tenant);
+    return this.saved.versions(tenant.businessId, tenant, userId, id, query);
+  }
+
+  @Get('saved/:id/versions/:version')
+  version(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', savedPipe) id: string,
+    @Param('version', versionPipe) version: number,
+  ): Promise<ReportVersionDetail> {
+    const { userId } = who(auth, tenant);
+    return this.saved.version(tenant.businessId, tenant, userId, id, version);
+  }
+
+  @Post('saved/:id/versions/:version/restore')
+  @HttpCode(200)
+  restoreVersion(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', savedPipe) id: string,
+    @Param('version', versionPipe) version: number,
+    @Body(new ZodValidationPipe(RestoreVersionBody)) body: Out<typeof RestoreVersionBody>,
+  ): Promise<SavedReportDetail> {
+    const { userId } = who(auth, tenant);
+    return this.saved.restoreVersion(tenant.businessId, tenant, userId, id, version, body);
+  }
+
   @Put('saved/:id/favorite')
   favorite(
     @CurrentAuth() auth: AuthContext,
@@ -281,12 +328,23 @@ export class ReportsController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', runPipe) id: string,
+    @Query(new ZodValidationPipe(DownloadQuery)) q: Out<typeof DownloadQuery>,
   ): Promise<DownloadLink> {
     const { userId } = who(auth, tenant);
-    return this.exports.download(tenant.businessId, tenant, userId, id);
+    return this.exports.download(tenant.businessId, tenant, userId, id, q.format);
   }
 
   // ----- Schedules -----
+
+  @Get('recipients')
+  recipients(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Query(new ZodValidationPipe(RecipientsQuery)) q: Out<typeof RecipientsQuery>,
+  ): Promise<ReportRecipientList> {
+    who(auth, tenant);
+    return this.schedules.recipients(tenant.businessId, tenant, q.dataSource);
+  }
 
   @Get('schedules')
   scheduleList(
@@ -369,6 +427,29 @@ export class ReportsController {
   ): Promise<ReportScheduleDetail> {
     const { userId } = who(auth, tenant);
     return this.schedules.duplicate(tenant.businessId, tenant, userId, id);
+  }
+
+  @Get('schedules/:id/runs')
+  scheduleRuns(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', schedulePipe) id: string,
+    @Query(new ZodValidationPipe(HistoryQuery)) q: Out<typeof HistoryQuery>,
+  ): Promise<ReportRunHistory> {
+    const { userId } = who(auth, tenant);
+    return this.schedules.history(tenant.businessId, tenant, userId, id, q);
+  }
+
+  @Post('schedules/:id/cancel-run')
+  @HttpCode(200)
+  scheduleCancelRun(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', schedulePipe) id: string,
+    @Body(new ZodValidationPipe(CancelRunBody)) body: Out<typeof CancelRunBody>,
+  ): Promise<ReportScheduleDetail> {
+    const { userId } = who(auth, tenant);
+    return this.schedules.cancelRun(tenant.businessId, tenant, userId, id, body);
   }
 
   @Post('schedules/:id/run-now')

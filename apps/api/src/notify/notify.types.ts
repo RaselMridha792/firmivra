@@ -312,6 +312,19 @@ export interface NotifyTemplates {
     link: string;
   };
 
+  // ----- Reports (Reports Review 3 row 02) -----
+  /** To a member: a scheduled report is ready. A link only, never the file or a figure. */
+  'report.scheduled': IgnoredFirmName & {
+    name: string;
+    /** The report's name: the firm's own words. */
+    title: string;
+    /** The dates it covers (YYYY-MM-DD). */
+    from: string;
+    to: string;
+    /** The run's page on the firm's app site. */
+    link: string;
+  };
+
   // ----- Tasks (R60, Tasks T-D12) -----
   /** To a member: a task assigned to them is coming due. */
   'task.reminder': IgnoredFirmName & {
@@ -552,6 +565,7 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'appointment.cancelled': 'email',
   'appointment.waitlist-offer': 'email',
   'project-deadline.reminder': 'email',
+  'report.scheduled': 'email',
   'task.reminder': 'email',
   'compliance-deadline.reminder': 'email',
   'compliance-deadline.client-reminder': 'email',
@@ -636,6 +650,7 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'appointment.cancelled': 'firm',
   'appointment.waitlist-offer': 'firm',
   'project-deadline.reminder': 'firm',
+  'report.scheduled': 'firm',
   'task.reminder': 'firm',
   'compliance-deadline.reminder': 'firm',
   'compliance-deadline.client-reminder': 'firm',
@@ -765,6 +780,7 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'appointment.cancelled': 'APPOINTMENTS',
   'appointment.waitlist-offer': 'APPOINTMENTS',
   'project-deadline.reminder': 'SERVICES',
+  'report.scheduled': 'SERVICES',
   'task.reminder': 'SERVICES',
   'compliance-deadline.reminder': 'SERVICES',
   'compliance-deadline.client-reminder': 'SERVICES',

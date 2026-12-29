@@ -318,6 +318,15 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Automation notice',
     body: forClient(p, text(p, 'title') ?? 'A rule ran.'),
   }),
+  // Reports Review 3 row 02: the report's name and dates, never a figure.
+  'report.scheduled': (p) => {
+    const from = calendarDay(text(p, 'from'));
+    const to = calendarDay(text(p, 'to'));
+    return {
+      title: 'Scheduled report ready',
+      body: `${text(p, 'title') ?? 'A report'}${from && to ? `, ${from} to ${to}` : ''}`,
+    };
+  },
   // Tasks T-D12: the task's title and when it is due (its time, when it has one).
   'task.reminder': (p) => {
     const at = dateTime(text(p, 'dueAt'), text(p, 'timeZone'));
