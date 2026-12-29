@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ActionMessage } from '../templates/action-message.js';
 import { SearchText, text } from '../clients/text.js';
 import { Email, OneTimeCode, Password } from '../auth/schemas.js';
 import {
@@ -661,6 +662,8 @@ export type UpdateClientSignUpSettingsRequest = z.input<typeof UpdateClientSignU
 export const ApproveSignUpRequest = z.strictObject({
   clientId: z.uuid().optional(),
   accountType: AccountType.optional(),
+  /** Templates Review 3 M02: the firm's welcome words, in place of the standard ones. */
+  message: ActionMessage.optional(),
   ...SignUpWrite,
 });
 export type ApproveSignUpRequest = z.input<typeof ApproveSignUpRequest>;
@@ -687,6 +690,8 @@ export const DeclineSignUpRequest = z.strictObject({
   /** For the firm only; never sent to the client. */
   reason: text(500, 'many').optional(),
   notify: z.boolean().default(true),
+  /** Templates Review 3 M02: the firm's words for that email; not used when `notify` is off. */
+  message: ActionMessage.optional(),
   ...SignUpWrite,
 });
 export type DeclineSignUpRequest = z.input<typeof DeclineSignUpRequest>;

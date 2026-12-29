@@ -6,7 +6,11 @@ export const CLIENT_CODE_SENDER = Symbol('CLIENT_CODE_SENDER');
 type CodeMessage = { to: string; code: string; businessId: string; businessName: string };
 type NoticeMessage = { to: string; businessId: string; businessName: string };
 type RegisteredMessage = NoticeMessage & { signInUrl: string };
-type DeclinedMessage = NoticeMessage & { name: string };
+type DeclinedMessage = NoticeMessage & {
+  name: string;
+  /** Templates Review 3 M02: the firm's own words, or undefined for the standard ones. */
+  words?: { subject: string; text: string } | undefined;
+};
 type ApprovedMessage = DeclinedMessage & { signInUrl: string };
 
 export interface ClientCodeSender {

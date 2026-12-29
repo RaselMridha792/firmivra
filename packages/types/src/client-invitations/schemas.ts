@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ActionMessage } from '../templates/action-message.js';
 import { ClientPortalRole } from '../db-enums.js';
 import { ClientAccountStatus } from '../schemas.js';
 import { SearchText } from '../clients/text.js';
@@ -74,6 +75,8 @@ export type ClientPortalAccess = z.infer<typeof ClientPortalAccess>;
  */
 export const SendPortalInvitationRequest = z.strictObject({
   confirm: z.literal(true),
+  /** Templates Review 3 M02: the firm's words, in place of the standard ones. */
+  message: ActionMessage.optional(),
 });
 export type SendPortalInvitationRequest = z.infer<typeof SendPortalInvitationRequest>;
 

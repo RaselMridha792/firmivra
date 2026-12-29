@@ -214,6 +214,25 @@ const secondaryButton = (label: string, url: string): Block => ({
 });
 const quote = (label: string, value: string): Block => ({ kind: 'quote', label, text: value });
 
+/**
+ * Templates Review 3 M02: the firm's own words for an action's email, or the standard ones. Plain
+ * text only (escaped); the template adds its link and button after them.
+ */
+function wordsOr(
+  data: { words?: { subject: string; text: string } | undefined },
+  subject: string,
+  standard: () => Block[],
+): { subject: string; blocks: Block[] } {
+  const line = oneLine(data.words?.subject ?? '');
+  const body = multiLine(data.words?.text ?? '');
+  if (!line || !body) return { subject, blocks: standard() };
+  const html = body
+    .split('\n\n')
+    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+  return { subject: line, blocks: [{ kind: 'html', html, text: body }] };
+}
+
 /** The task-specific words of a client request's secure link button (R2-19b/21). */
 export const INTAKE_SECURE_LINK_ACTION = 'Fill Out This Form';
 /** Its separate button to the same form in the portal, behind sign-in. */
@@ -535,14 +554,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
 
   'client.signup-approved': (d, b, o) => {
     const firm = b.name;
+    const c = wordsOr(d, `Your ${firm} client portal account is ready`, () => [
+      hello(d),
+      text(`${firm} approved your account. You can now sign in to the client portal.`),
+    ]);
     return {
       channel: 'email',
-      subject: `Your ${firm} client portal account is ready`,
-      blocks: [
-        hello(d),
-        text(`${firm} approved your account. You can now sign in to the client portal.`),
-        button('Sign in', link(d, 'signInLink', o)),
-      ],
+      subject: c.subject,
+      blocks: [...c.blocks, button('Sign in', link(d, 'signInLink', o))],
     };
   },
 
@@ -598,12 +617,11 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const firm = b.name;
     return {
       channel: 'email',
-      subject: `Your ${firm} client portal sign-up`,
-      blocks: [
+      ...wordsOr(d, `Your ${firm} client portal sign-up`, () => [
         hello(d),
         text(`${firm} did not approve your client portal sign-up.`),
         text(`If you have questions, please contact ${firm} directly.`),
-      ],
+      ]),
     };
   },
 
@@ -1292,14 +1310,17 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
 
   'client.portal-invitation': (d, b, o) => {
     const firm = b.name;
+    const c = wordsOr(d, `${firm} invites you to its client portal`, () => [
+      hello(d),
+      text(
+        `${firm} invites you to its client portal, where you can share documents, sign forms and message the firm. Create your account with this email address; ${firm} then approves it.`,
+      ),
+    ]);
     return {
       channel: 'email',
-      subject: `${firm} invites you to its client portal`,
+      subject: c.subject,
       blocks: [
-        hello(d),
-        text(
-          `${firm} invites you to its client portal, where you can share documents, sign forms and message the firm. Create your account with this email address; ${firm} then approves it.`,
-        ),
+        ...c.blocks,
         button('Accept the invitation', link(d, 'link', o)),
         small(
           `The link works until ${dateTime(d, 'expiresAt', b.timeZone)}. A new invitation replaces this one. If you did not expect it, you can ignore this email.`,

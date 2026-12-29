@@ -1,3 +1,4 @@
+import { recordTemplateUse, requireEmailTemplate } from '../templates/template-use.js';
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { z } from 'zod';
@@ -522,7 +523,7 @@ export class ClientSignUpsService {
     clientAccountId: string,
     body: ApproveBody,
   ): Promise<ApproveSignUpResponse> {
-    const { clientId, version, idempotencyKey } = body;
+    const { clientId, version, idempotencyKey, message } = body;
     // An existing record keeps its own type.
     const confirmed = clientId ? undefined : body.accountType;
     const hash = requestHash({
@@ -531,6 +532,7 @@ export class ClientSignUpsService {
       clientId: clientId ?? null,
       version,
       ...(confirmed ? { accountType: confirmed } : {}),
+      ...(message ? { message } : {}),
     });
     const approvedAt = new Date();
     const correlationId = randomUUID();
@@ -571,6 +573,17 @@ export class ClientSignUpsService {
       });
       if (clientId)
         await takeChosenOffice(tx, actor.businessId, linkedTo, account.selectedOfficeId);
+      if (message) {
+        await requireEmailTemplate(tx, actor.businessId, message.templateId);
+        await recordTemplateUse(tx, {
+          businessId: actor.businessId,
+          templateId: message.templateId,
+          purpose: 'MESSAGE',
+          entityType: 'client_account',
+          entityId: account.id,
+          usedByUserId: actor.userId,
+        });
+      }
       const result: ApproveSignUpResponse = {
         clientAccountId: account.id,
         clientId: linkedTo,
@@ -608,6 +621,7 @@ export class ClientSignUpsService {
         clientId: result.clientId,
         linked: clientId !== undefined,
         ...(confirmed ? { accountType: confirmed, accountTypeWas: account.accountType } : {}),
+        ...(message ? { templateId: message.templateId } : {}),
         policyVersion: policy,
         correlationId,
       },
@@ -620,6 +634,7 @@ export class ClientSignUpsService {
         businessName: firm.name,
         name: account.user.name,
         signInUrl: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm.slug}/sign-in`,
+        words: message,
       });
     } catch {
       // Ids only (hard rule 4). The approval stands; record the delivery failure so it can be
@@ -748,12 +763,14 @@ export class ClientSignUpsService {
     body: DeclineBody,
   ): Promise<DeclineSignUpResponse> {
     const { reason, notify, version, idempotencyKey } = body;
+    const message = notify ? body.message : undefined;
     const hash = requestHash({
       kind: 'DECLINE',
       clientAccountId,
       reason: reason ?? null,
       notify,
       version,
+      ...(message ? { message } : {}),
     });
     const declinedAt = new Date();
     const correlationId = randomUUID();
@@ -779,6 +796,17 @@ export class ClientSignUpsService {
         },
       });
       if (declined.count !== 1) throw staleVersion();
+      if (message) {
+        await requireEmailTemplate(tx, actor.businessId, message.templateId);
+        await recordTemplateUse(tx, {
+          businessId: actor.businessId,
+          templateId: message.templateId,
+          purpose: 'MESSAGE',
+          entityType: 'client_account',
+          entityId: account.id,
+          usedByUserId: actor.userId,
+        });
+      }
       const result: DeclineSignUpResponse = {
         clientAccountId: account.id,
         status: 'DECLINED',
@@ -810,7 +838,12 @@ export class ClientSignUpsService {
     await this.audit.log(
       'client_account.declined',
       { type: 'client_account', id: account.id },
-      { withReason: reason !== undefined, notified: notify, correlationId },
+      {
+        withReason: reason !== undefined,
+        notified: notify,
+        ...(message ? { templateId: message.templateId } : {}),
+        correlationId,
+      },
     );
     if (notify) {
       const firm = await this.firm(actor.businessId);
@@ -820,6 +853,7 @@ export class ClientSignUpsService {
           businessId: actor.businessId,
           businessName: firm.name,
           name: account.user.name,
+          words: message,
         });
       } catch {
         // Ids only (hard rule 4). The decline stands; R6's retries own delivery.

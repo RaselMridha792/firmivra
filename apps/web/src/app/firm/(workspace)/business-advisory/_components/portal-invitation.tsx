@@ -6,6 +6,7 @@ import { EnvelopeSimple, PaperPlaneTilt, UserCircle, XCircle } from '@phosphor-i
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
+import { EXISTING_CLIENT, useActionEmail } from '../../../../../components/action-email';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
@@ -156,11 +157,21 @@ function SendInvitationDialog({
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
   const resend = access.invitation !== null && access.invitation.state !== 'ACCEPTED';
+  // Templates Review 3 M02: the invitation in the firm's own words.
+  const email = useActionEmail({
+    context: { clientId: access.clientId },
+    target: 'Invitation',
+    audience: EXISTING_CLIENT,
+    adds: 'The private invitation link is added under it.',
+  });
   const send = async () => {
     setSending(true);
     setError(undefined);
     try {
-      const next = await api.portalInvitations.send(access.clientId, { confirm: true });
+      const next = await api.portalInvitations.send(access.clientId, {
+        confirm: true,
+        ...(email.message ? { message: email.message } : {}),
+      });
       qc.setQueryData(accessKey(access.clientId), next);
       onDone(next);
     } catch (e) {
@@ -180,7 +191,7 @@ function SendInvitationDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!confirmed || sending} onClick={() => void send()}>
+          <Button disabled={!confirmed || sending || email.blocked} onClick={() => void send()}>
             <EnvelopeSimple aria-hidden weight="fill" className="size-4" />
             Send Invitation
           </Button>
@@ -209,6 +220,7 @@ function SendInvitationDialog({
           <li>The sign-up waits in Sign-ups until someone at the firm approves it.</li>
           <li>After approval the client signs in to the portal.</li>
         </ol>
+        {email.section}
         <Checkbox
           label={`I confirm ${access.recipient?.email ?? 'this address'} is the client's email and the client should have portal access.`}
           checked={confirmed}

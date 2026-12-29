@@ -60,6 +60,8 @@ test("Frame 2: the invitation's status and date, and Send then Resend Portal Inv
   const invite = page.getByTestId('action-invite');
   await expect(invite).toHaveText('Send Portal Invitation');
   await invite.click();
+  // Templates Review 3 M02: who gets it and its wording are confirmed first.
+  await page.getByTestId('confirm-action').click();
   await expect(page.getByText('Portal invitation sent.')).toBeVisible();
   // Sent: the button resends it, and Access & Security has its status and date.
   await expect(invite).toHaveText('Resend Portal Invitation');

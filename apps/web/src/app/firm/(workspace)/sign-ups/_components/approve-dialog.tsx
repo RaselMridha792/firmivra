@@ -9,6 +9,7 @@ import {
 import { Button, Modal, Select } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
+import { NEW_SIGN_UP, useActionEmail } from '../../../../../components/action-email';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
@@ -36,19 +37,34 @@ export function ApproveDialog({
   const keyRef = useRef<string | null>(null);
   const [accountType, setAccountType] = useState<AccountType | ''>('');
   const unsure = signUp?.classificationReview === true;
+  // Templates Review 3 M02: the welcome email in the firm's own words.
+  const email = useActionEmail({
+    context: signUp ? { signUpId: signUp.clientAccountId } : null,
+    target: 'Approve',
+    audience: NEW_SIGN_UP,
+    adds: 'A Sign in button is added under it.',
+  });
+  // Another choice is another request, so it needs its own key.
+  const sent = useRef<string>('');
   const approve = useApiMutation(
-    (s: ClientSignUp) =>
-      api.clientSignUps.approve(s.clientAccountId, {
+    (s: ClientSignUp) => {
+      const words = JSON.stringify(email.message ?? null);
+      if (words !== sent.current) keyRef.current = null;
+      sent.current = words;
+      return api.clientSignUps.approve(s.clientAccountId, {
+        ...(email.message ? { message: email.message } : {}),
         ...(s.classificationReview && accountType ? { accountType } : {}),
         version: s.version,
         idempotencyKey: (keyRef.current ??= crypto.randomUUID()),
-      }),
+      });
+    },
     { invalidate: SIGN_UPS },
   );
   const close = () => {
     approve.reset();
     keyRef.current = null;
     setAccountType('');
+    email.reset();
     onClose();
   };
   return (
@@ -76,6 +92,7 @@ export function ApproveDialog({
             />
           </div>
         ) : null}
+        {email.section}
         {approve.error ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(approve.error, SIGN_UP_ERRORS)}
@@ -90,7 +107,7 @@ export function ApproveDialog({
           </Button>
           <Button
             type="button"
-            disabled={approve.isPending || !signUp || (unsure && !accountType)}
+            disabled={approve.isPending || !signUp || (unsure && !accountType) || email.blocked}
             onClick={() =>
               signUp &&
               approve.mutate(signUp, {
@@ -99,6 +116,7 @@ export function ApproveDialog({
                   approve.reset();
                   keyRef.current = null;
                   setAccountType('');
+                  email.reset();
                   onDone(done);
                 },
                 // Someone else decided, or a match appeared: reload what the server says now.

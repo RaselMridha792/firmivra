@@ -28,7 +28,8 @@ import { type Env, loadEnv } from '../../src/config/env.js';
 const fx = inject('fixtures');
 let app: INestApplication;
 let env: Env;
-type Notice = { kind: 'approved' | 'declined'; to: string; signInUrl?: string };
+type Words = { subject: string; text: string };
+type Notice = { kind: 'approved' | 'declined'; to: string; signInUrl?: string; words?: Words };
 const outbox: Notice[] = [];
 
 const tag = randomUUID().slice(0, 8);
@@ -73,7 +74,10 @@ const signUps = {} as Record<
   | 'contactEmail'
   | 'contactPhone'
   | 'contactAuto'
-  | 'unsureAuto',
+  | 'unsureAuto'
+  | 'wordsYes'
+  | 'wordsNo'
+  | 'wordsOff',
   SignUp
 >;
 const records = {} as Record<
@@ -325,11 +329,17 @@ beforeAll(async () => {
     LOG_LEVEL: 'silent',
     DATABASE_URL_APP: fx.appUrl,
   });
-  const notice = (kind: Notice['kind']) => (m: { to: string; signInUrl?: string }) => {
-    if (noticesFail) return Promise.reject(new Error('mail is down'));
-    outbox.push({ kind, to: m.to, ...(m.signInUrl ? { signInUrl: m.signInUrl } : {}) });
-    return Promise.resolve();
-  };
+  const notice =
+    (kind: Notice['kind']) => (m: { to: string; signInUrl?: string; words?: Words }) => {
+      if (noticesFail) return Promise.reject(new Error('mail is down'));
+      outbox.push({
+        kind,
+        to: m.to,
+        ...(m.signInUrl ? { signInUrl: m.signInUrl } : {}),
+        ...(m.words ? { words: m.words } : {}),
+      });
+      return Promise.resolve();
+    };
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
     .overrideProvider(CLIENT_CODE_SENDER)
     .useValue({
@@ -1449,5 +1459,86 @@ describe("R04: a business client's contact person signs up (Client Portal Review
         }),
       );
     }
+  });
+});
+
+describe('Templates Review 3 M02: approve and decline in the firm’s own words', () => {
+  const template = async (firm: { id: string }, by: Person) =>
+    asOwner({ kind: 'business', businessId: firm.id }, async (tx) => {
+      const t = await tx.messageTemplate.create({
+        data: {
+          businessId: firm.id,
+          kind: 'EMAIL',
+          name: `Fake welcome ${randomUUID().slice(0, 8)}`,
+          subject: 'Welcome [Client First Name]',
+          body: '<p>Hello [Client Full Name], your invoice [Invoice Number].</p>',
+          status: 'ACTIVE',
+          ownerUserId: by.id,
+        },
+        select: { id: true },
+      });
+      return t.id;
+    });
+  const preview = async (who: Person, id: string, signUpId: string, businessId = firmX.id) =>
+    request(app.getHttpServer())
+      .post(`/api/v1/business/templates/${id}/preview`)
+      .set('authorization', `Bearer ${await tokenFor(who.email)}`)
+      .set('x-business-id', businessId)
+      .send({ signUpId });
+  const uses = (templateId: string) =>
+    asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.messageTemplateUse.findMany({ where: { templateId }, select: { entityId: true } }),
+    );
+
+  it('fills the words from the waiting sign-up, for its own firm’s managers only', async () => {
+    await signUp('wordsYes', firmX, 58);
+    const id = await template(firmX, staff.ownerX);
+    const res = await preview(staff.adminX, id, signUps.wordsYes.accountId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      sample: false,
+      unresolved: ['Invoice Number'],
+      recipient: { email: signUps.wordsYes.email, phone: null },
+    });
+    expect(JSON.stringify(res.body)).not.toContain('[Client');
+    // Staff do not decide sign-ups; another firm's sign-up and a decided one do not exist here.
+    expect((await preview(staff.staffX, id, signUps.wordsYes.accountId)).status).toBe(404);
+    expect((await preview(staff.ownerX, id, signUps.ofY.accountId)).status).toBe(404);
+    expect((await preview(staff.ownerX, id, signUps.declined.accountId)).status).toBe(404);
+  });
+
+  it('sends them, records the use, and refuses another firm’s template with nothing decided', async () => {
+    const mine = await template(firmX, staff.ownerX);
+    const theirs = await template(firmY, ownerY);
+    const words = { subject: 'Welcome', text: 'Hello, we are glad to have you.' };
+    const refused = await approve(signUps.wordsYes, { message: { templateId: theirs, ...words } });
+    expect(refused.status).toBe(404);
+    expect(await account(signUps.wordsYes)).toMatchObject({ status: 'PENDING_APPROVAL' });
+
+    const done = await approve(signUps.wordsYes, { message: { templateId: mine, ...words } });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(outbox.at(-1)).toMatchObject({ kind: 'approved', to: signUps.wordsYes.email, words });
+    expect(await uses(mine)).toEqual([{ entityId: signUps.wordsYes.accountId }]);
+
+    await signUp('wordsNo', firmX, 57);
+    const no = { subject: 'About your request', text: 'We can’t take new clients right now.' };
+    const declined = await decline(signUps.wordsNo, {
+      reason: 'Private reason (fake)',
+      message: { templateId: mine, ...no },
+    });
+    expect(declined.status, JSON.stringify(declined.body)).toBe(200);
+    expect(outbox.at(-1)).toMatchObject({ kind: 'declined', words: no });
+    expect(JSON.stringify(outbox.at(-1))).not.toContain('Private reason');
+
+    // With the email off, the words go nowhere and no use is recorded.
+    await signUp('wordsOff', firmX, 56);
+    const sent = outbox.length;
+    const off = await decline(signUps.wordsOff, {
+      notify: false,
+      message: { templateId: mine, ...no },
+    });
+    expect(off.status).toBe(200);
+    expect(outbox.length).toBe(sent);
+    expect((await uses(mine)).map((u) => u.entityId)).not.toContain(signUps.wordsOff.accountId);
   });
 });

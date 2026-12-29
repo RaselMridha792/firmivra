@@ -44,6 +44,7 @@ import { type ReactNode, useState } from 'react';
 import { useFirm } from '../../../../../../../components/firm-context';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
+import { TellClient } from './tell-client';
 import { RowMenu } from '../../../../team/_components/row-menu';
 import { FileIcon } from '../../../_components/file-icon';
 import { formatTime } from '../../../requests/[id]/_components/detail-parts';
@@ -242,6 +243,8 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
   const [note, setNote] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
   const [editing, setEditing] = useState<{ share: DocumentShare; grant: Grant } | null>(null);
   const [revoking, setRevoking] = useState<DocumentShare | null>(null);
+  // Templates Review 3 M02: after a share with the client, a document-ready message to them.
+  const [tell, setTell] = useState(false);
 
   const days = settings.data?.shareExpiryDays ?? null;
   const fresh: Grant = {
@@ -376,6 +379,7 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
       }),
     );
     if (ok) {
+      setTell(kind === 'CLIENT');
       setRecipient('');
       setGrant(null);
     }
@@ -686,6 +690,7 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
     <div className="flex min-w-0 flex-col gap-5" data-testid="share-document">
       {header}
       {note ? <Toast tone={note.tone} message={note.text} onDismiss={() => setNote(null)} /> : null}
+      {tell ? <TellClient client={d.client} onClose={() => setTell(false)} /> : null}
       <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_25rem]">
         <div className="flex min-w-0 flex-col gap-5">
           <section

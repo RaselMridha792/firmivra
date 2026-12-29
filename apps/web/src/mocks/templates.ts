@@ -47,6 +47,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { clientAuthFixtures } from './client-auth';
 import { clientFixtures } from './clients';
 import { requestTemplateFixtures } from './document-library';
 import { teamFixtures } from './team';
@@ -1003,13 +1004,33 @@ export function createTemplatesMock({
         const r = find(templateId);
         // TP-F04: the editor's unsaved words, as the API previews them (nothing saved).
         const shownSubject = input.draft ? (input.draft.subject ?? null) : r.d.subject;
-        const subject = render(shownSubject ?? '', input.sample);
+        const client = input.clientId
+          ? clientFixtures().find((c) => c.id === input.clientId)
+          : null;
+        // M02, as the API: a waiting sign-up's applicant fills the name fields.
+        const signUp = input.signUpId
+          ? clientAuthFixtures().pendingSignUps.items.find(
+              (x) => x.clientAccountId === input.signUpId,
+            )
+          : null;
+        const name = client?.displayName ?? signUp?.name;
+        const values = {
+          ...(name
+            ? {
+                'Client First Name': name.split(' ')[0]!,
+                'Client Last Name': name.split(' ').slice(1).join(' '),
+                'Client Full Name': name,
+              }
+            : {}),
+          ...input.sample,
+        };
+        const subject = render(shownSubject ?? '', values);
         const text = render(
           input.draft?.body ?? r.d.body,
-          input.sample,
+          values,
           r.d.kind === 'SMS' ? SENSITIVE : undefined,
         );
-        const pv = r.d.previewText ? render(r.d.previewText, input.sample) : null;
+        const pv = r.d.previewText ? render(r.d.previewText, values) : null;
         const plainText = text.out.replace(/<[^>]+>/g, '');
         // R3-R03, as the API: an SMS never carries a sensitive field's value; the selected client
         // is who a real send goes to.
@@ -1017,9 +1038,6 @@ export function createTemplatesMock({
         const withheld = sms
           ? text.unresolved.filter((k) => SENSITIVE.includes(k.toLowerCase()))
           : [];
-        const client = input.clientId
-          ? clientFixtures().find((c) => c.id === input.clientId)
-          : null;
         return {
           subject: shownSubject === null ? null : subject.out,
           previewText: pv?.out ?? null,
@@ -1030,7 +1048,9 @@ export function createTemplatesMock({
           withheld,
           recipient: client
             ? { name: client.displayName, email: client.email ?? null, phone: client.phone ?? null }
-            : null,
+            : signUp
+              ? { name: signUp.name, email: signUp.email, phone: null }
+              : null,
           sample: true,
           sms:
             r.d.kind === 'SMS'

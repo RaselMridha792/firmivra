@@ -510,3 +510,85 @@ describe('Sign-ups > Invitations (Clients Review Two, N8-09)', () => {
     expect(JSON.stringify(rows)).not.toContain('@');
   });
 });
+
+describe('Templates Review 3 M02: the invitation in the firm’s own words', () => {
+  const words = { subject: 'Your portal is waiting', text: 'Hello Sam,\nPlease join our portal.' };
+  const template = async (
+    businessId: string,
+    status: 'ACTIVE' | 'DRAFT',
+    kind = 'EMAIL' as const,
+  ) => {
+    const db = owner();
+    return runInScope(db, { kind: 'business', businessId }, async (tx) => {
+      const t = await tx.messageTemplate.create({
+        data: {
+          businessId,
+          kind,
+          name: `Fake invitation ${randomUUID().slice(0, 8)}`,
+          subject: 'x',
+          body: '<p>x</p>',
+          status,
+          ownerUserId: businessId === ids.firmA ? people.ownerA.id : people.ownerB.id,
+        },
+        select: { id: true },
+      });
+      return t.id;
+    }).finally(() => db.$disconnect());
+  };
+  /** A client of its own: no earlier invitation, so no daily limit. */
+  let clientId = '';
+  const email = `words-${run}@example.test`;
+  beforeAll(async () => {
+    clientId = await inFirm(async (tx) => {
+      const c = await tx.client.create({
+        data: { businessId: ids.firmA, displayName: 'Words Example', email },
+        select: { id: true },
+      });
+      return c.id;
+    });
+  });
+  /** Each from its own address, so the route's limit per minute is not what answers. */
+  const sendWith = async (message: object) =>
+    request(app.getHttpServer())
+      .post(`/api/v1/business/clients/${clientId}/portal-invitation`)
+      .set('x-business-id', ids.firmA)
+      .set('x-forwarded-for', `198.20.${++lastViewer}.1, 10.0.0.5`)
+      .set('authorization', `Bearer ${await tokenFor(people.ownerA.email)}`)
+      .send({ confirm: true, message });
+
+  it('sends the words, records the use, and refuses a draft or another firm’s template', async () => {
+    const mine = await template(ids.firmA, 'ACTIVE');
+    const before = outbox.length;
+    for (const id of [
+      await template(ids.firmB, 'ACTIVE'),
+      await template(ids.firmA, 'DRAFT'),
+      randomUUID(),
+    ]) {
+      expect((await sendWith({ templateId: id, ...words })).status).toBe(404);
+    }
+    expect((await sendWith({ templateId: mine, subject: 'a\nb', text: 'x' })).status).toBe(400);
+    // Nothing went out and no invitation is on record.
+    expect(outbox.length).toBe(before);
+    expect(Access.parse(ok(await access(clientId))).invitation).toBeNull();
+
+    ok(await sendWith({ templateId: mine, ...words }), 201);
+    expect(outbox.at(-1)).toMatchObject({
+      template: 'client.portal-invitation',
+      to: email,
+      data: { words },
+    });
+    const { uses, audit } = await inFirm(async (tx) => ({
+      uses: await tx.messageTemplateUse.findMany({ where: { templateId: mine } }),
+      audit: await tx.auditLog.findFirstOrThrow({
+        where: { entityId: clientId, action: 'client.portal_invitation_sent' },
+        orderBy: { createdAt: 'desc' },
+      }),
+    }));
+    expect(uses).toEqual([
+      expect.objectContaining({ entityType: 'client', entityId: clientId, purpose: 'message' }),
+    ]);
+    // Ids only: the words are never in the log.
+    expect(audit.metadata).toMatchObject({ templateId: mine });
+    expect(JSON.stringify(audit.metadata)).not.toContain('Please join');
+  });
+});

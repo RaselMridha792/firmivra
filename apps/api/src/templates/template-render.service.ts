@@ -137,7 +137,10 @@ export class TemplateRenderService {
     tx: TxClient,
     businessId: string,
     actor: ClientsActor,
-    ids: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId' | 'taskId'>,
+    ids: Pick<
+      PreviewTemplateRequest,
+      'clientId' | 'appointmentId' | 'invoiceId' | 'taskId' | 'signUpId'
+    >,
   ): Promise<Values> {
     const values: Values = new Map();
     const firm = await tx.business.findUniqueOrThrow({
@@ -178,6 +181,14 @@ export class TemplateRenderService {
     put(values, 'Document Upload Link', this.portal(firm.slug, '/documents'));
 
     if (ids.clientId) await this.client(tx, businessId, actor, ids.clientId, values);
+    if (ids.signUpId) {
+      const s = await this.signUp(tx, businessId, actor, ids.signUpId);
+      const [first, ...rest] = s.name.split(' ');
+      put(values, 'Client First Name', first);
+      put(values, 'Client Last Name', rest.join(' '));
+      put(values, 'Client Full Name', s.name);
+      put(values, 'Email Address', s.email);
+    }
     if (ids.appointmentId) {
       await this.appointment(tx, businessId, actor, ids.appointmentId, zone, values);
     }
@@ -214,6 +225,19 @@ export class TemplateRenderService {
   async recipient(tx: TxClient, businessId: string, actor: ClientsActor, clientId: string) {
     const c = await this.reachable(tx, businessId, actor, clientId);
     return { name: c.displayName, email: c.email ?? null, phone: c.phone ?? null };
+  }
+
+  /** M02: a waiting sign-up's applicant, for those who decide sign-ups (404 otherwise). */
+  async signUp(tx: TxClient, businessId: string, actor: ClientsActor, id: string) {
+    const account =
+      actor.role === 'STAFF'
+        ? null
+        : await tx.clientAccount.findFirst({
+            where: { businessId, id, status: 'PENDING_APPROVAL' },
+            select: { email: true, user: { select: { name: true } } },
+          });
+    if (!account) throw notFound();
+    return { name: account.user.name, email: account.email, phone: null };
   }
 
   private async client(

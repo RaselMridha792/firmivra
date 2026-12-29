@@ -40,7 +40,7 @@ interface TemplatePickerProps {
    */
   kind: MessageTemplateKind | readonly MessageTemplateKind[];
   /** The record and client its fields are filled from, when known. */
-  context: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId'>;
+  context: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId' | 'signUpId'>;
   onPick: (picked: PickedTemplate) => void;
   /** The text box it fills (data-target, for tests; the visible name stays "Use a Template"). */
   target: string;

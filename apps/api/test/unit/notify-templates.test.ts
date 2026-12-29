@@ -514,3 +514,27 @@ describe('message.received', () => {
     expect(none.text).not.toContain('attached');
   });
 });
+
+describe("Templates Review 3 M02: an action's email in the firm's own words", () => {
+  const words = {
+    subject: 'Welcome aboard\nBcc: someone@example.test',
+    text: 'Hello Robin,\nWelcome <script>alert(1)</script>\n\nSee you soon.',
+  };
+  it.each([
+    ['client.portal-invitation', 'link'],
+    ['client.signup-approved', 'signInLink'],
+    ['client.signup-declined', null],
+  ] as const)('%s takes the words as plain text and keeps its own link', (t, link) => {
+    const out = email(t, { ...SAMPLE_DATA[t], words } as never);
+    expect(out.subject).toBe('Welcome aboard Bcc: someone@example.test');
+    expect(out.html).toContain('See you soon.');
+    expect(out.html).not.toContain('<script>');
+    expect(out.text).toContain('Hello Robin,\nWelcome');
+    if (link)
+      expect(out.text).toContain((SAMPLE_DATA[t] as unknown as Record<string, string>)[link]);
+    // Without words (or with empty ones) the standard email is unchanged.
+    expect(email(t, { ...SAMPLE_DATA[t], words: { subject: ' ', text: '' } } as never)).toEqual(
+      email(t),
+    );
+  });
+});

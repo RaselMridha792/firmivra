@@ -1,5 +1,6 @@
 export * from './schemas.js';
 export * from './sms.js';
+export * from './action-message.js';
 export { STARTER_TEMPLATES, type StarterTemplate } from './starters.js';
 export {
   createTemplatesClient,

@@ -1,5 +1,22 @@
 import type { TxClient } from '@firmivra/db';
 import type { TemplateUsePurpose } from '@firmivra/types';
+import { notFound } from '../workspaces/common.js';
+
+/**
+ * Templates Review 3 M02: the firm's active Email template an action's words came from. Another
+ * firm's, an unknown, a draft or another kind is 404.
+ */
+export async function requireEmailTemplate(
+  tx: TxClient,
+  businessId: string,
+  id: string,
+): Promise<void> {
+  const found = await tx.messageTemplate.findFirst({
+    where: { businessId, id, status: 'ACTIVE', kind: 'EMAIL' },
+    select: { id: true },
+  });
+  if (!found) throw notFound();
+}
 
 /**
  * Templates Review Two Y04/Y09: one use of a template, written when what it gave actually goes
