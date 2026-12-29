@@ -142,14 +142,17 @@ export class PayrollProviderService {
   ): Promise<PayrollSyncProblem[]> {
     const failed = await tx.integrationSyncRecord.findMany({
       where: { businessId, runId, status: 'FAILED' },
-      select: { externalId: true, localId: true, errorCode: true },
+      select: { externalId: true, localId: true, errorCode: true, createdAt: true },
       orderBy: { id: 'asc' },
       take: MAX_PROBLEMS,
     });
     const localIds = failed.flatMap((r) => (r.localId ? [r.localId] : []));
     const mine = { businessId, payrollClientId: pc.id, id: { in: localIds } };
     const [workers, runs] = await Promise.all([
-      tx.payrollWorker.findMany({ where: mine, select: { id: true, displayName: true } }),
+      tx.payrollWorker.findMany({
+        where: mine,
+        select: { id: true, displayName: true, externalId: true, sourceSyncedAt: true },
+      }),
       tx.payrollRun.findMany({
         where: mine,
         select: { id: true, periodStart: true, periodEnd: true },
@@ -160,17 +163,24 @@ export class PayrollProviderService {
       const ref = parseRecordRef(r.externalId);
       if (!ref) return [];
       const worker = workers.find((w) => w.id === r.localId) ?? null;
+      // Staff matched them after that sync: settled, and the next sync brings the details.
+      const matched =
+        worker?.externalId === ref.externalId &&
+        worker.sourceSyncedAt !== null &&
+        worker.sourceSyncedAt > r.createdAt;
       const run = runs.find((x) => x.id === r.localId);
       return [
         {
           kind: ref.kind === 'employee' ? ('WORKER' as const) : ('RUN' as const),
           providerId: ref.externalId,
-          message: problemMessage(ref.kind, r.errorCode, provider),
-          worker,
+          message: matched
+            ? `This worker is matched. Sync again to use ${provider}’s details.`
+            : problemMessage(ref.kind, r.errorCode, provider),
+          worker: worker && { id: worker.id, displayName: worker.displayName },
           run: run
             ? { id: run.id, periodStart: day(run.periodStart)!, periodEnd: day(run.periodEnd)! }
             : null,
-          canMatch: worker !== null && r.errorCode === 'record_conflict',
+          canMatch: worker !== null && !matched && r.errorCode === 'record_conflict',
         },
       ];
     });

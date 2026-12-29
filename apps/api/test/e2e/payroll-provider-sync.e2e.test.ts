@@ -456,6 +456,10 @@ describe('the first sync', () => {
       await call('post', path, people.staffA, { providerId: '1' }),
     );
     expect(matched).toMatchObject({ id: handWorker.id, source: 'provider' });
+    // Read again before the next sync, they are no longer offered to be matched.
+    const settled = (await result()).problems.find((p) => p.worker?.id === handWorker.id);
+    expect(settled).toMatchObject({ canMatch: false });
+    expect(settled?.message).toMatch(/^This worker is matched/);
   });
 
   it('retrying the failed records brings in the ones now settled, and only those', async () => {
