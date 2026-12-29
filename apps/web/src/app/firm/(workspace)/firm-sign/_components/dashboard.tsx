@@ -111,7 +111,7 @@ const TILES: Tile[] = [
     title: 'Upload Document',
     text: 'Upload PDF or Word files to send for signature',
     icon: Upload,
-    href: '/firm-sign/new',
+    href: '/firm-sign/new?start=upload',
   },
   {
     title: 'Use Template',
@@ -123,7 +123,7 @@ const TILES: Tile[] = [
     title: 'Upload a Template',
     text: 'Prepare a document to save as a reusable template',
     icon: CloudUpload,
-    href: '/firm-sign/new',
+    href: '/firm-sign/new?start=new-template',
   },
   // Client record entry point (FS-003): keyboard-accessible route to client selection.
   {

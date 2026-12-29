@@ -25,8 +25,18 @@ interface Action {
 
 const ACTIONS: Action[] = [
   // A template starts as a prepared request, saved with Save as template.
-  { label: 'Create Template', icon: FilePlus, href: '/firm-sign/new', who: 'create' },
-  { label: 'Upload a Template', icon: Upload, href: '/firm-sign/new', who: 'create' },
+  {
+    label: 'Create Template',
+    icon: FilePlus,
+    href: '/firm-sign/new?start=new-template',
+    who: 'create',
+  },
+  {
+    label: 'Upload a Template',
+    icon: Upload,
+    href: '/firm-sign/new?start=new-template',
+    who: 'create',
+  },
   { label: 'Manage Templates', icon: Layers, href: '/firm-sign/templates', who: 'create' },
   { label: 'Bulk Send', icon: Users, href: '/firm-sign/bulk', who: 'create' },
   // In-person signing shortcut (FS-C06): routes to requests list to select or launch signing.
