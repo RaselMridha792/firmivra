@@ -2012,7 +2012,7 @@ describe('details (Edit Existing)', () => {
     expectError(
       await call('patch', `/appointments/${r.id}/details`, people.ownerA, {
         version: r.version,
-        related: { invoiceId: randomUUID() },
+        related: { taskId: randomUUID() },
       }),
       400,
       'VALIDATION_FAILED',
@@ -3989,6 +3989,127 @@ describe('Review 2 (TX-F06): Link to Tax Return', () => {
       }),
     );
     expect(off.related.taxReturn).toBeNull();
+  });
+});
+
+describe('Invoices Review 3 (R06): Schedule Follow-Up keeps its invoice', () => {
+  const invoiceFor = (clientId: string, businessId = ids.firmA) =>
+    asOwner(businessId, async (tx) => {
+      const number = `INV-R06-${run}-${randomUUID().slice(0, 6)}`;
+      const row = await tx.invoice.create({
+        data: { businessId, clientId, number, dueOn: new Date('2027-03-01T00:00:00.000Z') },
+        select: { id: true },
+      });
+      return { id: row.id, number };
+    });
+  const storedInvoice = (id: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.appointment.findUniqueOrThrow({ where: { id }, select: { invoiceId: true } }),
+    ).then((a) => a.invoiceId);
+
+  it('books with the invoice, shows its number after saving and reopening, changes it and takes it off', async () => {
+    const [first, second] = [await invoiceFor(ids.c1), await invoiceFor(ids.c1)];
+    const r = await scheduled({ related: { invoiceId: first.id } });
+    expect(r.related.invoice).toEqual({ id: first.id, name: first.number });
+    expect(await storedInvoice(r.id)).toBe(first.id);
+    const read = exact(
+      AppointmentRecord,
+      await call('get', `/appointments/${r.id}/record`, people.ownerA),
+    );
+    expect(read.related.invoice).toEqual({ id: first.id, name: first.number });
+
+    // A change of something else leaves the link alone.
+    const noted = exact(
+      AppointmentRecord,
+      await call('patch', `/appointments/${r.id}/details`, people.ownerA, {
+        version: r.version,
+        internalNotes: 'Fake: follow up on the invoice',
+      }),
+    );
+    expect(noted.related.invoice).toEqual({ id: first.id, name: first.number });
+
+    const moved = exact(
+      AppointmentRecord,
+      await call('patch', `/appointments/${r.id}/details`, people.ownerA, {
+        version: noted.version,
+        related: { invoiceId: second.id },
+      }),
+    );
+    expect(moved.related.invoice).toEqual({ id: second.id, name: second.number });
+    const off = exact(
+      AppointmentRecord,
+      await call('patch', `/appointments/${r.id}/details`, people.ownerA, {
+        version: moved.version,
+        related: { invoiceId: null },
+      }),
+    );
+    expect(off.related.invoice).toBeNull();
+    expect(await storedInvoice(r.id)).toBeNull();
+  });
+
+  it("is 404 for another client's invoice, another firm's and an unknown one, and books nothing", async () => {
+    const mine = await invoiceFor(ids.c1);
+    const otherClient = await invoiceFor(ids.c2);
+    const otherFirm = await invoiceFor(ids.clientB, ids.firmB);
+    const count = () =>
+      asOwner(ids.firmA, (tx) => tx.appointment.count({ where: { businessId: ids.firmA } }));
+    const before = await count();
+    for (const invoiceId of [otherClient.id, otherFirm.id, randomUUID()])
+      expectError(
+        await call(
+          'post',
+          '/appointments/schedule',
+          people.ownerA,
+          schedule({ related: { invoiceId } }),
+        ),
+        404,
+        'NOT_FOUND',
+      );
+    expect(await count()).toBe(before);
+
+    const r = await scheduled({ related: { invoiceId: mine.id } });
+    for (const invoiceId of [otherClient.id, otherFirm.id])
+      expectError(
+        await call('patch', `/appointments/${r.id}/details`, people.ownerA, {
+          version: r.version,
+          related: { invoiceId },
+        }),
+        404,
+        'NOT_FOUND',
+      );
+    expect(await storedInvoice(r.id)).toBe(mine.id);
+  });
+
+  it('a saved draft keeps the invoice and books with it; a draft cannot name another client’s', async () => {
+    const mine = await invoiceFor(ids.c1);
+    const otherClient = await invoiceFor(ids.c2);
+    const form = {
+      contact: { kind: 'CLIENT', id: ids.c1 },
+      typeId: ids.typeA,
+      method: 'VIDEO',
+      staffUserIds: [people.staffA.id],
+      reminders: [],
+      sendConfirmation: false,
+    };
+    expectError(
+      await call('post', '/appointment-drafts', people.ownerA, {
+        ...form,
+        related: { invoiceId: otherClient.id },
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    const draft = exact(
+      AppointmentDraft,
+      await call('post', '/appointment-drafts', people.ownerA, {
+        ...form,
+        related: { invoiceId: mine.id },
+      }),
+      201,
+    );
+    expect(draft.data).toMatchObject({ related: { invoiceId: mine.id } });
+    const r = await scheduled({ draftId: draft.id, related: { invoiceId: mine.id } });
+    expect(r.related.invoice).toEqual({ id: mine.id, name: mine.number });
   });
 });
 

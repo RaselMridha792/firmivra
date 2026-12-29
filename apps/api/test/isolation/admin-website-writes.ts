@@ -20,6 +20,16 @@ export async function prepareWebsite(fx: Fixtures): Promise<void> {
         select: { id: true },
       });
       records.websiteOrigin = row.id;
+      const inquiry = await tx.websiteInquiry.create({
+        data: {
+          kind: 'FAQ_QUESTION',
+          name: 'Fake Visitor',
+          email: 'visitor@example.test',
+          message: 'Fake question',
+        },
+        select: { id: true },
+      });
+      records.websiteInquiry = inquiry.id;
     });
   } finally {
     await owner.$disconnect();
@@ -35,6 +45,11 @@ export function websiteWrites(): Record<string, SupportWrite> {
     ['DELETE /api/v1/admin/website/embed-origins/:id']: {
       record: 'websiteOrigin',
       body: {},
+    },
+    // FIR-70: a visitor's form marked handled.
+    ['PATCH /api/v1/admin/website-inquiries/:id']: {
+      record: 'websiteInquiry',
+      body: { status: 'HANDLED' },
     },
   };
 }

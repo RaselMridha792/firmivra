@@ -157,6 +157,48 @@ describe('payment preferences (IP-F13)', () => {
     expect(reset.invoiceDefaults.invoicePrefix).toBe('INV-');
   });
 
+  it('keeps a stored late fee, which the screen does not show, through a save and a reset', async () => {
+    const lateFee = {
+      lateFeeEnabled: true,
+      lateFeeType: 'FIXED' as const,
+      lateFeePercent: null,
+      lateFeeCents: 2500,
+    };
+    const start = prefs(await call('get', '', fx.users.ownerA));
+    const stored = prefs(
+      await call('patch', '', fx.users.ownerA, {
+        ...start,
+        taxesAndFees: { ...start.taxesAndFees, ...lateFee },
+      }),
+    );
+    // As the screen saves: everything it read, with only the field it changed.
+    const saved = prefs(
+      await call('patch', '', fx.users.ownerA, {
+        ...stored,
+        taxesAndFees: { ...stored.taxesAndFees, tippingEnabled: true },
+      }),
+    );
+    expect(saved.taxesAndFees).toMatchObject({ ...lateFee, tippingEnabled: true });
+    const reset = prefs(
+      await call('post', '/reset', fx.users.ownerA, { updatedAt: saved.updatedAt }),
+    );
+    expect(reset.taxesAndFees).toMatchObject({ ...lateFee, tippingEnabled: false });
+    // The firm's settings as the next tests expect them.
+    const off = {
+      lateFeeEnabled: false,
+      lateFeeType: null,
+      lateFeePercent: null,
+      lateFeeCents: null,
+    };
+    const last = prefs(
+      await call('patch', '', fx.users.ownerA, {
+        ...reset,
+        taxesAndFees: { ...reset.taxesAndFees, ...off },
+      }),
+    );
+    expect(last.taxesAndFees).toMatchObject(off);
+  });
+
   it('I-N04: reminds on several days before the due date and stops overdue notices at a cap', async () => {
     const start = prefs(await call('get', '', fx.users.ownerA));
     const send = (reminders: object, updatedAt = start.updatedAt) =>

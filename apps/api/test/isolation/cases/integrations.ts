@@ -100,6 +100,11 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/integrations/connections/:id/history/:runId`]: {
     params: { id: 'intConn', runId: 'intRun' },
   },
+  // Integrations Review 3 (R11): a provider with no adapter cannot retry: found, then refused.
+  [`POST ${BASE}/integrations/connections/:id/history/:runId/retry`]: {
+    params: { id: 'intConn', runId: 'intRun' },
+    expect: 409,
+  },
   [`GET ${BASE}/integrations/connections/:id/mappings`]: { params: { id: 'intConn' } },
   // website_forms has no fields to map: the connection is found, the scope refused.
   [`PUT ${BASE}/integrations/connections/:id/mappings`]: {

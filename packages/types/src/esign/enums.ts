@@ -147,6 +147,8 @@ export const EsignEventType = z.enum([
   'DOWNLOADED',
   'IN_PERSON_STARTED',
   'IN_PERSON_ENDED',
+  // FS-014: the recipient's email was opened (kept apart from VIEWED, the document).
+  'EMAIL_OPENED',
 ]);
 export type EsignEventType = z.infer<typeof EsignEventType>;
 

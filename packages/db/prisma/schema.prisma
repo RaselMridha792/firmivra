@@ -1107,6 +1107,8 @@ model Business {
   platformLegalAcceptances  PlatformLegalAcceptance[]
 
   firmOfficeMembers      FirmOfficeMember[]
+  // Client Portal Review 3 R16: who clients can book per appointment type.
+  appointmentTypeStaff   AppointmentTypeStaff[]
   // R55's D4 (Oct 25): the firm's Dashboard service-card templates.
   dashboardCardTemplates DashboardCardTemplate[]
 
@@ -1139,12 +1141,12 @@ model User {
   createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  memberships              Membership[]
-  clientAccount            ClientAccount?
-  platformAdmin            PlatformAdmin?
-  platformLegalAcceptances PlatformLegalAcceptance[]
+  memberships                 Membership[]
+  clientAccount               ClientAccount?
+  platformAdmin               PlatformAdmin?
+  platformLegalAcceptances    PlatformLegalAcceptance[]
   /// B10: the advisory plans this client login approved in the portal.
-  advisoryPlansApproved    AdvisoryPlan[]            @relation("AdvisoryPlanClientApprovedBy")
+  advisoryPlansApproved       AdvisoryPlan[]              @relation("AdvisoryPlanClientApprovedBy")
   /// BA-13: the plan changes this client login asked for, and those this staff login resolved.
   advisoryPlanChangesAsked    AdvisoryPlanChangeRequest[] @relation("AdvisoryPlanChangeRequestedBy")
   advisoryPlanChangesResolved AdvisoryPlanChangeRequest[] @relation("AdvisoryPlanChangeResolvedBy")
@@ -1295,6 +1297,8 @@ model Membership {
   brandProfileChanged          BusinessBrandProfile[]
   complianceDeadlines          ComplianceDeadline[]
   complianceRecurrences        ComplianceRecurrence[]
+  complianceRemindersReceived  ComplianceReminderSend[]      @relation("ComplianceReminderRecipient")
+  complianceRemindersSent      ComplianceReminderSend[]      @relation("ComplianceReminderSender")
   automationRules              AutomationRule[]
   automationEventConfirmations AutomationEventConfirmation[]
   bookkeepingProfiles          BookkeepingProfile[]
@@ -1304,6 +1308,9 @@ model Membership {
   taxPlans                     TaxPlan[]                     @relation("TaxPlanAssignee")
   taxPlansReviewing            TaxPlan[]                     @relation("TaxPlanReviewer")
   taxPlanLayoutsUpdated        TaxPlanLayout[]               @relation("TaxPlanLayoutUpdatedBy")
+  reportRunsCanceled           ReportRun[]                   @relation("ReportRunCanceledBy")
+  reportDeliveries             ReportDelivery[]              @relation("ReportDeliveryRecipient")
+  reportVersionsSaved          ReportDefinitionVersion[]     @relation("ReportVersionSavedBy")
   taxPlanApprovalsRecorded     TaxPlanApproval[]             @relation("TaxPlanApprovalRecordedBy")
   taxPlanStaffApprovals        TaxPlanStaffApproval[]        @relation("TaxPlanStaffApprover")
   taxPlanRequestsMade          TaxPlanRequest[]              @relation("TaxPlanRequestRequestedBy")
@@ -1389,6 +1396,11 @@ model Membership {
   /// R0 stage B2: support tickets about this member.
   supportTickets            SupportTicket[]            @relation("SupportTicketContact")
 
+  // Client Portal Review 3 R16: the appointment types clients can book them for; R10: invoice links.
+  appointmentTypesAssigned AppointmentTypeStaff[]
+  invoicePayLinksCreated   InvoicePayLink[]       @relation("InvoicePayLinkCreatedBy")
+  invoicePayLinksRevoked   InvoicePayLink[]       @relation("InvoicePayLinkRevokedBy")
+
   // R1 (Oct 21): the locations this member is assigned to.
   officesAssigned           FirmOfficeMember[]
   // R1 (Oct 25, R60's request 13): codes sent to verify this member's phone.
@@ -1420,9 +1432,9 @@ model Membership {
   leadUploads                LeadUpload[]
   mfaExceptionsApproved      StaffSecurityDefaults[]     @relation("StaffSecurityMfaExceptionApprovedBy")
 
-  dataDownloadGrants        FirmDataDownloadGrant[]
-  audienceGroupsCreated     CommunicationAudienceGroup[]
-  draftApprovalsRecorded    BookkeepingDraftApproval[]
+  dataDownloadGrants     FirmDataDownloadGrant[]
+  audienceGroupsCreated  CommunicationAudienceGroup[]
+  draftApprovalsRecorded BookkeepingDraftApproval[]
 
   @@unique([businessId, userId])
   // Target of same-firm foreign keys (see Invite).
@@ -1492,6 +1504,7 @@ model ClientAccount {
   esignRecipients          EsignRecipient[]
   authorizedPaymentMethods ClientPaymentMethod[]
   portalActivity           ClientPortalActivity[]
+  complianceReminders      ComplianceReminderSend[]
 
   documentShares DocumentShare[]
 
@@ -3336,6 +3349,7 @@ model Client {
   portalRecent                   PortalRecentClient[]
   taskSeries                     TaskSeries[]
   complianceDeadlines            ComplianceDeadline[]
+  serviceSchedules               ClientServiceSchedule[]
   complianceApplicabilityRecords ComplianceApplicabilityRecord[]
   automationRuns                 AutomationRun[]
   automationEventConfirmations   AutomationEventConfirmation[]
@@ -3372,8 +3386,8 @@ model Client {
   timelineEntries ClientTimelineEntry[]
 
   bookkeepingOpeningBalances BookkeepingOpeningBalance[]
-  optOuts           CommunicationOptOut[]
-  unsubscribeTokens AnnouncementUnsubscribeToken[]
+  optOuts                    CommunicationOptOut[]
+  unsubscribeTokens          AnnouncementUnsubscribeToken[]
 
   @@unique([businessId, id])
   @@unique([businessId, email])
@@ -3601,8 +3615,11 @@ model Service {
   // R55's D4 (Oct 25): Dashboard cards that count this service.
   dashboardCards DashboardCardTemplate[]
 
-  bookkeepingTerms BookkeepingTerms[] @relation("BookkeepingTermsCatalogService")
+  bookkeepingTerms BookkeepingTerms[]    @relation("BookkeepingTermsCatalogService")
   templateLinks    ServiceTemplateLink[]
+  /// Compliance Review 3 (D01): the clients' schedules for this service, and the firm's default.
+  clientSchedules  ClientServiceSchedule[]
+  scheduleDefault  FirmServiceScheduleDefault?
 
   @@unique([businessId, name])
   @@unique([businessId, id])
@@ -4269,6 +4286,7 @@ model IntakeSubmission {
   signature        IntakeSignature?
   /// Appointments Review 4 (R10): a lead's Terms and Privacy acceptance on an unsigned submit.
   legalAcceptances IntakeLegalAcceptance[]
+  serviceSchedules ClientServiceSchedule[]
 
   @@unique([businessId, intakeId, version])
   // Target of same-firm foreign keys (intake signatures).
@@ -4569,9 +4587,30 @@ model AppointmentType {
   /// R56 (S12): the packages whose Booking type this is.
   servicePackages ServicePackage[]
 
+  /// Client Portal Review 3 R16: who clients can book for it; none = every active staff member.
+  staff AppointmentTypeStaff[]
+
   @@unique([businessId, name])
   @@unique([businessId, id])
   @@map("appointment_types")
+}
+
+/// Client Portal Review 3 R16: the staff members clients can book for an appointment type. A type
+/// with no rows offers every active staff member. Rows are added and removed (no history: the audit
+/// log has it).
+model AppointmentTypeStaff {
+  businessId        String   @map("business_id") @db.Uuid
+  appointmentTypeId String   @map("appointment_type_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  business Business        @relation(fields: [businessId], references: [id])
+  type     AppointmentType @relation(fields: [businessId, appointmentTypeId], references: [businessId, id], onDelete: Restrict)
+  member   Membership      @relation(fields: [businessId, userId], references: [businessId, userId], onDelete: Restrict)
+
+  @@id([appointmentTypeId, userId])
+  @@index([businessId, userId])
+  @@map("appointment_type_staff")
 }
 
 /// Appointments Review 2 (Save as Draft; Rasel's approval through the lead, Nov 14): the
@@ -4990,6 +5029,8 @@ model Invoice {
   /// Invoices & Payments Review 3 R11 and R06: the tasks and appointments about this invoice.
   tasks                Task[]
   appointments         Appointment[]
+  /// Client Portal Review 3 R10: the View or Pay links its emails carried.
+  payLinks             InvoicePayLink[]
 
   @@unique([businessId, number])
   @@unique([businessId, id])
@@ -4999,6 +5040,32 @@ model Invoice {
   @@index([businessId, recurringInvoiceId])
   @@index([businessId, entityId])
   @@map("invoices")
+}
+
+/// Client Portal Review 3 R10 and N1: a link in an invoice email that opens that one invoice without
+/// signing in. Only the token's SHA-256 is kept; the database caps the expiry at 30 days by its own
+/// clock. After it is made, only revoking it changes it, once.
+model InvoicePayLink {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  businessId      String    @map("business_id") @db.Uuid
+  invoiceId       String    @map("invoice_id") @db.Uuid
+  /// SHA-256 of the token, lower-case hex.
+  tokenHash       String    @map("token_hash")
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
+  /// Set by the database's clock.
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedByUserId String?   @map("revoked_by_user_id") @db.Uuid
+  /// Who sent the invoice; null when a scheduled or recurring invoice sent itself.
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  invoice   Invoice     @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
+  createdBy Membership? @relation("InvoicePayLinkCreatedBy", fields: [businessId, createdByUserId], references: [businessId, userId], onDelete: Restrict)
+  revokedBy Membership? @relation("InvoicePayLinkRevokedBy", fields: [businessId, revokedByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([businessId, tokenHash])
+  @@index([businessId, invoiceId])
+  @@map("invoice_pay_links")
 }
 
 /// One line of an invoice: quantity (up to 2 decimals) times the unit amount, rounded to cents.
@@ -5762,6 +5829,9 @@ enum EsignEventType {
   DOWNLOADED
   IN_PERSON_STARTED
   IN_PERSON_ENDED
+  /// FS-014: the recipient's email client loaded its open pixel. Never the same as VIEWED (the
+  /// document); not recorded while the firm's Read receipts setting is Off.
+  EMAIL_OPENED
 }
 
 enum EsignActorKind {
@@ -5892,10 +5962,10 @@ model EsignTemplate {
   updatedAt   DateTime                @default(now()) @map("updated_at") @db.Timestamptz(3)
   archivedAt  DateTime?               @map("archived_at") @db.Timestamptz(3)
 
-  owner    Membership             @relation("EsignTemplateOwner", fields: [businessId, ownerUserId], references: [businessId, userId], onDelete: Restrict)
-  folder   EsignFolder?           @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
-  versions EsignTemplateVersion[]
-  requests EsignRequest[]
+  owner         Membership             @relation("EsignTemplateOwner", fields: [businessId, ownerUserId], references: [businessId, userId], onDelete: Restrict)
+  folder        EsignFolder?           @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
+  versions      EsignTemplateVersion[]
+  requests      EsignRequest[]
   templateLinks EsignTemplateLink[]
 
   @@unique([businessId, id])
@@ -7789,9 +7859,9 @@ model MessageTemplate {
   communications Communication[]
 
   outboundMessages OutboundMessage[]
-  esignLinks    EsignTemplateLink[]
-  workflowLinks TemplateWorkflowLink[]
-  serviceLinks  ServiceTemplateLink[]
+  esignLinks       EsignTemplateLink[]
+  workflowLinks    TemplateWorkflowLink[]
+  serviceLinks     ServiceTemplateLink[]
 
   taskTemplate            TaskTemplate?            @relation(fields: [businessId, taskTemplateId], references: [businessId, id], onDelete: Restrict)
   documentRequestTemplate DocumentRequestTemplate? @relation(fields: [businessId, documentRequestTemplateId], references: [businessId, id], onDelete: Restrict)
@@ -8556,6 +8626,7 @@ model ReportDefinition {
   favorites ReportFavorite[]
   schedules ReportSchedule[]
   runs      ReportRun[]
+  versions  ReportDefinitionVersion[]
 
   @@unique([businessId, id])
   @@index([businessId, category])
@@ -8614,6 +8685,14 @@ enum ReportFrequency {
   MONTHLY
   QUARTERLY
   ANNUAL
+  /// Every `intervalCount` `intervalUnit`s, counted from `startsOn` (every two weeks, for example).
+  CUSTOM
+}
+
+enum ReportIntervalUnit {
+  DAY
+  WEEK
+  MONTH
 }
 
 enum ReportFormat {
@@ -8636,39 +8715,60 @@ enum ReportRunStatus {
   RUNNING
   SUCCEEDED
   FAILED
+  /// Stopped by a person before it finished; final, like SUCCEEDED and FAILED.
+  CANCELED
+}
+
+enum ReportDeliveryChannel {
+  EMAIL
+  IN_APP
+}
+
+/// SENT: the provider accepted it. DELIVERED: a provider event confirmed it, never assumed.
+enum ReportDeliveryStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  FAILED
+  CANCELED
 }
 
 /// A recurring run of a saved report (`definitionId`) or of a built-in quick report (`systemKey`),
 /// in the firm's time zone. `nextRunAt` is what the scheduler job reads.
 model ReportSchedule {
-  id                  String           @id @default(uuid(7)) @db.Uuid
-  businessId          String           @map("business_id") @db.Uuid
-  definitionId        String?          @map("definition_id") @db.Uuid
-  systemKey           String?          @map("system_key")
+  id                  String              @id @default(uuid(7)) @db.Uuid
+  businessId          String              @map("business_id") @db.Uuid
+  definitionId        String?             @map("definition_id") @db.Uuid
+  systemKey           String?             @map("system_key")
   name                String
   frequency           ReportFrequency
   /// WEEKLY: 0 = Sunday to 6.
   weekday             Int?
   /// MONTHLY, QUARTERLY (the first month of each quarter) and ANNUAL: 1 to 31 (the API clamps to the month's last day).
-  dayOfMonth          Int?             @map("day_of_month")
-  monthOfYear         Int?             @map("month_of_year")
-  runTime             DateTime         @map("run_time") @db.Time(0)
+  dayOfMonth          Int?                @map("day_of_month")
+  monthOfYear         Int?                @map("month_of_year")
+  /// CUSTOM: how many units apart, 1 to 52.
+  intervalCount       Int?                @map("interval_count")
+  intervalUnit        ReportIntervalUnit? @map("interval_unit")
+  /// CUSTOM: the first date, which the interval counts from.
+  startsOn            DateTime?           @map("starts_on") @db.Date
+  runTime             DateTime            @map("run_time") @db.Time(0)
   timezone            String
   /// The date range each run uses, a rolling preset such as "previous_month".
-  datePreset          String           @map("date_preset")
+  datePreset          String              @map("date_preset")
   formats             ReportFormat[]
-  deliverEmail        Boolean          @default(true) @map("deliver_email")
-  deliverInApp        Boolean          @default(false) @map("deliver_in_app")
-  active              Boolean          @default(true)
+  deliverEmail        Boolean             @default(true) @map("deliver_email")
+  deliverInApp        Boolean             @default(false) @map("deliver_in_app")
+  active              Boolean             @default(true)
   /// "Delete Schedule": stops future runs, keeps the schedule for the runs that point at it.
-  deletedAt           DateTime?        @map("deleted_at") @db.Timestamptz(3)
-  nextRunAt           DateTime?        @map("next_run_at") @db.Timestamptz(3)
-  lastRunAt           DateTime?        @map("last_run_at") @db.Timestamptz(3)
-  lastStatus          ReportRunStatus? @map("last_status")
-  consecutiveFailures Int              @default(0) @map("consecutive_failures")
-  ownerUserId         String           @map("owner_user_id") @db.Uuid
-  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt           DateTime?           @map("deleted_at") @db.Timestamptz(3)
+  nextRunAt           DateTime?           @map("next_run_at") @db.Timestamptz(3)
+  lastRunAt           DateTime?           @map("last_run_at") @db.Timestamptz(3)
+  lastStatus          ReportRunStatus?    @map("last_status")
+  consecutiveFailures Int                 @default(0) @map("consecutive_failures")
+  ownerUserId         String              @map("owner_user_id") @db.Uuid
+  createdAt           DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   definition ReportDefinition?         @relation(fields: [businessId, definitionId], references: [businessId, id], onDelete: Restrict)
   recipients ReportScheduleRecipient[]
@@ -8716,17 +8816,76 @@ model ReportRun {
   rowCount           Int?            @map("row_count")
   sensitive          Boolean         @default(false)
   errorCode          String?         @map("error_code")
+  /// The occurrence of its schedule this run is for: one occurrence never runs twice.
+  /// Null for a run nobody scheduled (Run Now, an export).
+  scheduledFor       DateTime?       @map("scheduled_for") @db.Timestamptz(3)
   startedAt          DateTime?       @map("started_at") @db.Timestamptz(3)
   finishedAt         DateTime?       @map("finished_at") @db.Timestamptz(3)
+  canceledAt         DateTime?       @map("canceled_at") @db.Timestamptz(3)
+  canceledByUserId   String?         @map("canceled_by_user_id") @db.Uuid
   createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
 
   definition ReportDefinition? @relation(fields: [businessId, definitionId], references: [businessId, id], onDelete: Restrict)
   schedule   ReportSchedule?   @relation(fields: [businessId, scheduleId], references: [businessId, id], onDelete: Restrict)
+  canceledBy Membership?       @relation("ReportRunCanceledBy", fields: [businessId, canceledByUserId], references: [businessId, userId], onDelete: Restrict)
+  deliveries ReportDelivery[]
 
+  @@unique([businessId, id])
+  @@unique([scheduleId, scheduledFor])
   @@index([businessId, createdAt])
   @@index([businessId, definitionId])
   @@index([businessId, scheduleId])
   @@map("report_runs")
+}
+
+/// Who a run went to, one row per recipient and channel. No address and no report content.
+model ReportDelivery {
+  id                String                @id @default(uuid(7)) @db.Uuid
+  businessId        String                @map("business_id") @db.Uuid
+  runId             String                @map("run_id") @db.Uuid
+  recipientUserId   String                @map("recipient_user_id") @db.Uuid
+  channel           ReportDeliveryChannel
+  status            ReportDeliveryStatus  @default(QUEUED)
+  attempts          Int                   @default(0)
+  providerMessageId String?               @map("provider_message_id")
+  errorCode         String?               @map("error_code")
+  sentAt            DateTime?             @map("sent_at") @db.Timestamptz(3)
+  deliveredAt       DateTime?             @map("delivered_at") @db.Timestamptz(3)
+  failedAt          DateTime?             @map("failed_at") @db.Timestamptz(3)
+  canceledAt        DateTime?             @map("canceled_at") @db.Timestamptz(3)
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  run       ReportRun  @relation(fields: [businessId, runId], references: [businessId, id], onDelete: Restrict)
+  recipient Membership @relation("ReportDeliveryRecipient", fields: [businessId, recipientUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([runId, recipientUserId, channel])
+  @@index([businessId, runId])
+  @@index([providerMessageId])
+  @@map("report_deliveries")
+}
+
+/// A saved report's definition as it was saved, numbered 1, 2, 3 per report; add-only. A restore
+/// updates the report and adds a new version. Schedules and sharing are not part of a version.
+model ReportDefinitionVersion {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  businessId          String   @map("business_id") @db.Uuid
+  definitionId        String   @map("definition_id") @db.Uuid
+  version             Int
+  name                String
+  /// The definition columns of report_definitions by their Prisma names; dates as YYYY-MM-DD.
+  definition          Json
+  restoredFromVersion Int?     @map("restored_from_version")
+  /// Null: the version was made by the migration.
+  savedByUserId       String?  @map("saved_by_user_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  report  ReportDefinition @relation(fields: [businessId, definitionId], references: [businessId, id], onDelete: Restrict)
+  savedBy Membership?      @relation("ReportVersionSavedBy", fields: [businessId, savedByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([definitionId, version])
+  @@index([businessId, definitionId])
+  @@map("report_definition_versions")
 }
 
 // ---------- Payroll: tracking only (Firmivra never runs payroll; the connected provider does) ----------
@@ -9455,8 +9614,8 @@ model AdvisoryPlan {
   createdAt              DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt              DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  advisoryClient   AdvisoryClient        @relation(fields: [businessId, advisoryClientId], references: [businessId, id], onDelete: Restrict)
-  clientApprovedBy User?                 @relation("AdvisoryPlanClientApprovedBy", fields: [clientApprovedByUserId], references: [id], onDelete: Restrict)
+  advisoryClient   AdvisoryClient              @relation(fields: [businessId, advisoryClientId], references: [businessId, id], onDelete: Restrict)
+  clientApprovedBy User?                       @relation("AdvisoryPlanClientApprovedBy", fields: [clientApprovedByUserId], references: [id], onDelete: Restrict)
   versions         AdvisoryPlanVersion[]
   changeRequests   AdvisoryPlanChangeRequest[]
   goals            AdvisoryGoal[]
@@ -10896,6 +11055,8 @@ model ComplianceDeadline {
   /// The recurring definition that made it (with calendarEntryId when it came from the library).
   recurrenceId        String?            @map("recurrence_id") @db.Uuid
   createdByUserId     String?            @map("created_by_user_id") @db.Uuid
+  /// The reminders are the firm's default and follow it; false once the deadline has its own (D04).
+  remindersInherited  Boolean            @default(true) @map("reminders_inherited")
   archivedAt          DateTime?          @map("archived_at") @db.Timestamptz(3)
   createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -10913,6 +11074,7 @@ model ComplianceDeadline {
   tasks                         Task[]
   complianceApplicabilityRecord ComplianceApplicabilityRecord?
   complianceLogs                ComplianceLog[]
+  reminderSends                 ComplianceReminderSend[]
 
   @@unique([businessId, id])
   @@index([businessId, status, dueOn])
@@ -10935,8 +11097,11 @@ model ComplianceDeadlineReminder {
   createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
 
   deadline ComplianceDeadline @relation(fields: [businessId, deadlineId], references: [businessId, id], onDelete: Cascade)
+  sends    ComplianceReminderSend[]
 
   @@unique([businessId, deadlineId, daysBefore])
+  // Target of the same-firm foreign key from compliance_reminder_sends.
+  @@unique([businessId, id])
   @@map("compliance_deadline_reminders")
 }
 
@@ -11204,6 +11369,114 @@ model ComplianceSettings {
   taskDueLeadDays Int                   @default(0) @map("task_due_lead_days")
 
   @@map("compliance_settings")
+}
+
+/// How often a service's work repeats for a client (Compliance Review 3, D01).
+enum ServiceScheduleCadence {
+  MONTHLY
+  QUARTERLY
+  SEMI_ANNUAL
+  ANNUAL
+}
+
+/// Where a client's schedule comes from: the client in the portal, an intake answer, or staff.
+enum ServiceScheduleSource {
+  PORTAL
+  INTAKE
+  STAFF
+}
+
+/// SCHEDULED: a deadline's reminder rule fired. MANUAL: a staff member pressed Send Reminder Now.
+enum ComplianceReminderKind {
+  SCHEDULED
+  MANUAL
+}
+
+enum ComplianceReminderChannel {
+  IN_APP
+  EMAIL
+  SMS
+}
+
+enum ComplianceReminderStatus {
+  SENT
+  FAILED
+}
+
+/// The schedule a client works to for one service, one row per source (D01). A target date uses
+/// the portal's row, then the client's own (staff or intake), then the firm's default, then the
+/// authority's date. It is an internal target: it never moves a statutory due date.
+model ClientServiceSchedule {
+  id                 String                 @id @default(uuid(7)) @db.Uuid
+  businessId         String                 @map("business_id") @db.Uuid
+  clientId           String                 @map("client_id") @db.Uuid
+  serviceId          String                 @map("service_id") @db.Uuid
+  cadence            ServiceScheduleCadence
+  /// 1 to 31: the day of the first month of each period. A shorter month uses its last day.
+  dayOfPeriod        Int                    @map("day_of_period")
+  source             ServiceScheduleSource
+  /// The submission whose answer made it (INTAKE only).
+  intakeSubmissionId String?                @map("intake_submission_id") @db.Uuid
+  /// The staff member or the client's portal login that saved it last.
+  updatedByUserId    String?                @map("updated_by_user_id") @db.Uuid
+  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  client           Client            @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  service          Service           @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+  intakeSubmission IntakeSubmission? @relation(fields: [businessId, intakeSubmissionId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, clientId, serviceId, source])
+  @@index([businessId, serviceId])
+  @@map("client_service_schedules")
+}
+
+/// The firm's default schedule for a service, for clients without their own (D01).
+model FirmServiceScheduleDefault {
+  businessId      String                 @map("business_id") @db.Uuid
+  serviceId       String                 @map("service_id") @db.Uuid
+  cadence         ServiceScheduleCadence
+  dayOfPeriod     Int                    @map("day_of_period")
+  updatedByUserId String?                @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  service Service @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+
+  @@id([businessId, serviceId])
+  @@map("firm_service_schedule_defaults")
+}
+
+/// One try to send a deadline's reminder to one person on one channel, with its outcome.
+/// Insert-only for the app: a retry adds a row. Exactly one recipient: a member of the firm or a
+/// portal login. A scheduled reminder is SENT once per due date and channel (SQL only).
+model ComplianceReminderSend {
+  id                       String                    @id @default(uuid(7)) @db.Uuid
+  businessId               String                    @map("business_id") @db.Uuid
+  deadlineId               String                    @map("deadline_id") @db.Uuid
+  /// The rule that fired (SCHEDULED only); cleared when the deadline's reminders are replaced.
+  reminderId               String?                   @map("reminder_id") @db.Uuid
+  kind                     ComplianceReminderKind
+  /// The due date it went out for (always on SCHEDULED).
+  firedFor                 DateTime?                 @map("fired_for") @db.Date
+  recipientUserId          String?                   @map("recipient_user_id") @db.Uuid
+  recipientClientAccountId String?                   @map("recipient_client_account_id") @db.Uuid
+  channel                  ComplianceReminderChannel
+  status                   ComplianceReminderStatus
+  /// A short safe code, on FAILED only.
+  errorCode                String?                   @map("error_code")
+  /// Who pressed Send Reminder Now (MANUAL only).
+  sentByUserId             String?                   @map("sent_by_user_id") @db.Uuid
+  createdAt                DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  deadline               ComplianceDeadline          @relation(fields: [businessId, deadlineId], references: [businessId, id], onDelete: Restrict)
+  reminder               ComplianceDeadlineReminder? @relation(fields: [businessId, reminderId], references: [businessId, id], onDelete: SetNull)
+  recipientMember        Membership?                 @relation("ComplianceReminderRecipient", fields: [businessId, recipientUserId], references: [businessId, userId], onDelete: Restrict)
+  recipientClientAccount ClientAccount?              @relation(fields: [businessId, recipientClientAccountId], references: [businessId, id], onDelete: Restrict)
+  sentByMember           Membership?                 @relation("ComplianceReminderSender", fields: [businessId, sentByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@index([businessId, deadlineId, createdAt])
+  @@map("compliance_reminder_sends")
 }
 
 /// An automation rule (the Rules table and the Create Rule builder). The rule is the identity
@@ -17445,13 +17718,13 @@ model EsignTemplateLink {
 
 /// R3-R05: a firm-named audience for announcements; criteria is parsed with zod by the API.
 model CommunicationAudienceGroup {
-  id          String   @id @default(uuid(7)) @db.Uuid
-  businessId  String   @map("business_id") @db.Uuid
-  name        String
-  criteria    Json     @map("criteria")
-  createdBy   String?  @map("created_by") @db.Uuid
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id         String   @id @default(uuid(7)) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String
+  criteria   Json     @map("criteria")
+  createdBy  String?  @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   business        Business    @relation(fields: [businessId], references: [id], onDelete: Restrict)
   createdByMember Membership? @relation(fields: [businessId, createdBy], references: [businessId, id], onDelete: Restrict)
@@ -17524,13 +17797,13 @@ enum TemplateWorkflowModule {
 
 /// R3-R06 / M11: link a structured template to the workflow it instantiates.
 model TemplateWorkflowLink {
-  id          String                @id @default(uuid(7)) @db.Uuid
-  businessId  String                @map("business_id") @db.Uuid
-  templateId  String                @map("template_id") @db.Uuid
+  id          String                 @id @default(uuid(7)) @db.Uuid
+  businessId  String                 @map("business_id") @db.Uuid
+  templateId  String                 @map("template_id") @db.Uuid
   module      TemplateWorkflowModule
-  workflowKey String                @map("workflow_key")
-  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workflowKey String                 @map("workflow_key")
+  createdAt   DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   business Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
   template MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
@@ -17549,14 +17822,14 @@ enum ServiceTemplateKind {
 
 /// M18: map either a service or a service package (never both) to an approved template.
 model ServiceTemplateLink {
-  id         String             @id @default(uuid(7)) @db.Uuid
-  businessId String             @map("business_id") @db.Uuid
-  serviceId  String?            @map("service_id") @db.Uuid
-  packageId  String?            @map("package_id") @db.Uuid
+  id         String              @id @default(uuid(7)) @db.Uuid
+  businessId String              @map("business_id") @db.Uuid
+  serviceId  String?             @map("service_id") @db.Uuid
+  packageId  String?             @map("package_id") @db.Uuid
   kind       ServiceTemplateKind
-  templateId String             @map("template_id") @db.Uuid
-  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt  DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  templateId String              @map("template_id") @db.Uuid
+  createdAt  DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   business Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
   service  Service?        @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
@@ -17604,7 +17877,7 @@ model EsignFolder {
   createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt  DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  business  Business       @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  business  Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
   templates EsignTemplate[]
   requests  EsignRequest[]
 

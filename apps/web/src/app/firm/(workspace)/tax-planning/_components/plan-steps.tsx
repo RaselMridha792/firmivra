@@ -18,7 +18,7 @@ import {
   saveKindOf,
   stepHref,
 } from './plan-progress';
-import { card, dateTimeText, subtle } from './tp-shared';
+import { card, useWhen, subtle } from './tp-shared';
 
 // Tax Planning Review 3 R03: the editor's named steps with their progress, the saved state and its
 // time, where to resume, and the links from the next action to the exact fields still open.
@@ -118,6 +118,7 @@ export function PlanSteps({
   step: StepNo;
   save: StepSave;
 }) {
+  const when = useWhen();
   const steps = planSteps(plan);
   const progress = progressOf(steps);
   const kind = saveKindOf({ ...save, saved: !!plan });
@@ -148,7 +149,7 @@ export function PlanSteps({
     if (save.failure) failedRef.current?.scrollIntoView({ block: 'center' });
   }, [save.failure]);
 
-  const saved = plan ? dateTimeText(plan.updatedAt) : null;
+  const saved = plan ? when(plan.updatedAt) : null;
   const saveText = {
     SAVING: 'Saving…',
     FAILED: saved ? `Not saved · last saved ${saved}` : 'Not saved',
@@ -263,7 +264,7 @@ export function PlanSteps({
         >
           <span>
             {resume.at
-              ? `You left off at step ${resume.step}, ${resume.name} (${dateTimeText(resume.at)}).`
+              ? `You left off at step ${resume.step}, ${resume.name} (${when(resume.at)}).`
               : `The first unfinished step is step ${resume.step}, ${resume.name}.`}
           </span>
           <Link

@@ -218,7 +218,7 @@ describe('AL-R12: retention and retrieval', () => {
       ?.retentionDays;
     const expected = typeof configured === 'number' ? configured : DEFAULT_RETENTION_DAYS;
     const page = await read('?action=alret.');
-    expect(page.retention).toEqual({ days: expected, appDeletes: false });
+    expect(page.retention).toEqual({ days: expected, source: 'FIRMIVRA', appDeletes: false });
     // Every seeded entry is inside it.
     expect(expected).toBeGreaterThan(AGES.sixAndHalfYears);
     // The default view is the last 30 days: only today's entry, though all of them are kept.

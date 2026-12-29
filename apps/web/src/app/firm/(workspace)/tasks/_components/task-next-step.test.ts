@@ -77,6 +77,10 @@ describe('nextStep', () => {
     );
     expect(nextStep({ ...base, progress: 'WAITING' }, 'May 1, 2030').title).toBe('Waiting');
     expect(nextStep(base, 'May 1, 2030').title).toBe('Next: start the work');
+    // No due date: the step does not name one.
+    expect(nextStep(base, null).text).toBe(
+      'Mark it In Progress when the work begins, and Complete when it is done.',
+    );
   });
 
   it('a closed task says so first', () => {
