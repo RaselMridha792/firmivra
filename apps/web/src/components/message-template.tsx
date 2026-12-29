@@ -1,6 +1,7 @@
 'use client';
 
 import { type ReactNode, useState } from 'react';
+import type { MessageTemplateKind } from '@firmivra/types';
 import { type PickedTemplate, TemplatePicker } from './template-picker';
 
 /** The longest message a client conversation takes. */
@@ -12,11 +13,14 @@ const MESSAGE_LIMIT = 10_000;
  * that has no value is named, and `unfilled` holds the send until it is replaced.
  */
 export function useMessageTemplate({
+  kind = 'PORTAL_MESSAGE',
   clientId,
   text,
   target,
   onUse,
 }: {
+  /** The kinds that fit; Portal Message unless the screen has its own (M12 Payroll). */
+  kind?: MessageTemplateKind | readonly MessageTemplateKind[];
   clientId: string | undefined;
   /** What would be sent now, to see which unfilled fields are still in it. */
   text: string;
@@ -30,7 +34,7 @@ export function useMessageTemplate({
       <div className="flex flex-wrap items-center gap-2">
         {clientId ? (
           <TemplatePicker
-            kind="PORTAL_MESSAGE"
+            kind={kind}
             target={target}
             channel="Message in the client portal conversation"
             maxLength={MESSAGE_LIMIT}

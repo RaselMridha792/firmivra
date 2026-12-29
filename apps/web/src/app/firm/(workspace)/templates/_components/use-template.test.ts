@@ -57,6 +57,8 @@ describe('templateUse', () => {
       href: '/bookkeeping',
       label: 'Open Bookkeeping',
     });
+    // Review 3 M12: a pay run's own actions use it.
+    expect(templateUse(row('PAYROLL'), true)).toEqual({ href: '/payroll', label: 'Open Payroll' });
   });
 
   it('only an active template is used; the other kinds have no Use here', () => {
