@@ -1496,7 +1496,10 @@ function TemplateDialog({
           <li className={quiet}>
             {list.isError
               ? 'Templates are not available right now.'
-              : 'No active templates for this type.'}
+              : 'No active templates for this type. A draft must be activated first.'}{' '}
+            <Link href="/templates" className="font-medium text-link hover:underline">
+              Open Templates
+            </Link>
           </li>
         ) : null}
         {items.map((t) => (
@@ -1504,7 +1507,12 @@ function TemplateDialog({
             key={t.id}
             className="flex items-center justify-between gap-2 border-t border-divider py-2 first:border-t-0"
           >
-            <span className="min-w-0 truncate text-sm font-medium text-heading">{t.name}</span>
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-medium text-heading">{t.name}</span>
+              {t.kind === 'CAMPAIGN' ? (
+                <span className="block text-xs text-muted">Email campaign</span>
+              ) : null}
+            </span>
             <button
               type="button"
               className="text-sm font-medium text-link"
