@@ -60,6 +60,15 @@ test('with more than 100 shared files, Show all and the filters cover every one'
   await page.getByRole('button', { name: 'Show fewer' }).click();
   await expect(rows(page)).toHaveCount(5);
 
+  // Two services share a title: the filter names it once and keeps the files of both.
+  const service = page.getByLabel('Service', { exact: true });
+  const names = (await service.locator('option').allTextContents()).map((n) => n.trim());
+  expect(new Set(names).size).toBe(names.length);
+  const shared = rows(page).first().locator('td').nth(2);
+  await service.selectOption({ label: (await shared.textContent())!.trim() });
+  await expect(page.getByText(/^Showing 1 – 5 of 1\d\d records$/)).toBeVisible();
+  await service.selectOption('');
+
   // The oldest file comes after the first 100.
   await page.getByLabel('Year', { exact: true }).selectOption('2019');
   await expect(rows(page)).toHaveCount(1);

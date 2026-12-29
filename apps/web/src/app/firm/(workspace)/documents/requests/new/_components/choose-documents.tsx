@@ -513,7 +513,7 @@ export function ChooseDocumentsStep({
       <div className="flex min-w-0 flex-col gap-5">
         <Section
           title="1. Choose Documents"
-          subtitle="Select from a template or choose individual documents. You can add custom items if needed."
+          subtitle="Select from a checklist or choose individual documents. You can add custom items if needed."
           testId="choose-documents"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -524,7 +524,7 @@ export function ChooseDocumentsStep({
                 value={tab}
                 onChange={setTab}
                 items={[
-                  { id: 'templates', label: 'Use a Template' },
+                  { id: 'templates', label: 'Use a Checklist' },
                   { id: 'individual', label: 'Add Individual Documents' },
                   { id: 'saved', label: 'My Saved Lists' },
                 ]}
