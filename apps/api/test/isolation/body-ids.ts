@@ -28,6 +28,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^POST \/api\/v1\/business\/firmivra-requests\/:id\/replies$/,
     why: "the answer's retry key (SA-FRM-F06): looked up only in the firm's own audit rows, so another firm's key is a new answer to this firm's own request, never theirs (admin-firm-info-request.e2e) (R60)",
   },
+  {
+    field: 'providerId',
+    routes: /^POST \/api\/v1\/business\/payroll\/clients\/:id\/workers\/:workerId\/match$/,
+    why: "the payroll provider's own number for a worker: looked up only in the last sync of the client's own connection (payroll-provider-sync.e2e) (Payroll Review 3 F01/B03)",
+  },
   ...['details.employeeId', 'compensation.payrollId'].map((field) => ({
     field,
     routes: /^(POST|PATCH) \/api\/v1\/business\/staff(\/:id)?$/,
