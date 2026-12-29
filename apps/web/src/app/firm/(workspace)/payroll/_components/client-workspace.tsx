@@ -57,6 +57,7 @@ import {
   taskPeriod,
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
+import { payPeriodChecklist } from './payroll-checklist';
 import { LocationsTab } from './locations-tab';
 import { ProviderSyncTab, SyncAttention } from './provider-sync';
 import {
@@ -71,6 +72,7 @@ import {
   TasksTab,
   CommunicationsTab,
 } from './workspace-tabs';
+import { ChecklistFromTemplate } from '../../../../../components/checklist-from-template';
 import { OriginLink } from '../../../../../components/origin-link';
 import {
   ServiceDocumentsProvider,
@@ -719,6 +721,17 @@ function Overview({
           >
             <Plus aria-hidden weight="bold" className="size-4" /> Create Task
           </OriginLink>
+        ) : null}
+        {w && w.status !== 'ARCHIVED' ? (
+          <ChecklistFromTemplate
+            client={w.client}
+            engagementId={w.engagementId}
+            choices={[
+              { value: 'onboarding', label: 'Payroll onboarding', title: 'Payroll onboarding' },
+              ...(period ? [payPeriodChecklist(period, firmDay.today)] : []),
+            ]}
+            target="Payroll checklist"
+          />
         ) : null}
         <button type="button" className={outlined} onClick={() => onTab('reports')}>
           <ChartBar aria-hidden weight="fill" className="size-4" /> View Reports

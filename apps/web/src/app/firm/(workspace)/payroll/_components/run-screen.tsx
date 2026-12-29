@@ -69,6 +69,8 @@ import { usePayrollApi } from './payroll-api';
 import { WorkerDialog } from './worker-dialog';
 import { HandoffPacket } from './handoff-packet';
 import { ClientConfirmation } from './client-confirmation';
+import { MissingHoursNotice } from './payroll-message';
+import { PayrollChecklist } from './payroll-checklist';
 
 const STEPS = [
   { id: '1', label: 'Payroll Period' },
@@ -267,6 +269,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 View Client
               </Link>
             )}
+            {demo || imported ? null : <PayrollChecklist run={run} today={today} />}
           </div>
         ) : null}
       </header>
@@ -305,7 +308,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
               run={run}
               onChange={(body) => patch.mutate(body, { onSuccess: ok('Saved.'), onError: fail })}
             />
-            <Employees run={run} onAdd={() => setDialog('add')} notice={notice} />
+            <Employees run={run} demo={demo} onAdd={() => setDialog('add')} notice={notice} />
             <HandoffPacket run={run} />
             <div className="grid gap-4 lg:grid-cols-2">
               <RecentRuns run={run} />
@@ -315,13 +318,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           <aside className="flex min-w-0 flex-col gap-4" aria-label="Summary">
             <Summary run={run} demo={demo} onTaxes={() => setDialog('taxes')} />
             {/* An imported payroll is already paid: there is nothing left to ask the client. */}
-            {demo || imported ? null : (
-              <ClientConfirmation
-                runId={run.id}
-                payrollClientId={run.payrollClientId}
-                notice={notice}
-              />
-            )}
+            {demo || imported ? null : <ClientConfirmation run={run} notice={notice} />}
             <Exceptions
               run={run}
               onCheck={() =>
@@ -777,10 +774,12 @@ function PeriodDetails({
 
 function Employees({
   run,
+  demo,
   onAdd,
   notice,
 }: {
   run: PayrollRun;
+  demo: boolean;
   onAdd: () => void;
   notice: (t: string, tone: 'success' | 'error') => void;
 }) {
@@ -970,6 +969,9 @@ function Employees({
         >
           <PencilSimple aria-hidden weight="fill" className="size-4" /> Edit Selected
         </button>
+        {edit && !demo && run.source !== 'provider' ? (
+          <MissingHoursNotice run={run} className={outlined} notice={notice} />
+        ) : null}
       </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-3" data-testid="line-counts">
         <div className="rounded-xl bg-success-soft p-3">

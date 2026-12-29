@@ -32,6 +32,12 @@ const NOT_YET: Partial<Record<MessageTemplateRow['kind'], string>> = {
     'Tax Returns cannot start from a template yet. This one keeps its steps for reference.',
 };
 
+/** The kinds used inside their own module, on a client's record there. */
+const MODULE: Partial<Record<MessageTemplateRow['kind'], { href: string; label: string }>> = {
+  BOOKKEEPING: { href: '/bookkeeping', label: 'Open Bookkeeping' },
+  PAYROLL: { href: '/payroll', label: 'Open Payroll' },
+};
+
 /**
  * Where a template's Use goes, why it is switched off, or null when the kind has no Use here.
  * - Email and SMS: a new Communications draft copied from it (the API's `templateId`).
@@ -41,6 +47,7 @@ const NOT_YET: Partial<Record<MessageTemplateRow['kind'], string>> = {
  *   (TP-F08): a task, a document request, a form to send.
  * - Bookkeeping (Review 3 M11): the Bookkeeping clients; Use a Template on a client's page starts
  *   an onboarding, a close or a cleanup from it.
+ * - Payroll (Review 3 M12): the Payroll clients; a run's own actions use its words.
  * - Tax Workflow: off, with the reason.
  * Only an active template can be used (TP-F13, TP-F14); the API refuses the others too.
  */
@@ -51,11 +58,12 @@ export function templateUse(
   const linked = LINKED[row.kind];
   const notYet = NOT_YET[row.kind];
   const message = row.kind in CHANNEL;
-  if (!message && !linked && !notYet && row.kind !== 'BOOKKEEPING') return null;
+  if (!message && !linked && !notYet && !MODULE[row.kind]) return null;
   const blocked = blockedUseReason(row.status, canActivate);
   if (blocked) return { reason: blocked };
   if (notYet) return { reason: notYet };
-  if (row.kind === 'BOOKKEEPING') return { href: '/bookkeeping', label: 'Open Bookkeeping' };
+  const inModule = MODULE[row.kind];
+  if (inModule) return inModule;
   if (linked) {
     return row.linkedTemplateId
       ? { href: linked.href(row.linkedTemplateId) }

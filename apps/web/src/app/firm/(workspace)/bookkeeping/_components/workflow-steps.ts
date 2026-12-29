@@ -1,19 +1,5 @@
-import { WORKFLOW_STEP_LENGTH, WORKFLOW_STEPS_MAX } from '@firmivra/types';
-
-/** M11: the steps typed one on each line, blank lines left out. */
-export const stepsFrom = (words: string): string[] =>
-  words
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-/** Why these steps cannot start a workflow, or null when they can. */
-export function stepsProblem(steps: string[]): string | null {
-  if (steps.length === 0) return 'Add at least one step.';
-  if (steps.length > WORKFLOW_STEPS_MAX) return `Use up to ${WORKFLOW_STEPS_MAX} steps.`;
-  const long = steps.findIndex((s) => s.length > WORKFLOW_STEP_LENGTH);
-  return long < 0 ? null : `Step ${long + 1} is longer than ${WORKFLOW_STEP_LENGTH} characters.`;
-}
+// M11: the step rules, shared with the other checklists that start from a template (M12).
+export { stepsFrom, stepsProblem } from '../../../../../components/template-steps';
 
 const start = (y: number, m: number) => new Date(Date.UTC(y, m, 1));
 const day = (d: Date) => d.toISOString().slice(0, 10);
