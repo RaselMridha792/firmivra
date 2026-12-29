@@ -985,6 +985,27 @@ describe('portal lists, views and downloads', () => {
       exact(DownloadLink, link);
       // The rest of the household has no grant on it and still sees it.
       expect(await reaches(people.primary, f.id)).toBe(true);
+      // Rasel, Dec 29: the grant opens that file only. The same login still sees no other firm
+      // file: every firm file in its list is one it holds a live grant on.
+      const other = await firmFile({ shareWithClient: true, fileName: 'R20_other.pdf' });
+      expect(await reaches(people.authorized, other.id)).toBe(false);
+      const granted = new Set(
+        (
+          await asOwner(firms.a.id, (tx) =>
+            tx.documentShare.findMany({
+              where: {
+                clientAccountId: accounts.authorized,
+                revokedAt: null,
+                OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+              },
+              select: { documentId: true },
+            }),
+          )
+        ).map((g) => g.documentId),
+      );
+      const mine = (await myList(people.authorized, '?source=FIRM')).items.map((d) => d.id);
+      expect(mine).toContain(f.id);
+      expect(mine.filter((id) => !granted.has(id))).toEqual([]);
     });
 
     it('an ended grant hides it from that login only', async () => {
