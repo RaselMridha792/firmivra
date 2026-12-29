@@ -1967,11 +1967,27 @@ describe('periods and the close workflow', () => {
       403,
       'FORBIDDEN',
     );
+    // Flow-N4: it goes back with a reason, shown until it is sent for review again.
+    for (const body of [{}, { reason: '  ' }])
+      expectError(
+        await call('post', `/periods/${id}/send-back`, people.adminA, body),
+        400,
+        'VALIDATION_FAILED',
+      );
+    const reason = 'Fake: the November fee is missing';
     expect(
-      exact(BookkeepingPeriod, await call('post', `/periods/${id}/send-back`, people.adminA, {}))
-        .status,
-    ).toBe('IN_PROGRESS');
-    await call('post', `/periods/${id}/ready`, people.staffA, {});
+      exact(
+        BookkeepingPeriod,
+        await call('post', `/periods/${id}/send-back`, people.adminA, { reason }),
+      ),
+    ).toMatchObject({
+      status: 'IN_PROGRESS',
+      sentBack: { by: { userId: people.adminA.id }, reason },
+    });
+    expect(
+      exact(BookkeepingPeriod, await call('post', `/periods/${id}/ready`, people.staffA, {}))
+        .sentBack,
+    ).toBeNull();
     const approved = exact(
       BookkeepingPeriod,
       await call('post', `/periods/${id}/approve`, people.ownerA, {}),
@@ -5359,7 +5375,10 @@ describe('report draft, adjustments and evidence (Review 3 Flow-N1, Flow-N10)', 
       BookkeepingReportPreview,
       await call('get', `/reports/${r.id}/preview`, people.staffA),
     );
-    expect(preview.figures!.totals.netIncomeCents).toBe(90_000);
+    // The preview is what Generate stores: the revised figures, the source's and the changes.
+    expect(preview.figures!.totals).toEqual(d1.revised!.totals);
+    expect(preview.figures!.original!.totals).toEqual(d1.original!.totals);
+    expect(preview.figures!.changes).toHaveLength(1);
 
     // A move within expenses keeps the totals and changes the rows.
     const d2 = exact(

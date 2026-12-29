@@ -29,6 +29,8 @@ import {
   BookkeepingReopenRequest,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SendBookkeepingPeriodBackRequest,
+  type BookkeepingReportPreview,
   SaveBookkeepingCustomDefinitionRequest,
   type BookkeepingCustomDefinition,
   AddBookkeepingAdjustmentRequest,
@@ -1368,6 +1370,7 @@ export function createBookkeepingMock({
           reopenedAt: null,
           reopenedBy: null,
           reopenReason: null,
+          sentBack: null,
           closeItems: items,
           reconciliations: [],
           accountsWithoutReconciliation: [],
@@ -1686,6 +1689,17 @@ export function createBookkeepingMock({
     reportDrafts.set(rid, got);
     return got;
   };
+  /** As the API: a report that lists records or counts takes no adjustments. */
+  const takesAdjustments = (f: BookkeepingReportFigures) =>
+    f.source === 'LEDGER' &&
+    ![
+      'UNCATEGORIZED',
+      'RECONCILIATION',
+      'BOOKKEEPING_STATUS',
+      'MISSING_DOCUMENTS',
+      'REFUND',
+      'SETTLEMENT',
+    ].includes(f.type);
   /** The mock's P&L with the adjustments applied by category (other types stay as they are). */
   const revise = (
     f: BookkeepingReportFigures,
@@ -1723,12 +1737,72 @@ export function createBookkeepingMock({
       },
     };
   };
+  /** A report's figures from its source, before the draft's adjustments. */
+  const sourcePreview = (rid: string) =>
+    run((): BookkeepingReportPreview => {
+      const r = findReport(rid);
+      // Review 2 (RP03): a P&L waits for its source, as the API does.
+      if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource) {
+        return {
+          supported: false,
+          reason: PNL_SOURCE_REASON,
+          period: mockPeriodOf(r.reportType),
+          figures: null,
+          missingStatements: [],
+        };
+      }
+      // A P&L entered in Firmivra: its period's figures, or a reason until they are entered.
+      const own = r.periodId ? periods.get(r.periodId) : undefined;
+      if (
+        r.reportType === 'PROFIT_LOSS' &&
+        findClient(r.bookkeepingClientId).pnlSource === 'MANUAL' &&
+        own
+      ) {
+        const range = { start: own.periodStart, end: own.periodEnd };
+        return own.incomeCents === null || own.expensesCents === null
+          ? {
+              supported: false,
+              reason: ENTER_FIGURES_REASON,
+              period: range,
+              figures: null,
+              missingStatements: [],
+            }
+          : {
+              supported: true,
+              reason: null,
+              period: range,
+              figures: enteredPnl(r.basis, own.incomeCents, own.expensesCents),
+              missingStatements: [],
+            };
+      }
+      const figures =
+        r.reportType === 'CUSTOM'
+          ? r.customDefinition
+            ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
+            : null
+          : mockFigures(r.reportType);
+      return figures
+        ? {
+            supported: true,
+            reason: null,
+            period: mockPeriodOf(r.reportType),
+            figures,
+            missingStatements: mockMissingStatements(r.reportType),
+          }
+        : {
+            supported: false,
+            reason: CUSTOM_SETUP_REASON,
+            period: MOCK_REPORT_PERIOD,
+            figures: null,
+            missingStatements: [],
+          };
+    });
   const draftOf = async (rid: string): Promise<BookkeepingReportDraft> => {
     const r = findReport(rid);
-    const p = await api.reportPreview(rid);
+    const p = await sourcePreview(rid);
     const store = draftStore(rid);
     const original = p.figures;
-    const adjustable = original?.source === 'LEDGER';
+    const adjustable = original !== null && takesAdjustments(original);
     return {
       reportId: rid,
       editable: r.status === 'IN_PROGRESS',
@@ -2533,6 +2607,7 @@ export function createBookkeepingMock({
           reopenedAt: null,
           reopenedBy: null,
           reopenReason: null,
+          sentBack: null,
           closeItems: settings.closeChecklist.map((k, n) => ({
             id: id('b500'),
             itemKey: k.key,
@@ -2594,15 +2669,18 @@ export function createBookkeepingMock({
         p.status = 'READY_FOR_REVIEW';
         p.readyForReviewAt = nowIso();
         p.readyForReviewBy = mockMe;
+        p.sentBack = null;
         return touchPeriod(p);
       }),
-    sendPeriodBack: (pid) =>
+    sendPeriodBack: (pid, body) =>
       run(() => {
         manage();
+        const input = parseInput(SendBookkeepingPeriodBackRequest, body);
         const p = findPeriod(pid);
         if (p.status !== 'READY_FOR_REVIEW' && p.status !== 'APPROVED')
           throw fail(409, 'PERIOD_STATE', 'Only a period in review can be sent back.');
         p.status = 'IN_PROGRESS';
+        p.sentBack = { by: mockMe, at: nowIso(), reason: input.reason };
         return touchPeriod(p);
       }),
     approvePeriod: (pid) =>
@@ -3127,65 +3205,13 @@ export function createBookkeepingMock({
       });
       return draftOf(rid);
     },
-    reportPreview: (rid) =>
-      run(() => {
-        const r = findReport(rid);
-        // Review 2 (RP03): a P&L waits for its source, as the API does.
-        if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource) {
-          return {
-            supported: false,
-            reason: PNL_SOURCE_REASON,
-            period: mockPeriodOf(r.reportType),
-            figures: null,
-            missingStatements: [],
-          };
-        }
-        // A P&L entered in Firmivra: its period's figures, or a reason until they are entered.
-        const own = r.periodId ? periods.get(r.periodId) : undefined;
-        if (
-          r.reportType === 'PROFIT_LOSS' &&
-          findClient(r.bookkeepingClientId).pnlSource === 'MANUAL' &&
-          own
-        ) {
-          const range = { start: own.periodStart, end: own.periodEnd };
-          return own.incomeCents === null || own.expensesCents === null
-            ? {
-                supported: false,
-                reason: ENTER_FIGURES_REASON,
-                period: range,
-                figures: null,
-                missingStatements: [],
-              }
-            : {
-                supported: true,
-                reason: null,
-                period: range,
-                figures: enteredPnl(r.basis, own.incomeCents, own.expensesCents),
-                missingStatements: [],
-              };
-        }
-        const figures =
-          r.reportType === 'CUSTOM'
-            ? r.customDefinition
-              ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
-              : null
-            : mockFigures(r.reportType);
-        return figures
-          ? {
-              supported: true,
-              reason: null,
-              period: mockPeriodOf(r.reportType),
-              figures,
-              missingStatements: mockMissingStatements(r.reportType),
-            }
-          : {
-              supported: false,
-              reason: CUSTOM_SETUP_REASON,
-              period: MOCK_REPORT_PERIOD,
-              figures: null,
-              missingStatements: [],
-            };
-      }),
+    reportPreview: async (rid) => {
+      const p = await sourcePreview(rid);
+      const { adjustments } = draftStore(rid);
+      return p.figures && adjustments.length && takesAdjustments(p.figures)
+        ? { ...p, figures: revise(p.figures, adjustments) }
+        : p;
+    },
     generateReport: (rid) =>
       run(() => {
         const r = findReport(rid);

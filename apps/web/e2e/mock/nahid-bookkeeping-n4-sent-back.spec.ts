@@ -108,3 +108,31 @@ test('a Balance Sheet sent back shows the reason too, on a phone', async ({ page
   await expect(line).toContainText('lender statement.');
   await page.screenshot({ path: `${shots}/sent-back-row-390.png` });
 });
+
+test('a period goes back from review only with a reason, shown until it is sent for review again', async ({
+  page,
+}) => {
+  const DAVIS = '0199c0f0-b100-7000-8000-000000000003';
+  await page.goto(`${app}/bookkeeping/clients/${DAVIS}?tab=reconciliation`);
+  await page
+    .getByTestId('period-link')
+    .filter({ hasText: 'Ready for Review' })
+    .or(page.getByRole('row').filter({ hasText: 'Ready for Review' }).getByTestId('period-link'))
+    .first()
+    .click({ timeout: 60_000 });
+  const period = page.getByTestId('period-page');
+  await expect(period).toBeVisible();
+  await page.getByRole('button', { name: 'Send Back' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Send this period back' });
+  await expect(dialog.getByRole('button', { name: 'Send Back' })).toBeDisabled();
+  await dialog.getByLabel('Reason').fill('The card fee is in the wrong month.');
+  await dialog.getByRole('button', { name: 'Send Back' }).click();
+  await expect(page.getByText('Sent back.')).toBeVisible();
+  const line = period.getByTestId('report-sent-back').first();
+  await expect(line).toContainText('Sent back by Mock User: The card fee is in the wrong month.');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(line).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'Mark Ready for Review' }).click();
+  await expect(line).toHaveCount(0);
+});

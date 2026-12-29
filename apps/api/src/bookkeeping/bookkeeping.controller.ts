@@ -53,6 +53,7 @@ import {
   type BookkeepingReconciliationList,
   ClearBookkeepingReconciliationItemsRequest,
   BookkeepingReopenRequest,
+  SendBookkeepingPeriodBackRequest,
   BookkeepingReportId,
   type BookkeepingReportPage,
   type BookkeepingReportRow,
@@ -667,8 +668,10 @@ export class BookkeepingController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', periodId) id: string,
+    @Body(pipe(SendBookkeepingPeriodBackRequest))
+    body: z.output<typeof SendBookkeepingPeriodBackRequest>,
   ): Promise<BookkeepingPeriod> {
-    return this.periods.sendBack(tenant.businessId, actorOf(auth, tenant), id);
+    return this.periods.sendBack(tenant.businessId, actorOf(auth, tenant), id, body.reason);
   }
 
   @Post('periods/:id/approve')

@@ -38,6 +38,7 @@ import {
   toPeriodSummary,
   toReconciliation,
   toReport,
+  SENT_BACK_SUMMARY,
   withSentBack,
   clientRefSelect,
 } from './bookkeeping.mappers.js';
@@ -127,6 +128,26 @@ export class BookkeepingPeriodsService {
     return row;
   }
 
+  /** Who sent the period back from its last review, and why; null when that is not where it stands. */
+  private async sentBackOf(tx: TxClient, businessId: string, p: PeriodRow) {
+    if (p.status !== 'IN_PROGRESS' || !p.readyForReviewAt) return null;
+    const last = await tx.bookkeepingActivity.findFirst({
+      where: {
+        businessId,
+        kind: 'CLOSE',
+        summary: { endsWith: SENT_BACK_SUMMARY },
+        details: { path: ['periodId'], equals: p.id },
+        createdAt: { gte: p.readyForReviewAt },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { details: true, actorUserId: true, createdAt: true },
+    });
+    const reason = (last?.details as { reason?: unknown } | null | undefined)?.reason;
+    return last && typeof reason === 'string'
+      ? { by: last.actorUserId, at: last.createdAt, reason }
+      : null;
+  }
+
   private async detail(tx: TxClient, businessId: string, p: PeriodRow): Promise<BookkeepingPeriod> {
     const today = isoDay(new Date());
     const [items, recons, accounts, found] = await Promise.all([
@@ -151,7 +172,9 @@ export class BookkeepingPeriodsService {
       }),
     ]);
     const reports = await withSentBack(tx, businessId, found);
+    const back = await this.sentBackOf(tx, businessId, p);
     const names = await memberNames(tx, businessId, [
+      back?.by ?? null,
       p.readyForReviewBy,
       p.approvedBy,
       p.closedBy,
@@ -176,6 +199,9 @@ export class BookkeepingPeriodsService {
       reopenedAt: iso(p.reopenedAt),
       reopenedBy: memberRefOf(names, p.reopenedBy),
       reopenReason: p.reopenReason,
+      sentBack: back
+        ? { by: memberRefOf(names, back.by), at: back.at.toISOString(), reason: back.reason }
+        : null,
       closeItems: items.map((i) => ({
         id: i.id,
         itemKey: i.itemKey,
@@ -410,6 +436,7 @@ export class BookkeepingPeriodsService {
     to: 'IN_PROGRESS' | 'READY_FOR_REVIEW' | 'APPROVED' | 'CLOSED',
     extra: (actor: BookkeepingActor) => Prisma.BookkeepingPeriodUncheckedUpdateInput,
     summary: (label: string) => string,
+    details: Prisma.InputJsonObject = {},
   ) {
     return (businessId: string, actor: BookkeepingActor, action: string) =>
       this.act(businessId, actor, id, action, async (tx, p, profile) => {
@@ -434,6 +461,7 @@ export class BookkeepingPeriodsService {
           {
             periodId: p.id,
             to,
+            ...details,
           },
         );
       });
@@ -459,13 +487,15 @@ export class BookkeepingPeriodsService {
     )(businessId, actor, 'ready');
   }
 
-  sendBack(businessId: string, actor: BookkeepingActor, id: string) {
+  /** Review 3 (Flow-N4): the reason is kept with the period's history and shown until it is resubmitted. */
+  sendBack(businessId: string, actor: BookkeepingActor, id: string, reason: string) {
     return this.transition(
       id,
       ['READY_FOR_REVIEW'],
       'IN_PROGRESS',
       () => ({}),
-      (l) => `${l} sent back for changes`,
+      (l) => `${l}${SENT_BACK_SUMMARY}`,
+      { reason },
     )(businessId, actor, 'sent_back');
   }
 

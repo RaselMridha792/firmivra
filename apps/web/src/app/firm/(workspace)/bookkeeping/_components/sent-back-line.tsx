@@ -5,7 +5,7 @@ import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { dateTimeText } from './bookkeeping-shared';
 
 /**
- * Review 3 (Flow-N4): on a report that was sent back, who sent it back, why and when (firm time
+ * Review 3 (Flow-N4): on a report or period that was sent back, who sent it back, why and when (firm time
  * zone). It wraps, so it reads on a phone too.
  */
 export function SentBackLine({

@@ -4,9 +4,11 @@ import {
   adjustmentLines,
   dollars,
   draftReason,
+  takesAdjustments,
   withoutAdjustmentSource,
 } from '../../src/bookkeeping/report-draft.js';
 import { type FigureLine, reportFigures } from '../../src/bookkeeping/report-figures.js';
+import { EMPTY_CONTEXT, type FigureContext } from '../../src/bookkeeping/report-figures-more.js';
 
 // Bookkeeping Review 3 (Flow-N1/N10): a report draft's adjustments are two lines each (a debit and
 // a credit on a "Draft adjustments" account), so every report type works them out like the
@@ -87,6 +89,90 @@ describe('adjustmentLines', () => {
     expect(after.totals['incomeCents']).toBe(90_000);
     expect(after.totals['expensesCents']).toBe(20_000);
     expect(after.totals['netIncomeCents']).toBe(70_000);
+  });
+});
+
+describe('Balance Sheet and Cash Flow with draft adjustments (Flow-N10)', () => {
+  const account = { id: 'a1', name: 'Fake Checking', type: 'BANK', reconcile: true };
+  const ctx: FigureContext = {
+    ...EMPTY_CONTEXT,
+    accounts: [account],
+    reconciliations: [
+      {
+        account,
+        beginningBalanceCents: 0,
+        endingBalanceCents: 70_000,
+        clearedBalanceCents: 70_000,
+        clearedCount: 2,
+        differenceCents: 0,
+        exceptionsCount: 0,
+        status: 'APPROVED',
+        hasStatement: true,
+      },
+    ],
+  };
+  const bankLines = ledger.map((l) => ({ ...l, account }));
+  const equipment = { id: 'c5', name: 'Fake Equipment', type: 'ASSET' };
+  const owed = { id: 'c6', name: 'Fake Accrued Rent', type: 'LIABILITY' };
+  const run = (
+    type: 'BALANCE_SHEET' | 'CASH_FLOW',
+    debitCategory?: typeof rent,
+    creditCategory?: typeof rent,
+  ) =>
+    reportFigures(
+      type,
+      'CASH',
+      debitCategory && creditCategory
+        ? [
+            ...bankLines,
+            ...adjustmentLines(
+              [{ amountCents: 5_000, debitCategory, creditCategory }],
+              '2026-11-30',
+            ),
+          ]
+        : bankLines,
+      ctx,
+    );
+
+  it('a Balance Sheet shows the asset or liability adjusted, and net assets follow', () => {
+    expect(run('BALANCE_SHEET').totals).toMatchObject({ assetsCents: 70_000, liabilitiesCents: 0 });
+    const asset = run('BALANCE_SHEET', equipment, rent);
+    expect(asset.totals).toMatchObject({ assetsCents: 75_000, netAssetsCents: 75_000 });
+    expect(asset.sections[0]!.rows).toContainEqual({
+      label: 'Fake Equipment',
+      amountCents: 5_000,
+    });
+    expect(asset.notes.join(' ')).toContain('not a full balance: Fake Equipment.');
+    const accrued = run('BALANCE_SHEET', rent, owed);
+    expect(accrued.totals).toMatchObject({
+      assetsCents: 70_000,
+      liabilitiesCents: 5_000,
+      netAssetsCents: 65_000,
+    });
+    // Between two expenses nothing on it changes.
+    expect(run('BALANCE_SHEET', supplies, rent)).toEqual(run('BALANCE_SHEET'));
+  });
+
+  it('a Cash Flow moves the amount between activities and keeps the change in cash', () => {
+    const before = run('CASH_FLOW');
+    const after = run('CASH_FLOW', equipment, rent);
+    expect(after.totals).toEqual({
+      ...before.totals,
+      operatingCents: before.totals['operatingCents']! + 5_000,
+      investingCents: before.totals['investingCents']! - 5_000,
+    });
+    expect(after.lineCount).toBe(before.lineCount);
+  });
+});
+
+describe('takesAdjustments', () => {
+  it('by category from the ledger only', () => {
+    const of = (type: string, source = 'LEDGER') => takesAdjustments({ type, source });
+    for (const type of ['PROFIT_LOSS', 'BALANCE_SHEET', 'CASH_FLOW', 'TRIAL_BALANCE', 'CUSTOM'])
+      expect(of(type), type).toBe(true);
+    for (const type of ['REFUND', 'SETTLEMENT', 'RECONCILIATION', 'MISSING_DOCUMENTS'])
+      expect(of(type), type).toBe(false);
+    expect(of('PROFIT_LOSS', 'MANUAL')).toBe(false);
   });
 });
 
