@@ -761,6 +761,10 @@ export class IntegrationsService {
       } catch (error) {
         if (error instanceof AdapterError && ATTENTION_CODES.includes(error.code))
           throw integrationErrors.notConnected();
+        if (error instanceof AdapterError && error.code === 'company_not_matched') {
+          const { message, nextStep } = reasonInfo(error.code)!;
+          throw integrationErrors.invalidConfiguration(`${message}. ${nextStep}`);
+        }
         this.logger.warn(`Provider ${c.provider}: preview failed`);
         throw integrationErrors.providerUnavailable();
       }

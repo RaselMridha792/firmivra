@@ -325,6 +325,8 @@ export class QuickBooksPayrollAdapter implements ProviderAdapter {
     const session = await this.session(secret, connection);
     const source = this.source(connection);
     const target = await this.importer.target(source, this.company(session));
+    // As the sync itself: nothing comes in while the service is on hold.
+    if (target.onHold) return { adds: 0, updates: 0, skips: 0, duplicates: 0 };
     const payroll = await this.everythingSince(session, target);
     return this.importer.preview(source, target, payroll);
   }

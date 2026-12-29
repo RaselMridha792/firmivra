@@ -868,6 +868,9 @@ describe('who reaches what', () => {
     const body = ConnectIntegrationResult.parse(start.body);
     if (body.mode !== 'REDIRECT') throw new Error('expected REDIRECT');
     await callback(start, new URL(body.url), 'good');
+    const preview = await call('get', `/integrations/connections/${ids.conn}/preview`);
+    expectError(preview, 409, 'INVALID_CONFIGURATION');
+    expect(JSON.stringify(preview.body)).toContain('not matched to one payroll client');
     const counts = [(await workers()).length, (await runs()).length];
     const failed = await sync();
     expect(failed.lastSync).toMatchObject({
@@ -893,6 +896,14 @@ describe('who reaches what', () => {
       ...payroll('106', [d('05-25'), d('06-07')], d('06-12'), { modified: changedNow() }),
     );
     const before = (await runs()).length;
+    // The preview says so too: a sync now would bring nothing.
+    const preview = await call('get', `/integrations/connections/${ids.conn}/preview`);
+    expect(exact(IntegrationSyncPreview, preview).totals).toEqual({
+      adds: 0,
+      updates: 0,
+      skips: 0,
+      duplicates: 0,
+    });
     await sync();
     expect((await runs()).length).toBe(before);
     expect((await call('post', pcPath('/resume'), undefined, {})).status).toBe(200);
