@@ -236,6 +236,7 @@ async function call(route: ApiRoute, path: string, actor: Actor, body?: object):
   const method = route.method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete';
   let req = request(app.getHttpServer())
     [method](path)
+    .query(CASES[keyOf(route)]?.query ?? {})
     .set('authorization', `Bearer ${await tokenFor(actor.who, actor.pool)}`);
   if (actor.firmId) req = req.set('x-business-id', actor.firmId);
   return route.method === 'GET' || route.method === 'DELETE' ? req : req.send(body ?? {});

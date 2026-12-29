@@ -6,6 +6,7 @@ import { DOCUMENTS_CONFIG, loadDocumentsConfig } from '../storage/config.js';
 import { PayrollClientsService } from './payroll-clients.service.js';
 import { PayrollConfirmationsService } from './payroll-confirmations.service.js';
 import { PayrollLocationsService } from './payroll-locations.service.js';
+import { PayrollProviderService } from './payroll-provider.service.js';
 import { PayrollRecordsService } from './payroll-records.service.js';
 import { PayrollRunsService } from './payroll-runs.service.js';
 import { PayrollWorkersService } from './payroll-workers.service.js';
@@ -27,6 +28,7 @@ import { MyPayrollConfirmationsController } from './my-payroll-confirmations.con
     PayrollRecordsService,
     PayrollConfirmationsService,
     PayrollLocationsService,
+    PayrollProviderService,
   ],
 })
 export class PayrollModule {}

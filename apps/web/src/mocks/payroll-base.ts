@@ -15,6 +15,7 @@ import {
   type PayrollRunLine,
   type PayrollRunRow,
   type PayrollRunStatus,
+  type PayrollSyncProblem,
   type PayrollWorker,
   type PayrollYearEnd,
   type MemberRef,
@@ -127,6 +128,25 @@ export interface Run {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** F09/B02/B03: `provider`: imported from it; none: prepared in Firmivra. */
+  source?: 'provider' | 'manual';
+  /** An imported run's figures are still the provider's (false once it is reopened). */
+  figuresConfirmed?: boolean;
+}
+
+/** F01/B03: the last sync of the provider's company, held by the one client it is linked to. */
+export interface MockProviderSync {
+  runId: string;
+  manual: boolean;
+  at: number;
+  outcome: 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
+  records: number;
+  message: string | null;
+  problems: PayrollSyncProblem[];
+  /** Staff matched the open worker; the next sync takes it in. */
+  matched: boolean;
+  /** False while it is queued or running. */
+  settled: boolean;
 }
 
 export interface Rec {
@@ -156,6 +176,8 @@ export interface Rec {
   yearEnd: Record<number, PayrollYearEnd>;
   /** Flow-N4: the legal employer's work locations (none until added). */
   locations?: PayrollLocation[];
+  /** F01/B03: set once the provider's company is linked to this client. */
+  providerSync?: MockProviderSync;
   createdAt: string;
 }
 
@@ -382,7 +404,8 @@ export function figuresOf(run: Run): PayrollRunFigures {
     employerBenefitsCents: benefits,
     employerCostsCents: costs,
     totalCostCents: gross + costs,
-    confirmed: run.status === 'COMPLETED',
+    confirmed:
+      run.source === 'provider' ? run.figuresConfirmed === true : run.status === 'COMPLETED',
   };
 }
 
@@ -404,6 +427,7 @@ export function rowOf(rec: Rec, run: Run): PayrollRunRow {
     providerStatus: run.providerStatus,
     // As the API: confirmed figures, or a provider confirmation recorded on submit (Flow-N7).
     providerConfirmed: f.confirmed || run.providerConfirmation !== null,
+    source: run.source ?? 'manual',
   };
 }
 
@@ -497,6 +521,8 @@ const SPECS: Spec[] = [
     freq: 'MONTHLY',
     workers: 14,
     run: 'submitted',
+    // F01/B03: the Paychex connection is Walker Properties' company, so it never synced here.
+    synced: false,
     industry: 'Holding company',
     assignee: KEVIN,
   },
@@ -540,6 +566,13 @@ export function seedStore(empty: boolean): Store {
       s.onLeave ?? 0,
       '2023-03-01',
     );
+    // Nothing came from a provider that never synced: staff added these workers.
+    if (s.synced === false || !s.provider) {
+      for (const w of workers) {
+        w.source = 'manual';
+        if (w.lastChangeNote === 'Profile synced') w.lastChangeNote = 'Added';
+      }
+    }
     const runs: Run[] = [];
     const mk = (offset: number, status: PayrollRunStatus, k: number): Run => {
       const p = periodAt(s.freq, d0, offset);
@@ -785,5 +818,10 @@ export function seedStore(empty: boolean): Store {
       createdAt: at,
     });
   });
+  // QuickBooks Payroll shares no filings and no reports (the Provider Sync tab says so): what is on
+  // file for its client was added by the firm.
+  for (const c of store.clients.filter((x) => x.providerKey === 'quickbooks_payroll')) {
+    for (const x of [...c.filings, ...c.reports]) x.source = 'import';
+  }
   return store;
 }

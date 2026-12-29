@@ -40,6 +40,8 @@ const forPeriod = (run: PayrollRun, reports: PayrollReport[]) =>
  */
 export function HandoffPacket({ run }: { run: PayrollRun }) {
   const payroll = usePayrollApi();
+  // F09/B02/B03: an imported payroll is already done at the provider: a record, not a handoff.
+  const imported = run.source === 'provider';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const reports = useApiQuery(
@@ -64,7 +66,7 @@ export function HandoffPacket({ run }: { run: PayrollRun }) {
     try {
       const lines = await allLines();
       const csv = [
-        row('Payroll handoff packet'),
+        row(imported ? 'Imported payroll details' : 'Payroll handoff packet'),
         row('Client', run.client.displayName),
         row('Pay period', periodText(run.periodStart, run.periodEnd)),
         row('Pay date', dayText(run.payDate)),
@@ -127,7 +129,7 @@ export function HandoffPacket({ run }: { run: PayrollRun }) {
       const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
       const a = document.createElement('a');
       a.href = url;
-      a.download = `payroll-handoff-${run.client.displayName.replace(/[^A-Za-z0-9]+/g, '-')}-${run.periodEnd}.csv`;
+      a.download = `payroll-${imported ? 'details' : 'handoff'}-${run.client.displayName.replace(/[^A-Za-z0-9]+/g, '-')}-${run.periodEnd}.csv`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
@@ -140,7 +142,8 @@ export function HandoffPacket({ run }: { run: PayrollRun }) {
   return (
     <Card className="flex flex-col gap-3" data-testid="handoff-packet">
       <h2 className="flex items-center gap-2 font-display text-lg font-bold text-heading">
-        <Package aria-hidden weight="fill" className="size-5 text-action" /> Preparation & Handoff
+        <Package aria-hidden weight="fill" className="size-5 text-action" />{' '}
+        {imported ? 'Payroll Details' : 'Preparation & Handoff'}
       </h2>
       <dl className="grid gap-2 text-sm sm:grid-cols-2">
         <div>
@@ -177,7 +180,11 @@ export function HandoffPacket({ run }: { run: PayrollRun }) {
         data-testid="handoff-download"
       >
         <DownloadSimple aria-hidden weight="bold" className="size-4" />{' '}
-        {busy ? 'Preparing…' : 'Download handoff packet (CSV)'}
+        {busy
+          ? 'Preparing…'
+          : imported
+            ? 'Download payroll details (CSV)'
+            : 'Download handoff packet (CSV)'}
       </Button>
       {error ? (
         <p className="text-sm text-danger" role="alert">
@@ -185,9 +192,11 @@ export function HandoffPacket({ run }: { run: PayrollRun }) {
         </p>
       ) : null}
       <p className="text-xs text-muted">
-        The packet lists this run&apos;s period, provider, every worker&apos;s hours and pay, and
-        the files kept in Firmivra for the period. Clock-in, timesheet approval and payroll
-        submission stay in the provider; Firmivra sends nothing to it.
+        {imported ? 'The file' : 'The packet'} lists this run&apos;s period, provider, every
+        worker&apos;s hours and pay, and the files kept in Firmivra for the period.{' '}
+        {imported
+          ? 'Open it beside the provider’s own payroll report to check line by line.'
+          : 'Clock-in, timesheet approval and payroll submission stay in the provider; Firmivra sends nothing to it.'}
       </p>
     </Card>
   );
