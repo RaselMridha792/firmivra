@@ -21,6 +21,7 @@ import { type EmailSendLog, trackedTransport } from './email-sends.js';
 import { PreferenceSource } from './preferences.js';
 import { NotifyTemplateError, render } from './templates.js';
 import {
+  EMAIL_TAG,
   type EmailTransport,
   SesEmailTransport,
   type SmsTransport,
@@ -163,6 +164,15 @@ export class SendingNotifyService implements NotifyService {
           text: rendered.text,
           html: rendered.html,
           ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          // R01: a firm's outbox email names its row, for the delivered and bounced events.
+          ...(message.businessId && message.deliveryId
+            ? {
+                tags: [
+                  { name: EMAIL_TAG.business, value: message.businessId },
+                  { name: EMAIL_TAG.delivery, value: message.deliveryId },
+                ],
+              }
+            : {}),
         });
         this.logger.log(`${what} sent`);
         return { providerMessageId: providerMessageId || null };

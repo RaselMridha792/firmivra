@@ -85,6 +85,7 @@ import { CommunicationsModule } from './communications/communications.module.js'
 import { WorkspacesModule } from './workspaces/workspaces.module.js';
 import { DocumentsModule } from './storage/documents.controller.js';
 import { ScanQueueModule } from './storage/scan-queue/scan-queue.module.js';
+import { EmailEventsModule } from './notifications/email-events/email-events.module.js';
 import { ScanRouterModule } from './storage/scan-queue/scan-router.js';
 import { BeginOnlineModule } from './begin-online/begin-online.controller.js';
 import { IntakeLinkModule } from './intake-link/intake-link.controller.js';
@@ -199,6 +200,7 @@ export class AppModule {
         DocumentsModule,
         ScanRouterModule,
         ScanQueueModule,
+        EmailEventsModule,
         InvoicesModule,
         CheckoutModule,
         StripeWebhookModule,

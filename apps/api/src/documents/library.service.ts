@@ -31,6 +31,11 @@ import { Notifier } from '../notifications/notifier.js';
 import { checkDocumentFileSize } from '../storage/document-file-size.js';
 import { memberNames } from '../workspaces/common.js';
 import {
+  bounceWords,
+  emailEventsOf,
+  eventKeyOf,
+} from '../notifications/email-events/email-outcomes.js';
+import {
   actorOf,
   conflict,
   docReach,
@@ -652,6 +657,14 @@ export class DocumentLibraryService {
         businessId,
         logs.map((l) => l.actorUserId),
       );
+      // Clients Review 3 R01: the provider's delivered and bounced events of resent share emails.
+      const emailEvents = await emailEventsOf(
+        tx,
+        businessId,
+        logs.flatMap((l) =>
+          l.action === 'document.share_resent' ? (eventKeyOf(l.metadata) ?? []) : [],
+        ),
+      );
       return logs.flatMap((l) => {
         let entry = ACTIVITY[l.action];
         if (l.action === 'document.updated') {
@@ -665,7 +678,16 @@ export class DocumentLibraryService {
         }
         if (l.action === 'document.share_resent') {
           const status = (l.metadata as { status?: string } | null)?.status ?? '';
-          entry = ['SHARE_RESENT', RESENT[status] ?? 'Share email sent again'];
+          const key = eventKeyOf(l.metadata);
+          const event = key ? emailEvents.get(key) : undefined;
+          entry = [
+            'SHARE_RESENT',
+            event?.status === 'BOUNCED'
+              ? `Share email bounced: ${bounceWords(event.code)}`
+              : event?.status === 'DELIVERED'
+                ? 'Share email sent again: delivered'
+                : (RESENT[status] ?? 'Share email sent again'),
+          ];
         }
         if (!entry) return [];
         return [

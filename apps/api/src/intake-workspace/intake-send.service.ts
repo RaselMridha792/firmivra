@@ -795,7 +795,8 @@ export class IntakeSendService {
       orderBy: { createdAt: 'desc' },
       select: { status: true, lastError: true, sentAt: true, providerMessageId: true },
     });
-    if (email?.status === 'SENT') {
+    // R01: DELIVERED and BOUNCED come later from the provider's events; the email was accepted.
+    if (email?.status === 'SENT' || email?.status === 'DELIVERED' || email?.status === 'BOUNCED') {
       return {
         status: 'SENT',
         portalNotice: true,

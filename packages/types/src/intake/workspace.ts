@@ -470,7 +470,8 @@ export const SendIntakeFormResult = z.object({
      * Review Two 19b: when the mail service accepted the email, and its reference for it (the
      * first 8 characters of the provider's message id). Both null when it was not accepted, or
      * the send went through a path that keeps no provider answer. Accepted is not delivered:
-     * delivered and bounced need the mail service's event feed, which is not connected.
+     * Clients Review 3 R01: the mail service's delivered and bounced events arrive later (where
+     * the event feed is set up) and show in the form's History, never in this answer.
      */
     acceptedAt: DateTime.nullable().default(null),
     providerRef: z.string().nullable().default(null),

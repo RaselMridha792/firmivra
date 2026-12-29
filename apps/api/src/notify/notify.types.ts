@@ -795,6 +795,12 @@ export interface NotifyMessage<T extends NotifyTemplate = NotifyTemplate> {
    * (scanned CLEAN, within the size limit); an SMS template refuses any.
    */
   attachments?: readonly NotifyAttachment[];
+  /**
+   * Clients Review 3 R01: the outbox row (notification_deliveries) this email is for. An email of
+   * a firm (businessId set) then carries the firm's and the row's ids as provider tags, so the
+   * provider's delivered and bounced events find their row (email-events/). Ids only.
+   */
+  deliveryId?: string;
 }
 
 /** One email attachment: its bytes, with the name and type the recipient sees. */

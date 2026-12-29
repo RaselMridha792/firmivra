@@ -26,6 +26,7 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import { EmailEventRecorder } from '../../src/notifications/email-events/email-events.service.js';
 import { loadEnv } from '../../src/config/env.js';
 
 const fx = inject('fixtures');
@@ -205,7 +206,8 @@ beforeAll(async () => {
     .useValue({
       send: (message: NotifyMessage) => {
         outbox.push(message);
-        return Promise.resolve();
+        // The mail service's own id for what it accepted (SES MessageId), for R01's events.
+        return Promise.resolve({ providerMessageId: `0100019a-share-${outbox.length}-fake` });
       },
     })
     .compile();
@@ -470,6 +472,43 @@ describe('sharing (Frame 5)', () => {
       label: 'Share email sent again',
       by: 'Fake staffA',
     });
+    // R01: the provider's events for that email: delivered, then bounced (suppressed address).
+    const row = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findFirstOrThrow({
+        where: {
+          businessId: firms.a.id,
+          channel: 'EMAIL',
+          notification: { entityId: id, eventKey: { startsWith: `share-resend:${grant.id}:` } },
+        },
+        select: { id: true, providerMessageId: true },
+      }),
+    );
+    expect(outbox[0]!.deliveryId).toBe(row.id);
+    const recorder = app.get(EmailEventRecorder);
+    const event = {
+      kind: 'DELIVERY' as const,
+      messageId: row.providerMessageId!,
+      businessId: firms.a.id,
+      deliveryId: row.id,
+      at: new Date('2026-12-29T11:00:00.000Z'),
+      code: null,
+    };
+    await expect(recorder.apply(event)).resolves.toBe('DELIVERED');
+    const delivered = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(delivered.items[0]!.label).toBe('Share email sent again: delivered');
+    await expect(
+      recorder.apply({ ...event, kind: 'BOUNCE', code: 'SUPPRESSED', at: new Date() }),
+    ).resolves.toBe('BOUNCED');
+    const bounced = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(bounced.items[0]!.label).toBe(
+      'Share email bounced: the mail service no longer sends to this address after earlier bounces',
+    );
 
     // No active main login: nothing is sent, and the answer says why.
     await inFirm('a', (tx) =>

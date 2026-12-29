@@ -34,6 +34,8 @@ import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.j
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 import { IntakeScheduleJobs } from '../../src/intake-workspace/intake-schedule.jobs.js';
 import { IntakeAutomations } from '../../src/intake-workspace/intake-automations.js';
+import type { EmailEvent } from '../../src/notifications/email-events/email-event.js';
+import { EmailEventRecorder } from '../../src/notifications/email-events/email-events.service.js';
 
 class MemoryFiles implements ReportFiles {
   readonly objects = new Map<string, Buffer>();
@@ -640,11 +642,99 @@ describe('send a form', () => {
           select: { metadata: true },
         }),
       );
-      expect(audit.metadata).toEqual({ delivered: false, status: 'SKIPPED', code: kept });
+      expect(audit.metadata).toEqual({
+        delivered: false,
+        status: 'SKIPPED',
+        code: kept,
+        // R01: the send's key, so History finds its delivered or bounced event later.
+        eventKey: expect.stringMatching(/^intake\.resent:[0-9a-f-]{36}$/) as string,
+      });
       expect(JSON.stringify(audit.metadata)).not.toContain('client.test');
     }
     // Staff of another firm never reach it.
     expectError(await call('post', `/intakes/${form.id}/resend`, ownerB), 404, 'NOT_FOUND');
+  });
+
+  it('Clients Review 3 R01: the provider says Delivered or Bounced, and History says so', async () => {
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true },
+      }),
+    );
+    const before = mail.length;
+    const sent = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+    );
+    expect(sent.delivery?.status).toBe('SENT');
+    expect(sent.history.at(-1)?.label).toBe('Form resent');
+    // The email went with its outbox row's id (the firm's id goes with it as a provider tag).
+    const row = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          channel: 'EMAIL',
+          notification: { entityId: form.id, eventKey: { startsWith: 'intake.resent:' } },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, providerMessageId: true },
+      }),
+    );
+    expect(row.status).toBe('SENT');
+    expect(mail.slice(before).map((m) => m.deliveryId)).toContain(row.id);
+
+    const recorder = app.get(EmailEventRecorder);
+    const event = (over: Partial<EmailEvent>): EmailEvent => ({
+      kind: 'DELIVERY',
+      messageId: row.providerMessageId!,
+      businessId: firms.a,
+      deliveryId: row.id,
+      at: new Date('2026-12-29T10:00:02.000Z'),
+      code: null,
+      ...over,
+    });
+    // A tag alone never moves a row: the provider's message id must match, inside that firm.
+    await expect(recorder.apply(event({ messageId: '0100019a-other' }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({ businessId: firms.b }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({ deliveryId: randomUUID() }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({}))).resolves.toBe('DELIVERED');
+    // A repeat changes nothing.
+    await expect(recorder.apply(event({ at: new Date() }))).resolves.toBe('IGNORED');
+    const delivered = AssignedFormRecord.parse(
+      ok(await call('get', `/intakes/${form.id}/record`, ownerA)),
+    );
+    expect(delivered.history.at(-1)?.label).toBe('Form resent: the email was delivered');
+
+    // A bounce can come after the delivery; then a late delivery changes nothing.
+    await expect(
+      recorder.apply(
+        event({ kind: 'BOUNCE', code: 'BOUNCE_PERMANENT', at: new Date('2026-12-29T10:05:00Z') }),
+      ),
+    ).resolves.toBe('BOUNCED');
+    await expect(recorder.apply(event({}))).resolves.toBe('IGNORED');
+    const bounced = AssignedFormRecord.parse(
+      ok(await call('get', `/intakes/${form.id}/record`, ownerA)),
+    );
+    expect(bounced.history.at(-1)?.label).toBe(
+      'Resend email bounced: the address does not accept email',
+    );
+    expect(bounced.communications.at(-1)?.label).toBe(bounced.history.at(-1)?.label);
+    const after = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findUniqueOrThrow({
+        where: { id: row.id },
+        select: { status: true, lastError: true, deliveredAt: true, bouncedAt: true },
+      }),
+    );
+    expect(after).toEqual({
+      status: 'BOUNCED',
+      lastError: 'BOUNCE_PERMANENT',
+      deliveredAt: new Date('2026-12-29T10:00:02.000Z'),
+      bouncedAt: new Date('2026-12-29T10:05:00.000Z'),
+    });
   });
 
   it('A9: a type asks for its service form; a form sent for an appointment shows on it until completed; another client or a cancelled appointment is refused', async () => {
@@ -1308,7 +1398,12 @@ describe('one form', () => {
         select: { metadata: true },
       }),
     );
-    expect(kept.metadata).toEqual({ delivered: false, status: 'FAILED', code: 'NO_PORTAL_LOGIN' });
+    expect(kept.metadata).toEqual({
+      delivered: false,
+      status: 'FAILED',
+      code: 'NO_PORTAL_LOGIN',
+      eventKey: expect.stringMatching(/^intake\.reminded:/) as string,
+    });
     // A record read later has no delivery: it belongs to the answer only.
     const later = AssignedFormRecord.parse(
       ok(await call('get', `/intakes/${ids.emailed}/record`, ownerA)),

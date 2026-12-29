@@ -404,7 +404,8 @@ export class DocumentSharesService {
     await this.audit.log(
       'document.share_resent',
       { type: 'document', id },
-      { shareId, status: outcome.status, code: outcome.code },
+      // R01: the key finds this email's delivered or bounced event for the access history.
+      { shareId, status: outcome.status, code: outcome.code, ...(to ? { eventKey } : {}) },
     );
     return {
       shareId,
@@ -437,7 +438,10 @@ export class DocumentSharesService {
       orderBy: { createdAt: 'desc' },
       select: { status: true, lastError: true },
     });
-    if (email?.status === 'SENT') return { status: 'SENT', code: 'SENT', reason: null };
+    // R01: DELIVERED and BOUNCED come later from the provider's events; the email was accepted.
+    if (email?.status === 'SENT' || email?.status === 'DELIVERED' || email?.status === 'BOUNCED') {
+      return { status: 'SENT', code: 'SENT', reason: null };
+    }
     if (email?.status === 'QUEUED' || email?.status === 'FAILED') {
       return { status: 'RETRYING', code: 'EMAIL_RETRYING', reason: RETRYING };
     }
