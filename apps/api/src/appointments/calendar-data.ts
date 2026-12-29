@@ -42,7 +42,6 @@ const memberRef = (m: { userId: string; user: { name: string } }): MemberRef => 
   name: m.user.name,
 });
 
-/** The firm's active members, by name. */
 /**
  * Client Portal Review 3 R16: the types clients can book online. Open to client booking, not
  * archived, and for no service or for one that is active now.
@@ -70,6 +69,7 @@ export const openToClients = (t: {
   service: { status: string; archivedAt: Date | null } | null;
 }): boolean => t.clientBookable && t.archivedAt === null && !serviceInactive(t.service);
 
+/** The firm's active members, by name. */
 export async function activeMembers(tx: TxClient, businessId: string): Promise<MemberRef[]> {
   const rows = await tx.membership.findMany({
     where: { businessId, status: 'ACTIVE' },

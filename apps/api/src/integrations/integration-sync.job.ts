@@ -141,6 +141,7 @@ export class IntegrationSyncJob implements OnApplicationBootstrap, OnModuleDestr
 
   /** One firm's due connections, each queued in its own transaction (one refusal skips only it). */
   private async queueFirm(businessId: string, now: Date, deadline: number) {
+    await this.inFirm(businessId, (tx) => this.integrations.closeLostRuns(tx, businessId));
     const due = await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.findMany({
         where: { businessId, status: 'CONNECTED', syncMode: 'AUTO', nextSyncAt: { lte: now } },

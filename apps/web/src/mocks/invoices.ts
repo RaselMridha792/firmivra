@@ -503,6 +503,7 @@ function mockSchedules(): Map<string, RecurringInvoiceDetail> {
     lines: [
       { description: 'Monthly bookkeeping', quantity: 1, unitAmountCents: 45_000, taxable: false },
     ],
+    taxRateRemoved: false,
     discountCents: 0,
     discountReason: null,
     invoices: [0, 1, 2].map((k) => ({
@@ -1176,6 +1177,7 @@ export function createInvoicesMock(
             unitAmountCents: l.unitAmountCents,
             taxable: l.taxable ?? false,
           })),
+          taxRateRemoved: false,
           discountCents: r.discountCents,
           discountReason: r.discountReason ?? null,
           invoices: [],
@@ -1702,6 +1704,8 @@ export function createInvoicesMock(
       return copy({
         ...d,
         billingStop: stop,
+        // A spec removes the schedule's tax rate with 'firmivra-mock:recurring-tax-removed' = 'on'.
+        taxRateRemoved: sessionStorage.getItem('firmivra-mock:recurring-tax-removed') === 'on',
         upcoming: stop ? d.upcoming.filter((on) => on < stop.stopsOn) : d.upcoming,
       });
     },

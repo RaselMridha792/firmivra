@@ -297,6 +297,9 @@ test('R33: a view-only member reads the rules and opens one, with nothing to cre
     timeout: 60_000,
   });
   await expect(page.getByTestId('create-rule')).toHaveCount(0);
+  // Confirming an outcome needs a write right too, so a reader is not offered it.
+  await expect(page.getByTestId('quick')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm an External Event' })).toHaveCount(0);
   await page.getByRole('searchbox', { name: 'Search rules' }).fill('document upload');
   await expect(page.getByTestId('rules-table').getByTestId('rule-link')).toHaveCount(1);
   // The on or off switch is locked, and the menu only reads.
@@ -368,6 +371,22 @@ test('R33: a view-only member reads the logs, the settings and the templates, wi
   await expect(page.getByRole('button', { name: 'Install starter templates' })).toHaveCount(0);
   await expect(table.getByRole('button', { name: /^Use template / })).toHaveCount(0);
   await expect(table.getByRole('button', { name: /^(Archive|Restore) / })).toHaveCount(0);
+});
+
+test('R33: a member who may create, without managing Automations, can confirm an event', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.sessionStorage.setItem('fv-mock-role', 'STAFF');
+    window.sessionStorage.setItem(
+      'fv-mock-grants',
+      JSON.stringify({ AUTOMATIONS: ['VIEW', 'CREATE'] }),
+    );
+  });
+  await page.goto(base);
+  await expect(page.getByRole('button', { name: 'Confirm an External Event' })).toBeVisible({
+    timeout: 60_000,
+  });
 });
 
 test('R33: an Owner still has every action the view-only member lacks', async ({ page }) => {

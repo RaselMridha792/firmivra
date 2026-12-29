@@ -115,8 +115,12 @@ export const runRowSelect = {
   providerStatus: true,
   providerConfirmation: true,
   figuresConfirmed: true,
+  source: true,
 } satisfies Prisma.PayrollRunSelect;
 type RunRowData = Prisma.PayrollRunGetPayload<{ select: typeof runRowSelect }>;
+
+export const runSource = (source: string) =>
+  source === 'provider' ? ('provider' as const) : ('manual' as const);
 
 export const toRunRow = (r: RunRowData, clientName: string): PayrollRunRow => ({
   id: r.id,
@@ -134,6 +138,7 @@ export const toRunRow = (r: RunRowData, clientName: string): PayrollRunRow => ({
   providerStatus: r.providerStatus,
   // Flow-N7: what the provider confirmed (its figures, or a confirmation recorded on submit).
   providerConfirmed: r.figuresConfirmed || r.providerConfirmation !== null,
+  source: runSource(r.source),
 });
 
 type FigureRow = Pick<

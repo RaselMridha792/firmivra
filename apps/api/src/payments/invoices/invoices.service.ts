@@ -811,7 +811,11 @@ export class InvoicesService {
     const at = { businessId, ...(options.actorUserId ? { actorUserId: options.actorUserId } : {}) };
     const s = await tx.recurringInvoice.findFirst({
       where: { businessId, id: scheduleId, status: 'ACTIVE' },
-      include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      include: {
+        lines: { orderBy: { sortOrder: 'asc' } },
+        taxRate: { select: { archivedAt: true } },
+        template: { select: { archivedAt: true } },
+      },
     });
     if (!s || !s.nextSendOn) return null;
     const periodOn = day(s.nextSendOn)!;
@@ -829,6 +833,15 @@ export class InvoicesService {
       throw conflict(
         'BILLING_STOPPED',
         `Billing for this service is stopped from ${usDay(stopsOn)}. Resume its billing first.`,
+      );
+    }
+    // R13: a tax rate removed since cannot go on a new invoice, and the tax is never dropped
+    // silently: Send Now says so, and the daily run makes a draft for the firm to complete.
+    const rateRemoved = !made && !!s.taxRate?.archivedAt;
+    if (rateRemoved && !billingStopped && options.send === 'now') {
+      throw conflict(
+        'TAX_RATE_REMOVED',
+        'The tax rate of this recurring invoice was removed. End it and start a new one with a current rate.',
       );
     }
     let invoiceId = made?.id ?? null;
@@ -869,9 +882,10 @@ export class InvoicesService {
         data: {
           engagementId: s.engagementId,
           entityId: await this.entityIdForRecurring(tx, businessId, s.engagementId),
-          taxRateId: s.taxRateId,
+          taxRateId: rateRemoved ? null : s.taxRateId,
           assignedUserId: s.assignedUserId,
-          templateId: s.templateId,
+          // A removed template: the firm's default look, as an invoice without one.
+          templateId: s.template?.archivedAt ? null : s.templateId,
           discountType: s.discountType,
           discountPercent: s.discountPercent,
           discountCents: s.discountCents,
@@ -892,11 +906,13 @@ export class InvoicesService {
       held =
         totalCents <= 0
           ? 'nothing_to_pay'
-          : !ready
-            ? s.autoSend
-              ? 'payments_not_ready'
-              : 'review'
-            : null;
+          : rateRemoved
+            ? 'tax_rate_removed'
+            : !ready
+              ? s.autoSend
+                ? 'payments_not_ready'
+                : 'review'
+              : null;
       if (held === null) {
         await tx.invoice.update({
           where: { businessId_id: { businessId, id: invoiceId } },

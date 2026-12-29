@@ -520,12 +520,24 @@ function EditorForm({
     taxable: l.taxable,
   }));
   const { lineAmountsCents, subtotalCents } = invoiceTotals({ lines: valid });
+  // R17: a discount that is not an amount (or a percentage) is a problem to fix on save: it counts
+  // as none here, so saving it would bill the client in full without a word.
+  const discountPercent = Number(discount.trim().replace(/\s*%$/, ''));
+  const discountProblem = !discount.trim()
+    ? null
+    : discountKind === 'PERCENT'
+      ? discountPercent >= 0 && discountPercent <= 100
+        ? null
+        : 'Enter a percentage from 0 to 100'
+      : Number.isNaN(toCents(discount))
+        ? 'Enter a discount like 25.00'
+        : null;
   const discountCents =
-    discountKind === 'PERCENT'
-      ? Math.round((subtotalCents * (Number(discount) || 0)) / 100)
-      : Number.isNaN(toCents(discount || '0'))
-        ? 0
-        : toCents(discount || '0');
+    !discount.trim() || discountProblem
+      ? 0
+      : discountKind === 'PERCENT'
+        ? Math.round((subtotalCents * discountPercent) / 100)
+        : toCents(discount);
   const { taxableSubtotalCents, taxCents, totalCents } = invoiceTotals({
     lines: valid,
     discountCents,
@@ -547,6 +559,7 @@ function EditorForm({
       if (Number.isNaN(l.unitAmountCents)) next[`rate${i}`] = 'Enter an amount like 125.50';
       if (!(l.quantity > 0)) next[`qty${i}`] = 'Enter a quantity greater than zero';
     });
+    if (discountProblem) next['discountCents'] = discountProblem;
     if (correcting && !reason.trim()) next['reason'] = 'Say why the invoice changes';
     if (!shownDue) next['dueOn'] = 'Choose a due date';
     else if (!invoiceId && shownDue < today) next['dueOn'] = 'Choose today or a future date';
@@ -741,6 +754,8 @@ function EditorForm({
                     setCatalogId('');
                     setPlan('');
                     setEnrolledPlan(null);
+                    // R16: the files are the first client's, never the next one's.
+                    setDocumentIds([]);
                   }}
                   options={[
                     {
@@ -1098,6 +1113,8 @@ function EditorForm({
             </div>
             <div className="mt-3">
               <InvoiceAttachments
+                // Afresh for another client: Upload under names one of this client's services.
+                key={clientId}
                 clientId={clientId}
                 services={(services.data ?? []).map((sv) => ({ id: sv.id, title: sv.title }))}
                 engagementId={engagementId}
@@ -1170,7 +1187,10 @@ function EditorForm({
                 <dd>{money(subtotalCents)}</dd>
               </div>
               <div className="flex justify-between">
-                <dt>Discount{discountKind === 'PERCENT' && discount ? ` (${discount}%)` : ''}</dt>
+                <dt>
+                  Discount
+                  {discountKind === 'PERCENT' && discountCents > 0 ? ` (${discountPercent}%)` : ''}
+                </dt>
                 <dd>{money(discountCents)}</dd>
               </div>
               <div className="flex justify-between" data-testid="invoice-tax">

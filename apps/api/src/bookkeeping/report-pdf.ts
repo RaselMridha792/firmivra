@@ -220,6 +220,32 @@ export async function reportPdf(
     y -= 4;
   }
 
+  // Review 3 (Flow-N10): delivered with the source totals before the draft's adjustments and the
+  // change summary, so the client sees both versions and why they differ.
+  const before = f.original ? Object.entries(f.original.totals) : [];
+  if (before.length) {
+    room(18 + before.length * 23, true);
+    draw('Totals before adjustments', left, 10, bold, NAVY);
+    y -= 14;
+    for (const [k, v] of before) line(totalLabel(k), { [totalColumn(k)]: v }, regular, 10);
+    y -= 4;
+  }
+  if (f.changes?.length) {
+    room(30, false);
+    draw('Changes', left, 10, bold, NAVY);
+    y -= 14;
+    for (const c of f.changes) {
+      const text = `Debit ${c.debit}, credit ${c.credit}, ${money(c.amountCents)}: ${c.reason}`;
+      const lines = wrap(text, regular, 9, usable - 10);
+      room(lines.length * 12, false);
+      for (const l of lines) {
+        draw(l, left + 10, 9, regular);
+        y -= 12;
+      }
+      y -= 4;
+    }
+  }
+
   const notes = [...(f.basisNote ? [f.basisNote] : []), ...(f.notes ?? [])];
   if (notes.length) {
     room(30, false);

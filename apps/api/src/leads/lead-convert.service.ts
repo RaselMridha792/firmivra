@@ -37,6 +37,7 @@ import {
   type InvitationActor,
   PortalInvitationsService,
 } from '../client-invitations/portal-invitations.service.js';
+import { feedScheduleFromIntake } from '../compliance/schedule-from-intake.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { storageUnavailable } from '../storage/document-records.js';
@@ -161,6 +162,8 @@ export class LeadConvertService {
             where: { id: intake.id },
             data: { engagementId: engagement.id },
           });
+          // Compliance Review 3 (D01): the client's schedule from the form they already sent.
+          await feedScheduleFromIntake(tx, this.audit, { businessId, intakeId: intake.id });
         }
         const carried = await this.carryUploads(tx, businessId, id, {
           clientId,
@@ -549,6 +552,7 @@ export class LeadConvertService {
           for (const i of intakes) {
             const engagementId = engagementOf.get(i.form.serviceId) ?? engagementIds[0]!;
             await tx.intake.update({ where: { id: i.id }, data: { engagementId } });
+            await feedScheduleFromIntake(tx, this.audit, { businessId, intakeId: i.id });
             firstIntake ??= { id: i.id, engagementId };
           }
           carried.intakeForms = intakes.length;

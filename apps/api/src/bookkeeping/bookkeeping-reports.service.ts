@@ -25,6 +25,8 @@ import {
   reportSelect,
   skipTake,
   toReport,
+  withSentBack,
+  SENT_BACK_SUMMARY,
 } from './bookkeeping.mappers.js';
 import {
   addDays,
@@ -128,7 +130,7 @@ export class BookkeepingReportsService {
         settings.upcomingReportDays,
         engagementId,
       );
-      const [rows, total] = await Promise.all([
+      const [found, total] = await Promise.all([
         tx.bookkeepingReport.findMany({
           where,
           select: reportSelect,
@@ -137,6 +139,7 @@ export class BookkeepingReportsService {
         }),
         tx.bookkeepingReport.count({ where }),
       ]);
+      const rows = await withSentBack(tx, businessId, found);
       const names = await memberNames(tx, businessId, reportMemberIds(rows));
       return { rows, total, names };
     });
@@ -213,10 +216,11 @@ export class BookkeepingReportsService {
   }
 
   private async view(tx: TxClient, businessId: string, id: string): Promise<BookkeepingReportRow> {
-    const row = await tx.bookkeepingReport.findFirstOrThrow({
+    const found = await tx.bookkeepingReport.findFirstOrThrow({
       where: { businessId, id },
       select: reportSelect,
     });
+    const [row = { ...found, sent: null }] = await withSentBack(tx, businessId, [found]);
     return toReport(
       row,
       await memberNames(tx, businessId, reportMemberIds([row])),
@@ -252,6 +256,18 @@ export class BookkeepingReportsService {
         });
         if (!period) throw errors.notThisClients('period');
       }
+      // Review 3 (Flow-N3): the reviewer chosen at setup, checked as Choose Reviewer checks it
+      // (no preparer yet: sending it for review checks that again); else the client's reviewer.
+      const routing = body.reviewRouting
+        ? await chooseRouting(
+            tx,
+            businessId,
+            actor,
+            { reviewRouting: body.reviewRouting, reviewerUserId: body.reviewerUserId ?? null },
+            null,
+            p.engagementId,
+          )
+        : routingOnCreate(p.reviewerUserId);
       let created;
       try {
         created = await tx.bookkeepingReport.create({
@@ -264,8 +280,8 @@ export class BookkeepingReportsService {
             periodLabel: body.periodLabel,
             basis: body.basis ?? null,
             dueOn: body.dueOn ? toDay(body.dueOn) : null,
-            // Review 3 (Flow-N4): the client's reviewer, or no review without one.
-            ...routingOnCreate(p.reviewerUserId),
+            // Review 3 (Flow-N3/N4): the reviewer chosen, or the client's (no review without one).
+            ...routing,
           },
           select: { id: true },
         });
@@ -288,7 +304,11 @@ export class BookkeepingReportsService {
         tx,
         'bookkeeping.report.added',
         { type: 'bookkeeping_report', id: created.id },
-        { clientId: p.engagement.clientId, reportType: body.reportType },
+        {
+          clientId: p.engagement.clientId,
+          reportType: body.reportType,
+          reviewRouting: routing.reviewRouting,
+        },
       );
       return this.view(tx, businessId, created.id);
     });
@@ -361,7 +381,7 @@ export class BookkeepingReportsService {
       const data: Prisma.BookkeepingReportUncheckedUpdateInput = {};
       if (body.dueOn !== undefined) data.dueOn = body.dueOn ? toDay(body.dueOn) : null;
       if (body.basis !== undefined) data.basis = body.basis;
-      if (body.reviewNote !== undefined) data.reviewNote = body.reviewNote;
+      if (body.preparerNote !== undefined) data.preparerNote = body.preparerNote;
       return data;
     });
   }
@@ -455,12 +475,7 @@ export class BookkeepingReportsService {
     );
   }
 
-  sendBack(
-    businessId: string,
-    actor: BookkeepingActor,
-    id: string,
-    note: string | null | undefined,
-  ) {
+  sendBack(businessId: string, actor: BookkeepingActor, id: string, note: string) {
     return this.act(
       businessId,
       actor,
@@ -471,9 +486,11 @@ export class BookkeepingReportsService {
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED') {
           throw errors.reportState('Only a report in review or approved can be sent back');
         }
-        return { status: 'IN_PROGRESS', ...(note !== undefined ? { reviewNote: note } : {}) };
+        // Flow-N4: the reviewer's reason; the preparer's note stays as it is. Who and when come
+        // from the activity this writes (the database clears the review columns here).
+        return { status: 'IN_PROGRESS', reviewNote: note };
       },
-      (n, l) => `${n} for ${l} sent back for changes`,
+      (n, l) => `${n} for ${l}${SENT_BACK_SUMMARY}`,
     );
   }
 

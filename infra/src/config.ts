@@ -39,6 +39,12 @@ export interface EnvConfig {
    * Set it to switch domains; no code changes (docs/SETUP-LOG.md, "Switching to dev.firmivra.com").
    */
   customDomain?: CustomDomain;
+  /**
+   * Delivered and bounced events of the emails we send, from SES to a queue the API reads
+   * (stacks/email-events.ts). Needs customDomain (the email stack). Unset: no feed, and the API
+   * has no EMAIL_EVENTS_QUEUE_URL.
+   */
+  emailEvents?: boolean;
   /** Cognito's reset code emails through SES; without customDomain Cognito's default sender. */
   cognitoEmail?: CognitoEmail;
   /**
@@ -139,6 +145,8 @@ const dev: EnvConfig = {
   // to verified addresses, and Octavia's Review 2 retest (to Nov 17) needs her reset emails. Then:
   //   cognitoEmail: { from: 'no-reply@dev.firmivra.com', sesVerifiedDomain: 'dev.firmivra.com',
   //     configurationSet: 'firmivra-dev-email' },
+  // Dev only (Rasel, Dec 28).
+  emailEvents: true,
   stripeSecretName: 'firmivra/dev/stripe',
   sesSandboxSendFromAnyIdentity: true,
   github: { owner: 'RaselMridha792', ownerId: 149437621, repo: 'firmivra', repoId: 1404534844 },

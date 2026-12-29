@@ -341,6 +341,27 @@ export interface NotifyTemplates {
     link: string;
   };
 
+  // ----- Compliance (Review 3, Send Reminder Now) -----
+  /** To the deadline's assigned member: a reminder a colleague sent by hand. */
+  'compliance-deadline.reminder': IgnoredFirmName & {
+    name: string;
+    /** The deadline's name: the firm's own words. */
+    title: string;
+    /** The official due date (YYYY-MM-DD). */
+    dueOn: string;
+    /** The deadline on the firm's app site. */
+    link: string;
+  };
+  /** To the client's main login, for a deadline the firm shows them. */
+  'compliance-deadline.client-reminder': IgnoredFirmName & {
+    name: string;
+    title: string;
+    /** The official due date (YYYY-MM-DD). */
+    dueOn: string;
+    /** The client portal. */
+    link: string;
+  };
+
   // ----- Invoices (R7; no amounts in messages) -----
   /** R10: `secureLink` is the email's own View or Pay link (one invoice, no sign-in). */
   'invoice.sent': IgnoredFirmName & {
@@ -532,6 +553,8 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'appointment.waitlist-offer': 'email',
   'project-deadline.reminder': 'email',
   'task.reminder': 'email',
+  'compliance-deadline.reminder': 'email',
+  'compliance-deadline.client-reminder': 'email',
   'invoice.sent': 'email',
   'invoice.reminder': 'email',
   'invoice.overdue': 'email',
@@ -614,6 +637,8 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'appointment.waitlist-offer': 'firm',
   'project-deadline.reminder': 'firm',
   'task.reminder': 'firm',
+  'compliance-deadline.reminder': 'firm',
+  'compliance-deadline.client-reminder': 'firm',
   'invoice.sent': 'firm',
   'invoice.reminder': 'firm',
   'invoice.overdue': 'firm',
@@ -741,6 +766,8 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'appointment.waitlist-offer': 'APPOINTMENTS',
   'project-deadline.reminder': 'SERVICES',
   'task.reminder': 'SERVICES',
+  'compliance-deadline.reminder': 'SERVICES',
+  'compliance-deadline.client-reminder': 'SERVICES',
   'invoice.sent': 'BILLING',
   'invoice.reminder': 'BILLING',
   'invoice.overdue': 'BILLING',

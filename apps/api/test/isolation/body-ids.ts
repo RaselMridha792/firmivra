@@ -28,6 +28,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^POST \/api\/v1\/business\/firmivra-requests\/:id\/replies$/,
     why: "the answer's retry key (SA-FRM-F06): looked up only in the firm's own audit rows, so another firm's key is a new answer to this firm's own request, never theirs (admin-firm-info-request.e2e) (R60)",
   },
+  {
+    field: 'providerId',
+    routes: /^POST \/api\/v1\/business\/payroll\/clients\/:id\/workers\/:workerId\/match$/,
+    why: "the payroll provider's own number for a worker: looked up only in the last sync of the client's own connection (payroll-provider-sync.e2e) (Payroll Review 3 F01/B03)",
+  },
   ...['details.employeeId', 'compensation.payrollId'].map((field) => ({
     field,
     routes: /^(POST|PATCH) \/api\/v1\/business\/staff(\/:id)?$/,
@@ -95,6 +100,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^POST \/api\/v1\/business\/clients\/export$/,
     why: "the list's filter (Clients export, E2 additions): another firm's member, service or tag matches no client of this firm, so nothing of theirs is read (R60)",
   })),
+  {
+    field: 'requestId',
+    routes: /^POST \/api\/v1\/business\/compliance\/deadlines\/:id\/reminder-now$/,
+    why: "the sender's retry key (one per opened dialog), not a record (Compliance Review 3)",
+  },
   {
     field: 'idempotencyKey',
     routes: /^POST \/api\/v1\/business\/intakes\/send$/,
