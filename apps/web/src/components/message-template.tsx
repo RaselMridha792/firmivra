@@ -26,8 +26,7 @@ export function useMessageTemplate({
   const [picked, setPicked] = useState<PickedTemplate>();
   const open = (picked?.unresolved ?? []).filter((f) => text.includes(`[${f}]`));
   const picker = (
-    // In a message dialog, Escape in the picker closes the picker, not the message behind it.
-    <div className="flex flex-col gap-1" onCancel={(e) => e.stopPropagation()}>
+    <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-2">
         {clientId ? (
           <TemplatePicker
