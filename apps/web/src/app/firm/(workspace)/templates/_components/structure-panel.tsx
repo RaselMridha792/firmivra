@@ -9,9 +9,12 @@ import {
 } from '@firmivra/types';
 import { Button, Input, Select, Textarea } from '@firmivra/ui';
 import { Plus, Trash } from '@phosphor-icons/react';
+import Link from 'next/link';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { requestListBody, SETUP_ROUTE } from './request-list-lines';
 import { TemplateHelp } from './template-help';
 import { TEMPLATES_KEY, card, quiet } from './templates-shared';
 
@@ -318,10 +321,23 @@ function LinkedPicker({
         ]}
       />
       {options.isError ? <p className={quiet}>The list is not available right now.</p> : null}
-      {options.data && free.length === 0 ? (
-        <p className={quiet}>
-          There is nothing to choose yet: make one in its module first, then come back.
+      {options.data && free.length === 0 && kind !== 'DOCUMENT_REQUEST' ? (
+        <p className={quiet} data-testid="structure-setup">
+          There is nothing to choose yet.{' '}
+          <Link className="text-link underline" href={SETUP_ROUTE[kind].href}>
+            {SETUP_ROUTE[kind].label}
+          </Link>
+          , then come back to choose it here.
         </p>
+      ) : null}
+      {/* R3-R06: request lists have no page of their own, so one is set up right here. */}
+      {kind === 'DOCUMENT_REQUEST' && options.data && !disabled ? (
+        <RequestListSetup
+          open={free.length === 0}
+          onCreated={(id) => {
+            void options.refetch().then(() => onChange(id));
+          }}
+        />
       ) : null}
       {chosen ? (
         <ol className="list-decimal pl-5 text-sm text-text" data-testid="structure-steps">
@@ -330,6 +346,80 @@ function LinkedPicker({
           ))}
         </ol>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * R3-R06: a new firm request list, made here because Documents has no page for one. It is the
+ * same list Create Document Request offers (owner FIRM), so the request it sends asks for these.
+ */
+function RequestListSetup({
+  open: startOpen,
+  onCreated,
+}: {
+  open: boolean;
+  onCreated: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(startOpen);
+  const [name, setName] = useState('');
+  const [lines, setLines] = useState('');
+  const body = requestListBody(name, lines);
+  const create = useApiMutation(() => api.documentLibrary.createTemplate(body!), {
+    invalidate: ['document-request-templates'],
+    onSuccess: (list) => {
+      setOpen(false);
+      setName('');
+      setLines('');
+      onCreated(list.id);
+    },
+  });
+  if (!open) {
+    return (
+      <Button
+        variant="secondary"
+        className="self-start"
+        onClick={() => setOpen(true)}
+        data-testid="request-list-new"
+      >
+        <Plus aria-hidden className="size-4" /> New request list
+      </Button>
+    );
+  }
+  return (
+    <div className={`${card} flex flex-col gap-3`} data-testid="request-list-setup">
+      <p className="text-sm text-text">
+        Your firm has no request list for this yet. Make one here: it is also offered on Create
+        Document Request.
+      </p>
+      <Input
+        label="Request list name"
+        value={name}
+        maxLength={100}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <Textarea
+        label="Documents to request, one per line"
+        hint='End a line with "(optional)" when the client may skip it.'
+        rows={5}
+        value={lines}
+        onChange={(e) => setLines(e.target.value)}
+      />
+      {create.error ? (
+        <p role="alert" className="text-sm text-danger">
+          {errorMessage(create.error)}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={!body || create.isPending} onClick={() => create.mutate(undefined)}>
+          {create.isPending ? 'Saving…' : 'Save request list'}
+        </Button>
+        {!startOpen ? (
+          <Button variant="secondary" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }

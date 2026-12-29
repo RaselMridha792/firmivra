@@ -1580,6 +1580,43 @@ describe('structures (TP-F08)', () => {
     expect((await auditActions(t.id)).map((a) => a.action)).toContain('message_template.linked');
   });
 
+  it('R3-R06: a request list set up from Templates is offered; a member’s own saved list never is', async () => {
+    // The setup route the editor uses: a firm request list (owner FIRM), made by an Owner.
+    const made = await call('post', '/document-request-templates', people.ownerA, {
+      name: mark('Rental documents'),
+      owner: 'FIRM',
+      items: [{ title: 'Lease agreements' }, { title: 'Repair receipts', required: false }],
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const firmList = (made.body as { id: string }).id;
+    // Staff's own saved list (owner MINE) is private to them.
+    const mine = await call('post', '/document-request-templates', people.staffA, {
+      name: mark('My own checklist'),
+      owner: 'MINE',
+      items: [{ title: 'Private item' }],
+    });
+    expect(mine.status, JSON.stringify(mine.body)).toBe(201);
+    const privateList = (mine.body as { id: string }).id;
+
+    for (const who of [people.ownerA, people.staffA]) {
+      const options = TemplateStructureOptions.parse(
+        ok(await call('get', '/templates/structure-options?kind=DOCUMENT_REQUEST', who)),
+      );
+      const listed = options.items.map((o) => o.id);
+      expect(listed).toContain(firmList);
+      expect(listed).not.toContain(privateList);
+      expect(JSON.stringify(options)).not.toContain('Private item');
+    }
+    const docs = await make({ kind: 'DOCUMENT_REQUEST', body: 'Please upload these' });
+    expect(detail(await link(docs.id, firmList, docs.etag)).linkedTemplate?.steps).toEqual([
+      'Lease agreements',
+      'Repair receipts (optional)',
+    ]);
+    // A private saved list cannot be linked: the same 404 as one that does not exist.
+    const other = await make({ kind: 'DOCUMENT_REQUEST', body: 'Another' });
+    expectError(await link(other.id, privateList, other.etag), 404, 'NOT_FOUND');
+  });
+
   it('Tax Workflow and Bookkeeping keep a structure of their shape; each change is a version that keeps it', async () => {
     const structure = { sections: [{ title: 'Income', items: ['W-2s', '1099s'] }] };
     const t = await make({ kind: 'TAX_WORKFLOW', body: 'Our workflow', structure });

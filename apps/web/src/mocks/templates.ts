@@ -167,6 +167,12 @@ const noneInAutomations = () =>
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('mockState') === 'no-automation-templates';
 
+/** R3-R06: request lists made in mock mode from Templates, offered beside the fixed ones. */
+const madeRequestLists: LinkedModuleTemplate[] = [];
+export function addMockRequestList(list: { id: string; name: string; steps: string[] }) {
+  madeRequestLists.push({ kind: 'DOCUMENT_REQUEST', ...list });
+}
+
 export function createTemplatesMock({
   role = 'OWNER',
   empty = false,
@@ -552,7 +558,9 @@ export function createTemplatesMock({
       r.d.linkedTemplateId = null;
       return;
     }
-    const m = MODULE_TEMPLATES.find((x) => x.id === moduleTemplateId && x.kind === r.d.kind);
+    const m = [...MODULE_TEMPLATES, ...madeRequestLists].find(
+      (x) => x.id === moduleTemplateId && x.kind === r.d.kind,
+    );
     if (!m) throw fail(404, 'NOT_FOUND', 'That template was not found');
     if (recs.some((o) => o.d.id !== r.d.id && o.d.linkedTemplate?.id === moduleTemplateId))
       throw fail(409, 'STRUCTURE_IN_USE', 'Another template already stands for this one');
@@ -1209,10 +1217,12 @@ export function createTemplatesMock({
       run(() => {
         const { kind } = parseInput(TemplateStructureOptionsQuery, q);
         return {
-          items: MODULE_TEMPLATES.filter((m) => m.kind === kind).map((m) => ({
-            ...m,
-            usedByTemplateId: recs.find((r) => r.d.linkedTemplate?.id === m.id)?.d.id ?? null,
-          })),
+          items: [...MODULE_TEMPLATES, ...madeRequestLists]
+            .filter((m) => m.kind === kind)
+            .map((m) => ({
+              ...m,
+              usedByTemplateId: recs.find((r) => r.d.linkedTemplate?.id === m.id)?.d.id ?? null,
+            })),
         };
       }),
     // Y05, as the API: every tag on the templates the caller can see (not archived), sorted.
