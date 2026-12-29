@@ -168,7 +168,7 @@ test('correct and resend makes a linked draft', async ({ page }) => {
   await expect(page).not.toHaveURL(new RegExp(REQUESTS['Bookkeeping Services Agreement']));
   await expect(page.getByTestId('request-status')).toHaveText('Draft');
   await expect(page.getByRole('link', { name: 'Continue preparing' })).toBeVisible();
-  await page.getByRole('link', { name: 'an earlier request' }).click();
+  await page.getByRole('link', { name: 'the original' }).click();
   await expect(page.getByTestId('request-status')).toHaveText('Voided');
   await expect(page.getByRole('link', { name: 'a new request' })).toBeVisible();
 });

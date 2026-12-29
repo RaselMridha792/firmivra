@@ -296,6 +296,8 @@ export const EsignRecipient = z.object({
   declineReason: z.string().nullable(),
   lastRemindedAt: DateTime.nullable(),
   reminderCount: z.number().int().min(0),
+  /** FS-N12: on a correction's revision, this signer had signed the original and signs again. */
+  reSignRequired: z.boolean().optional(),
 });
 export type EsignRecipient = z.infer<typeof EsignRecipient>;
 
@@ -394,6 +396,26 @@ export const EsignRequestDetail = EsignRequestRow.extend({
   /** The filed documents (client record > Documents) once completed. */
   finalDocumentId: z.uuid().nullable(),
   certificateDocumentId: z.uuid().nullable(),
+  /** FS-N12: 0 for a first send; N for the Nth correction (`replacesRequestId` is the original). */
+  correctionVersion: z.number().int().min(0).optional(),
+  /** FS-N12: what the correction changed, once the revision was sent; null before (or none). */
+  correction: z
+    .object({
+      version: z.number().int().min(1),
+      originalRequestId: z.uuid(),
+      /** Staff only, like voidReason. */
+      reason: z.string(),
+      changed: z.object({
+        documents: z.number().int().min(0),
+        fields: z.number().int().min(0),
+        senderValues: z.number().int().min(0),
+      }),
+      beforeSha256: Sha256,
+      afterSha256: Sha256,
+      createdAt: DateTime,
+    })
+    .nullable()
+    .optional(),
 });
 export type EsignRequestDetail = z.infer<typeof EsignRequestDetail>;
 
@@ -826,6 +848,16 @@ export type EsignCorrectRecipientBody = z.input<typeof EsignCorrectRecipientBody
  */
 export const EsignReplaceBody = z.strictObject({ reason: text(500, 'many', 'Give a reason') });
 export type EsignReplaceBody = z.input<typeof EsignReplaceBody>;
+
+/**
+ * POST /esign/requests/{id}/correction (FS-N12): voids an open request (its files, signatures and
+ * audit stay as they are) and answers a new DRAFT revision copied from it to fix and send. Signers
+ * who had signed the original sign the revision again.
+ */
+export const EsignCorrectionBody = z.strictObject({
+  reason: text(500, 'many', 'Say what is wrong'),
+});
+export type EsignCorrectionBody = z.input<typeof EsignCorrectionBody>;
 
 /**
  * POST /esign/requests/{id}/resend-copy: emails a fresh link to the completed copy (valid 30

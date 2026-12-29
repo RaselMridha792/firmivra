@@ -37,6 +37,7 @@ import {
   EsignPutPagePlanBody,
   EsignPutRecipientsBody,
   EsignRemindBody,
+  EsignCorrectionBody,
   EsignReplaceBody,
   EsignResendCopyBody,
   SendEsignRequestBody,
@@ -876,6 +877,65 @@ export function createEsignMock(
     return { ready: problems.length === 0, problems, autoSignaturePage: r.fields.length === 0 };
   };
 
+  /** Replace, or (FS-N12) correct an open request: who had signed the original signs again. */
+  const remake = (requestId: string, reason: string, correction: boolean) => {
+    const old = open(requestId, !correction);
+    const docIds = new Map(old.documents.map((d) => [d.id, newId('2')]));
+    const recipientIds = new Map(old.recipients.map((x) => [x.id, newId('3')]));
+    const at = iso(Date.now());
+    const r: EsignRequestDetail = {
+      ...copy(old),
+      id: newId('0'),
+      status: 'DRAFT',
+      sender: me,
+      createdAt: at,
+      sentAt: null,
+      lastActivityAt: at,
+      expiresAt: null,
+      completedAt: null,
+      documents: old.documents.map((d) => ({ ...copy(d), id: docIds.get(d.id)!, createdAt: at })),
+      pagePlan: old.pagePlan.map((p) => ({ ...p, documentId: docIds.get(p.documentId)! })),
+      recipients: old.recipients.map((x) => ({
+        ...copy(x),
+        id: recipientIds.get(x.id)!,
+        status: 'WAITING',
+        sentAt: null,
+        viewedAt: null,
+        signedAt: null,
+        declinedAt: null,
+        declineReason: null,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        reSignRequired: correction && x.status === 'SIGNED',
+      })),
+      fields: old.fields.map((f) => ({
+        ...copy(f),
+        id: newId('4'),
+        recipientId: f.recipientId === null ? null : recipientIds.get(f.recipientId)!,
+        filled: false,
+      })),
+      replacesRequestId: old.id,
+      replacedByRequestId: null,
+      template: null,
+      approvalNotes: [],
+      originalSha256: null,
+      allowedActions: [],
+      correctionVersion: correction ? (old.correctionVersion ?? 0) + 1 : 0,
+      correction: null,
+    };
+    derive(r);
+    old.status = 'VOIDED';
+    old.voidedAt = at;
+    old.voidReason = reason;
+    old.voidedBy = me;
+    old.replacedByRequestId = r.id;
+    touched(old);
+    record(old, 'REPLACED', { reason });
+    esignStore().details.push(r);
+    record(r, 'CREATED');
+    return view(r);
+  };
+
   const client: EsignBaseClient = {
     status: async () => {
       await mockDelay();
@@ -1282,6 +1342,26 @@ export function createEsignMock(
       r.sentAt = iso(now);
       r.expiresAt = iso(now + r.expiryDays * DAY);
       r.originalSha256 = SHA(nextId++);
+      // FS-N12: a correction's revision records what changed against the original.
+      const original = r.replacesRequestId && find(r.replacesRequestId);
+      if (r.correctionVersion && original) {
+        const value = (f: EsignField | undefined) =>
+          f?.recipientId === null ? (f.value ?? '') : null;
+        r.correction = {
+          version: r.correctionVersion,
+          originalRequestId: original.id,
+          reason: original.voidReason ?? '',
+          changed: {
+            documents: r.documents.filter((d, i) => original.documents[i]?.fileName !== d.fileName)
+              .length,
+            fields: Math.abs(r.fields.length - original.fields.length),
+            senderValues: r.fields.filter((f, i) => value(f) !== value(original.fields[i])).length,
+          },
+          beforeSha256: original.originalSha256 ?? SHA(nextId++),
+          afterSha256: r.originalSha256,
+          createdAt: iso(now),
+        };
+      }
       touched(r);
       record(r, 'SENT');
       return view(r);
@@ -1344,58 +1424,12 @@ export function createEsignMock(
     replace: async (requestId, body) => {
       await on();
       const { reason } = parseInput(EsignReplaceBody, body);
-      const old = open(requestId, true);
-      const docIds = new Map(old.documents.map((d) => [d.id, newId('2')]));
-      const recipientIds = new Map(old.recipients.map((x) => [x.id, newId('3')]));
-      const at = iso(Date.now());
-      const r: EsignRequestDetail = {
-        ...copy(old),
-        id: newId('0'),
-        status: 'DRAFT',
-        sender: me,
-        createdAt: at,
-        sentAt: null,
-        lastActivityAt: at,
-        expiresAt: null,
-        completedAt: null,
-        documents: old.documents.map((d) => ({ ...copy(d), id: docIds.get(d.id)!, createdAt: at })),
-        pagePlan: old.pagePlan.map((p) => ({ ...p, documentId: docIds.get(p.documentId)! })),
-        recipients: old.recipients.map((x) => ({
-          ...copy(x),
-          id: recipientIds.get(x.id)!,
-          status: 'WAITING',
-          sentAt: null,
-          viewedAt: null,
-          signedAt: null,
-          declinedAt: null,
-          declineReason: null,
-          lastRemindedAt: null,
-          reminderCount: 0,
-        })),
-        fields: old.fields.map((f) => ({
-          ...copy(f),
-          id: newId('4'),
-          recipientId: f.recipientId === null ? null : recipientIds.get(f.recipientId)!,
-          filled: false,
-        })),
-        replacesRequestId: old.id,
-        replacedByRequestId: null,
-        template: null,
-        approvalNotes: [],
-        originalSha256: null,
-        allowedActions: [],
-      };
-      derive(r);
-      old.status = 'VOIDED';
-      old.voidedAt = at;
-      old.voidReason = reason;
-      old.voidedBy = me;
-      old.replacedByRequestId = r.id;
-      touched(old);
-      record(old, 'REPLACED', { reason });
-      esignStore().details.push(r);
-      record(r, 'CREATED');
-      return view(r);
+      return remake(requestId, reason, false);
+    },
+    correction: async (requestId, body) => {
+      await on();
+      const { reason } = parseInput(EsignCorrectionBody, body);
+      return remake(requestId, reason, true);
     },
     resendCopy: async (requestId, body = {}) => {
       await on();

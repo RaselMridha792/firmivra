@@ -264,6 +264,7 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
 function Notices({ r }: { r: EsignRequestDetail }) {
   const zone = useFirmTimeZone();
   const approvals = r.approvalNotes.filter((a) => a.note);
+  const again = r.recipients.filter((x) => x.reSignRequired);
   const any =
     r.voidedAt || r.replacedByRequestId || r.replacesRequestId || r.expiredAt || approvals.length;
   if (!any) return null;
@@ -291,13 +292,19 @@ function Notices({ r }: { r: EsignRequestDetail }) {
       )}
       {r.replacesRequestId && (
         <p>
-          This replaces{' '}
+          {r.correctionVersion ? `Correction ${r.correctionVersion} of ` : 'This replaces '}
           <Link href={`/firm-sign/requests/${r.replacesRequestId}`} className="text-link underline">
-            an earlier request
+            {r.correctionVersion ? 'the original' : 'an earlier request'}
           </Link>
-          .
+          {r.correctionVersion ? ', which stays as it was.' : '.'}
         </p>
       )}
+      {again.length > 0 && (
+        <p data-testid="correction-sign-again">
+          Signs again (signed the original): {again.map((x) => x.name).join(', ')}.
+        </p>
+      )}
+      {r.correction && <CorrectionFacts c={r.correction} />}
       {r.expiredAt && <p>Expired {shortDate(r.expiredAt, zone)} before everyone signed.</p>}
       {approvals.map((a) => (
         <p key={`${a.recipientId}-${a.decision}-${a.note}`}>
@@ -382,5 +389,23 @@ function Downloads({ r }: { r: EsignRequestDetail }) {
         </div>
       )}
     </Card>
+  );
+}
+
+/** FS-N12: what the sent correction changed, and the packet's fingerprint before and after. */
+function CorrectionFacts({ c }: { c: NonNullable<EsignRequestDetail['correction']> }) {
+  const zone = useFirmTimeZone();
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  return (
+    <div data-testid="correction-facts" className="flex flex-col gap-1">
+      <p>
+        Sent {shortDate(c.createdAt, zone)}. Reason: {c.reason}. Changed:{' '}
+        {n(c.changed.documents, 'file', 'files')}, {n(c.changed.fields, 'field', 'fields')},{' '}
+        {n(c.changed.senderValues, 'value your firm filled in', 'values your firm filled in')}.
+      </p>
+      <p className="text-xs break-all text-muted">
+        SHA-256 before: {c.beforeSha256}. After: {c.afterSha256}.
+      </p>
+    </div>
   );
 }

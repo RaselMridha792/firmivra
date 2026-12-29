@@ -18,9 +18,11 @@ import {
   PDF_ENGINE,
   type PdfEngine,
 } from '../engine/engine.types.js';
+import { changedCounts, correctionScope, type PacketFacts } from '../lifecycle/correction-scope.js';
 import { ESIGN_DIRECTORY, type EsignDirectory } from './esign-directory.js';
 import {
   ESIGN_REPOSITORY,
+  type EsignCorrectionWrite,
   type EsignRecipientRecord,
   type EsignRepository,
   type EsignRequestParts,
@@ -80,6 +82,7 @@ export class EsignSendService {
       });
     }
     const originalSha256 = await this.storePacket(businessId, id, parts);
+    const correction = await this.correction(businessId, actor, record, parts, originalSha256);
     const [firm, caller, sender] = await Promise.all([
       this.directory.firm(businessId),
       this.directory.member(businessId, actor.userId),
@@ -108,6 +111,7 @@ export class EsignSendService {
           reason: null,
           authMethod: null,
         },
+        ...(correction && { correction }),
       },
       record.lastActivityAt,
     );
@@ -126,6 +130,17 @@ export class EsignSendService {
       recipientIds: turn.map((t) => t.recipientId),
       emailIds,
     });
+    if (correction) {
+      // Ids and counts only: never a value or the reason (staff only).
+      await this.audit.log('esign.correction_sent', entity(id), {
+        clientId: record.clientId,
+        originalRequestId: correction.originalRequestId,
+        version: correction.version,
+        changed: changedCounts(correction.scope),
+        beforeSha256: correction.beforeSha256,
+        afterSha256: correction.afterSha256,
+      });
+    }
     for (const [i, r] of mailed.entries()) {
       const emailId = emailIds[i];
       if (emailId) await this.invite(businessId, emailId, r, links.get(r.id)!, record, sender);
@@ -133,6 +148,43 @@ export class EsignSendService {
     // FS-N10: one SENT notice to the initiating staff member, after the send has committed.
     await this.staff?.sent(businessId, record);
     return this.requests.answer(businessId, sent.request);
+  }
+
+  /**
+   * FS-N12: a correction's revision (correctionVersion > 0) is compared with the request it
+   * replaced, as each was sent; null for any other send.
+   */
+  private async correction(
+    businessId: string,
+    actor: EsignActor,
+    record: EsignRequestRecord,
+    parts: EsignRequestParts,
+    packetSha256: string,
+  ): Promise<EsignCorrectionWrite | null> {
+    if (!record.correctionVersion || !record.replacesRequestId) return null;
+    const originalId = record.replacesRequestId;
+    const [original, before] = await Promise.all([
+      this.repo.findRequest(businessId, originalId),
+      this.repo.parts(businessId, originalId),
+    ]);
+    if (!original?.originalSha256) return null;
+    const facts = (p: EsignRequestParts, sha: string): PacketFacts => ({
+      packetSha256: sha,
+      documents: p.documents,
+      recipients: p.recipients,
+      fields: p.fields,
+    });
+    const diff = correctionScope(
+      facts(before, original.originalSha256),
+      facts(parts, packetSha256),
+    );
+    return {
+      originalRequestId: originalId,
+      version: record.correctionVersion,
+      reason: original.voidReason ?? '',
+      ...diff,
+      actorUserId: actor.userId,
+    };
   }
 
   /** A turn: EMAIL gets a one-time token (`turn` has its hash; `links`, memory only, the token). */
@@ -208,6 +260,7 @@ export class EsignSendService {
           senderName: sender?.name ?? '',
           message: record.emailMessage,
           ...(openPixel && { openPixel }),
+          ...(r.reSignRequired && { signAgain: true }),
         },
       });
     } catch (error) {

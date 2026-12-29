@@ -1328,6 +1328,13 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       blocks: [
         hello(d),
         text(`${sender} at ${firm} asks you to sign "${title}".`),
+        ...(d.signAgain === true
+          ? [
+              text(
+                'The document was corrected after you signed it. Your earlier signature stays on the earlier version. Review the corrected document and sign it again.',
+              ),
+            ]
+          : []),
         ...(message === null ? [] : [quote(`Message from ${sender}`, message)]),
         button('Review and sign', link(d, 'link', o)),
         small(NO_FORWARD),

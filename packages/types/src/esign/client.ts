@@ -40,6 +40,7 @@ import {
   EsignPutRecipientsBody,
   EsignRemindBody,
   EsignReplaceBody,
+  EsignCorrectionBody,
   EsignResendCopyBody,
   SendEsignRequestBody,
   UpdateEsignRequestBody,
@@ -227,6 +228,9 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
     /** Voids it and answers the new DRAFT. 409 REQUEST_CLOSED. */
     replace: async (id: string, body: EsignReplaceBody): Promise<EsignRequestDetail> =>
       post(EsignRequestDetail, `${one(id)}/replace`, parseInput(EsignReplaceBody, body)),
+    /** FS-N12: voids an open request (signatures kept) and answers the new DRAFT revision. */
+    correction: async (id: string, body: EsignCorrectionBody): Promise<EsignRequestDetail> =>
+      post(EsignRequestDetail, `${one(id)}/correction`, parseInput(EsignCorrectionBody, body)),
     /** COMPLETED only (409 INVALID_STATE). */
     resendCopy: async (id: string, body: EsignResendCopyBody = {}): Promise<OkResponse> =>
       post(OkResponse, `${one(id)}/resend-copy`, parseInput(EsignResendCopyBody, body)),

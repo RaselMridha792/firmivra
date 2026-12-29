@@ -82,6 +82,7 @@ export function toRequest(row: RequestRow): EsignRequestRecord {
         ? { id: row.templateId, version: row.templateVersion }
         : null,
     folderId: row.folderId,
+    correctionVersion: row.correctionVersion,
   };
 }
 
@@ -119,6 +120,7 @@ export function toRecipient(row: RecipientRow): EsignRecipientRecord {
     ...{ sentAt: row.sentAt, viewedAt: row.viewedAt, signedAt: row.signedAt },
     ...{ declinedAt: row.declinedAt, declineReason: row.declineReason },
     ...{ lastRemindedAt: row.lastRemindedAt, reminderCount: row.reminderCount },
+    reSignRequired: row.reSignRequired,
   };
 }
 

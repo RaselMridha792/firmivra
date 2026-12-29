@@ -1,3 +1,4 @@
+import { changedCounts } from '../lifecycle/correction-scope.js';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -558,11 +559,12 @@ export class EsignRequestsService {
     actor: EsignActor | null = null,
   ): Promise<EsignRequestDetail> {
     const parts: EsignRequestParts = await this.repo.parts(businessId, r.id);
-    const [row, service, voider, approvalNotes] = await Promise.all([
+    const [row, service, voider, approvalNotes, correction] = await Promise.all([
       this.row(businessId, r, parts.recipients, actor),
       r.engagementId ? this.directory.engagement(businessId, r.engagementId) : null,
       r.voidedByUserId ? this.directory.member(businessId, r.voidedByUserId) : null,
       this.repo.approvalNotes(businessId, r.id),
+      r.correctionVersion ? (this.repo.correction?.(businessId, r.id) ?? null) : null,
     ]);
     return {
       ...row,
@@ -609,6 +611,16 @@ export class EsignRequestsService {
       certificateSha256: r.certificateSha256,
       finalDocumentId: r.finalDocumentId,
       certificateDocumentId: r.certificateDocumentId,
+      correctionVersion: r.correctionVersion ?? 0,
+      correction: correction && {
+        version: correction.version,
+        originalRequestId: correction.originalRequestId,
+        reason: correction.reason,
+        changed: changedCounts(correction.scope),
+        beforeSha256: correction.beforeSha256,
+        afterSha256: correction.afterSha256,
+        createdAt: correction.createdAt.toISOString(),
+      },
     };
   }
 

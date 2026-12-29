@@ -1,3 +1,4 @@
+import type { CorrectionScope } from '../lifecycle/correction-scope.js';
 import type {
   EsignAccessRole,
   EsignContentType,
@@ -65,6 +66,8 @@ export interface EsignRequestRecord {
   template: { id: string; version: number } | null;
   /** FS-R35: its DRAFT or SIGNED folder; null (or absent in older fakes) when in none. */
   folderId?: string | null;
+  /** FS-N12: 0 for a first send; N for the Nth correction (absent in older fakes: 0). */
+  correctionVersion?: number;
 }
 
 export type NewEsignRequest = Omit<
@@ -219,7 +222,24 @@ export interface EsignSendWrite {
   emails: { recipientId: string; template: EsignQueuedTemplate }[];
   /** The SENT event. */
   event: EsignEventRecord;
+  /** FS-N12: a correction's revision records what changed, in the same write. */
+  correction?: EsignCorrectionWrite;
 }
+
+/** One esign_corrections row (insert-only): ids and hashes, never a value. */
+export interface EsignCorrectionWrite {
+  originalRequestId: string;
+  version: number;
+  /** Staff only, as the original's void reason. */
+  reason: string;
+  scope: CorrectionScope;
+  beforeSha256: string;
+  afterSha256: string;
+  actorUserId: string;
+}
+
+/** A correction as the detail page reads it. */
+export type EsignCorrectionRecord = EsignCorrectionWrite & { createdAt: Date };
 
 export interface EsignRepository {
   /** Up to `limit` matching requests after `after`, by lastActivityAt then id, descending. */
@@ -242,6 +262,8 @@ export interface EsignRepository {
   createRequest(businessId: string, input: NewEsignRequest): Promise<EsignRequestRecord>;
   /** Null when the firm has no such request (another firm's id included). */
   findRequest(businessId: string, id: string): Promise<EsignRequestRecord | null>;
+  /** FS-N12: the correction that made revision `id`, once it was sent; null otherwise. */
+  correction?(businessId: string, id: string): Promise<EsignCorrectionRecord | null>;
   parts(businessId: string, id: string): Promise<EsignRequestParts>;
   /** A member's Firm Sign access (OWNER and ADMIN follow the firm role); null if not a member. */
   esignRole(businessId: string, userId: string): Promise<EsignAccessRole | null>;

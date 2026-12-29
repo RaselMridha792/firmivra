@@ -390,7 +390,12 @@ export interface NotifyTemplates {
    * Asks a recipient to sign. `link` is `{PORTAL_BASE_URL}/{slug}/sign#t=<token>`: it carries the
    * token, so never log it. `message` is the sender's own note (capped at 1000 characters).
    */
-  'esign.request': EsignRecipientData & { senderName: string; message: string | null };
+  'esign.request': EsignRecipientData & {
+    senderName: string;
+    message: string | null;
+    /** FS-N12: they signed the original; the document was corrected and they sign again. */
+    signAgain?: boolean;
+  };
   /** The 6-digit code that opens a signing link, valid 15 minutes. */
   'esign.code': { code: string; title: string };
   'esign.reminder': EsignRecipientData;

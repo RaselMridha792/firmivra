@@ -34,8 +34,10 @@ import {
   toRecipient,
   toRequest,
 } from './esign-prisma.js';
+import type { CorrectionScope } from '../lifecycle/correction-scope.js';
 import type {
   EsignApprovalNote,
+  EsignCorrectionRecord,
   EsignDocumentRecord,
   EsignDraftPatch,
   EsignEventRecord,
@@ -224,6 +226,17 @@ export class PrismaEsignRepository implements EsignRepository {
   async findRequest(businessId: string, id: string): Promise<EsignRequestRecord | null> {
     const row = await this.db(businessId).esignRequest.findFirst({ where: { id } });
     return row && toRequest(row);
+  }
+
+  async correction(businessId: string, id: string): Promise<EsignCorrectionRecord | null> {
+    const row = await this.db(businessId).esignCorrection.findFirst({ where: { requestId: id } });
+    if (!row) return null;
+    return {
+      ...{ originalRequestId: row.originalRequestId, version: row.version, reason: row.reason },
+      scope: row.scope as unknown as CorrectionScope,
+      ...{ beforeSha256: row.beforeSha256, afterSha256: row.afterSha256 },
+      ...{ actorUserId: row.actorUserId, createdAt: row.createdAt },
+    };
   }
 
   async documentBytes(businessId: string, id: string): Promise<number> {
@@ -421,6 +434,17 @@ export class PrismaEsignRepository implements EsignRepository {
       );
       await addLinks(tx, businessId, id, links, 'SIGN');
       await addEvents(tx, businessId, id, [write.event]);
+      if (write.correction) {
+        const { scope, ...c } = write.correction;
+        await tx.esignCorrection.create({
+          data: {
+            ...c,
+            businessId,
+            requestId: id,
+            scope: scope as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
       const emailIds = await queueEmails(tx, businessId, id, write.emails);
       const defaultConsentId = await ensureDefaultConsent(tx, businessId);
       return { request: toRequest(row), emailIds, ...(defaultConsentId && { defaultConsentId }) };

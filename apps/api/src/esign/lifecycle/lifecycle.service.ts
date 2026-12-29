@@ -236,6 +236,7 @@ export class EsignLifecycleService {
         link: `${await this.portal(businessId)}/sign#t=${token}`,
         senderName: sender?.name ?? '',
         message: record.emailMessage,
+        ...(r.reSignRequired && { signAgain: true }),
       };
       const message = { template: 'esign.request' as const, to: r.email, businessId, data };
       outgoing.push({ email: { recipientId: r.id, template: 'esign.request' }, message });
@@ -270,8 +271,10 @@ export class EsignLifecycleService {
     actor: EsignActor,
     id: string,
     reason: string,
+    /** FS-N12: a correction (open requests only); signers who signed the original sign again. */
+    { correction = false }: { correction?: boolean } = {},
   ): Promise<EsignRequestDetail> {
-    const old = await this.sent(businessId, actor, id, true);
+    const old = await this.sent(businessId, actor, id, !correction);
     const parts = await this.repo.parts(businessId, id);
     const newId = randomUUID();
     const now = new Date();
@@ -315,6 +318,7 @@ export class EsignLifecycleService {
           replacesRequestId: old.id,
           replacedByRequestId: null,
           expiryWarnedAt: null,
+          correctionVersion: correction ? (old.correctionVersion ?? 0) + 1 : 0,
         },
         parts: {
           documents,
@@ -331,6 +335,7 @@ export class EsignLifecycleService {
             declineReason: null,
             lastRemindedAt: null,
             reminderCount: 0,
+            reSignRequired: correction && r.status === 'SIGNED',
           })),
           fields: parts.fields.map((f) => ({
             ...f,
@@ -353,11 +358,15 @@ export class EsignLifecycleService {
       const written = await this.lifecycle.replace(businessId, id, write, old.lastActivityAt);
       if (!written) throw esignRefusal('INVALID_STATE');
       copied.length = 0; // the new draft owns them now
-      await this.audit.log('esign.request_replaced', entity(id), {
-        clientId: old.clientId,
-        replacedByRequestId: newId,
-        emailIds: written.emailIds,
-      });
+      await this.audit.log(
+        correction ? 'esign.request_corrected' : 'esign.request_replaced',
+        entity(id),
+        {
+          clientId: old.clientId,
+          replacedByRequestId: newId,
+          emailIds: written.emailIds,
+        },
+      );
       await this.deliver(businessId, written.emailIds, outgoing);
       return this.requests.answer(businessId, written.created);
     } finally {
