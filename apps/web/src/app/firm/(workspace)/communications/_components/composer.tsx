@@ -35,6 +35,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type MouseEvent } from 'react';
+import { useFirm } from '../../../../../components/firm-context';
 import { useMe } from '../../../../../components/signed-in';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
@@ -45,6 +46,8 @@ import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { uploadFile } from '../../../../../lib/upload';
 import { HtmlFrame } from '../../templates/_components/html-preview';
 import { IMAGE_SIZING, useContentImages } from '../../templates/_components/content-tools';
+import { AnnouncementViewSwitch } from './announcement-previews';
+import { announcementHtml, type AnnouncementView } from './announcement-view';
 import { CommsHelp } from './communications-help';
 import { ClosingMenu } from './closing-menu';
 import { SaveTemplateDialog } from './communication-actions';
@@ -296,6 +299,10 @@ function ComposerForm({
       local(new Date(Date.now() + 86_400_000).toISOString(), initial.timezone),
   );
   const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
+  // R3-R05: an announcement previews as the portal shows it, or as the email clients without a
+  // portal login get.
+  const [annView, setAnnView] = useState<AnnouncementView>('portal');
+  const { firm } = useFirm();
   const [pendingChannel, setPendingChannel] = useState<CommunicationRow['channel']>();
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -515,7 +522,7 @@ function ComposerForm({
   const testOff = readOnly
     ? 'This communication was already sent or canceled, so there is nothing to test.'
     : channel === 'ANNOUNCEMENT'
-      ? 'An announcement posts to the client portal and sends no email or text, so it has no test. Preview shows how it will look.'
+      ? 'An announcement posts to the client portal, and clients without a portal login get it by email. It has no test: Preview shows how each will look.'
       : null;
   const sendTest = (
     <button
@@ -1106,6 +1113,9 @@ function ComposerForm({
               <h2 className="flex items-center gap-2 font-display text-lg font-bold text-heading">
                 Message Preview <CommsHelp area="preview" />
               </h2>
+              {channel === 'ANNOUNCEMENT' ? (
+                <AnnouncementViewSwitch view={annView} onChange={setAnnView} />
+              ) : null}
               <div
                 className="flex overflow-hidden rounded-control border border-border"
                 role="group"
@@ -1138,7 +1148,11 @@ function ComposerForm({
                 ) : (
                   // As the email or announcement will look (CM-F08, CM-F10).
                   <HtmlFrame
-                    html={preview.data.body}
+                    html={
+                      channel === 'ANNOUNCEMENT'
+                        ? announcementHtml(annView, preview.data.body, firm.name)
+                        : preview.data.body
+                    }
                     title="Message preview"
                     className="h-48 bg-surface"
                     testId="composer-preview"

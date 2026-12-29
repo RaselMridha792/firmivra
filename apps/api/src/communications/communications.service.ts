@@ -36,6 +36,7 @@ import {
   addressOf,
   CommunicationAudienceService,
   e164,
+  keyOf,
   type Person,
 } from './communications-audience.service.js';
 import { mergeValues } from './merge-values.js';
@@ -1726,14 +1727,19 @@ export class CommunicationsService {
       ...(p.kind === 'CLIENT' ? { clientId: p.id } : { leadId: p.id }),
     });
     const now = new Date();
+    // An announcement is shown in the portal at once: nothing is delivered through a provider.
+    // R3-R05: a client without a portal login gets it by email; the job sends it (QUEUED).
+    const inPortal = (p: Person) =>
+      channel === 'ANNOUNCEMENT' && audience.routes.get(keyOf(p)) !== 'EMAIL';
     await ctx.tx.communicationRecipient.createMany({
       data: [
         ...audience.eligible.map((p) => ({
           ...pick(p),
-          // An announcement is shown in the portal at once: nothing is delivered through a provider.
-          status: channel === 'ANNOUNCEMENT' ? ('DELIVERED' as const) : ('QUEUED' as const),
-          addressMask: mask(addressOf(p, channel)) || '***-portal',
-          ...(channel === 'ANNOUNCEMENT' ? { sentAt: now, deliveredAt: now } : {}),
+          status: inPortal(p) ? ('DELIVERED' as const) : ('QUEUED' as const),
+          addressMask: inPortal(p)
+            ? '***-portal'
+            : mask(addressOf(p, channel === 'ANNOUNCEMENT' ? 'EMAIL' : channel)) || '***',
+          ...(inPortal(p) ? { sentAt: now, deliveredAt: now } : {}),
         })),
         ...audience.excluded.map((x) => ({
           ...pick(x.person),

@@ -49,9 +49,11 @@ import {
 import {
   COMMUNICATION_PROVIDERS,
   type CommunicationProvider,
+  CommunicationProviders,
   DeliveryError,
   type DeliveryMessage,
 } from '../../src/communications/communications-provider.js';
+import { FIRMIVRA_MAIL } from '../../src/communications/firmivra-mail.js';
 import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../../src/storage/document-storage.js';
 
@@ -1352,16 +1354,21 @@ describe('campaigns', () => {
         }),
       ),
     );
-    // Only the client with the portal can see it; the others are left out, never counted.
-    expect(summary).toMatchObject({ selectedCount: 4, finalCount: 1 });
-    expect(summary.autoExcluded.missingChannel).toBe(3);
+    // The client with the portal sees it there (CM-F05). R3-R05: Pat Two has no portal login
+    // but an email address, so gets it by email; Pat Three (no email) and the lead are left out.
+    expect(summary).toMatchObject({
+      selectedCount: 4,
+      finalCount: 2,
+      reach: { portal: 1, email: 1 },
+    });
+    expect(summary.autoExcluded.missingChannel).toBe(2);
     const candidates = AudienceCandidatePage.parse(
       ok(await call('get', `/audience/candidates?communicationId=${d.id}&search=Pat`, ownerA)),
     );
     const reason = (id: string) => candidates.items.find((c) => c.id === id)?.ineligibleReason;
     expect([reason(people2.p1), reason(people2.p2), reason(people2.p3)]).toEqual([
       null,
-      'MISSING_CHANNEL',
+      null,
       'MISSING_CHANNEL',
     ]);
     expect((await review()).checks.map((c) => c.code)).not.toContain('NO_RECIPIENTS');
@@ -1392,10 +1399,89 @@ describe('campaigns', () => {
         etag: (await getDetail(d.id)).etag,
       }),
     );
-    expect(sent).toMatchObject({ status: 'SENT', finalCount: 1, sender: null });
+    expect(sent).toMatchObject({ status: 'SENT', finalCount: 2, sender: null });
     expect(sent.sentAt).not.toBeNull();
     const list = CommunicationPage.parse(ok(await call('get', '/?tab=announcements', ownerA)));
     expect(list.items.map((r) => r.id)).toContain(d.id);
+    // The portal client is reached at once; the email-only client waits for the job.
+    const rows = await inFirm('a', (tx) =>
+      tx.communicationRecipient.findMany({
+        where: { communicationId: d.id, status: { not: 'NOT_SENT' } },
+        select: { clientId: true, status: true, addressMask: true },
+      }),
+    );
+    const rowOf = (id: string) => rows.find((x) => x.clientId === id);
+    expect(rowOf(people2.p1)).toMatchObject({ status: 'DELIVERED', addressMask: '***-portal' });
+    expect(rowOf(people2.p2)?.status).toBe('QUEUED');
+    expect(rowOf(people2.p2)?.addressMask).toMatch(/@camp\.test$/);
+  });
+
+  it('R3-R05: emails an announcement to a client without the portal, with a no-login unsubscribe link', async () => {
+    const mail = new FakeGmail();
+    Object.assign(mail, { provider: FIRMIVRA_MAIL });
+    const providers = app.get(CommunicationProviders, { strict: false });
+    const original = providers.get.bind(providers);
+    providers.get = (code: string) => (code === FIRMIVRA_MAIL ? mail : original(code));
+    try {
+      const d = await draft({ channel: 'ANNOUNCEMENT', name: mark('Mailed news') });
+      ok(await edit(d.id, { subject: 'Hello [Client First Name]', body: '<p>Office news.</p>' }));
+      ok(await audienceOf(d.id, { clientIds: [people2.p1, people2.p2] }));
+      ok(
+        await call('post', `/${d.id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(d.id)).etag,
+        }),
+      );
+      const r = await runJob();
+      expect(r).toMatchObject({ skipped: false });
+      const sentTo = mail.sent.filter((m) => m.reference && m.subject === 'Hello Pat');
+      // Only the client without the portal is emailed; the portal client is not.
+      expect(sentTo.map((m) => m.to)).toEqual([mailAddress('p2')]);
+      const body = sentTo[0]!.body;
+      expect(body).toContain('<p>Office news.</p>');
+      expect(body).toContain('Unsubscribe from announcement emails');
+      const token = decodeURIComponent(/unsubscribe#token=([^"&]+)/.exec(body)?.[1] ?? '');
+      expect(token.startsWith(`${firms.a}.`)).toBe(true);
+      const row = await inFirm('a', (tx) =>
+        tx.communicationRecipient.findFirstOrThrow({
+          where: { communicationId: d.id, clientId: people2.p2 },
+        }),
+      );
+      expect(row.status).toBe('SENT');
+      // Only the token's hash is stored.
+      const stored = await inFirm('a', (tx) =>
+        tx.announcementUnsubscribeToken.findMany({ where: { recipientId: people2.p2 } }),
+      );
+      expect(stored.some((t) => t.tokenHash === token)).toBe(false);
+      expect(stored.length).toBeGreaterThan(0);
+      // A second run sends nothing again.
+      mail.sent.length = 0;
+      await runJob();
+      expect(mail.sent.filter((m) => m.subject === 'Hello Pat')).toHaveLength(0);
+
+      // The link, with no sign-in: confirming opts the client out of announcement emails only.
+      const confirm = await request(app.getHttpServer())
+        .post(`/api/v1/announcement-unsubscribe/${encodeURIComponent(token)}/confirm`)
+        .set('x-forwarded-for', viewer());
+      expect(confirm.status, JSON.stringify(confirm.body)).toBe(200);
+      const next = await draft({ channel: 'ANNOUNCEMENT', name: mark('After opt-out') });
+      const after = AudienceSummary.parse(
+        ok(await audienceOf(next.id, { clientIds: [people2.p1, people2.p2] })),
+      );
+      expect(after).toMatchObject({ finalCount: 1, reach: { portal: 1, email: 0 } });
+      expect(after.autoExcluded.unsubscribed).toBe(1);
+      // An email campaign still reaches them: the opt-out is for announcements only.
+      const email = await draft({ name: mark('Still email') });
+      const emailSummary = AudienceSummary.parse(
+        ok(await audienceOf(email.id, { clientIds: [people2.p2] })),
+      );
+      expect(emailSummary.autoExcluded.unsubscribed).toBe(0);
+    } finally {
+      providers.get = original;
+      await inFirm('a', (tx) =>
+        tx.communicationOptOut.deleteMany({ where: { clientId: people2.p2 } }),
+      );
+    }
   });
 
   it('lists the tabs, filters and archives', async () => {
@@ -2554,7 +2640,7 @@ describe('C20: Add all eligible in All Contacts', () => {
     expect(JSON.stringify(rows)).not.toMatch(/reach\.test|Alpha|India/);
   });
 
-  it('keeps each channel’s rules: an announcement adds only clients with portal access', async () => {
+  it('keeps each channel’s rules: an announcement adds portal clients, and email-only ones (R3-R05)', async () => {
     const user = randomUUID();
     await asOwner({ kind: 'platform' }, (tx) =>
       tx.user.create({
@@ -2579,9 +2665,13 @@ describe('C20: Add all eligible in All Contacts', () => {
       }),
     );
     const ann = await draft({ channel: 'ANNOUNCEMENT', name: mark('Reach news') });
-    expect((await countOf(ann.id)).count).toBe(1);
+    // India sees it in the portal; the others with a good address and no opt-out get an email.
+    // Charlie opted out of email, Delta has no address and Echo a bad one: never added.
+    expect((await countOf(ann.id)).count).toBe(5);
     const res = AddEligibleContactsResult.parse(ok(await addAll(ann.id)));
-    expect(res.added.map((a) => a.id)).toEqual([r.india]);
+    expect(res.added.map((a) => a.id).sort()).toEqual(
+      [r.alpha, r.bravo, r.foxtrot, r.golf, r.india].sort(),
+    );
     // Staff reach only their own clients: Alpha.
     const mine = await draft({ name: mark('Reach staff') }, staffA);
     expect((await countOf(mine.id, tagName, staffA)).count).toBe(1);
