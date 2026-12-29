@@ -1942,9 +1942,13 @@ describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', (
     // One still waiting long after its report was made is not sent late.
     await dueAgo(s.id, 1);
     await runJob();
+    const waiting = (await history(s.id)).items[1]!.runId;
     mailFails = false;
+    // By its id: three hours on may be past the schedule's next time, which is then a newer run.
     expect(await runJob(new Date(Date.now() + 3 * 60 * MIN))).toMatchObject({ sent: 0 });
-    const late = (await history(s.id)).items[1]!.deliveries.find((d) => d.channel === 'EMAIL')!;
+    const late = (await history(s.id)).items
+      .find((r) => r.runId === waiting)!
+      .deliveries.find((d) => d.channel === 'EMAIL')!;
     expect(late.reason).toMatch(/not sent late/);
     expect(mailTo(people.adminA)).toEqual([]);
   });
