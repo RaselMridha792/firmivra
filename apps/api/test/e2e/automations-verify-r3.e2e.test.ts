@@ -62,12 +62,26 @@ const people = {
   // R33: rights given by a custom role, and by the member's own change.
   customA: person('custom-a'),
   grantedA: person('granted-a'),
+  // R34: members given Manage on Tax Returns, by their own change and by a custom role.
+  confirmerA: person('confirmer-a'),
+  customConfirmerA: person('custom-confirmer-a'),
   ownerB: person('owner-b'),
 };
 type Who = (typeof people)[keyof typeof people];
 const firms = {} as Record<'a' | 'b', string>;
-const { ownerA, adminA, staffA, managerA, preparerA, readOnlyA, customA, grantedA, ownerB } =
-  people;
+const {
+  ownerA,
+  adminA,
+  staffA,
+  managerA,
+  preparerA,
+  readOnlyA,
+  customA,
+  grantedA,
+  confirmerA,
+  customConfirmerA,
+  ownerB,
+} = people;
 
 let app: INestApplication;
 let engine: AutomationEngine;
@@ -249,6 +263,8 @@ beforeAll(async () => {
     ['a', preparerA.id, 'TAX_PREPARER'],
     ['a', customA.id, 'STAFF'],
     ['a', grantedA.id, 'MANAGER'],
+    ['a', confirmerA.id, 'MANAGER'],
+    ['a', customConfirmerA.id, 'STAFF'],
     ['a', readOnlyA.id, 'READ_ONLY'],
     ['b', ownerB.id, 'OWNER'],
   ] as const) {
@@ -518,6 +534,37 @@ describe('R11 missed-run recovery', () => {
         'SUCCESS',
       ]);
       expect(await notesOf(clientId)).toBe(1);
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R03 "On a date you choose" never acts on a client added after that day', async () => {
+    const yesterday = addDays(zonedDate(NY, Date.now()), -1);
+    const start = zonedInstant(NY, yesterday, 0);
+    const end = zonedInstant(NY, yesterday, 1_440);
+    const { clientId, tagId } = await taggedClient('R03 On the day', end - 60_000);
+    await inFirm('a', (tx) =>
+      tx.client.update({ where: { id: clientId }, data: { createdAt: new Date(end - 60_000) } }),
+    );
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.on_date', onDate: yesterday },
+        conditions: [{ field: 'tags', operator: 'INCLUDES', value: [tagId] }],
+        actions: [note()],
+      },
+      { name: mark('R03 late client') },
+    );
+    ok(await activate(live.id));
+    try {
+      await savedAt(live.id, start - DAY / 2);
+      const late = await freshClient('R03 The day after', { createdAt: new Date(end) });
+      await inFirm('a', (tx) =>
+        tx.clientTag.create({ data: { businessId: firms.a, clientId: late, tagId } }),
+      );
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      expect(await notesOf(clientId)).toBe(1);
+      expect(await notesOf(late)).toBe(0);
     } finally {
       ok(await pause(live.id));
     }
@@ -1263,6 +1310,223 @@ describe('R32 rule and action behaviour', () => {
     expect(timingHolds(after, sat, new Date('2026-03-08T12:59:00Z'), ny)).toBe(false);
     expect(timingHolds(after, sat, new Date('2026-03-08T13:00:00Z'), ny)).toBe(true);
     expect(dueMoment(after, sat, ny)).toBe(Date.parse('2026-03-08T13:00:00Z'));
+  });
+
+  it('R32 hours before or after a due date count from the firm’s midnight, not UTC’s', async () => {
+    const ny = 'America/New_York';
+    const due = new Date('2027-07-15T00:00:00Z');
+    const midnight = zonedInstant(ny, '2027-07-15', 0);
+    expect(dueMoment(t('BEFORE', 2, 'HOUR'), due, ny, undefined, true)).toBe(
+      midnight - 2 * 3_600_000,
+    );
+    expect(dueMoment(t('AFTER', 30, 'MINUTE'), due, ny, undefined, true)).toBe(
+      midnight + 30 * 60_000,
+    );
+    // Before still holds through the due date's last hour in the firm's zone, and not after it.
+    const before = t('BEFORE', 2, 'HOUR');
+    const end = zonedInstant(ny, '2027-07-15', 1_440);
+    expect(timingHolds(before, due, new Date(end - 60_000), ny, undefined, true)).toBe(true);
+    expect(timingHolds(before, due, new Date(end + 60_000), ny, undefined, true)).toBe(false);
+
+    const client = await freshClient('R32 Hours');
+    await inFirm('a', (tx) =>
+      tx.complianceDeadline.create({
+        data: {
+          businessId: firms.a,
+          clientId: client,
+          name: mark('R32 deadline'),
+          type: 'OTHER',
+          dueOn: due,
+        },
+      }),
+    );
+    const live = await createRule(
+      {
+        trigger: {
+          module: 'COMPLIANCE_DEADLINES',
+          event: 'deadline.approaching',
+          timing: 'BEFORE',
+          offsetValue: 2,
+          offsetUnit: 'HOUR',
+        },
+        actions: [note()],
+      },
+      { name: mark('R32 hours'), category: 'COMPLIANCE_DEADLINES' },
+    );
+    ok(await activate(live.id));
+    try {
+      const at = midnight - 2 * 3_600_000;
+      expect(await engine.scanRule(firms.a, live.id, new Date(at - 60_000))).toMatchObject({
+        started: 0,
+      });
+      expect(await engine.scanRule(firms.a, live.id, new Date(at))).toMatchObject({ started: 1 });
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  /** A run whose first action failed for a passing reason; any others still wait. */
+  const failedRun = (ruleId: string, sourceEventKey: string, actionKeys: string[] = ['note']) =>
+    inFirm('a', async (tx) => {
+      const version = await tx.automationRuleVersion.findFirstOrThrow({ where: { ruleId } });
+      const now = new Date();
+      const clientId = sourceEventKey.split(':')[1]!;
+      const r = await tx.automationRun.create({
+        data: {
+          businessId: firms.a,
+          ruleId,
+          ruleVersionId: version.id,
+          status: 'FAILED',
+          sourceModule: 'CLIENTS',
+          sourceEventKey,
+          clientId,
+          recordKind: 'client',
+          recordId: clientId,
+          correlationId: randomUUID(),
+          startedAt: now,
+          finishedAt: now,
+          errorCode: 'ACTION_ERROR',
+          message: 'An action failed',
+        },
+      });
+      for (const [position, actionKey] of actionKeys.entries())
+        await tx.automationActionExecution.create({
+          data: {
+            businessId: firms.a,
+            runId: r.id,
+            actionKey,
+            position,
+            actionType: 'ADD_CLIENT_NOTE',
+            idempotencyKey: randomUUID(),
+            ...(position === 0
+              ? {
+                  status: 'FAILED' as const,
+                  finishedAt: now,
+                  attempts: 1,
+                  errorCode: 'ACTION_ERROR',
+                  retryable: true,
+                }
+              : {}),
+          },
+        });
+      return r.id;
+    });
+
+  it('R32 a retry checks the run’s own event, not the record’s latest one', async () => {
+    const vip = await tagOf('R32 VIP');
+    const other = await tagOf('R32 Other');
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.tags_changed' },
+        conditions: [{ field: 'tagsAdded', operator: 'INCLUDES', value: [vip] }],
+        actions: [note()],
+      },
+      { name: mark('R32 own event') },
+    );
+    ok(await activate(live.id));
+    try {
+      const id = await freshClient('R32 Own event');
+      const tagged = (tagId: string) =>
+        inFirm('a', (tx) =>
+          tx.auditLog.create({
+            data: {
+              businessId: firms.a,
+              actorUserId: ownerA.id,
+              action: 'client.tags_set',
+              entityType: 'client',
+              entityId: id,
+              metadata: { added: 1, removed: 0, addedTagIds: [tagId], removedTagIds: [] },
+            },
+          }),
+        );
+      const made = await failedRun(live.id, `client.tags_changed:${id}:${(await tagged(vip)).id}`);
+      // Another tag since: a later event, which this rule is not about.
+      await tagged(other);
+      const done = AutomationRunDetail.parse(
+        ok(await call('post', `/runs/${made}/rerun`, ownerA, { reason: 'Try again' })),
+      );
+      expect(done.actions.map((a) => [a.actionKey, a.status])).toEqual([['note', 'SUCCESS']]);
+      expect(done.status).toBe('SUCCESS');
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R32 a retry finds an event recorded on another record: a portal approval, with a later one', async () => {
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.portal_approved' },
+        actions: [note()],
+      },
+      { name: mark('R32 portal') },
+    );
+    ok(await activate(live.id));
+    try {
+      const approved = (clientId: string) =>
+        inFirm('a', (tx) =>
+          tx.auditLog.create({
+            data: {
+              businessId: firms.a,
+              actorUserId: ownerA.id,
+              action: 'client_account.approved',
+              entityType: 'client_account',
+              entityId: randomUUID(),
+              metadata: { clientId },
+            },
+          }),
+        );
+      const id = await freshClient('R32 Portal');
+      const made = await failedRun(
+        live.id,
+        `client.portal_approved:${id}:${(await approved(id)).id}`,
+      );
+      await approved(await freshClient('R32 Portal later'));
+      const done = AutomationRunDetail.parse(
+        ok(await call('post', `/runs/${made}/rerun`, ownerA, { reason: 'Try again' })),
+      );
+      expect(done.actions.map((a) => [a.actionKey, a.status])).toEqual([['note', 'SUCCESS']]);
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R32 a retry that succeeds also runs the actions that were skipped waiting for it', async () => {
+    const live = await createRule(
+      clientCreated([
+        note({ id: 'first', config: { body: 'First' } }),
+        note({ id: 'then', config: { body: 'Then' }, dependsOn: 'first' }),
+        note({ id: 'last', config: { body: 'Last' }, dependsOn: 'then' }),
+      ]),
+      { name: mark('R32 chain') },
+    );
+    ok(await activate(live.id));
+    try {
+      const id = await freshClient('R32 Chain');
+      const made = await failedRun(live.id, `client.created:${id}:created`, [
+        'first',
+        'then',
+        'last',
+      ]);
+      // The engine itself skips the two that wait for the failed one.
+      await engine.advance(firms.a, made);
+      expect((await runDetail(made)).actions.map((a) => a.status)).toEqual([
+        'FAILED',
+        'SKIPPED',
+        'SKIPPED',
+      ]);
+      const done = AutomationRunDetail.parse(
+        ok(await call('post', `/runs/${made}/rerun`, ownerA, { reason: 'Fixed (fake)' })),
+      );
+      expect(done.actions.map((a) => [a.actionKey, a.status])).toEqual([
+        ['first', 'SUCCESS'],
+        ['then', 'SUCCESS'],
+        ['last', 'SUCCESS'],
+      ]);
+      expect(done.status).toBe('SUCCESS');
+      expect(await notesOf(id)).toBe(3);
+    } finally {
+      ok(await pause(live.id));
+    }
   });
 
   it('R32 retries and dedupe: a run already made for an occurrence blocks a second one; a retry runs only the failed action, once', async () => {
@@ -2585,6 +2849,100 @@ describe('R34 manual confirmation and import', () => {
       // A member who can't see every client can't list confirmations they could not make.
       const listed = await call('get', `/confirmations?recordId=${id}`, readOnlyA);
       expect(listed.status).toBe(403);
+    } finally {
+      await switchTo(false);
+    }
+  });
+
+  it('R34 the same outcome confirmed twice at the same moment is kept once; the other says so', async () => {
+    const id = await taxReturn(await freshClient('R34 Double click'));
+    await switchTo(true);
+    try {
+      const body = { event: 'tax_return.accepted', recordId: id, occurrence: '2025' };
+      const all = await Promise.all([1, 2, 3, 4].map(() => confirm(body)));
+      expect(all.map((r) => r.status).sort()).toEqual([201, 409, 409, 409]);
+      for (const r of all.filter((x) => x.status !== 201)) expectError(r, 409, 'ALREADY_CONFIRMED');
+    } finally {
+      await switchTo(false);
+    }
+  });
+
+  it('R34 two different custom events of one client on the same day are both kept', async () => {
+    const client = await freshClient('R34 Two events');
+    await switchTo(true);
+    try {
+      const body = { event: 'client.custom_event', recordId: client, occurrence: '2026-12-29' };
+      ok(await confirm({ ...body, reference: 'Signed in person' }), 201);
+      const second = AutomationEventConfirmation.parse(
+        ok(await confirm({ ...body, reference: 'Paid a deposit' }), 201),
+      );
+      expect(second).toMatchObject({ occurrence: '2026-12-29', reference: 'Paid a deposit' });
+      // The same event again, however it is typed, is the same occurrence.
+      for (const reference of ['Signed in person', 'signed in PERSON', 'Paid a deposit'])
+        expectError(await confirm({ ...body, reference }), 409, 'ALREADY_CONFIRMED');
+      const list = AutomationConfirmationList.parse(
+        ok(await call('get', `/confirmations?recordId=${client}`, ownerA)),
+      );
+      expect(list.items.map((c) => c.occurrence)).toEqual(['2026-12-29', '2026-12-29']);
+    } finally {
+      await switchTo(false);
+    }
+  });
+
+  it('R34 a member given Manage on the module may confirm; one with a Staff custom role only for their own clients', async () => {
+    await inFirm('a', async (tx) => {
+      const member = await tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: confirmerA.id },
+      });
+      const cells = [
+        { module: 'AUTOMATIONS' as const, capability: 'VIEW' as const },
+        { module: 'AUTOMATIONS' as const, capability: 'CREATE' as const },
+        { module: 'TAX_RETURNS' as const, capability: 'MANAGE' as const },
+      ].map((c) => ({ ...c, businessId: firms.a, granted: true }));
+      await tx.memberPermission.createMany({
+        data: cells.map((c) => ({ ...c, membershipId: member.id })),
+      });
+      const role = await tx.customRole.create({
+        data: { businessId: firms.a, name: `R34 Filer ${run}`, basedOn: 'STAFF' },
+      });
+      await tx.customRolePermission.createMany({
+        data: cells.map((c) => ({ ...c, customRoleId: role.id })),
+      });
+      await tx.membership.updateMany({
+        where: { businessId: firms.a, userId: customConfirmerA.id },
+        data: { customRoleId: role.id },
+      });
+    });
+    const mine = await taxReturn(
+      await freshClient('R34 Mine', { assignedUserId: customConfirmerA.id }),
+    );
+    const theirs = await taxReturn(await freshClient('R34 Not mine'));
+    await switchTo(true);
+    try {
+      const body = (recordId: string) => ({
+        event: 'tax_return.accepted',
+        recordId,
+        occurrence: '2025',
+      });
+      ok(await confirm(body(theirs), confirmerA), 201);
+      ok(await confirm(body(mine), customConfirmerA), 201);
+      const other = await taxReturn(await freshClient('R34 Not mine either'));
+      expect((await confirm(body(other), customConfirmerA)).status).toBe(404);
+      // The right is for Tax Returns alone.
+      const client = await freshClient('R34 Custom');
+      expectError(
+        await confirm(
+          {
+            event: 'client.custom_event',
+            recordId: client,
+            occurrence: '2025',
+            reference: 'Signed in person',
+          },
+          confirmerA,
+        ),
+        403,
+        'FORBIDDEN',
+      );
     } finally {
       await switchTo(false);
     }

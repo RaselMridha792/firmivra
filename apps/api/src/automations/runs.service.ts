@@ -21,7 +21,7 @@ import { type AutoCtx, AutomationsReadService, runInclude } from './automations-
 import type { ExportBody, RerunBody, RunsQuery } from './automations-input.js';
 import { toPdf } from '../reports/report-formats.js';
 import { actionOf, MODULES } from './catalog.js';
-import { AutomationEngine } from './engine.service.js';
+import { AutomationEngine, occurrenceOf } from './engine.service.js';
 import { currentActionType, matches, viewOf } from './logic.js';
 import { loadCandidates } from './matching.js';
 
@@ -409,6 +409,8 @@ export class RunsService {
             timezone: ctx.timezone,
             since: new Date(0),
             recordId: run.recordId,
+            // R32: the event this run is for, not a later one of the same record.
+            occurrence: occurrenceOf(run.sourceEventKey),
             limit: 1,
           },
         );

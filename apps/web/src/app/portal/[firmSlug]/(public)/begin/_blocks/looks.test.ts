@@ -26,6 +26,7 @@ describe('Business Development look', () => {
       'Business Development Services',
       'Business Details',
       'Additional Information',
+      'Your Preferred Schedule (Optional)',
     ]);
     expect(groups.flatMap((g) => g.sections)).toEqual(
       steps.flatMap((s) => s.sections.map((x) => x.key)),
@@ -46,6 +47,7 @@ describe('Business Development look', () => {
       'Business Development Services',
       'Questions From Your Firm',
       'Additional Information',
+      'Your Preferred Schedule (Optional)',
       'Business Details',
     ]);
   });

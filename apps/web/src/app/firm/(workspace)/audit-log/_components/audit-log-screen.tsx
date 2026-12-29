@@ -19,6 +19,7 @@ import { TEAM } from '../../../setup/_components/shared';
 import { PageState } from '../../../../../components/page-state';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
+import { errorCode } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { exportFailure, saveFile } from '../../../../../lib/save-file';
@@ -221,6 +222,9 @@ export function AuditLogScreen() {
   const cursor = cursors.at(-1);
   const query = { ...filters, ...(cursor ? { cursor } : {}) };
   const log = useApiQuery(['audit-log', query], () => api.auditLog.list(query));
+  // A kept page is signed for its reader: after someone else signs in in this tab the API refuses
+  // it, and the log opens on its first page instead of an error.
+  if (cursors.length > 0 && errorCode(log.error) === 'VALIDATION_FAILED') setCursors([]);
   const area = filters.action ?? '';
   const timeZone = useFirmTimeZone();
   const columns = columnsIn(timeZone);

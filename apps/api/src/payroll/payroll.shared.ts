@@ -60,6 +60,17 @@ export const errors = {
   reportPublished: () =>
     conflict('REPORT_PUBLISHED', 'This report is already published to the client'),
   reportNoFile: (message: string) => conflict('REPORT_NO_FILE', message),
+  /** F01/B03: a provider connection is one company, and that company is another client's. */
+  providerCompanyInUse: () =>
+    conflict(
+      'PROVIDER_COMPANY_IN_USE',
+      'The connected company belongs to another payroll client, so it is not synced here',
+    ),
+  workerNotMatchable: () =>
+    conflict(
+      'WORKER_NOT_MATCHABLE',
+      'The last sync did not leave this worker to be matched. Sync again to see what is open.',
+    ),
   reportNoRun: () =>
     conflict('REPORT_NO_RUN', 'This report is not of a payroll run, so it has no lines to export'),
   /** A request that passed the contract but cannot be stored. */

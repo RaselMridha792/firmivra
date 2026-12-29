@@ -416,6 +416,8 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
       ? { from: `${months[0]}-01`, to: monthEnd(last) < today ? monthEnd(last) : today }
       : null,
   );
+  // R17: money that could not be loaded is not $0 paid: its bars are left out, and the card says so.
+  const series = collected.isError ? SERIES.filter((s) => s.key !== 'paid') : SERIES;
   const at = (ym: string) => ({
     sent: items
       .filter((i) => i.issuedAt && firmMonth(i.issuedAt, zone) === ym)
@@ -475,8 +477,21 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
           ) : null}
         </div>
       ) : null}
+      {!problem && collected.isError ? (
+        <p role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-danger">
+          Payments could not be loaded, so Paid is left out.
+          <button
+            type="button"
+            className="font-medium text-link"
+            disabled={collected.isFetching}
+            onClick={() => void collected.refetch()}
+          >
+            Try again
+          </button>
+        </p>
+      ) : null}
       <p className="mb-2 flex flex-wrap gap-4 text-xs text-text">
-        {SERIES.map((s) => (
+        {series.map((s) => (
           <span key={s.key} className="flex items-center gap-1.5">
             <span aria-hidden className={`size-2.5 rounded-full ${s.bar}`} /> {s.label}
           </span>
@@ -485,7 +500,9 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
       {problem ? null : top === 0 && collected.isPending ? (
         <p className={quiet}>Loading…</p>
       ) : top === 0 ? (
-        <p className={quiet}>No invoices sent or paid from {span}.</p>
+        <p className={quiet}>
+          {collected.isError ? 'No invoices sent' : 'No invoices sent or paid'} from {span}.
+        </p>
       ) : (
         <div className="flex gap-2">
           <ul className="flex h-40 flex-col justify-between text-right text-[10px] text-muted">
@@ -506,7 +523,7 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
                   key={months[i]}
                   className="flex h-full min-w-0 flex-1 items-end justify-center gap-px"
                 >
-                  {SERIES.map((s) => (
+                  {series.map((s) => (
                     <span
                       key={s.key}
                       className={`w-1 rounded-t-sm sm:w-1.5 ${s.bar}`}

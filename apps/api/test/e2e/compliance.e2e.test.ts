@@ -538,6 +538,7 @@ describe('creating and reading deadlines', () => {
       reminders: [{ daysBefore: 3, inApp: false, channels: ['SMS'] }],
     });
     expect(own.reminders).toEqual([{ daysBefore: 3, inApp: false, channels: ['SMS'] }]);
+    expect(own.remindersInherited).toBe(false);
   });
 
   it('refuses a bad request', async () => {
@@ -3707,6 +3708,7 @@ describe('applicability rules and suggestions', () => {
       calendarEntry: { id: entry, authority: `Rules ${run}`, effectiveYear: 2031 },
     });
     expect(d.applicabilityReason).toContain('v4');
+    expect(d.remindersInherited).toBe(true);
     expect(d.reminders).toEqual(
       await call('get', '/compliance/settings', people.ownerA).then(
         (r) => (r.body as { defaultReminders: unknown[] }).defaultReminders,
@@ -3872,6 +3874,7 @@ describe('applicability rules and suggestions', () => {
       recurrence: { id: r.id },
       assignedTo: { userId: people.adminA.id },
       reminders: [{ daysBefore: 5, inApp: true, channels: ['EMAIL'] }],
+      remindersInherited: false,
     });
     expect(detail.tasks).toHaveLength(1);
     expect((await get(d.id)).applicabilityReason).toContain('applies');

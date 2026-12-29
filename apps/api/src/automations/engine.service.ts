@@ -69,6 +69,11 @@ type Outcome =
 const DAY = 86_400_000;
 /** A firm day as an occurrence key ("2026-12-01"). */
 const DAY_KEY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+/** The occurrence a run is for, from its key ("event:record:occurrence"). */
+export const occurrenceOf = (sourceEventKey: string) =>
+  sourceEventKey.split(':').slice(2).join(':');
+/** Why an action was skipped when the one it runs after did not succeed. */
+const WAITED_ON_FAILED = 'An earlier action did not succeed';
 /** Automations Review 3 R15: events about money still owed on an invoice. */
 const UNPAID_INVOICE_EVENTS = new Set(['invoice.overdue', 'invoice.partially_paid']);
 const short = (s: string) => s.slice(0, 280);
@@ -917,7 +922,7 @@ export class AutomationEngine {
               ok: false,
               code: 'DEPENDENCY_FAILED',
               retryable: false,
-              detail: 'An earlier action did not succeed',
+              detail: WAITED_ON_FAILED,
             },
             'SKIPPED',
           );
@@ -2187,8 +2192,8 @@ export class AutomationEngine {
     timezone: string,
   ): Promise<boolean> {
     if (!run.recordId) return false;
-    const [event, , ...rest] = run.sourceEventKey.split(':');
-    const occurrence = rest.join(':');
+    const event = run.sourceEventKey.split(':')[0];
+    const occurrence = occurrenceOf(run.sourceEventKey);
     const rows = await this.inFirm(businessId, (tx) =>
       loadCandidates(
         tx,
@@ -2201,6 +2206,7 @@ export class AutomationEngine {
           timezone,
           since: new Date(0),
           recordId: run.recordId as string,
+          occurrence,
           limit: 50,
         },
       ),
@@ -2226,6 +2232,7 @@ export class AutomationEngine {
         today,
         since: new Date(0),
         recordId: run.recordId ?? undefined,
+        occurrence: occurrenceOf(run.sourceEventKey),
         limit: 1,
       },
     ).catch(() => []);
@@ -2326,7 +2333,10 @@ export class AutomationEngine {
     return runs.length;
   }
 
-  /** Puts the chosen failed actions back to waiting, notes the re-run on the run, and runs them. */
+  /**
+   * Puts the chosen failed actions back to waiting, with the actions skipped only because they run
+   * after one of them (Automations Review 3 R32), notes the re-run on the run, and runs them.
+   */
   async retry(
     businessId: string,
     runId: string,
@@ -2346,6 +2356,24 @@ export class AutomationEngine {
             scheduledFor: null,
           },
         });
+      const run = await tx.automationRun.findFirstOrThrow({
+        where: { businessId, id: runId },
+        select: { ruleVersion: true },
+      });
+      // In order, so an action that runs after a skipped one follows it.
+      const again = new Set(keys);
+      for (const a of viewOf(run.ruleVersion).actions)
+        if (a.dependsOn && again.has(a.dependsOn)) again.add(a.id);
+      await tx.automationActionExecution.updateMany({
+        where: {
+          businessId,
+          runId,
+          actionKey: { in: [...again].filter((k) => !keys.includes(k)) },
+          status: 'SKIPPED',
+          detail: WAITED_ON_FAILED,
+        },
+        data: { status: 'PENDING', finishedAt: null, detail: null, scheduledFor: null },
+      });
       await tx.automationRun.update({
         where: { id: runId },
         data: {

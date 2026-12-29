@@ -267,6 +267,10 @@ describe('prod stacks', () => {
 });
 
 describe('prod email', () => {
+  it('has no email event feed yet: dev only', () => {
+    t(stacks.app).resourceCountIs('AWS::SES::ConfigurationSetEventDestination', 0);
+  });
+
   it("writes no DMARC record: firmivra.com keeps its own (the company mail's)", () => {
     expect(config.dmarcRecord).toBe(false);
     const email = t(stacks.email);

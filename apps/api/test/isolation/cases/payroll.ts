@@ -275,6 +275,13 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/clients/:id/changes`]: { params: { id: 'payrollClient' } },
   // Not connected to a provider: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/sync`]: { params: { id: 'payrollClient' }, expect: 409 },
+  // Review 3 F01/B03, F09/B02/B03: the same client, with no provider company of its own.
+  [`GET ${BASE}/clients/:id/sync-result`]: { params: { id: 'payrollClient' } },
+  [`GET ${BASE}/clients/:id/provider-comparison`]: {
+    params: { id: 'payrollClient' },
+    query: { payFrom: '2030-01-01', payTo: '2030-12-31' },
+    expect: 409,
+  },
   [`PATCH ${BASE}/connections/:connectionId/auto-sync`]: {
     params: { connectionId: 'payrollConnection' },
     body: { autoSync: true },
@@ -313,6 +320,13 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'payrollClient', workerId: 'payrollWorker' },
     bodyIds: { locationId: 'payrollLocation' },
     body: { jobTitle: 'Fake title' },
+  },
+
+  // Found, then refused: no sync left this worker to be matched.
+  [`POST ${BASE}/clients/:id/workers/:workerId/match`]: {
+    params: { id: 'payrollClient', workerId: 'payrollWorker' },
+    body: { providerId: 'fake-1' },
+    expect: 409,
   },
 
   // ---------- Locations (Flow-N4) ----------
