@@ -2224,6 +2224,16 @@ describe('financial analysis and the Business Health Score', () => {
     expect([value('action_completion'), value('budget_variance')]).toEqual([null, null]);
     expect(d.health.factors.every((f) => f.label && f.explanation)).toBe(true);
     expect(d.health.factors.reduce((n, f) => n + f.weight, 0)).toBe(100);
+    // BA-12: the score is the weighted mean of exactly the factors it states.
+    const used = d.health.factors.filter((f) => f.value !== null);
+    const weight = used.reduce((n, f) => n + f.weight, 0);
+    expect(d.health.score).toBe(
+      Math.round(used.reduce((n, f) => n + f.weight * f.value!, 0) / weight),
+    );
+    // BA-12: each figure says where it came from and its as-of date.
+    expect(d.kpis.annualRevenueCents?.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(d.kpis.netProfitCents).toMatchObject({ source: 'MANUAL' });
+    expect(d.kpis.netProfitCents?.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
     expect(d.kpis.annualRevenueCents).toMatchObject({
       value: 1_200_000,
