@@ -18,6 +18,7 @@ import {
   AdvisoryWorkstream,
   AdvisoryWorkstreamEngagement,
   DownloadLink,
+  FirmDocument,
   FirmDocumentRequest,
   MyAdvisory,
   MyAdvisoryPlan,
@@ -575,6 +576,90 @@ describe('BA-07: one client workflow, invitation to closeout', () => {
     );
     expect(
       (await call('get', `/advisory/plans/${s.planId}/versions/9/pdf`, people.ownerA)).status,
+    ).toBe(404);
+  });
+
+  it('BA-11: staff-only notes, recommendations and files stay out of the portal; shared ones show under the right service', async () => {
+    const make = async (path: string, body: object) =>
+      ok(await call('post', path, people.ownerA, body), 201) as { id: string };
+    const hiddenRec = await make('/advisory/recommendations', {
+      advisoryClientId: s.advisoryClientId,
+      title: 'Staff only: renegotiate the lease (fake)',
+    });
+    const sharedRec = await make('/advisory/recommendations', {
+      advisoryClientId: s.advisoryClientId,
+      title: 'Open a business savings account (fake)',
+      clientVisible: true,
+    });
+    const hiddenTask = await make('/advisory/action-items', {
+      advisoryClientId: s.advisoryClientId,
+      title: 'Staff only: check the lender list (fake)',
+    });
+    const sharedTask = await make('/advisory/action-items', {
+      advisoryClientId: s.advisoryClientId,
+      title: 'Send three months of bank statements (fake)',
+      assigneeKind: 'CLIENT',
+      clientVisible: true,
+    });
+    ok(
+      await call('post', `/advisory/action-items/${sharedTask.id}/notes`, people.ownerA, {
+        body: 'Staff note: client may be late with this (fake)',
+      }),
+      201,
+    );
+    const upload = async (fileName: string, shareWithClient: boolean) => {
+      const bytes = pdf(fileName);
+      const ticket = UploadTicket.parse(
+        ok(
+          await call('post', `/clients/${ids.client}/documents/uploads`, people.ownerA, {
+            serviceId: s.engagementId,
+            shareWithClient,
+            fileName,
+            contentType: 'application/pdf',
+            sizeBytes: bytes.length,
+            sha256: sha256(bytes),
+          }),
+        ),
+      );
+      storage.uploads.send(ticket, bytes);
+      return FirmDocument.parse(
+        ok(
+          await call('post', '/documents/uploads/confirm', people.ownerA, {
+            uploadToken: ticket.uploadToken,
+          }),
+        ),
+      );
+    };
+    const internal = await upload('internal-review.pdf', false);
+    const shared = await upload('cash-flow-template.pdf', true);
+
+    const portal = MyAdvisory.parse(ok(await call('get', '/me/advisory', people.client)));
+    const recIds = portal.recommendations.map((r) => r.id);
+    expect(recIds).toContain(sharedRec.id);
+    expect(recIds).not.toContain(hiddenRec.id);
+    const taskIds = portal.tasks.map((t) => t.id);
+    expect(taskIds).toContain(sharedTask.id);
+    expect(taskIds).not.toContain(hiddenTask.id);
+    expect(portal.tasks.find((t) => t.id === sharedTask.id)?.forYou).toBe(true);
+    expect(portal.files.find((d) => d.id === shared.id)).toMatchObject({
+      fileName: 'cash-flow-template.pdf',
+      service: `Business Planning ${run}`,
+    });
+    expect(portal.files.map((d) => d.id)).not.toContain(internal.id);
+    // Not the client's own upload either: only what the firm shared.
+    expect(portal.files.map((d) => d.fileName)).not.toContain('profit-and-loss.pdf');
+    const text = JSON.stringify(portal);
+    for (const secret of ['Staff only', 'Staff note', 'internal-review'])
+      expect(text).not.toContain(secret);
+
+    // Another firm's client sees none of it, and can't open the shared file.
+    const other = MyAdvisory.parse(
+      ok(await call('get', '/me/advisory', people.clientB, undefined, 'b')),
+    );
+    expect(other.enrolled).toBe(false);
+    expect(JSON.stringify(other)).not.toContain(sharedRec.id);
+    expect(
+      (await call('get', `/me/documents/${shared.id}`, people.clientB, undefined, 'b')).status,
     ).toBe(404);
   });
 

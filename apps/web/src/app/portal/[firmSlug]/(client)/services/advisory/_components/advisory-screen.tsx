@@ -300,7 +300,15 @@ function AdvisoryView({ advisory: a, slug }: { advisory: MyAdvisory; slug: strin
             {a.files.map((f) => (
               <li key={f.id} className={`flex flex-wrap items-center gap-2 ${row}`}>
                 <FileText aria-hidden className="size-4 shrink-0 text-firm-text" />
-                <span className="min-w-0 flex-1 truncate text-heading">{f.fileName}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-heading">{f.fileName}</span>
+                  {/* BA-11: the service it was shared under. */}
+                  {f.service ? (
+                    <span className="text-xs text-muted" data-testid="advisory-file-service">
+                      {f.service}
+                    </span>
+                  ) : null}
+                </span>
                 <span className="text-xs text-muted">{dayText(f.sharedAt)}</span>
               </li>
             ))}

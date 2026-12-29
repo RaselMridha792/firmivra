@@ -258,6 +258,7 @@ function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
           id: '0199d603-0000-7000-8000-000000000001',
           fileName: 'Second shop budget (sample).pdf',
           sharedAt: ago(4),
+          service: 'Business Planning',
         },
       ],
       disclaimer: ADVISORY_DISCLAIMER,

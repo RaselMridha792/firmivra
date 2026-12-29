@@ -184,7 +184,12 @@ export class MyAdvisoryService {
               },
               orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
               take: 50,
-              select: { id: true, fileName: true, createdAt: true },
+              select: {
+                id: true,
+                fileName: true,
+                createdAt: true,
+                engagement: { select: { service: { select: { name: true } } } },
+              },
             })
           : Promise.resolve([]),
         memberNames(tx, businessId, [a.advisorUserId]),
@@ -223,6 +228,7 @@ export class MyAdvisoryService {
           id: d.id,
           fileName: d.fileName,
           sharedAt: d.createdAt.toISOString(),
+          service: d.engagement?.service?.name ?? null,
         })),
         disclaimer: DISCLAIMER,
       };

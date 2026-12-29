@@ -121,6 +121,8 @@ export const MyAdvisoryFile = z.object({
   id: z.uuid(),
   fileName: z.string(),
   sharedAt: DateTime,
+  /** BA-11: the advisory service it was shared under (null: the advisory program itself). */
+  service: z.string().nullable(),
 });
 export type MyAdvisoryFile = z.infer<typeof MyAdvisoryFile>;
 
