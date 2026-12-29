@@ -11,10 +11,10 @@ import {
   RP_ERRORS,
   RP_KEY,
   card,
-  dateTimeText,
   outlined,
   primary,
   rangeText,
+  useReportTime,
 } from './reports-shared';
 import { downloadRun } from './run-download';
 
@@ -24,6 +24,7 @@ import { downloadRun } from './run-download';
  * ones they may see; the file is only for who scheduled it, Owners and Admins.
  */
 export function ScheduledRun({ runId }: { runId: string }) {
+  const timeText = useReportTime();
   const run = useApiQuery([...RP_KEY, 'run', runId], () => api.reports.runStatus(runId));
   const [error, setError] = useState<string>();
   const r = run.data;
@@ -58,7 +59,7 @@ export function ScheduledRun({ runId }: { runId: string }) {
           <p className="text-sm text-text">
             {range ? `Dates: ${rangeText(range)}. ` : ''}
             {r.ready && r.finishedAt
-              ? `Made ${dateTimeText(r.finishedAt)}.`
+              ? `Made ${timeText(r.finishedAt)}.`
               : 'This report was not made.'}
           </p>
           <p className="text-sm text-muted">

@@ -33,7 +33,7 @@ import {
   RP_ERRORS,
   RP_KEY,
   card,
-  dateTimeText,
+  useReportTime,
   linkBtn,
 } from './reports-shared';
 import { ReportHelp } from './report-help';
@@ -97,6 +97,7 @@ const SERVICE_AREAS = [
 ];
 
 export function ReportsLibrary() {
+  const timeText = useReportTime();
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
@@ -226,7 +227,7 @@ export function ReportsLibrary() {
     { id: 'owner', label: 'Owner', cell: (r) => r.owner?.name ?? 'Built-in' },
     { id: 'status', label: 'Status', cell: (r) => (r.saved ? 'Saved' : 'Not saved') },
     { id: 'kind', label: 'Opened as', cell: (r) => r.kind.toLowerCase() },
-    { id: 'at', label: 'When', cell: (r) => dateTimeText(r.at) },
+    { id: 'at', label: 'When', cell: (r) => timeText(r.at) },
   ];
   const savedCols: Column<SavedReportRow>[] = [
     { id: 'name', label: 'Report', cell: (r) => nameCell(r.name, r.category, `/reports/${r.id}`) },
@@ -240,7 +241,7 @@ export function ReportsLibrary() {
     },
     { id: 'status', label: 'Status', cell: (r) => (r.archived ? 'Archived' : 'Active') },
     { id: 'sched', label: 'Schedules', cell: (r) => r.scheduleCount },
-    { id: 'upd', label: 'Updated', cell: (r) => dateTimeText(r.updatedAt) },
+    { id: 'upd', label: 'Updated', cell: (r) => timeText(r.updatedAt) },
   ];
   const schedCols: Column<ReportScheduleRow>[] = [
     { id: 'name', label: 'Schedule', cell: (r) => nameCell(r.name, r.category) },
@@ -249,7 +250,7 @@ export function ReportsLibrary() {
     {
       id: 'next',
       label: 'Next run',
-      cell: (r) => (r.nextRunAt && r.active ? dateTimeText(r.nextRunAt) : 'Paused'),
+      cell: (r) => (r.nextRunAt && r.active ? timeText(r.nextRunAt) : 'Paused'),
     },
     { id: 'rec', label: 'Recipients', cell: (r) => r.recipientCount },
   ];
