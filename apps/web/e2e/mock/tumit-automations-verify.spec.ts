@@ -297,6 +297,9 @@ test('R33: a view-only member reads the rules and opens one, with nothing to cre
     timeout: 60_000,
   });
   await expect(page.getByTestId('create-rule')).toHaveCount(0);
+  // Confirming an outcome needs a write right too, so a reader is not offered it.
+  await expect(page.getByTestId('quick')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm an External Event' })).toHaveCount(0);
   await page.getByRole('searchbox', { name: 'Search rules' }).fill('document upload');
   await expect(page.getByTestId('rules-table').getByTestId('rule-link')).toHaveCount(1);
   // The on or off switch is locked, and the menu only reads.

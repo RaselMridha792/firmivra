@@ -856,11 +856,13 @@ export function AutomationsScreen({
                       <Gear aria-hidden weight="fill" className="size-4" /> Automation Settings
                     </button>
                   ) : null}
-                  {/* AU-F31: one known external outcome, confirmed by hand. */}
-                  <button type="button" className={outlined} onClick={() => setDialog('confirm')}>
-                    <CheckCircle aria-hidden weight="fill" className="size-4" /> Confirm an External
-                    Event
-                  </button>
+                  {/* AU-F31: one known external outcome, confirmed by hand (R33: not by a reader). */}
+                  {canManage ? (
+                    <button type="button" className={outlined} onClick={() => setDialog('confirm')}>
+                      <CheckCircle aria-hidden weight="fill" className="size-4" /> Confirm an
+                      External Event
+                    </button>
+                  ) : null}
                 </div>
               </section>
             </div>
