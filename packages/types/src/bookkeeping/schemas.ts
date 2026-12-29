@@ -1103,11 +1103,27 @@ export const AddBookkeepingReportRequest = z
     periodId: z.uuid().nullable().optional(),
     basis: AccountingBasis.nullable().optional(),
     dueOn: CalendarDate.nullable().optional(),
+    /**
+     * Review 3 (Flow-N3): who reviews it, chosen when it is set up, with the rules of
+     * SetBookkeepingReviewRequest. Left out: the client's reviewer, or no review without one.
+     */
+    reviewRouting: ReviewRouting.optional(),
+    reviewerUserId: z.uuid().nullable().optional(),
   })
   .refine((b) => (b.reportType === 'CUSTOM') === !!b.customName, {
     message: 'Only a custom report has a name of its own, and it needs one',
     path: ['customName'],
-  });
+  })
+  .refine(
+    (b) =>
+      b.reviewRouting === undefined
+        ? b.reviewerUserId === undefined
+        : (b.reviewRouting === 'ASSIGNED') === (b.reviewerUserId != null),
+    {
+      message: 'Choose a reviewer for an assigned review, and none otherwise',
+      path: ['reviewerUserId'],
+    },
+  );
 export type AddBookkeepingReportRequest = z.input<typeof AddBookkeepingReportRequest>;
 
 export const UpdateBookkeepingReportRequest = z

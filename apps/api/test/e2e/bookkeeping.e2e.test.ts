@@ -5756,3 +5756,64 @@ describe('custom report definition (Review 3 Flow-N11)', () => {
     );
   });
 });
+
+describe('report setup with its reviewer (Review 3 Flow-N3)', () => {
+  it('takes the reviewer chosen at setup, with the Choose Reviewer rules, and else the client reviewer', async () => {
+    const bk = await bkFor(clients.assigned);
+    const tag = randomUUID().slice(0, 6);
+    const add = (who: (typeof people)[keyof typeof people], body: object) =>
+      call('post', `/clients/${bk}/reports`, who, {
+        reportType: 'TRIAL_BALANCE',
+        periodLabel: `Fake setup ${tag} ${(reports += 1)}`,
+        ...body,
+      });
+
+    // An assigned reviewer, chosen here.
+    const assigned = exact(
+      BookkeepingReportRow,
+      await add(people.staffA, { reviewRouting: 'ASSIGNED', reviewerUserId: people.adminA.id }),
+      201,
+    );
+    expect(assigned).toMatchObject({
+      reviewRouting: 'ASSIGNED',
+      reviewer: { userId: people.adminA.id },
+    });
+    // Self-review and no review: an Owner or Admin only.
+    expectError(await add(people.staffA, { reviewRouting: 'SELF' }), 403, 'FORBIDDEN');
+    const none = exact(
+      BookkeepingReportRow,
+      await add(people.ownerA, { reviewRouting: 'NONE', reviewerUserId: null }),
+      201,
+    );
+    expect(none).toMatchObject({ reviewRouting: 'NONE', reviewer: null });
+    // A Read Only member never reviews; an assigned review needs its reviewer and only then.
+    expectError(
+      await add(people.staffA, { reviewRouting: 'ASSIGNED', reviewerUserId: people.readOnlyA.id }),
+      409,
+      'NOT_A_MEMBER',
+    );
+    expectError(
+      await add(people.staffA, { reviewRouting: 'ASSIGNED', reviewerUserId: null }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await add(people.ownerA, { reviewRouting: 'SELF', reviewerUserId: people.adminA.id }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await add(people.ownerA, { reviewerUserId: people.adminA.id }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Not chosen: the client's reviewer, as before.
+    const before = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${bk}`, people.ownerA),
+    );
+    const plain = exact(BookkeepingReportRow, await add(people.staffA, {}), 201);
+    expect(plain.reviewer?.userId ?? null).toBe(before.reviewer?.userId ?? null);
+    expect(await auditActions(assigned.id)).toContain('bookkeeping.report.added');
+  });
+});

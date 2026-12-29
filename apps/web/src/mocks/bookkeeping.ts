@@ -3002,6 +3002,15 @@ export function createBookkeepingMock({
         r.basis = input.basis ?? null;
         r.customName = input.customName ?? null;
         if (input.customName) r.name = input.customName;
+        // Review 3 (Flow-N3): the reviewer chosen at setup, else the client's.
+        if (input.reviewRouting)
+          Object.assign(
+            r,
+            routed(
+              { reviewRouting: input.reviewRouting, reviewerUserId: input.reviewerUserId ?? null },
+              null,
+            ),
+          );
         return r;
       }),
     getReport: (rid) => run(() => findReport(rid)),

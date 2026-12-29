@@ -29,6 +29,7 @@ import {
 import { ReconciliationPanel } from './reconciliation-panel';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReportMenu } from './report-actions';
+import { ReviewerSelect, routingOf } from './review-routing-dialog';
 import { SentBackLine } from './sent-back-line';
 import { dayIn } from './report-due';
 import {
@@ -270,6 +271,8 @@ function AddReportDialog({
   const [source, setSource] = useState<NonNullable<BookkeepingClientWorkspace['pnlSource']> | ''>(
     w.pnlSource ?? '',
   );
+  // Review 3 (Flow-N3): who reviews it is chosen here (the client's reviewer to start with).
+  const [reviewer, setReviewer] = useState(w.reviewer?.userId ?? '');
   // Set when no period of this client has these dates: the user may add it.
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -287,7 +290,8 @@ function AddReportDialog({
     !!invalid ||
     (type === 'CUSTOM' && !custom.trim()) ||
     (needsBasis && !basis) ||
-    (needsSource && !source);
+    (needsSource && !source) ||
+    !reviewer;
 
   const add = async (period: { id: string; label: string } | null, label?: string) => {
     if (needsSource && source && source !== w.pnlSource) {
@@ -300,6 +304,7 @@ function AddReportDialog({
       ...(period ? { periodId: period.id } : {}),
       ...(needsBasis && basis ? { basis } : {}),
       ...(due ? { dueOn: due } : {}),
+      ...routingOf(reviewer),
     });
     await act(async () => undefined, 'Report added.');
     onClose();
@@ -475,6 +480,7 @@ function AddReportDialog({
           error={shown?.field === 'due' ? shown.message : undefined}
           onChange={(e) => setDue(e.target.value)}
         />
+        <ReviewerSelect clientId={w.id} value={reviewer} onChange={setReviewer} />
         {missing ? (
           <p
             role="status"

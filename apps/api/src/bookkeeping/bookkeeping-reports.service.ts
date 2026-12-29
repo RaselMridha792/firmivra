@@ -256,6 +256,18 @@ export class BookkeepingReportsService {
         });
         if (!period) throw errors.notThisClients('period');
       }
+      // Review 3 (Flow-N3): the reviewer chosen at setup, checked as Choose Reviewer checks it
+      // (no preparer yet: sending it for review checks that again); else the client's reviewer.
+      const routing = body.reviewRouting
+        ? await chooseRouting(
+            tx,
+            businessId,
+            actor,
+            { reviewRouting: body.reviewRouting, reviewerUserId: body.reviewerUserId ?? null },
+            null,
+            p.engagementId,
+          )
+        : routingOnCreate(p.reviewerUserId);
       let created;
       try {
         created = await tx.bookkeepingReport.create({
@@ -268,8 +280,8 @@ export class BookkeepingReportsService {
             periodLabel: body.periodLabel,
             basis: body.basis ?? null,
             dueOn: body.dueOn ? toDay(body.dueOn) : null,
-            // Review 3 (Flow-N4): the client's reviewer, or no review without one.
-            ...routingOnCreate(p.reviewerUserId),
+            // Review 3 (Flow-N3/N4): the reviewer chosen, or the client's (no review without one).
+            ...routing,
           },
           select: { id: true },
         });
@@ -292,7 +304,11 @@ export class BookkeepingReportsService {
         tx,
         'bookkeeping.report.added',
         { type: 'bookkeeping_report', id: created.id },
-        { clientId: p.engagement.clientId, reportType: body.reportType },
+        {
+          clientId: p.engagement.clientId,
+          reportType: body.reportType,
+          reviewRouting: routing.reviewRouting,
+        },
       );
       return this.view(tx, businessId, created.id);
     });

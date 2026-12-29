@@ -588,8 +588,13 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/clients/:id/reports`]: { params: client },
   [`POST ${BASE}/clients/:id/reports`]: {
     params: client,
-    bodyIds: { periodId: 'bookkeepingPeriod' },
-    body: { reportType: 'BALANCE_SHEET', periodLabel: 'Fake 2035 period' },
+    // Review 3 (Flow-N3): with the reviewer chosen at setup.
+    bodyIds: { periodId: 'bookkeepingPeriod', reviewerUserId: 'adminUser' },
+    body: {
+      reportType: 'BALANCE_SHEET',
+      periodLabel: 'Fake 2035 period',
+      reviewRouting: 'ASSIGNED',
+    },
   },
   [`GET ${BASE}/reports/:id`]: { params: reportId },
   // BK-RPT part 1: the figures, versions and a version's CSV (none generated yet: 404).
