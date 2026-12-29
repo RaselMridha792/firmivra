@@ -292,6 +292,9 @@ function invoiceActions(
 }
 
 /** "Hi Sam," or, without a name, "Hello,". */
+/** A text that already opens with its own greeting. */
+const GREETS = /^(hello|hi|dear|good (morning|afternoon|evening))\b/i;
+
 function hello(data: { name: string }): Block {
   const name = field(data, 'name');
   const shown = typeof name === 'string' ? oneLine(name) : '';
@@ -1392,7 +1395,8 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `A message from ${b.name}`,
       blocks: [
-        hello(d),
+        // Templates Review 3 M04: a message that greets the lead itself is not greeted twice.
+        ...(GREETS.test(body.trim()) ? [] : [hello(d)]),
         emailHtmlHasContent(formatted) ? { kind: 'html', html: formatted, text: body } : text(body),
       ],
     };

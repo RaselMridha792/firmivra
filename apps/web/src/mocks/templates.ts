@@ -49,6 +49,7 @@ import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
 import { clientAuthFixtures } from './client-auth';
 import { clientFixtures } from './clients';
+import { mockLeadForTemplate } from './leads-pipeline';
 import { requestTemplateFixtures } from './document-library';
 import { teamFixtures } from './team';
 
@@ -659,7 +660,7 @@ export function createTemplatesMock({
     }
     const out = text.replace(TOKEN, (whole, key: string) => {
       const v = byKey.get(key.trim().toLowerCase());
-      if (v === undefined) {
+      if (!v) {
         unresolved.push(key.trim());
         return whole;
       }
@@ -1013,13 +1014,37 @@ export function createTemplatesMock({
               (x) => x.clientAccountId === input.signUpId,
             )
           : null;
-        const name = client?.displayName ?? signUp?.name;
+        // M04, as the API: a lead's own details, services and appointment.
+        const lead = input.leadId ? mockLeadForTemplate(input.leadId, input.appointmentId) : null;
+        const leadName = lead ? `${lead.firstName} ${lead.lastName}`.trim() : undefined;
+        const when = lead?.appointment ? new Date(lead.appointment.startsAt) : null;
+        const inZone = (options: Intl.DateTimeFormatOptions) =>
+          when
+            ? new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', ...options }).format(
+                when,
+              )
+            : '';
+        const name = client?.displayName ?? signUp?.name ?? leadName;
         const values = {
           ...(name
             ? {
                 'Client First Name': name.split(' ')[0]!,
                 'Client Last Name': name.split(' ').slice(1).join(' '),
                 'Client Full Name': name,
+              }
+            : {}),
+          ...(lead
+            ? {
+                'Service Name': lead.services.join(', '),
+                'Appointment Date': inZone({
+                  weekday: 'long',
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric',
+                }),
+                'Appointment Time': inZone({ hour: 'numeric', minute: '2-digit' }),
+                'Appointment Type': lead.appointment?.type ?? '',
+                'Appointment Location/Link': '',
               }
             : {}),
           ...input.sample,
@@ -1050,7 +1075,9 @@ export function createTemplatesMock({
             ? { name: client.displayName, email: client.email ?? null, phone: client.phone ?? null }
             : signUp
               ? { name: signUp.name, email: signUp.email, phone: null }
-              : null,
+              : lead
+                ? { name: leadName!, email: lead.email, phone: lead.phone }
+                : null,
           sample: true,
           sms:
             r.d.kind === 'SMS'

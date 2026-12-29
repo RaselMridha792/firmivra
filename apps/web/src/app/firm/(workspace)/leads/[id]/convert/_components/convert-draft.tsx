@@ -3,6 +3,7 @@
 import type { ClientAccountType, ConvertLeadToClientRequest, LeadProfile } from '@firmivra/types';
 import { useParams } from 'next/navigation';
 import { createContext, type ReactNode, use, useState } from 'react';
+import { type ActionEmailDraft, messageOf } from '../../../../../../../components/action-email';
 
 export type CarryOverKey = keyof NonNullable<ConvertLeadToClientRequest['carryOver']>;
 
@@ -24,6 +25,8 @@ export interface ConvertDraft {
   additionalStaffUserIds: string[];
   carryOver: Record<CarryOverKey, boolean>;
   sendPortalInvite: boolean;
+  /** Templates Review 3 M04: the welcome email's words; empty sends the standard invitation. */
+  inviteEmail?: ActionEmailDraft;
 }
 
 export const CARRY_OVER_KEYS: CarryOverKey[] = [
@@ -92,6 +95,7 @@ export const requestFrom = (
   ),
   carryOver: draft.carryOver,
   sendPortalInvite: draft.sendPortalInvite,
+  ...(draft.sendPortalInvite && draft.inviteEmail ? { message: messageOf(draft.inviteEmail) } : {}),
 });
 
 const DraftContext = createContext<{

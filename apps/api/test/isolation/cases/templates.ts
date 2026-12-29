@@ -82,6 +82,8 @@ const field = (): RecordDef => ({
 
 export const records: CaseModule['records'] = {
   tpl: template(),
+  /** M02/M04: an active one, whose words an action's email or a lead's message takes. */
+  tplActive: template({ status: 'ACTIVE' }),
   tplPatch: template(),
   /** TP-F08: a Task template, which stands for one of the firm's task templates. */
   tplTask: template({ kind: 'TASK', subject: null, body: 'Fake step' }),
@@ -152,6 +154,8 @@ export const cases: CaseModule['cases'] = {
       appointmentId: 'appointment',
       invoiceId: 'invoice',
       taskId: 'task',
+      signUpId: 'pendingClientAccount',
+      leadId: 'lead',
     },
     body: {},
   },

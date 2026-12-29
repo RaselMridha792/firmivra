@@ -4,6 +4,12 @@ import type { CaseModule } from '../world.js';
 
 /** Replaced by each case's real ids (bodyIds). */
 const PLACEHOLDER = randomUUID();
+/** Templates Review 3 M02: the firm's own words for the email of an approval or a decline. */
+const WORDS = () => ({
+  templateId: PLACEHOLDER,
+  subject: 'Fake subject',
+  text: 'Fake words',
+});
 /**
  * A sealed value in the shape the database accepts (version 1, a 1-byte wrapped key, 33 bytes)
  * that no key opens, whatever KMS_MODE the suite runs with: a found number answers 503.
@@ -197,12 +203,13 @@ export const cases: CaseModule['cases'] = {
   // Every Sign-ups write names the version it read and its own key: a fresh key per call.
   'POST /api/v1/client-sign-ups/:clientAccountId/approve': {
     params: { clientAccountId: 'pendingClientAccount' },
-    body: () => ({ version: 1, idempotencyKey: randomUUID() }),
-    bodyIds: { clientId: 'linkableClient' },
+    body: () => ({ version: 1, idempotencyKey: randomUUID(), message: WORDS() }),
+    bodyIds: { clientId: 'linkableClient', 'message.templateId': 'tplActive' },
   },
   'POST /api/v1/client-sign-ups/:clientAccountId/decline': {
     params: { clientAccountId: 'pendingClientAccount' },
-    body: () => ({ version: 1, idempotencyKey: randomUUID() }),
+    body: () => ({ version: 1, idempotencyKey: randomUUID(), message: WORDS() }),
+    bodyIds: { 'message.templateId': 'tplActive' },
   },
   // Resolve Existing Account (D2): another firm's request or record is never reached. With no
   // checks recorded and no phone match in the fixtures, the firm's own call answers 409

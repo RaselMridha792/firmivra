@@ -10,6 +10,7 @@ import {
 import { createHash } from 'node:crypto';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  type ActionMessage,
   type BulkConvertLeadsRequest,
   type BulkConvertLeadsResult,
   type ConvertLeadRequest,
@@ -39,6 +40,7 @@ import {
 } from '../client-invitations/portal-invitations.service.js';
 import { feedScheduleFromIntake } from '../compliance/schedule-from-intake.js';
 import type { ClientsActor } from '../clients/clients.service.js';
+import { requireEmailTemplate } from '../templates/template-use.js';
 import { DATABASE } from '../database/database.module.js';
 import { storageUnavailable } from '../storage/document-records.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
@@ -399,6 +401,10 @@ export class LeadConvertService {
           const m = first.metadata as unknown as Stored;
           return { replay: true as const, out: { ...m.result, inviteSent: false } };
         }
+        // Templates Review 3 M04: checked before anything is made, so a bad template converts nobody.
+        if (body.message) {
+          await requireEmailTemplate(tx, businessId, body.message.templateId);
+        }
         const services = await tx.service.findMany({
           where: { businessId, archivedAt: null, id: { in: serviceIds } },
           select: { id: true, name: true, billingInterval: true },
@@ -636,7 +642,7 @@ export class LeadConvertService {
     );
     const inviteSent =
       body.sendPortalInvite && result.newClient
-        ? await this.invite(businessId, actor, out.clientId)
+        ? await this.invite(businessId, actor, out.clientId, body.message)
         : false;
     return { ...out, inviteSent };
   }
@@ -903,9 +909,10 @@ export class LeadConvertService {
     businessId: string,
     actor: InvitationActor,
     clientId: string,
+    message?: ActionMessage,
   ): Promise<boolean> {
     try {
-      const view = await this.invitations.send(businessId, actor, clientId);
+      const view = await this.invitations.send(businessId, actor, clientId, message);
       return view.invitation?.delivered === true;
     } catch (error) {
       if (!(error instanceof ConflictException) && !(error instanceof NotFoundException)) {

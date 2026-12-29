@@ -4,6 +4,7 @@ import {
   MESSAGE_ERRORS,
   recipientOf,
   sendSummary,
+  textToHtml,
   withSignature,
 } from './lead-message';
 
@@ -61,5 +62,15 @@ describe('withSignature', () => {
   it('adds the signature after a blank line, or nothing', () => {
     expect(withSignature('<p>Hi</p>', '<p>Pat</p>')).toBe('<p>Hi</p><p><br></p><p>Pat</p>');
     expect(withSignature('<p>Hi</p>', null)).toBe('<p>Hi</p>');
+  });
+});
+
+describe('textToHtml (Templates Review 3 M04)', () => {
+  it('keeps paragraphs and line breaks, and never lets the words be markup', () => {
+    const words = 'Hello Robin,\nThank you.\n\n<b>Tax & books</b>';
+    expect(textToHtml(words)).toBe(
+      '<p>Hello Robin,<br>Thank you.</p><p>&lt;b&gt;Tax &amp; books&lt;/b&gt;</p>',
+    );
+    expect(htmlToText(textToHtml('One\nTwo'))).toBe('One\nTwo');
   });
 });

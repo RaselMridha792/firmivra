@@ -21,6 +21,7 @@ const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string 
   DOCUMENT_REQUEST: { slug: 'document-request', noun: 'Document Request' },
   EMAIL: { slug: 'email', noun: 'Email' },
   PORTAL_MESSAGE: { slug: 'portal-message', noun: 'Portal Message' },
+  LEAD_FOLLOW_UP: { slug: 'lead-follow-up', noun: 'Lead Follow-Up' },
 };
 
 /** What the picker gives back: the template's words, and any field it could not fill. */
@@ -40,7 +41,10 @@ interface TemplatePickerProps {
    */
   kind: MessageTemplateKind | readonly MessageTemplateKind[];
   /** The record and client its fields are filled from, when known. */
-  context: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId' | 'signUpId'>;
+  context: Pick<
+    PreviewTemplateRequest,
+    'clientId' | 'appointmentId' | 'invoiceId' | 'signUpId' | 'leadId'
+  >;
   onPick: (picked: PickedTemplate) => void;
   /** The text box it fills (data-target, for tests; the visible name stays "Use a Template"). */
   target: string;

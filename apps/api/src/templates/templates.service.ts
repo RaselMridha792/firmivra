@@ -693,7 +693,12 @@ export class TemplatesService {
     body: Preview,
   ): Promise<RenderedTemplate> {
     const live = Boolean(
-      body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId ?? body.signUpId,
+      body.clientId ??
+      body.appointmentId ??
+      body.invoiceId ??
+      body.taskId ??
+      body.signUpId ??
+      body.leadId,
     );
     const rendered = await this.inFirm(businessId, async (tx) => {
       const t = await this.find(tx, businessId, actor, id);
@@ -716,7 +721,9 @@ export class TemplatesService {
           ? await this.renderer.recipient(tx, businessId, actor, body.clientId)
           : body.signUpId
             ? await this.renderer.signUp(tx, businessId, actor, body.signUpId)
-            : null,
+            : body.leadId
+              ? await this.renderer.leadRecipient(tx, businessId, actor, body.leadId)
+              : null,
       };
     });
     if (live) {
@@ -726,6 +733,7 @@ export class TemplatesService {
         {
           ...(body.clientId ? { clientId: body.clientId } : {}),
           ...(body.signUpId ? { signUpId: body.signUpId } : {}),
+          ...(body.leadId ? { leadId: body.leadId } : {}),
         },
       );
     }

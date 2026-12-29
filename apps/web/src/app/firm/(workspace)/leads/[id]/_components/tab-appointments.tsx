@@ -16,7 +16,14 @@ const tone = (status: string) =>
 const label = (status: string) =>
   status.charAt(0) + status.slice(1).toLowerCase().replace(/_/g, ' ');
 
-function AppointmentRow({ appointment: a }: { appointment: LeadAppointment }) {
+function AppointmentRow({
+  appointment: a,
+  onInvite,
+}: {
+  appointment: LeadAppointment;
+  /** M04: the consultation invite; only for an appointment still ahead. */
+  onInvite?: () => void;
+}) {
   // Leads time zone (DECISIONS, Nov 16): times in the firm's zone, labelled with it.
   const timeZone = useFirmTimeZone();
   return (
@@ -40,7 +47,19 @@ function AppointmentRow({ appointment: a }: { appointment: LeadAppointment }) {
           </span>
         </div>
       </div>
-      <Badge tone={tone(a.status)}>{label(a.status)}</Badge>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={tone(a.status)}>{label(a.status)}</Badge>
+        {onInvite && !a.client && tone(a.status) === 'success' ? (
+          <button
+            type="button"
+            onClick={onInvite}
+            aria-label={`Send an invite for ${a.type ?? 'this appointment'}, ${stamp(a.startsAt, timeZone)}`}
+            className={outlineButton}
+          >
+            Send Invite
+          </button>
+        ) : null}
+      </div>
     </li>
   );
 }
@@ -106,7 +125,11 @@ export function UpcomingAppointmentsCard() {
       ) : (
         <ul className="divide-y divide-divider">
           {upcoming.map((a) => (
-            <AppointmentRow key={a.id} appointment={a} />
+            <AppointmentRow
+              key={a.id}
+              appointment={a}
+              onInvite={profile ? () => open('email', a.id) : undefined}
+            />
           ))}
         </ul>
       )}

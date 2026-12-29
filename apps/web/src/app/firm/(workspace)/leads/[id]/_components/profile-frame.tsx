@@ -53,7 +53,8 @@ interface ProfileValue {
   id: string;
   /** The lead's profile; undefined while loading, missing or when the API is unreachable. */
   profile: LeadProfile | undefined;
-  open: (dialog: ProfileDialog) => void;
+  /** `appointmentId` (M04): the email invites the lead to that appointment. */
+  open: (dialog: ProfileDialog, appointmentId?: string) => void;
 }
 const ProfileContext = createContext<ProfileValue | null>(null);
 
@@ -92,6 +93,11 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const [dialog, setDialog] = useState<ProfileDialog | null>(null);
+  const [inviteTo, setInviteTo] = useState<string>();
+  const open = (next: ProfileDialog, appointmentId?: string) => {
+    setInviteTo(appointmentId);
+    setDialog(next);
+  };
   // Leads R2 7: a save says it saved, beside the values it changed.
   const [saved, setSaved] = useState<string>();
   const query = useApiQuery(profileKey(id), () => api.leadPipeline.profile(id));
@@ -115,7 +121,7 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
   const SourceGlyph = sourceIcon;
 
   return (
-    <ProfileContext.Provider value={{ id, profile: lead, open: setDialog }}>
+    <ProfileContext.Provider value={{ id, profile: lead, open }}>
       <div className="flex flex-col gap-4" data-testid={`lead-tab-${tab}`}>
         <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
           <Link href="/leads" onClick={backToList} className="text-link">
@@ -229,7 +235,7 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
               <button
                 type="button"
                 disabled={!lead}
-                onClick={() => setDialog('email')}
+                onClick={() => open('email')}
                 className={outline}
               >
                 <Envelope aria-hidden weight="fill" className="size-4" /> Email
@@ -349,6 +355,7 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
           open
           recipients={[recipientOf(lead)]}
           channel={dialog === 'email' ? 'EMAIL' : 'SMS'}
+          appointmentId={dialog === 'email' ? inviteTo : undefined}
           onClose={() => setDialog(null)}
         />
       ) : null}

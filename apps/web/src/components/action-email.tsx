@@ -5,6 +5,24 @@ import { Button, Input, Textarea } from '@firmivra/ui';
 import { type ReactNode, useState } from 'react';
 import { TemplatePicker } from './template-picker';
 
+/** The words chosen for an action's email, with the template's fields still to fill. */
+export type ActionEmailDraft = ActionMessage & { name: string; unresolved: string[] };
+
+/** The `[fields]` of the draft nobody has replaced yet: they hold the send. */
+export const openFields = (draft: ActionEmailDraft | undefined): string[] =>
+  (draft?.unresolved ?? []).filter((f) => `${draft?.subject}\n${draft?.text}`.includes(`[${f}]`));
+
+/** Whether the email cannot go out as it stands: a field, the subject or the text is missing. */
+export const emailBlocked = (draft: ActionEmailDraft | undefined): boolean =>
+  !!draft && (openFields(draft).length > 0 || !draft.subject.trim() || !draft.text.trim());
+
+/** The request's `message` from the draft. */
+export const messageOf = (draft: ActionEmailDraft): ActionMessage => ({
+  templateId: draft.templateId,
+  subject: draft.subject.trim(),
+  text: draft.text.trim(),
+});
+
 /** The longest text an action's email takes (ActionMessage). */
 const TEXT_LIMIT = 4000;
 const SUBJECT_LIMIT = 200;
@@ -21,25 +39,30 @@ export function useActionEmail({
   target,
   audience,
   adds,
+  store,
 }: {
-  /** An existing client, or a waiting sign-up: never both, so their notices stay separate. */
-  context: { clientId: string } | { signUpId: string } | null;
+  /** An existing client, a waiting sign-up or a lead: one only, so their notices stay separate. */
+  context: { clientId: string } | { signUpId: string } | { leadId: string } | null;
   /** The action, for tests (data-target). */
   target: string;
   /** Who reads it, to choose a fitting template. */
   audience: string;
   /** What Firmivra adds under the words. */
   adds: string;
+  /** Where the words are kept when they outlast this screen (M04: Convert to Client's steps). */
+  store?: {
+    draft: ActionEmailDraft | undefined;
+    setDraft: (draft: ActionEmailDraft | undefined) => void;
+  };
 }): {
   section: ReactNode;
   message: ActionMessage | undefined;
   blocked: boolean;
   reset: () => void;
 } {
-  const [draft, setDraft] = useState<ActionMessage & { name: string; unresolved: string[] }>();
-  const open = (draft?.unresolved ?? []).filter((f) =>
-    `${draft?.subject}\n${draft?.text}`.includes(`[${f}]`),
-  );
+  const own = useState<ActionEmailDraft>();
+  const [draft, setDraft] = store ? ([store.draft, store.setDraft] as const) : own;
+  const open = openFields(draft);
   const reset = () => setDraft(undefined);
   const section = context ? (
     <section
@@ -98,10 +121,8 @@ export function useActionEmail({
   ) : null;
   return {
     section,
-    message: draft
-      ? { templateId: draft.templateId, subject: draft.subject.trim(), text: draft.text.trim() }
-      : undefined,
-    blocked: !!draft && (open.length > 0 || !draft.subject.trim() || !draft.text.trim()),
+    message: draft ? messageOf(draft) : undefined,
+    blocked: emailBlocked(draft),
     reset,
   };
 }
@@ -111,5 +132,7 @@ export const NEW_SIGN_UP =
   'This goes to a new sign-up, not an existing client. Choose a template written for new clients.';
 export const DECLINED_SIGN_UP =
   'This goes to someone whose sign-up you decline. Choose a template written for that; your internal reason is never added.';
+export const CONVERTED_LEAD =
+  'This goes to a lead you are making a new client, with their first portal invitation. Choose a welcome template.';
 export const EXISTING_CLIENT =
   'This goes to a client you already have, not a new sign-up. Choose a template for existing clients.';

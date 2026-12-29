@@ -423,6 +423,11 @@ export const PreviewTemplateRequest = z.strictObject({
   taskId: z.uuid().optional(),
   /** M02: a waiting portal sign-up (its applicant has no client record yet); Owner and Admin. */
   signUpId: z.uuid().optional(),
+  /**
+   * M04: a lead the member reaches. Fills the name and contact fields, the lead's services and,
+   * with `appointmentId` or else its next one, its own appointment.
+   */
+  leadId: z.uuid().optional(),
   /** Values for the preview only, by field name without brackets. */
   sample: z.record(z.string().max(60), z.string().max(500)).optional(),
   /**

@@ -1,18 +1,23 @@
 import type { TxClient } from '@firmivra/db';
-import type { TemplateUsePurpose } from '@firmivra/types';
+import type { MessageTemplateKind, TemplateUsePurpose } from '@firmivra/types';
 import { notFound } from '../workspaces/common.js';
 
 /**
  * Templates Review 3 M02: the firm's active Email template an action's words came from. Another
  * firm's, an unknown, a draft or another kind is 404.
  */
-export async function requireEmailTemplate(
+export const requireEmailTemplate = (tx: TxClient, businessId: string, id: string) =>
+  requireTemplate(tx, businessId, id, ['EMAIL']);
+
+/** M04: the same for a message that more than one kind fits (a lead's). */
+export async function requireTemplate(
   tx: TxClient,
   businessId: string,
   id: string,
+  kinds: MessageTemplateKind[],
 ): Promise<void> {
   const found = await tx.messageTemplate.findFirst({
-    where: { businessId, id, status: 'ACTIVE', kind: 'EMAIL' },
+    where: { businessId, id, status: 'ACTIVE', kind: { in: kinds } },
     select: { id: true },
   });
   if (!found) throw notFound();

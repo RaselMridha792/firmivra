@@ -411,3 +411,236 @@ describe('Formatted Send Email (POST /business/leads/messages with html)', () =>
     expect(sms.status).toBe(400);
   });
 });
+
+// ---------- Templates Review 3 M04 ----------
+const inFirm = async <T>(businessId: string, work: Parameters<typeof runInScope<T>>[2]) => {
+  const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+  try {
+    return await runInScope(owner, { kind: 'business', businessId }, work);
+  } finally {
+    await owner.$disconnect();
+  }
+};
+const template = (
+  body: string,
+  extra: { kind?: 'LEAD_FOLLOW_UP' | 'EMAIL' | 'SMS'; status?: 'ACTIVE' | 'DRAFT'; b?: true } = {},
+) => {
+  const businessId = extra.b ? firms.b.id : firms.a.id;
+  const kind = extra.kind ?? 'LEAD_FOLLOW_UP';
+  return inFirm(businessId, async (tx) => {
+    const row = await tx.messageTemplate.create({
+      data: {
+        businessId,
+        kind,
+        name: `Fake ${randomUUID().slice(0, 8)}`,
+        subject: kind === 'EMAIL' ? 'Welcome [Client First Name]' : null,
+        body,
+        status: extra.status ?? 'ACTIVE',
+        ownerUserId: extra.b ? people.ownerB.id : people.ownerA.id,
+      },
+      select: { id: true },
+    });
+    return row.id;
+  });
+};
+const newLead = async (extra: object = {}) =>
+  LeadProfile.parse(
+    ok(
+      await call('post', '/leads', people.ownerA, {
+        firstName: 'Robin',
+        lastName: 'Sample',
+        email: `m04-${randomUUID().slice(0, 8)}@example.test`,
+        phone: '+15550100999',
+        source: 'REFERRAL',
+        serviceIds: [tax],
+        allowDuplicate: true,
+        ...extra,
+      }),
+      201,
+    ),
+  );
+const book = (leadId: string, startsAt: Date, details: string) =>
+  inFirm(firms.a.id, async (tx) => {
+    const row = await tx.appointment.create({
+      data: {
+        businessId: firms.a.id,
+        leadId,
+        staffUserId: people.ownerA.id,
+        startsAt,
+        endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+        locationKind: 'PHONE',
+        locationDetails: details,
+        bookedByUserId: people.ownerA.id,
+      },
+      select: { id: true },
+    });
+    return row.id;
+  });
+const preview = (id: string, body: object, who = people.ownerA, businessId = firms.a.id) =>
+  call('post', `/templates/${id}/preview`, who, body, businessId);
+const uses = (templateId: string) =>
+  inFirm(firms.a.id, (tx) =>
+    tx.messageTemplateUse.findMany({
+      where: { templateId },
+      select: { entityType: true, entityId: true, purpose: true },
+    }),
+  );
+
+describe('a template filled from a lead (POST /business/templates/{id}/preview with leadId)', () => {
+  it('fills the lead’s details, services and next appointment, or the one named', async () => {
+    const id = await template(
+      '<p>Hello [Client First Name], [Service Name] on [Appointment Date]: [Appointment Location/Link]. [Invoice Number]</p>',
+    );
+    const lead = await newLead();
+    const before = ok(await preview(id, { leadId: lead.id })) as {
+      body: string;
+      unresolved: string[];
+    };
+    expect(before).toMatchObject({
+      sample: false,
+      recipient: { name: 'Robin Sample', email: lead.email, phone: lead.phone },
+    });
+    expect(before.body).toContain(`Hello Robin, Tax ${run} on [Appointment Date]`);
+    expect(before.unresolved).toEqual([
+      'Appointment Date',
+      'Appointment Location/Link',
+      'Invoice Number',
+    ]);
+
+    const day = 24 * 60 * 60_000;
+    await book(lead.id, new Date(Date.now() - 2 * day), 'Past room');
+    const first = await book(lead.id, new Date(Date.now() + 2 * day), 'Room one');
+    const second = await book(lead.id, new Date(Date.now() + 4 * day), 'Room two');
+    expect(first).not.toBe(second);
+    const next = ok(await preview(id, { leadId: lead.id })) as { body: string };
+    expect(next.body).toContain('Room one');
+    const named = ok(await preview(id, { leadId: lead.id, appointmentId: second })) as {
+      body: string;
+    };
+    expect(named.body).toContain('Room two');
+    // Another lead's appointment is not this lead's.
+    const other = await newLead();
+    expect((await preview(id, { leadId: other.id, appointmentId: second })).status).toBe(404);
+  });
+
+  it('404 for a lead not the member’s, an archived one and another firm’s', async () => {
+    const id = await template('<p>Hello [Client First Name]</p>');
+    const theirs = await template('<p>Hello [Client First Name]</p>', { b: true });
+    const lead = await newLead();
+    const mine = await newLead({ assignedUserId: people.staffA.id });
+    expect((await preview(id, { leadId: lead.id }, people.staffA)).status).toBe(404);
+    ok(await preview(id, { leadId: mine.id }, people.staffA));
+    // Tenant isolation: firm B, with its own template, never reads firm A's lead.
+    const across = await preview(theirs, { leadId: lead.id }, people.ownerB, firms.b.id);
+    expect(across.status).toBe(404);
+    expect(JSON.stringify(across.body)).not.toContain('Robin');
+    ok(await call('post', '/leads/bulk', people.ownerA, { action: 'ARCHIVE', ids: [lead.id] }));
+    expect((await preview(id, { leadId: lead.id })).status).toBe(404);
+  });
+});
+
+describe('a lead message worded from a template (POST /business/leads/messages)', () => {
+  it('records the use on the lead; the text stays out of the audit trail', async () => {
+    const id = await template('<p>Hello</p>');
+    const lead = await newLead();
+    outbox.length = 0;
+    ok(
+      await call('post', '/leads/messages', people.ownerA, {
+        ids: [lead.id],
+        channel: 'EMAIL',
+        body: 'Hello Robin, private words.',
+        templateId: id,
+      }),
+    );
+    expect(outbox).toHaveLength(1);
+    expect(await uses(id)).toEqual([{ entityType: 'lead', entityId: lead.id, purpose: 'message' }]);
+    const logged = await inFirm(firms.a.id, (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'lead.message_sent', entityId: lead.id },
+        select: { metadata: true },
+      }),
+    );
+    expect(logged.map((x) => x.metadata)).toEqual([{ channel: 'EMAIL', templateId: id }]);
+  });
+
+  it('404 and nothing sent for a draft, another kind or another firm’s template', async () => {
+    const lead = await newLead();
+    const refused = [
+      await template('<p>Hello</p>', { status: 'DRAFT' }),
+      await template('Hello', { kind: 'SMS' }),
+      await template('<p>Hello</p>', { b: true }),
+      randomUUID(),
+    ];
+    outbox.length = 0;
+    for (const templateId of refused) {
+      const res = await call('post', '/leads/messages', people.ownerA, {
+        ids: [lead.id],
+        channel: 'EMAIL',
+        body: 'Hello',
+        templateId,
+      });
+      expect(res.status).toBe(404);
+    }
+    expect(outbox).toHaveLength(0);
+  });
+});
+
+describe('the welcome email of a conversion (POST /business/leads/{id}/convert-to-client)', () => {
+  const words = { subject: 'Welcome, Robin', text: 'Hello Robin, we are glad you chose us.' };
+  const body = (email: string, message?: object, extra: object = {}) => ({
+    idempotencyKey: randomUUID(),
+    accountType: 'INDIVIDUAL',
+    fullName: 'Robin Sample',
+    email,
+    phone: '+15550100999',
+    serviceIds: [tax],
+    primaryStaffUserId: people.ownerA.id,
+    ...(message ? { message } : {}),
+    ...extra,
+  });
+  const convert = (id: string, b: object) =>
+    call('post', `/leads/${id}/convert-to-client`, people.ownerA, b);
+
+  it('sends the invitation in the firm’s words and records the use on the new client', async () => {
+    const id = await template('<p>Welcome</p>', { kind: 'EMAIL' });
+    const lead = await newLead();
+    outbox.length = 0;
+    const done = ok(await convert(lead.id, body(lead.email, { templateId: id, ...words }))) as {
+      clientId: string;
+      inviteSent: boolean;
+    };
+    expect(done.inviteSent).toBe(true);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]).toMatchObject({
+      template: 'client.portal-invitation',
+      to: lead.email,
+      data: { words },
+    });
+    expect(await uses(id)).toEqual([
+      { entityType: 'client', entityId: done.clientId, purpose: 'message' },
+    ]);
+  });
+
+  it('converts nobody with another firm’s template; Send later sends and records nothing', async () => {
+    const theirs = await template('<p>Welcome</p>', { kind: 'EMAIL', b: true });
+    const mine = await template('<p>Welcome</p>', { kind: 'EMAIL' });
+    const lead = await newLead();
+    outbox.length = 0;
+    const refused = await convert(lead.id, body(lead.email, { templateId: theirs, ...words }));
+    expect(refused.status).toBe(404);
+    const still = LeadProfile.parse(
+      ok(await call('get', `/leads/${lead.id}/profile`, people.ownerA)),
+    );
+    expect(still).toMatchObject({ client: null });
+    expect(still.stage).not.toBe('CONVERTED');
+    const later = ok(
+      await convert(
+        lead.id,
+        body(lead.email, { templateId: mine, ...words }, { sendPortalInvite: false }),
+      ),
+    ) as { inviteSent: boolean };
+    expect(later.inviteSent).toBe(false);
+    expect(outbox).toHaveLength(0);
+    expect(await uses(mine)).toEqual([]);
+  });
+});

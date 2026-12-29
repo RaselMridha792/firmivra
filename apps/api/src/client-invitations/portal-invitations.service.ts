@@ -192,6 +192,7 @@ export class PortalInvitationsService {
       // One send at a time per client, so the daily count and "the latest link" hold.
       await tx.$queryRaw`SELECT id FROM clients WHERE id = ${clientId}::uuid FOR UPDATE`;
       const view = await this.read(tx, actor, clientId);
+      if (message) await requireEmailTemplate(tx, businessId, message.templateId);
       if (view.blocked) {
         throw new ConflictException({ code: view.blocked, message: BLOCK_MESSAGE[view.blocked] });
       }
@@ -210,7 +211,6 @@ export class PortalInvitationsService {
         },
       );
       if (message) {
-        await requireEmailTemplate(tx, businessId, message.templateId);
         await recordTemplateUse(tx, {
           businessId,
           templateId: message.templateId,

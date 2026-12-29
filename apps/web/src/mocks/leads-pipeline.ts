@@ -50,6 +50,7 @@ import {
 import { mockDelay } from '../lib/mock';
 import { beginOnlineFixture } from './leads';
 import { mockFunnelReport, mockFunnelReportLeads } from './lead-funnel';
+import { mockSendPortalInvitation } from './portal-invitation-state';
 import { mockFirmTags, mockResolveTags } from './tags';
 import { mockUploadTicket } from './upload-ticket';
 
@@ -501,6 +502,34 @@ export function mockLeadToBook(
     phone: p.phone,
     businessName: p.businessName,
     client,
+  };
+}
+
+/** M04: a converted lead's client, whom the portal invitations mock can invite. */
+export function mockLeadClient(clientId: string): { name: string; email: string | null } | null {
+  const s = stores?.get('full') ?? storeFor({});
+  const p = s.leads.find((x) => x.profile.client?.id === clientId)?.profile;
+  return p?.client ? { name: p.client.name, email: p.email || null } : null;
+}
+
+/** M04, as the API's template preview: the lead, their services and the appointment it is about. */
+export function mockLeadForTemplate(id: string, appointmentId?: string) {
+  const s = stores?.get('full') ?? storeFor({});
+  const l = s.leads.find((x) => x.profile.id === id);
+  if (!l || l.profile.archivedAt) throw fail(404, 'NOT_FOUND', 'Not found');
+  const next = l.appointments
+    .filter((a) => Date.parse(a.startsAt) >= Date.now() && !/cancel|no.?show/i.test(a.status))
+    .sort((a, b) => a.startsAt.localeCompare(b.startsAt))[0];
+  const appointment = appointmentId ? l.appointments.find((a) => a.id === appointmentId) : next;
+  if (appointmentId && !appointment) throw fail(404, 'NOT_FOUND', 'Not found');
+  const p = l.profile;
+  return {
+    firstName: p.firstName,
+    lastName: p.lastName,
+    email: p.email,
+    phone: p.phone,
+    services: p.services.map((x) => x.name),
+    appointment: appointment ?? null,
   };
 }
 
@@ -1506,6 +1535,7 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
       log(l, 'CONVERTED', 'Converted to client');
       bump(l);
       s.converted.set(input.idempotencyKey, clientId);
+      if (input.sendPortalInvite && !input.clientId) mockSendPortalInvitation(clientId);
       const c = input.carryOver;
       const carried = {
         campaigns: c.communications && l.profile.campaign ? 1 : 0,
