@@ -24,6 +24,8 @@ import {
   type NotifyService,
   type NotifyTemplate,
 } from '../notify/notify.types.js';
+import { officialDueOnOf, officialDueSelect } from '../compliance/compliance-overview.js';
+import { OPEN_STATUSES as OPEN_DEADLINE } from '../compliance/compliance.shared.js';
 import { lockClient } from '../workspaces/common.js';
 import {
   type PendingClientLink,
@@ -132,6 +134,8 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   'tax-plan.review-requested',
   // B10: a business plan's advisor and sender, when the client approves it in the portal.
   'advisory-plan.client-approved',
+  // Compliance Review 3 (Send Reminder Now): the deadline's assigned member.
+  'compliance-deadline.reminder',
 ]);
 
 /**
@@ -151,6 +155,8 @@ export const STAFF_EMAIL_EVENTS: ReadonlySet<NotificationEvent> = new Set<Notifi
   'task.reminder',
   // Services & Pricing Review 3: a real package order, to the Owners, Admins and assigned member.
   'package-order.placed',
+  // Compliance Review 3 (Send Reminder Now): the assigned member's reminder.
+  'compliance-deadline.reminder',
 ]);
 
 /** A programming error in the call (unknown event, bad id, a side the event never reaches). */
@@ -209,6 +215,8 @@ interface RecordInfo {
    * client's.
    */
   alsoClientIds?: string[];
+  /** A compliance deadline the firm keeps from the client: nobody on the client side is reached. */
+  clientMayNotSee?: true;
   /** Safe values for the text: names, titles, dates, numbers. */
   values: Payload;
   /** A note reminder's owner, or the `user` record itself: the only person it may reach. */
@@ -528,6 +536,21 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
       }
     );
   },
+  // Compliance Review 3 (Send Reminder Now): a deadline still open and not archived, its name and
+  // official due date (never its notes). The client is reached only while the firm shows it to them.
+  compliance_deadline: async (tx, businessId, id) => {
+    const d = await tx.complianceDeadline.findFirst({
+      where: { businessId, id, archivedAt: null, status: { in: [...OPEN_DEADLINE] } },
+      select: { ...officialDueSelect, clientId: true, name: true, clientVisible: true },
+    });
+    return (
+      d && {
+        clientId: d.clientId,
+        values: { title: short(d.name), dueOn: officialDueOnOf(d) },
+        ...(d.clientVisible ? {} : { clientMayNotSee: true as const }),
+      }
+    );
+  },
   // The person's own account: reaches only them, and only if they have a place in this firm.
   user: (_tx, _businessId, id) =>
     Promise.resolve({ clientId: null, values: {}, personUserId: id.toLowerCase() }),
@@ -580,6 +603,9 @@ const EMAIL_EVENTS = new Set<NotificationEvent>([
   'intake.reminder',
   // CP-3d: the firm's policy and the client's choice apply in NotifyService (ANNOUNCEMENTS).
   'announcement.published',
+  // Compliance Review 3 (Send Reminder Now): the member's and, when chosen, the client's.
+  'compliance-deadline.reminder',
+  'compliance-deadline.client-reminder',
 ] satisfies (NotificationEvent & NotifyTemplate)[]);
 
 /** Whether a recipient gets the event's email copy: a client, or a member for a staff email event. */
@@ -700,6 +726,18 @@ async function stillLive(
       }),
     ]);
     return a !== null && (settings?.announcementsEnabled ?? true);
+  }
+  // Compliance Review 3: still open and, for the client, still shown to them.
+  if (event === 'compliance-deadline.reminder' || event === 'compliance-deadline.client-reminder') {
+    const d = await db.complianceDeadline.findFirst({
+      where: { businessId, id, archivedAt: null, status: { in: [...OPEN_DEADLINE] } },
+      select: { ...officialDueSelect, clientVisible: true },
+    });
+    return (
+      !!d &&
+      (event === 'compliance-deadline.reminder' || d.clientVisible) &&
+      (typeof payload.dueOn !== 'string' || officialDueOnOf(d) === payload.dueOn)
+    );
   }
   if (event === 'intake.sent' || event === 'intake.reminder') {
     // Not once the form is submitted, completed, expired or archived: nothing left to fill in.
@@ -976,7 +1014,7 @@ export class Notifier {
         const { recipients, clientName } = await recipientsOf(
           tx,
           businessId,
-          sides,
+          record.clientMayNotSee ? sides.filter((s) => s !== 'client') : sides,
           record,
           chosen?.map((id) => id.toLowerCase()),
           STAFF_EMAIL_EVENTS.has(event),
@@ -1404,131 +1442,137 @@ export class Notifier {
       const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');
       const secure = await this.pendingLink(template, businessId, recipient, target);
       const data =
-        template === 'task.reminder'
-          ? {
-              name: recipient.name,
-              title: str('title'),
-              dueOn: str('dueOn'),
-              ...(str('dueAt') ? { dueAt: new Date(str('dueAt')) } : {}),
-              timeZone: str('timeZone'),
-              link,
-            }
-          : template === 'project-deadline.reminder'
+        template === 'compliance-deadline.reminder' ||
+        template === 'compliance-deadline.client-reminder'
+          ? { name: recipient.name, title: str('title'), dueOn: str('dueOn'), link }
+          : template === 'task.reminder'
             ? {
                 name: recipient.name,
                 title: str('title'),
-                dueAt: new Date(str('dueAt')),
+                dueOn: str('dueOn'),
+                ...(str('dueAt') ? { dueAt: new Date(str('dueAt')) } : {}),
                 timeZone: str('timeZone'),
                 link,
               }
-            : template === 'appointment.waitlist-offer'
+            : template === 'project-deadline.reminder'
               ? {
                   name: recipient.name,
+                  title: str('title'),
+                  dueAt: new Date(str('dueAt')),
+                  timeZone: str('timeZone'),
                   link,
-                  // The open offer, read when the email is sent: its times only.
-                  ...(await this.database.withScope(
-                    { kind: 'business', businessId },
-                    async (tx) => {
-                      const e = await tx.appointmentWaitlistEntry.findFirst({
-                        where: { businessId, appointmentId: target.id, status: 'OFFERED' },
-                        select: {
-                          offeredStartsAt: true,
-                          offerExpiresAt: true,
-                          appointment: { select: { startsAt: true } },
-                        },
-                      });
-                      if (!e?.offeredStartsAt || !e.offerExpiresAt) throw new Error('offer ended');
-                      return {
-                        offeredStartsAt: e.offeredStartsAt,
-                        startsAt: e.appointment.startsAt,
-                        expiresAt: e.offerExpiresAt,
-                        timeZone: await firmTimeZone(tx, businessId),
-                      };
-                    },
-                  )),
                 }
-              : template === 'appointment.cancelled'
+              : template === 'appointment.waitlist-offer'
                 ? {
                     name: recipient.name,
-                    title: str('title'),
-                    startsAt: new Date(str('startsAt')),
-                    timeZone: str('timeZone'),
                     link,
-                    // Read when the email is sent, never kept in the outbox.
-                    reason: await this.database.withScope({ kind: 'business', businessId }, (tx) =>
-                      tx.appointment
-                        .findFirst({
-                          where: { businessId, id: target.id },
-                          select: { cancelReason: true },
-                        })
-                        .then((a) => a?.cancelReason ?? null),
-                    ),
+                    // The open offer, read when the email is sent: its times only.
+                    ...(await this.database.withScope(
+                      { kind: 'business', businessId },
+                      async (tx) => {
+                        const e = await tx.appointmentWaitlistEntry.findFirst({
+                          where: { businessId, appointmentId: target.id, status: 'OFFERED' },
+                          select: {
+                            offeredStartsAt: true,
+                            offerExpiresAt: true,
+                            appointment: { select: { startsAt: true } },
+                          },
+                        });
+                        if (!e?.offeredStartsAt || !e.offerExpiresAt)
+                          throw new Error('offer ended');
+                        return {
+                          offeredStartsAt: e.offeredStartsAt,
+                          startsAt: e.appointment.startsAt,
+                          expiresAt: e.offerExpiresAt,
+                          timeZone: await firmTimeZone(tx, businessId),
+                        };
+                      },
+                    )),
                   }
-                : template === 'document.requested'
+                : template === 'appointment.cancelled'
                   ? {
                       name: recipient.name,
                       title: str('title'),
-                      dueOn: str('dueOn') || null,
+                      startsAt: new Date(str('startsAt')),
+                      timeZone: str('timeZone'),
                       link,
+                      // Read when the email is sent, never kept in the outbox.
+                      reason: await this.database.withScope(
+                        { kind: 'business', businessId },
+                        (tx) =>
+                          tx.appointment
+                            .findFirst({
+                              where: { businessId, id: target.id },
+                              select: { cancelReason: true },
+                            })
+                            .then((a) => a?.cancelReason ?? null),
+                      ),
                     }
-                  : template === 'report.published'
-                    ? { name: recipient.name, title: str('title') || 'your service', link }
-                    : template === 'payroll-report.published' ||
-                        // R08: the file's name never goes in the email (the lead's Dec 13 review:
-                        // it fell into the appointment default and read an appointment).
-                        template === 'document.shared'
-                      ? { name: recipient.name, link }
-                      : template === 'announcement.published'
-                        ? { name: recipient.name, title: str('title'), link }
-                        : template === 'intake.sent' || template === 'intake.reminder'
-                          ? {
-                              name: recipient.name,
-                              link,
-                              ...(await this.database.withScope(
-                                { kind: 'business', businessId },
-                                (tx) => intakeWords(tx, businessId, target.id),
-                              )),
-                              // R2-19b/21: the client's no-login link, made for this email.
-                              ...(secure
+                  : template === 'document.requested'
+                    ? {
+                        name: recipient.name,
+                        title: str('title'),
+                        dueOn: str('dueOn') || null,
+                        link,
+                      }
+                    : template === 'report.published'
+                      ? { name: recipient.name, title: str('title') || 'your service', link }
+                      : template === 'payroll-report.published' ||
+                          // R08: the file's name never goes in the email (the lead's Dec 13 review:
+                          // it fell into the appointment default and read an appointment).
+                          template === 'document.shared'
+                        ? { name: recipient.name, link }
+                        : template === 'announcement.published'
+                          ? { name: recipient.name, title: str('title'), link }
+                          : template === 'intake.sent' || template === 'intake.reminder'
+                            ? {
+                                name: recipient.name,
+                                link,
+                                ...(await this.database.withScope(
+                                  { kind: 'business', businessId },
+                                  (tx) => intakeWords(tx, businessId, target.id),
+                                )),
+                                // R2-19b/21: the client's no-login link, made for this email.
+                                ...(secure
+                                  ? {
+                                      secureLink: secure.link,
+                                      secureLinkExpiresAt: secure.expiresAt,
+                                    }
+                                  : {}),
+                              }
+                            : template === 'invoice.sent' ||
+                                template === 'payment.received' ||
+                                template === 'payment.failed'
+                              ? { name: recipient.name, invoiceNumber: str('number'), link }
+                              : template === 'invoice.reminder' || template === 'invoice.overdue'
                                 ? {
-                                    secureLink: secure.link,
-                                    secureLinkExpiresAt: secure.expiresAt,
-                                  }
-                                : {}),
-                            }
-                          : template === 'invoice.sent' ||
-                              template === 'payment.received' ||
-                              template === 'payment.failed'
-                            ? { name: recipient.name, invoiceNumber: str('number'), link }
-                            : template === 'invoice.reminder' || template === 'invoice.overdue'
-                              ? {
-                                  name: recipient.name,
-                                  invoiceNumber: str('number'),
-                                  dueOn: str('dueOn'),
-                                  link,
-                                }
-                              : template === 'package-order.placed'
-                                ? // A new package order, for a member: the package and the invoice's number only.
-                                  packageOrderCopy(
-                                    recipient.name,
-                                    str('package'),
-                                    str('number'),
-                                    link,
-                                  )
-                                : {
                                     name: recipient.name,
-                                    title: str('title'),
-                                    startsAt: new Date(str('startsAt')),
-                                    timeZone: str('timeZone'),
+                                    invoiceNumber: str('number'),
+                                    dueOn: str('dueOn'),
                                     link,
-                                    // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
-                                    ...(await this.database.withScope(
-                                      { kind: 'business', businessId },
-                                      (tx) => noticeWords(tx, businessId, target.id, template),
-                                    )),
-                                    // A1: only the appointment's own client confirms it.
-                                    ...(recipient.attendee ? { confirmAsk: false } : {}),
-                                  };
+                                  }
+                                : template === 'package-order.placed'
+                                  ? // A new package order, for a member: the package and the invoice's number only.
+                                    packageOrderCopy(
+                                      recipient.name,
+                                      str('package'),
+                                      str('number'),
+                                      link,
+                                    )
+                                  : {
+                                      name: recipient.name,
+                                      title: str('title'),
+                                      startsAt: new Date(str('startsAt')),
+                                      timeZone: str('timeZone'),
+                                      link,
+                                      // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
+                                      ...(await this.database.withScope(
+                                        { kind: 'business', businessId },
+                                        (tx) => noticeWords(tx, businessId, target.id, template),
+                                      )),
+                                      // A1: only the appointment's own client confirms it.
+                                      ...(recipient.attendee ? { confirmAsk: false } : {}),
+                                    };
       const sent = await this.sender.send({
         template,
         to: recipient.email!,

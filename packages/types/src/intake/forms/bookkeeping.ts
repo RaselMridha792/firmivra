@@ -1,6 +1,7 @@
 import type { IntakeFormDefinition } from '../definition.js';
 import { ACCOUNTING_METHODS } from '../options.js';
 import { address, f, fullName, has, is, oneOf, opts, R, section, step } from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Business Bookkeeping: docs/specs/NOTES-begin-online.md section 5, mockups `Bookkeeping
 // intake.png`, `Bookkeeping Background intake.png`, `Bookkeeping Document Upload intake .png` and
@@ -612,6 +613,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
               'Let us know if there is anything else you would like us to know or discuss during onboarding.',
           },
         ),
+        scheduleSection,
       ],
       {
         subtitle:

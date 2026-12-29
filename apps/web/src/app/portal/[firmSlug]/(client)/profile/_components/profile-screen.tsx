@@ -29,6 +29,7 @@ import { CancelPortalDialog, EmailChangeDialog } from './account-dialogs';
 import { maskEmail, maskPhone } from './channel-mask';
 import { NameChangeDialog, PROFILE_ERRORS } from './name-change-dialog';
 import { FiscalYearCard } from './fiscal-year-card';
+import { ServiceScheduleCard } from './service-schedule-card';
 import { NotificationPreferencesCard } from './notification-preferences';
 import {
   type AccountValues,
@@ -91,6 +92,20 @@ function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile
                   icon={CalendarDays}
                   title="Fiscal Year"
                   subtitle="When your fiscal year ends, and the tax year of your prior-year liability."
+                />
+              }
+            />
+          )}
+          {p.portalRole === 'AUTHORIZED' ? null : (
+            <ServiceScheduleCard
+              slug={slug}
+              primary={p.portalRole === 'PRIMARY'}
+              readOnlyNote={READ_ONLY_NOTE}
+              heading={
+                <SectionHeading
+                  icon={CalendarDays}
+                  title="Service Schedule"
+                  subtitle="How often, and by which day, you would like each service done. Official due dates do not change."
                 />
               }
             />

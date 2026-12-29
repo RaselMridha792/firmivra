@@ -1,6 +1,7 @@
 import type { IntakeFormDefinition } from '../definition.js';
 import { BUSINESS_STRUCTURES, HEARD_ABOUT, US_STATES } from '../options.js';
 import { address, f, has, is, opts, R, section, step } from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Payroll Services: docs/specs/NOTES-begin-online.md section 6, mockups `Payroll intake 1.png`,
 // `Payroll intake 2.png` and `Payroll Review intake.png`. The start date and the current provider
@@ -470,6 +471,7 @@ export const PAYROLL_FORM: IntakeFormDefinition = {
           ],
           { subtitle: 'Upload any documents you currently have.' },
         ),
+        scheduleSection,
       ],
       {
         subtitle:

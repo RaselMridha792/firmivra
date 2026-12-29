@@ -47,6 +47,7 @@ test("BD-01.2: the final review lists the sections in the form's order", async (
     'Questions From Your Firm',
     'Business Details',
     'Additional Information',
+    'Your Preferred Schedule (Optional)',
   ];
   await expect(rows).toHaveCount(titles.length);
   for (const [i, title] of titles.entries()) await expect(rows.nth(i)).toContainText(title);

@@ -1,3 +1,4 @@
+import type { Prisma } from '@firmivra/db';
 import type {
   ComplianceChangeKind,
   ComplianceDeadlineOverview,
@@ -65,6 +66,22 @@ export function dueDatesOf(d: DueDateFields): ComplianceDueDates {
       filingExtensionDoesNotApply: d.paymentDueOn !== null && d.extendedDueOn !== null,
     },
   };
+}
+
+/** The fields the due dates are read from. */
+export const officialDueSelect = {
+  source: true,
+  statutoryDueOn: true,
+  dueOn: true,
+  extensionFiledOn: true,
+  extendedDueOn: true,
+  paymentDueOn: true,
+  recurrence: { select: { holidayRule: true } },
+} satisfies Prisma.ComplianceDeadlineSelect;
+
+/** officialDueOf, from the stored dates. */
+export function officialDueOnOf(d: DueDateFields): string {
+  return officialDueOf(dueDatesOf(d));
 }
 
 /** The open statuses: anything else (Completed, Not Applicable, Cancelled) needs nothing more. */

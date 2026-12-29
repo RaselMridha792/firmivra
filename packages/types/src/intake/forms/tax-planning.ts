@@ -7,6 +7,7 @@ import {
   YES_NO_PREVIOUSLY,
 } from '../options.js';
 import { f, has, is, oneOf, opts, R, section, step } from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Tax Planning: docs/specs/NOTES-begin-online.md section 7, mockups `Tax Planning intake 1.png` to
 // `Tax planning intake 4.png`. Single answers drawn as checkboxes are radios here. The business
@@ -546,6 +547,7 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
               'Tell us about your long-term goals so we can align your tax strategy with your bigger picture.',
           },
         ),
+        scheduleSection,
       ],
       {
         subtitle:

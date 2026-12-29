@@ -96,6 +96,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     why: "the list's filter (Clients export, E2 additions): another firm's member, service or tag matches no client of this firm, so nothing of theirs is read (R60)",
   })),
   {
+    field: 'requestId',
+    routes: /^POST \/api\/v1\/business\/compliance\/deadlines\/:id\/reminder-now$/,
+    why: "the sender's retry key (one per opened dialog), not a record (Compliance Review 3)",
+  },
+  {
     field: 'idempotencyKey',
     routes: /^POST \/api\/v1\/business\/intakes\/send$/,
     why: "the sender's retry key, not a record (R55)",

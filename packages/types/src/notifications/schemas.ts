@@ -87,6 +87,11 @@ export const NotificationTargetKind = z.enum([
    * id is the request's (IntegrationRequestRow.id).
    */
   'integration_request',
+  /**
+   * Compliance Review 3 (Send Reminder Now): a deadline of Compliance & Deadlines. The firm site
+   * opens it; the portal, which has no deadline page, opens the client's home.
+   */
+  'compliance_deadline',
 ]);
 export type NotificationTargetKind = z.infer<typeof NotificationTargetKind>;
 
@@ -326,6 +331,22 @@ export const NOTIFICATION_EVENTS = {
     category: 'SERVICES',
     kind: 'integration_request',
     to: 'staff',
+  },
+  // ----- Compliance (Review 3, Send Reminder Now) -----
+  /**
+   * A reminder of a deadline, sent by hand: a bell item and an email to the assigned member (the
+   * caller names them) and, only when the sender chose it and the client can see the deadline, the
+   * same to the client. The client's names the deadline and its official due date, nothing else.
+   */
+  'compliance-deadline.reminder': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'staff',
+  },
+  'compliance-deadline.client-reminder': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'client',
   },
 } as const satisfies Record<
   string,
