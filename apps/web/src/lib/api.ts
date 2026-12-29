@@ -597,18 +597,21 @@ export const api = {
    */
   payroll:
     dev && mocked('payroll')
-      ? createPayrollMock({
-          role: MOCK_ROLE,
-          empty: mockedEmpty('payroll'),
-          // Review 2 (B01): a report names the file uploaded through the documents mock.
-          ...(documentsMock
-            ? {
-                documentName: async (id: string) => (await documentsMock.get(id)).fileName,
-                // Flow-N8: a generated report's file, filed and shared in the documents mock.
-                files: { add: addMockGeneratedDocument, share: shareMockGeneratedDocument },
-              }
-            : {}),
-        })
+      ? failable(
+          'payroll',
+          createPayrollMock({
+            role: MOCK_ROLE,
+            empty: mockedEmpty('payroll'),
+            // Review 2 (B01): a report names the file uploaded through the documents mock.
+            ...(documentsMock
+              ? {
+                  documentName: async (id: string) => (await documentsMock.get(id)).fileName,
+                  // Flow-N8: a generated report's file, filed and shared in the documents mock.
+                  files: { add: addMockGeneratedDocument, share: shareMockGeneratedDocument },
+                }
+              : {}),
+          }),
+        )
       : createPayrollClient(request, download),
   /**
    * Compliance & Deadlines (R57): deadlines, calendars, recurrences, rules, logs, settings. Mock:
