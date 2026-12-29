@@ -32,10 +32,10 @@ export interface AuditEvent {
   fieldsOf?: (meta: Meta) => Record<string, FieldValue>;
   /**
    * Automations Review 3 R17: the row is about a part of the record the event is about (a
-   * request's item, for the request). Its id is the one the module wrote on the row, and with
-   * `once` the event happens at most once for that record, whatever rows come later.
+   * request's item, for the request). Its id is the one the module wrote on the row under `key`,
+   * and with `once` the event happens at most once for that record, whatever rows come later.
    */
-  parent?: { entity: string; idOf: (meta: Meta) => string | null; once?: boolean };
+  parent?: { entity: string; key: string; once?: boolean };
 }
 
 /** A status change the module records with `from` and `to`. */
@@ -532,10 +532,7 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   'client.portal_approved': {
     actions: ['client_account.approved'],
     entity: 'client_account',
-    parent: {
-      entity: 'client',
-      idOf: (m) => (typeof m['clientId'] === 'string' ? m['clientId'] : null),
-    },
+    parent: { entity: 'client', key: 'clientId' },
   },
   // Leads (AU-F09)
   'lead.created': { actions: ['lead.created', 'begin_online.submitted'], entity: 'lead' },
@@ -566,10 +563,7 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   'intake.agreement_signed': {
     actions: ['intake.signed'],
     entity: 'intake_submission',
-    parent: {
-      entity: 'intake',
-      idOf: (m) => (typeof m['intakeId'] === 'string' ? m['intakeId'] : null),
-    },
+    parent: { entity: 'intake', key: 'intakeId' },
   },
   // Documents (AU-F11)
   'document.requested': {
@@ -597,11 +591,7 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
     actions: ['document_request.submitted'],
     entity: 'document_request',
     when: (m) => m['packetReceived'] === true,
-    parent: {
-      entity: 'document_request_packet',
-      idOf: (m) => (typeof m['packetId'] === 'string' ? m['packetId'] : null),
-      once: true,
-    },
+    parent: { entity: 'document_request_packet', key: 'packetId', once: true },
   },
   'document.archived': { actions: ['document.archived'], entity: 'document' },
   'document.restored': { actions: ['document.restored'], entity: 'document' },
@@ -769,6 +759,11 @@ const PAGE_SIZE = 500;
 /** Keep a busy firm's audit scan bounded even when it has no previously handled page to stop on. */
 const MAX_SCAN_ROWS = 2_000;
 
+const ROW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** An occurrence that is a row's id (an older run may hold another kind of key: not looked up). */
+export const rowId = (occurrence: string | undefined): string | undefined =>
+  occurrence && ROW_ID.test(occurrence) ? occurrence : undefined;
+
 /** The occurrences of an audit-sourced event since the rule's version began. */
 export async function loadAuditEvent(
   tx: TxClient,
@@ -780,6 +775,8 @@ export async function loadAuditEvent(
   // scan. Keep resolver batches small, then restore event order before returning candidates.
   let remaining = Math.min(s.limit ?? MAX_SCAN_ROWS, MAX_SCAN_ROWS);
   let cursor: { createdAt: Date; id: string } | undefined;
+  // R32: one run's own row; with `once` the occurrence is the record, not a row.
+  const own = spec.parent?.once ? undefined : rowId(s.occurrence);
   const selected: { id: string; entityId: string | null; metadata: unknown; createdAt: Date }[] =
     [];
   while (remaining > 0) {
@@ -790,6 +787,10 @@ export async function loadAuditEvent(
         action: { in: [...spec.actions] },
         entityType: spec.entity,
         entityId: s.recordId && !spec.parent ? s.recordId : { not: null },
+        ...(s.recordId && spec.parent
+          ? { metadata: { path: [spec.parent.key], equals: s.recordId } }
+          : {}),
+        ...(own ? { id: own } : {}),
         createdAt: { gte: s.since, lte: s.now },
         ...(cursor
           ? {
@@ -837,8 +838,11 @@ async function resolveAuditRows(
       out.push(...(await byMetaClient(tx, spec, s, hits)));
     } else if (hits.length > 0 && resolve) {
       // R17: the record is a row's parent (an item for its request), when the event says so.
-      const idOf = (r: (typeof hits)[number]) =>
-        parent ? parent.idOf(metaOf(r.metadata)) : r.entityId!;
+      const idOf = (r: (typeof hits)[number]) => {
+        if (!parent) return r.entityId!;
+        const id = metaOf(r.metadata)[parent.key];
+        return typeof id === 'string' ? id : null;
+      };
       const ids = [...new Set(hits.flatMap((r) => idOf(r) ?? []))].filter(
         (id) => !parent || !s.recordId || id === s.recordId,
       );

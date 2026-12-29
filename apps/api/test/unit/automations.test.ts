@@ -476,6 +476,29 @@ describe('loops, stored shapes and templates', () => {
       ),
     ).toThrow();
   });
+
+  it('leaves a firm’s own records out of an action’s Only if too', () => {
+    const id = '01a14c08-b3bc-71b9-8871-3093128ae2be';
+    const clean = forTemplate(
+      def({
+        actions: [
+          {
+            id: 'n',
+            type: 'ADD_CLIENT_NOTE',
+            config: { body: 'Hi' },
+            onlyIf: [
+              { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+              { field: 'tags', operator: 'INCLUDES', value: [id] },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(clean.actions[0]?.onlyIf).toEqual([
+      { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+    ]);
+    expect(JSON.stringify(clean)).not.toContain(id);
+  });
 });
 
 describe('who may do what', () => {
