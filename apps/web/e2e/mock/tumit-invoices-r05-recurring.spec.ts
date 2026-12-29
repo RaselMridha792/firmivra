@@ -211,3 +211,21 @@ test('a one-time invoice already sent or scheduled shows Recurring read only, wi
   await expect(card.getByTestId('recurring-locked')).toContainText('this one is already scheduled');
   await expect(card.getByRole('switch')).toHaveCount(0);
 });
+
+test('R13: a schedule whose tax rate was removed says what happens to its invoices', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const open = async () => {
+    await page.goto(`http://app.localhost:${port}/invoices/recurring`);
+    await page.locator('a[href^="/invoices/recurring/"]').first().click();
+    await expect(page.getByTestId('recurring-detail')).toBeVisible();
+  };
+  await open();
+  const note = page.getByTestId('recurring-tax-removed');
+  await expect(note).toHaveCount(0);
+  await page.evaluate(() => sessionStorage.setItem('firmivra-mock:recurring-tax-removed', 'on'));
+  await open();
+  await expect(note).toContainText('made as a draft without tax');
+  await shoot(page, 'r13-tax-rate-removed');
+});

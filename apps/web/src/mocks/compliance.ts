@@ -50,7 +50,8 @@ import {
 } from './compliance-base';
 import { createLibraryMock, seedLibrary } from './compliance-library';
 import { createReview3bMock, mockDueDates } from './compliance-review3b';
-import { mockTargets } from './compliance-targets';
+import { createSchedulesMock, followDefault } from './compliance-schedules';
+import { mockScheduledTarget, mockTargets } from './compliance-targets';
 
 /**
  * Mock data for `api.compliance` (R57 contract, Compliance & Deadlines). It checks input with the
@@ -270,6 +271,7 @@ export function createComplianceMock({
         inApp: r.inApp ?? true,
         channels: r.channels ?? [],
       })),
+      remindersInherited: input.reminders === undefined,
     });
     if (input.createTask) {
       d.tasks.push({
@@ -289,7 +291,17 @@ export function createComplianceMock({
   };
 
   const library = createLibraryMock({ store, role, id, log, run, staffBlocked, live });
+  const schedules = createSchedulesMock({
+    run,
+    find,
+    touch,
+    staffBlocked,
+    settings: () => store.settings,
+    officialDueOn: (d) => mockTargets(d, mockDueDates(d, store.recurrences)).officialDueOn,
+    scheduledTarget: (d, item) => mockScheduledTarget(d, mockDueDates(d, store.recurrences), item),
+  });
   const review3b = createReview3bMock({
+    scheduleOf: schedules.scheduleOf,
     run,
     find,
     recurrences: store.recurrences,
@@ -302,6 +314,8 @@ export function createComplianceMock({
   return {
     // Compliance Review 3 (firmivra-team #91, part 2)
     ...review3b,
+    // Compliance Review 3: D01, D04 and Send Reminder Now
+    ...schedules.calls,
     summary: () =>
       run(() => {
         const rows = live().filter((d) => !d.archived);
@@ -486,7 +500,7 @@ export function createComplianceMock({
         return page(
           rows.map((d) => ({
             ...toRow(d),
-            ...mockTargets(d, mockDueDates(d, store.recurrences)),
+            ...mockTargets(d, mockDueDates(d, store.recurrences), schedules.scheduleOf(d)),
           })),
           q,
         );
@@ -577,6 +591,7 @@ export function createComplianceMock({
         d.status = 'UPCOMING';
         d.completedAt = null;
         d.completedBy = null;
+        followDefault([d], store.settings);
         // As the API: the filing record and the reason it was set aside stay (CD-Y09).
         return touch(d);
       }),
@@ -628,6 +643,7 @@ export function createComplianceMock({
           inApp: r.inApp ?? true,
           channels: r.channels ?? [],
         }));
+        d.remindersInherited = false;
         return touch(d);
       }),
     addTask: (deadlineId, body = {}) =>

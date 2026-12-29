@@ -878,6 +878,41 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     ],
   }),
 
+  // Compliance Review 3 (Send Reminder Now): the deadline's name and official due date only.
+  'compliance-deadline.reminder': (d, b, o) => ({
+    channel: 'email',
+    subject: `Reminder: ${required(d, 'title')} is due ${calendarDate(required(d, 'dueOn'))}`,
+    blocks: [
+      hello(d),
+      text(`This is a reminder of a compliance deadline assigned to you at ${b.name}.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Deadline', required(d, 'title')],
+          ['Official due date', calendarDate(required(d, 'dueOn'))],
+        ],
+      },
+      button('Open the deadline', link(d, 'link', o)),
+    ],
+  }),
+  'compliance-deadline.client-reminder': (d, b, o) => ({
+    channel: 'email',
+    subject: `Reminder: ${required(d, 'title')} is due ${calendarDate(required(d, 'dueOn'))}`,
+    blocks: [
+      hello(d),
+      text(`This is a reminder from ${b.name} of a deadline on your account.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Deadline', required(d, 'title')],
+          ['Due', calendarDate(required(d, 'dueOn'))],
+        ],
+      },
+      text('Questions? Sign in to the client portal to send your firm a message.'),
+      button('Open the client portal', link(d, 'link', o)),
+    ],
+  }),
+
   'project-deadline.reminder': (d, b, o) => ({
     channel: 'email',
     subject: `Reminder: ${required(d, 'title')} is due soon`,

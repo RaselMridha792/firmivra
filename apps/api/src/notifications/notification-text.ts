@@ -387,6 +387,16 @@ const TEXT: Record<NotificationEvent, Writer> = {
           body: `Your integration request for ${tool} is now Available.`,
         };
   },
+  // Compliance Review 3 (Send Reminder Now): the deadline's name, its official due date and, for
+  // the member, the client.
+  'compliance-deadline.reminder': (p) => ({
+    title: 'Compliance reminder',
+    body: forClient(p, withDue(p, 'A compliance deadline')),
+  }),
+  'compliance-deadline.client-reminder': (p) => ({
+    title: 'Deadline reminder',
+    body: withDue(p, 'A deadline'),
+  }),
   // Tax Planning Review 2 (Project Deadlines): the deadline's name and when it is due.
   'project-deadline.reminder': (p) => {
     const title = text(p, 'title') ?? 'A project deadline';

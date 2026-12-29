@@ -160,11 +160,11 @@ export class CommunicationExtrasService {
           throw refuse('A test goes only to your own address');
         to = me?.email ?? null;
       } else {
-        const mine = e164(me?.phone);
-        if (body.toPhone && body.toPhone !== mine)
-          throw refuse('A test goes only to your own number');
-        to = mine;
+        to = e164(me?.phone);
+        // Without a number on the profile, no number typed here could ever be "your own".
         if (!to) throw refuse('Add your phone number to your profile first');
+        if (body.toPhone && body.toPhone !== to)
+          throw refuse('A test goes only to your own number');
       }
       const conn = c.connectionId
         ? await ctx.tx.integrationConnection.findFirst({

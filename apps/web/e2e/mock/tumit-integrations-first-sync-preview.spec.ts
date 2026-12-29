@@ -12,6 +12,9 @@ import {
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/integrations/${MANAGE_INTEGRATION_ID}`;
 
+const UNMATCHED =
+  'This company is not matched to one payroll client. Open the payroll client this company belongs to and choose Sync Completed Payroll there.';
+
 /** A connection that has never synced, so its first sync opens the review. */
 function neverSynced() {
   const fresh = integrationManageFixture();
@@ -23,7 +26,7 @@ function neverSynced() {
   };
 }
 
-async function serve(page: Page, preview: 'counts' | 'unsupported') {
+async function serve(page: Page, preview: 'counts' | 'unsupported' | 'unmatched') {
   const writes: string[] = [];
   let previews = 0;
   await page.route(
@@ -39,10 +42,13 @@ async function serve(page: Page, preview: 'counts' | 'unsupported') {
           : route.fulfill({
               status: 409,
               json: {
-                error: {
-                  code: 'NOT_SUPPORTED',
-                  message: 'QuickBooks Online cannot preview a sync yet',
-                },
+                error:
+                  preview === 'unmatched'
+                    ? { code: 'INVALID_CONFIGURATION', message: UNMATCHED }
+                    : {
+                        code: 'NOT_SUPPORTED',
+                        message: 'QuickBooks Online cannot preview a sync yet',
+                      },
               },
             });
       }
@@ -115,6 +121,17 @@ test('R10: a provider whose connector cannot preview says so, and the first sync
   expect(sent.writes).toEqual([]);
   await dialog.getByTestId('first-sync-start').click();
   await expect.poll(() => sent.writes).toHaveLength(1);
+});
+
+test('R10: a company no payroll client is matched to says what to do, not that settings conflict', async ({
+  page,
+}) => {
+  await serve(page, 'unmatched');
+  await page.goto(base);
+  const run = page.getByRole('button', { name: 'Run First Sync' }).first();
+  await expect(run).toBeVisible({ timeout: 60_000 });
+  await run.click();
+  await expect(page.getByTestId('first-sync-preview').getByRole('status')).toHaveText(UNMATCHED);
 });
 
 test('R10: at 390 px the preview fits the screen; only its table scrolls sideways', async ({

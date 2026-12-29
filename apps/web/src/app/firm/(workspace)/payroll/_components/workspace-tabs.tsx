@@ -23,6 +23,7 @@ import {
   FREQUENCY_OPTIONS,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  ImportedPill,
   PROVIDER_OPTIONS,
   ProviderStatePill,
   RunStatusPill,
@@ -41,6 +42,7 @@ import {
   taskPeriod,
 } from './payroll-shared';
 import { AutoSyncToggle } from './auto-sync';
+import { ProviderLimitNote } from './provider-sync';
 import { useFirmDay, useFirmDayText } from './firm-day';
 import { WorkerDialog } from './worker-dialog';
 import { RosterImport } from './roster-import';
@@ -63,13 +65,22 @@ const WORKER_TABS: { id: PayrollWorkerTab; label: string }[] = [
   { id: 'CONTRACTORS', label: 'Contractors' },
 ];
 
+const WORKER_SOURCE: Record<PayrollWorker['source'], string> = {
+  provider: 'From the provider',
+  import: 'From a roster file',
+  manual: 'Added in Firmivra',
+};
+
 /** Employees: the directory of employees and contractors, with their recent changes. */
 export function EmployeesTab({
   id,
+  provider,
   onAdd,
   notice,
 }: {
   id: string;
+  /** The client's payroll provider, for what it does not share. */
+  provider: string | undefined;
   onAdd: (t: 'FULL_TIME' | 'CONTRACTOR') => void;
   notice: Notice;
 }) {
@@ -94,7 +105,15 @@ export function EmployeesTab({
     {
       id: 'name',
       label: 'Name',
-      cell: (w) => <span className="font-semibold text-heading">{w.displayName}</span>,
+      cell: (w) => (
+        <span className="flex flex-col">
+          <span className="font-semibold text-heading">{w.displayName}</span>
+          {/* F01/B03: whose record it is, so staff know what the next sync can change. */}
+          <span className="text-xs whitespace-nowrap text-muted" data-testid="worker-source">
+            {WORKER_SOURCE[w.source]}
+          </span>
+        </span>
+      ),
     },
     { id: 'type', label: 'Type', cell: (w) => WORKER_TYPE_LABEL[w.workerType] },
     {
@@ -191,6 +210,7 @@ export function EmployeesTab({
           <RosterImport id={id} />
         </div>
       </div>
+      {tab === 'CONTRACTORS' ? <ProviderLimitNote provider={provider} about="contractors" /> : null}
       <div className="relative">
         <Table
           rows={list.data?.items ?? []}
@@ -244,6 +264,10 @@ export function EmployeesTab({
   );
 }
 
+/** An imported run was already run at the provider: it is reviewed here, never continued. */
+const runAction = (r: PayrollRunRow) =>
+  r.status === 'COMPLETED' ? 'View' : r.source === 'provider' ? 'Review' : 'Continue';
+
 /** Payroll Runs: upcoming, in-progress and past runs. Completed runs are never rewritten. */
 export function RunsTab({
   id,
@@ -269,6 +293,11 @@ export function RunsTab({
             {periodText(r.periodStart, r.periodEnd)}
           </Link>
           <span className="text-muted">Run {r.id.slice(0, 8)}</span>
+          {r.source === 'provider' ? (
+            <span className="mt-1">
+              <ImportedPill />
+            </span>
+          ) : null}
         </span>
       ),
     },
@@ -293,6 +322,12 @@ export function RunsTab({
   ];
   return (
     <section className={card} aria-label="Payroll Runs" data-testid="tab-runs">
+      {(list.data?.items ?? []).some((r) => r.source === 'provider') ? (
+        <p className="mb-3 text-sm text-text" data-testid="imported-note">
+          Imported runs carry the provider’s own figures. An Owner or Admin approves each one here
+          to complete it; completed runs stay as they were.
+        </p>
+      ) : null}
       <div className="relative">
         <Table
           rows={list.data?.items ?? []}
@@ -314,10 +349,10 @@ export function RunsTab({
             <span className="flex flex-wrap items-center justify-end gap-3">
               <Link
                 href={`/payroll/runs/${r.id}`}
-                aria-label={`${r.status === 'COMPLETED' ? 'View' : 'Continue'} ${periodText(r.periodStart, r.periodEnd)}`}
+                aria-label={`${runAction(r)} ${periodText(r.periodStart, r.periodEnd)}`}
                 className={subtle}
               >
-                {r.status === 'COMPLETED' ? 'View' : 'Continue'}
+                {runAction(r)}
               </Link>
               {/* F04: a task for this saved pay period; the task's details name it. */}
               {clientId ? (
@@ -358,7 +393,7 @@ const FILING_TONE = {
 } as const;
 
 /** Tax Filings: federal, state and local filing and payment records from the provider. Never implies Firmivra filed. */
-export function FilingsTab({ id }: { id: string }) {
+export function FilingsTab({ id, provider }: { id: string; provider: string | undefined }) {
   const dayOf = useFirmDayText();
   const list = useApiQuery([...PAYROLL_KEY, 'filings', id], () => api.payroll.filings(id));
   const columns: Column<PayrollFiling>[] = [
@@ -397,6 +432,7 @@ export function FilingsTab({ id }: { id: string }) {
   const c = list.data?.counts;
   return (
     <section className={card} aria-label="Tax Filings" data-testid="tab-filings">
+      <ProviderLimitNote provider={provider} about="filings" />
       <p className="mb-3 flex flex-wrap gap-2 text-sm">
         <Badge tone="info">{c?.upcoming ?? 0} upcoming</Badge>
         <Badge tone="success">{c?.filed ?? 0} filed</Badge>
@@ -416,7 +452,9 @@ export function FilingsTab({ id }: { id: string }) {
           emptyText={
             list.isError
               ? 'We could not load the filings. Try again in a moment.'
-              : 'Filing records appear when the provider shares them.'
+              : provider === 'quickbooks_payroll'
+                ? 'No filing records are on file for this client.'
+                : 'Filing records appear when the provider shares them.'
           }
         />
       </div>
@@ -606,7 +644,7 @@ export function ReportsTab({ id }: { id: string }) {
           />
         </div>
       </section>
-      <YearEnd id={id} />
+      <YearEnd id={id} provider={ws.data?.provider?.key} />
       {adding ? <AddReportDialog id={id} onClose={() => setAdding(false)} /> : null}
       {publishing ? (
         <PublishReportDialog
@@ -715,9 +753,9 @@ function PublishReportDialog({
 }
 
 /** Year-End of the firm's current year (F06: its own calendar's, never the computer's). */
-function YearEnd({ id }: { id: string }) {
+function YearEnd({ id, provider }: { id: string; provider: string | undefined }) {
   const { today, failed } = useFirmDay();
-  if (today) return <YearEndOf id={id} year={Number(today.slice(0, 4))} />;
+  if (today) return <YearEndOf id={id} provider={provider} year={Number(today.slice(0, 4))} />;
   return (
     <section className={card} aria-label="Year-End" data-testid="year-end">
       <h2 className="mb-1 font-display text-lg font-bold text-heading">Year-End</h2>
@@ -726,7 +764,15 @@ function YearEnd({ id }: { id: string }) {
   );
 }
 
-function YearEndOf({ id, year }: { id: string; year: number }) {
+function YearEndOf({
+  id,
+  provider,
+  year,
+}: {
+  id: string;
+  provider: string | undefined;
+  year: number;
+}) {
   const ye = useApiQuery([...PAYROLL_KEY, 'year-end', id, year], () =>
     api.payroll.yearEnd(id, { taxYear: year }),
   );
@@ -739,6 +785,7 @@ function YearEndOf({ id, year }: { id: string; year: number }) {
   return (
     <section className={card} aria-label="Year-End" data-testid="year-end">
       <h2 className="mb-1 font-display text-lg font-bold text-heading">Year-End {year}</h2>
+      <ProviderLimitNote provider={provider} about="yearEnd" />
       {d ? (
         <p className="mb-3 text-sm text-muted">
           Status: {d.status.charAt(0) + d.status.slice(1).toLowerCase().replace('_', ' ')}
@@ -1380,7 +1427,11 @@ function RunComparisonCard({ id }: { id: string }) {
           <p className="mb-3 text-sm text-muted">
             {periodText(current.periodStart, current.periodEnd)} ({RUN_STATUS_LABEL[current.status]}
             ) against {periodText(previous.periodStart, previous.periodEnd)} (Completed). Check
-            these before the provider&apos;s final approval.
+            these before{' '}
+            {current.source === 'provider'
+              ? 'the run is approved here'
+              : "the provider's final approval"}
+            .
           </p>
           {flags.length ? (
             <ul className="flex flex-col gap-1 text-sm text-heading" data-testid="comparison-flags">

@@ -32,6 +32,61 @@ export function reviewText(row: Routed): string {
 const SELF = '__self';
 const NONE = '__none';
 
+/** A pick of the reviewer select as the routes take it. */
+export const routingOf = (
+  pick: string,
+): { reviewRouting: ReviewRouting; reviewerUserId: string | null } =>
+  pick === SELF
+    ? { reviewRouting: 'SELF', reviewerUserId: null }
+    : pick === NONE
+      ? { reviewRouting: 'NONE', reviewerUserId: null }
+      : { reviewRouting: 'ASSIGNED', reviewerUserId: pick };
+
+/**
+ * Review 3 (Flow-N3): "Who reviews it", the same choices as Choose Reviewer: the members who may
+ * review this client's work, and for an Owner or Admin self-review or no review.
+ */
+export function ReviewerSelect({
+  clientId,
+  value,
+  onChange,
+  error,
+}: {
+  clientId: string | undefined;
+  value: string;
+  onChange: (pick: string) => void;
+  error?: string;
+}) {
+  const { role } = useFirm();
+  const manager = role === 'OWNER' || role === 'ADMIN';
+  const team = useApiQuery([...BK_KEY, 'reviewers', clientId ?? ''], () =>
+    api.bookkeeping.reviewers(clientId),
+  );
+  const members = team.data?.items ?? [];
+  return (
+    <Select
+      label="Who reviews it"
+      value={value}
+      disabled={team.isPending || team.isError}
+      error={
+        team.isError ? 'The team could not be loaded, so the reviewer cannot be chosen.' : error
+      }
+      hint="The reviewer approves it or sends it back. Self-review and no review are for an Owner or Admin."
+      onChange={(e) => onChange(e.target.value)}
+      options={[
+        { value: '', label: 'Choose…' },
+        ...members.map((m) => ({ value: m.userId, label: m.name })),
+        ...(manager
+          ? [
+              { value: SELF, label: 'Self-review (I approve my own work)' },
+              { value: NONE, label: 'No review (approved when sent)' },
+            ]
+          : []),
+      ]}
+    />
+  );
+}
+
 /**
  * Choose Reviewer: a team member, or for an Owner or Admin self-review or no review. Staff work
  * is always reviewed by someone else, and the preparer is never their own reviewer (the API
@@ -87,13 +142,7 @@ export function ReviewerDialog({
             disabled={busy || !pick || pick === initial}
             onClick={async () => {
               setBusy(true);
-              await onSave(
-                pick === SELF
-                  ? { reviewRouting: 'SELF', reviewerUserId: null }
-                  : pick === NONE
-                    ? { reviewRouting: 'NONE', reviewerUserId: null }
-                    : { reviewRouting: 'ASSIGNED', reviewerUserId: pick },
-              );
+              await onSave(routingOf(pick));
               setBusy(false);
               onClose();
             }}

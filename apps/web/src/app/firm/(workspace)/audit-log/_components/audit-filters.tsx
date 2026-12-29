@@ -327,9 +327,11 @@ export function AuditLogFilters({
       ? { ...draft.client, name: view.clientName }
       : draft.client;
   const zone = timeZone ? ` · ${timeZone}` : '';
+  // The dates in force: typed ones say nothing until they are applied, or when they are refused.
+  const shown = draftOf(view, timeZone);
   const interval =
-    draft.from && draft.to
-      ? `Showing ${intervalText(draft.from, draft.to)}${zone}`
+    shown.from && shown.to
+      ? `Showing ${intervalText(shown.from, shown.to)}${zone}`
       : `Showing the last 30 days (the default view, not how long entries are kept)${zone}`;
   const pill = (on: boolean) =>
     `min-h-9 rounded-full border px-4 text-sm font-medium ${on ? 'border-action bg-action text-on-action' : 'border-border bg-surface text-text hover:bg-canvas'}`;

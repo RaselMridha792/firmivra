@@ -82,6 +82,9 @@ function activityIcon(item: NotificationItem): { glyph: ActivityGlyph; color: st
     case 'integration_request':
     case 'report_run':
       return { glyph: 'service', color: 'text-firm-text' };
+    // Compliance Review 3: a deadline's reminder from the firm.
+    case 'compliance_deadline':
+      return { glyph: 'service', color: 'text-firm-text' };
     // 'bookkeeping_client' (BK-CP3: a client's answer to its terms) is the firm's: never here.
     // R15: a client record (a client turned off their portal) is the firm's: never here.
     case 'client':

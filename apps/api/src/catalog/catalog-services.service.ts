@@ -538,6 +538,7 @@ export class CatalogServicesService {
         packageItems: {
           select: { package: { select: { id: true, name: true, status: true, archivedAt: true } } },
         },
+        scheduleDefault: { select: { serviceId: true } },
         _count: {
           select: {
             engagements: true,
@@ -556,6 +557,7 @@ export class CatalogServicesService {
             taskSeries: true,
             advisoryServices: true,
             linkedAddOns: true,
+            clientSchedules: true,
           },
         },
       },
@@ -596,7 +598,10 @@ export class CatalogServicesService {
       (rule) => !rule.archivedAt && serviceIdsInActions(rule.currentVersion?.actions).includes(id),
     );
     const automations = affectedAutomations.length;
-    const ever = Object.values(s._count).some((n) => n > 0) || s.packageItems.length > 0;
+    const ever =
+      Object.values(s._count).some((n) => n > 0) ||
+      s.packageItems.length > 0 ||
+      s.scheduleDefault !== null;
     const everInAutomation = rules.some((rule) =>
       serviceIdsInActions(rule.currentVersion?.actions).includes(id),
     );

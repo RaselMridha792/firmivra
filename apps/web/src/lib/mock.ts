@@ -179,7 +179,9 @@ export const MOCK_CALLS_KEY = 'fv-mock-calls';
  * ("leadPipeline.activity@slow") answers 1.5 s late, as one slow query on dev does, so a spec can
  * check a screen that refetches several queries at once (Leads R2 5). A name ending in "@busy"
  * ("servicesPricing.services@busy") answers 503 SERVICE_BUSY the first time in this page load, then
- * as usual: the API's busy moment (Services & Pricing live check, Dec 16). Reads the key on every
+ * as usual: the API's busy moment (Services & Pricing live check, Dec 16). A name ending in
+ * "@invalid" ("taskWork.create@invalid") answers 400 VALIDATION_FAILED naming `title`, as the API
+ * does for text it cannot store. Reads the key on every
  * call, so clearing it lets Try again succeed. Mock mode is off in production builds.
  */
 export function failable<T extends object>(module: string, client: T): T {
@@ -210,6 +212,17 @@ export function failable<T extends object>(module: string, client: T): T {
             throw new ApiRequestError(503, 'SERVICE_BUSY', 'The service is busy.', undefined, 5);
           });
         }
+        if (failing.includes(`${module}.${prop}@invalid`))
+          return Promise.reject(
+            new ApiRequestError(
+              400,
+              'VALIDATION_FAILED',
+              'The request is not valid',
+              undefined,
+              undefined,
+              [{ path: 'title', message: 'Remove the special characters' }],
+            ),
+          );
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         if (failing.includes(`${module}.${prop}@after`))
           return Promise.resolve(result).then(() => Promise.reject(failure()));

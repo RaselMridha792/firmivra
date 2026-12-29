@@ -1,6 +1,7 @@
-// Octavia's Bookkeeping Review 3 (Connected Reporting, Open Draft): an in-progress P&L has an
-// Open Draft button, so staff can change its figures and notes before sending it for review.
-// Figures entered in Firmivra are edited in the draft; ledger figures point to Transactions.
+// Octavia's Bookkeeping Review 3 (Connected Reporting, Open Draft): a report in progress has an
+// Open Draft button, so staff can check its figures and write notes before sending it for review.
+// Ledger figures point to Transactions; figures entered in Firmivra change on the period's page
+// (Flow-N1: the draft never writes back). Adjustments and evidence: nahid-bookkeeping-n1-draft.
 // Mock mode, as an Owner. Synthetic data only.
 import { expect, test, type Page } from '@playwright/test';
 
@@ -17,7 +18,7 @@ const reportsTab = async (page: Page) => {
 const inProgressPnl = (tab: import('@playwright/test').Locator) =>
   tab.getByRole('row').filter({ hasText: 'Profit & Loss' }).filter({ hasText: 'In Progress' });
 
-test('Open Draft: only an in-progress P&L offers it; notes save and Send for Review moves it on', async ({
+test('Open Draft: only a report in progress offers it; notes save and Send for Review moves it on', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -27,12 +28,6 @@ test('Open Draft: only an in-progress P&L offers it; notes save and Send for Rev
   // Not on a report in another state or of another type.
   const others = tab.getByRole('row').filter({ hasNotText: 'In Progress' });
   await expect(others.getByRole('button', { name: 'Open Draft' })).toHaveCount(0);
-  await expect(
-    tab
-      .getByRole('row')
-      .filter({ hasText: 'Balance Sheet' })
-      .getByRole('button', { name: 'Open Draft' }),
-  ).toHaveCount(0);
 
   await row.getByRole('button', { name: 'Open Draft' }).click();
   const draft = page.getByRole('dialog', { name: 'Profit & Loss: Draft' });
@@ -64,7 +59,7 @@ test('Open Draft: only an in-progress P&L offers it; notes save and Send for Rev
   await expect(inProgressPnl(tab)).toHaveCount(0);
 });
 
-test('Open Draft: figures entered in Firmivra are changed in the draft and its totals follow', async ({
+test("Open Draft: figures entered in Firmivra are changed on the period's page, not in the draft", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -77,29 +72,16 @@ test('Open Draft: figures entered in Firmivra are changed in the draft and its t
   const tab = page.getByTestId('reports-tab');
   await inProgressPnl(tab).first().getByRole('button', { name: 'Open Draft' }).click();
   const draft = page.getByRole('dialog', { name: 'Profit & Loss: Draft' });
-  await expect(draft.getByTestId('draft-figures')).toBeVisible();
-
-  const income = draft.getByLabel('Total income ($)');
-  const expenses = draft.getByLabel('Total expenses ($)');
-  const save = draft.getByRole('button', { name: 'Save Draft' });
-  await income.fill('1000');
-  await expenses.fill('');
-  await expect(draft.getByText('Enter income and expenses together.')).toBeVisible();
-  await expect(save).toBeDisabled();
-  await expect(draft.getByRole('button', { name: 'Send for Review' })).toBeDisabled();
-  await expenses.fill('abc');
-  await expect(draft.getByText('Enter amounts in dollars, for example 1250.00.')).toBeVisible();
-  await expenses.fill('350');
-  await save.click();
-  await expect(draft.getByTestId('draft-saved')).toBeVisible();
-  await expect(draft.getByTestId('report-totals')).toContainText('Net income $650');
-  await expect(draft.getByTestId('figures-notes')).toContainText('Made in Firmivra');
-  await expect(income).toHaveValue('1000.00');
-
-  // A second change recalculates again.
-  await expenses.fill('400');
-  await save.click();
-  await expect(draft.getByTestId('report-totals')).toContainText('Net income $600');
+  const manual = draft.getByTestId('draft-manual');
+  await expect(manual).toContainText('entered for the period');
+  await expect(manual.getByRole('link', { name: "the period's page" })).toHaveAttribute(
+    'href',
+    /^\/bookkeeping\/periods\//,
+  );
+  // No figure fields and no adjustments: the period's figures are the source.
+  await expect(draft.getByLabel('Total income ($)')).toHaveCount(0);
+  await expect(draft.getByRole('heading', { name: 'Adjustments' })).toHaveCount(0);
+  await expect(draft.getByTestId('draft-scope')).toContainText('Figures entered for the period');
   await page.screenshot({ path: test.info().outputPath('open-draft-entered-1440.png') });
 });
 

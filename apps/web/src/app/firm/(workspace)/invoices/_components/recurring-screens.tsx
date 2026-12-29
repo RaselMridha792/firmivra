@@ -421,6 +421,17 @@ export function RecurringDetailScreen({ id }: { id: string }) {
           Service &amp; Billing. Invoices already made are not changed.
         </p>
       ) : null}
+      {d.taxRateRemoved && (d.status === 'ACTIVE' || d.status === 'PAUSED') ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-tax-removed"
+        >
+          The tax rate of this recurring invoice was removed. Each new invoice is made as a draft
+          without tax, for you to add a current rate and send. To bill automatically again, end this
+          one and start a new one with a current rate.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <Badge tone={RECURRING_TONE[d.status]}>{RECURRING_LABEL[d.status]}</Badge>
         {menu.map((m) => (

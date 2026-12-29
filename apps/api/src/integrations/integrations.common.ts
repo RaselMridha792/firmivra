@@ -156,6 +156,14 @@ const REASONS: Record<
     nextStep: 'Open Sync History to see which run failed and why, then choose Sync Now.',
     action: 'VIEW_HISTORY',
   },
+  company_not_matched: {
+    issue: 'SYNC_FAILED',
+    message: 'This company is not matched to one payroll client',
+    impact: 'Nothing was imported, so no company’s payroll reached another client.',
+    nextStep:
+      'Open the payroll client this company belongs to and choose Sync Completed Payroll there.',
+    action: 'VIEW_HISTORY',
+  },
   provider_outage: {
     issue: 'PROVIDER_OUTAGE',
     message: 'The provider is unavailable',
