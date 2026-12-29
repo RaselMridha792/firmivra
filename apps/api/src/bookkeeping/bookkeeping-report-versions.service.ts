@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type { z } from 'zod';
 import type {
+  SaveBookkeepingCustomDefinitionRequest,
   AddBookkeepingAdjustmentRequest,
   AddBookkeepingEvidenceRequest,
   BookkeepingReportDraft,
@@ -21,6 +22,7 @@ import {
   reachEngagement,
 } from './bookkeeping.mappers.js';
 import { adjustmentLines, dollars, draftReason, withoutAdjustmentSource } from './report-draft.js';
+import { customDefinitionOf, customFigures } from './report-custom.js';
 import {
   csvCell,
   errors,
@@ -79,6 +81,7 @@ export class BookkeepingReportVersionsService {
         basis: true,
         periodLabel: true,
         customName: true,
+        customDefinition: true,
         status: true,
         preparerNote: true,
         period: { select: { id: true, periodStart: true, periodEnd: true, status: true } },
@@ -111,7 +114,13 @@ export class BookkeepingReportVersionsService {
     const period = r.period
       ? { start: isoDay(r.period.periodStart), end: isoDay(r.period.periodEnd) }
       : null;
-    if (!(FIGURE_REPORT_TYPES as readonly string[]).includes(r.reportType)) {
+    // Flow-N11: a Custom report is worked out from its definition, once it has one.
+    const custom = r.reportType === 'CUSTOM' ? customDefinitionOf(r.customDefinition) : null;
+    if (
+      r.reportType === 'CUSTOM'
+        ? !custom
+        : !(FIGURE_REPORT_TYPES as readonly string[]).includes(r.reportType)
+    ) {
       return { reason: 'type', period };
     }
     // Rasel (Nov 10): the Quarterly Review and Year to Date Summary, by their period or label.
@@ -151,6 +160,28 @@ export class BookkeepingReportVersionsService {
     );
     lines.push(...extra);
     const basis = r.basis === 'ACCRUAL' ? 'ACCRUAL' : 'CASH';
+    if (custom) {
+      const [accounts, categories] = await Promise.all([
+        tx.bookkeepingAccount.findMany({
+          where: { ...scope, id: { in: custom.filters.accountIds } },
+          select: { name: true },
+          orderBy: { name: 'asc' },
+        }),
+        tx.bookkeepingCategory.findMany({
+          where: { ...scope, id: { in: custom.filters.categoryIds } },
+          select: { name: true },
+          orderBy: { name: 'asc' },
+        }),
+      ]);
+      return {
+        figures: customFigures(custom, r.basis, lines, {
+          accounts: accounts.map((a) => a.name),
+          categories: categories.map((c) => c.name),
+        }),
+        period: range,
+        missing: [],
+      };
+    }
     // Review 2 (RP03): a P&L (and a summary's) comes from the one source staff chose for this
     // client: the ledger (synced from the accounting software) or the figures entered per period.
     const pnl = summary || r.reportType === 'PROFIT_LOSS';
@@ -300,7 +331,7 @@ export class BookkeepingReportVersionsService {
       supported: false,
       reason:
         out.reason === 'type'
-          ? 'Figures for custom reports are not worked out yet.'
+          ? 'Set up this custom report first: choose its sections and filters in Edit Custom Report.'
           : out.reason === 'source'
             ? "Choose where this client's P&L comes from first, in the client's Settings: the connected accounting software (QuickBooks...) or figures entered in Firmivra from what the client provides. The two are never added together."
             : out.reason === 'figures'
@@ -521,6 +552,81 @@ export class BookkeepingReportVersionsService {
       );
       return this.draftIn(tx, businessId, actor, id);
     });
+  }
+
+  // ---------- Review 3 (Flow-N11: a Custom report's definition) ----------
+
+  /**
+   * PUT .../definition: a Custom report's title, sections, filters and notes, before it goes for
+   * review. Answers the preview worked out from the saved definition (generating stores it as a
+   * new version).
+   */
+  async saveDefinition(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    body: z.output<typeof SaveBookkeepingCustomDefinitionRequest>,
+  ): Promise<BookkeepingReportPreview> {
+    await inFirm(this.database, businessId, async (tx) => {
+      const profile = await this.lockOf(tx, businessId, actor, id);
+      const r = await this.report(tx, businessId, actor, id);
+      if (r.reportType !== 'CUSTOM') throw errors.notCustom();
+      if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+        throw errors.reportState('A custom report is set up only before it goes for review');
+      // The named records first: another firm's (or no) account or category is 404.
+      const ids = { accounts: body.filters.accountIds, categories: body.filters.categoryIds };
+      const [accounts, categories] = await Promise.all([
+        tx.bookkeepingAccount.findMany({
+          where: { businessId, id: { in: ids.accounts } },
+          select: { engagementId: true },
+        }),
+        tx.bookkeepingCategory.findMany({
+          where: { businessId, id: { in: ids.categories } },
+          select: { engagementId: true },
+        }),
+      ]);
+      if (accounts.length !== ids.accounts.length || categories.length !== ids.categories.length)
+        throw errors.notFound();
+      if (accounts.some((a) => a.engagementId !== r.engagementId))
+        throw errors.notThisClients('account');
+      if (categories.some((c) => c.engagementId !== r.engagementId))
+        throw errors.notThisClients('category');
+      const name = body.name.trim();
+      const taken = await tx.bookkeepingReport.count({
+        where: {
+          businessId,
+          engagementId: r.engagementId,
+          reportType: 'CUSTOM',
+          customName: name,
+          periodLabel: r.periodLabel,
+          id: { not: r.id },
+        },
+      });
+      if (taken)
+        throw errors.duplicate(
+          'This client already has a custom report of that title for the period',
+        );
+      const definition = {
+        sections: body.sections,
+        filters: { accountIds: ids.accounts, categoryIds: ids.categories },
+        notes: body.notes?.trim() || null,
+      };
+      await tx.bookkeepingReport.update({
+        where: { id: r.id },
+        data: { customName: name, customDefinition: definition },
+      });
+      await this.changed(
+        tx,
+        businessId,
+        actor,
+        profile,
+        { ...r, customName: name },
+        'definition_saved',
+        r.id,
+        `set up with ${body.sections.length} section${body.sections.length === 1 ? '' : 's'}`,
+      );
+    });
+    return this.preview(businessId, actor, id);
   }
 
   /** POST .../evidence: one of the client's documents supports the report. */

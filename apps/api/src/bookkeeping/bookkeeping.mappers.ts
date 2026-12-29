@@ -11,6 +11,7 @@ import type {
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { lockClient } from '../workspaces/common.js';
+import { customDefinitionOf } from './report-custom.js';
 import { day, errors, providerLabel, REPORT_NAMES, syncStatusOf } from './bookkeeping.shared.js';
 
 export type BookkeepingActor = ClientsActor;
@@ -195,6 +196,7 @@ export const reportSelect = {
   periodId: true,
   reportType: true,
   customName: true,
+  customDefinition: true,
   periodLabel: true,
   basis: true,
   dueOn: true,
@@ -267,6 +269,7 @@ export function toReport(
     reportType: r.reportType,
     name: r.customName ?? REPORT_NAMES[r.reportType],
     customName: r.customName,
+    customDefinition: customDefinitionOf(r.customDefinition),
     periodLabel: r.periodLabel,
     basis: r.basis,
     dueOn: due,

@@ -59,7 +59,7 @@ export const BookkeepingReportDraft = z.object({
   editable: z.boolean(),
   /** Whether adjustments apply: figures from the ledger (not a P&L from entered figures). */
   adjustable: z.boolean(),
-  /** Why there are no figures (a type not worked out yet, no period, no P&L source). */
+  /** Why there are no figures (a Custom report not set up yet, no period, no P&L source). */
   reason: z.string().nullable(),
   period: z.object({ start: z.iso.date(), end: z.iso.date() }).nullable(),
   /** The source figures, as they are now. */

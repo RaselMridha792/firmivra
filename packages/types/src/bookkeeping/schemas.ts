@@ -113,6 +113,8 @@ export const BookkeepingErrorCode = z.enum([
   'PROVIDER_SETUP_PENDING',
   // Review 3 (Flow-N10): a draft with no figures, or a P&L from entered figures.
   'NOT_ADJUSTABLE',
+  // Review 3 (Flow-N11): a definition sent for a report that is not a Custom one.
+  'NOT_CUSTOM',
 ]);
 export type BookkeepingErrorCode = z.infer<typeof BookkeepingErrorCode>;
 
@@ -524,6 +526,70 @@ export const BookkeepingPeriodSummary = z.object({
 });
 export type BookkeepingPeriodSummary = z.infer<typeof BookkeepingPeriodSummary>;
 
+/**
+ * Review 3 (Flow-N11, option B, approved by Rasel Dec 17): what a Custom report shows, from the
+ * client's ledger lines for its period.
+ * - INCOME, COST_OF_GOODS, EXPENSES: the P&L's sections (each with its total);
+ * - BY_CATEGORY: every line by category (Transaction Detail);
+ * - BY_ACCOUNT: money in and out per bank or card account;
+ * - UNCATEGORIZED: the lines still waiting for a category.
+ */
+export const BookkeepingCustomSection = z.enum([
+  'INCOME',
+  'COST_OF_GOODS',
+  'EXPENSES',
+  'BY_CATEGORY',
+  'BY_ACCOUNT',
+  'UNCATEGORIZED',
+]);
+export type BookkeepingCustomSection = z.infer<typeof BookkeepingCustomSection>;
+
+/**
+ * A Custom report's definition: its sections in order, filters (no ids = every account or
+ * category) and notes printed with the figures. Saved on the report; generating stores a new
+ * version from it.
+ */
+export const BookkeepingCustomDefinition = z.object({
+  sections: z
+    .array(BookkeepingCustomSection)
+    .min(1, 'Choose at least one section')
+    .refine((s) => new Set(s).size === s.length, 'Choose each section once'),
+  filters: z.object({
+    accountIds: z.array(z.uuid()).max(50).default([]),
+    categoryIds: z.array(z.uuid()).max(200).default([]),
+  }),
+  notes: z.string().nullable().default(null),
+});
+export type BookkeepingCustomDefinition = z.infer<typeof BookkeepingCustomDefinition>;
+
+/**
+ * PUT /business/bookkeeping/reports/{id}/definition (Flow-N11): a Custom report's title, sections,
+ * filters and notes. Only a Custom report, and only before it goes for review (409 REPORT_STATE in
+ * review, approved or delivered; 409 NOT_CUSTOM for another type). Every account and category is
+ * the report's client's (404 when not this firm's, 409 NOT_THIS_CLIENTS for another client's);
+ * 409 DUPLICATE when the client already has a Custom report of that title for the period.
+ */
+export const SaveBookkeepingCustomDefinitionRequest = z.strictObject({
+  name: text(120, 'one', 'Enter a title'),
+  sections: BookkeepingCustomDefinition.shape.sections,
+  filters: z.strictObject({
+    accountIds: z
+      .array(z.uuid())
+      .max(50)
+      .refine((a) => new Set(a).size === a.length, 'Choose each account once')
+      .default([]),
+    categoryIds: z
+      .array(z.uuid())
+      .max(200)
+      .refine((a) => new Set(a).size === a.length, 'Choose each category once')
+      .default([]),
+  }),
+  notes: optionalText(2000, 'many'),
+});
+export type SaveBookkeepingCustomDefinitionRequest = z.input<
+  typeof SaveBookkeepingCustomDefinitionRequest
+>;
+
 export const BookkeepingReportRow = z.object({
   id: z.uuid(),
   bookkeepingClientId: z.uuid(),
@@ -555,6 +621,8 @@ export const BookkeepingReportRow = z.object({
     .object({ by: MemberRef.nullable(), at: DateTime, reason: z.string() })
     .nullable()
     .default(null),
+  /** Review 3 (Flow-N11): a Custom report's definition; null for other types or before setup. */
+  customDefinition: BookkeepingCustomDefinition.nullable().default(null),
   deliveredAt: DateTime.nullable(),
   deliveredBy: MemberRef.nullable(),
   /** The published engagement report the client sees. */

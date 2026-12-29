@@ -3632,7 +3632,7 @@ describe('report figures and versions (BK-RPT part 1)', () => {
       'NOT_FOUND',
     );
 
-    // A type not worked out yet, and a report with no period, say so.
+    // A Custom report not set up yet (Flow-N11), and a report with no period, say so.
     const bs = await mkReport(bk, {
       reportType: 'CUSTOM',
       customName: 'Fake custom report',
@@ -5544,5 +5544,215 @@ describe('report draft, adjustments and evidence (Review 3 Flow-N1, Flow-N10)', 
       'NOT_ADJUSTABLE',
     );
     await ledgerPnl(bk);
+  });
+});
+
+describe('custom report definition (Review 3 Flow-N11)', () => {
+  it('sets up a Custom report (title, sections, filters, notes), works it out and versions it', async () => {
+    const bk = await bkFor(clients.assigned);
+    const ws = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${bk}`, people.ownerA),
+    );
+    const A = { businessId: ids.firmA, engagementId: ws.engagementId };
+    const tag = randomUUID().slice(0, 6);
+    const p = await mkPeriod(bk);
+    const checking = await mkAccount(bk, { name: `Fake custom checking ${tag}` });
+    const card = await mkAccount(bk, { name: `Fake custom card ${tag}`, type: 'CREDIT_CARD' });
+    const category = (name: string, type: 'INCOME' | 'EXPENSE', engagementId = A.engagementId) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingCategory.create({
+          data: { businessId: ids.firmA, engagementId, name: `${name} ${tag}`, type },
+          select: { id: true },
+        }),
+      ).then((c) => c.id);
+    const fees = await category('Fake Custom Fees', 'INCOME');
+    const rent = await category('Fake Custom Rent', 'EXPENSE');
+    const line = (
+      accountId: string,
+      cents: number,
+      direction: 'DEBIT' | 'CREDIT',
+      categoryId: string | null,
+    ) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingTransaction.create({
+          data: {
+            ...A,
+            accountId,
+            transactionDate: new Date(`${p.periodStart}T00:00:00.000Z`),
+            description: 'Fake custom line',
+            amountCents: cents,
+            direction,
+            status: categoryId ? 'CATEGORIZED' : 'UNCATEGORIZED',
+            source: 'MANUAL',
+            categoryId,
+          },
+        }),
+      );
+    await line(checking.id, 50_000, 'CREDIT', fees);
+    await line(checking.id, 20_000, 'DEBIT', rent);
+    await line(card.id, 7_000, 'DEBIT', rent);
+    await line(checking.id, 1_500, 'DEBIT', null);
+
+    const r = await mkReport(bk, {
+      reportType: 'CUSTOM',
+      customName: `Fake custom ${tag}`,
+      periodId: p.id,
+    });
+    expect(r.customDefinition).toBeNull();
+    // Not set up yet: no figures, and it says how to set it up.
+    const before = exact(
+      BookkeepingReportPreview,
+      await call('get', `/reports/${r.id}/preview`, people.staffA),
+    );
+    expect(before.supported).toBe(false);
+    expect(before.reason).toMatch(/^Set up this custom report first/);
+
+    const body = {
+      name: `Fake checking review ${tag}`,
+      sections: ['INCOME', 'EXPENSES', 'BY_ACCOUNT', 'UNCATEGORIZED'],
+      filters: { accountIds: [checking.id], categoryIds: [] },
+      notes: 'Fake: checking only, for the lender.',
+    };
+    // Validation.
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, { ...body, sections: [] }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        sections: ['INCOME', 'INCOME'],
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, { ...body, name: ' ' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // An unknown id is 404; another client's category is 409.
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        filters: { accountIds: [randomUUID()], categoryIds: [] },
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    const otherWs = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${await bkFor(clients.ledger)}`, people.ownerA),
+    );
+    const theirs = await category('Fake Custom Theirs', 'EXPENSE', otherWs.engagementId);
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        filters: { accountIds: [], categoryIds: [theirs] },
+      }),
+      409,
+      'NOT_THIS_CLIENTS',
+    );
+    // Only a Custom report.
+    const pnl = await mkReport(bk, { reportType: 'PROFIT_LOSS', periodId: p.id });
+    expectError(
+      await call('put', `/reports/${pnl.id}/definition`, people.staffA, body),
+      409,
+      'NOT_CUSTOM',
+    );
+    // Another firm's report is 404.
+    expect(
+      (await call('put', `/reports/${r.id}/definition`, people.ownerB, body, ids.firmB)).status,
+    ).toBe(404);
+
+    // Saved: the preview is worked out from it, checking only.
+    const saved = exact(
+      BookkeepingReportPreview,
+      await call('put', `/reports/${r.id}/definition`, people.staffA, body),
+    );
+    expect(saved.supported).toBe(true);
+    const f = saved.figures!;
+    expect(f.type).toBe('CUSTOM');
+    expect(f.sections.map((s) => s.title)).toEqual([
+      'Income',
+      'Expenses',
+      'By account',
+      'Uncategorized',
+    ]);
+    expect(f.totals).toMatchObject({ incomeCents: 50_000, expensesCents: 20_000 });
+    expect(f.totals).not.toHaveProperty('netIncomeCents');
+    expect(f.sections[2]!.rows).toEqual([
+      {
+        label: `Fake custom checking ${tag}`,
+        amountCents: 50_000 - 20_000 - 1_500,
+        count: 3,
+        source: { accountId: checking.id },
+      },
+    ]);
+    expect(f.sections[3]!.totalCents).toBe(-1_500);
+    expect(f.notes).toEqual([
+      `Only these accounts: Fake custom checking ${tag}.`,
+      'Fake: checking only, for the lender.',
+    ]);
+    const row = exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staffA));
+    expect(row.name).toBe(`Fake checking review ${tag}`);
+    expect(row.customDefinition).toEqual({
+      sections: body.sections,
+      filters: body.filters,
+      notes: body.notes,
+    });
+
+    // A category filter: rent only, on every account; net income needs all three P&L sections.
+    const rentOnly = exact(
+      BookkeepingReportPreview,
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        sections: ['INCOME', 'COST_OF_GOODS', 'EXPENSES'],
+        filters: { accountIds: [], categoryIds: [rent] },
+        notes: null,
+      }),
+    ).figures!;
+    expect(rentOnly.totals).toMatchObject({
+      incomeCents: 0,
+      expensesCents: 27_000,
+      netIncomeCents: -27_000,
+    });
+    expect(rentOnly.notes).toEqual([`Only these categories: Fake Custom Rent ${tag}.`]);
+
+    // The same title as another Custom report of the client for the period is refused.
+    const twin = await mkReport(bk, {
+      reportType: 'CUSTOM',
+      customName: `Fake twin ${tag}`,
+      periodLabel: r.periodLabel,
+      periodId: p.id,
+    });
+    expectError(
+      await call('put', `/reports/${twin.id}/definition`, people.staffA, body),
+      409,
+      'DUPLICATE',
+    );
+
+    // Recalculating stores a new version from the definition.
+    await call('put', `/reports/${r.id}/definition`, people.staffA, body);
+    await call('post', `/reports/${r.id}/start`, people.staffA, {});
+    const v = exact(
+      BookkeepingReportVersionRow,
+      await call('post', `/reports/${r.id}/generate`, people.staffA, {}),
+    );
+    expect(v.figures.type).toBe('CUSTOM');
+    expect(v.figures.totals).toMatchObject({ incomeCents: 50_000, expensesCents: 20_000 });
+
+    // Fixed once it goes for review.
+    await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, body),
+      409,
+      'REPORT_STATE',
+    );
+    expect(await auditActions(r.id)).toEqual(
+      expect.arrayContaining(['bookkeeping.report.definition_saved']),
+    );
   });
 });

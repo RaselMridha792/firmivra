@@ -62,7 +62,7 @@ export const dollars = (cents: number) =>
 /** Why a report has no figures, in the words the preview uses. */
 export function draftReason(reason: 'type' | 'period' | 'source' | 'figures'): string {
   return reason === 'type'
-    ? 'Figures for custom reports are not worked out yet.'
+    ? 'Set up this custom report first: choose its sections and filters in Edit Custom Report.'
     : reason === 'source'
       ? "Choose where this client's P&L comes from first, in the client's Settings: the connected accounting software (QuickBooks...) or figures entered in Firmivra from what the client provides. The two are never added together."
       : reason === 'figures'

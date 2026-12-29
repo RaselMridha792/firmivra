@@ -213,7 +213,8 @@ export const BK_ERRORS: Record<string, string> = {
   // Review 3 (Flow-N4).
   REVIEWER_IS_PREPARER: 'Choose a reviewer other than the person who prepared it.',
   // BK-RPT.
-  REPORT_NOT_SUPPORTED: 'Figures for this report type are not worked out yet.',
+  REPORT_NOT_SUPPORTED:
+    'Set up this custom report first: choose its sections and filters in Edit Custom Report.',
   NO_PERIOD: 'Set the bookkeeping period this report covers first.',
   // Review 2 (RP03).
   PNL_SOURCE_NOT_SET:

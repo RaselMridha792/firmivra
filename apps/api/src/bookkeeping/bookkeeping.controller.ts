@@ -17,6 +17,7 @@ import {
   AddBookkeepingAccountRequest,
   AddBookkeepingAdjustmentRequest,
   AddBookkeepingEvidenceRequest,
+  SaveBookkeepingCustomDefinitionRequest,
   BookkeepingAdjustmentId,
   BookkeepingEvidenceId,
   type BookkeepingReportDraft,
@@ -975,6 +976,18 @@ export class BookkeepingController {
     @Param('evidenceId', pipe(BookkeepingEvidenceId)) evidenceId: string,
   ): Promise<BookkeepingReportDraft> {
     return this.versions.removeEvidence(tenant.businessId, actorOf(auth, tenant), id, evidenceId);
+  }
+
+  // Review 3 (Flow-N11): a Custom report's title, sections, filters and notes.
+  @Put('reports/:id/definition')
+  saveReportDefinition(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(SaveBookkeepingCustomDefinitionRequest))
+    body: z.output<typeof SaveBookkeepingCustomDefinitionRequest>,
+  ): Promise<BookkeepingReportPreview> {
+    return this.versions.saveDefinition(tenant.businessId, actorOf(auth, tenant), id, body);
   }
 
   @Post('reports/:id/generate')

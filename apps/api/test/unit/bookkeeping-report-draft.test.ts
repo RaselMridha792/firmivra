@@ -127,7 +127,7 @@ describe('dollars and draftReason', () => {
   });
 
   it('says why a report has no figures', () => {
-    expect(draftReason('type')).toBe('Figures for custom reports are not worked out yet.');
+    expect(draftReason('type')).toMatch(/^Set up this custom report first/);
     expect(draftReason('period')).toMatch(/^Set the bookkeeping period/);
     expect(draftReason('source')).toMatch(/^Choose where this client's P&L comes from/);
     expect(draftReason('figures')).toMatch(/^Enter the period's income and expenses first/);

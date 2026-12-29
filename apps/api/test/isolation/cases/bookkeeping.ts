@@ -4,6 +4,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CaseModule, RecordDef } from '../world.js';
 
+/** A body id the suite replaces with the case's record (bodyIds). */
+const ISO_PLACEHOLDER = randomUUID();
+
 const BASE = '/api/v1/business/bookkeeping';
 
 /** Each period needs its own dates: a client has one period per start and end. */
@@ -359,6 +362,25 @@ export const records: CaseModule['records'] = {
   },
   bookkeepingReport: report('NOT_STARTED'),
   bookkeepingReportStarted: report('IN_PROGRESS'),
+  /** Review 3 (Flow-N11): client X's Custom report, not set up yet. */
+  bookkeepingCustomReport: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      reports += 1;
+      await get('bookkeepingClient');
+      return (
+        await tx.bookkeepingReport.create({
+          data: {
+            businessId,
+            engagementId: await get('workspace'),
+            reportType: 'CUSTOM',
+            customName: `Fake custom report ${reports}`,
+            periodLabel: `Fake report period ${reports}`,
+          },
+        })
+      ).id;
+    },
+  },
   bookkeepingReportReview: report('IN_REVIEW'),
   bookkeepingReportApproved: report('APPROVED'),
   /** A report published for client X on their Bookkeeping workspace, to deliver against. */
@@ -593,6 +615,19 @@ export const cases: CaseModule['cases'] = {
       documentId: 'bookkeepingReceipt',
     },
     expect: 409,
+  },
+  // Review 3 (Flow-N11): a Custom report's definition, filtered to client X's account and category.
+  [`PUT ${BASE}/reports/:id/definition`]: {
+    params: { id: 'bookkeepingCustomReport' },
+    body: {
+      name: 'Fake custom title',
+      sections: ['INCOME', 'BY_ACCOUNT'],
+      filters: { accountIds: [ISO_PLACEHOLDER], categoryIds: [ISO_PLACEHOLDER] },
+    },
+    bodyIds: {
+      'filters.accountIds': 'bookkeepingAccount',
+      'filters.categoryIds': 'bookkeepingTxnCategory',
+    },
   },
   [`POST ${BASE}/reports/:id/adjustments/:adjustmentId/void`]: {
     params: { id: 'bookkeepingReportStarted', adjustmentId: 'bookkeepingAdjustment' },

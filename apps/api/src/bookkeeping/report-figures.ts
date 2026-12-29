@@ -71,7 +71,8 @@ export interface FigureSection {
   totalCents: number;
 }
 export interface ReportFigures {
-  type: FigureReportType;
+  /** Review 3 (Flow-N11): CUSTOM is worked out by report-custom.ts from its definition. */
+  type: FigureReportType | 'CUSTOM';
   basis: 'CASH';
   /** Said when the report asked for accrual: these figures are the cash basis. */
   basisNote: string | null;

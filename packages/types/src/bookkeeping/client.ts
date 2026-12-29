@@ -48,6 +48,7 @@ import {
   DeliverBookkeepingReportRequest,
   LogBookkeepingActivityRequest,
   SaveBookkeepingSettingsRequest,
+  SaveBookkeepingCustomDefinitionRequest,
   UpdateBookkeepingAccountRequest,
   UpdateBookkeepingClientRequest,
   UpdateBookkeepingCloseItemRequest,
@@ -549,6 +550,18 @@ export function createBookkeepingClient(request: ApiRequest) {
         `${report(reportId)}/evidence/${parseInput(BookkeepingEvidenceId, evidenceId)}`,
         { method: 'DELETE' },
       ),
+    /**
+     * Review 3 (Flow-N11): a Custom report's title, sections, filters and notes; answers the
+     * preview from the saved definition.
+     */
+    saveReportDefinition: async (
+      reportId: string,
+      body: SaveBookkeepingCustomDefinitionRequest,
+    ): Promise<BookkeepingReportPreview> =>
+      request(BookkeepingReportPreview, `${report(reportId)}/definition`, {
+        method: 'PUT',
+        body: parseInput(SaveBookkeepingCustomDefinitionRequest, body),
+      }),
     /** BK-RPT: a new immutable version of the report's figures. 409 REPORT_NOT_SUPPORTED, NO_PERIOD. */
     generateReport: async (reportId: string): Promise<BookkeepingReportVersionRow> =>
       request(BookkeepingReportVersionRow, `${report(reportId)}/generate`, {

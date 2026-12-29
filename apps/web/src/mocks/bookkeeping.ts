@@ -29,6 +29,8 @@ import {
   BookkeepingReopenRequest,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SaveBookkeepingCustomDefinitionRequest,
+  type BookkeepingCustomDefinition,
   AddBookkeepingAdjustmentRequest,
   AddBookkeepingEvidenceRequest,
   type BookkeepingReportAdjustment,
@@ -374,6 +376,9 @@ const mockMissingStatements = (type: string) => (type === 'BALANCE_SHEET' ? ['Bu
 /** Review 2 (RP03): the reports that read the P&L, and what they say before its source is set. */
 const pnlType = (t: string) =>
   t === 'PROFIT_LOSS' || t === 'QUARTERLY_REVIEW' || t === 'YEAR_TO_DATE_SUMMARY';
+/** Review 3 (Flow-N11): a Custom report before its sections are chosen, as the API says. */
+const CUSTOM_SETUP_REASON =
+  'Set up this custom report first: choose its sections and filters in Edit Custom Report.';
 const PNL_SOURCE_REASON =
   "Choose where this client's P&L comes from first, in the client's Settings: the connected accounting software (QuickBooks...) or figures entered in Firmivra from what the client provides. The two are never added together.";
 /** Review 2 (RP03): a P&L entered in Firmivra is its period's income and expenses, as the API makes it. */
@@ -418,6 +423,82 @@ function enteredPnl(
 const ENTER_FIGURES_REASON =
   "Enter the period's income and expenses first: this client's P&L is made in Firmivra from the figures the client provides, so there is nothing to show yet.";
 /** Synthetic figures for the types BK-RPT works out; null for the rest. */
+/**
+ * Review 3 (Flow-N11): a Custom report's figures from its definition, as the API works them out:
+ * the P&L's sections and the lines by category (a category filter keeps only its rows), money in
+ * and out per chosen account, and the definition's notes.
+ */
+function mockCustomFigures(
+  def: BookkeepingCustomDefinition,
+  accounts: readonly BookkeepingAccount[],
+): BookkeepingReportFigures {
+  const pnl = mockFigures('PROFIT_LOSS')!;
+  const detail = mockFigures('TRANSACTION_DETAIL')!;
+  const cats = new Set(def.filters.categoryIds);
+  const keep = (s: BookkeepingReportFigures['sections'][number]) => {
+    const rows = cats.size
+      ? s.rows.filter((r) => r.source?.categoryId && cats.has(r.source.categoryId))
+      : s.rows;
+    return { ...s, rows, totalCents: rows.reduce((n, r) => n + (r.amountCents ?? 0), 0) };
+  };
+  const [income, cogs, expenses] = pnl.sections.map(keep) as [
+    BookkeepingReportFigures['sections'][number],
+    BookkeepingReportFigures['sections'][number],
+    BookkeepingReportFigures['sections'][number],
+  ];
+  const chosen = def.filters.accountIds.length
+    ? accounts.filter((a) => def.filters.accountIds.includes(a.id))
+    : accounts.filter((a) => !a.archived);
+  const net = income.totalCents - cogs.totalCents - expenses.totalCents;
+  const byAccount = {
+    title: 'By account',
+    rows: chosen.map((a, i) => ({
+      label: a.name,
+      amountCents: i === 0 ? net : 0,
+      count: i === 0 ? 12 : 0,
+      source: { accountId: a.id },
+    })),
+    totalCents: chosen.length ? net : 0,
+  };
+  const byKey = {
+    INCOME: income,
+    COST_OF_GOODS: cogs,
+    EXPENSES: expenses,
+    BY_CATEGORY: keep(detail.sections[0]!),
+    BY_ACCOUNT: byAccount,
+    UNCATEGORIZED: cats.size
+      ? { title: 'Uncategorized', rows: [], totalCents: 0 }
+      : mockFigures('UNCATEGORIZED')!.sections[0]!,
+  } as const;
+  const totals: Record<string, number> = {};
+  if (def.sections.includes('INCOME')) totals['incomeCents'] = income.totalCents;
+  if (def.sections.includes('COST_OF_GOODS')) totals['costOfGoodsCents'] = cogs.totalCents;
+  if (def.sections.includes('EXPENSES')) totals['expensesCents'] = expenses.totalCents;
+  if (['INCOME', 'COST_OF_GOODS', 'EXPENSES'].every((k) => def.sections.includes(k as never)))
+    totals['netIncomeCents'] = net;
+  const names = LEDGER_CATEGORIES.flatMap((c, i) =>
+    cats.has(uid('b960', i + 1)) ? [c[0] as string] : [],
+  ).sort();
+  return {
+    ...pnl,
+    type: 'CUSTOM',
+    notes: [
+      ...(def.filters.accountIds.length
+        ? [
+            `Only these accounts: ${chosen
+              .map((a) => a.name)
+              .sort()
+              .join(', ')}.`,
+          ]
+        : []),
+      ...(names.length ? [`Only these categories: ${names.join(', ')}.`] : []),
+      ...(def.notes?.trim() ? [def.notes.trim()] : []),
+    ],
+    sections: def.sections.map((k) => byKey[k]),
+    totals,
+  };
+}
+
 function mockFigures(type: string): BookkeepingReportFigures | null {
   const base = {
     basis: 'CASH' as const,
@@ -1042,6 +1123,7 @@ export function createBookkeepingMock({
       reportType: type,
       name: names[type] ?? type,
       customName: null,
+      customDefinition: null,
       periodLabel: period?.label ?? 'Year to date',
       basis: 'ACCRUAL',
       dueOn,
@@ -2926,6 +3008,53 @@ export function createBookkeepingMock({
     // BK-RPT: synthetic figures (the API works them out from the ledger and statements);
     // versions kept in the page; a Balance Sheet waits for the card's statement.
     reportDraft: (rid) => draftOf(rid),
+    saveReportDefinition: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(SaveBookkeepingCustomDefinitionRequest, body);
+        const r = findReport(rid);
+        if (r.reportType !== 'CUSTOM')
+          throw fail(409, 'NOT_CUSTOM', 'Only a custom report has sections and filters to set up');
+        if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+          throw fail(
+            409,
+            'REPORT_STATE',
+            'A custom report is set up only before it goes for review',
+          );
+        const c = findClient(r.bookkeepingClientId);
+        if (input.filters.accountIds.some((id) => !c.accounts.some((a) => a.id === id)))
+          throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        if (
+          input.filters.categoryIds.some(
+            (id) => !LEDGER_CATEGORIES.some((_, i) => uid('b960', i + 1) === id),
+          )
+        )
+          throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        const name = input.name.trim();
+        if (
+          [...reports.values()].some(
+            (x) =>
+              x.id !== r.id &&
+              x.bookkeepingClientId === r.bookkeepingClientId &&
+              x.reportType === 'CUSTOM' &&
+              x.customName === name &&
+              x.periodLabel === r.periodLabel,
+          )
+        )
+          throw fail(
+            409,
+            'DUPLICATE',
+            'This client already has a custom report of that title for the period',
+          );
+        r.customName = name;
+        r.name = name;
+        r.customDefinition = {
+          sections: input.sections,
+          filters: input.filters,
+          notes: input.notes?.trim() || null,
+        };
+      });
+      return api.reportPreview(rid);
+    },
     addReportAdjustment: async (rid, body) => {
       await run(() => {
         const input = parseInput(AddBookkeepingAdjustmentRequest, body);
@@ -3026,7 +3155,12 @@ export function createBookkeepingMock({
                 missingStatements: [],
               };
         }
-        const figures = mockFigures(r.reportType);
+        const figures =
+          r.reportType === 'CUSTOM'
+            ? r.customDefinition
+              ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
+              : null
+            : mockFigures(r.reportType);
         return figures
           ? {
               supported: true,
@@ -3037,7 +3171,7 @@ export function createBookkeepingMock({
             }
           : {
               supported: false,
-              reason: 'Figures for custom reports are not worked out yet.',
+              reason: CUSTOM_SETUP_REASON,
               period: MOCK_REPORT_PERIOD,
               figures: null,
               missingStatements: [],
@@ -3048,14 +3182,13 @@ export function createBookkeepingMock({
         const r = findReport(rid);
         if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource)
           throw fail(409, 'PNL_SOURCE_NOT_SET', PNL_SOURCE_REASON);
-        const figures = mockFigures(r.reportType);
-        if (!figures) {
-          throw fail(
-            409,
-            'REPORT_NOT_SUPPORTED',
-            'Figures for custom reports are not worked out yet',
-          );
-        }
+        const figures =
+          r.reportType === 'CUSTOM'
+            ? r.customDefinition
+              ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
+              : null
+            : mockFigures(r.reportType);
+        if (!figures) throw fail(409, 'REPORT_NOT_SUPPORTED', CUSTOM_SETUP_REASON);
         if (mockMissingStatements(r.reportType).length)
           throw fail(
             409,
