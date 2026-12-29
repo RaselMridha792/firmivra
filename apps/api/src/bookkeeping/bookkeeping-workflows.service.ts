@@ -1,7 +1,8 @@
-import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
   type BookkeepingWorkflowStarted,
+  roleCan,
   type StartBookkeepingWorkflowRequest,
   workflowPeriodEnd,
 } from '@firmivra/types';
@@ -46,7 +47,7 @@ export class BookkeepingWorkflowsService {
   ): Promise<BookkeepingWorkflowStarted> {
     const { businessId } = tenant;
     // The route's own check is Bookkeeping's; a template and a task have their own cells.
-    await this.need(tenant, 'TEMPLATES', 'VIEW');
+    await this.need(tenant, actor, 'TEMPLATES', 'VIEW');
     const work = { workflow: body.workflow };
     if (body.workflow === 'MONTHLY_CLOSE' || body.workflow === 'QUARTERLY_CLOSE') {
       const period = await this.periods.create(
@@ -66,7 +67,7 @@ export class BookkeepingWorkflowsService {
       );
       return { ...work, kind: 'PERIOD', id: period.id };
     }
-    await this.need(tenant, 'TASKS', 'CREATE');
+    await this.need(tenant, actor, 'TASKS', 'CREATE');
     const profile = await inFirm(this.database, businessId, (tx) =>
       lockProfile(tx, businessId, actor, id),
     );
@@ -99,17 +100,26 @@ export class BookkeepingWorkflowsService {
     return { ...work, kind: 'TASK', id: task.id };
   }
 
+  /**
+   * 403 unless the member could use the other module's own route, by the roles guard's rules: their
+   * own change in Staff Management first; then Staff pass as on those routes, unless their custom
+   * role took the cell away; the others follow their role's grid with the firm's changes.
+   */
   private async need(
     tenant: TenantContext,
+    actor: BookkeepingActor,
     module: 'TEMPLATES' | 'TASKS',
     capability: 'VIEW' | 'CREATE',
   ): Promise<void> {
-    if (!(await this.grants.canTenant(tenant, module, capability))) {
-      throw new ForbiddenException({
-        code: 'FORBIDDEN',
-        message: 'This action is not permitted',
-      });
-    }
+    if (tenant.kind !== 'staff') throw errors.forbidden();
+    const own = await this.grants.memberCell(tenant.businessId, actor.userId, module, capability);
+    const takenAway = tenant.customRoleId != null && roleCan('STAFF', module, capability);
+    const allowed =
+      own ??
+      (tenant.role === 'STAFF' && !takenAway
+        ? true
+        : await this.grants.canTenant(tenant, module, capability));
+    if (!allowed) throw errors.forbidden();
   }
 
   /** The template, checked as it is used (404 unseen, 409 not usable here), and its use recorded. */

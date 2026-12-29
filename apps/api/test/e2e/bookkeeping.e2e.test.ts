@@ -55,6 +55,7 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { PermissionGrantsService } from '../../src/roles/permission-grants.service.js';
 import {
   INTEGRATION_ADAPTERS,
   type ProviderAdapter,
@@ -6011,6 +6012,31 @@ describe('a workflow from a Bookkeeping template (Templates Review 3 M11)', () =
     const body = { workflow: 'MONTHLY_CLOSE', templateId, steps, periodStart: '2037-02-01' };
     expectError(await start(bk, people.readOnlyA, body), 403, 'FORBIDDEN');
     expectError(await start(bk, people.staff2A, body), 404, 'NOT_FOUND');
+    // A member whose Templates or Tasks access was taken away in Staff Management.
+    const { id: membershipId } = await asOwner(ids.firmA, (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: ids.firmA, userId: people.adminA.id },
+        select: { id: true },
+      }),
+    );
+    const mine = { businessId: ids.firmA, membershipId };
+    const grants = app.get(PermissionGrantsService);
+    for (const [module, capability, workflow] of [
+      ['TEMPLATES', 'VIEW', body],
+      ['TASKS', 'CREATE', { workflow: 'CLEANUP', templateId, steps }],
+    ] as const) {
+      await asOwner(ids.firmA, (tx) =>
+        tx.memberPermission.create({ data: { ...mine, module, capability, granted: false } }),
+      );
+      grants.invalidate(ids.firmA);
+      expectError(await start(bk, people.adminA, workflow), 403, 'FORBIDDEN');
+      await asOwner(ids.firmA, (tx) =>
+        tx.memberPermission.deleteMany({ where: { ...mine, module, capability } }),
+      );
+      grants.invalidate(ids.firmA);
+      // Given back, the same request goes through.
+      expect((await start(bk, people.adminA, workflow)).status).toBe(201);
+    }
     for (const bad of [
       { periodStart: '2037-02-02' },
       { workflow: 'QUARTERLY_CLOSE' },
