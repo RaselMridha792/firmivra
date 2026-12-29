@@ -1896,6 +1896,128 @@ describe('categories', () => {
   });
 });
 
+describe('R3-R08: populated categories and bulk actions', () => {
+  it('rename, reorder and merge keep every template, its link, version and the counts; bulk touches only the rows chosen', async () => {
+    const checklist = await inFirm('a', (tx) =>
+      tx.taskTemplate.create({ data: { businessId: firms.a, name: mark('R08 checklist') } }),
+    );
+    const category = async (name: string) =>
+      TemplateCategory.parse(
+        ok(
+          await call('post', '/template-categories', people.ownerA, {
+            kind: 'TASK',
+            name: mark(name),
+          }),
+          201,
+        ),
+      );
+    const [from, into, other] = [
+      await category('R08 From'),
+      await category('R08 Into'),
+      await category('R08 Other'),
+    ];
+    const task = (categoryId: string, n: number) =>
+      make({ kind: 'TASK', name: mark(`R08 task ${n}`), body: `Step ${n}`, categoryId });
+    const inFrom = [await task(from.id, 1), await task(from.id, 2), await task(from.id, 3)];
+    const inInto = [await task(into.id, 4), await task(into.id, 5)];
+    const linked = detail(
+      await call('put', `/templates/${inFrom[0]!.id}/linked-template`, people.ownerA, {
+        moduleTemplateId: checklist.id,
+        etag: inFrom[0]!.etag,
+      }),
+    );
+    const counts = async () => {
+      const list = TemplateCategoryList.parse(
+        ok(await call('get', '/template-categories?kind=TASK&includeArchived=true', people.ownerA)),
+      ).items;
+      const of = (id: string) => list.find((c) => c.id === id)!;
+      return [of(from.id).templateCount, of(into.id).templateCount, of(other.id).templateCount];
+    };
+    /** Each template's category, version and link, to compare before and after. */
+    const state = async (ts: { id: string }[]) =>
+      Promise.all(
+        ts.map(async (t) => {
+          const d = await getT(t.id);
+          return [d.category?.id ?? null, d.version, d.linkedTemplateId, d.status];
+        }),
+      );
+    expect(await counts()).toEqual([3, 2, 0]);
+    const before = await state(inFrom);
+
+    // Rename and reorder: nothing moves, nothing is re-versioned, the link stays.
+    ok(
+      await call('put', `/template-categories/${from.id}`, people.ownerA, {
+        name: mark('R08 New'),
+      }),
+    );
+    const order = TemplateCategoryList.parse(
+      ok(
+        await call('put', '/template-categories/order', people.ownerA, {
+          kind: 'TASK',
+          ids: [other.id, into.id, from.id],
+        }),
+      ),
+    ).items.map((c) => c.id);
+    expect(order.filter((id) => [from.id, into.id, other.id].includes(id))).toEqual([
+      other.id,
+      into.id,
+      from.id,
+    ]);
+    expect(await counts()).toEqual([3, 2, 0]);
+    expect(await state(inFrom)).toEqual(before);
+
+    // Merge: all three move with their versions and link; the emptied category is archived.
+    ok(
+      await call('post', `/template-categories/${from.id}/merge`, people.ownerA, {
+        intoId: into.id,
+      }),
+    );
+    expect(await counts()).toEqual([0, 5, 0]);
+    expect(await state(inFrom)).toEqual(before.map(([, ...rest]) => [into.id, ...rest]));
+    expect((await getT(linked.id)).linkedTemplate).toMatchObject({ id: checklist.id });
+
+    // Bulk archive two of the five: only those two.
+    const archived = BulkTemplatesResult.parse(
+      ok(
+        await call('post', '/templates/bulk', people.ownerA, {
+          action: 'ARCHIVE',
+          ids: [inFrom[1]!.id, inInto[0]!.id],
+          confirm: true,
+        }),
+      ),
+    );
+    expect(archived.updated).toBe(2);
+    expect((await state([...inFrom, ...inInto])).map((s) => s[3])).toEqual([
+      'DRAFT',
+      'ARCHIVED',
+      'DRAFT',
+      'ARCHIVED',
+      'DRAFT',
+    ]);
+    expect(await counts()).toEqual([0, 3, 0]);
+
+    // Bulk assign one to another category: only that one moves.
+    ok(
+      await call('post', '/templates/bulk', people.ownerA, {
+        action: 'SET_CATEGORY',
+        ids: [inInto[1]!.id],
+        categoryId: other.id,
+      }),
+    );
+    expect((await state([inFrom[0]!, inFrom[2]!, inInto[1]!])).map((s) => s[0])).toEqual([
+      into.id,
+      into.id,
+      other.id,
+    ]);
+    expect(await counts()).toEqual([0, 2, 1]);
+    // Firm B sees none of these categories.
+    const theirs = TemplateCategoryList.parse(
+      ok(await call('get', '/template-categories?kind=TASK', people.ownerB, undefined, 'b')),
+    ).items.map((c) => c.id);
+    expect(theirs).not.toContain(into.id);
+  });
+});
+
 describe('merge fields and branding', () => {
   it('lists the built-in and custom fields; Owner and Admin add, change and delete custom ones', async () => {
     const key = `Code${run.replace(/[^a-z]/gi, 'x')}`;
