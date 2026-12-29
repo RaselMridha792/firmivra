@@ -338,6 +338,29 @@ describe('Begin Online and leads', () => {
     }
   });
 
+  it('R10: an invoice email with its own link views or pays with it, and signs in apart', () => {
+    for (const t of ['invoice.sent', 'invoice.reminder', 'invoice.overdue'] as const) {
+      const portalOnly = email(t);
+      expect(portalOnly.text).toContain('Sign in to the client portal to see and pay it.');
+      expect(portalOnly.html).not.toContain('View or Pay Invoice');
+      const secureLink = SAMPLE_DATA[t].link.replace(
+        /^(https?:\/\/[^/]+).*$/,
+        '$1/sample/pay#token=x',
+      );
+      const out = email(t, {
+        ...SAMPLE_DATA[t],
+        secureLink,
+        secureLinkExpiresAt: new Date('2027-01-26T15:00:00Z'),
+      });
+      expect(out.html).toContain('/sample/pay#token=x');
+      expect(out.html).toContain('View or Pay Invoice');
+      expect(out.html).toContain('Sign In to Client Portal');
+      expect(out.text).toContain('no sign-in needed');
+      expect(out.text).toContain('works until');
+      expect(out.text).not.toContain('Sign in to the client portal to see and pay it.');
+    }
+  });
+
   it('the resume link keeps its #token= fragment', () => {
     const out = email('begin-online.resume-link');
     expect(out.html).toContain('/sample/begin/resume#token=synthetic-token');

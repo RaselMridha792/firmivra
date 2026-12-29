@@ -5,6 +5,7 @@ import type {
   ComplianceDeadline,
   ComplianceDeadlineRow,
   ComplianceSettings,
+  DeliveryChannel,
   MemberRef,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
@@ -190,6 +191,39 @@ export type DeadlineDetailData = Prisma.ComplianceDeadlineGetPayload<{
   include: typeof detailInclude;
 }>;
 
+/**
+ * D04: the reminders a deadline has now. An open deadline that inherits them has the firm's
+ * current default; one with its own reminders, or already closed or archived, has those on file.
+ */
+export function effectiveReminders<
+  R extends { daysBefore: number; inApp: boolean; channels: DeliveryChannel[] },
+>(
+  d: { remindersInherited: boolean; status: string; archivedAt: Date | null; reminders: R[] },
+  settings: Pick<ComplianceSettings, 'defaultReminders'>,
+): ComplianceSettings['defaultReminders'] {
+  const follows =
+    d.remindersInherited &&
+    !d.archivedAt &&
+    (OPEN_STATUSES as readonly string[]).includes(d.status);
+  return (follows ? settings.defaultReminders : d.reminders)
+    .map((r) => ({ daysBefore: r.daysBefore, inApp: r.inApp, channels: [...r.channels] }))
+    .sort((a, b) => b.daysBefore - a.daysBefore);
+}
+
+/** The stored rows of a deadline's reminders. */
+export const reminderRows = (
+  businessId: string,
+  deadlineId: string,
+  reminders: ComplianceSettings['defaultReminders'],
+) =>
+  reminders.map((r) => ({
+    businessId,
+    deadlineId,
+    daysBefore: r.daysBefore,
+    inApp: r.inApp,
+    channels: r.channels,
+  }));
+
 /** The detail of one deadline (the fields of the row, plus everything Frame 2 shows). */
 export async function toDetail(
   db: Db,
@@ -246,11 +280,8 @@ export async function toDetail(
     applicabilityReason: d.applicabilityReason,
     recurrence: d.recurrence && { id: d.recurrence.id, name: d.recurrence.name },
     createdBy: memberRefOf(names, d.createdByUserId),
-    reminders: d.reminders.map((r) => ({
-      daysBefore: r.daysBefore,
-      inApp: r.inApp,
-      channels: r.channels,
-    })),
+    reminders: effectiveReminders(d, settings),
+    remindersInherited: d.remindersInherited,
     documents: d.documents.map((x) => ({
       documentId: x.documentId,
       fileName: x.document.fileName,

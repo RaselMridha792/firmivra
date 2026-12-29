@@ -8,18 +8,10 @@ export const DAY = 24 * HOUR;
 /** Slots start on this grid (System Wiring section 2). */
 export const GRID_MINUTES = 15;
 /**
- * The change window every appointment type reports and accepts, in hours before the start, until
- * R0 adds appointment_types.cancel_cutoff_hours. Client Portal Review 3 R17: the start, the same
- * as the portal enforces (CLIENT_CHANGE_CUTOFF_HOURS), so the firm's screens never promise a
- * 24-hour rule that no longer applies (the lead's Dec 13 review).
+ * Client Portal Review 3 R17 (decided): a client may cancel any time before the start. Only
+ * rescheduling can have a cutoff, the type's own (`rescheduleCutoffHours`).
  */
-export const DEFAULT_CUTOFF_HOURS = 0;
-/**
- * Client Portal Review 3 R17 (decided): a client may cancel any time before the start, and
- * same-day rescheduling is allowed by default, so the client's own change window runs until the
- * start. A new time still keeps the type's Minimum Notice and Booking Window.
- */
-export const CLIENT_CHANGE_CUTOFF_HOURS = 0;
+export const CANCEL_CUTOFF_HOURS = 0;
 /** The firm's time zone when it has no settings row yet (the column's default). */
 export const DEFAULT_TIME_ZONE = 'America/New_York';
 
@@ -199,6 +191,17 @@ export function bookingSpan(
 }
 
 /**
+ * R17: the rules a client's new time for a booked appointment keeps. The type's reschedule notice
+ * joins its Minimum Notice: the longer of the two applies.
+ */
+export const rulesForMove = <T extends BookingRules & { rescheduleNoticeHours: number }>(
+  rules: T,
+): T => ({
+  ...rules,
+  minNoticeMinutes: Math.max(rules.minNoticeMinutes, rules.rescheduleNoticeHours * 60),
+});
+
+/**
  * Starts on the 15-minute grid of one member's working hours where `minutes` fit inside the
  * range, after `notBefore`, ignoring what is busy. Ranges count from their start, so a range
  * that starts at 09:00 offers 09:00, 09:15, ...
@@ -258,8 +261,8 @@ export function pickStaff(
 }
 
 /**
- * The last moment a client may reschedule or cancel: `cutoffHours` before the start (0 = until
- * the start), or null when that is past or the appointment is final.
+ * The last moment a client may make a change: `cutoffHours` before the start (0 = until the
+ * start), or null when that is past or the appointment is final.
  */
 export function changeableUntil(
   appointment: { status: string; startsAt: Date },

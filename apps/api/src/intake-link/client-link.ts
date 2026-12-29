@@ -1,6 +1,7 @@
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { INTAKE_LINK_PATH, type IntakeStatus } from '@firmivra/types';
 import { newResumeToken } from '../begin-online/drafts.js';
+import { revokePayLinks } from '../payments/pay-link/pay-links.js';
 
 /** How long a client's secure link works at most (sooner when the form expires sooner). */
 export const CLIENT_LINK_DAYS = 30;
@@ -168,8 +169,9 @@ export async function endClientLink(
 }
 
 /**
- * Ends every secure link of a client's forms: one of the client's portal logins was turned off,
- * removed or changed its email, so a link emailed earlier never opens a form as anyone else.
+ * Ends every secure link of a client's forms and invoices (Client Portal Review 3 R10): one of the
+ * client's portal logins was turned off, removed or changed its email, so a link emailed earlier
+ * never opens them for anyone else.
  */
 export async function endClientLinks(
   tx: TxClient,
@@ -180,4 +182,5 @@ export async function endClientLinks(
     where: { businessId, leadId: null, accessTokenHash: { not: null }, engagement: { clientId } },
     data: { accessTokenHash: null, accessTokenExpiresAt: null },
   });
+  await revokePayLinks(tx, businessId, { clientId });
 }

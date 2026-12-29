@@ -4,6 +4,7 @@ import type { PayrollIssue, PayrollLinesQuery, PayrollRun, PayrollRunLine } from
 import {
   Badge,
   Button,
+  Callout,
   Checkbox,
   type Column,
   Input,
@@ -21,6 +22,7 @@ import {
   CalendarCheck,
   CheckCircle,
   ChartBar,
+  DownloadSimple,
   FileText,
   FloppyDisk,
   Info,
@@ -43,6 +45,7 @@ import {
   CardHead,
   FREQUENCY_LABEL,
   FREQUENCY_OPTIONS,
+  ImportedPill,
   LINE_STATUS_LABEL,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
@@ -81,6 +84,8 @@ const LINE_TABS = [
   { id: 'ON_LEAVE', label: 'On Leave' },
   { id: 'CONTRACTORS', label: 'Contractors' },
 ] as const;
+/** How the import notes the source of a line's hours. */
+const HOURS_SOURCE = 'Hours source: ';
 const SEVERITY = { ERROR: 'danger', WARNING: 'warning', INFO: 'neutral' } as const;
 
 /** /payroll/runs/[id]: Run Payroll: period, employees and hours, the summary, exceptions, review and approval. */
@@ -129,6 +134,10 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           canReopen: false,
         }
       : run?.actions;
+  // F09/B02/B03: a run the provider already ran and approved. With its figures as imported, the
+  // approval here completes it, so there is nothing to submit.
+  const imported = run?.source === 'provider';
+  const asImported = imported && run.figures.confirmed;
   const note = runQ.isPending ? 'Loading…' : 'This payroll run is not available right now.';
 
   return (
@@ -203,9 +212,11 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                   run={{
                     status: run.status,
                     providerConfirmed: run.figures.confirmed || run.providerConfirmation !== null,
+                    source: run.source,
                   }}
                 />
               ) : null}
+              {imported ? <ImportedPill /> : null}
             </div>
             <p className="mt-1 text-sm text-text">
               {run ? (
@@ -238,7 +249,8 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
             <div className="rounded-xl bg-surface px-4 py-2 shadow-md" data-testid="run-paydate">
               <p className="text-xs text-text">Pay Date</p>
               <p className="font-semibold text-heading">{dayText(run.payDate)}</p>
-              {today ? (
+              {/* An imported payroll was already run: its past pay date is no delay. */}
+              {today && !imported ? (
                 <p
                   className={`text-xs ${daysUntil(run.payDate, today) < 0 ? 'text-danger' : 'text-success'}`}
                 >
@@ -266,6 +278,8 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           Reopened: {run.reopenReason}
         </p>
       ) : null}
+
+      {run && imported ? <ImportedBanner run={run} /> : null}
 
       <section className={card} aria-label="Run steps">
         <Stepper
@@ -300,7 +314,8 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           </div>
           <aside className="flex min-w-0 flex-col gap-4" aria-label="Summary">
             <Summary run={run} demo={demo} onTaxes={() => setDialog('taxes')} />
-            {demo ? null : (
+            {/* An imported payroll is already paid: there is nothing left to ask the client. */}
+            {demo || imported ? null : (
               <ClientConfirmation
                 runId={run.id}
                 payrollClientId={run.payrollClientId}
@@ -393,12 +408,21 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                     disabled={!a?.canApprove || approve.isPending}
                     onClick={() =>
                       approve.mutate(undefined, {
-                        onSuccess: ok('Payroll approved. Submit it to the provider next.'),
+                        onSuccess: ok(
+                          asImported
+                            ? 'Payroll approved and completed with the provider’s figures.'
+                            : 'Payroll approved. Submit it to the provider next.',
+                        ),
                         onError: fail,
                       })
                     }
                   >
-                    <PaperPlaneTilt aria-hidden weight="fill" className="size-4" /> Approve Payroll
+                    {asImported ? (
+                      <CheckCircle aria-hidden weight="fill" className="size-4" />
+                    ) : (
+                      <PaperPlaneTilt aria-hidden weight="fill" className="size-4" />
+                    )}{' '}
+                    {asImported ? 'Approve & Complete' : 'Approve Payroll'}
                   </button>
                 )}
               </div>
@@ -548,6 +572,36 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           }}
         />
       ) : null}
+    </div>
+  );
+}
+
+/** F09/B02/B03: whose figures an imported run shows, and what is left to do with it. */
+function ImportedBanner({ run }: { run: PayrollRun }) {
+  const provider = run.provider?.label ?? 'the payroll provider';
+  return (
+    <div data-testid="imported-banner">
+      <Callout
+        size="compact"
+        icon={DownloadSimple}
+        title="Imported from the payroll provider"
+        surface={run.figures.confirmed ? 'info' : 'warning'}
+        tone={run.figures.confirmed ? 'blue' : 'amber'}
+      >
+        <span>
+          {!run.figures.confirmed
+            ? 'This run was reopened here after the import, so its figures may no longer be the provider’s.'
+            : run.status === 'COMPLETED'
+              ? 'The hours, pay and totals are the provider’s own, kept as they were approved.'
+              : 'The hours, pay and totals are the provider’s own. It was already run and approved there, so nothing is submitted from Firmivra. An Owner or Admin approves it here to complete it.'}
+        </span>
+        <Link
+          href={`/payroll/clients/${run.payrollClientId}?tab=sync`}
+          className="w-fit font-medium text-link hover:underline"
+        >
+          Compare with {provider}
+        </Link>
+      </Callout>
     </div>
   );
 }
@@ -776,7 +830,21 @@ function Employees({
           ? '—'
           : `${money(l.worker.rateCents)}${l.worker.payType === 'HOURLY' ? '/hr' : '/yr'}`,
     },
-    { id: 'hours', label: 'Hours', cell: (l) => l.hours.toFixed(2) },
+    {
+      id: 'hours',
+      label: 'Hours',
+      // F01/B03: where the provider says the hours came from, when it says so.
+      cell: (l) => (
+        <span className="flex flex-col">
+          {l.hours.toFixed(2)}
+          {run.source === 'provider' && l.note?.startsWith(HOURS_SOURCE) ? (
+            <span className="text-xs whitespace-nowrap text-muted" data-testid="hours-source">
+              From {l.note.slice(HOURS_SOURCE.length)}
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
     { id: 'reg', label: 'Regular Pay', cell: (l) => money(l.regularPayCents) },
     { id: 'ot', label: 'Overtime', cell: (l) => money(l.overtimePayCents) },
     { id: 'other', label: 'Other Earnings', cell: (l) => money(l.otherEarningsCents) },
@@ -1100,7 +1168,14 @@ function Summary({
   const f = run.figures;
   return (
     <section className={card} aria-label="Payroll Summary" data-testid="run-summary">
-      <CardHead icon={FileText} title="Payroll Summary (Preview)" />
+      <CardHead
+        icon={FileText}
+        title={
+          run.source === 'provider' && f.confirmed
+            ? 'Payroll Summary (Provider)'
+            : 'Payroll Summary (Preview)'
+        }
+      />
       {f.grossCents === null ? (
         <p className={quiet}>No figures yet. They appear once employees are in the run.</p>
       ) : (

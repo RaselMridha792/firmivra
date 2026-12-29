@@ -42,6 +42,7 @@ import {
   isManager,
   memberRefOf,
   type PayrollActor,
+  type PayrollClientRow as PayrollClientRecord,
   reachWhere,
   skipTake,
   taxesOf,
@@ -72,6 +73,7 @@ import {
   syncStatusOf,
   toDay,
 } from './payroll.shared.js';
+import { companyLinkOf, withCompanyLink } from './provider-import/company-link.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
 type ClientsQuery = z.output<typeof PayrollClientsQuery>;
@@ -1344,13 +1346,17 @@ export class PayrollClientsService {
     const { connectionId, runs } = await inFirm(this.database, businessId, async (tx) => {
       const pc = await this.lockFor(tx, businessId, actor, id);
       if (!isLiveConnection(pc.connection) || !pc.connectionId) throw errors.providerNotConnected();
+      const link = await this.linkCompany(tx, businessId, pc);
       const runs = await this.integrations.queueRuns(tx, businessId, pc.connectionId, {
         entities: ['payroll'],
         requestedByUserId: actor.userId,
         manual: true,
         anyEntity: true,
       });
-      await tx.payrollClient.update({ where: { id }, data: { lastSyncAttemptAt: requestedAt } });
+      await tx.payrollClient.update({
+        where: { id },
+        data: { lastSyncAttemptAt: requestedAt, ...link },
+      });
       await this.audit.logIn(
         tx,
         'payroll.client.sync_queued',
@@ -1361,6 +1367,38 @@ export class PayrollClientsService {
     });
     this.integrations.executeInBackground(businessId, connectionId, runs);
     return { queued: true, requestedAt: requestedAt.toISOString(), syncRunId: runs[0]!.id };
+  }
+
+  /**
+   * F01/B03: a connection that is one company serves one payroll client. The client staff sync
+   * first is the one it belongs to; from then on no other client of the firm can sync it. The
+   * connection's row is locked, so of two first syncs at once one links and the other is refused.
+   */
+  private async linkCompany(
+    tx: TxClient,
+    businessId: string,
+    pc: PayrollClientRecord,
+  ): Promise<{ settings?: Prisma.InputJsonObject }> {
+    const connectionId = pc.connectionId;
+    if (!connectionId || !pc.connection) return {};
+    if (!this.registry.adapter(pc.connection.provider)?.onePayrollClient) return {};
+    const link = companyLinkOf(pc.settings);
+    if (link?.connectionId === connectionId) return {};
+    await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${connectionId}::uuid FOR UPDATE`;
+    const others = await tx.payrollClient.findMany({
+      where: { businessId, connectionId, id: { not: pc.id }, status: { not: 'ARCHIVED' } },
+      select: { settings: true },
+    });
+    if (others.some((o) => companyLinkOf(o.settings)?.connectionId === connectionId))
+      throw errors.providerCompanyInUse();
+    // The company the client's earlier records came from stays, so the sync can refuse another's.
+    return {
+      settings: withCompanyLink(pc.settings, {
+        connectionId,
+        company: link?.company ?? null,
+        changesThrough: null,
+      }),
+    };
   }
 
   /**
@@ -1388,6 +1426,8 @@ export class PayrollClientsService {
           syncMode: true,
           syncEveryMinutes: true,
           lastSyncAt: true,
+          businessId: true,
+          connectedAt: true,
         },
       });
       if (!c) throw errors.notFound();
@@ -1405,7 +1445,10 @@ export class PayrollClientsService {
           syncMode,
           syncEveryMinutes: minutes,
           // R05: a schedule runs only once a first sync has; a paused connection waits for resume.
-          nextSyncAt: c.status === 'PAUSED' || !c.lastSyncAt ? null : nextSyncOf(syncMode, minutes),
+          nextSyncAt:
+            c.status === 'PAUSED' || !(await this.integrations.firstSyncRan(tx, c))
+              ? null
+              : nextSyncOf(syncMode, minutes),
         },
       });
       await this.audit.logIn(

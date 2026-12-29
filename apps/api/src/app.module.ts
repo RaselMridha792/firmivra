@@ -93,6 +93,7 @@ import { LeadSequencesModule } from './leads/lead-sequences.service.js';
 import { LeadRoutingModule } from './leads/lead-routing.service.js';
 import { DashboardModule } from './dashboard/dashboard.controller.js';
 import { CheckoutModule } from './payments/checkout/checkout.controller.js';
+import { PayLinkModule } from './payments/pay-link/pay-link.controller.js';
 import { InvoicesModule } from './payments/invoices/invoices.module.js';
 import { RefundsModule } from './payments/refunds/refunds.controller.js';
 import { OfflinePaymentsModule } from './payments/offline/offline-payments.controller.js';
@@ -203,6 +204,7 @@ export class AppModule {
         EmailEventsModule,
         InvoicesModule,
         CheckoutModule,
+        PayLinkModule,
         StripeWebhookModule,
         RefundsModule,
         EsignModule,

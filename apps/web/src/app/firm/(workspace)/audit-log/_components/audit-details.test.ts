@@ -75,6 +75,8 @@ describe('audit entry outcome', () => {
     expect(outcomeOf('access.denied')).toBe('Denied');
     expect(outcomeOf('payment.failed')).toBe('Failed');
     expect(outcomeOf('comm_broadcast.failed')).toBe('Failed');
+    expect(outcomeOf('document.upload_refused')).toBe('Denied');
+    expect(outcomeOf('auth.sign_in_blocked')).toBe('Denied');
     expect(outcomeOf('client.updated')).toBeNull();
     expect(outcomeOf('access.granted')).toBeNull();
     expect(outcomeOf('invoice.failed_over')).toBeNull();

@@ -43,7 +43,7 @@ export function TipDialog({
   onPay,
   onClose,
 }: {
-  invoice: MyInvoice;
+  invoice: Omit<MyInvoice, 'service'>;
   busy: boolean;
   onPay: (tipCents: number) => void;
   onClose: () => void;

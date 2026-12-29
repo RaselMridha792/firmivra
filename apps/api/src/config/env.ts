@@ -37,6 +37,12 @@ export const EnvSchema = z
      * keeps every such email to the notice (and document links). Default on (Rasel, Nov 15).
      */
     MESSAGE_EMAIL_BODY: z.enum(['on', 'off']).default('on'),
+    /**
+     * Payroll Review 3 (F01/B03): Firmivra's own Intuit app. QuickBooks Payroll can be connected
+     * only when both are set; without them it stays "Developer setup pending".
+     */
+    QUICKBOOKS_PAYROLL_CLIENT_ID: optional,
+    QUICKBOOKS_PAYROLL_CLIENT_SECRET: optional,
     COGNITO_REGION: z.string().default('us-east-1'),
     COGNITO_STAFF_USER_POOL_ID: optional,
     COGNITO_STAFF_CLIENT_ID: optional,

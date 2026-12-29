@@ -785,6 +785,173 @@ describe('Leads Review Two, R2 15', () => {
       { channel: 'SMS', reason: 'address_changed' },
     ]);
   });
+
+  type Standing = 'OPTED_IN' | 'OPTED_OUT' | 'BOUNCED' | 'INVALID' | 'COMPLAINED';
+  type Consent = [channel: 'EMAIL' | 'SMS', status: Standing, source: string];
+  const consentOf = (leadId: string) =>
+    asOwnerA(async (tx) =>
+      (
+        await tx.communicationConsent.findMany({ where: { leadId }, orderBy: { channel: 'asc' } })
+      ).map((c): Consent => [c.channel as Consent[0], c.status, c.source]),
+    );
+  const consentAudit = (leadId: string) =>
+    asOwnerA(async (tx) =>
+      (
+        await tx.auditLog.findMany({
+          where: { action: { startsWith: 'communication_consent.' }, entityId: leadId },
+        })
+      ).map((a) => ({ action: a.action, metadata: a.metadata })),
+    );
+  /** Merges two leads that have these records; the kept lead's records and audit after it. */
+  async function mergeWith(o: {
+    kept?: { email?: string; phone?: string; consent?: Consent[] };
+    merged?: { email?: string; phone?: string | null; consent?: Consent[] };
+    take?: object;
+  }) {
+    const make = async (side: { email?: string; phone?: string | null; consent?: Consent[] }) => {
+      const { consent = [], phone, ...over } = side;
+      const lead = await newLead({
+        email: `consent-${randomUUID().slice(0, 8)}@example.test`,
+        ...over,
+        ...(phone ? { phone } : {}),
+        allowDuplicate: true,
+      });
+      await asOwnerA(async (tx) => {
+        if (phone === null) await tx.lead.update({ where: { id: lead.id }, data: { phone } });
+        await tx.communicationConsent.createMany({
+          data: consent.map(([channel, status, source]) => ({
+            businessId: ids.firmA,
+            leadId: lead.id,
+            channel,
+            status,
+            source,
+          })),
+        });
+      });
+      return lead.id;
+    };
+    const kept = await make(o.kept ?? {});
+    const merged = await make(o.merged ?? {});
+    profile(
+      await call('post', `/${kept}/merge`, people.ownerA, {
+        mergeLeadId: merged,
+        take: o.take ?? {},
+      }),
+    );
+    // The merged lead's own record is its history: never changed by a merge.
+    expect(await consentOf(merged)).toEqual(o.merged?.consent ?? []);
+    return { consent: await consentOf(kept), audit: await consentAudit(kept), merged };
+  }
+
+  it('an opt-out, a complaint or a bounce comes with the address picked from the merged lead', async () => {
+    const take = { email: 'MERGED', phone: 'MERGED' };
+    const out = await mergeWith({
+      merged: {
+        phone: '(404) 555-0191',
+        consent: [
+          ['EMAIL', 'OPTED_OUT', 'unsubscribe_link'],
+          ['SMS', 'BOUNCED', 'provider'],
+        ],
+      },
+      take,
+    });
+    expect(out.consent).toEqual([
+      ['EMAIL', 'OPTED_OUT', 'unsubscribe_link'],
+      ['SMS', 'BOUNCED', 'provider'],
+    ]);
+    // Audited by ids, channel and status: never the address.
+    expect(out.audit).toHaveLength(2);
+    expect(out.audit).toEqual(
+      expect.arrayContaining(
+        [
+          { channel: 'EMAIL', status: 'OPTED_OUT', mergedLeadId: out.merged },
+          { channel: 'SMS', status: 'BOUNCED', mergedLeadId: out.merged },
+        ].map((metadata) => ({ action: 'communication_consent.carried', metadata })),
+      ),
+    );
+
+    // Over the kept lead's own bounce, which was on the address it no longer uses.
+    const both = await mergeWith({
+      kept: { consent: [['EMAIL', 'BOUNCED', 'provider']] },
+      merged: { consent: [['EMAIL', 'BOUNCED', 'provider']] },
+      take,
+    });
+    expect(both.consent).toEqual([['EMAIL', 'BOUNCED', 'provider']]);
+    expect(both.audit.map((a) => a.action).sort()).toEqual([
+      'communication_consent.bounce_cleared',
+      'communication_consent.carried',
+    ]);
+  });
+
+  it('the same address on both leads keeps the merged lead’s opt-out, however it is written', async () => {
+    const email = `same-${randomUUID().slice(0, 8)}@example.test`;
+    const { consent } = await mergeWith({
+      kept: { email, phone: '(404) 555-0192', consent: [['SMS', 'OPTED_IN', 'staff']] },
+      merged: {
+        email: email.toUpperCase(),
+        phone: '+1 404 555 0192',
+        consent: [
+          ['EMAIL', 'COMPLAINED', 'provider'],
+          ['SMS', 'OPTED_OUT', 'reply_stop'],
+        ],
+      },
+    });
+    expect(consent).toEqual([
+      ['EMAIL', 'COMPLAINED', 'provider'],
+      ['SMS', 'OPTED_OUT', 'reply_stop'],
+    ]);
+  });
+
+  it('never weakens the kept lead’s record, carries an opt-in, or blocks an address it does not belong to', async () => {
+    const take = { email: 'MERGED' };
+    const cases: { kept: Consent[]; merged: Consent[]; take: object }[] = [
+      // As strict or stricter already.
+      {
+        kept: [['EMAIL', 'COMPLAINED', 'provider']],
+        merged: [['EMAIL', 'OPTED_OUT', 'unsubscribe_link']],
+        take,
+      },
+      {
+        kept: [['EMAIL', 'OPTED_OUT', 'staff']],
+        merged: [['EMAIL', 'BOUNCED', 'provider']],
+        take,
+      },
+      { kept: [['EMAIL', 'OPTED_OUT', 'staff']], merged: [['EMAIL', 'OPTED_IN', 'staff']], take },
+      // An opt-in is the merged lead's own; a bounce it cleared was on an older address.
+      { kept: [], merged: [['EMAIL', 'OPTED_IN', 'staff']], take },
+      { kept: [], merged: [['EMAIL', 'BOUNCED', 'address_changed']], take },
+      // The kept lead stays on its own address.
+      { kept: [], merged: [['EMAIL', 'BOUNCED', 'provider']], take: {} },
+    ];
+    for (const c of cases) {
+      const after = await mergeWith({
+        kept: { consent: c.kept },
+        merged: { consent: c.merged },
+        take: c.take,
+      });
+      expect(after.consent, JSON.stringify(c)).toEqual(c.kept);
+      expect(after.audit, JSON.stringify(c)).toEqual([]);
+    }
+  });
+
+  it('no address on the merged lead is not a new address: the kept lead’s bounce stays', async () => {
+    const { consent, audit } = await mergeWith({
+      kept: { phone: '(404) 555-0193', consent: [['SMS', 'INVALID', 'provider']] },
+      merged: { phone: null },
+      take: { phone: 'MERGED' },
+    });
+    expect(consent).toEqual([['SMS', 'INVALID', 'provider']]);
+    expect(audit).toEqual([]);
+
+    // Nor is the same number written another way.
+    const rewritten = await mergeWith({
+      kept: { phone: '(404) 555-0194', consent: [['SMS', 'BOUNCED', 'provider']] },
+      merged: { phone: '+1 404 555 0194' },
+      take: { phone: 'MERGED' },
+    });
+    expect(rewritten.consent).toEqual([['SMS', 'BOUNCED', 'provider']]);
+    expect(rewritten.audit).toEqual([]);
+  });
 });
 
 // Leads checklist "lead scoring" (v1, packages/types/src/leads/score.ts): the profile always

@@ -35,6 +35,7 @@ import {
   type ReceiptFor,
   VoidOfflinePaymentRequest,
 } from './schemas.js';
+import { RevokedPayLinks } from './pay-link.js';
 
 const BASE = '/business/invoices';
 const one = (id: string) => `${BASE}/${parseInput(InvoiceId, id)}`;
@@ -150,6 +151,12 @@ export function createInvoicesClient(request: ApiRequest) {
      */
     resend: async (id: string): Promise<Invoice> =>
       request(Invoice, `${one(id)}/resend`, { method: 'POST', body: {} }),
+    /**
+     * Client Portal Review 3 R10: turns off every View or Pay link emailed for this invoice that
+     * still works. Owner and Admin. Resend emails a new one.
+     */
+    revokePayLinks: async (id: string): Promise<RevokedPayLinks> =>
+      request(RevokedPayLinks, `${one(id)}/pay-links/revoke`, { method: 'POST', body: {} }),
     /**
      * IP-F10: archived, never deleted: a draft leaves the lists (paid and canceled ones once R1's
      * database change lands). 409 NOT_ARCHIVABLE otherwise. Again: no change.

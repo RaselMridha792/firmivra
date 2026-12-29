@@ -62,6 +62,7 @@ import {
   createPublicPackagesClient,
   createMyIntakesClient,
   createIntakeLinkClient,
+  createPayLinkClient,
   createLeadRoutingClient,
   createLeadTransferClient,
   createMyIntakeAgreementsClient,
@@ -70,6 +71,7 @@ import {
   createMyNotesClient,
   createMyPayrollConfirmationsClient,
   createMyFiscalYearClient,
+  createMySchedulesClient,
   createMyAnnouncementsClient,
   createMyNotificationsClient,
   createMyProfileClient,
@@ -179,6 +181,7 @@ import { myAdvisoryMock } from '../mocks/my-advisory';
 import { createFirmApplicationsMock } from '../mocks/firm-applications';
 import { myIntakesMock } from '../mocks/intake';
 import { intakeLinkMock } from '../mocks/intake-link';
+import { payLinkMock } from '../mocks/pay-link';
 import { createLeadSequencesMock } from '../mocks/lead-sequences';
 import { leadRoutingMock } from '../mocks/lead-routing';
 import { createLeadTransferMock } from '../mocks/lead-transfer';
@@ -202,6 +205,7 @@ import {
 import { createNotificationsMock, myNotificationsMock } from '../mocks/notifications';
 import { myPayrollConfirmationsMock } from '../mocks/payroll-confirmations';
 import { myFiscalYearMock } from '../mocks/my-fiscal-year';
+import { mySchedulesMock } from '../mocks/my-schedules';
 import { createStaffPhoneMock } from '../mocks/staff-phone';
 import { createStaffProfileMock } from '../mocks/staff-profile';
 import { createPaymentsSetupMock, MOCK_PAYMENTS_STAGE } from '../mocks/payments-setup';
@@ -597,18 +601,21 @@ export const api = {
    */
   payroll:
     dev && mocked('payroll')
-      ? createPayrollMock({
-          role: MOCK_ROLE,
-          empty: mockedEmpty('payroll'),
-          // Review 2 (B01): a report names the file uploaded through the documents mock.
-          ...(documentsMock
-            ? {
-                documentName: async (id: string) => (await documentsMock.get(id)).fileName,
-                // Flow-N8: a generated report's file, filed and shared in the documents mock.
-                files: { add: addMockGeneratedDocument, share: shareMockGeneratedDocument },
-              }
-            : {}),
-        })
+      ? failable(
+          'payroll',
+          createPayrollMock({
+            role: MOCK_ROLE,
+            empty: mockedEmpty('payroll'),
+            // Review 2 (B01): a report names the file uploaded through the documents mock.
+            ...(documentsMock
+              ? {
+                  documentName: async (id: string) => (await documentsMock.get(id)).fileName,
+                  // Flow-N8: a generated report's file, filed and shared in the documents mock.
+                  files: { add: addMockGeneratedDocument, share: shareMockGeneratedDocument },
+                }
+              : {}),
+          }),
+        )
       : createPayrollClient(request, download),
   /**
    * Compliance & Deadlines (R57): deadlines, calendars, recurrences, rules, logs, settings. Mock:
@@ -907,6 +914,9 @@ export const api = {
     dev && mocked('intakeLink')
       ? intakeLinkMock(firmSlug)
       : createIntakeLinkClient(request, firmSlug),
+  /** An invoice email's View or Pay link (Client Portal Review 3 R10), at /{slug}/pay (public). */
+  payLink: (firmSlug: string) =>
+    dev && mocked('payLink') ? payLinkMock(firmSlug) : createPayLinkClient(request, firmSlug),
   /** Firm Sign (R13): the signer pages at /{slug}/sign, no account (a link plus a code). */
   signing: (firmSlug: string) =>
     dev && mocked('signing')
@@ -949,4 +959,12 @@ export const api = {
     dev && mocked('myFiscalYear')
       ? myFiscalYearMock(firmSlug)
       : createMyFiscalYearClient(request, firmSlug),
+  /**
+   * Compliance Review 3, D01: the signed-in client's preferred schedule for each service, per firm
+   * (portal My Profile). Mock: NEXT_PUBLIC_API_MOCK=mySchedules.
+   */
+  mySchedules: (firmSlug: string) =>
+    dev && mocked('mySchedules')
+      ? mySchedulesMock(firmSlug)
+      : createMySchedulesClient(request, firmSlug),
 };

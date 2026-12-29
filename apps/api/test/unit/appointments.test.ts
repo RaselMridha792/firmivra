@@ -7,6 +7,7 @@ import type { z } from 'zod';
 import {
   addDays,
   bookingSpan,
+  rulesForMove,
   changeableUntil,
   DAY,
   dayRanges,
@@ -188,6 +189,10 @@ describe('free slots', () => {
       bufferAfterMinutes: 0,
     };
     expect(bookingSpan(null, now)).toEqual({ notBefore: now });
+    // R17: for a new time of a booked appointment, the longer of the two notices.
+    const noticeOf = (minNoticeMinutes: number, rescheduleNoticeHours: number) =>
+      rulesForMove({ ...rules, minNoticeMinutes, rescheduleNoticeHours }).minNoticeMinutes;
+    expect([noticeOf(0, 0), noticeOf(30, 2), noticeOf(180, 2)]).toEqual([0, 120, 180]);
     expect(bookingSpan(rules, now)).toEqual({ notBefore: now });
     // Hours win over days when both are set.
     expect(bookingSpan({ ...rules, maxAdvanceDays: 3, maxWindowHours: 2 }, now)).toEqual({
@@ -393,12 +398,7 @@ describe('database errors', () => {
 });
 
 describe('errors', () => {
-  it('answers a cutoff other than the start with 409 CUTOFF_NOT_SUPPORTED, and busy like the rate limit (429)', () => {
-    const cutoff = errors.cutoffNotSupported();
-    expect([cutoff.getStatus(), (cutoff.getResponse() as { code: string }).code]).toEqual([
-      409,
-      'CUTOFF_NOT_SUPPORTED',
-    ]);
+  it('answers busy like the rate limit (429)', () => {
     const busy = errors.busy();
     expect([busy.getStatus(), (busy.getResponse() as { code: string }).code]).toEqual([
       429,

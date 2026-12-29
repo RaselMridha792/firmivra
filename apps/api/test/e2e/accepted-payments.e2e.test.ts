@@ -90,12 +90,12 @@ describe('Accepted Client Payments (PAY-3, IP-F14)', () => {
     const invoice = await t.draft(t.ids.one, { status: 'OPEN' });
     expect(await canPay(invoice.id)).toBe(true);
 
-    // An Admin turns cards off: the firm's first row, its billing sections as never saved (off).
+    // An Admin turns cards off: the firm's first row, its billing sections as never saved.
     const off = Accepted.parse(expectOk(await save(t.people.adminA, { acceptCard: false })).body);
     expect(off).toMatchObject({ acceptCard: false, onlinePayments: false });
     const prefs = expectOk(await call('get', '/settings/payment-preferences', t.people.ownerA))
       .body as { reminders: { sendReminders: boolean; autoReceipts: boolean } };
-    expect(prefs.reminders).toMatchObject({ sendReminders: false, autoReceipts: false });
+    expect(prefs.reminders).toMatchObject({ sendReminders: false, autoReceipts: true });
     expect(await canPay(invoice.id)).toBe(false);
     expectError(
       await t.portal('post', `/${invoice.id}/checkout`, t.people.primary, {}),
@@ -155,7 +155,9 @@ describe('Accepted Client Payments (PAY-3, IP-F14)', () => {
     expectOk(await save(t.people.ownerA, {}));
     expect(
       await t.inScope(t.ids.firmA, (tx) =>
-        tx.auditLog.count({ where: { action: 'payments.accepted_methods_updated' } }),
+        tx.auditLog.count({
+          where: { action: 'payments.accepted_methods_updated', entityId: t.ids.firmA },
+        }),
       ),
     ).toBe(2);
   });

@@ -28,6 +28,7 @@ import {
   chipsOf,
   compute,
   comparisonOf,
+  asOfToday,
   rangeOf,
   todayIn,
 } from './engine.js';
@@ -51,6 +52,7 @@ import type {
   DashboardQuery,
 } from './reports-input.js';
 import { scheduleInclude, toScheduleRows } from './schedule-rows.js';
+import { connectionOf } from './connections.js';
 import { MAX_ROWS, type Row, SOURCES, type SourceDef, sourceOf, toCatalog } from './sources.js';
 import { INSIGHT_RULES } from './metric-definitions.js';
 import type { z } from 'zod';
@@ -163,9 +165,18 @@ export class ReportsService {
     return { categories: [...categories.values()] };
   }
 
-  sources(tenant: TenantContext): ReportDataSource[] {
+  sources(businessId: string, tenant: TenantContext): Promise<ReportDataSource[]> {
     const restricted = canSeeRestricted(tenant);
-    return SOURCES.filter((s) => !s.restricted || restricted).map((s) => toCatalog(s, restricted));
+    return this.inFirm(businessId, async (tx) => {
+      const items: ReportDataSource[] = [];
+      for (const s of SOURCES)
+        if (!s.restricted || restricted)
+          items.push({
+            ...toCatalog(s, restricted),
+            connection: await connectionOf(tx, businessId, s.category),
+          });
+      return items;
+    });
   }
 
   lookups(
@@ -348,6 +359,39 @@ export class ReportsService {
     };
   }
 
+  /**
+   * Reports Review 3 R05: the shared reports the caller would be refused on opening, left out of
+   * the lists so none is a dead entry: one with money, team or contact details their role may not
+   * see, or one whose source or fields no longer exist (kept for whoever can repair it). Sharing
+   * never widens what a role may see. Owner and Admin have none.
+   */
+  async unopenable(ctx: Ctx, ids?: string[]): Promise<string[]> {
+    if (isAdmin(ctx.tenant)) return [];
+    const rows = await ctx.tx.reportDefinition.findMany({
+      where: {
+        AND: [
+          { businessId: ctx.businessId, ...(ids ? { id: { in: ids } } : {}) },
+          this.visible(ctx),
+        ],
+      },
+    });
+    return rows
+      .filter((row) => {
+        const source = sourceOf(row.dataSource);
+        const mine = row.ownerUserId === ctx.actor.userId;
+        if (!source) return !mine;
+        if (source.restricted && !ctx.restricted) return true;
+        const def = toView(row);
+        const { problems, forbidden } = checkDefinition(
+          { ...def, filters: def.filters as Filters },
+          source,
+          ctx.restricted,
+        );
+        return forbidden.length > 0 || (problems.length > 0 && !mine);
+      })
+      .map((row) => row.id);
+  }
+
   /** Throws the contract's errors for a definition the source does not allow. */
   validate(ctx: Ctx, r: Resolved): void {
     const { problems, forbidden } = checkDefinition(
@@ -524,7 +568,9 @@ export class ReportsService {
     });
     await this.checkQuickIds(ctx, o.quick);
     const spec = specOf(def.date);
-    const range = rangeOf(spec, ctx.timezone);
+    // A list with no date to range by is as of today, on the page and in its files alike.
+    const range =
+      r.source.dateField === null ? asOfToday(ctx.timezone) : rangeOf(spec, ctx.timezone);
     const notices: string[] = [];
     const cmpRange = def.compareTo === 'NONE' ? null : comparisonOf(range, spec, def.compareTo);
     const quick = this.quick(r.source, o.quick, notices);
@@ -642,7 +688,13 @@ export class ReportsService {
         });
         runId = row.id;
       }
-      return { title: resolved.title, target: resolved.target, ...out.result, runId };
+      return {
+        title: resolved.title,
+        target: resolved.target,
+        ...out.result,
+        connection: await connectionOf(tx, businessId, resolved.category),
+        runId,
+      };
     });
   }
 
@@ -670,14 +722,16 @@ export class ReportsService {
           ? ({ rule: 'ROLLING', preset: spec.preset } as const)
           : ({ rule: 'FIXED', from: spec.from, to: spec.to } as const);
 
-      const summarize = async (key: string) => {
+      const summarize = async (key: string, extraFilters?: Run['extraFilters']) => {
         const sys = systemReport(key)!;
         const source = sourceOf(sys.dataSource)!;
         if (source.restricted && !ctx.restricted) return null;
         const resolved = await this.resolve(ctx, { kind: 'SYSTEM', key });
         const out = await this.execute(ctx, resolved, {
           date,
-          compareTo,
+          // A list as it stands has no earlier period: no comparison, rather than a refusal.
+          compareTo: source.supportsComparison ? compareTo : 'NONE',
+          ...(extraFilters ? { extraFilters } : {}),
           page: 1,
           pageSize: 1,
           preview: false,
@@ -687,13 +741,21 @@ export class ReportsService {
 
       const kpiOf = (s: Awaited<ReturnType<typeof summarize>>, key: string) =>
         s?.out.computed.kpis.find((k) => k.key === key) ?? null;
-      const revenue = await summarize(
-        ctx.settings.revenueBasis === 'COLLECTED' ? 'revenue_summary' : 'outstanding_invoices',
-      );
+      // Invoiced: what was billed in the range, paid or not, never a canceled invoice.
+      const revenue = await (ctx.settings.revenueBasis === 'COLLECTED'
+        ? summarize('revenue_summary')
+        : summarize('invoices_by_status', {
+            logic: 'AND',
+            conditions: [{ field: 'status', op: 'IS_ANY_OF', value: ['OPEN', 'PAID'] }],
+            groups: [],
+          }));
       const newClients = await summarize('new_clients');
       const filed = await summarize('returns_filed');
       const leads = await summarize('lead_pipeline');
       const tasks = await summarize('task_workload');
+      const books = await summarize('bookkeeping_status');
+      const payRuns = await summarize('payroll_summary');
+      const sent = await summarize('communication_performance');
       const totalClients = await tx.client.count({
         where: {
           businessId,
@@ -741,7 +803,7 @@ export class ReportsService {
                 value: null,
                 previous: null,
                 deltaPercent: null,
-                definition: 'Invoiced revenue: see Outstanding Invoices.',
+                definition: 'Invoiced revenue: see Invoices by Status.',
                 reportKey: 'revenue_summary',
               },
         );
@@ -771,7 +833,8 @@ export class ReportsService {
               return k ? { ...k, label } : null;
             })()
           : null,
-        chart: s?.out.computed.chart ?? null,
+        // A list as of today has no chart over time: its breakdown instead.
+        chart: s?.out.computed.chart ?? s?.out.computed.breakdown ?? null,
         reportKey: key,
         allowed: s !== null,
       });
@@ -779,14 +842,26 @@ export class ReportsService {
         card('FINANCIAL', revenue, 'revenue_summary', 'amount', 'Revenue'),
         card('CLIENT', newClients, 'new_clients', 'count', 'New Clients'),
         card('TAX', filed, 'returns_filed', 'count', 'Returns Filed'),
+        {
+          ...card('BOOKKEEPING', books, 'bookkeeping_status', 'count', 'Bookkeeping Clients'),
+          connection: await connectionOf(tx, businessId, 'BOOKKEEPING'),
+        },
+        {
+          ...card('PAYROLL', payRuns, 'payroll_summary', 'count', 'Payroll Runs'),
+          connection: await connectionOf(tx, businessId, 'PAYROLL'),
+        },
         card('LEADS', leads, 'lead_pipeline', 'count', 'Leads'),
+        {
+          ...card('COMMUNICATIONS', sent, 'communication_performance', 'count', 'Campaigns Sent'),
+          connection: await connectionOf(tx, businessId, 'COMMUNICATIONS'),
+        },
         card('TEAM_PRODUCTIVITY', tasks, 'task_workload', 'count', 'Tasks'),
       ];
 
       const today = todayIn(ctx.timezone);
       const insights = await this.dashboardInsights(ctx, range, today);
 
-      const recent = await this.recentRows(tx, businessId, userId, {
+      const recent = await this.recentRows(ctx, userId, {
         page: 1,
         pageSize: 5,
         sort: 'at',
@@ -796,7 +871,12 @@ export class ReportsService {
         tx,
         businessId,
         await tx.reportSchedule.findMany({
-          where: { businessId, deletedAt: null },
+          // As the schedules list: others' schedules are for Owners and Admins, who may change them.
+          where: {
+            businessId,
+            deletedAt: null,
+            ...(isAdmin(tenant) ? {} : { ownerUserId: userId }),
+          },
           orderBy: [{ nextRunAt: 'asc' }, { id: 'asc' }],
           take: 5,
           include: scheduleInclude,
@@ -882,22 +962,25 @@ export class ReportsService {
     userId: string,
     q: Recent,
   ): Promise<RecentReportPage> {
-    void tenant;
-    return this.inFirm(businessId, (tx) => this.recentRows(tx, businessId, userId, q));
+    return this.inFirm(businessId, async (tx) =>
+      this.recentRows(await this.ctx(tx, businessId, tenant, userId), userId, q),
+    );
   }
 
   async recentRows(
-    tx: TxClient,
-    businessId: string,
+    ctx: Ctx,
     userId: string,
     q: Pick<Recent, 'page' | 'pageSize' | 'sort' | 'direction'> & Partial<Recent>,
   ): Promise<RecentReportPage> {
+    const { tx, businessId } = ctx;
     const where = {
       businessId,
       requestedByUserId: userId,
       kind: q.kind ?? ('VIEW' as const),
+      // A scheduled run that was skipped, canceled or failed is no report to open again.
+      status: 'SUCCEEDED' as const,
     };
-    const rows = await tx.reportRun.findMany({
+    const found = await tx.reportRun.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       take: 500,
@@ -906,6 +989,22 @@ export class ReportsService {
           select: { id: true, name: true, category: true, ownerUserId: true, dataSource: true },
         },
       },
+    });
+    // R05: a report no longer shared with the caller, or no longer theirs to see, is not listed.
+    const savedIds = [...new Set(found.flatMap((r) => (r.definitionId ? [r.definitionId] : [])))];
+    const open = new Set(
+      (
+        await tx.reportDefinition.findMany({
+          where: { AND: [{ businessId, id: { in: savedIds } }, this.visible(ctx)] },
+          select: { id: true },
+        })
+      ).map((d) => d.id),
+    );
+    for (const id of await this.unopenable(ctx, savedIds)) open.delete(id);
+    const rows = found.filter((r) => {
+      if (r.definitionId) return open.has(r.definitionId);
+      const source = sourceOf(systemReport(r.systemKey ?? '')?.dataSource ?? '');
+      return !!source && (!source.restricted || ctx.restricted);
     });
     const names = await memberNames(
       tx,

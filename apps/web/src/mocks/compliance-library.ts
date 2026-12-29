@@ -50,6 +50,7 @@ import {
   uuid,
   fiscalFactsOf,
 } from './compliance-base';
+import { followDefault } from './compliance-schedules';
 
 /** The library half of the Compliance mock: calendars, recurrences, rules, suggestions, logs, settings. */
 
@@ -1542,6 +1543,7 @@ export function createLibraryMock(ctx: Context) {
             inApp: x.inApp ?? true,
             channels: x.channels ?? [],
           }));
+          followDefault(store.deadlines, store.settings);
         }
         return store.settings;
       }),

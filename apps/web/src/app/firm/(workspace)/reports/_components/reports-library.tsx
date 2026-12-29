@@ -20,7 +20,12 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
-import { RenameReportDialog, ScheduleReportDialog } from './report-dialogs';
+import {
+  EditScheduleDialog,
+  RenameReportDialog,
+  ScheduleReportDialog,
+  useMayChange,
+} from './report-dialogs';
 import {
   CATEGORY_META,
   CategoryTile,
@@ -32,6 +37,8 @@ import {
   linkBtn,
 } from './reports-shared';
 import { ReportHelp } from './report-help';
+import { ScheduleHistoryDialog } from './schedule-history';
+import { VersionHistoryDialog } from './version-history';
 
 const TABS = [
   { id: 'recent', label: 'Recent Reports' },
@@ -48,6 +55,13 @@ const UPDATED = [
   { value: '30', label: 'Last 30 Days' },
   { value: '90', label: 'Last 90 Days' },
   { value: '365', label: 'Last 12 Months' },
+];
+/** R-N01 (Reports Review 3): how a saved report is shared, apart from whose it is (Show). */
+const SHARING = [
+  { value: '', label: 'Any Sharing' },
+  { value: 'PRIVATE', label: 'Only Me' },
+  { value: 'SELECTED', label: 'Selected People' },
+  { value: 'COMPANY', label: 'Everyone' },
 ];
 const SORTS: Record<TabId, { value: string; label: string }[]> = {
   recent: [
@@ -74,8 +88,12 @@ const PAGE = 10;
  */
 /** C18 (Tax Planning Review 2): service areas inside a category, by their reports' data source. */
 const SERVICE_AREAS = [
+  { value: 'CLIENT:client_retention', label: 'Client Retention' },
+  { value: 'CLIENT:client_services', label: 'Clients by Service' },
+  { value: 'CLIENT:client_lifecycle', label: 'Client Lifecycle' },
   { value: 'TAX:tax_plans', label: 'Tax Planning' },
   { value: 'TAX:tax_returns', label: 'Tax Returns' },
+  { value: 'TAX:compliance_deadlines', label: 'Compliance & Deadlines' },
 ];
 
 export function ReportsLibrary() {
@@ -94,11 +112,16 @@ export function ReportsLibrary() {
   const show = params.get('show') ?? '';
   const archived = params.get('archived') === '1';
   const updated = UPDATED.find((u) => u.value === params.get('updated'))?.value ?? '';
+  const sharing = SHARING.find((s) => s.value === params.get('sharing'))?.value ?? '';
   const [term, setTerm] = useState(search);
   const query = useDeferredValue(search);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [schedule, setSchedule] = useState<SavedReportRow>();
+  const may = useMayChange();
+  const [editing, setEditing] = useState<string>();
+  const [history, setHistory] = useState<ReportScheduleRow>();
   const [renaming, setRenaming] = useState<SavedReportRow>();
+  const [versions, setVersions] = useState<SavedReportRow>();
   // RP-Y16 (Octavia, Oct 28): Archive asks first, and the report just archived can come back
   // from the note it leaves (Undo), as well as from Show archived reports and Restore.
   const [archiving, setArchiving] = useState<SavedReportRow>();
@@ -148,7 +171,7 @@ export function ReportsLibrary() {
       }),
   );
   const saved = useApiQuery(
-    [...RP_KEY, 'lib-saved', page, query, category, source, sort, show, archived, updated],
+    [...RP_KEY, 'lib-saved', page, query, category, source, sort, show, archived, updated, sharing],
     () =>
       api.reports.saved({
         page,
@@ -158,6 +181,7 @@ export function ReportsLibrary() {
         ...(source ? { dataSource: source } : {}),
         tab: (show || 'all') as never,
         includeArchived: archived,
+        ...(sharing ? { visibility: sharing as never } : {}),
         ...(updated ? { updatedWithinDays: Number(updated) } : {}),
         sort: sortField as never,
         direction,
@@ -266,7 +290,7 @@ export function ReportsLibrary() {
     onPage: (n: number) => set({ page: String(n) }),
     onSort: () => undefined,
   };
-  const filtered = !!(query || category || show || archived || updated);
+  const filtered = !!(query || category || show || archived || updated || sharing);
   const empty = filtered
     ? 'No reports match these filters'
     : {
@@ -345,6 +369,7 @@ export function ReportsLibrary() {
                   show: null,
                   archived: null,
                   updated: null,
+                  sharing: null,
                 });
               }}
               className={`-mb-px min-h-11 shrink-0 border-b-2 px-4 text-sm whitespace-nowrap ${tab === t.id ? 'border-action font-semibold text-action' : 'border-transparent font-medium text-heading hover:text-action'}`}
@@ -354,7 +379,7 @@ export function ReportsLibrary() {
           ))}
         </div>
         <div
-          className={`grid items-end gap-3 sm:grid-cols-2 ${tab === 'saved' ? 'lg:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]' : 'lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]'}`}
+          className={`grid items-end gap-3 sm:grid-cols-2 ${tab === 'saved' ? 'lg:grid-cols-[minmax(0,2fr)_repeat(5,minmax(0,1fr))]' : 'lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]'}`}
           data-testid="library-filters"
         >
           <label className="flex flex-col gap-1.5 text-sm font-semibold text-heading">
@@ -395,6 +420,14 @@ export function ReportsLibrary() {
             onChange={(e) => set({ show: e.target.value })}
             options={showOptions}
           />
+          {tab === 'saved' ? (
+            <Select
+              label="Sharing"
+              value={sharing}
+              onChange={(e) => set({ sharing: e.target.value })}
+              options={SHARING}
+            />
+          ) : null}
           {tab === 'saved' ? (
             <Select
               label="Updated"
@@ -508,6 +541,7 @@ export function ReportsLibrary() {
                                   onSelect: () =>
                                     router.push(open(`/reports/builder?edit=${r.id}`)),
                                 },
+                                { label: 'Version History', onSelect: () => setVersions(r) },
                               ]),
                           {
                             label: 'Duplicate',
@@ -568,33 +602,44 @@ export function ReportsLibrary() {
                   sections={[
                     {
                       items: [
+                        ...(may.schedule(r)
+                          ? [{ label: 'Edit Schedule', onSelect: () => setEditing(r.id) }]
+                          : []),
+                        { label: 'Run History', onSelect: () => setHistory(r) },
                         {
                           label: 'Run Now',
                           onSelect: () =>
                             void act(() => api.reports.runScheduleNow(r.id), 'Report run.'),
                         },
-                        r.active
-                          ? {
-                              label: 'Pause',
-                              onSelect: () =>
-                                void act(() => api.reports.pauseSchedule(r.id), 'Paused.'),
-                            }
-                          : {
-                              label: 'Resume',
-                              onSelect: () =>
-                                void act(() => api.reports.resumeSchedule(r.id), 'Resumed.'),
-                            },
-                        {
-                          label: 'Duplicate',
-                          onSelect: () =>
-                            void act(() => api.reports.duplicateSchedule(r.id), 'Duplicated.'),
-                        },
-                        {
-                          label: 'Delete',
-                          danger: true,
-                          onSelect: () =>
-                            void act(() => api.reports.deleteSchedule(r.id), 'Deleted.'),
-                        },
+                        ...(may.schedule(r)
+                          ? [
+                              r.active
+                                ? {
+                                    label: 'Pause',
+                                    onSelect: () =>
+                                      void act(() => api.reports.pauseSchedule(r.id), 'Paused.'),
+                                  }
+                                : {
+                                    label: 'Resume',
+                                    onSelect: () =>
+                                      void act(() => api.reports.resumeSchedule(r.id), 'Resumed.'),
+                                  },
+                              {
+                                label: 'Duplicate',
+                                onSelect: () =>
+                                  void act(
+                                    () => api.reports.duplicateSchedule(r.id),
+                                    'Duplicated.',
+                                  ),
+                              },
+                              {
+                                label: 'Delete',
+                                danger: true,
+                                onSelect: () =>
+                                  void act(() => api.reports.deleteSchedule(r.id), 'Deleted.'),
+                              },
+                            ]
+                          : []),
                       ],
                     },
                   ]}
@@ -608,8 +653,30 @@ export function ReportsLibrary() {
       {schedule ? (
         <ScheduleReportDialog
           target={{ kind: 'SAVED', id: schedule.id }}
+          dataSource={schedule.dataSource}
           defaultName={`${schedule.name} schedule`}
           onClose={() => setSchedule(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
+      {history ? (
+        <ScheduleHistoryDialog
+          schedule={history}
+          onClose={() => setHistory(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
+      {editing ? (
+        <EditScheduleDialog
+          id={editing}
+          onClose={() => setEditing(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
+      {versions ? (
+        <VersionHistoryDialog
+          report={versions}
+          onClose={() => setVersions(undefined)}
           onNotice={(text, tone) => setMessage({ text, tone })}
         />
       ) : null}

@@ -865,6 +865,7 @@ export class IntakesService {
       const ids = { businessId, intakeId: id, submissionId: draft.id };
       await lockVersion(
         tx,
+        this.audit,
         ids,
         answers,
         login.userId,

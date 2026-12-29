@@ -17,6 +17,19 @@ import type {
   PriceDisplay,
   PricingType,
 } from '@firmivra/types';
+import { addDays, zonedDate, zonedInstant } from '../appointments/calendar.js';
+
+/** The first instant of a calendar day in the firm's time zone. */
+export const dayStart = (day: string | null | undefined, timeZone: string): Date | null =>
+  day ? new Date(zonedInstant(timeZone, day, 0)) : null;
+
+/** The last millisecond of a calendar day in the firm's time zone, 23 or 25 hours long or not. */
+export const dayEnd = (day: string | null | undefined, timeZone: string): Date | null =>
+  day ? new Date(zonedInstant(timeZone, addDays(day, 1), 0) - 1) : null;
+
+/** The calendar day an instant falls on in the firm's time zone. */
+export const dayOf = (at: Date | null, timeZone: string): string | null =>
+  at ? zonedDate(timeZone, at.getTime()) : null;
 
 /** The errors of the catalog routes (codes in packages/types/src/services-pricing). */
 const conflict = (code: CatalogErrorCode, message: string) =>

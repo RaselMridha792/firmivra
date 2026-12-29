@@ -33,6 +33,7 @@ import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { hasUnsavedChanges, useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { BackToWorkflow } from '../../../settings/workflow/_components/back-to-workflow';
 import { RowMenu } from '../../../team/_components/row-menu';
+import { AVAILABILITY } from '../../_components/shared';
 import { METHOD_LABELS, NOT_LOADED, SCHEDULING } from '../../_components/appointments-parts';
 import { TypeReminders } from './type-reminders';
 import {
@@ -82,7 +83,7 @@ const TONE: Record<Tone, string> = {
 
 /** Review 2 (row 3): whether a type's booking link takes bookings, as the API says it. */
 const linkState = (t: AppointmentType) =>
-  t.archivedAt ? 'ARCHIVED' : t.clientBookable ? 'LIVE' : 'HIDDEN';
+  t.archivedAt ? 'ARCHIVED' : t.clientBookable && !t.serviceInactive ? 'LIVE' : 'HIDDEN';
 
 /**
  * Octavia's A3 and Review 2 (P1 row 2): how far ahead clients can book: 2, 6 or 12 hours (kept in
@@ -260,13 +261,18 @@ export function TypesScreen({
               {
                 id: 'book',
                 label: 'Clients Can Book',
-                cell: (t) => (t.clientBookable ? 'Yes' : 'No'),
+                // R16: not while its service is inactive; only its assigned staff, when it has any.
+                cell: bookableText,
               },
               {
                 id: 'cutoff',
-                label: 'Changes Until',
+                label: 'Reschedule Until',
+                // R17: the cutoff, and the new time's notice when the type has one.
                 cell: (t) =>
-                  t.cancelCutoffHours ? `${t.cancelCutoffHours} h before` : 'The start',
+                  [
+                    t.rescheduleCutoffHours ? `${t.rescheduleCutoffHours} h before` : 'The start',
+                    ...(t.rescheduleNoticeHours ? [`${t.rescheduleNoticeHours} h notice`] : []),
+                  ].join(', '),
               },
               {
                 id: 'status',
@@ -482,7 +488,20 @@ function EmbedDialog({ type, onClose }: { type: AppointmentType; onClose: () => 
   );
 }
 
-/** Add or edit a type's basics (R12): name, length, location, self-booking and change cutoff. */
+/** Client Portal Review 3 R16: whether clients can book a type now, and with whom. */
+function bookableText(t: AppointmentType): string {
+  if (!t.clientBookable) return 'No';
+  if (t.serviceInactive) return 'No, service inactive';
+  if (t.staff.length === 0) return 'Yes';
+  const [first, ...others] = t.staff.filter((m) => m.active);
+  if (!first) return 'No, assigned staff left';
+  return others.length === 0 ? `Yes, with ${first.name}` : `Yes, with ${others.length + 1} staff`;
+}
+
+/** R17: whole hours the API takes for a reschedule rule (0 to 720). */
+const isHours = (value: string) => /^\d{1,3}$/.test(value.trim()) && Number(value) <= 720;
+
+/** Add or edit a type's basics (R12): name, length, location, self-booking, staff and the reschedule rule. */
 function TypeModal({
   type,
   onClose,
@@ -496,9 +515,18 @@ function TypeModal({
   const [minutes, setMinutes] = useState(String(type?.durationMinutes ?? 30));
   const [location, setLocation] = useState<LocationKind>(type?.locationKind ?? 'VIDEO');
   const [bookable, setBookable] = useState(type?.clientBookable ?? false);
-  // Client Portal Review 3 R17: clients change or cancel until the start; a per-type cutoff waits
-  // for R0 (appointment_types.cancel_cutoff_hours), so the form doesn't offer one it can't keep.
-  const cutoff = String(type?.cancelCutoffHours ?? 0);
+  // Client Portal Review 3 R17: rescheduling has its own cutoff and notice; canceling has none.
+  const [cutoff, setCutoff] = useState(String(type?.rescheduleCutoffHours ?? 0));
+  const [notice, setNotice] = useState(String(type?.rescheduleNoticeHours ?? 0));
+  // R16: who clients can book for it. Someone who left the firm stays listed until unticked.
+  const [staff, setStaff] = useState((type?.staff ?? []).map((m) => m.userId));
+  const team = useApiQuery(AVAILABILITY, () => api.availability.get());
+  const people = [
+    ...(team.data?.members ?? []).map(({ member }) => ({ ...member, active: true })),
+    ...(type?.staff ?? []).filter(
+      (m) => !team.data?.members.some(({ member }) => member.userId === m.userId),
+    ),
+  ];
   const [error, setError] = useState('');
   const save = useApiMutation(
     () => {
@@ -507,14 +535,24 @@ function TypeModal({
         durationMinutes: Number(minutes),
         locationKind: location,
         clientBookable: bookable,
-        cancelCutoffHours: Number(cutoff),
+        rescheduleCutoffHours: Number(cutoff),
+        rescheduleNoticeHours: Number(notice),
+        staffUserIds: staff,
       };
       return type ? api.appointmentTypes.update(type.id, body) : api.appointmentTypes.create(body);
     },
     { invalidate: TYPES_KEY },
   );
   // Settings C (G-WF-4): Cancel, the close button or Escape with edits asks before discarding.
-  const entries = JSON.stringify([name, minutes, location, bookable, cutoff]);
+  const entries = JSON.stringify([
+    name,
+    minutes,
+    location,
+    bookable,
+    cutoff,
+    notice,
+    [...staff].sort(),
+  ]);
   const [loaded] = useState(entries);
   const dirty = entries !== loaded && !save.isSuccess;
   useUnsavedChanges(dirty);
@@ -551,12 +589,18 @@ function TypeModal({
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
+          if (![cutoff, notice].every(isHours)) {
+            setError('Enter the reschedule hours as whole numbers from 0 to 720.');
+            return;
+          }
           const check = CreateAppointmentTypeRequest.safeParse({
             name: name.trim(),
             durationMinutes: Number(minutes),
             locationKind: location,
             clientBookable: bookable,
-            cancelCutoffHours: Number(cutoff),
+            rescheduleCutoffHours: Number(cutoff),
+            rescheduleNoticeHours: Number(notice),
+            staffUserIds: staff,
           });
           if (!check.success) {
             setError(
@@ -601,9 +645,69 @@ function TypeModal({
           onChange={(e) => setBookable(e.target.checked)}
           className="text-sm"
         />
+        <fieldset className="flex flex-col gap-2" data-testid="type-staff">
+          <legend className="mb-2 text-sm font-semibold text-heading">Assigned staff</legend>
+          {people.length > 0 ? (
+            <div className="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+              {people.map((m) => (
+                <Checkbox
+                  key={m.userId}
+                  label={m.active ? m.name : `${m.name} (left the firm)`}
+                  checked={staff.includes(m.userId)}
+                  onChange={(e) =>
+                    setStaff((ids) =>
+                      e.target.checked
+                        ? [...ids, m.userId]
+                        : ids.filter((userId) => userId !== m.userId),
+                    )
+                  }
+                  className="text-sm"
+                />
+              ))}
+            </div>
+          ) : team.isPending ? (
+            <Skeleton className="h-10" />
+          ) : null}
+          {team.isError ? (
+            <p className="text-sm text-danger">
+              Your team could not be loaded. Close this and try again to change the staff.
+            </p>
+          ) : null}
+          <p className="text-sm text-text">
+            {staff.length > 0
+              ? 'Clients see and book only the free times of the staff you chose.'
+              : 'No one chosen: clients can book any active staff member.'}
+          </p>
+        </fieldset>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Reschedule until (hours before the start)"
+            type="number"
+            min={0}
+            max={720}
+            value={cutoff}
+            onChange={(e) => {
+              setCutoff(e.target.value);
+              setError('');
+            }}
+          />
+          <Input
+            label="Reschedule notice (hours from now)"
+            type="number"
+            min={0}
+            max={720}
+            value={notice}
+            onChange={(e) => {
+              setNotice(e.target.value);
+              setError('');
+            }}
+          />
+        </div>
         <p className="text-sm text-text" data-testid="type-change-window">
-          Clients can change or cancel until the appointment starts. A new time still follows this
-          type&apos;s minimum notice.
+          Clients can reschedule until the first number of hours before the start; 0 is until the
+          appointment starts. The new time must be at least the second number of hours away, or this
+          type&apos;s minimum notice if that is longer. Clients can always cancel until the
+          appointment starts.
         </p>
         {error || save.error ? (
           <p role="alert" className="text-sm text-danger">

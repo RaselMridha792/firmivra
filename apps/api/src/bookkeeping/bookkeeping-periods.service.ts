@@ -38,6 +38,7 @@ import {
   toPeriodSummary,
   toReconciliation,
   toReport,
+  withSentBack,
   clientRefSelect,
 } from './bookkeeping.mappers.js';
 import {
@@ -128,7 +129,7 @@ export class BookkeepingPeriodsService {
 
   private async detail(tx: TxClient, businessId: string, p: PeriodRow): Promise<BookkeepingPeriod> {
     const today = isoDay(new Date());
-    const [items, recons, accounts, reports] = await Promise.all([
+    const [items, recons, accounts, found] = await Promise.all([
       tx.bookkeepingCloseItem.findMany({
         where: { businessId, periodId: p.id },
         orderBy: [{ position: 'asc' }, { id: 'asc' }],
@@ -149,6 +150,7 @@ export class BookkeepingPeriodsService {
         orderBy: [{ dueOn: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
       }),
     ]);
+    const reports = await withSentBack(tx, businessId, found);
     const names = await memberNames(tx, businessId, [
       p.readyForReviewBy,
       p.approvedBy,

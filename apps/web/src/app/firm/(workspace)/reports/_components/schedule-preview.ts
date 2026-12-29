@@ -36,6 +36,13 @@ export function schedulePreview(
   ) {
     return { problem: 'Choose a month from 1 to 12.' };
   }
+  if (rule.frequency === 'CUSTOM') {
+    const n = rule.intervalCount ?? 0;
+    if (!Number.isInteger(n) || n < 1 || n > 52)
+      return { problem: 'Choose a number from 1 to 52.' };
+    if (!rule.startsOn || Number.isNaN(Date.parse(rule.startsOn)))
+      return { problem: 'Choose the first date.' };
+  }
   const at = nextRun(rule, timezone, now);
   const when = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
