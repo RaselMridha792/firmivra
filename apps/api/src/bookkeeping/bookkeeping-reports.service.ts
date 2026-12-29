@@ -25,6 +25,8 @@ import {
   reportSelect,
   skipTake,
   toReport,
+  withSentBack,
+  SENT_BACK_SUMMARY,
 } from './bookkeeping.mappers.js';
 import {
   addDays,
@@ -128,7 +130,7 @@ export class BookkeepingReportsService {
         settings.upcomingReportDays,
         engagementId,
       );
-      const [rows, total] = await Promise.all([
+      const [found, total] = await Promise.all([
         tx.bookkeepingReport.findMany({
           where,
           select: reportSelect,
@@ -137,6 +139,7 @@ export class BookkeepingReportsService {
         }),
         tx.bookkeepingReport.count({ where }),
       ]);
+      const rows = await withSentBack(tx, businessId, found);
       const names = await memberNames(tx, businessId, reportMemberIds(rows));
       return { rows, total, names };
     });
@@ -213,10 +216,11 @@ export class BookkeepingReportsService {
   }
 
   private async view(tx: TxClient, businessId: string, id: string): Promise<BookkeepingReportRow> {
-    const row = await tx.bookkeepingReport.findFirstOrThrow({
+    const found = await tx.bookkeepingReport.findFirstOrThrow({
       where: { businessId, id },
       select: reportSelect,
     });
+    const [row = { ...found, sent: null }] = await withSentBack(tx, businessId, [found]);
     return toReport(
       row,
       await memberNames(tx, businessId, reportMemberIds([row])),
@@ -361,7 +365,7 @@ export class BookkeepingReportsService {
       const data: Prisma.BookkeepingReportUncheckedUpdateInput = {};
       if (body.dueOn !== undefined) data.dueOn = body.dueOn ? toDay(body.dueOn) : null;
       if (body.basis !== undefined) data.basis = body.basis;
-      if (body.reviewNote !== undefined) data.reviewNote = body.reviewNote;
+      if (body.preparerNote !== undefined) data.preparerNote = body.preparerNote;
       return data;
     });
   }
@@ -455,12 +459,7 @@ export class BookkeepingReportsService {
     );
   }
 
-  sendBack(
-    businessId: string,
-    actor: BookkeepingActor,
-    id: string,
-    note: string | null | undefined,
-  ) {
+  sendBack(businessId: string, actor: BookkeepingActor, id: string, note: string) {
     return this.act(
       businessId,
       actor,
@@ -471,9 +470,11 @@ export class BookkeepingReportsService {
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED') {
           throw errors.reportState('Only a report in review or approved can be sent back');
         }
-        return { status: 'IN_PROGRESS', ...(note !== undefined ? { reviewNote: note } : {}) };
+        // Flow-N4: the reviewer's reason; the preparer's note stays as it is. Who and when come
+        // from the activity this writes (the database clears the review columns here).
+        return { status: 'IN_PROGRESS', reviewNote: note };
       },
-      (n, l) => `${n} for ${l} sent back for changes`,
+      (n, l) => `${n} for ${l}${SENT_BACK_SUMMARY}`,
     );
   }
 

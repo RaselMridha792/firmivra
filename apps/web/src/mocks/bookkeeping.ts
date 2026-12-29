@@ -1046,6 +1046,8 @@ export function createBookkeepingMock({
       reviewedAt: status === 'APPROVED' || status === 'DELIVERED' ? nowIso() : null,
       reviewedBy: status === 'APPROVED' || status === 'DELIVERED' ? mockMe : null,
       reviewNote: null,
+      preparerNote: null,
+      sentBack: null,
       deliveredAt: status === 'DELIVERED' ? nowIso() : null,
       deliveredBy: status === 'DELIVERED' ? mockMe : null,
       engagementReportId: status === 'DELIVERED' ? id('b900') : null,
@@ -2931,7 +2933,7 @@ export function createBookkeepingMock({
           throw fail(409, 'REPORT_STATE', 'A delivered report cannot be changed.');
         if (input.dueOn !== undefined) r.dueOn = input.dueOn;
         if (input.basis !== undefined) r.basis = input.basis;
-        if (input.reviewNote !== undefined) r.reviewNote = input.reviewNote;
+        if (input.preparerNote !== undefined) r.preparerNote = input.preparerNote;
         return r;
       }),
     startReport: (rid) =>
@@ -2958,6 +2960,7 @@ export function createBookkeepingMock({
           r.reviewedAt = nowIso();
           r.reviewedBy = mockMe;
         } else r.status = 'IN_REVIEW';
+        r.sentBack = null;
         return r;
       }),
     setReportReview: (rid, body) =>
@@ -2972,7 +2975,7 @@ export function createBookkeepingMock({
         Object.assign(r, routed(body, r.generatedBy?.userId ?? null));
         return r;
       }),
-    sendReportBack: (rid, body = {}) =>
+    sendReportBack: (rid, body) =>
       run(() => {
         const input = parseInput(BookkeepingSendBackRequest, body);
         const r = findReport(rid);
@@ -2980,7 +2983,10 @@ export function createBookkeepingMock({
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED')
           throw fail(409, 'REPORT_STATE', 'Only a report in review can be sent back.');
         r.status = 'IN_PROGRESS';
-        r.reviewNote = input.note ?? null;
+        r.reviewNote = input.note;
+        r.reviewedAt = nowIso();
+        r.reviewedBy = mockMe;
+        r.sentBack = { by: mockMe, at: r.reviewedAt, reason: input.note };
         return r;
       }),
     approveReport: (rid) =>

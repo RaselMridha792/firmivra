@@ -526,7 +526,7 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(BookkeepingReportRow, `${report(reportId)}/submit-review`, post({})),
     sendReportBack: async (
       reportId: string,
-      body: BookkeepingSendBackRequest = {},
+      body: BookkeepingSendBackRequest,
     ): Promise<BookkeepingReportRow> =>
       request(
         BookkeepingReportRow,

@@ -186,6 +186,7 @@ function NoteDialog({
 }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [missing, setMissing] = useState(false);
   return (
     <Modal
       open
@@ -199,6 +200,11 @@ function NoteDialog({
           <Button
             disabled={busy}
             onClick={async () => {
+              // Flow-N4: a report goes back only with its reason.
+              if (!note.trim()) {
+                setMissing(true);
+                return;
+              }
               setBusy(true);
               await onConfirm(note.trim());
               onClose();
@@ -209,7 +215,17 @@ function NoteDialog({
         </>
       }
     >
-      <Input label="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <Input
+        label="Reason"
+        required
+        value={note}
+        error={missing ? 'Say why the report goes back.' : undefined}
+        hint="The preparer sees this on the report."
+        onChange={(e) => {
+          setNote(e.target.value);
+          setMissing(false);
+        }}
+      />
     </Modal>
   );
 }
@@ -314,10 +330,7 @@ export function ReportMenu({
           confirm="Send Back"
           onClose={() => setDialog(undefined)}
           onConfirm={async (note) =>
-            void (await act(
-              () => api.bookkeeping.sendReportBack(row.id, note ? { note } : {}),
-              'Sent back.',
-            ))
+            void (await act(() => api.bookkeeping.sendReportBack(row.id, { note }), 'Sent back.'))
           }
         />
       ) : null}

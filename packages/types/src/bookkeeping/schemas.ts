@@ -541,7 +541,18 @@ export const BookkeepingReportRow = z.object({
   generatedBy: MemberRef.nullable(),
   reviewedAt: DateTime.nullable(),
   reviewedBy: MemberRef.nullable(),
+  /** The reviewer's reason the last time the report was sent back. */
   reviewNote: z.string().nullable(),
+  /** Review 3 (Flow-N4): the preparer's own note for the reviewer, kept apart from the reason. */
+  preparerNote: z.string().nullable().default(null),
+  /**
+   * Review 3 (Flow-N4): set while a report that was sent back is being worked again: who sent it
+   * back, when, and why. Null once it goes for review again.
+   */
+  sentBack: z
+    .object({ by: MemberRef.nullable(), at: DateTime, reason: z.string() })
+    .nullable()
+    .default(null),
   deliveredAt: DateTime.nullable(),
   deliveredBy: MemberRef.nullable(),
   /** The published engagement report the client sees. */
@@ -939,7 +950,13 @@ export type UpdateBookkeepingCloseItemRequest = z.input<typeof UpdateBookkeeping
 export const BookkeepingReopenRequest = z.strictObject({ reason: text(500) });
 export type BookkeepingReopenRequest = z.input<typeof BookkeepingReopenRequest>;
 
-export const BookkeepingSendBackRequest = z.strictObject({ note: optionalText(1000) });
+/**
+ * Review 3 (Flow-N4): sending a report back needs its reason (Octavia: "return with reason"). The
+ * reason is the reviewer's own and never overwrites the preparer's note.
+ */
+export const BookkeepingSendBackRequest = z.strictObject({
+  note: text(1000, 'many', 'Say why the report goes back'),
+});
 export type BookkeepingSendBackRequest = z.input<typeof BookkeepingSendBackRequest>;
 
 // ---------- Reconciliations ----------
@@ -1027,7 +1044,8 @@ export const UpdateBookkeepingReportRequest = z
   .strictObject({
     dueOn: CalendarDate.nullable().optional(),
     basis: AccountingBasis.nullable().optional(),
-    reviewNote: optionalText(1000),
+    /** Review 3 (Flow-N4): the preparer's own note for the reviewer. */
+    preparerNote: optionalText(1000, 'many'),
   })
   .refine((b) => Object.values(b).some((v) => v !== undefined), 'Send at least one field');
 export type UpdateBookkeepingReportRequest = z.input<typeof UpdateBookkeepingReportRequest>;

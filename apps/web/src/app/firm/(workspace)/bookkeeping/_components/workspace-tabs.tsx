@@ -29,6 +29,7 @@ import {
 import { ReconciliationPanel } from './reconciliation-panel';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReportMenu } from './report-actions';
+import { SentBackLine } from './sent-back-line';
 import { dayIn } from './report-due';
 import {
   AS_OF_TYPES,
@@ -535,7 +536,16 @@ export function reportColumns(withClient: boolean): Column<BookkeepingReportRow>
           '—'
         ),
     },
-    { id: 'status', label: 'Status', cell: (r) => <ReportPill status={r.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (r) => (
+        <span className="flex flex-col items-start gap-1">
+          <ReportPill status={r.status} />
+          {r.sentBack ? <SentBackLine sentBack={r.sentBack} /> : null}
+        </span>
+      ),
+    },
   ];
 }
 

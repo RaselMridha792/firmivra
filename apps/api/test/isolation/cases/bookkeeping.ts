@@ -517,7 +517,10 @@ export const cases: CaseModule['cases'] = {
     body: { reviewRouting: 'ASSIGNED' },
     bodyIds: { reviewerUserId: 'adminUser' },
   },
-  [`POST ${BASE}/reports/:id/send-back`]: { params: { id: 'bookkeepingReportReview' } },
+  [`POST ${BASE}/reports/:id/send-back`]: {
+    params: { id: 'bookkeepingReportReview' },
+    body: { note: 'Fake reason' },
+  },
   [`POST ${BASE}/reports/:id/approve`]: { params: { id: 'bookkeepingReportReview' } },
   [`POST ${BASE}/reports/:id/deliver`]: {
     params: { id: 'bookkeepingReportApproved' },

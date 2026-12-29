@@ -11,6 +11,7 @@ import type { Notice } from './bookkeeping-actions';
 import { BK_ERRORS, BK_KEY, dayText } from './bookkeeping-shared';
 import { cents, dollars } from './recon-parts';
 import { Figures } from './report-figures-dialog';
+import { SentBackLine } from './sent-back-line';
 
 // Bookkeeping Review 3 (Connected Reporting, Open Draft): an in-progress P&L opens as a draft, so
 // staff can change its figures and notes before sending it for review. Figures entered in
@@ -61,9 +62,9 @@ export function ReportDraftDialog({
   const savedExpenses = p?.expensesCents == null ? '' : dollars(p.expensesCents);
   const incomeText = income ?? savedIncome;
   const expensesText = expenses ?? savedExpenses;
-  const noteText = note ?? row.reviewNote ?? '';
+  const noteText = note ?? row.preparerNote ?? '';
   const figuresChanged = editable && (incomeText !== savedIncome || expensesText !== savedExpenses);
-  const noteChanged = noteText.trim() !== (row.reviewNote ?? '');
+  const noteChanged = noteText.trim() !== (row.preparerNote ?? '');
   const badMoney = [incomeText, expensesText].some(
     (v) => v.trim() !== '' && !Number.isFinite(cents(v)),
   );
@@ -85,7 +86,7 @@ export function ReportDraftDialog({
         });
       }
       if (noteChanged) {
-        await api.bookkeeping.updateReport(row.id, { reviewNote: noteText.trim() || null });
+        await api.bookkeeping.updateReport(row.id, { preparerNote: noteText.trim() || null });
       }
       if (figuresChanged || noteChanged) {
         await qc.invalidateQueries({ queryKey: [...BK_KEY] });
@@ -212,6 +213,11 @@ export function ReportDraftDialog({
             </p>
           ) : null}
         </section>
+        {row.sentBack ? (
+          <p className="rounded-control bg-subtle p-3">
+            <SentBackLine sentBack={row.sentBack} />
+          </p>
+        ) : null}
         <Textarea
           label="Notes for the reviewer"
           hint="What changed, or what the reviewer should check."

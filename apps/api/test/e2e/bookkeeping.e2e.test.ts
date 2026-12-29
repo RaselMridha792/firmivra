@@ -2851,15 +2851,31 @@ describe('reports', () => {
     expect(history.items.map((a) => a.kind)).toContain('REPORT');
   });
 
-  it('sends a report back with a note, and Staff cannot', async () => {
+  it('sends a report back with a required reason kept apart from the preparer note (Flow-N4), and Staff cannot', async () => {
     const r = await mkReport(bk);
     await call('post', `/reports/${r.id}/start`, people.staffA, {});
+    // The preparer's own note, before review.
+    const prepared = exact(
+      BookkeepingReportRow,
+      await call('patch', `/reports/${r.id}`, people.staffA, { preparerNote: 'Owner draws moved' }),
+    );
+    expect(prepared).toMatchObject({ preparerNote: 'Owner draws moved', sentBack: null });
     await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
     expectError(
-      await call('post', `/reports/${r.id}/send-back`, people.staffA, {}),
+      await call('post', `/reports/${r.id}/send-back`, people.staffA, { note: 'Fake reason' }),
       403,
       'FORBIDDEN',
     );
+    // The reason is required: missing, empty or blank is 400 and the report stays in review.
+    for (const body of [{}, { note: '' }, { note: '   ' }, { note: null }])
+      expectError(
+        await call('post', `/reports/${r.id}/send-back`, people.adminA, body),
+        400,
+        'VALIDATION_FAILED',
+      );
+    expect(
+      exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staffA)).status,
+    ).toBe('IN_REVIEW');
     const back = exact(
       BookkeepingReportRow,
       await call('post', `/reports/${r.id}/send-back`, people.adminA, {
@@ -2869,18 +2885,61 @@ describe('reports', () => {
     expect(back).toMatchObject({
       status: 'IN_PROGRESS',
       reviewNote: 'Check the owner draws',
-      reviewedAt: null,
+      // The preparer's note is not overwritten by the reason.
+      preparerNote: 'Owner draws moved',
+      sentBack: { by: { userId: people.adminA.id }, reason: 'Check the owner draws' },
     });
+    expect(back.sentBack?.by?.name).toBeTruthy();
+    // Every reader of the report sees the reason: the record and both lists.
+    const seen = exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staffA));
+    expect(seen.sentBack?.reason).toBe('Check the owner draws');
+    const firmList = exact(
+      BookkeepingReportPage,
+      await call('get', `/reports?pageSize=100`, people.ownerA),
+    );
+    expect(firmList.items.find((x) => x.id === r.id)?.sentBack?.reason).toBe(
+      'Check the owner draws',
+    );
     expectError(
-      await call('post', `/reports/${r.id}/send-back`, people.adminA, {}),
+      await call('post', `/reports/${r.id}/send-back`, people.adminA, { note: 'Again' }),
       409,
       'REPORT_STATE',
     );
+    // Resubmitted: no longer shown as sent back, the reviewer still has the reason.
+    const again = exact(
+      BookkeepingReportRow,
+      await call('post', `/reports/${r.id}/submit-review`, people.staffA, {}),
+    );
+    expect(again).toMatchObject({
+      status: 'IN_REVIEW',
+      sentBack: null,
+      reviewNote: 'Check the owner draws',
+    });
+    const back2 = exact(
+      BookkeepingReportRow,
+      await call('post', `/reports/${r.id}/send-back`, people.adminA, { note: 'One more line' }),
+    );
+    expect(back2.sentBack?.reason).toBe('One more line');
+    expect(await auditActions(r.id)).toContain('bookkeeping.report.sent_back');
     const noted = exact(
       BookkeepingReportRow,
-      await call('patch', `/reports/${r.id}`, people.staffA, { reviewNote: null, dueOn: day(-3) }),
+      await call('patch', `/reports/${r.id}`, people.staffA, {
+        preparerNote: null,
+        dueOn: day(-3),
+      }),
     );
-    expect(noted).toMatchObject({ reviewNote: null, dueOn: day(-3), overdue: true });
+    expect(noted).toMatchObject({
+      preparerNote: null,
+      reviewNote: 'One more line',
+      dueOn: day(-3),
+      overdue: true,
+    });
+    // The old field is not accepted for the preparer's note any more.
+    expectError(
+      await call('patch', `/reports/${r.id}`, people.staffA, { reviewNote: 'x' }),
+      400,
+      'VALIDATION_FAILED',
+    );
     expectError(
       await call('patch', `/reports/${r.id}`, people.staffA, {}),
       400,
