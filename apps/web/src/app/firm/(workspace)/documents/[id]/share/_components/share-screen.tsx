@@ -45,9 +45,9 @@ import { type ReactNode, useState } from 'react';
 import { useFirm } from '../../../../../../../components/firm-context';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
+import { useFirmZone, zonedDay, zonedWhen } from '../../../../../../../lib/firm-zone';
 import { RowMenu } from '../../../../team/_components/row-menu';
 import { FileIcon } from '../../../_components/file-icon';
-import { formatTime } from '../../../requests/[id]/_components/detail-parts';
 import { dayAfter, dayOf, expiryOf, hasAccess, permissionText, sizeText } from './share-parts';
 
 const ERRORS: Record<string, string> = {
@@ -68,9 +68,6 @@ const REVIEW: Record<
   COMPLETED: { label: 'Completed', tone: 'success' },
   REPLACEMENT_REQUESTED: { label: 'Replacement Requested', tone: 'danger' },
 };
-const dateText = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
 interface Grant {
   canDownload: boolean;
   canUpload: boolean;
@@ -222,6 +219,9 @@ function emailResultText(r: ShareEmailResult): string {
 export function ShareScreen({ id, portalBase }: { id: string; portalBase: string }) {
   const queryClient = useQueryClient();
   const { firm, role } = useFirm();
+  // Clients Review 3: dates and times in the firm's time zone, not the device's.
+  const zone = useFirmZone();
+  const dateText = (iso: string) => zonedDay(iso, zone);
   const manager = role === 'OWNER' || role === 'ADMIN';
   const key = ['document-access', id];
   const doc = useQuery({
@@ -724,7 +724,7 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
                   ? 'red'
                   : 'blue',
               title: h.label,
-              time: formatTime(h.at),
+              time: zonedWhen(h.at, zone),
               dateTime: h.at,
               ...(h.by ? { actor: h.by } : {}),
             }))}

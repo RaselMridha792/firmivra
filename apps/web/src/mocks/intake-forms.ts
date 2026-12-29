@@ -1589,8 +1589,9 @@ export function mockClientIntakeActivity(clientId: string): readonly {
     return {
       id: uuid('0a00', n),
       title: record?.form.name ?? 'Intake form',
-      sentAt: ago(120),
-      submittedAt: ago(60),
+      // Two forms with one name: sent and submitted on different days, so they read apart.
+      sentAt: ago(n === 6 ? 150 : 120),
+      submittedAt: ago(n === 6 ? 90 : 60),
       completedAt: status === 'COMPLETED' ? ago(40) : null,
     };
   });
