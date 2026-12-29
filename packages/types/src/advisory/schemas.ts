@@ -1540,6 +1540,107 @@ export const SaveAdvisoryIndustriesRequest = z.strictObject({
 });
 export type SaveAdvisoryIndustriesRequest = z.input<typeof SaveAdvisoryIndustriesRequest>;
 
+// ---------- Service coverage (Business Advisory Review 3, BA-09) ----------
+
+/**
+ * BA-09 (Review Two, Section 27): the nine approved primary focus categories. They are the firm's
+ * own Services & Pricing categories: this list only says which ones the coverage check looks for
+ * and what "Add missing" creates; the firm renames, archives or reorders them in Services &
+ * Pricing, and the advisory forms offer whatever is there.
+ */
+export const ADVISORY_FOCUS_CATEGORIES = [
+  'Business Formation',
+  'Business Planning',
+  'Branding & Website',
+  'Funding Readiness',
+  'Growth Strategy',
+  'Operations',
+  'Staffing',
+  'Financial Analysis',
+  ADVISORY_GENERAL_FOCUS,
+] as const;
+
+/**
+ * BA-09: the fourteen offerings of the original guide, each with the focus category it maps to.
+ * Added as the firm's own Business Development services (staff only until the firm shows them to
+ * clients); EIN, banking readiness and compliance stay offerings of their own.
+ */
+export const ADVISORY_OFFERINGS: readonly {
+  name: string;
+  focus: (typeof ADVISORY_FOCUS_CATEGORIES)[number];
+}[] = [
+  { name: 'Business Formation & Setup', focus: 'Business Formation' },
+  { name: 'EIN & Registration Support', focus: 'Business Formation' },
+  { name: 'Business Planning', focus: 'Business Planning' },
+  { name: 'Logo & Brand Identity', focus: 'Branding & Website' },
+  { name: 'Website & Digital Presence', focus: 'Branding & Website' },
+  { name: 'Business Banking Readiness', focus: 'Funding Readiness' },
+  { name: 'Funding & Capital Readiness', focus: 'Funding Readiness' },
+  { name: 'Financial Analysis', focus: 'Financial Analysis' },
+  { name: 'Growth Strategy', focus: 'Growth Strategy' },
+  { name: 'Operational Efficiency', focus: 'Operations' },
+  { name: 'Marketing & Sales Strategy', focus: 'Growth Strategy' },
+  { name: 'Staffing & Organization', focus: 'Staffing' },
+  { name: 'Compliance & Business Readiness', focus: 'Operations' },
+  { name: 'Custom Advisory Service', focus: ADVISORY_GENERAL_FOCUS },
+];
+
+/**
+ * BA-09: names compare ignoring case, spacing, punctuation and "&" against "and", so "Branding and
+ * Website" counts as Branding & Website.
+ */
+export const coverageKey = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/** ACTIVE: in use. INACTIVE: in Services & Pricing but archived or not active. MISSING: not there. */
+export const AdvisoryCoverageState = z.enum(['ACTIVE', 'INACTIVE', 'MISSING']);
+export type AdvisoryCoverageState = z.infer<typeof AdvisoryCoverageState>;
+
+/**
+ * GET .../coverage (BA-09): which of the nine focus categories and fourteen offerings are in the
+ * firm's Services & Pricing (offerings: its Business Development services). A read: not audited.
+ */
+export const AdvisoryCoverage = z.object({
+  categories: z.array(
+    z.object({
+      name: z.string(),
+      state: AdvisoryCoverageState,
+      /** The firm's category, when there is one. */
+      categoryId: z.uuid().nullable(),
+      /** Its active Business Development services. */
+      services: z.number().int().min(0),
+    }),
+  ),
+  offerings: z.array(
+    z.object({
+      name: z.string(),
+      /** The focus category it maps to. */
+      focus: z.string(),
+      state: AdvisoryCoverageState,
+      serviceId: z.uuid().nullable(),
+      /** The category the firm's service is under now (null: none, shown as General Advisory). */
+      category: z.string().nullable(),
+    }),
+  ),
+  /** Categories and offerings that are MISSING. */
+  missing: z.number().int().min(0),
+  /** Owner and Admin: may add the missing ones to Services & Pricing. */
+  canManage: z.boolean(),
+});
+export type AdvisoryCoverage = z.infer<typeof AdvisoryCoverage>;
+
+/** POST .../coverage (Owner, Admin): what was added, then the coverage. */
+export const AdvisoryCoverageAdded = z.object({
+  addedCategories: z.array(z.string()),
+  addedServices: z.array(z.string()),
+  coverage: AdvisoryCoverage,
+});
+export type AdvisoryCoverageAdded = z.infer<typeof AdvisoryCoverageAdded>;
+
 // ---------- Reports ----------
 
 /**

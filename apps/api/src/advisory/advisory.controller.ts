@@ -11,6 +11,8 @@ import {
   type AdvisoryClientDetail,
   AdvisoryClientId,
   type AdvisoryClientPage,
+  type AdvisoryCoverage,
+  type AdvisoryCoverageAdded,
   type AdvisoryClientRow,
   type AdvisoryFinancialPage,
   type AdvisoryFinancialRow,
@@ -46,7 +48,14 @@ import {
   AdvisoryWorkstreamId,
   type OkResponse,
 } from '@firmivra/types';
-import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
+import {
+  Access,
+  CurrentAuth,
+  CurrentTenant,
+  FIRM_MANAGERS,
+  FIRM_STAFF,
+  Roles,
+} from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { AdvisoryActionsService } from './advisory-actions.service.js';
@@ -155,6 +164,28 @@ export class AdvisoryController {
   ): Promise<AdvisoryServiceOptionList> {
     const w = who(auth, tenant);
     return { items: await this.overview.services(w.businessId, w.tenant, w.userId) };
+  }
+
+  /** BA-09: the nine focus categories and fourteen offerings in Services & Pricing. */
+  @Get('coverage')
+  coverage(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<AdvisoryCoverage> {
+    const w = who(auth, tenant);
+    return this.overview.coverage(w.businessId, w.tenant, w.userId);
+  }
+
+  /** BA-09 (Owner, Admin): adds the missing ones to Services & Pricing. */
+  @Post('coverage')
+  @HttpCode(200)
+  @Roles(...FIRM_MANAGERS)
+  addCoverage(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<AdvisoryCoverageAdded> {
+    const w = who(auth, tenant);
+    return this.overview.addCoverage(w.businessId, w.tenant, w.userId);
   }
 
   // ----- Advisory clients -----

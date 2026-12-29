@@ -1,6 +1,6 @@
 'use client';
 
-import { type AdvisoryServiceOption } from '@firmivra/types';
+import { ADVISORY_GENERAL_FOCUS, type AdvisoryServiceOption, coverageKey } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import { Plus, Trash } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -29,7 +29,10 @@ export function useMembers() {
 
 /** A-X14: a service with no Services & Pricing category is under General Advisory. */
 const GENERAL = 'general';
-export const focusOf = (s: AdvisoryServiceOption) => s.category?.id ?? GENERAL;
+/** BA-09: the firm's own General Advisory category is that same focus, listed once. */
+const isGeneral = (name: string) => coverageKey(name) === coverageKey(ADVISORY_GENERAL_FOCUS);
+export const focusOf = (s: AdvisoryServiceOption) =>
+  s.category && !isGeneral(s.category.name) ? s.category.id : GENERAL;
 
 /**
  * A-X14 (Business Advisory Review Two, B35): the primary focus categories offered, the firm's own
@@ -38,10 +41,13 @@ export const focusOf = (s: AdvisoryServiceOption) => s.category?.id ?? GENERAL;
  */
 export function focusChoices(services: readonly AdvisoryServiceOption[]) {
   const seen = new Map<string, string>();
-  for (const s of services) if (s.category) seen.set(s.category.id, s.category.name);
+  for (const s of services)
+    if (focusOf(s) !== GENERAL && s.category) seen.set(s.category.id, s.category.name);
   return [
     ...[...seen].map(([value, label]) => ({ value, label })),
-    ...(services.some((s) => !s.category) ? [{ value: GENERAL, label: 'General Advisory' }] : []),
+    ...(services.some((s) => focusOf(s) === GENERAL)
+      ? [{ value: GENERAL, label: ADVISORY_GENERAL_FOCUS }]
+      : []),
   ];
 }
 

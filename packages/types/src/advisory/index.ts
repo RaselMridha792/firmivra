@@ -1,3 +1,4 @@
 export * from './schemas.js';
 export * from './portal.js';
+export * from './coverage.js';
 export { createAdvisoryClient, type AdvisoryClient } from './client.js';

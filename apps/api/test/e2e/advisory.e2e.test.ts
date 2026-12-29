@@ -23,6 +23,8 @@ import {
   AdvisoryClientDetail,
   AdvisoryClientPage,
   AdvisoryClientRow,
+  AdvisoryCoverage,
+  AdvisoryCoverageAdded,
   AdvisoryFinancialPage,
   AdvisoryFinancialRow,
   AdvisoryGoalDetail,
@@ -3036,5 +3038,149 @@ describe('the overview, meetings, resources, settings and activity', () => {
         tx.auditLog.count({ where: { action: 'advisory_settings.updated' } }),
       ),
     ).toBe(1);
+  });
+});
+
+describe('BA-09: service coverage through Services & Pricing', () => {
+  it('shows the nine focus categories and fourteen offerings, and Owner or Admin adds the missing ones once', async () => {
+    // Firm A already has Operations (live) and Staffing (archived), and two of the offerings.
+    const existing = await inFirm('a', async (tx) => {
+      const businessId = firms.a;
+      const ops = await tx.serviceCategory.create({
+        data: { businessId, name: 'operations' },
+        select: { id: true },
+      });
+      const staffing = await tx.serviceCategory.create({
+        data: { businessId, name: 'Staffing', archivedAt: new Date() },
+        select: { id: true },
+      });
+      const growth = await tx.service.create({
+        data: {
+          businessId,
+          kind: 'BUSINESS_DEVELOPMENT',
+          name: 'Growth Strategy',
+          status: 'ACTIVE',
+          categoryId: ops.id,
+        },
+        select: { id: true },
+      });
+      await tx.service.create({
+        data: {
+          businessId,
+          kind: 'BUSINESS_DEVELOPMENT',
+          name: 'Marketing and Sales Strategy',
+          status: 'INACTIVE',
+        },
+      });
+      return { ops: ops.id, staffing: staffing.id, growth: growth.id };
+    });
+
+    const read = AdvisoryCoverage.parse(ok(await call('get', '/coverage', staffA)));
+    expect(read.categories).toHaveLength(9);
+    expect(read.offerings).toHaveLength(14);
+    expect(read.canManage).toBe(false);
+    expect(read.categories.find((c) => c.categoryId === existing.ops)).toMatchObject({
+      name: 'operations',
+      state: 'ACTIVE',
+      services: 1,
+    });
+    expect(read.categories.find((c) => c.name === 'Staffing')?.state).toBe('INACTIVE');
+    expect(read.offerings.find((o) => o.name === 'Growth Strategy')).toMatchObject({
+      state: 'ACTIVE',
+      serviceId: existing.growth,
+      category: 'operations',
+      focus: 'Growth Strategy',
+    });
+    expect(read.offerings.find((o) => o.name === 'Marketing and Sales Strategy')?.state).toBe(
+      'INACTIVE',
+    );
+    expect(read.missing).toBe(23 - 2 - 2);
+
+    // Staff read only; no one outside the firm reaches it.
+    expectError(await call('post', '/coverage', staffA, {}), 403, 'FORBIDDEN');
+    expectError(await call('get', '/coverage', undefined), 401, 'UNAUTHENTICATED');
+    expect([403, 404]).toContain((await call('get', '/coverage', ownerB)).status);
+    expect([403, 404]).toContain((await call('post', '/coverage', ownerB, {})).status);
+    expect(
+      AdvisoryCoverage.parse(ok(await call('get', '/coverage', ownerB, undefined, 'b'))).missing,
+    ).toBe(23);
+
+    const added = AdvisoryCoverageAdded.parse(ok(await call('post', '/coverage', adminA, {})));
+    expect(added.addedCategories).toHaveLength(7);
+    expect(added.addedCategories).not.toContain('Operations');
+    expect(added.addedCategories).not.toContain('Staffing');
+    expect(added.addedServices).toHaveLength(12);
+    expect(added.addedServices).not.toContain('Growth Strategy');
+    expect(added.coverage.missing).toBe(0);
+    // An inactive one is the firm's choice: left as it is.
+    expect(
+      added.coverage.offerings.find((o) => o.name === 'Marketing and Sales Strategy')?.state,
+    ).toBe('INACTIVE');
+
+    const made = await inFirm('a', (tx) =>
+      tx.service.findMany({
+        where: { businessId: firms.a, name: { in: added.addedServices } },
+        select: {
+          id: true,
+          name: true,
+          kind: true,
+          status: true,
+          clientVisible: true,
+          pricingType: true,
+          category: { select: { name: true, id: true } },
+        },
+      }),
+    );
+    expect(made).toHaveLength(12);
+    for (const s of made)
+      expect(s).toMatchObject({
+        kind: 'BUSINESS_DEVELOPMENT',
+        status: 'ACTIVE',
+        clientVisible: false,
+        pricingType: 'CUSTOM_QUOTE',
+      });
+    expect(made.find((s) => s.name === 'Logo & Brand Identity')?.category?.name).toBe(
+      'Branding & Website',
+    );
+    expect(made.find((s) => s.name === 'Operational Efficiency')?.category?.id).toBe(existing.ops);
+    // Staffing is archived: an inactive category cannot be chosen, so it goes under none.
+    expect(made.find((s) => s.name === 'Staffing & Organization')?.category).toBeNull();
+    expect(made.find((s) => s.name === 'Custom Advisory Service')?.category?.name).toBe(
+      'General Advisory',
+    );
+
+    // Each added record is audited.
+    const audits = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: {
+          action: { in: ['catalog.service.created', 'catalog.category.created'] },
+          metadata: { path: ['source'], equals: 'advisory_coverage' },
+        },
+        select: { action: true },
+      }),
+    );
+    expect(audits.filter((a) => a.action === 'catalog.service.created')).toHaveLength(12);
+    expect(audits.filter((a) => a.action === 'catalog.category.created')).toHaveLength(7);
+
+    // The advisory forms offer them, under their focus category.
+    const options = AdvisoryServiceOptionList.parse(
+      ok(await call('get', '/services', ownerA)),
+    ).items;
+    expect(options.find((o) => o.name === 'Website & Digital Presence')?.category?.name).toBe(
+      'Branding & Website',
+    );
+
+    // Once: a second add finds nothing missing.
+    const again = AdvisoryCoverageAdded.parse(ok(await call('post', '/coverage', ownerA, {})));
+    expect(again).toMatchObject({ addedCategories: [], addedServices: [] });
+
+    // Firm B is untouched.
+    const inB = await inFirm('b', (tx) =>
+      tx.service.count({ where: { businessId: firms.b, name: { in: added.addedServices } } }),
+    );
+    expect(inB).toBe(0);
+    expect(
+      AdvisoryCoverage.parse(ok(await call('get', '/coverage', ownerB, undefined, 'b'))).missing,
+    ).toBe(23);
   });
 });

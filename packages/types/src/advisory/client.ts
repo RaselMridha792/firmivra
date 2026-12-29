@@ -67,6 +67,8 @@ import {
   ReorderAdvisoryMilestonesRequest,
   RequestAdvisoryPlanApprovalRequest,
   SaveAdvisoryIndustriesRequest,
+  AdvisoryCoverage,
+  AdvisoryCoverageAdded,
   AdvisoryIndustryList,
   SaveAdvisorySettingsRequest,
   SendAdvisoryPlanRequest,
@@ -480,6 +482,11 @@ export function createAdvisoryClient(request: ApiRequest) {
         method: 'PUT',
         body: parseInput(SaveAdvisorySettingsRequest, body),
       }),
+    /** BA-09: the nine focus categories and fourteen offerings in Services & Pricing. */
+    coverage: async (): Promise<AdvisoryCoverage> => request(AdvisoryCoverage, `${BASE}/coverage`),
+    /** BA-09 (Owner, Admin): adds the missing ones to Services & Pricing. */
+    addCoverage: async (): Promise<AdvisoryCoverageAdded> =>
+      request(AdvisoryCoverageAdded, `${BASE}/coverage`, post()),
     /** A-X02: the firm's industry choices (the built-in list until it saves its own). */
     industries: async (): Promise<AdvisoryIndustryList> =>
       request(AdvisoryIndustryList, `${BASE}/industries`),

@@ -4,7 +4,11 @@ import {
   AddAdvisoryWorkstreamRequest,
   AdvisoryActionItemsQuery,
   AdvisoryActivityQuery,
+  ADVISORY_FOCUS_CATEGORIES,
   ADVISORY_INDUSTRY_DEFAULTS,
+  ADVISORY_OFFERINGS,
+  type AdvisoryCoverage,
+  coverageOf,
   SaveAdvisoryIndustriesRequest,
   type AdvisoryIndustryList,
   AddAdvisoryActionNoteRequest,
@@ -629,6 +633,23 @@ export function createAdvisoryMock({
     custom: industries !== null,
     canManage: role !== 'STAFF',
   });
+  // BA-09: the mock firm's Services & Pricing categories (its advisory services' ones), as the API.
+  const categories = [
+    ...new Map(
+      SERVICES.flatMap((s) => (s.category ? [[s.category.id, s.category] as const] : [])),
+    ).values(),
+  ].map((c) => ({ ...c, archived: false }));
+  const coverageNow = (): AdvisoryCoverage =>
+    coverageOf(
+      categories,
+      SERVICES.map((s) => ({
+        id: s.serviceId,
+        name: s.name,
+        active: true,
+        categoryId: s.category?.id ?? null,
+      })),
+      role !== 'STAFF',
+    );
   const settings = {
     healthFormula: copy(DEFAULT_FORMULA),
     staleFinancialsDays: 180,
@@ -2816,6 +2837,43 @@ export function createAdvisoryMock({
             .sort((x, y) => y.at.localeCompare(x.at))
             .map(({ actionItemId: _a, ...n }) => n),
         };
+      }),
+
+    // BA-09: the focus categories and offerings in Services & Pricing, as the API.
+    coverage: () => run(coverageNow),
+    addCoverage: () =>
+      run(() => {
+        if (role === 'STAFF') throw forbidden();
+        const before = coverageNow();
+        const focusIds = new Map<string, string>();
+        ADVISORY_FOCUS_CATEGORIES.forEach((name, i) => {
+          const cat = before.categories[i];
+          // An inactive category cannot be chosen: its offerings go under none (General Advisory).
+          if (cat?.categoryId && cat.state === 'ACTIVE') focusIds.set(name, cat.categoryId);
+        });
+        const addedCategories: string[] = [];
+        ADVISORY_FOCUS_CATEGORIES.forEach((name, i) => {
+          if (before.categories[i]?.state !== 'MISSING') return;
+          const c = { id: id('a110'), name, archived: false };
+          categories.push(c);
+          focusIds.set(name, c.id);
+          addedCategories.push(name);
+        });
+        const addedServices: string[] = [];
+        ADVISORY_OFFERINGS.forEach((o, i) => {
+          if (before.offerings[i]?.state !== 'MISSING') return;
+          const cat = categories.find((c) => c.id === focusIds.get(o.focus));
+          SERVICES.push({
+            serviceId: id('a100'),
+            name: o.name,
+            description: null,
+            packages: [],
+            referralOnly: false,
+            category: cat ? { id: cat.id, name: cat.name } : null,
+          });
+          addedServices.push(o.name);
+        });
+        return { addedCategories, addedServices, coverage: coverageNow() };
       }),
 
     // A-X02: the industry list, as the API (Advisory Admin saves; a saved one left out is archived).
