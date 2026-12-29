@@ -9,6 +9,7 @@ import type {
   ReminderSend,
 } from '@firmivra/types';
 import { Badge, Button, Checkbox, Modal } from '@firmivra/ui';
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
@@ -67,9 +68,9 @@ export function SendReminderDialog({
   deadlineName: string;
   onClose: () => void;
 }) {
-  const query = useApiQuery([...COMPLIANCE_KEY, 'deadline', deadlineId, 'reminder-now'], () =>
-    api.compliance.reminderNowPreview(deadlineId),
-  );
+  const previewKey = [...COMPLIANCE_KEY, 'deadline', deadlineId, 'reminder-now'];
+  const client = useQueryClient();
+  const query = useApiQuery(previewKey, () => api.compliance.reminderNowPreview(deadlineId));
   const [requestId] = useState(() => crypto.randomUUID());
   const [toClient, setToClient] = useState(false);
   const send = useApiMutation(
@@ -83,7 +84,8 @@ export function SendReminderDialog({
   );
   const p = query.data;
   const result = send.data;
-  const ready = p && p.blocked === null && p.staff !== null;
+  // Never send on a preview that is being read again: its people may have changed.
+  const ready = p && !query.isFetching && p.blocked === null && p.staff !== null;
   const finished = result !== undefined && result.failed === 0;
   return (
     <Modal
@@ -100,7 +102,14 @@ export function SendReminderDialog({
             <Button
               data-testid="reminder-send"
               disabled={!ready || send.isPending}
-              onClick={() => p && send.mutate(p)}
+              onClick={() =>
+                p &&
+                send.mutate(p, {
+                  // The people may have changed: opening the dialog again reads them anew.
+                  onError: () =>
+                    client.invalidateQueries({ queryKey: previewKey, refetchType: 'none' }),
+                })
+              }
             >
               {send.isPending ? 'Sending…' : result ? 'Try Again' : 'Send Reminder'}
             </Button>

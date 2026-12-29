@@ -46,6 +46,12 @@ export function ScheduleRow({
 }) {
   const saved = { cadence: value?.cadence ?? '', day: String(value?.dayOfMonth ?? 15) };
   const [form, setForm] = useState(saved);
+  // A value that arrives later (a refetch) replaces what is shown, never what someone is editing.
+  const [base, setBase] = useState(saved);
+  if (base.cadence !== saved.cadence || base.day !== saved.day) {
+    setBase(saved);
+    if (form.cadence === base.cadence && form.day === base.day) setForm(saved);
+  }
   const next: ServiceSchedule | null = form.cadence
     ? { cadence: form.cadence as ServiceScheduleCadence, dayOfMonth: Number(form.day) }
     : null;

@@ -24,6 +24,7 @@ import {
   NotificationList,
   ReminderNowPreview,
   SendReminderNowResult,
+  ServiceUsage,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { AuditService } from '../../src/audit/audit.service.js';
@@ -509,8 +510,14 @@ describe('D01: schedules by service and the target date', () => {
         (i) => i.service.id === svc.unused,
       )?.schedule;
     expect(await read(people.staffA)).toEqual(monthly(9));
+    // A service with a schedule is in use: it is archived, never deleted.
+    const deletable = async () =>
+      exact(ServiceUsage, await call('get', `/catalog/services/${svc.unused}/usage`, people.ownerA))
+        .deletable;
+    expect(await deletable()).toBe(false);
     exact(FirmServiceScheduleList, await call('delete', path, people.adminA));
     expect(await read(people.staffA)).toBeNull();
+    expect(await deletable()).toBe(true);
   });
 
   it('keeps each side to its own: roles, reach, logins and firms', async () => {

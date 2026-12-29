@@ -340,3 +340,44 @@ test('Send Reminder Now: a deadline hidden from the client cannot reach them', a
   await expect(dialog.getByRole('checkbox')).toHaveCount(0);
   await expect(dialog.getByTestId('reminder-send')).toBeEnabled();
 });
+
+const otherPerson = (page: Page) =>
+  page.evaluate(() => sessionStorage.setItem('firmivra-mock:compliance-other-person', 'on'));
+
+test('Send Reminder Now: opened again after a reassignment, it shows the new person', async ({
+  page,
+}) => {
+  await add(page, 'RN Reassigned');
+  await assign(page);
+  const open = page.getByRole('button', { name: 'Send Reminder Now' });
+  const dialog = page.getByRole('dialog', { name: 'Send Reminder Now' });
+  const people = dialog.getByTestId('reminder-recipient');
+  await open.click();
+  await expect(people).toHaveCount(1);
+  await expect(people).not.toContainText('Nora Newowner');
+  await otherPerson(page);
+  await dialog.getByTestId('reminder-send').click();
+  await expect(dialog.getByRole('alert')).toContainText('Who gets this reminder changed');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await open.click();
+  await expect(people).toContainText('Nora Newowner (fake)');
+  await dialog.getByTestId('reminder-send').click();
+  await expect(dialog.getByTestId('reminder-result')).toContainText('Reminder sent.');
+});
+
+test('D01: a default someone else saved replaces what the dialog showed', async ({ page }) => {
+  await add(page, 'D01 Two People', { type: 'PAYROLL' });
+  const open = page.getByRole('button', { name: 'Firm Defaults' });
+  const dialog = page.getByRole('dialog', { name: 'Firm Default Schedules' });
+  const row = dialog.getByTestId('schedule-row').filter({ hasText: 'Payroll' });
+  await open.click();
+  await expect(row.getByTestId('schedule-text')).toContainText('No firm default');
+  await dialog.getByRole('button', { name: 'Close' }).last().click();
+  await otherPerson(page);
+  // Any change of this page makes its data stale, so the dialog shows the old copy, then the new.
+  await assign(page);
+  await open.click();
+  await expect(row.getByLabel('How often for Payroll')).toHaveValue('QUARTERLY');
+  await expect(row.getByLabel('By which day for Payroll')).toHaveValue('20');
+  await expect(row.getByRole('button', { name: 'Save Schedule' })).toBeDisabled();
+});

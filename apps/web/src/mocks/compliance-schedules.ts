@@ -52,6 +52,14 @@ const servicesOf = (clientId: string) => {
   return client.accountType === 'BUSINESS' ? SERVICES : [TAX];
 };
 
+/**
+ * A spec's switch (sessionStorage 'firmivra-mock:compliance-other-person' = 'on'): someone else
+ * reassigned the deadline and saved a Payroll default while this page was open.
+ */
+const otherPerson = () =>
+  typeof window !== 'undefined' &&
+  sessionStorage.getItem('firmivra-mock:compliance-other-person') === 'on';
+
 type Source = 'portal' | 'client' | 'intake';
 const OPEN: readonly string[] = ['UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
 
@@ -107,7 +115,11 @@ export function createSchedulesMock({
   const firmList = (): FirmServiceScheduleList => ({
     items: SERVICES.map((service) => ({
       service,
-      schedule: firm.get(service.id) ?? null,
+      schedule:
+        firm.get(service.id) ??
+        (otherPerson() && service.id === PAYROLL.id
+          ? { cadence: 'QUARTERLY' as const, dayOfMonth: 20 }
+          : null),
       updatedAt: null,
     })),
   });
@@ -122,6 +134,17 @@ export function createSchedulesMock({
   const requests = new Map<string, SendReminderNowResult>();
   const email = (name: string) => `${name.toLowerCase().replace(/[^a-z]+/g, '.')}@firm.test`;
   let sent = 0;
+  const staffOf = (who: { userId: string; name: string } | null): ReminderNowPreview['staff'] =>
+    who && {
+      id: who.userId,
+      name: who.name,
+      email: email(who.name),
+      channels: ['IN_APP', 'EMAIL'],
+    };
+  const assigneeOf = (d: ComplianceDeadline) =>
+    d.assignedTo && otherPerson()
+      ? { userId: uuid('5e00', 1), name: 'Nora Newowner (fake)' }
+      : d.assignedTo;
   const preview = (d: ComplianceDeadline): ReminderNowPreview => ({
     deadlineId: d.id,
     blocked: d.archived
@@ -131,12 +154,7 @@ export function createSchedulesMock({
         : d.assignedTo
           ? null
           : 'NO_ASSIGNEE',
-    staff: d.assignedTo && {
-      id: d.assignedTo.userId,
-      name: d.assignedTo.name,
-      email: email(d.assignedTo.name),
-      channels: ['IN_APP', 'EMAIL'],
-    },
+    staff: staffOf(assigneeOf(d)),
     client: d.clientVisible
       ? {
           id: d.client.id,
