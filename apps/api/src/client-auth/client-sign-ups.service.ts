@@ -32,6 +32,9 @@ import { IDENTITY_PROVIDER, type IdentityProvider } from '../auth/identity/ident
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
+import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
+import { type CandidateRecord, existingValues } from './sign-up-compare.js';
 import { CLIENT_CODE_SENDER, type ClientCodeSender } from './client-code-sender.js';
 import {
   BUSINESS_COLUMNS,
@@ -196,6 +199,7 @@ export class ClientSignUpsService {
     @Inject(CLIENT_CODE_SENDER) private readonly sender: ClientCodeSender,
     private readonly audit: AuditService,
     @Inject(ENV) private readonly env: Env,
+    private readonly grants: PermissionGrantsService,
   ) {}
 
   /**
@@ -261,9 +265,15 @@ export class ClientSignUpsService {
   /**
    * One request of this firm, in any tab, with its history and, while it waits, the firm's
    * records it may belong to (name, Client ID and which fields matched). 404 for any other id.
-   * Audited (`client_sign_up.viewed`, with the number of candidates shown).
+   * R23: beside them, each record's email and phone for a person who may open that record, hidden
+   * in part for Staff (sign-up-compare.ts). Audited (`client_sign_up.viewed`, with the number of
+   * candidates shown and how many of them showed values).
    */
-  async get(actor: Actor, clientAccountId: string): Promise<ClientSignUpDetail> {
+  async get(
+    actor: Actor,
+    clientAccountId: string,
+    tenant?: Extract<TenantContext, { kind: 'staff' }>,
+  ): Promise<ClientSignUpDetail> {
     if (!UUID.test(clientAccountId)) throw notFound();
     const firm = this.db.forBusiness(actor.businessId);
     const row = await firm.clientAccount.findFirst({
@@ -279,12 +289,30 @@ export class ClientSignUpsService {
     });
     if (!row) throw notFound();
     const waiting = row.status === 'PENDING_APPROVAL';
-    const { candidates, reviews, steps, deliveries } = await this.inFirm(
+    const { candidates, reviews, steps, deliveries, records } = await this.inFirm(
       actor.businessId,
       async (tx) => {
         const found = waiting ? await signUpCandidates(tx, row.id) : [];
         return {
           candidates: found,
+          // R23: what the comparison shows of each record (never SSN, EIN or date of birth).
+          records: new Map<string, CandidateRecord>(
+            (found.length
+              ? await tx.client.findMany({
+                  where: { businessId: actor.businessId, id: { in: found.map((c) => c.clientId) } },
+                  select: {
+                    id: true,
+                    email: true,
+                    phone: true,
+                    assignedUserId: true,
+                    profile: {
+                      select: { responsiblePartyEmail: true, responsiblePartyPhone: true },
+                    },
+                  },
+                })
+              : []
+            ).map(({ id, ...record }) => [id, record]),
+          ),
           reviews: await this.reviewOf(tx, row.id, found),
           steps: await this.reviewSteps(tx, row.id),
           // Q44 D2.13: the decision's email when it failed (one row per sign-up; a retry updates it).
@@ -344,10 +372,27 @@ export class ClientSignUpsService {
       ...step('APPROVED', row.approvedAt, row.approvedByUserId),
       ...step('DECLINED', row.declinedAt, row.declinedByUserId),
     ].sort((a, b) => a.at.localeCompare(b.at));
+    // R23: the values follow what this person may open in Clients: their own grid change first,
+    // then their custom role or role (as the roles guard reads the CLIENTS view cell).
+    const viewer = {
+      userId: actor.userId,
+      role: tenant ? legacyFirmRole(tenant.role) : ('STAFF' as const),
+      canViewClients:
+        !!tenant &&
+        candidates.length > 0 &&
+        ((await this.grants.memberCell(actor.businessId, actor.userId, 'CLIENTS', 'VIEW')) ??
+          (await this.grants.canTenant(tenant, 'CLIENTS', 'VIEW'))),
+    };
+    const shown = new Map(
+      candidates.map((c) => [c.clientId, existingValues(viewer, c, records.get(c.clientId))]),
+    );
     await this.audit.log(
       'client_sign_up.viewed',
       { type: 'client_account', id: row.id },
-      { candidates: candidates.length },
+      {
+        candidates: candidates.length,
+        valuesShown: [...shown.values()].filter((v) => v !== null).length,
+      },
     );
     const open = candidates.filter(holdsBack);
     // Not a Match and Override Match are for phone and (R04) business contact matches: an email
@@ -411,6 +456,7 @@ export class ClientSignUpsService {
             ...(login && can('RESTORE_ACCESS') ? ['RESTORE_ACCESS'] : []),
             ...(!login && !review?.archived && can('LINK') ? ['LINK'] : []),
           ],
+          existing: shown.get(c.clientId) ?? null,
         };
       }),
     });

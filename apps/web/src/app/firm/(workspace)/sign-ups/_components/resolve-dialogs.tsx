@@ -14,6 +14,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
 import { CLIENTS } from '../../clients/_components/client-parts';
 import { TextArea } from '../../../setup/_components/fields';
+import { RecordTabLink } from './match-compare';
 import { ACCOUNT_TYPE_CHOICES, matchedOnText, SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
 
 type Checks = Omit<RecordSignUpChecksRequest, 'candidateClientId'>;
@@ -98,6 +99,8 @@ export function ChecksDialog({
           Call a contact already on the client record, never one from this sign-up. Record what
           happened; the evidence itself stays out of Firmivra.
         </p>
+        {/* R23: the record's contacts in a new tab; the choices made here stay. */}
+        {candidate ? <RecordTabLink candidate={candidate} /> : null}
         <Select
           label="Who you called"
           value={checks.contactRef ?? ''}
@@ -316,6 +319,7 @@ export function NotAMatchDialog({
           this person. Each is recorded with your name, the time and the reason, and stops holding
           this request back.
         </p>
+        <RecordLinks request={request} />
         <TextArea
           label="Why they are not this person"
           rows={3}
@@ -409,6 +413,7 @@ export function OverrideMatchDialog({
           a business contact with a record you have. Your name, the time, the reason and what you
           checked are kept in the activity. Nothing is approved yet.
         </p>
+        <RecordLinks request={request} />
         <TextArea
           label="Reason for the override"
           rows={3}
@@ -441,6 +446,21 @@ export function OverrideMatchDialog({
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** R23: the open matching records, each one click from a new tab; the dialog keeps its words. */
+function RecordLinks({ request }: { request: ClientSignUpDetail }) {
+  const open = request.candidates.filter((c) => c.resolution === 'OPEN');
+  if (!open.length) return null;
+  return (
+    <ul className="flex flex-col" aria-label="The matching records">
+      {open.map((c) => (
+        <li key={c.clientId}>
+          <RecordTabLink candidate={c} />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -593,6 +613,7 @@ export function ApproveSeparateDialog({
                 {c.clientNumber} · {c.displayName}
               </span>{' '}
               <span className="text-muted">matched on {matchedOnText(c.matchedOn)}</span>
+              <RecordTabLink candidate={c} />
             </li>
           ))}
         </ul>

@@ -914,6 +914,14 @@ export function createClientSignUpsMock(
                   ...(login && allows(checks, 'RESTORE_ACCESS') ? ['RESTORE_ACCESS'] : []),
                   ...(!login && !c.record.archived && allows(checks, 'LINK') ? ['LINK'] : []),
                 ],
+                // Clients Review 3 R23: Owner and Admin (the only roles here) see them in full.
+                existing: {
+                  email: c.record.email,
+                  phone: c.record.phone ?? null,
+                  contactEmail: null,
+                  contactPhone: null,
+                  masked: false,
+                },
               };
             })
           : [],

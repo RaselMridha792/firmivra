@@ -538,6 +538,22 @@ export const SignUpChecks = z.object({
 });
 export type SignUpChecks = z.infer<typeof SignUpChecks>;
 
+/**
+ * Clients Review 3 R23: the existing record's values beside the request's, for the side-by-side
+ * comparison. Owner and Admin see them in full; Staff only for a client assigned to them, with the
+ * email and phone partly hidden by the server. Never an SSN, EIN or date of birth.
+ */
+export const SignUpExistingValues = z.object({
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  /** A Business client's contact person's email or phone, only when that is what matched. */
+  contactEmail: z.string().nullable(),
+  contactPhone: z.string().nullable(),
+  /** The email and phone are partly hidden for the signed-in person's role. */
+  masked: z.boolean(),
+});
+export type SignUpExistingValues = z.infer<typeof SignUpExistingValues>;
+
 /** One of the firm's records a waiting request may belong to, and what may be done with it. */
 export const SignUpCandidate = SignUpClientRef.extend({
   /** Client Portal Review 3 R04: contact_* is a Business client's contact person (responsible party). */
@@ -550,13 +566,18 @@ export const SignUpCandidate = SignUpClientRef.extend({
   checks: SignUpChecks.nullable(),
   /** Checked on the server: what the newest checks allow with this record now. */
   actions: z.array(z.enum(['RESTORE_ACCESS', 'LINK'])),
+  /**
+   * R23: the record's own values, or null for a record the signed-in person may not open (then
+   * only the name, Client ID and which fields matched).
+   */
+  existing: SignUpExistingValues.nullable().default(null),
 });
 export type SignUpCandidate = z.infer<typeof SignUpCandidate>;
 
 /**
  * GET /client-sign-ups/{clientAccountId}: the request, its history (oldest first) and, while it
- * waits, the firm's client records it may belong to: the least needed to compare (name, Client
- * ID, which fields matched; never their values). Audited.
+ * waits, the firm's client records it may belong to: name, Client ID, which fields matched and
+ * (R23) the record's email and phone for a person who may open that record. Audited.
  */
 /**
  * Q44 D2.13: the newest delivery of the email a decision sends, when one was recorded

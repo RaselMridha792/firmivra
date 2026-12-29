@@ -109,7 +109,7 @@ test('an override needs a reason and evidence; approving then asks for the accou
   await review(page, 'Lee Roe');
   const p = panel(page);
   await expect(p.getByTestId('classification-review')).toContainText('Account type to confirm');
-  await expect(p.getByRole('button', { name: 'Approve' })).toBeDisabled();
+  await expect(p.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
 
   await p.getByRole('button', { name: 'Override Match' }).click();
   const dialog = page.getByRole('dialog');
@@ -127,7 +127,7 @@ test('an override needs a reason and evidence; approving then asks for the accou
   await expect(activity).toContainText('Called the number on the record');
   await expect(p).toContainText('Your firm reviewed the possible matches.');
 
-  await p.getByRole('button', { name: 'Approve' }).click();
+  await p.getByRole('button', { name: 'Approve', exact: true }).click();
   const approve = dialog.getByRole('button', { name: 'Approve' });
   await expect(approve).toBeDisabled();
   await dialog.getByLabel('Account type for the client record').selectOption('BUSINESS');

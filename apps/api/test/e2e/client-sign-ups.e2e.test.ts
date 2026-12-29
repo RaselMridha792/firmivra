@@ -24,6 +24,7 @@ import { approveAutomatically } from '../../src/client-auth/sign-up-decisions.js
 import { DATABASE } from '../../src/database/database.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { type Env, loadEnv } from '../../src/config/env.js';
+import { PermissionGrantsService } from '../../src/roles/permission-grants.service.js';
 
 const fx = inject('fixtures');
 let app: INestApplication;
@@ -457,6 +458,14 @@ describe('the queue', () => {
         hasPortalLogin: false,
         checks: null,
         actions: [],
+        // R23: an Admin sees the record's own values in full.
+        existing: {
+          email: signUps.jane.email,
+          phone: null,
+          contactEmail: null,
+          contactPhone: null,
+          masked: false,
+        },
       },
     ]);
     expect(jane.history.map((h) => [h.kind, h.actorName])).toEqual([
@@ -480,11 +489,98 @@ describe('the queue', () => {
         select: { metadata: true, actorUserId: true },
       }),
     );
-    expect(audit).toEqual({ metadata: { candidates: 1 }, actorUserId: staff.adminX.id });
+    expect(audit).toEqual({
+      metadata: { candidates: 1, valuesShown: 1 },
+      actorUserId: staff.adminX.id,
+    });
 
     for (const id of [signUps.unverified.accountId, signUps.ofY.accountId, randomUUID(), 'x']) {
       const missing = await as(staff.adminX, 'get', `/${id}`);
       expect([missing.status, codeOf(missing)]).toEqual([404, 'NOT_FOUND']);
+    }
+  });
+
+  it("Clients Review 3 R23: each role sees only the matching record's values it may see", async () => {
+    const path = `/${signUps.phoned.accountId}`;
+    const full = {
+      email: `r3-q-phoned-record-${tag}@example.com`,
+      phone: '(770) 555-0113',
+      contactEmail: null,
+      contactPhone: null,
+      masked: false,
+    };
+    // Owner and Admin open every client of the firm: the values in full, beside the request's.
+    for (const who of [staff.ownerX, staff.adminX]) {
+      const res = await as(who, 'get', path);
+      expect(res.status).toBe(200);
+      const body = res.body as ClientSignUpDetail;
+      expect(body.candidates.map((c) => [c.matchedOn, c.existing])).toEqual([[['phone'], full]]);
+      // Only email and phone: never an SSN, EIN or date of birth.
+      expect(Object.keys(body.candidates[0]!.existing ?? {}).sort()).toEqual([
+        'contactEmail',
+        'contactPhone',
+        'email',
+        'masked',
+        'phone',
+      ]);
+    }
+    // Staff may not open Sign-ups: nothing of the record reaches them.
+    const denied = await as(staff.staffX, 'get', path);
+    expect([denied.status, codeOf(denied)]).toEqual([403, 'FORBIDDEN']);
+    expect(JSON.stringify(denied.body)).not.toContain('phoned-record');
+    // Another firm learns nothing: 404, no values.
+    const cross = await as(ownerY, 'get', path, undefined, firmY.id);
+    expect([cross.status, codeOf(cross)]).toEqual([404, 'NOT_FOUND']);
+    expect(JSON.stringify(cross.body)).not.toContain('phoned-record');
+
+    // An Admin whose own Clients view was taken away (Staff Management) may not open the record:
+    // the name, Client ID and which fields matched, no values.
+    const grants = app.get(PermissionGrantsService);
+    const membership = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: firmX.id, userId: staff.adminX.id },
+        select: { id: true },
+      }),
+    );
+    const cell = {
+      businessId: firmX.id,
+      membershipId: membership.id,
+      module: 'CLIENTS' as const,
+      capability: 'VIEW' as const,
+    };
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.memberPermission.create({ data: { ...cell, granted: false } }),
+    );
+    grants.invalidateMember(firmX.id);
+    try {
+      const blind = (await as(staff.adminX, 'get', path)).body as ClientSignUpDetail;
+      expect(blind.candidates).toEqual([
+        expect.objectContaining({
+          clientId: records.phoned,
+          displayName: 'Record phoned',
+          matchedOn: ['phone'],
+          existing: null,
+        }),
+      ]);
+      expect(JSON.stringify(blind)).not.toContain('phoned-record');
+      const audits = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.auditLog.findMany({
+          where: { action: 'client_sign_up.viewed', entityId: signUps.phoned.accountId },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true, actorUserId: true },
+          take: 1,
+        }),
+      );
+      expect(audits).toEqual([
+        { metadata: { candidates: 1, valuesShown: 0 }, actorUserId: staff.adminX.id },
+      ]);
+    } finally {
+      await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.memberPermission.delete({
+          where: { businessId_membershipId_module_capability: cell },
+        }),
+      );
+      grants.invalidateMember(firmX.id);
     }
   });
 
@@ -1329,11 +1425,21 @@ describe("R04: a business client's contact person signs up (Client Portal Review
       expect([res.status, codeOf(res)]).toEqual([409, 'POTENTIAL_MATCH']);
       expect(await account(s)).toMatchObject({ status: 'PENDING_APPROVAL', clientId: null });
     }
+    // R23: the business's own email and phone, and the contact person's value that matched.
+    const own = { email: `r3-q-business-${tag}@example.com`, phone: '(770) 555-0199' };
     expect((await detail(signUps.contactEmail)).candidates).toEqual([
-      expect.objectContaining({ clientId: records.business, matchedOn: ['contact_email'] }),
+      expect.objectContaining({
+        clientId: records.business,
+        matchedOn: ['contact_email'],
+        existing: { ...own, contactEmail, contactPhone: null, masked: false },
+      }),
     ]);
     expect((await detail(signUps.contactPhone)).candidates).toEqual([
-      expect.objectContaining({ clientId: records.business, matchedOn: ['contact_phone'] }),
+      expect.objectContaining({
+        clientId: records.business,
+        matchedOn: ['contact_phone'],
+        existing: { ...own, contactEmail: null, contactPhone: '+17705550142', masked: false },
+      }),
     ]);
   });
 
