@@ -58,6 +58,12 @@ export const errors = {
       'Attach the bank or credit card statement for this account and period, then approve.',
     ),
   reportState: (message: string) => conflict('REPORT_STATE', message),
+  /** Review 3 (Flow-N10): no figures, or a P&L from entered figures (it changes on its period). */
+  notAdjustable: () =>
+    conflict(
+      'NOT_ADJUSTABLE',
+      "This report's figures can't be adjusted in the draft. A P&L from entered figures changes on its period",
+    ),
   reportNotPublished: () =>
     conflict(
       'REPORT_NOT_PUBLISHED',

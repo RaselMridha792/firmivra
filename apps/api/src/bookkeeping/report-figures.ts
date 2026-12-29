@@ -87,6 +87,9 @@ export interface ReportFigures {
    * Never both. Absent on versions made before Review 2 (they are the ledger's).
    */
   source: 'LEDGER' | 'MANUAL';
+  /** Review 3 (Flow-N10): a version from a draft with adjustments (see BookkeepingReportFigures). */
+  original?: { sections: FigureSection[]; totals: Record<string, number> };
+  changes?: { debit: string; credit: string; amountCents: number; reason: string }[];
 }
 
 /** A period's income and expenses as entered in Firmivra (Review 2, RP03: a MANUAL P&L). */
@@ -398,6 +401,22 @@ export function figuresCsv(
   for (const [k, v] of Object.entries(f.totals))
     lines.push(
       ['Total', totalLabel(k), null, null, empty ? null : money(v), null].map(cell).join(','),
+    );
+  // Review 3 (Flow-N10): the source totals before the draft's adjustments, and each change.
+  for (const [k, v] of Object.entries(f.original?.totals ?? {}))
+    lines.push(['Original total', totalLabel(k), null, null, money(v), null].map(cell).join(','));
+  for (const c of f.changes ?? [])
+    lines.push(
+      [
+        'Change',
+        `Debit ${c.debit}, credit ${c.credit}: ${c.reason}`,
+        null,
+        null,
+        money(c.amountCents),
+        null,
+      ]
+        .map(cell)
+        .join(','),
     );
   if (f.basisNote) lines.push(['Note', f.basisNote, null, null, null, null].map(cell).join(','));
   for (const n of f.notes ?? [])

@@ -1,6 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
+import type { z } from 'zod';
 import type {
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  BookkeepingReportDraft,
   BookkeepingReportFigures,
   BookkeepingReportPreview,
   BookkeepingReportVersionList,
@@ -9,8 +13,23 @@ import type {
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { memberNames } from '../workspaces/common.js';
-import { type BookkeepingActor, reachEngagement } from './bookkeeping.mappers.js';
-import { csvCell, errors, inFirm, isoDay, REPORT_NAMES } from './bookkeeping.shared.js';
+import {
+  addActivity,
+  type BookkeepingActor,
+  lockProfileOf,
+  memberRefOf,
+  reachEngagement,
+} from './bookkeeping.mappers.js';
+import { adjustmentLines, dollars, draftReason, withoutAdjustmentSource } from './report-draft.js';
+import {
+  csvCell,
+  errors,
+  inFirm,
+  isoDay,
+  providerLabel,
+  REPORT_NAMES,
+  syncStatusOf,
+} from './bookkeeping.shared.js';
 import {
   type CsvContext,
   type EnteredFigures,
@@ -29,6 +48,7 @@ import {
   summaryFigures,
   summaryRange,
 } from './report-figures-summary.js';
+import { readSettings } from './bookkeeping-status.service.js';
 import { toXlsx } from '../reports/report-formats.js';
 import { nothingRecorded, reportPdf, totalColumn, usedValueColumns } from './report-pdf.js';
 
@@ -59,6 +79,8 @@ export class BookkeepingReportVersionsService {
         basis: true,
         periodLabel: true,
         customName: true,
+        status: true,
+        preparerNote: true,
         period: { select: { id: true, periodStart: true, periodEnd: true, status: true } },
         engagement: { select: { client: { select: { displayName: true } } } },
       },
@@ -72,6 +94,8 @@ export class BookkeepingReportVersionsService {
     tx: TxClient,
     businessId: string,
     r: Awaited<ReturnType<BookkeepingReportVersionsService['report']>>,
+    /** Review 3 (Flow-N10): the draft's adjustments, as extra ledger lines. */
+    extra: readonly FigureLine[] = [],
   ): Promise<
     | {
         figures: BookkeepingReportFigures;
@@ -125,6 +149,7 @@ export class BookkeepingReportVersionsService {
         on: isoDay(transactionDate),
       }),
     );
+    lines.push(...extra);
     const basis = r.basis === 'ACCRUAL' ? 'ACCRUAL' : 'CASH';
     // Review 2 (RP03): a P&L (and a summary's) comes from the one source staff chose for this
     // client: the ledger (synced from the accounting software) or the figures entered per period.
@@ -287,6 +312,330 @@ export class BookkeepingReportVersionsService {
     };
   }
 
+  // ---------- Review 3 (Flow-N1 Open Draft, Flow-N10 draft report controls) ----------
+
+  /** The report's live (not voided) adjustments, oldest first. */
+  private adjustmentsOf(tx: TxClient, businessId: string, reportId: string) {
+    const category = { select: { id: true, name: true, type: true } };
+    return tx.bookkeepingReportAdjustment.findMany({
+      where: { businessId, reportId, voidedAt: null },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        amountCents: true,
+        reason: true,
+        createdAt: true,
+        createdByUserId: true,
+        debitCategory: category,
+        creditCategory: category,
+        document: { select: { id: true, fileName: true } },
+      },
+    });
+  }
+
+  /**
+   * GET .../reports/{id}/draft: the source figures as they are now, the same figures with the live
+   * adjustments, the adjustments and evidence, the sync status and the preparer's note. Worked out
+   * on every read, so a source correction shows the next time (Recalculate). Nothing is stored.
+   */
+  async draft(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingReportDraft> {
+    return inFirm(this.database, businessId, (tx) => this.draftIn(tx, businessId, actor, id));
+  }
+
+  private async draftIn(
+    tx: TxClient,
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingReportDraft> {
+    const r = await this.report(tx, businessId, actor, id);
+    const [adjustments, evidence, connections, settings] = await Promise.all([
+      this.adjustmentsOf(tx, businessId, r.id),
+      tx.bookkeepingReportEvidence.findMany({
+        where: { businessId, reportId: r.id },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          note: true,
+          createdAt: true,
+          createdByUserId: true,
+          document: { select: { id: true, fileName: true } },
+        },
+      }),
+      tx.bookkeepingConnection.findMany({
+        where: { businessId, engagementId: r.engagementId, status: { not: 'DISCONNECTED' } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { provider: true, status: true, lastSuccessfulSyncAt: true },
+      }),
+      readSettings(tx, businessId),
+    ]);
+    const out = await this.figures(tx, businessId, r);
+    const original = 'figures' in out ? out.figures : null;
+    const adjustable = original?.source === 'LEDGER';
+    const revised =
+      original && adjustable && adjustments.length && 'figures' in out
+        ? await this.revisedFigures(tx, businessId, r, adjustments, out.period.end)
+        : original;
+    const names = await memberNames(tx, businessId, [
+      ...adjustments.map((a) => a.createdByUserId),
+      ...evidence.map((e) => e.createdByUserId),
+    ]);
+    const shown = connections[0] ?? null;
+    const now = new Date();
+    return {
+      reportId: r.id,
+      editable: r.status === 'IN_PROGRESS',
+      adjustable,
+      reason: 'figures' in out ? null : draftReason(out.reason),
+      period: out.period,
+      original,
+      revised,
+      adjustments: adjustments.map((a) => ({
+        id: a.id,
+        debitCategory: { id: a.debitCategory.id, name: a.debitCategory.name },
+        creditCategory: { id: a.creditCategory.id, name: a.creditCategory.name },
+        amountCents: Number(a.amountCents),
+        reason: a.reason,
+        document: a.document,
+        createdBy: memberRefOf(names, a.createdByUserId),
+        createdAt: a.createdAt.toISOString(),
+      })),
+      evidence: evidence.map((e) => ({
+        id: e.id,
+        document: e.document,
+        note: e.note,
+        createdBy: memberRefOf(names, e.createdByUserId),
+        createdAt: e.createdAt.toISOString(),
+      })),
+      sync: shown
+        ? {
+            provider: providerLabel(shown.provider),
+            status: syncStatusOf(shown, settings.staleSyncHours, now),
+            lastSyncedAt: shown.lastSuccessfulSyncAt?.toISOString() ?? null,
+          }
+        : null,
+      missingStatements: 'figures' in out ? out.missing : [],
+      preparerNote: r.preparerNote,
+      calculatedAt: now.toISOString(),
+    };
+  }
+
+  /** The source figures with the adjustments added in (never stored on the ledger or period). */
+  private async revisedFigures(
+    tx: TxClient,
+    businessId: string,
+    r: Awaited<ReturnType<BookkeepingReportVersionsService['report']>>,
+    adjustments: Awaited<ReturnType<BookkeepingReportVersionsService['adjustmentsOf']>>,
+    on: string,
+  ): Promise<BookkeepingReportFigures> {
+    const out = await this.figures(tx, businessId, r, adjustmentLines(adjustments, on));
+    if (!('figures' in out)) throw errors.reportNotSupported();
+    return withoutAdjustmentSource(out.figures);
+  }
+
+  /** The report, in reach, in progress, with figures from the ledger (409 otherwise). */
+  private async adjustable(tx: TxClient, businessId: string, actor: BookkeepingActor, id: string) {
+    const r = await this.report(tx, businessId, actor, id);
+    if (r.status !== 'IN_PROGRESS')
+      throw errors.reportState('A draft changes only while the report is in progress');
+    return r;
+  }
+
+  /** POST .../adjustments: a balanced move between two of the client's categories. */
+  async addAdjustment(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    body: z.output<typeof AddBookkeepingAdjustmentRequest>,
+  ): Promise<BookkeepingReportDraft> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const profile = await this.lockOf(tx, businessId, actor, id);
+      const r = await this.adjustable(tx, businessId, actor, id);
+      const scope = { businessId, engagementId: r.engagementId };
+      // The named records first: another firm's (or no) category or file is 404, as an unknown id.
+      const cats = await tx.bookkeepingCategory.findMany({
+        where: { businessId, id: { in: [body.debitCategoryId, body.creditCategoryId] } },
+        select: { engagementId: true },
+      });
+      if (cats.length !== 2) throw errors.notFound();
+      if (cats.some((c) => c.engagementId !== r.engagementId))
+        throw errors.notThisClients('category');
+      if (body.documentId) await this.documentOf(tx, businessId, r.engagementId, body.documentId);
+      const out = await this.figures(tx, businessId, r);
+      if (!('figures' in out) || out.figures.source !== 'LEDGER') throw errors.notAdjustable();
+      const made = await tx.bookkeepingReportAdjustment.create({
+        data: {
+          ...scope,
+          reportId: r.id,
+          debitCategoryId: body.debitCategoryId,
+          creditCategoryId: body.creditCategoryId,
+          amountCents: BigInt(body.amountCents),
+          reason: body.reason,
+          documentId: body.documentId ?? null,
+          createdByUserId: actor.userId,
+        },
+        select: { id: true },
+      });
+      await this.changed(
+        tx,
+        businessId,
+        actor,
+        profile,
+        r,
+        'adjustment_added',
+        made.id,
+        `adjustment of ${dollars(body.amountCents)} added`,
+      );
+      return this.draftIn(tx, businessId, actor, id);
+    });
+  }
+
+  /** POST .../adjustments/{adjustmentId}/void: kept for the record, left out of the draft. */
+  async voidAdjustment(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    adjustmentId: string,
+  ): Promise<BookkeepingReportDraft> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const profile = await this.lockOf(tx, businessId, actor, id);
+      const r = await this.adjustable(tx, businessId, actor, id);
+      const done = await tx.bookkeepingReportAdjustment.updateMany({
+        where: { businessId, reportId: r.id, id: adjustmentId, voidedAt: null },
+        data: { voidedAt: new Date(), voidedByUserId: actor.userId },
+      });
+      if (done.count !== 1) throw errors.notFound();
+      await this.changed(
+        tx,
+        businessId,
+        actor,
+        profile,
+        r,
+        'adjustment_voided',
+        adjustmentId,
+        'adjustment removed',
+      );
+      return this.draftIn(tx, businessId, actor, id);
+    });
+  }
+
+  /** POST .../evidence: one of the client's documents supports the report. */
+  async addEvidence(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    body: z.output<typeof AddBookkeepingEvidenceRequest>,
+  ): Promise<BookkeepingReportDraft> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const profile = await this.lockOf(tx, businessId, actor, id);
+      const r = await this.adjustable(tx, businessId, actor, id);
+      await this.documentOf(tx, businessId, r.engagementId, body.documentId);
+      const taken = await tx.bookkeepingReportEvidence.count({
+        where: { businessId, reportId: r.id, documentId: body.documentId },
+      });
+      if (taken) throw errors.duplicate('That document is already attached to this report');
+      const made = await tx.bookkeepingReportEvidence.create({
+        data: {
+          businessId,
+          engagementId: r.engagementId,
+          reportId: r.id,
+          documentId: body.documentId,
+          note: body.note ?? null,
+          createdByUserId: actor.userId,
+        },
+        select: { id: true },
+      });
+      await this.changed(
+        tx,
+        businessId,
+        actor,
+        profile,
+        r,
+        'evidence_added',
+        made.id,
+        'supporting document attached',
+      );
+      return this.draftIn(tx, businessId, actor, id);
+    });
+  }
+
+  /** DELETE .../evidence/{evidenceId}: the document stays in the client's documents. */
+  async removeEvidence(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    evidenceId: string,
+  ): Promise<BookkeepingReportDraft> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const profile = await this.lockOf(tx, businessId, actor, id);
+      const r = await this.adjustable(tx, businessId, actor, id);
+      const done = await tx.bookkeepingReportEvidence.deleteMany({
+        where: { businessId, reportId: r.id, id: evidenceId },
+      });
+      if (done.count !== 1) throw errors.notFound();
+      await this.changed(
+        tx,
+        businessId,
+        actor,
+        profile,
+        r,
+        'evidence_removed',
+        evidenceId,
+        'supporting document removed',
+      );
+      return this.draftIn(tx, businessId, actor, id);
+    });
+  }
+
+  /** Locks the report's client for the change (404 outside reach; archived clients refuse). */
+  private async lockOf(tx: TxClient, businessId: string, actor: BookkeepingActor, id: string) {
+    const r = await this.report(tx, businessId, actor, id);
+    return lockProfileOf(tx, businessId, actor, r.engagementId);
+  }
+
+  /** One of this client's documents (404 when not this firm's; 409 when another client's). */
+  private async documentOf(tx: TxClient, businessId: string, engagementId: string, id: string) {
+    const d = await tx.document.findFirst({
+      where: { businessId, id },
+      select: { engagementId: true },
+    });
+    if (!d) throw errors.notFound();
+    if (d.engagementId !== engagementId) throw errors.notThisClients('document');
+  }
+
+  /** The draft's activity line and audit entry (ids only, never amounts or notes in the audit). */
+  private async changed(
+    tx: TxClient,
+    businessId: string,
+    actor: BookkeepingActor,
+    profile: { engagementId: string; engagement: { clientId: string } },
+    r: { id: string; reportType: string; customName: string | null; periodLabel: string },
+    action: string,
+    itemId: string,
+    what: string,
+  ) {
+    const name = r.customName ?? REPORT_NAMES[r.reportType as keyof typeof REPORT_NAMES];
+    await addActivity(
+      tx,
+      businessId,
+      profile.engagementId,
+      actor.userId,
+      'REPORT',
+      `${name} for ${r.periodLabel}: ${what}`,
+      { reportId: r.id },
+    );
+    await this.audit.logIn(
+      tx,
+      `bookkeeping.report.${action}`,
+      { type: 'bookkeeping_report', id: r.id },
+      { clientId: profile.engagement.clientId, itemId },
+    );
+  }
+
   private toRow(
     v: {
       version: number;
@@ -330,6 +679,22 @@ export class BookkeepingReportVersionsService {
               : errors.noPeriod();
       }
       if (out.missing.length) throw errors.statementsMissing(out.missing.join(', '));
+      // Review 3 (Flow-N10): with draft adjustments, the version is the revised figures and keeps
+      // the source figures and the change summary beside them.
+      const adjustments =
+        out.figures.source === 'LEDGER' ? await this.adjustmentsOf(tx, businessId, r.id) : [];
+      const figures: BookkeepingReportFigures = adjustments.length
+        ? {
+            ...(await this.revisedFigures(tx, businessId, r, adjustments, out.period.end)),
+            original: { sections: out.figures.sections, totals: out.figures.totals },
+            changes: adjustments.map((a) => ({
+              debit: a.debitCategory.name,
+              credit: a.creditCategory.name,
+              amountCents: Number(a.amountCents),
+              reason: a.reason,
+            })),
+          }
+        : out.figures;
       const made = await tx.bookkeepingReportVersion.create({
         data: {
           businessId,
@@ -338,12 +703,12 @@ export class BookkeepingReportVersionsService {
           // The database numbers it.
           version: 0,
           parameters: {
-            type: out.figures.type,
+            type: figures.type,
             periodStart: out.period.start,
             periodEnd: out.period.end,
             basis: r.basis ?? 'CASH',
           },
-          summary: out.figures as unknown as Prisma.InputJsonValue,
+          summary: figures as unknown as Prisma.InputJsonValue,
           generatedByUserId: actor.userId,
         },
       });
@@ -355,7 +720,7 @@ export class BookkeepingReportVersionsService {
         tx,
         'bookkeeping.report.generated',
         { type: 'bookkeeping_report', id: r.id },
-        { version: made.version, lines: out.figures.lineCount },
+        { version: made.version, lines: figures.lineCount, adjustments: adjustments.length },
       );
       return this.toRow(made, await memberNames(tx, businessId, [actor.userId]));
     });

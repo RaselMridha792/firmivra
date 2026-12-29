@@ -29,6 +29,11 @@ import {
   BookkeepingReopenRequest,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  type BookkeepingReportAdjustment,
+  type BookkeepingReportDraft,
+  type BookkeepingReportEvidenceRow,
   SetBookkeepingReviewRequest,
   BookkeepingStatusRequest,
   ConnectBookkeepingRequest,
@@ -65,6 +70,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockFirmDocument } from './documents';
 import { setTimelineSource } from './client-timeline';
 import { registerServiceEngagement } from './service-engagements';
 import { teamFixtures } from './team';
@@ -1588,6 +1594,91 @@ export function createBookkeepingMock({
           ? inUpcoming(c.nextReportDueOn) && !c.paused
           : c.status === t;
 
+  // Review 3 (Flow-N1/N10): each report's draft adjustments and evidence (never the ledger's).
+  const reportDrafts = new Map<
+    string,
+    { adjustments: BookkeepingReportAdjustment[]; evidence: BookkeepingReportEvidenceRow[] }
+  >();
+  const draftStore = (rid: string) => {
+    const got = reportDrafts.get(rid) ?? { adjustments: [], evidence: [] };
+    reportDrafts.set(rid, got);
+    return got;
+  };
+  /** The mock's P&L with the adjustments applied by category (other types stay as they are). */
+  const revise = (
+    f: BookkeepingReportFigures,
+    adjustments: readonly BookkeepingReportAdjustment[],
+  ): BookkeepingReportFigures => {
+    if (f.type !== 'PROFIT_LOSS' || !adjustments.length) return f;
+    const sections = f.sections.map((s) => ({ ...s, rows: s.rows.map((r) => ({ ...r })) }));
+    const typeOf = (id: string) =>
+      LEDGER_CATEGORIES.find((_, n) => uid('b960', n + 1) === id)?.[1] ?? 'EXPENSE';
+    const move = (cat: { id: string; name: string }, cents: number) => {
+      const income = typeOf(cat.id) === 'INCOME';
+      const section = sections.find((s) => s.title === (income ? 'Income' : 'Expenses'))!;
+      let row = section.rows.find((r) => r.source?.categoryId === cat.id);
+      if (!row) {
+        row = { label: cat.name, amountCents: 0, source: { categoryId: cat.id } };
+        section.rows.push(row);
+      }
+      row.amountCents = (row.amountCents ?? 0) + (income ? -cents : cents);
+    };
+    for (const a of adjustments) {
+      move(a.debitCategory, a.amountCents);
+      move(a.creditCategory, -a.amountCents);
+    }
+    for (const s of sections) s.totalCents = s.rows.reduce((n, r) => n + (r.amountCents ?? 0), 0);
+    const [i, c, e] = sections.map((s) => s.totalCents) as [number, number, number];
+    return {
+      ...f,
+      sections,
+      totals: {
+        ...f.totals,
+        incomeCents: i,
+        costOfGoodsCents: c,
+        expensesCents: e,
+        netIncomeCents: i - c - e,
+      },
+    };
+  };
+  const draftOf = async (rid: string): Promise<BookkeepingReportDraft> => {
+    const r = findReport(rid);
+    const p = await api.reportPreview(rid);
+    const store = draftStore(rid);
+    const original = p.figures;
+    const adjustable = original?.source === 'LEDGER';
+    return {
+      reportId: rid,
+      editable: r.status === 'IN_PROGRESS',
+      adjustable,
+      reason: p.reason,
+      period: p.period,
+      original,
+      revised: original && adjustable ? revise(original, store.adjustments) : original,
+      adjustments: adjustable ? store.adjustments : [],
+      evidence: store.evidence,
+      sync: {
+        provider: 'QuickBooks Online',
+        status: 'SYNCED',
+        lastSyncedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      },
+      missingStatements: p.missingStatements,
+      preparerNote: r.preparerNote,
+      calculatedAt: nowIso(),
+    };
+  };
+  const draftEditable = (rid: string) => {
+    const r = findReport(rid);
+    if (r.status !== 'IN_PROGRESS')
+      throw fail(409, 'REPORT_STATE', 'A draft changes only while the report is in progress.');
+    return r;
+  };
+  const docRef = (id: string) => {
+    const d = mockFirmDocument(id);
+    if (!d) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+    return { id, fileName: d.fileName };
+  };
+
   const api: BookkeepingClient = {
     overview: (q = {}) =>
       run((): BookkeepingOverview => {
@@ -2834,6 +2925,70 @@ export function createBookkeepingMock({
     getReport: (rid) => run(() => findReport(rid)),
     // BK-RPT: synthetic figures (the API works them out from the ledger and statements);
     // versions kept in the page; a Balance Sheet waits for the card's statement.
+    reportDraft: (rid) => draftOf(rid),
+    addReportAdjustment: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(AddBookkeepingAdjustmentRequest, body);
+        draftEditable(rid);
+        const cats = LEDGER_CATEGORIES.map((c, i) => ({ id: uid('b960', i + 1), name: c[0] }));
+        const debit = cats.find((c) => c.id === input.debitCategoryId);
+        const credit = cats.find((c) => c.id === input.creditCategoryId);
+        if (!debit || !credit)
+          throw fail(
+            409,
+            'NOT_THIS_CLIENTS',
+            'The category does not belong to this bookkeeping client',
+          );
+        draftStore(rid).adjustments.push({
+          id: crypto.randomUUID(),
+          debitCategory: debit,
+          creditCategory: credit,
+          amountCents: input.amountCents,
+          reason: input.reason,
+          document: input.documentId ? docRef(input.documentId) : null,
+          createdBy: mockMe,
+          createdAt: nowIso(),
+        });
+      });
+      return draftOf(rid);
+    },
+    voidReportAdjustment: async (rid, adjustmentId) => {
+      await run(() => {
+        draftEditable(rid);
+        const store = draftStore(rid);
+        const at = store.adjustments.findIndex((a) => a.id === adjustmentId);
+        if (at < 0) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        store.adjustments.splice(at, 1);
+      });
+      return draftOf(rid);
+    },
+    addReportEvidence: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(AddBookkeepingEvidenceRequest, body);
+        draftEditable(rid);
+        const store = draftStore(rid);
+        if (store.evidence.some((e) => e.document.id === input.documentId))
+          throw fail(409, 'DUPLICATE', 'That document is already attached to this report');
+        store.evidence.push({
+          id: crypto.randomUUID(),
+          document: docRef(input.documentId),
+          note: input.note ?? null,
+          createdBy: mockMe,
+          createdAt: nowIso(),
+        });
+      });
+      return draftOf(rid);
+    },
+    removeReportEvidence: async (rid, evidenceId) => {
+      await run(() => {
+        draftEditable(rid);
+        const store = draftStore(rid);
+        const at = store.evidence.findIndex((e) => e.id === evidenceId);
+        if (at < 0) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        store.evidence.splice(at, 1);
+      });
+      return draftOf(rid);
+    },
     reportPreview: (rid) =>
       run(() => {
         const r = findReport(rid);

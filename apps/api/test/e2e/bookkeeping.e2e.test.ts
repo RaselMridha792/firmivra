@@ -24,6 +24,7 @@ import {
   BookkeepingClientWorkspace,
   BookkeepingTransactionPage,
   ClientTimelinePage,
+  BookkeepingReportDraft,
   BookkeepingReportPreview,
   BookkeepingReportVersionList,
   BookkeepingReportVersionRow,
@@ -5241,5 +5242,307 @@ describe('every action is audited without client data in the log', () => {
     ]) {
       expect(actions.has(a), a).toBe(true);
     }
+  });
+});
+
+describe('report draft, adjustments and evidence (Review 3 Flow-N1, Flow-N10)', () => {
+  it('adjusts a draft without touching the ledger, keeps evidence, and versions the revised figures with the original and the changes', async () => {
+    const bk = await bkFor(clients.assigned);
+    await ledgerPnl(bk);
+    const ws = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${bk}`, people.ownerA),
+    );
+    const A = { businessId: ids.firmA, engagementId: ws.engagementId };
+    const tag = randomUUID().slice(0, 6);
+    const p = await mkPeriod(bk);
+    const acct = await mkAccount(bk, { name: `Fake draft checking ${tag}` });
+    const category = (name: string, type: 'INCOME' | 'EXPENSE') =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingCategory.create({
+          data: { ...A, name: `${name} ${tag}`, type },
+          select: { id: true },
+        }),
+      ).then((c) => c.id);
+    const fees = await category('Fake Draft Fees', 'INCOME');
+    const rent = await category('Fake Draft Rent', 'EXPENSE');
+    const supplies = await category('Fake Draft Supplies', 'EXPENSE');
+    const line = (cents: number, direction: 'DEBIT' | 'CREDIT', categoryId: string) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingTransaction.create({
+          data: {
+            ...A,
+            accountId: acct.id,
+            transactionDate: new Date(`${p.periodStart}T00:00:00.000Z`),
+            description: 'Fake draft line',
+            amountCents: cents,
+            direction,
+            status: 'CATEGORIZED',
+            source: 'MANUAL',
+            categoryId,
+          },
+        }),
+      );
+    await line(120_000, 'CREDIT', fees);
+    await line(30_000, 'DEBIT', rent);
+    const ledger = () =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingTransaction.findMany({
+          where: { ...A, accountId: acct.id },
+          select: { amountCents: true, categoryId: true, direction: true },
+          orderBy: { amountCents: 'asc' },
+        }),
+      );
+    const ledgerBefore = await ledger();
+    const doc = await mkDocument(clients.assigned, ws.engagementId);
+    const r = await mkReport(bk, { reportType: 'PROFIT_LOSS', periodId: p.id });
+
+    // Not started: the draft reads, but nothing changes it yet.
+    const d0 = exact(
+      BookkeepingReportDraft,
+      await call('get', `/reports/${r.id}/draft`, people.staffA),
+    );
+    expect(d0).toMatchObject({
+      editable: false,
+      adjustable: true,
+      reason: null,
+      adjustments: [],
+      evidence: [],
+      preparerNote: null,
+    });
+    expect(d0.original!.totals).toMatchObject({ incomeCents: 120_000, netIncomeCents: 90_000 });
+    expect(d0.revised).toEqual(d0.original);
+    // A rent refund booked as fees: fees go down (debit), rent goes down (credit).
+    const move = {
+      debitCategoryId: fees,
+      creditCategoryId: rent,
+      amountCents: 10_000,
+      reason: 'Fake: a rent refund was booked as fees',
+    };
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, move),
+      409,
+      'REPORT_STATE',
+    );
+    await call('post', `/reports/${r.id}/start`, people.staffA, {});
+
+    // A balanced move, with its evidence: the revised figures change, the source does not.
+    const d1 = exact(
+      BookkeepingReportDraft,
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        documentId: doc,
+      }),
+    );
+    expect(d1.editable).toBe(true);
+    expect(d1.adjustments).toHaveLength(1);
+    expect(d1.adjustments[0]).toMatchObject({
+      debitCategory: { id: fees },
+      creditCategory: { id: rent },
+      amountCents: 10_000,
+      reason: move.reason,
+      document: { id: doc, fileName: 'statement.pdf' },
+      createdBy: { userId: people.staffA.id },
+    });
+    expect(d1.original!.totals).toMatchObject({ incomeCents: 120_000, expensesCents: 30_000 });
+    expect(d1.revised!.totals).toMatchObject({
+      incomeCents: 110_000,
+      expensesCents: 20_000,
+      netIncomeCents: 90_000,
+    });
+    // The adjustments' account opens no lines.
+    for (const s of d1.revised!.sections)
+      for (const row of s.rows)
+        expect(row.source?.accountId).not.toBe('00000000-0000-4000-8000-00000000ad00');
+    expect(await ledger()).toEqual(ledgerBefore);
+    const preview = exact(
+      BookkeepingReportPreview,
+      await call('get', `/reports/${r.id}/preview`, people.staffA),
+    );
+    expect(preview.figures!.totals.netIncomeCents).toBe(90_000);
+
+    // A move within expenses keeps the totals and changes the rows.
+    const d2 = exact(
+      BookkeepingReportDraft,
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        debitCategoryId: supplies,
+        creditCategoryId: rent,
+        amountCents: 2_500,
+        reason: 'Fake: printer paper filed as rent',
+      }),
+    );
+    expect(d2.revised!.totals).toMatchObject({ expensesCents: 20_000, netIncomeCents: 90_000 });
+    const rows = d2.revised!.sections.flatMap((s) => s.rows);
+    expect(rows.find((x) => x.label.startsWith('Fake Draft Supplies'))?.amountCents).toBe(2_500);
+    expect(rows.find((x) => x.label.startsWith('Fake Draft Rent'))?.amountCents).toBe(17_500);
+
+    // Refused: the same category twice, a category or document that isn't this client's.
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        creditCategoryId: fees,
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        creditCategoryId: randomUUID(),
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        documentId: randomUUID(),
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    for (const bad of [{ amountCents: 0 }, { amountCents: -5 }, { reason: '  ' }])
+      expectError(
+        await call('post', `/reports/${r.id}/adjustments`, people.staffA, { ...move, ...bad }),
+        400,
+        'VALIDATION_FAILED',
+      );
+
+    // Evidence: attached once, removed, and the document stays in the client's documents.
+    const e1 = exact(
+      BookkeepingReportDraft,
+      await call('post', `/reports/${r.id}/evidence`, people.staffA, {
+        documentId: doc,
+        note: 'Fake: the landlord credit memo',
+      }),
+    );
+    expect(e1.evidence).toHaveLength(1);
+    expect(e1.evidence[0]).toMatchObject({
+      document: { id: doc },
+      note: 'Fake: the landlord credit memo',
+    });
+    expectError(
+      await call('post', `/reports/${r.id}/evidence`, people.staffA, { documentId: doc }),
+      409,
+      'DUPLICATE',
+    );
+    const evidenceId = e1.evidence[0]!.id;
+    const e2 = exact(
+      BookkeepingReportDraft,
+      await call('delete', `/reports/${r.id}/evidence/${evidenceId}`, people.staffA),
+    );
+    expect(e2.evidence).toEqual([]);
+    expectError(
+      await call('delete', `/reports/${r.id}/evidence/${evidenceId}`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expect(await asOwner(ids.firmA, (tx) => tx.document.count({ where: { id: doc } }))).toBe(1);
+    await call('post', `/reports/${r.id}/evidence`, people.staffA, { documentId: doc });
+
+    // Void: kept for the record, left out of the draft.
+    const v = exact(
+      BookkeepingReportDraft,
+      await call(
+        'post',
+        `/reports/${r.id}/adjustments/${d2.adjustments[1]!.id}/void`,
+        people.staffA,
+        {},
+      ),
+    );
+    expect(v.adjustments.map((a) => a.amountCents)).toEqual([10_000]);
+    expectError(
+      await call(
+        'post',
+        `/reports/${r.id}/adjustments/${d2.adjustments[1]!.id}/void`,
+        people.staffA,
+        {},
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingReportAdjustment.count({ where: { reportId: r.id } }),
+      ),
+    ).toBe(2);
+
+    // Out of reach: another firm, and Staff not assigned to the client.
+    expectError(await call('get', `/reports/${r.id}/draft`, people.staff2A), 404, 'NOT_FOUND');
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staff2A, move),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/reports/${r.id}/draft`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+
+    // The version is the revised figures, with the original and the change summary beside them.
+    const ver = exact(
+      BookkeepingReportVersionRow,
+      await call('post', `/reports/${r.id}/generate`, people.staffA, {}),
+    );
+    expect(ver.figures.totals).toMatchObject({ incomeCents: 110_000, expensesCents: 20_000 });
+    expect(ver.figures.original!.totals).toMatchObject({
+      incomeCents: 120_000,
+      expensesCents: 30_000,
+    });
+    expect(ver.figures.changes).toEqual([
+      {
+        debit: `Fake Draft Fees ${tag}`,
+        credit: `Fake Draft Rent ${tag}`,
+        amountCents: 10_000,
+        reason: move.reason,
+      },
+    ]);
+    const csv = await call('get', `/reports/${r.id}/versions/${ver.version}/csv`, people.staffA);
+    expect(csv.status).toBe(200);
+    expect(csv.text).toContain('Original total');
+    expect(csv.text).toContain(move.reason);
+
+    // In review the draft is fixed.
+    await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
+    const fixed = exact(
+      BookkeepingReportDraft,
+      await call('get', `/reports/${r.id}/draft`, people.staffA),
+    );
+    expect(fixed.editable).toBe(false);
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, move),
+      409,
+      'REPORT_STATE',
+    );
+    expectError(
+      await call('post', `/reports/${r.id}/evidence`, people.staffA, { documentId: doc }),
+      409,
+      'REPORT_STATE',
+    );
+    expect(await auditActions(r.id)).toEqual(
+      expect.arrayContaining([
+        'bookkeeping.report.adjustment_added',
+        'bookkeeping.report.adjustment_voided',
+        'bookkeeping.report.evidence_added',
+        'bookkeeping.report.evidence_removed',
+      ]),
+    );
+
+    // A P&L from entered figures changes on its period, not in the draft.
+    await call('patch', `/clients/${bk}`, people.staffA, { pnlSource: 'MANUAL' });
+    const manual = await mkReport(bk, { reportType: 'PROFIT_LOSS', periodId: p.id });
+    await call('post', `/reports/${manual.id}/start`, people.staffA, {});
+    const md = exact(
+      BookkeepingReportDraft,
+      await call('get', `/reports/${manual.id}/draft`, people.staffA),
+    );
+    expect(md.adjustable).toBe(false);
+    expectError(
+      await call('post', `/reports/${manual.id}/adjustments`, people.staffA, move),
+      409,
+      'NOT_ADJUSTABLE',
+    );
+    await ledgerPnl(bk);
   });
 });

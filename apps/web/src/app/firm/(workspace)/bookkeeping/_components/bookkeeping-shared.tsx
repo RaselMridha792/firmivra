@@ -197,6 +197,8 @@ export const BK_ERRORS: Record<string, string> = {
   NOT_CONNECTED: 'No accounting software is connected for this client.',
   PROVIDER_SETUP_PENDING:
     "This client's accounting software is not set up in Firmivra yet. Integrations shows who acts next.",
+  NOT_ADJUSTABLE:
+    "This report's figures can't be adjusted in the draft. A P&L from entered figures changes on its period.",
   CONNECTION_EXISTS: 'This client is already connected to that software.',
   COMPANY_ALREADY_CONNECTED: 'That company is connected to another client.',
   DUPLICATE: 'That already exists.',

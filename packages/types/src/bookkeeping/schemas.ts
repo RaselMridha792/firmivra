@@ -111,6 +111,8 @@ export const BookkeepingErrorCode = z.enum([
   'PNL_FIGURES_MISSING',
   // Review 3 (I01): the provider is not set up in Firmivra yet, so no client of it can sync.
   'PROVIDER_SETUP_PENDING',
+  // Review 3 (Flow-N10): a draft with no figures, or a P&L from entered figures.
+  'NOT_ADJUSTABLE',
 ]);
 export type BookkeepingErrorCode = z.infer<typeof BookkeepingErrorCode>;
 
