@@ -15,6 +15,7 @@ import { ClientRecord, RevealedTaxId, TaxReturnDetail } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { jsonWithoutIds } from '../without-ids.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -198,7 +199,7 @@ describe("a client's full SSN or EIN", () => {
 
       const rows = await auditRows('client.tax_id_viewed', id);
       expect(rows).toEqual([{ actorUserId: who.id, entityId: id, metadata: { field: 'ssn' } }]);
-      expect(JSON.stringify(rows)).not.toContain(ssn.slice(-4));
+      expect(jsonWithoutIds(rows)).not.toContain(ssn.slice(-4));
     }
   });
 
@@ -332,7 +333,7 @@ describe("a business return's own EIN", () => {
       [members.OWNER.id, members.TAX_PREPARER.id].sort(),
     );
     for (const r of rows) expect(r.metadata).toEqual({ field: 'ein' });
-    expect(JSON.stringify(rows)).not.toContain('5678');
+    expect(jsonWithoutIds(rows)).not.toContain('5678');
 
     const staffView = TaxReturnDetail.parse(
       (await call('get', `/tax-returns/${ids.business}`, members.STAFF)).body,
