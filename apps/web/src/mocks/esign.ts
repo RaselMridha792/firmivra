@@ -49,7 +49,6 @@ import { mockMe } from './appointments';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { documentFixtures } from './documents';
 import { esignDeliveryReport } from './esign-delivery';
-import { createMessagesMock } from './messages';
 import { engagementFixtures } from './engagements';
 import {
   copy,
@@ -1463,6 +1462,9 @@ export function createEsignMock(
       const mayAct =
         role !== 'VIEWER' && (firmWide || r.sender.userId === me.userId || assigned(r.client?.id));
       // Read receipts is the Messages setting (as the API reads it), not a Firm Sign one.
+      // Loaded here, not at the top: the Messages mock pulls in image files that browser specs
+      // importing this module cannot load.
+      const { createMessagesMock } = await import('./messages');
       const { readReceiptsEnabled } = await createMessagesMock().settings();
       return esignDeliveryReport(
         r,
