@@ -49,6 +49,7 @@ import { DOCUMENTS_CONFIG, type DocumentsConfig } from '../../src/storage/config
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../../src/storage/document-storage.js';
 import { BUILT_IN_FIELDS } from '../../src/templates/merge-fields.js';
 import { STARTERS } from '../../src/templates/template-starters.js';
+import { AUTOMATION_KINDS } from '../../src/templates/templates.common.js';
 
 // Strict, so a leaked field (businessId, an internal id) fails.
 const Detail = z.strictObject(DetailShape.shape);
@@ -1469,6 +1470,48 @@ describe('starter templates', () => {
         ok(await call('get', '/templates/starters', people.ownerB, undefined, 'b')),
       ).installed,
     ).toBe(0);
+  });
+
+  it('R3-R07: each installed starter is Active in its kind, renders every field, and Automations get theirs', async () => {
+    const installed = new Map<string, { id: string; kind: string; status: string }>();
+    for (let page = 1; page <= 5; page++) {
+      const list = MessageTemplatePage.parse(
+        ok(await call('get', `/templates?pageSize=100&page=${page}`, people.staffA)),
+      );
+      for (const i of list.items) if (i.starter) installed.set(i.name, i);
+      if (list.items.length < 100) break;
+    }
+    for (const s of STARTERS) {
+      const t = installed.get(s.name);
+      expect(t, s.name).toBeDefined();
+      expect([s.name, t!.kind, t!.status]).toEqual([s.name, s.kind, 'ACTIVE']);
+      // Sample data fills every built-in field: nothing left as [Field], nothing unresolved.
+      const shown = RenderedTemplate.parse(
+        ok(await call('post', `/templates/${t!.id}/preview`, people.staffA, {})),
+      );
+      expect([s.name, shown.unresolved]).toEqual([s.name, []]);
+      expect(`${shown.subject ?? ''} ${shown.body}`, s.name).not.toMatch(/\[[A-Z][^\]]*\]/);
+    }
+    // Downstream: Automations offer a template once the firm turns Include in Automations on
+    // (TP-F11). An installed starter waits for that choice; turned on, it is offered.
+    const offered = async () =>
+      MessageTemplatePage.parse(
+        ok(await call('get', '/templates?automations=true&pageSize=100', people.staffA)),
+      ).items.filter((i) => i.starter);
+    expect(await offered()).toEqual([]);
+    const email = STARTERS.find((s) => AUTOMATION_KINDS.has(s.kind) && s.kind === 'EMAIL')!;
+    const id = installed.get(email.name)!.id;
+    const on = await patchT(id, { etag: (await getT(id)).etag, includeInAutomations: true });
+    expect(on.status).toBe(200);
+    expect((await offered()).map((i) => i.name)).toEqual([email.name]);
+    // A starter of a kind Automations never send cannot be offered.
+    const notice = STARTERS.find((s) => s.kind === 'LETTER_NOTICE')!;
+    const noticeId = installed.get(notice.name)!.id;
+    const refused = await patchT(noticeId, {
+      etag: (await getT(noticeId)).etag,
+      includeInAutomations: true,
+    });
+    expect(refused.status).toBe(409);
   });
 });
 
