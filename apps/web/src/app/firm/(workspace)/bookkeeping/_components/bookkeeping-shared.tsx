@@ -196,6 +196,7 @@ export const BK_ERRORS: Record<string, string> = {
   CLIENT_STATE: 'This client is not in the right state for that.',
   NOT_A_MEMBER: 'That person is not on your team.',
   CLIENT_NOT_ASSIGNED: 'That client is not assigned to you.',
+  TEMPLATE_NOT_ALLOWED: 'This template cannot be used here. Choose an active Bookkeeping template.',
   NOT_CONNECTED: 'No accounting software is connected for this client.',
   PROVIDER_SETUP_PENDING:
     "This client's accounting software is not set up in Firmivra yet. Integrations shows who acts next.",

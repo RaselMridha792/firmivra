@@ -32,6 +32,7 @@ import {
   BookkeepingSettlementList,
   BookkeepingTransactionRow,
   BookkeepingTransferCandidates,
+  BookkeepingWorkflowStarted,
   BulkBookkeepingTransactionsResult,
   BookkeepingCategoryList,
   BookkeepingConnection,
@@ -5836,5 +5837,187 @@ describe('report setup with its reviewer (Review 3 Flow-N3)', () => {
     const plain = exact(BookkeepingReportRow, await add(people.staffA, {}), 201);
     expect(plain.reviewer?.userId ?? null).toBe(before.reviewer?.userId ?? null);
     expect(await auditActions(assigned.id)).toContain('bookkeeping.report.added');
+  });
+});
+
+describe('a workflow from a Bookkeeping template (Templates Review 3 M11)', () => {
+  const mkTemplate = (data: object = {}, firm = ids.firmA, ownerUserId = people.ownerA.id) =>
+    asOwner(
+      firm,
+      async (tx) =>
+        (
+          await tx.messageTemplate.create({
+            data: {
+              businessId: firm,
+              kind: 'BOOKKEEPING',
+              status: 'ACTIVE',
+              name: `Fake close ${randomUUID().slice(0, 8)}`,
+              body: '<p>Fake</p>',
+              ownerUserId,
+              ...data,
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+  const start = (bk: string, who: Who, body: object) =>
+    call('post', `/clients/${bk}/workflows`, who, body);
+  const uses = (templateId: string) =>
+    asOwner(ids.firmA, (tx) => tx.messageTemplateUse.findMany({ where: { templateId } }));
+  const steps = ['Fake review the feed', 'Reconciliations approved'];
+
+  it('a monthly and a quarterly close open their period with the reviewed steps, and record the use', async () => {
+    const bk = await bkFor(clients.close);
+    const templateId = await mkTemplate();
+    const month = exact(
+      BookkeepingWorkflowStarted,
+      await start(bk, people.staffA, {
+        workflow: 'MONTHLY_CLOSE',
+        templateId,
+        steps,
+        periodStart: '2036-02-01',
+      }),
+      201,
+    );
+    const period = exact(
+      BookkeepingPeriod,
+      await call('get', `/periods/${month.id}`, people.staffA),
+    );
+    expect(period).toMatchObject({
+      kind: 'MONTH',
+      periodStart: '2036-02-01',
+      periodEnd: '2036-02-29',
+      status: 'NOT_STARTED',
+    });
+    // A step named as a standard one keeps its key.
+    expect(period.closeItems.map((i) => [i.itemKey, i.label, i.required])).toEqual([
+      ['step_1', 'Fake review the feed', true],
+      ['reconciliations', 'Reconciliations approved', true],
+    ]);
+    const quarter = exact(
+      BookkeepingWorkflowStarted,
+      await start(bk, people.staffA, {
+        workflow: 'QUARTERLY_CLOSE',
+        templateId,
+        steps,
+        periodStart: '2036-04-01',
+      }),
+      201,
+    );
+    expect(
+      exact(BookkeepingPeriod, await call('get', `/periods/${quarter.id}`, people.staffA)),
+    ).toMatchObject({ kind: 'QUARTER', periodEnd: '2036-06-30' });
+    expect(
+      (await uses(templateId)).map((u) => [u.purpose, u.entityType, u.entityId, u.usedByUserId]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['workflow', 'bookkeeping_period', month.id, people.staffA.id],
+        ['workflow', 'bookkeeping_period', quarter.id, people.staffA.id],
+      ]),
+    );
+    // The same month again is refused, and its use is not recorded.
+    expectError(
+      await start(bk, people.staffA, {
+        workflow: 'MONTHLY_CLOSE',
+        templateId,
+        steps,
+        periodStart: '2036-02-01',
+      }),
+      409,
+      'DUPLICATE',
+    );
+    expect(await uses(templateId)).toHaveLength(2);
+  });
+
+  it('onboarding and cleanup make one internal task with the steps, once per key', async () => {
+    const bk = await bkFor(clients.close);
+    const templateId = await mkTemplate();
+    const body = { workflow: 'ONBOARDING', templateId, steps, idempotencyKey: randomUUID() };
+    const first = exact(BookkeepingWorkflowStarted, await start(bk, people.staffA, body), 201);
+    const again = exact(BookkeepingWorkflowStarted, await start(bk, people.staffA, body), 201);
+    expect(again.id).toBe(first.id);
+    expect(await uses(templateId)).toHaveLength(1);
+    const cleanup = exact(
+      BookkeepingWorkflowStarted,
+      await start(bk, people.ownerA, { workflow: 'CLEANUP', templateId, steps, dueOn: day(20) }),
+      201,
+    );
+    const tasks = await asOwner(ids.firmA, (tx) =>
+      tx.task.findMany({
+        where: { id: { in: [first.id, cleanup.id] } },
+        select: {
+          id: true,
+          title: true,
+          clientId: true,
+          clientVisible: true,
+          taskChecklistItems: { select: { label: true }, orderBy: { position: 'asc' } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+    );
+    expect(tasks).toEqual([
+      {
+        id: first.id,
+        title: 'Bookkeeping onboarding',
+        clientId: clients.close,
+        clientVisible: false,
+        taskChecklistItems: steps.map((label) => ({ label })),
+      },
+      {
+        id: cleanup.id,
+        title: 'Bookkeeping cleanup',
+        clientId: clients.close,
+        clientVisible: false,
+        taskChecklistItems: steps.map((label) => ({ label })),
+      },
+    ]);
+    expect(await auditActions(first.id)).toContain('task.created');
+  });
+
+  it('refuses a draft, an archived, another kind, a private and another firm’s template, and leaves nothing behind', async () => {
+    const bk = await bkFor(clients.close);
+    const foreign = await mkTemplate({}, ids.firmB, people.ownerB.id);
+    const close = { workflow: 'MONTHLY_CLOSE', steps, periodStart: '2037-01-01' };
+    for (const [data, code, status] of [
+      [{ status: 'DRAFT' }, 'TEMPLATE_NOT_ALLOWED', 409],
+      [{ status: 'ARCHIVED', archivedAt: new Date() }, 'TEMPLATE_NOT_ALLOWED', 409],
+      [{ kind: 'EMAIL' }, 'TEMPLATE_NOT_ALLOWED', 409],
+      [{ access: 'PRIVATE' }, 'NOT_FOUND', 404],
+    ] as const) {
+      const templateId = await mkTemplate(data);
+      expectError(await start(bk, people.staffA, { ...close, templateId }), status, code);
+      expectError(
+        await start(bk, people.staffA, { workflow: 'CLEANUP', steps, templateId }),
+        status,
+        code,
+      );
+    }
+    expectError(
+      await start(bk, people.staffA, { ...close, templateId: foreign }),
+      404,
+      'NOT_FOUND',
+    );
+    const left = await asOwner(ids.firmA, (tx) =>
+      tx.bookkeepingPeriod.count({
+        where: { businessId: ids.firmA, periodStart: new Date('2037-01-01T00:00:00Z') },
+      }),
+    );
+    expect(left).toBe(0);
+  });
+
+  it('keeps out a role that cannot change Bookkeeping, a client not reached, and bad dates or steps', async () => {
+    const bk = await bkFor(clients.close);
+    const templateId = await mkTemplate();
+    const body = { workflow: 'MONTHLY_CLOSE', templateId, steps, periodStart: '2037-02-01' };
+    expectError(await start(bk, people.readOnlyA, body), 403, 'FORBIDDEN');
+    expectError(await start(bk, people.staff2A, body), 404, 'NOT_FOUND');
+    for (const bad of [
+      { periodStart: '2037-02-02' },
+      { workflow: 'QUARTERLY_CLOSE' },
+      { steps: [] },
+      { steps: ['x'.repeat(201)] },
+    ]) {
+      expectError(await start(bk, people.staffA, { ...body, ...bad }), 400, 'VALIDATION_FAILED');
+    }
   });
 });

@@ -98,6 +98,8 @@ import {
   UpdateBookkeepingPeriodRequest,
   UpdateBookkeepingReconciliationRequest,
   UpdateBookkeepingReportRequest,
+  type BookkeepingWorkflowStarted,
+  StartBookkeepingWorkflowRequest,
 } from '@firmivra/types';
 import {
   Access,
@@ -117,6 +119,7 @@ import { BookkeepingReportsService } from './bookkeeping-reports.service.js';
 import { BookkeepingTransactionsService } from './bookkeeping-transactions.service.js';
 import { BookkeepingReportVersionsService } from './bookkeeping-report-versions.service.js';
 import { BookkeepingStatementReadService } from './bookkeeping-statement-read.service.js';
+import { BookkeepingWorkflowsService } from './bookkeeping-workflows.service.js';
 
 const pipe = <S extends z.ZodType>(schema: S) => new ZodValidationPipe(schema);
 const clientId = pipe(BookkeepingClientId);
@@ -161,6 +164,7 @@ export class BookkeepingController {
     private readonly reports: BookkeepingReportsService,
     private readonly versions: BookkeepingReportVersionsService,
     private readonly statements: BookkeepingStatementReadService,
+    private readonly workflows: BookkeepingWorkflowsService,
   ) {}
 
   // ---------- Overview, settings ----------
@@ -619,6 +623,18 @@ export class BookkeepingController {
     body: z.output<typeof CreateBookkeepingPeriodRequest>,
   ): Promise<BookkeepingPeriod> {
     return this.periods.create(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /** M11: a close, an onboarding or a cleanup from an active Bookkeeping template. */
+  @Post('clients/:id/workflows')
+  startWorkflow(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Body(pipe(StartBookkeepingWorkflowRequest))
+    body: z.output<typeof StartBookkeepingWorkflowRequest>,
+  ): Promise<BookkeepingWorkflowStarted> {
+    return this.workflows.start(tenant, actorOf(auth, tenant), id, body);
   }
 
   @Get('periods/:id')

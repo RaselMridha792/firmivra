@@ -17,6 +17,7 @@ import { toPlainText } from './template-text';
 const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string }>> = {
   APPOINTMENT: { slug: 'appointment', noun: 'Appointment' },
   INVOICE_PAYMENT: { slug: 'invoice-payment', noun: 'Invoice & Payment' },
+  BOOKKEEPING: { slug: 'bookkeeping', noun: 'Bookkeeping' },
   DOCUMENT_REQUEST: { slug: 'document-request', noun: 'Document Request' },
   EMAIL: { slug: 'email', noun: 'Email' },
   PORTAL_MESSAGE: { slug: 'portal-message', noun: 'Portal Message' },
@@ -47,6 +48,13 @@ interface TemplatePickerProps {
   channel: string;
   /** The longest text the box takes. */
   maxLength: number;
+  /**
+   * M11: for a screen that uses the template's steps, not its words. Choosing one gives it back at
+   * once; nothing is filled and `onPick` is not called (the screen shows its own review).
+   */
+  onChoose?: (template: { id: string; name: string }) => void;
+  /** With `onChoose`: what choosing one does, under the title. */
+  subtitle?: string;
 }
 
 /**
@@ -63,6 +71,8 @@ export function TemplatePicker({
   target,
   channel,
   maxLength,
+  onChoose,
+  subtitle,
 }: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -82,6 +92,14 @@ export function TemplatePicker({
           channel={channel}
           maxLength={maxLength}
           onClose={() => setOpen(false)}
+          subtitle={subtitle}
+          onChoose={
+            onChoose &&
+            ((t) => {
+              onChoose(t);
+              setOpen(false);
+            })
+          }
           onPick={(p) => {
             onPick(p);
             setOpen(false);
@@ -99,6 +117,8 @@ function PickerDialog({
   maxLength,
   onClose,
   onPick,
+  onChoose,
+  subtitle,
 }: {
   kind: TemplatePickerProps['kind'];
   context: TemplatePickerProps['context'];
@@ -106,6 +126,8 @@ function PickerDialog({
   maxLength: number;
   onClose: () => void;
   onPick: (picked: PickedTemplate) => void;
+  onChoose: TemplatePickerProps['onChoose'];
+  subtitle: string | undefined;
 }) {
   // R3-R03: the chosen template, filled, shown for review before it is used.
   const [review, setReview] = useState<{ id: string; name: string; rendered: RenderedTemplate }>();
@@ -169,7 +191,10 @@ function PickerDialog({
     <Modal
       open
       title="Use a Template"
-      subtitle="The template's words fill the box, from this client where they are known. You can edit them; the template itself is not changed."
+      subtitle={
+        subtitle ??
+        "The template's words fill the box, from this client where they are known. You can edit them; the template itself is not changed."
+      }
       onClose={onClose}
       footer={
         <Button variant="secondary" onClick={onClose}>
@@ -213,7 +238,10 @@ function PickerDialog({
                   variant="secondary"
                   disabled={fill.isPending}
                   aria-label={`Use ${t.name}`}
-                  onClick={() => fill.mutate({ id: t.id, name: t.name })}
+                  onClick={() => {
+                    if (onChoose) onChoose({ id: t.id, name: t.name });
+                    else fill.mutate({ id: t.id, name: t.name });
+                  }}
                 >
                   {busy === t.id ? 'Filling…' : 'Use'}
                 </Button>

@@ -24,16 +24,12 @@ const LINKED: Partial<
 };
 
 /**
- * TP-F08 (the lead's default, Nov 7): Tax Returns and Bookkeeping take no template yet, so these
- * keep their structure for reference; no new flow is invented. Templates Review Two P02: what does
- * start a client's bookkeeping, said where the Use would be (checked in the API: adding a client
- * under Bookkeeping opens it; a new period takes Bookkeeping Settings' close checklist).
+ * TP-F08 (the lead's default, Nov 7): Tax Returns take no template yet, so these keep their
+ * structure for reference; no new flow is invented.
  */
 const NOT_YET: Partial<Record<MessageTemplateRow['kind'], string>> = {
   TAX_WORKFLOW:
     'Tax Returns cannot start from a template yet. This one keeps its steps for reference.',
-  BOOKKEEPING:
-    'Bookkeeping cannot start from a template yet. Adding a bookkeeping service in Services & Pricing creates no workflow: a client’s bookkeeping starts when you add the client under Bookkeeping, and each new period’s close checklist comes from Bookkeeping Settings. This template keeps a checklist and messages to copy from.',
 };
 
 /**
@@ -43,7 +39,9 @@ const NOT_YET: Partial<Record<MessageTemplateRow['kind'], string>> = {
  *   draft (Templates Review Two P03, P04: Communications is where both are used by hand).
  * - Task, Document Request and Intake: their module's own start, from the template they stand for
  *   (TP-F08): a task, a document request, a form to send.
- * - Tax Workflow and Bookkeeping: off, with the reason.
+ * - Bookkeeping (Review 3 M11): the Bookkeeping clients; Use a Template on a client's page starts
+ *   an onboarding, a close or a cleanup from it.
+ * - Tax Workflow: off, with the reason.
  * Only an active template can be used (TP-F13, TP-F14); the API refuses the others too.
  */
 export function templateUse(
@@ -53,10 +51,11 @@ export function templateUse(
   const linked = LINKED[row.kind];
   const notYet = NOT_YET[row.kind];
   const message = row.kind in CHANNEL;
-  if (!message && !linked && !notYet) return null;
+  if (!message && !linked && !notYet && row.kind !== 'BOOKKEEPING') return null;
   const blocked = blockedUseReason(row.status, canActivate);
   if (blocked) return { reason: blocked };
   if (notYet) return { reason: notYet };
+  if (row.kind === 'BOOKKEEPING') return { href: '/bookkeeping', label: 'Open Bookkeeping' };
   if (linked) {
     return row.linkedTemplateId
       ? { href: linked.href(row.linkedTemplateId) }

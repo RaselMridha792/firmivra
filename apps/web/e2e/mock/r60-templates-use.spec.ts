@@ -65,13 +65,15 @@ test('a Document Request template opens Create Request with its documents added'
   });
 });
 
-test('Bookkeeping keeps Use off with the reason; its Preview says no structure yet', async ({
+test('Bookkeeping opens Bookkeeping, where it starts for a client; its Preview says no structure yet', async ({
   page,
 }) => {
   const name = 'Monthly Books Completed';
   await page.goto(`${base}/library/bookkeeping`);
-  await expect(offUse(page, name)).toHaveAccessibleDescription(
-    /^Bookkeeping cannot start from a template yet/,
+  // Review 3 M11: a client's Bookkeeping page starts it.
+  await expect(page.getByRole('link', { name: `Open Bookkeeping ${name}` })).toHaveAttribute(
+    'href',
+    /^\/bookkeeping/,
   );
   await page
     .getByRole('row', { name: new RegExp(name) })

@@ -43,6 +43,7 @@ import {
   subtle,
   ReportDue,
 } from './bookkeeping-shared';
+import { StartWorkflow } from './start-workflow';
 import { PeriodsTab, ReportsTab, SettingsTab } from './workspace-tabs';
 import { OriginLink } from '../../../../../components/origin-link';
 import { SAVED_SERIES_PARAM } from '../../../../../lib/origin';
@@ -267,6 +268,7 @@ export function ClientWorkspace({ id }: { id: string }) {
                 <ReportDue dueOn={w.nextReportDueOn} />
               </span>
             </div>
+            {w.archived ? null : <StartWorkflow w={w} />}
             <RequestDocumentsButton className={primary} />
           </div>
         </header>
