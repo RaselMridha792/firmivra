@@ -373,6 +373,22 @@ test('R33: a view-only member reads the logs, the settings and the templates, wi
   await expect(table.getByRole('button', { name: /^(Archive|Restore) / })).toHaveCount(0);
 });
 
+test('R33: a member who may create, without managing Automations, can confirm an event', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.sessionStorage.setItem('fv-mock-role', 'STAFF');
+    window.sessionStorage.setItem(
+      'fv-mock-grants',
+      JSON.stringify({ AUTOMATIONS: ['VIEW', 'CREATE'] }),
+    );
+  });
+  await page.goto(base);
+  await expect(page.getByRole('button', { name: 'Confirm an External Event' })).toBeVisible({
+    timeout: 60_000,
+  });
+});
+
 test('R33: an Owner still has every action the view-only member lacks', async ({ page }) => {
   await page.goto(base);
   await expect(page.getByTestId('create-rule')).toBeVisible({ timeout: 60_000 });
