@@ -439,6 +439,20 @@ describe('the first sync', () => {
     expect(w.lastRunOn).toBeNull();
   });
 
+  it('auto-sync turned on after it is scheduled, though some records wait for staff', async () => {
+    const autoSync = async (on: boolean) =>
+      exact(
+        PayrollAutoSync,
+        await call('patch', `/payroll/connections/${ids.conn}/auto-sync`, undefined, {
+          autoSync: on,
+        }),
+      );
+    await autoSync(true);
+    expect((await workspace()).provider).toMatchObject({ autoSync: true, autoSyncScheduled: true });
+    await autoSync(false);
+    expect((await workspace()).provider).toMatchObject({ autoSyncScheduled: false });
+  });
+
   it('a worker is matched only to the one the sync named, by someone who reaches the client', async () => {
     const path = pcPath(`/workers/${handWorker.id}/match`);
     expectError(

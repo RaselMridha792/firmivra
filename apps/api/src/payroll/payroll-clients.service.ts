@@ -1426,6 +1426,8 @@ export class PayrollClientsService {
           syncMode: true,
           syncEveryMinutes: true,
           lastSyncAt: true,
+          businessId: true,
+          connectedAt: true,
         },
       });
       if (!c) throw errors.notFound();
@@ -1443,7 +1445,10 @@ export class PayrollClientsService {
           syncMode,
           syncEveryMinutes: minutes,
           // R05: a schedule runs only once a first sync has; a paused connection waits for resume.
-          nextSyncAt: c.status === 'PAUSED' || !c.lastSyncAt ? null : nextSyncOf(syncMode, minutes),
+          nextSyncAt:
+            c.status === 'PAUSED' || !(await this.integrations.firstSyncRan(tx, c))
+              ? null
+              : nextSyncOf(syncMode, minutes),
         },
       });
       await this.audit.logIn(

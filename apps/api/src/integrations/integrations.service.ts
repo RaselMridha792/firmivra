@@ -113,6 +113,13 @@ export interface QueuedRun {
   retry?: AdapterRetryRecord[];
 }
 
+/**
+ * A run set with no progress for this long was lost with the API task that ran it (a restart or a
+ * deploy): nothing will finish it.
+ */
+const LOST_AFTER_MS = 60 * 60_000;
+const LOST_MESSAGE = 'The sync was interrupted before it finished';
+
 /** The next scheduled sync: AUTO with a frequency only (Payroll's auto-sync uses it too). */
 export const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
   mode === 'AUTO' && minutes ? new Date(from.getTime() + minutes * 60_000) : null;
@@ -600,7 +607,7 @@ export class IntegrationsService {
           settings: { ...previous, options: merged.options } as Prisma.InputJsonObject,
           // R05: saving settings never queues a first sync; a schedule runs only once one has.
           nextSyncAt:
-            c.status === 'PAUSED' || !c.lastSyncAt
+            c.status === 'PAUSED' || !(await this.firstSyncRan(tx, c))
               ? null
               : nextSyncOf(merged.syncMode, merged.syncEveryMinutes),
         },
@@ -788,6 +795,67 @@ export class IntegrationsService {
   }
 
   /**
+   * Closes, as failed, the runs a restart or a deploy left QUEUED or RUNNING, so their connection
+   * can sync again. Its next sync time stays as it was. In the caller's transaction, for one
+   * connection or all of the firm's.
+   */
+  async closeLostRuns(tx: TxClient, businessId: string, connectionId?: string): Promise<void> {
+    const open = await tx.integrationSyncRun.findMany({
+      where: {
+        businessId,
+        ...(connectionId ? { connectionId } : {}),
+        status: { in: ['QUEUED', 'RUNNING'] },
+      },
+      select: { id: true, connectionId: true, startedAt: true, createdAt: true },
+    });
+    const now = new Date();
+    for (const id of new Set(open.map((r) => r.connectionId))) {
+      const runs = open.filter((r) => r.connectionId === id);
+      const last = Math.max(...runs.map((r) => (r.startedAt ?? r.createdAt).getTime()));
+      if (now.getTime() - last < LOST_AFTER_MS) continue;
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const { count } = await tx.integrationSyncRun.updateMany({
+        where: {
+          businessId,
+          id: { in: runs.map((r) => r.id) },
+          status: { in: ['QUEUED', 'RUNNING'] },
+        },
+        data: {
+          status: 'FAILED',
+          errorCode: 'sync_failed',
+          errorMessage: LOST_MESSAGE,
+          finishedAt: now,
+        },
+      });
+      await tx.integrationConnection.updateMany({
+        where: { businessId, id, status: 'SYNCING' },
+        data: { status: 'CONNECTED' },
+      });
+      this.logger.warn(`Connection ${id}: ${count} sync run(s) never finished; closed as failed`);
+    }
+  }
+
+  /**
+   * R05: whether the first sync has run, which starts the schedule. One that left some records out
+   * counts, though `lastSyncAt` names only a sync with none failed (I-UA04).
+   */
+  async firstSyncRan(
+    tx: TxClient,
+    c: { id: string; businessId: string; lastSyncAt: Date | null; connectedAt: Date },
+  ): Promise<boolean> {
+    if (c.lastSyncAt) return true;
+    const partial = await tx.integrationSyncRun.count({
+      where: {
+        businessId: c.businessId,
+        connectionId: c.id,
+        status: 'PARTIAL',
+        createdAt: { gte: c.connectedAt },
+      },
+    });
+    return partial > 0;
+  }
+
+  /**
    * Locks a connection for a new run set and checks it can start one: connected, its provider's
    * adapter can do it, and nothing QUEUED or RUNNING.
    */
@@ -806,6 +874,7 @@ export class IntegrationsService {
       throw integrationErrors.notConnected();
     if (!this.registry.adapter(c.provider)?.[can])
       throw integrationErrors.notSupported(`${name} ${cannot}`);
+    await this.closeLostRuns(tx, businessId, id);
     const busy = await tx.integrationSyncRun.count({
       where: { businessId, connectionId: id, status: { in: ['QUEUED', 'RUNNING'] } },
     });
@@ -906,6 +975,31 @@ export class IntegrationsService {
       : { records: out.records, failed: out.failed, rows: [], events: out.events ?? [] };
   }
 
+  /** Whether the connection is still the one a sync began with: not disconnected or renewed since. */
+  private async sameConnection(businessId: string, c: { id: string; connectedAt: Date }) {
+    const now = await this.inFirm(businessId, (tx) =>
+      tx.integrationConnection.findFirst({
+        where: { businessId, id: c.id },
+        select: { status: true, connectedAt: true },
+      }),
+    );
+    return now?.status !== 'DISCONNECTED' && now?.connectedAt.getTime() === c.connectedAt.getTime();
+  }
+
+  private async closeDisconnected(businessId: string, runs: QueuedRun[]): Promise<void> {
+    await this.inFirm(businessId, (tx) =>
+      tx.integrationSyncRun.updateMany({
+        where: { businessId, id: { in: runs.map((r) => r.id) } },
+        data: {
+          status: 'FAILED',
+          errorCode: 'disconnected',
+          errorMessage: 'The integration was disconnected before this ran',
+          finishedAt: new Date(),
+        },
+      }),
+    );
+  }
+
   /** Runs the queued entities one after another through the adapter; counts and errors go on the runs. */
   async execute(businessId: string, id: string, runs: QueuedRun[]): Promise<void> {
     const c = await this.inFirm(businessId, (tx) =>
@@ -913,22 +1007,8 @@ export class IntegrationsService {
     );
     if (!c) return;
     // Disconnected between the click and now: nothing is sent, and the runs say so.
-    if (c.status === 'DISCONNECTED') {
-      await this.inFirm(businessId, (tx) =>
-        tx.integrationSyncRun.updateMany({
-          where: { businessId, id: { in: runs.map((r) => r.id) } },
-          data: {
-            status: 'FAILED',
-            errorCode: 'disconnected',
-            errorMessage: 'The integration was disconnected before this ran',
-            finishedAt: new Date(),
-          },
-        }),
-      );
-      return;
-    }
+    if (c.status === 'DISCONNECTED') return this.closeDisconnected(businessId, runs);
     const adapter = this.registry.adapter(c.provider);
-    const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
     const connection = this.adapterConnection(c);
     await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.updateMany({
@@ -939,7 +1019,13 @@ export class IntegrationsService {
     let failedWith: AdapterError | null = null;
     let anyFailed = false;
     const clientEvents: AdapterClientEvent[] = [];
-    for (const r of runs) {
+    for (const [i, r] of runs.entries()) {
+      // Disconnected (and perhaps connected again, to another company) since the last object:
+      // nothing more is sent with the access this sync began with.
+      if (i > 0 && !(await this.sameConnection(businessId, c))) {
+        await this.closeDisconnected(businessId, runs.slice(i));
+        break;
+      }
       await this.inFirm(businessId, (tx) =>
         tx.integrationSyncRun.update({
           where: { id: r.id },
@@ -947,6 +1033,8 @@ export class IntegrationsService {
         }),
       );
       try {
+        // Read here, so a secret store that does not answer fails the run instead of leaving it open.
+        const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
         const out = await this.runThrough(
           adapter!,
           { secret, connection, entity: r.entity },
@@ -1001,6 +1089,8 @@ export class IntegrationsService {
       const saved = (await tx.integrationConnection.findFirst({ where: { businessId, id } })) ?? c;
       // Disconnected while the sync ran: it stays disconnected, with nothing scheduled.
       if (saved.status === 'DISCONNECTED') return;
+      // Connected again since: this result is the earlier connection's, not the new one's.
+      if (saved.connectedAt.getTime() !== c.connectedAt.getTime()) return;
       const now = new Date();
       const attention = failedWith && ATTENTION_CODES.includes(failedWith.code);
       await tx.integrationConnection.update({
@@ -1117,7 +1207,9 @@ export class IntegrationsService {
           : {
               status: 'CONNECTED',
               // R05: resuming one that never synced queues nothing; Run First Sync starts it.
-              nextSyncAt: c.lastSyncAt ? nextSyncOf(c.syncMode, c.syncEveryMinutes) : null,
+              nextSyncAt: (await this.firstSyncRan(tx, c))
+                ? nextSyncOf(c.syncMode, c.syncEveryMinutes)
+                : null,
             },
       });
       await this.audit.logIn(
@@ -1182,6 +1274,10 @@ export class IntegrationsService {
           ? 'provider_outage'
           : null;
     const runId = await this.inFirm(businessId, async (tx) => {
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const saved = await tx.integrationConnection.findFirstOrThrow({ where: { businessId, id } });
+      // Disconnected while the provider was asked: there is no connection left to report on.
+      if (saved.status === 'DISCONNECTED') throw integrationErrors.notConnected();
       const now = new Date();
       const run = await tx.integrationSyncRun.create({
         data: {
@@ -1202,11 +1298,20 @@ export class IntegrationsService {
         where: { id },
         data: {
           lastCheckAt: now,
-          ...(!ok && reason && c.status !== 'PAUSED'
+          ...(!ok && reason && saved.status !== 'PAUSED'
             ? { status: 'NEEDS_ATTENTION', statusReason: reason }
             : {}),
-          ...(ok && c.status === 'NEEDS_ATTENTION'
-            ? { status: 'CONNECTED', statusReason: null }
+          ...(ok && saved.status === 'NEEDS_ATTENTION'
+            ? {
+                status: 'CONNECTED',
+                statusReason: null,
+                // The failed sync cleared the schedule; it goes on, as after a pause.
+                nextSyncAt:
+                  saved.nextSyncAt ??
+                  ((await this.firstSyncRan(tx, saved))
+                    ? nextSyncOf(saved.syncMode, saved.syncEveryMinutes)
+                    : null),
+              }
             : {}),
         },
       });
