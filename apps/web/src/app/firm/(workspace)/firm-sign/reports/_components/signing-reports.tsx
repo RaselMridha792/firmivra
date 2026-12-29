@@ -14,6 +14,7 @@ import { EsignGate } from '../../../../../../components/esign/esign-gate';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { shouldRetry } from '../../../../../../lib/query';
+import { reportCsv } from './report-csv';
 
 /** A calendar date `days` before today on this device, as the report's `from` and `to` take it. */
 function daysAgo(days: number) {
@@ -69,6 +70,12 @@ const COLUMNS: Column<Row>[] = [
     cell: (r) => r.deliveryFailures,
     sortValue: (r) => r.deliveryFailures,
   },
+  {
+    id: 'expiring',
+    label: 'Expiring soon',
+    cell: (r) => r.expiringSoon,
+    sortValue: (r) => r.expiringSoon,
+  },
   { id: 'expired', label: 'Expired', cell: (r) => r.expired, sortValue: (r) => r.expired },
 ];
 
@@ -113,29 +120,11 @@ function Reports() {
   if (sender) senders.set(sender.userId, sender);
 
   function exportCsv(data: EsignReport) {
-    const headers = [
-      'Sent by',
-      'Sent',
-      'Completed',
-      'Completion rate',
-      'Average hours',
-      'Outstanding',
-      'Pending signers',
-      'Delivery failures',
-      'Expired',
-    ];
-    const rows = data.bySender.map((r) => [
-      `"${r.sender.name.replace(/"/g, '""')}"`,
-      r.sent,
-      r.completed,
-      percent(r.completionRate),
-      r.averageCompletionHours ?? '',
-      r.outstanding,
-      r.pendingSigners,
-      r.deliveryFailures,
-      r.expired,
-    ]);
-    const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
+    // FS-N14: the filters, a row per sender and an All senders totals row (report-csv.ts).
+    const csv = reportCsv(data, {
+      ...(status && { status: STATUSES.find((s) => s.value === status)?.label ?? status }),
+      ...(sender && { sender: sender.name }),
+    });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -233,6 +222,7 @@ function Totals({ t }: { t: EsignReportTotals }) {
     ['Average time to complete', duration(t.averageCompletionHours)],
     ['Outstanding', t.outstanding],
     ['Pending signers', t.pendingSigners],
+    ['Expiring soon', t.expiringSoon],
     ['Delivery failures', t.deliveryFailures],
     ['Completed', t.completed],
     ['Declined', t.declined],

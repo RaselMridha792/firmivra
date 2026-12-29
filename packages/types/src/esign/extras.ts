@@ -317,6 +317,8 @@ export const EsignReportTotals = z.object({
   pendingSigners: z.number().int().min(0),
   /** FS-N14: emails that could not be delivered. */
   deliveryFailures: z.number().int().min(0),
+  /** FS-N14: open requests that expire within ESIGN_EXPIRING_SOON_DAYS from now. */
+  expiringSoon: z.number().int().min(0),
 });
 export type EsignReportTotals = z.infer<typeof EsignReportTotals>;
 

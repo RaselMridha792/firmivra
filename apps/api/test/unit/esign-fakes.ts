@@ -1311,6 +1311,7 @@ export class InMemoryExtrasRepository implements EsignExtrasRepository {
         completionMs: 0,
         pendingSigners: 0,
         deliveryFailures: 0,
+        expiringSoon: 0,
       };
       row.counts[q.status] = (row.counts[q.status] ?? 0) + 1;
       if (q.status === 'COMPLETED' && q.completedAt) row.completionMs += +q.completedAt - +q.sentAt;
@@ -1323,6 +1324,13 @@ export class InMemoryExtrasRepository implements EsignExtrasRepository {
       row.deliveryFailures += [...this.requests.outbox.of(businessId).values()].filter(
         (e) => e.status === 'FAILED',
       ).length;
+      if (
+        ESIGN_OPEN_STATUSES.some((s) => s === q.status) &&
+        q.expiresAt &&
+        q.expiresAt >= f.expiringFrom &&
+        q.expiresAt < f.expiringBefore
+      )
+        row.expiringSoon += 1;
       rows.set(q.senderUserId, row);
     }
     return [...rows.values()];

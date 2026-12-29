@@ -1,4 +1,5 @@
 import {
+  ESIGN_EXPIRING_SOON_DAYS,
   DuplicateEsignTemplateBody,
   EsignApprovalBody,
   type EsignAccessRole,
@@ -382,6 +383,14 @@ export function esignExtrasMock(
             0,
           ),
           deliveryFailures: 0,
+          // FS-N14: the list's Expiring soon window, from now.
+          expiringSoon: list.filter((r) => {
+            const at = r.expiresAt ? Date.parse(r.expiresAt) : NaN;
+            const open = ['SENT', 'DELIVERED', 'VIEWED', 'PARTIALLY_SIGNED'].includes(r.status);
+            return (
+              open && at >= Date.now() && at < Date.now() + ESIGN_EXPIRING_SOON_DAYS * 86_400_000
+            );
+          }).length,
         };
       };
       const senders = new Map<string, MemberRef>();
