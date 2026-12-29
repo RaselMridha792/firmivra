@@ -1,4 +1,5 @@
 import type { IntegrationEnvironment } from '@firmivra/types';
+import type { ProviderPayroll } from '../payroll/provider-import/provider-payroll.js';
 
 // The provider-adapter seam: provider logic (the sign-in, the sync, the test, the revoke) lives in
 // one adapter per provider, never scattered through the module. An adapter is registered under the
@@ -88,6 +89,8 @@ export class AdapterError extends Error {
       | 'provider_outage'
       | 'rate_limited'
       | 'credentials_rejected'
+      /** Which of the firm's clients the provider's company belongs to is not clear. */
+      | 'company_not_matched'
       | 'sync_failed',
     message = code,
   ) {
@@ -178,6 +181,21 @@ export interface ProviderAdapter {
     connection: AdapterConnection;
     entity: string;
   }): Promise<AdapterPreview>;
+  /**
+   * Payroll Review 3 (F01/B03): a connection is one company at the provider, so one payroll client
+   * of the firm uses it and Payroll links the two before the first sync.
+   */
+  readonly onePayrollClient?: boolean;
+  /**
+   * Payroll Review 3 (F09/B02/B03): the provider's completed payrolls paid in a period (both days
+   * included), for the comparison with Firmivra's. Reads only.
+   */
+  completedPayrolls?(input: {
+    secret: string | null;
+    connection: AdapterConnection;
+    payFrom: string;
+    payTo: string;
+  }): Promise<ProviderPayroll>;
   /** Revokes the provider's access on disconnect (best effort). */
   revoke?(secret: string | null, connection: AdapterConnection): Promise<void>;
 }

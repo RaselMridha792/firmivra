@@ -423,6 +423,13 @@ export class IntegrationsService {
           : await tx.integrationConnection.create({
               data: { id, businessId, provider: provider.provider, environment, ...data },
             });
+        // Payroll Review 3 (F01/B03): the payroll clients that chose this provider before the firm
+        // connected it now use the connection.
+        if (provider.category === 'PAYROLL_HR')
+          await tx.payrollClient.updateMany({
+            where: { businessId, providerKey: provider.provider, connectionId: null },
+            data: { connectionId: id },
+          });
         await this.audit.logIn(
           tx,
           connectionId ? 'integration.reconnected' : 'integration.connected',
