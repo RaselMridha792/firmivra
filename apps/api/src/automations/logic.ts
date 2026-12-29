@@ -22,6 +22,8 @@ export const invalidDefinition = (details: Detail[]) =>
     details,
   });
 
+const USD = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
 const TOKEN = /\{\{\s*([a-zA-Z.]+)\s*\}\}/g;
 /** A real calendar day, YYYY-MM-DD (never the 13th month or February 30th). */
 const isDate = (v: unknown) =>
@@ -339,8 +341,9 @@ export function appliesTo(
   const e = eventOf(event);
   const parts = conditions.map((c) => {
     const f = e?.conditionFields.find((x) => x.field === c.field);
-    // AU-F01: a choice reads as its label ("Business"), not its code.
+    // AU-F01: a choice reads as its label ("Business"), not its code; money reads as dollars.
     const word = (v: unknown) =>
+      (f?.type === 'MONEY' && typeof v === 'number' ? USD.format(v / 100) : undefined) ??
       f?.options.find((o) => o.value === v)?.label ??
       (typeof v === 'string' && labels.has(v) ? labels.get(v)! : undefined) ??
       (typeof v === 'string' && UUID_ONLY.test(v) ? 'a removed choice' : String(v));
