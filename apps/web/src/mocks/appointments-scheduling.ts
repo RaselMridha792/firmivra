@@ -73,6 +73,64 @@ const localDate = (ms: number) => new Date(ms - 4 * HOUR).toISOString().slice(0,
 const at = (date: string, hhmm: string) => new Date(`${date}T${hhmm}:00${OFFSET}`).toISOString();
 const plusDays = (date: string, days: number) =>
   new Date(Date.parse(`${date}T12:00:00Z`) + days * 24 * HOUR).toISOString().slice(0, 10);
+/**
+ * BA-10, as the API's expandRecurrence (one zone here): a series' occurrences, the booked one
+ * first; at most 52.
+ */
+function seriesOf(
+  first: { startsAt: string; endsAt: string },
+  r: { frequency: string; interval?: number; weekdays?: number[]; count?: number; until?: string },
+): { startsAt: string; endsAt: string }[] | string {
+  if (r.frequency === 'CUSTOM')
+    return 'Custom repeats are not available yet. Choose daily, weekly or monthly.';
+  if ((r.until === undefined) === (r.count === undefined))
+    return 'Choose when the series ends: on a date or after a number of times';
+  const start = Date.parse(first.startsAt);
+  const length = Date.parse(first.endsAt) - start;
+  const day0 = localDate(start);
+  const clock = start - Date.parse(`${day0}T00:00:00${OFFSET}`);
+  const every = r.interval ?? 1;
+  const dates = [day0];
+  const done = () => (r.count !== undefined ? dates.length >= r.count : false);
+  const within = (d: string) => r.until === undefined || d <= r.until;
+  const weekday = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay();
+  if (r.frequency === 'DAILY') {
+    for (let n = 1; !done() && dates.length <= 52; n++) {
+      const d = plusDays(day0, n * every);
+      if (!within(d)) break;
+      dates.push(d);
+    }
+  } else if (r.frequency === 'WEEKLY') {
+    const days = [...new Set(r.weekdays?.length ? r.weekdays : [weekday(day0)])].sort();
+    const weekStart = plusDays(day0, -weekday(day0));
+    for (let w = 0; !done() && dates.length <= 52; w += every) {
+      for (const wd of days) {
+        const d = plusDays(weekStart, w * 7 + wd);
+        if (d <= day0) continue;
+        if (!within(d) || done() || dates.length > 52) break;
+        dates.push(d);
+      }
+      if (r.until !== undefined && plusDays(weekStart, w * 7) > r.until) break;
+    }
+  } else {
+    const [y, m, dd] = day0.split('-').map(Number) as [number, number, number];
+    for (let n = 1; !done() && dates.length <= 52; n++) {
+      const index = y * 12 + (m - 1) + n * every;
+      const last = new Date(Date.UTC(Math.floor(index / 12), (index % 12) + 1, 0)).getUTCDate();
+      const d = `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}-${String(Math.min(dd, last)).padStart(2, '0')}`;
+      if (!within(d)) break;
+      dates.push(d);
+    }
+  }
+  if (dates.length > 52) return 'A series has at most 52 appointments. Shorten it.';
+  return dates.map((d) => {
+    const from = Date.parse(`${d}T00:00:00${OFFSET}`) + clock;
+    return {
+      startsAt: new Date(from).toISOString(),
+      endsAt: new Date(from + length).toISOString(),
+    };
+  });
+}
 const overlaps = (
   a: { startsAt: string; endsAt: string },
   b: { startsAt: string; endsAt: string },
@@ -592,6 +650,28 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
     });
   const blockedAt = (date: string) => ({ startsAt: at(date, '14:00'), endsAt: at(date, '15:00') });
 
+  /**
+   * BA-10, as the API: a repeating booking checks every occurrence, and the series comes back with
+   * the result; one that does not repeat is checked once.
+   */
+  function checkSeries(
+    input: Parameters<typeof conflicts>[0],
+    recurrence: Parameters<typeof seriesOf>[1] | undefined,
+  ): ConflictResult {
+    if (!recurrence || recurrence.frequency === 'NONE') return conflicts(input);
+    const series = seriesOf(input, recurrence);
+    if (typeof series === 'string') throw fail(400, 'VALIDATION_FAILED', series);
+    const each = series.map((o) => conflicts({ ...input, ...o }));
+    const found = each.flatMap((r) => r.conflicts);
+    return {
+      ok: found.length === 0,
+      conflicts: found,
+      alternatives: found.length ? (each.find((r) => !r.ok)?.alternatives ?? []) : [],
+      canOverride: found.length > 0 && each.every((r) => r.ok || r.canOverride),
+      occurrences: series,
+    };
+  }
+
   function conflicts(input: {
     staffUserIds: readonly string[];
     startsAt: string;
@@ -929,14 +1009,17 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
       const again = s.idempotent.get(input.idempotencyKey);
       if (again) return copy(find(again));
       const equipment = equipmentOf(input.equipmentIds ?? []);
-      const check = conflicts({
-        staffUserIds: input.staffUserIds,
-        startsAt: input.startsAt,
-        endsAt: input.endsAt,
-        equipmentIds: input.equipmentIds ?? [],
-        roomId: input.roomId,
-        clientId: input.contact.kind === 'CLIENT' ? input.contact.id : undefined,
-      });
+      const check = checkSeries(
+        {
+          staffUserIds: input.staffUserIds,
+          startsAt: input.startsAt,
+          endsAt: input.endsAt,
+          equipmentIds: input.equipmentIds ?? [],
+          roomId: input.roomId,
+          clientId: input.contact.kind === 'CLIENT' ? input.contact.id : undefined,
+        },
+        input.recurrence,
+      );
       if (!check.ok && !(input.overrideConflicts && check.canOverride)) {
         throw conflictError(check);
       }
@@ -1387,7 +1470,8 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
     checkConflicts: async (body) => {
       await mockDelay();
       const input = parseInput(ConflictCheckRequest, body);
-      return conflicts(input);
+      const clientId = input.contact?.kind === 'CLIENT' ? input.contact.id : undefined;
+      return checkSeries({ ...input, clientId }, input.recurrence);
     },
     rules: async (userId) => {
       await mockDelay();
