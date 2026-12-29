@@ -16,6 +16,7 @@ import type {
 } from '@firmivra/types';
 import { publicButtonCode, publicItemUrl } from '@firmivra/types';
 import type { z } from 'zod';
+import { openToClients, TYPE_SERVICE_SELECT } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
@@ -78,7 +79,15 @@ const packageInclude = {
   },
   addOns: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
   // S12: the Booking type, and whether clients can book it online now.
-  appointmentType: { select: { id: true, name: true, archivedAt: true, clientBookable: true } },
+  appointmentType: {
+    select: {
+      id: true,
+      name: true,
+      archivedAt: true,
+      clientBookable: true,
+      service: TYPE_SERVICE_SELECT,
+    },
+  },
 } satisfies Prisma.ServicePackageInclude;
 type PackageShape = Prisma.ServicePackageGetPayload<{ include: typeof packageInclude }>;
 
@@ -159,16 +168,12 @@ export const toServicePackage = (p: PackageShape): ServicePackage => ({
     ? {
         id: p.appointmentType.id,
         name: p.appointmentType.name,
-        bookable: bookable(p.appointmentType),
+        bookable: openToClients(p.appointmentType),
       }
     : null,
   internalNotes: p.internalNotes,
   version: versionOf(p),
 });
-
-/** S12: a Booking type the public page can open: not archived, and booked online by clients. */
-const bookable = (t: { archivedAt: Date | null; clientBookable: boolean }) =>
-  t.archivedAt === null && t.clientBookable;
 
 /**
  * The Package Builder: packages of catalog services at one price. Savings and totals are worked
@@ -191,7 +196,8 @@ function publicDetails(p: PackageShape): PublicPackageDetails {
     included: p.items.filter((i) => i.included).map((i) => ({ name: i.service.name })),
     notIncluded: p.items.filter((i) => !i.included).map((i) => ({ name: i.service.name })),
     // S12: Book opens the Booking type's booking while clients can book it online.
-    bookingTypeId: p.appointmentType && bookable(p.appointmentType) ? p.appointmentType.id : null,
+    bookingTypeId:
+      p.appointmentType && openToClients(p.appointmentType) ? p.appointmentType.id : null,
     addOns: p.allowClientAddOns
       ? p.addOns.map((a) => ({
           id: a.id,

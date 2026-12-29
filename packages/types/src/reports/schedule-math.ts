@@ -1,15 +1,21 @@
 // When a scheduled report next runs, in the firm's time zone (shared: the API's schedules and, RP-F19,
 // the Schedule dialog's Next Run preview use the same rules). A run time is a wall-clock time in the
 // zone (08:00 in New York is 12:00 or 13:00 UTC by the season), a monthly day past the month's end
-// is the last day, and a quarterly schedule runs in the first month of each quarter.
+// is the last day, and a quarterly schedule runs in the first month of each quarter. A custom one
+// (Reports Review 3 row 17) counts its days, weeks or months from its start date.
 
-export type ScheduleFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
+export type ScheduleFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'ANNUAL' | 'CUSTOM';
+export type ScheduleIntervalUnit = 'DAY' | 'WEEK' | 'MONTH';
 
 export interface ScheduleRule {
   frequency: ScheduleFrequency;
   weekday: number | null;
   dayOfMonth: number | null;
   monthOfYear: number | null;
+  /** CUSTOM: every `intervalCount` units, counted from `startsOn` (YYYY-MM-DD), itself the first. */
+  intervalCount?: number | null;
+  intervalUnit?: ScheduleIntervalUnit | null;
+  startsOn?: string | null;
   /** HH:mm (or HH:mm:ss) in the firm's zone. */
   runTime: string;
 }
@@ -44,6 +50,20 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 const ymd = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`;
 
+const DAY_MS = 86_400_000;
+/** The `k`th day of a custom schedule. Months count from the start, so a 31st stays a 31st. */
+function customDay(rule: ScheduleRule, k: number): string {
+  const [y, m, d] = rule.startsOn!.split('-').map(Number) as [number, number, number];
+  const n = k * rule.intervalCount!;
+  if (rule.intervalUnit === 'MONTH') {
+    const month0 = m - 1 + n;
+    const [yy, mm] = [y + Math.floor(month0 / 12), (month0 % 12) + 1];
+    return ymd(yy, mm, Math.min(d, lastDay(yy, mm)));
+  }
+  const days = rule.intervalUnit === 'WEEK' ? n * 7 : n;
+  return new Date(Date.UTC(y, m - 1, d) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
 /** The first run strictly after `after` (default now). */
 export function nextRun(rule: ScheduleRule, timezone: string, after = new Date()): Date {
   const time = rule.runTime.slice(0, 5);
@@ -63,6 +83,20 @@ export function nextRun(rule: ScheduleRule, timezone: string, after = new Date()
       const d = new Date(Date.UTC(y0, m0 - 1, d0 + i));
       if (d.getUTCDay() === rule.weekday) candidates.push(d.toISOString().slice(0, 10));
     }
+  } else if (rule.frequency === 'CUSTOM') {
+    if (!rule.startsOn || !rule.intervalCount || !rule.intervalUnit)
+      throw new Error('a custom schedule needs its interval and start date');
+    const [y, m, d] = rule.startsOn.split('-').map(Number) as [number, number, number];
+    const elapsed =
+      rule.intervalUnit === 'MONTH'
+        ? (y0 - y) * 12 + (m0 - m)
+        : Math.floor(
+            (Date.UTC(y0, m0 - 1, d0) - Date.UTC(y, m - 1, d)) /
+              (rule.intervalUnit === 'WEEK' ? 7 * DAY_MS : DAY_MS),
+          );
+    // The occurrence on or before today, then the next two: one of them is after now.
+    const k = Math.max(0, Math.floor(elapsed / rule.intervalCount));
+    for (let i = 0; i < 3; i++) candidates.push(customDay(rule, k + i));
   } else {
     // Monthly: every month; quarterly: Jan, Apr, Jul, Oct; annual: one month a year.
     for (let i = 0; i < 40; i++) {
@@ -99,6 +133,24 @@ const MONTHS = [
   'December',
 ];
 
+/** "Every 2 weeks on Monday", "Every 10 days", "Every month on the 31st". */
+function describeInterval(rule: ScheduleRule): string {
+  const [y, m, d] = (rule.startsOn ?? '1970-01-01').split('-').map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const n = rule.intervalCount ?? 1;
+  const unit = (rule.intervalUnit ?? 'DAY').toLowerCase();
+  const on =
+    unit === 'week'
+      ? ` on ${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]}`
+      : unit === 'month'
+        ? ` on the ${ordinal(d)}`
+        : '';
+  return `Every ${n === 1 ? unit : `${n} ${unit}s`}${on}`;
+}
+
 /** "Every Monday at 8:00 AM", "Monthly on the 1st at 6:30 PM". */
 export function describeSchedule(rule: ScheduleRule): string {
   const [h, m] = rule.runTime.split(':').map(Number) as [number, number];
@@ -112,6 +164,8 @@ export function describeSchedule(rule: ScheduleRule): string {
       return `Monthly on the ${ordinal(rule.dayOfMonth ?? 1)} at ${at}`;
     case 'QUARTERLY':
       return `Quarterly on the ${ordinal(rule.dayOfMonth ?? 1)} at ${at}`;
+    case 'CUSTOM':
+      return `${describeInterval(rule)} at ${at}`;
     case 'ANNUAL':
       return `Every year on ${MONTHS[(rule.monthOfYear ?? 1) - 1]} ${rule.dayOfMonth ?? 1} at ${at}`;
   }

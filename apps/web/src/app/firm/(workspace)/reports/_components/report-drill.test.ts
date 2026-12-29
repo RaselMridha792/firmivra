@@ -11,6 +11,7 @@ describe('report drill-down', () => {
     expect(recordHref({ kind: 'CLIENT', id: CLI })).toBe(`/clients/${CLI}`);
     expect(recordHref({ kind: 'INVOICE', id: INV })).toBe(`/invoices/${INV}`);
     expect(recordHref({ kind: 'RETURN', id: INV })).toBe(`/tax-returns/${INV}`);
+    expect(recordHref({ kind: 'DEADLINE', id: INV })).toBe(`/compliance/${INV}`);
     expect(recordHref({ kind: 'PAYMENT', id: PAY })).toBeNull();
     const payment = [
       { kind: 'PAYMENT' as const, id: PAY },

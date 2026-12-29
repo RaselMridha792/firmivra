@@ -32,5 +32,8 @@ describe('the internal target in words', () => {
     expect(targetBasis(target({ basis: 'FIRM_DATE', leadBusinessDays: null }))).toBe(
       'The due date your firm set on this deadline.',
     );
+    expect(targetBasis(target({ basis: 'PORTAL', leadBusinessDays: null, passed: true }))).toBe(
+      "Client's portal preference. This target has passed.",
+    );
   });
 });

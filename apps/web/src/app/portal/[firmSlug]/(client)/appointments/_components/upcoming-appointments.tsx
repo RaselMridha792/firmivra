@@ -6,6 +6,7 @@ import {
   type MyAppointment,
   type MySlot,
   type MyWaitlist,
+  RESCHEDULE_CLOSED_MESSAGE,
 } from '@firmivra/types';
 import { Badge, Button, Card, Input } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -68,16 +69,23 @@ const started = (item: MyAppointment) => Date.parse(item.startsAt) <= Date.now()
 const cancellable = (item: MyAppointment) =>
   item.status === 'SCHEDULED' && !item.attending && !started(item);
 
+/** R17: it can be moved online until its type's cutoff; Cancel can still be open after that. */
+const reschedulable = (item: MyAppointment) =>
+  Boolean(
+    item.type &&
+    item.reschedulableUntil &&
+    Date.parse(item.reschedulableUntil) > Date.now() &&
+    cancellable(item),
+  );
+
 /** The appointment Quick Actions' Reschedule or Cancel opens: the soonest one that allows it. */
 export const targetOf = (items: MyAppointment[], kind: Action) =>
-  items.find((item) =>
-    kind === 'cancel' ? cancellable(item) : item.changeableUntil && item.type && cancellable(item),
-  );
+  items.find(kind === 'cancel' ? cancellable : reschedulable);
 
 /**
  * The client's scheduled appointments, soonest first, then the two latest past ones (R16: never a
- * cancelled one, which is in View All only). Each upcoming row's menu has Reschedule and Cancel
- * until the start.
+ * cancelled one, which is in View All only). Each upcoming row's menu has Cancel until
+ * the start, and Reschedule until its type's cutoff (R17).
  */
 export function UpcomingAppointments({
   slug,
@@ -152,7 +160,12 @@ export function UpcomingAppointments({
                   clientTimezone={clientTimezone}
                   firmTimezone={firmTimezone}
                   onStale={(error) => {
-                    onNotice({ text: errorMessage(error, APPOINTMENT_ERRORS), failed: true });
+                    // R17: the reschedule cutoff passed while the page was open; Cancel stays.
+                    const text =
+                      errorCode(error) === 'CHANGE_WINDOW_CLOSED' && cancellable(item)
+                        ? RESCHEDULE_CLOSED_MESSAGE
+                        : errorMessage(error, APPOINTMENT_ERRORS);
+                    onNotice({ text, failed: true });
                     void upcoming.refetch();
                   }}
                 />
@@ -342,7 +355,7 @@ function Upcoming({
 
   // R13: a firm that blocks same-day reschedules still lets the client move it to another day,
   // so Reschedule stays; the picker says why its own day has no times (FreeTimes).
-  const canReschedule = Boolean(item.type && item.changeableUntil && cancellable(item));
+  const canReschedule = reschedulable(item);
 
   return (
     <li data-testid="my-appointment" ref={rowRef} className="flex flex-col gap-3 py-4">
@@ -399,11 +412,13 @@ function Upcoming({
           {item.attending
             ? 'You are attending as a guest. To change this appointment, please contact us.'
             : cancellable(item)
-              ? 'To reschedule this appointment, please contact us.'
+              ? item.type
+                ? RESCHEDULE_CLOSED_MESSAGE
+                : 'To reschedule this appointment, please contact us.'
               : 'This appointment has started. To change it, please contact us.'}
         </p>
       ) : null}
-      {action === 'reschedule' && item.type ? (
+      {action === 'reschedule' && item.type && canReschedule ? (
         <Reschedule
           slug={slug}
           item={item}
@@ -430,8 +445,8 @@ function Upcoming({
 }
 
 /**
- * The row's ⋮ menu: Reschedule and Cancel until the cutoff (only rows with a cutoff get one),
- * with the cutoff below the items. Arrow keys, Home and End move between items; Escape and a
+ * The row's ⋮ menu: Cancel until the start and Reschedule until the type's cutoff (R17), with
+ * the last moment for each below the items. Arrow keys, Home and End move between items; Escape and a
  * choice return focus to the button.
  */
 function RowMenu({
@@ -537,9 +552,11 @@ function RowMenu({
             </button>
           </div>
           <p id={`${id}-note`} className="px-3 py-2 text-xs text-muted">
-            {canReschedule && item.changeableUntil
-              ? `You can change this online until ${when(item.changeableUntil, clientTimezone, firmTimezone)}.`
-              : 'To reschedule, please contact us.'}
+            {!canReschedule || !item.reschedulableUntil
+              ? 'To reschedule, please contact us.'
+              : item.reschedulableUntil === item.cancellableUntil
+                ? `You can change this online until ${when(item.reschedulableUntil, clientTimezone, firmTimezone)}.`
+                : `You can reschedule online until ${when(item.reschedulableUntil, clientTimezone, firmTimezone)}, and cancel until it starts.`}
           </p>
         </div>
       ) : null}

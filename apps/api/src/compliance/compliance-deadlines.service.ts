@@ -53,6 +53,7 @@ import {
   percent,
   STATUS_TEXT,
 } from './compliance.shared.js';
+import { deadlineSchedules, scheduleSelect } from './compliance-schedule-lookup.js';
 import { firmNow, loadLeadTimes, targetSelect, targetsOf } from './compliance-targets.js';
 
 type ListQuery = z.output<typeof ComplianceDeadlinesQuery>;
@@ -217,7 +218,7 @@ export class ComplianceDeadlinesService {
     const [rows, total, lead, now] = await Promise.all([
       db.complianceDeadline.findMany({
         where,
-        select: { ...rowSelect, ...targetSelect },
+        select: { ...rowSelect, ...targetSelect, ...scheduleSelect },
         orderBy: sortOf(q.sort, q.direction),
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
@@ -226,6 +227,7 @@ export class ComplianceDeadlinesService {
       loadLeadTimes(txOf(db), businessId),
       firmNow(txOf(db), businessId),
     ]);
+    const schedules = await deadlineSchedules(txOf(db), businessId, rows);
     await this.audit.log(
       'compliance.deadlines.listed',
       { type: 'compliance' },
@@ -235,7 +237,7 @@ export class ComplianceDeadlinesService {
       // P18 / D05: the official due date and the firm's targets, apart from the date it works to.
       items: rows.map((r) => ({
         ...toRow(r, today, settings.dueSoonDays),
-        ...targetsOf(r, lead, now),
+        ...targetsOf(r, lead, now, schedules.get(r.id)),
       })),
       total,
       page: q.page,
@@ -251,13 +253,14 @@ export class ComplianceDeadlinesService {
     const [rows, lead, now] = await Promise.all([
       db.complianceDeadline.findMany({
         where: this.whereOf(businessId, actor, q, today, settings.dueSoonDays),
-        select: { ...rowSelect, ...targetSelect },
+        select: { ...rowSelect, ...targetSelect, ...scheduleSelect },
         orderBy: sortOf(q.sort, q.direction),
         take: EXPORT_CAP,
       }),
       loadLeadTimes(txOf(db), businessId),
       firmNow(txOf(db), businessId),
     ]);
+    const schedules = await deadlineSchedules(txOf(db), businessId, rows);
     const lines = [
       csvRow([
         'Due date',
@@ -278,7 +281,7 @@ export class ComplianceDeadlinesService {
       ]),
       ...rows.map((r) => {
         const row = toRow(r, today, settings.dueSoonDays);
-        const t = targetsOf(r, lead, now);
+        const t = targetsOf(r, lead, now, schedules.get(r.id));
         return csvRow([
           row.extendedDueOn ?? row.dueOn,
           row.name,

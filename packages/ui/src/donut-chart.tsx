@@ -68,6 +68,8 @@ export interface DonutChartProps {
   /** Legend on the right with value and (percent). */
   legend?: boolean;
   showPercent?: boolean;
+  /** A segment's value in words, such as "$210"; the number itself when left out. */
+  valueText?: (value: number) => string;
   /** The ring's diameter in spacing steps' rem: `md` 9rem (status chart), `lg` 10rem. */
   size?: 'sm' | 'md' | 'lg';
   /** Accessible summary; built from the segments when left out. */
@@ -96,6 +98,7 @@ export function DonutChart({
   total,
   legend = true,
   showPercent = true,
+  valueText = String,
   size = 'md',
   label,
   emptyText = 'No data yet.',
@@ -107,7 +110,9 @@ export function DonutChart({
     label ??
     (empty
       ? emptyText
-      : segments.map((s) => `${s.label}: ${s.value} (${percentOf(s.value, sum)})`).join(', '));
+      : segments
+          .map((s) => `${s.label}: ${valueText(s.value)} (${percentOf(s.value, sum)})`)
+          .join(', '));
   return (
     <figure className="flex max-w-full flex-wrap items-center gap-6">
       <div className={`relative shrink-0 ${sizes[size]}`}>
@@ -154,7 +159,7 @@ export function DonutChart({
               <span aria-hidden className={`size-3 shrink-0 rounded-full ${dots[s.tone]}`} />
               <span className="min-w-0 flex-1 truncate">{s.label}</span>
               <span className="shrink-0 tabular-nums">
-                {s.value}
+                {valueText(s.value)}
                 {showPercent ? ` (${percentOf(s.value, sum)})` : null}
               </span>
             </li>

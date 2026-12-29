@@ -58,6 +58,7 @@ import {
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
 import { LocationsTab } from './locations-tab';
+import { ProviderSyncTab, SyncAttention } from './provider-sync';
 import {
   ChangesTab,
   DocumentsTab,
@@ -86,6 +87,8 @@ const TABS = [
   // Payroll Review 3 Flow-N4: the legal employer's work locations.
   { id: 'locations', label: 'Locations' },
   { id: 'runs', label: 'Payroll Runs' },
+  // Payroll Review 3 F01/B03 and F09/B02/B03: what the provider sent, and the comparison with it.
+  { id: 'sync', label: 'Provider Sync' },
   { id: 'filings', label: 'Tax Filings' },
   { id: 'reports', label: 'Reports' },
   { id: 'documents', label: 'Documents' },
@@ -97,7 +100,7 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
-/** /payroll/clients/[id]: one payroll client's workspace, in ten tabs. */
+/** /payroll/clients/[id]: one payroll client's workspace, in tabs. */
 export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | undefined }) {
   const router = useRouter();
   const ws = useApiQuery([...PAYROLL_KEY, 'client', id], () => api.payroll.getClient(id));
@@ -314,7 +317,11 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 }
               >
                 <Play aria-hidden weight="fill" className="size-5" />{' '}
-                {w.currentRun ? 'Continue Payroll' : 'Run Payroll'}
+                {w.currentRun
+                  ? w.currentRun.source === 'provider'
+                    ? 'Review Payroll'
+                    : 'Continue Payroll'
+                  : 'Run Payroll'}
               </button>
               {syncable ? (
                 <button
@@ -399,13 +406,19 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
           />
         ) : null}
         {current === 'employees' ? (
-          <EmployeesTab id={id} onAdd={setAdding} notice={notice} />
+          <EmployeesTab id={id} provider={w?.provider?.key} onAdd={setAdding} notice={notice} />
         ) : null}
         {current === 'locations' && w ? <LocationsTab w={w} notice={notice} /> : null}
         {current === 'runs' ? (
           <RunsTab id={id} clientId={w?.client.id} engagementId={w?.engagementId} />
         ) : null}
-        {current === 'filings' ? <FilingsTab id={id} /> : null}
+        {current === 'sync' && w ? <ProviderSyncTab w={w} notice={notice} /> : null}
+        {current === 'sync' && !w ? (
+          <p className={`${card} text-center text-sm text-muted`}>
+            {ws.isError ? 'The provider sync is not available right now.' : 'Loading…'}
+          </p>
+        ) : null}
+        {current === 'filings' ? <FilingsTab id={id} provider={w?.provider?.key} /> : null}
         {current === 'reports' ? <ReportsTab id={id} /> : null}
         {current === 'documents' ? (
           <DocumentsTab clientId={w?.client.id} engagementId={w?.engagementId} />
@@ -544,6 +557,9 @@ function Overview({
                 <p className="text-xs text-text" data-testid="provider-auto-sync">
                   Auto-sync Completed Payrolls: {w.provider.autoSync ? 'On' : 'Off (manual)'}
                 </p>
+              ) : null}
+              {w.provider?.syncable ? (
+                <SyncAttention id={w.id} onOpen={() => onTab('sync')} />
               ) : null}
               {w.provider ? (
                 <button

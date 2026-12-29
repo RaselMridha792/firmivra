@@ -10,10 +10,21 @@ import type {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { usableTimeZone } from '../appointments/calendar.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { CatalogPackagesService } from './catalog-packages.service.js';
 import { CatalogServicesService } from './catalog-services.service.js';
-import { diff, errors, inFirm, isUniqueViolation, iso, lockRow } from './catalog.shared.js';
+import {
+  dayEnd,
+  dayOf,
+  dayStart,
+  diff,
+  errors,
+  inFirm,
+  isUniqueViolation,
+  iso,
+  lockRow,
+} from './catalog.shared.js';
 import {
   type PromotionItem,
   type PromotionRules,
@@ -47,11 +58,6 @@ const promotionInclude = {
 } satisfies Prisma.PromotionInclude;
 type PromotionShape = Prisma.PromotionGetPayload<{ include: typeof promotionInclude }>;
 
-/** Legacy date-only input remains supported for existing clients; new saves carry exact instants. */
-const startOf = (d: string | null | undefined) => (d ? new Date(`${d}T00:00:00.000Z`) : null);
-const endOf = (d: string | null | undefined) => (d ? new Date(`${d}T23:59:59.999Z`) : null);
-const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
-
 /** "Scheduled" before the start and "Expired" after the end are worked out from the dates. */
 export function promotionStatus(
   p: { status: 'DRAFT' | 'ACTIVE' | 'INACTIVE'; startsAt: Date | null; endsAt: Date | null },
@@ -63,7 +69,7 @@ export function promotionStatus(
   return 'ACTIVE';
 }
 
-export const toPromotion = (p: PromotionShape): Promotion => ({
+const toPromotion = (p: PromotionShape, timeZone: string): Promotion => ({
   id: p.id,
   name: p.name,
   discountType: p.discountType === 'PERCENT' ? 'PERCENTAGE' : 'FIXED',
@@ -77,8 +83,8 @@ export const toPromotion = (p: PromotionShape): Promotion => ({
     .filter((x): x is string => !!x),
   startsAt: p.startsAt ? iso(p.startsAt) : null,
   endsAt: p.endsAt ? iso(p.endsAt) : null,
-  startsOn: dayOf(p.startsAt),
-  endsOn: dayOf(p.endsAt),
+  startsOn: dayOf(p.startsAt, timeZone),
+  endsOn: dayOf(p.endsAt, timeZone),
   eligibility: p.eligibility,
   promoCode: p.promoCode,
   stackable: p.allowStacking,
@@ -132,11 +138,7 @@ export class CatalogPromotionsService {
       include: { targets: true, _count: { select: { redemptions: true } } },
     });
     // The firm's zone: a start or an end is read with its time in it (Review 3 R13).
-    const settings = await db.businessSettings.findUnique({
-      where: { businessId },
-      select: { timezone: true },
-    });
-    const timeZone = usableTimeZone(settings?.timezone);
+    const timeZone = await this.timeZone(businessId);
     if (!p) {
       return {
         result: 'UNKNOWN_CODE',
@@ -162,8 +164,8 @@ export class CatalogPromotionsService {
       promotion: {
         id: p.id,
         name: p.name,
-        startsOn: dayOf(p.startsAt),
-        endsOn: dayOf(p.endsAt),
+        startsOn: dayOf(p.startsAt, timeZone),
+        endsOn: dayOf(p.endsAt, timeZone),
         eligibility: p.eligibility,
         usageLimit: p.usageLimit,
         startsAt: p.startsAt ? iso(p.startsAt) : null,
@@ -175,6 +177,14 @@ export class CatalogPromotionsService {
       conflict: verdict.conflict,
       scope: verdict.result.startsWith('WRONG_') ? await this.scopeOf(businessId, p.targets) : [],
     };
+  }
+
+  private async timeZone(businessId: string): Promise<string> {
+    const settings = await this.tenantPrisma.db.businessSettings.findUnique({
+      where: { businessId },
+      select: { timezone: true },
+    });
+    return usableTimeZone(settings?.timezone);
   }
 
   /** The names of what a promotion is for (its categories, services or packages). */
@@ -210,13 +220,19 @@ export class CatalogPromotionsService {
       include: promotionInclude,
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
-    return rows.map(toPromotion);
+    const timeZone = await this.timeZone(businessId);
+    return rows.map((p) => toPromotion(p, timeZone));
   }
 
   async create(businessId: string, body: SaveBody): Promise<Promotion> {
     const id = await this.write(businessId, async (tx) => {
+      const timeZone = await firmTimeZone(tx, businessId);
       const created = await tx.promotion.create({
-        data: { businessId, ...columns(body), status: body.activate ? 'ACTIVE' : 'DRAFT' },
+        data: {
+          businessId,
+          ...columns(body, timeZone),
+          status: body.activate ? 'ACTIVE' : 'DRAFT',
+        },
         select: { id: true },
       });
       await this.saveTargets(tx, businessId, created.id, body);
@@ -246,11 +262,15 @@ export class CatalogPromotionsService {
         include: promotionInclude,
       });
       if (!cur) throw errors.notFound();
+      const timeZone = await firmTimeZone(tx, businessId);
       // Targets go first: the database checks a target against the promotion's kind.
       await tx.promotionTarget.deleteMany({ where: { promotionId: id } });
       await tx.promotion.update({
         where: { id },
-        data: { ...columns(body), ...(body.activate ? { status: 'ACTIVE' as const } : {}) },
+        data: {
+          ...columns(body, timeZone),
+          ...(body.activate ? { status: 'ACTIVE' as const } : {}),
+        },
       });
       await this.saveTargets(tx, businessId, id, body);
       const after = await tx.promotion.findFirstOrThrow({
@@ -310,7 +330,7 @@ export class CatalogPromotionsService {
       include: promotionInclude,
     });
     if (!p) throw errors.notFound();
-    return toPromotion(p);
+    return toPromotion(p, await this.timeZone(businessId));
   }
 
   /** The categories, services or packages it applies to must be this firm's. */
@@ -395,8 +415,11 @@ export class CatalogPromotionsService {
   }
 }
 
-/** The promotion columns of a request. promotions.name holds 100 characters (the contract 120). */
-function columns(b: SaveBody) {
+/**
+ * The promotion columns of a request. promotions.name holds 100 characters (the contract 120).
+ * New saves carry exact instants; a date alone means that whole day in the firm's time zone.
+ */
+function columns(b: SaveBody, timeZone: string) {
   if (b.name.length > 100) throw errors.invalid('name', 'Use at most 100 characters');
   return {
     name: b.name,
@@ -404,8 +427,8 @@ function columns(b: SaveBody) {
     discountPercent: b.discountType === 'PERCENTAGE' ? b.value / 100 : null,
     discountCents: b.discountType === 'FIXED' ? b.value : null,
     appliesTo: b.appliesTo,
-    startsAt: b.startsAt ? new Date(b.startsAt) : startOf(b.startsOn),
-    endsAt: b.endsAt ? new Date(b.endsAt) : endOf(b.endsOn),
+    startsAt: b.startsAt ? new Date(b.startsAt) : dayStart(b.startsOn, timeZone),
+    endsAt: b.endsAt ? new Date(b.endsAt) : dayEnd(b.endsOn, timeZone),
     eligibility: b.eligibility,
     promoCode: b.promoCode ?? null,
     allowStacking: b.stackable,

@@ -15,6 +15,7 @@ import { Badge } from '@firmivra/ui';
 import {
   CheckCircle,
   Clock,
+  DownloadSimple,
   Hourglass,
   PauseCircle,
   Prohibit,
@@ -170,7 +171,11 @@ const PROVIDER_LOOK = {
 export function ProviderStatePill({
   run,
 }: {
-  run: { status: PayrollRunStatus; providerConfirmed?: boolean | null };
+  run: {
+    status: PayrollRunStatus;
+    providerConfirmed?: boolean | null;
+    source?: 'provider' | 'manual' | undefined;
+  };
 }) {
   const state = providerStateOf(run);
   if (!state) return null;
@@ -179,6 +184,17 @@ export function ProviderStatePill({
     <span className="whitespace-nowrap" data-testid="provider-state">
       <Badge tone={look.tone} icon={look.icon}>
         {PROVIDER_STATE_LABEL[state]}
+      </Badge>
+    </span>
+  );
+}
+
+/** Payroll Review 3 F09/B02/B03: the run came from the payroll provider, not prepared here. */
+export function ImportedPill() {
+  return (
+    <span className="whitespace-nowrap" data-testid="imported-run">
+      <Badge tone="purple" icon={DownloadSimple}>
+        Imported from provider
       </Badge>
     </span>
   );
@@ -265,6 +281,13 @@ export const PAYROLL_ERRORS: Record<string, string> = {
   SYNC_IN_PROGRESS: 'A sync with this provider is already running. Try again when it finishes.',
   NOT_CONNECTED: 'The provider connection needs attention. Reconnect it in Integrations first.',
   INVALID_CONFIGURATION: 'Payroll runs are switched off for this connection in Integrations.',
+  // Payroll Review 3 F01/B03 and F09/B02/B03: the provider's company, Match Worker and Compare.
+  PROVIDER_COMPANY_IN_USE:
+    'The connected company belongs to another payroll client of your firm, so nothing was synced or compared here.',
+  WORKER_NOT_MATCHABLE:
+    'This worker is no longer waiting to be matched. Sync again to see what is still open.',
+  PROVIDER_UNAVAILABLE:
+    'The payroll provider can’t be reached right now. Try again in a few minutes.',
   // Payroll Review 3 Flow-N8: Generate Payroll Report and Publish Report to Client.
   RUN_NOT_CONFIRMED:
     'Generate the payroll report once the run is completed and confirmed by the provider.',

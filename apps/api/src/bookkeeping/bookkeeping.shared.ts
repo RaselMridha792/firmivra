@@ -58,6 +58,14 @@ export const errors = {
       'Attach the bank or credit card statement for this account and period, then approve.',
     ),
   reportState: (message: string) => conflict('REPORT_STATE', message),
+  notCustom: () =>
+    conflict('NOT_CUSTOM', 'Only a custom report has sections and filters to set up'),
+  /** Review 3 (Flow-N10): no figures, or a P&L from entered figures (it changes on its period). */
+  notAdjustable: () =>
+    conflict(
+      'NOT_ADJUSTABLE',
+      "This report's figures can't be adjusted in the draft. A P&L from entered figures changes on its period",
+    ),
   reportNotPublished: () =>
     conflict(
       'REPORT_NOT_PUBLISHED',
@@ -74,7 +82,10 @@ export const errors = {
       "A transfer's other side is the same amount, the other way, on another of the client's accounts",
     ),
   reportNotSupported: () =>
-    conflict('REPORT_NOT_SUPPORTED', 'Figures for custom reports are not worked out yet'),
+    conflict(
+      'REPORT_NOT_SUPPORTED',
+      'Set up this custom report first: choose its sections and filters in Edit Custom Report',
+    ),
   noPeriod: () => conflict('NO_PERIOD', 'Set the bookkeeping period this report covers first'),
   // Review 2 (RP03): a P&L comes from one source staff choose, never a blend of two.
   pnlSourceNotSet: () =>

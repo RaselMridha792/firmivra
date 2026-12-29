@@ -28,7 +28,7 @@ import { Composer } from '../../../communications/_components/composer';
 import {
   COMM_ERRORS,
   COMM_KEY,
-  dateTimeText,
+  zonedText,
 } from '../../../communications/_components/communications-shared';
 
 type Step = 'audience' | 'message' | 'sent';
@@ -488,7 +488,7 @@ function Sent({ detail }: { detail: CommunicationDetail }) {
       </h2>
       <p className="text-sm text-text">
         {scheduled && detail.scheduledFor
-          ? `It goes out ${dateTimeText(detail.scheduledFor)} (${detail.timezone}). You can change or cancel it until then in Communications.`
+          ? `It goes out ${zonedText(detail.scheduledFor, detail.timezone)}. You can change or cancel it until then in Communications.`
           : 'It is on its way. Results show each recipient as delivered, failed or skipped with the reason; only failed ones can be sent again.'}
       </p>
       <div className="flex flex-wrap gap-2">

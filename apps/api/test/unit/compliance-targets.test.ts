@@ -119,6 +119,63 @@ describe('targetsOf: payroll lead time', () => {
   });
 });
 
+describe('targetsOf: the schedule of the client service (D01)', () => {
+  const lead: LeadTimes = { payrollDays: 3, taxPaymentDays: 2, taxPaymentCutoff: '15:00' };
+  const on = (dayOfMonth: number) => ({
+    source: 'PORTAL' as const,
+    schedule: { cadence: 'MONTHLY' as const, dayOfMonth },
+  });
+
+  it('counts before the date the firm chose and a lead time, never after either date', () => {
+    const chosen = fields({ statutoryDueOn: d('2026-11-20'), dueOn: d('2026-11-18') });
+    expect(targetsOf(chosen, lead, early, on(10))).toEqual({
+      officialDueOn: '2026-11-20',
+      internalTarget: {
+        on: '2026-11-10',
+        officialOn: '2026-11-20',
+        basis: 'PORTAL',
+        leadBusinessDays: null,
+        cutoffTime: null,
+        passed: false,
+      },
+      paymentTarget: null,
+    });
+    // On the firm's date itself the schedule still says why; after it, the firm's date counts.
+    expect(targetsOf(chosen, lead, early, on(18)).internalTarget).toMatchObject({
+      on: '2026-11-18',
+      basis: 'PORTAL',
+    });
+    for (const day of [19, 28]) {
+      expect(targetsOf(chosen, lead, early, on(day)).internalTarget).toMatchObject({
+        on: '2026-11-18',
+        officialOn: '2026-11-20',
+        basis: 'FIRM_DATE',
+      });
+    }
+    const official = fields({ statutoryDueOn: d('2026-11-20'), dueOn: d('2026-11-20') });
+    expect(targetsOf(official, lead, early, on(28)).internalTarget).toMatchObject({
+      on: '2026-11-20',
+      basis: 'PORTAL',
+    });
+  });
+
+  it('with no schedule leaves the date the firm chose, then the lead time', () => {
+    const none = { source: 'AUTHORITY' as const, schedule: null };
+    expect(targetsOf(fields(), lead, early, none)).toEqual(targetsOf(fields(), lead, early));
+  });
+
+  it('keeps the payment lead time and cut-off of a deadline that is a payment', () => {
+    const t = targetsOf(
+      fields({ type: 'ESTIMATED_TAX', dueOn: d('2027-01-15') }),
+      lead,
+      early,
+      on(5),
+    );
+    expect(t.internalTarget).toMatchObject({ on: '2027-01-05', basis: 'PORTAL' });
+    expect(t.paymentTarget).toMatchObject({ on: '2027-01-13', cutoffTime: '15:00' });
+  });
+});
+
 describe('targetsOf: tax payment lead time and cut-off', () => {
   const lead: LeadTimes = { payrollDays: 5, taxPaymentDays: 2, taxPaymentCutoff: '15:00' };
 

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { Prisma, TxClient } from '@firmivra/db';
+import type { ConsentStatus, Prisma, TxClient } from '@firmivra/db';
 import {
   isGridFirmRole,
   roleCan,
@@ -341,6 +341,53 @@ export async function addressChanged(
     data: { source: ADDRESS_CHANGED, changedByUserId: userId },
   });
   return changed.count > 0;
+}
+
+/** How strict a standing is: a person asked to stop (or complained) outranks a dead address. */
+const STRICTNESS: Record<ConsentStatus, number> = {
+  OPTED_IN: 0,
+  INVALID: 1,
+  BOUNCED: 1,
+  OPTED_OUT: 2,
+  COMPLAINED: 3,
+};
+
+/**
+ * Two leads merged and the kept one now uses the other's address: what stops messages to that
+ * address (an opt-out, a complaint, a bounce) comes with it, with where it came from. An opt-in
+ * is never carried, a standing as strict or stricter stays, and a bounce the other lead already
+ * cleared (`address_changed`) stays behind. The other lead keeps its own record. Returns the
+ * status carried, or null.
+ */
+export async function carryConsent(
+  tx: TxClient,
+  businessId: string,
+  leads: { fromLeadId: string; toLeadId: string },
+  channel: 'EMAIL' | 'SMS',
+  userId: string,
+): Promise<ConsentStatus | null> {
+  const rows = await tx.communicationConsent.findMany({
+    where: { businessId, channel, leadId: { in: [leads.fromLeadId, leads.toLeadId] } },
+  });
+  const strictness = (row: (typeof rows)[number] | undefined) =>
+    !row || (STRICTNESS[row.status] === 1 && row.source === ADDRESS_CHANGED)
+      ? 0
+      : STRICTNESS[row.status];
+  const from = rows.find((r) => r.leadId === leads.fromLeadId);
+  const to = rows.find((r) => r.leadId === leads.toLeadId);
+  if (!from || strictness(from) <= strictness(to)) return null;
+  const data = {
+    status: from.status,
+    source: from.source,
+    sourceCommunicationId: from.sourceCommunicationId,
+    changedByUserId: userId,
+  };
+  if (to) await tx.communicationConsent.update({ where: { id: to.id }, data });
+  else
+    await tx.communicationConsent.create({
+      data: { businessId, leadId: leads.toLeadId, channel, ...data },
+    });
+  return from.status;
 }
 
 /** R09: who Resend to Failed takes again: a send that failed, or a temporary bounce. */

@@ -19,10 +19,10 @@ import { PublicLinkState } from '../public-links/schemas.js';
 // Portal routes: /api/v1/portal/{firmSlug}/me/appointments/... (the signed-in client's own).
 // - Clients see only types with clientBookable, and only free slots: the client's assigned staff
 //   member when free, otherwise the free member with the fewest appointments that day.
-// - Clients reschedule or cancel until the type's cancelCutoffHours before the start
-//   (0 = until the start); after that 409 CHANGE_WINDOW_CLOSED (contact the firm). The type's
-//   cutoff applies whether or not it is client-bookable; an appointment without a type uses 24
-//   hours. Staff can change any appointment at any time.
+// - Clients cancel until the start, and reschedule until the type's rescheduleCutoffHours before
+//   it (0, and an appointment without a type: until the start); after that 409
+//   CHANGE_WINDOW_CLOSED. The new time is at least rescheduleNoticeHours from now. Both apply
+//   whether or not the type is client-bookable. Staff can change any appointment at any time.
 // - The database stops double booking: an overlap with the staff member's or the client's other
 //   appointments, or with blocked time, is 409 SLOT_TAKEN.
 // - Every book, reschedule, cancel, complete and no-show is kept as the appointment's history.
@@ -164,10 +164,29 @@ export const AppointmentType = z.object({
   locationKind: LocationKind,
   /** The meeting methods it offers, in order (1 to 3). */
   methods: z.array(LocationKind),
-  /** Clients see and book only these. */
+  /** Clients see and book only these, and not while `serviceInactive`. */
   clientBookable: z.boolean(),
-  /** Clients reschedule or cancel until this many hours before; 0 = until the start. */
-  cancelCutoffHours: z.number().int(),
+  /**
+   * Client Portal Review 3 R16: the type is for a service that is not active now (a draft,
+   * inactive or archived), so clients can't book it online until the service is active again.
+   */
+  serviceInactive: z.boolean(),
+  /**
+   * Client Portal Review 3 R17: clients reschedule until this many hours before the start
+   * (0 = until the start). Canceling has no cutoff: any time before the start.
+   */
+  rescheduleCutoffHours: z.number().int(),
+  /**
+   * R17: a rescheduled appointment's new time starts at least this many hours from now, or the
+   * type's Minimum Notice when that is longer (0 = nothing more).
+   */
+  rescheduleNoticeHours: z.number().int(),
+  /**
+   * Client Portal Review 3 R16: the staff members clients can book for this type, by name. Empty:
+   * every active member. `active` false: they left the firm, so clients can't book them; a type
+   * whose staff all left offers no times.
+   */
+  staff: z.array(MemberRef.extend({ active: z.boolean() })),
   sortOrder: z.number().int(),
   /** Archived types stay on past appointments; nobody books them. */
   archivedAt: DateTime.nullable(),
@@ -197,6 +216,12 @@ const locationIsFirstMethod = (
   }
 };
 
+/** R16: who clients can book for a type; [] = every active member. Repeats count once. */
+const TypeStaff = z
+  .array(z.uuid())
+  .max(200)
+  .transform((ids) => [...new Set(ids.map((id) => id.toLowerCase()))]);
+
 /**
  * Owner and Admin. A duplicate name is 409 DUPLICATE_NAME. `methods` (A1) are the meeting methods
  * it offers; `locationKind` alone offers that one. Both may be sent when `locationKind` is the
@@ -209,7 +234,10 @@ export const CreateAppointmentTypeRequest = z
     locationKind: LocationKind.optional(),
     methods: TypeMeetingMethods.optional(),
     clientBookable: z.boolean().default(false),
-    cancelCutoffHours: CutoffHours.default(0),
+    rescheduleCutoffHours: CutoffHours.default(0),
+    rescheduleNoticeHours: CutoffHours.default(0),
+    /** Active members of the firm; anyone else is 400 VALIDATION_FAILED naming this field. */
+    staffUserIds: TypeStaff.default([]),
     sortOrder: SortOrder.optional(),
   })
   .superRefine(locationIsFirstMethod)
@@ -231,7 +259,10 @@ export const UpdateAppointmentTypeRequest = z
     locationKind: LocationKind.optional(),
     methods: TypeMeetingMethods.optional(),
     clientBookable: z.boolean().optional(),
-    cancelCutoffHours: CutoffHours.optional(),
+    rescheduleCutoffHours: CutoffHours.optional(),
+    rescheduleNoticeHours: CutoffHours.optional(),
+    /** Replaces the staff. Someone already on the type may stay after leaving the firm. */
+    staffUserIds: TypeStaff.optional(),
     sortOrder: SortOrder.optional(),
   })
   .refine(nonEmpty, 'Change at least one field')
@@ -708,11 +739,13 @@ export const MyAppointment = z.object({
   status: AppointmentStatus,
   locationKind: LocationKind,
   locationDetails: z.string().nullable(),
+  /** The last moment the client may cancel (the start), or null once it is past or final. */
+  cancellableUntil: DateTime.nullable(),
   /**
-   * The last moment the client may reschedule or cancel (the type's cutoff, or 24 hours without
-   * a type), or null once it is past or final.
+   * R17: the last moment the client may reschedule (the type's rescheduleCutoffHours before the
+   * start), or null once it is past or final. Cancel can still be open then.
    */
-  changeableUntil: DateTime.nullable(),
+  reschedulableUntil: DateTime.nullable(),
   /** Review 2 (B9): the firm's instructions for it, when the firm shows them in the portal. */
   instructions: z.string().nullable().default(null),
   /**
@@ -737,16 +770,19 @@ export const MyAppointmentsQuery = z.strictObject({
 });
 export type MyAppointmentsQuery = z.input<typeof MyAppointmentsQuery>;
 
-/** A type the client can book. */
+/** A type the client can book: open to client booking, and its service (if any) is active. */
 export const BookableType = z.object({
   id: z.uuid(),
   name: z.string(),
+  /** R16: the service it is for, when the firm shows that service to clients; else null. */
+  serviceName: z.string().nullable(),
   durationMinutes: z.number().int(),
   /** The first of `methods`. */
   locationKind: LocationKind,
   /** The meeting methods the client chooses from, in the firm's order (A1). */
   methods: z.array(LocationKind),
-  cancelCutoffHours: z.number().int(),
+  /** R17: the client can move the appointment online until this many hours before its start. */
+  rescheduleCutoffHours: z.number().int(),
 });
 export type BookableType = z.infer<typeof BookableType>;
 
@@ -827,13 +863,20 @@ export const CancelMyAppointmentRequest = z.strictObject({ reason: Reason });
 export type CancelMyAppointmentRequest = z.input<typeof CancelMyAppointmentRequest>;
 
 // ---------- Errors ----------
+/** R17: what a client reads past the reschedule cutoff, before the start. */
+export const RESCHEDULE_CLOSED_MESSAGE =
+  'This appointment can no longer be moved online. You can still cancel, or contact the firm.';
+
 /** Stable `error.code` values of these routes, besides the generic ones. */
 export const AppointmentErrorCode = z.enum([
   /** 409: the time overlaps the staff member's or the client's other appointment, or blocked time. */
   'SLOT_TAKEN',
   /** 409: a client asked for a time that is not one of the type's free slots. */
   'SLOT_UNAVAILABLE',
-  /** 409: past the type's cancelCutoffHours: the client should contact the firm. */
+  /**
+   * 409: too late for the client to make this change online: a reschedule past the type's
+   * rescheduleCutoffHours (they can still cancel until the start), or anything after the start.
+   */
   'CHANGE_WINDOW_CLOSED',
   /** 409: the appointment is cancelled, completed or a no-show; that is final. */
   'APPOINTMENT_CLOSED',
@@ -857,12 +900,6 @@ export const AppointmentErrorCode = z.enum([
    * the client first; on the portal, the client contacts the firm.
    */
   'CLIENT_ARCHIVED',
-  /**
-   * 409, for now: a type's cancelCutoffHours can only be 0 (the start, Client Portal Review 3 R17)
-   * until R0 adds appointment_types.cancel_cutoff_hours (every type answers 0 until then). Then
-   * any value in range works and this code goes away.
-   */
-  'CUTOFF_NOT_SUPPORTED',
   /**
    * 503, for now: members' meeting links cannot be saved until R0 adds memberships.meeting_url
    * (every member reads as having none until then). Then this code goes away.

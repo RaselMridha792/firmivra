@@ -66,6 +66,10 @@ function FirstSyncPreview({ detail }: { detail: IntegrationConnectionDetail }) {
             {errorMessage(query.error, {
               ...INTEGRATION_ERROR_TEXTS,
               NOT_SUPPORTED: `${provider} can't preview a sync yet, so no counts are shown.`,
+              // The API says which: no object is on, or the company has no payroll client yet.
+              ...(query.error instanceof ApiRequestError
+                ? { INVALID_CONFIGURATION: query.error.message }
+                : {}),
             })}
           </p>
           {unsupported ? null : (

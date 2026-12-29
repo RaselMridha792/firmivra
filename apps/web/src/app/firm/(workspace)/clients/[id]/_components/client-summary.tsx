@@ -1,6 +1,6 @@
 'use client';
 
-import type { ClientOverviewSummary } from '@firmivra/types';
+import type { ClientOverviewSummary, FirmDocumentRequest } from '@firmivra/types';
 import { KpiCard, type KpiTone } from '@firmivra/ui';
 import {
   Briefcase,
@@ -14,6 +14,7 @@ import { OriginLink } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import { money } from '../../_components/list-parts';
+import { isOpen } from '../documents/_components/request-list';
 import { attentionItems } from './client-header-parts';
 
 type Card = {
@@ -103,6 +104,14 @@ const CARDS: Card[] = [
   },
 ];
 
+/** "Bank statement, W-2 and 1 more": the open requests by name; nothing until they are read. */
+function missingNote(all: FirmDocumentRequest[] | undefined): string | undefined {
+  const titles = (all ?? []).filter(isOpen).map((r) => r.title);
+  if (!titles.length) return undefined;
+  const rest = titles.length - 2;
+  return `${titles.slice(0, 2).join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`;
+}
+
 /**
  * Clients Review 2 N8-12: the client's summaries at the top of Overview (GET
  * /business/clients/{id}/summary): balance due, missing documents, unread messages, open intake
@@ -115,6 +124,12 @@ export function ClientSummaryCards({ clientId }: { clientId: string }) {
     api.clients.overviewSummary(clientId),
   );
   const s = q.data;
+  // Flow-N13: what is missing, by name, from the Documents tab's own list (and its access rules).
+  const count = s?.missingDocuments ?? 0;
+  const requests = useApiQuery(['document-requests', clientId, 'missing', count], () =>
+    count ? api.documents.requests(clientId) : Promise.resolve([]),
+  );
+  const missing = missingNote(requests.data);
   return (
     <section
       aria-label="Client summaries"
@@ -134,7 +149,7 @@ export function ClientSummaryCards({ clientId }: { clientId: string }) {
               label={c.label}
               loading={q.isPending}
               value={s ? c.value(s) : '—'}
-              note={s ? c.note?.(s) : undefined}
+              note={c.key === 'documents' ? missing : s ? c.note?.(s) : undefined}
               align="top"
             />
           );

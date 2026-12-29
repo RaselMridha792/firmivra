@@ -4,6 +4,7 @@ import { INVOICE_ERRORS, type Invoice, type ReceiptFor } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import type { ClientsActor } from '../../clients/clients.service.js';
 import { DATABASE } from '../../database/database.module.js';
+import { DEFAULTS } from '../preferences/payment-preferences.js';
 import { InvoiceNotices } from './invoice-notices.js';
 import { firmToday, invoiceOf } from './invoice-view.js';
 import { InvoicesService } from './invoices.service.js';
@@ -43,12 +44,14 @@ export class InvoiceReceipts {
     const sent = await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
       const wanted =
         options.sendReceipt ??
+        // R10: a firm that never saved its settings has the default (on).
         (
           await tx.paymentSettings.findUnique({
             where: { businessId },
             select: { autoReceipts: true },
           })
-        )?.autoReceipts === true;
+        )?.autoReceipts ??
+        DEFAULTS.reminders.autoReceipts;
       if (!wanted) return false;
       await lockPayment(tx, payment);
       const known = await tx.invoiceEvent.findFirst({

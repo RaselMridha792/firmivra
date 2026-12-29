@@ -1,6 +1,7 @@
 import type { IntakeFormDefinition } from '../definition.js';
 import { HEARD_ABOUT, MONTHS } from '../options.js';
 import { address, f, has, is, oneOf, opts, R, section, step } from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Business Development: docs/specs/NOTES-begin-online.md section 8, mockups `Development intake
 // 1.png` to `Development Intake 4.png`. Single answers drawn as checkboxes are radios here. "How
@@ -476,6 +477,7 @@ export const BUSINESS_DEVELOPMENT_FORM: IntakeFormDefinition = {
               'If you have any documents related to your business, you can upload them here.',
           },
         ),
+        scheduleSection,
       ],
       {
         subtitle:

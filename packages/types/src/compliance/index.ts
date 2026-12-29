@@ -1,5 +1,6 @@
 export * from './review3b.js';
 export * from './schemas.js';
+export * from './schedules.js';
 export * from './library.js';
 export * from './rules.js';
 export * from './classifications.js';
@@ -11,3 +12,4 @@ export {
   type ComplianceClient,
   type MyFiscalYearClient,
 } from './client.js';
+export { createMySchedulesClient, type MySchedulesClient } from './schedules-client.js';

@@ -54,6 +54,7 @@ import {
   IntakeScheduleJobs,
 } from '../../src/intake-workspace/intake-schedule.jobs.js';
 import { LocationActionsJob } from '../../src/locations/location-actions.job.js';
+import { ReportScheduleJob } from '../../src/reports/report-schedule.job.js';
 import { TaskAckReminderJob } from '../../src/tasks/task-ack-reminder.job.js';
 import { OutboundMessagesJob } from '../../src/messages/outbound.job.js';
 import {
@@ -650,6 +651,8 @@ function timedJobs(businessIds: string[]): [string, () => Promise<unknown>][] {
     // trail and sends the requester's notice; nothing is removed. Decisions it would still answer
     // are at most 7 days old, so at LATER it finds none of another test file's.
     ['integration request notices', () => job(IntegrationRequestNoticeJob).run({ now })],
+    // Reports Review 3 (rows 02, 03): it makes and sends due reports; nothing is removed.
+    ['scheduled reports', () => job(ReportScheduleJob).run({ now, businessIds })],
     // Q35: platform CRM steps only (no firm data); none of another test file's journeys.
     ['CRM nurture sender', () => job(CrmNurtureSender).run({ now, journeyIds: [] })],
   ];
@@ -675,6 +678,7 @@ const JOB_FILES = [
   'notifications/reminder-jobs.ts',
   'payments/invoices/invoice-jobs.ts',
   'platform-rollups/rollups.job.ts',
+  'reports/report-schedule.job.ts',
   'tasks/task-ack-reminder.job.ts',
   'tasks/task-series.job.ts',
 ];

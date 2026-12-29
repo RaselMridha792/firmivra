@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CancelReportRunRequest,
   CreateReportScheduleRequest,
   ExportReportRequest,
   ReportDateSpec,
@@ -13,6 +14,9 @@ import {
   UpdateSavedReportRequest,
   createReportsClient,
   createRequest,
+  notificationLink,
+  reportRunOutcome,
+  reportRunReason,
 } from '../../src/index.js';
 
 const id = '0199c0e0-0a00-7000-8000-000000000001';
@@ -252,6 +256,31 @@ describe('schedules', () => {
     expect(CreateReportScheduleRequest.safeParse({ ...base, formats: [] }).success).toBe(false);
   });
 
+  it('a custom one needs a count from 1 to 52, a unit and its first date', () => {
+    const custom = {
+      ...base,
+      frequency: 'CUSTOM',
+      dayOfMonth: undefined,
+      intervalCount: 2,
+      intervalUnit: 'WEEK',
+      startsOn: '2026-12-28',
+    };
+    const ok = (over: object) =>
+      CreateReportScheduleRequest.safeParse({ ...custom, ...over }).success;
+    expect(ok({})).toBe(true);
+    for (const bad of [
+      { intervalCount: undefined },
+      { intervalCount: 0 },
+      { intervalCount: 53 },
+      { intervalCount: 1.5 },
+      { intervalUnit: undefined },
+      { intervalUnit: 'YEAR' },
+      { startsOn: undefined },
+      { startsOn: '2026-02-30' },
+    ])
+      expect(ok(bad)).toBe(false);
+  });
+
   it('Save & Schedule carries the new report with the schedule', () => {
     expect(
       CreateReportScheduleRequest.safeParse({
@@ -264,6 +293,35 @@ describe('schedules', () => {
   it('a change names a field', () => {
     expect(UpdateReportScheduleRequest.safeParse({}).success).toBe(false);
     expect(UpdateReportScheduleRequest.safeParse({ runTime: '09:30' }).success).toBe(true);
+  });
+});
+
+describe('scheduled runs (Reports Review 3 rows 02 and 03)', () => {
+  it('says Delivered only when every delivery is confirmed', () => {
+    expect(reportRunOutcome('SUCCEEDED', ['DELIVERED', 'DELIVERED'])).toBe('DELIVERED');
+    expect(reportRunOutcome('SUCCEEDED', ['DELIVERED', 'SENT'])).toBe('SENT');
+    expect(reportRunOutcome('SUCCEEDED', ['DELIVERED', 'SENT', 'FAILED'])).toBe('FAILED');
+    expect(reportRunOutcome('SUCCEEDED', ['FAILED', 'QUEUED'])).toBe('QUEUED');
+    expect(reportRunOutcome('SUCCEEDED', [])).toBe('NOT_SENT');
+    expect(reportRunOutcome('RUNNING', [])).toBe('QUEUED');
+    expect(reportRunOutcome('FAILED', ['FAILED'])).toBe('FAILED');
+    expect(reportRunOutcome('CANCELED', [])).toBe('CANCELED');
+  });
+
+  it('gives a reason in words, also for a code it does not know', () => {
+    expect(reportRunReason(null)).toBeNull();
+    expect(reportRunReason('missed')).toMatch(/skipped.*Run Now/);
+    expect(reportRunReason('something_new')).toBe('It did not finish. Try Run Now.');
+  });
+
+  it('cancels one named time, and the notice opens the run in the firm site only', () => {
+    expect(CancelReportRunRequest.safeParse({}).success).toBe(false);
+    expect(
+      CancelReportRunRequest.safeParse({ scheduledFor: '2099-01-05T13:00:00.000Z' }).success,
+    ).toBe(true);
+    expect(notificationLink({ kind: 'report_run', id, clientId: null }, { site: 'firm' })).toBe(
+      `/reports/runs/${id}`,
+    );
   });
 });
 
