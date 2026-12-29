@@ -2104,6 +2104,8 @@ describe('periods and the close workflow', () => {
       closeVersion: 2,
       reopenReason: 'Late invoice found',
       reopenedBy: { userId: people.ownerA.id },
+      // The earlier send-back is history, not why it is open now.
+      sentBack: null,
       approvedAt: null,
       closedAt: null,
     });

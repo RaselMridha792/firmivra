@@ -128,22 +128,28 @@ export class BookkeepingPeriodsService {
     return row;
   }
 
-  /** Who sent the period back from its last review, and why; null when that is not where it stands. */
+  /**
+   * Who sent the period back, and why, when that is how it came to be in progress; null when it
+   * was started or reopened. Read from its last step to In Progress: the database clears the
+   * review's own time on a send-back.
+   */
   private async sentBackOf(tx: TxClient, businessId: string, p: PeriodRow) {
-    if (p.status !== 'IN_PROGRESS' || !p.readyForReviewAt) return null;
+    if (p.status !== 'IN_PROGRESS') return null;
     const last = await tx.bookkeepingActivity.findFirst({
       where: {
         businessId,
+        engagementId: p.engagementId,
         kind: 'CLOSE',
-        summary: { endsWith: SENT_BACK_SUMMARY },
-        details: { path: ['periodId'], equals: p.id },
-        createdAt: { gte: p.readyForReviewAt },
+        AND: [
+          { details: { path: ['periodId'], equals: p.id } },
+          { details: { path: ['to'], equals: 'IN_PROGRESS' } },
+        ],
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { details: true, actorUserId: true, createdAt: true },
+      select: { summary: true, details: true, actorUserId: true, createdAt: true },
     });
     const reason = (last?.details as { reason?: unknown } | null | undefined)?.reason;
-    return last && typeof reason === 'string'
+    return last?.summary.endsWith(SENT_BACK_SUMMARY) && typeof reason === 'string'
       ? { by: last.actorUserId, at: last.createdAt, reason }
       : null;
   }
