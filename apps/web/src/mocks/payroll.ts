@@ -73,6 +73,7 @@ import {
   uuid,
 } from './payroll-base';
 import { mockMe } from './appointments';
+import { createPayrollProviderMock } from './payroll-provider';
 import { saveMockLeadTimes } from './lead-times';
 import { catalogPlanRef } from './services-pricing';
 
@@ -142,6 +143,8 @@ export function createPayrollMock({
     await mockDelay();
     return copy(work());
   };
+  // F01/B03 and F09/B02/B03: what the provider sends, Match Worker and Compare with Provider.
+  const provider = createPayrollProviderMock(store, role, run);
   const elevated = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
   };
@@ -422,6 +425,7 @@ export function createPayrollMock({
       status: x.status,
       step: x.step,
       includeContractors: x.includeContractors,
+      source: x.source ?? 'manual',
       providerStatus: x.providerStatus,
       providerConfirmation: x.providerConfirmation,
       figures: f,
@@ -1015,10 +1019,11 @@ export function createPayrollMock({
             'NOT_SUPPORTED',
             `${providerOf(r)?.label ?? 'This provider'} has nothing to sync`,
           );
-        // One whose connector exists queues a sync; the mock has no provider to answer it, so
-        // nothing changes here (no figures and no "last sync" appear).
-        return { queued: true as const, requestedAt: nowIso(), syncRunId: uuid('5e00', 1) };
+        // One whose connector exists queues a sync; mocks/payroll-provider.ts answers it. Only the
+        // client the connected company belongs to can sync (PROVIDER_COMPANY_IN_USE).
+        return { queued: true as const, requestedAt: nowIso(), syncRunId: provider.startSync(r) };
       }),
+    ...provider.client,
     // Flow-N7, as the API: Owner or Admin, on a payroll provider connection of the firm.
     setAutoSync: (connectionId, body) =>
       run(() => {
@@ -1423,9 +1428,13 @@ export function createPayrollMock({
         const { rec: r, run: x } = runOf(runId);
         if (x.status !== 'READY_FOR_REVIEW')
           throw fail(409, 'RUN_STATE', 'Mark the run ready for review first.');
-        x.status = 'APPROVED';
         x.approvedAt = nowIso();
         x.approvedBy = mockMe;
+        // F09/B02/B03, as the API: the provider already ran an imported payroll, so it is completed.
+        if (x.source === 'provider' && x.figuresConfirmed) {
+          x.status = 'COMPLETED';
+          x.completedAt = nowIso();
+        } else x.status = 'APPROVED';
         return touch(r, x);
       }),
     submit: (runId, body) =>
@@ -1465,6 +1474,7 @@ export function createPayrollMock({
         }
         x.status = 'IN_PROGRESS';
         x.step = 2;
+        x.figuresConfirmed = false;
         x.reopenedAt = nowIso();
         x.reopenReason = input.reason;
         x.approvedAt = null;

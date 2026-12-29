@@ -373,6 +373,8 @@ export const PayrollRunRow = z.object({
    * provider, Provider-confirmed.
    */
   providerConfirmed: z.boolean().optional(),
+  /** Review 3 F09/B02/B03: `provider`: imported from the payroll provider, not prepared here. */
+  source: z.enum(['provider', 'manual']).optional(),
 });
 export type PayrollRunRow = z.infer<typeof PayrollRunRow>;
 
@@ -521,6 +523,109 @@ export const PayrollSyncQueued = z.object({
   syncRunId: z.uuid(),
 });
 export type PayrollSyncQueued = z.infer<typeof PayrollSyncQueued>;
+
+// ---------- What a sync brought, and the comparison (Review 3 F01/B03, F09/B02/B03) ----------
+
+/** Why one of the provider's records is not in Firmivra; each says who can settle it. */
+export const PayrollSyncProblem = z.object({
+  kind: z.enum(['WORKER', 'RUN']),
+  /** The provider's id of the worker or the run. */
+  providerId: z.string(),
+  message: z.string(),
+  /** Firmivra's own record it met, when there is one. */
+  worker: z.object({ id: z.uuid(), displayName: z.string() }).nullable(),
+  run: z.object({ id: z.uuid(), periodStart: CalendarDate, periodEnd: CalendarDate }).nullable(),
+  /** The worker can be confirmed as the provider's one (Match Worker). */
+  canMatch: z.boolean(),
+});
+export type PayrollSyncProblem = z.infer<typeof PayrollSyncProblem>;
+
+/** GET /clients/{id}/sync-result: the last payroll sync of the client's connection. */
+export const PayrollSyncResult = z.object({
+  /**
+   * The provider's company belongs to this payroll client (a connection is one company). False:
+   * another client of the firm holds it, or none does yet; `lastSync` is then null.
+   */
+  linked: z.boolean(),
+  linkedToAnother: z.boolean(),
+  lastSync: z
+    .object({
+      runId: z.uuid(),
+      status: z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'PARTIAL']),
+      /** False: the scheduled auto-sync. */
+      manual: z.boolean(),
+      at: DateTime,
+      records: z.number().int(),
+      failed: z.number().int(),
+      /** Why the whole sync failed (sign-in ended, the provider did not answer), in our words. */
+      message: z.string().nullable(),
+    })
+    .nullable(),
+  problems: z.array(PayrollSyncProblem).max(100),
+});
+export type PayrollSyncResult = z.infer<typeof PayrollSyncResult>;
+
+/**
+ * POST /clients/{id}/workers/{workerId}/match: staff confirm that this worker is the provider's
+ * worker the last sync could not place. The next sync then updates them instead of adding a second.
+ */
+export const MatchPayrollWorkerRequest = z.strictObject({
+  providerId: z.string().min(1).max(100),
+});
+export type MatchPayrollWorkerRequest = z.input<typeof MatchPayrollWorkerRequest>;
+
+/** GET /clients/{id}/provider-comparison: pay dates, both days included; at most a year. */
+export const PayrollComparisonQuery = z
+  .strictObject({ payFrom: CalendarDate, payTo: CalendarDate })
+  .refine((q) => q.payFrom <= q.payTo, {
+    message: 'The last day is before the first',
+    path: ['payTo'],
+  })
+  .refine((q) => Date.parse(q.payTo) - Date.parse(q.payFrom) <= 366 * 86_400_000, {
+    message: 'Compare at most one year at a time',
+    path: ['payTo'],
+  });
+export type PayrollComparisonQuery = z.input<typeof PayrollComparisonQuery>;
+
+export const PayrollComparedFigure = z.enum([
+  'grossCents',
+  'employeeTaxesCents',
+  'deductionsCents',
+  'netCents',
+  'employerTaxesCents',
+  'employerBenefitsCents',
+]);
+export type PayrollComparedFigure = z.infer<typeof PayrollComparedFigure>;
+const ComparedFigure = z.object({
+  figure: PayrollComparedFigure,
+  firmivraCents: z.number().int().nullable(),
+  providerCents: z.number().int().nullable(),
+});
+
+/** Firmivra's runs beside the provider's own, read from the provider now. Nothing is saved. */
+export const PayrollProviderComparison = z.object({
+  provider: z.string(),
+  payFrom: CalendarDate,
+  payTo: CalendarDate,
+  checkedAt: DateTime,
+  /** Every run is on both sides with the same figures, and the provider gave none we can't read. */
+  matches: z.boolean(),
+  totals: z.array(ComparedFigure),
+  runs: z.array(
+    z.object({
+      /** Firmivra's run; null when only the provider has it. */
+      runId: z.uuid().nullable(),
+      periodStart: CalendarDate,
+      periodEnd: CalendarDate,
+      payDate: CalendarDate,
+      result: z.enum(['MATCH', 'DIFFERENT', 'ONLY_PROVIDER', 'ONLY_FIRMIVRA']),
+      differences: z.array(ComparedFigure),
+    }),
+  ),
+  /** The provider's payrolls whose figures could not be read. */
+  unreadable: z.number().int(),
+});
+export type PayrollProviderComparison = z.infer<typeof PayrollProviderComparison>;
 
 // ---------- Service history and activities ----------
 
@@ -760,6 +865,8 @@ export const PayrollRun = z.object({
   status: PayrollRunStatus,
   step: z.number().int(),
   includeContractors: z.boolean(),
+  /** F09/B02/B03: `provider`: imported from the payroll provider; approving it completes it. */
+  source: z.enum(['provider', 'manual']).optional(),
   providerStatus: z.string().nullable(),
   providerConfirmation: z.string().nullable(),
   figures: PayrollRunFigures,
@@ -1173,5 +1280,9 @@ export const PayrollErrorCode = z.enum([
   'REPORT_NO_FILE',
   /** 409 (Flow-N8): the report is of no run, so it has no lines to export. */
   'REPORT_NO_RUN',
+  /** 409 (F01/B03): the connected company belongs to another payroll client of the firm. */
+  'PROVIDER_COMPANY_IN_USE',
+  /** 409 (F01/B03): the last sync did not leave this worker to be matched with that provider id. */
+  'WORKER_NOT_MATCHABLE',
 ]);
 export type PayrollErrorCode = z.infer<typeof PayrollErrorCode>;

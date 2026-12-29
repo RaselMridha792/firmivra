@@ -16,7 +16,14 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { isUniqueViolation, notAMember } from '../workspaces/common.js';
-import { type ComplianceActor, iso, reachWhere, remindersOf } from './compliance.mappers.js';
+import {
+  type ComplianceActor,
+  effectiveReminders,
+  iso,
+  loadSettings,
+  reachWhere,
+  remindersOf,
+} from './compliance.mappers.js';
 import {
   day,
   errors,
@@ -534,11 +541,8 @@ export class ComplianceRecurrencesService {
             taskTemplateId: d.taskTemplateId,
             assignedUserId: d.assignedUserId,
             clientVisible: d.clientVisible,
-            reminders: d.reminders.map((r) => ({
-              daysBefore: r.daysBefore,
-              inApp: r.inApp,
-              channels: r.channels,
-            })),
+            // D04: the ones it has now, the firm's default included.
+            reminders: effectiveReminders(d, await loadSettings(tx, businessId)),
             createdByUserId: actor.userId,
           },
           include,

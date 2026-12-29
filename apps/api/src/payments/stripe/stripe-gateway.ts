@@ -91,6 +91,8 @@ export interface CheckoutSession {
   status: 'open' | 'complete' | 'expired';
   amountTotal: number;
   expiresAt: Date;
+  /** Where it sends the client once paid: the portal's invoices, or an emailed link's page. */
+  successUrl: string | null;
   /** Set once the client has paid or tried to (Stripe makes it then). */
   paymentIntentId: string | null;
 }
@@ -190,6 +192,7 @@ const session = (s: Stripe.Checkout.Session): CheckoutSession => ({
   status: s.status === 'complete' ? 'complete' : s.status === 'expired' ? 'expired' : 'open',
   amountTotal: s.amount_total ?? 0,
   expiresAt: new Date(s.expires_at * 1000),
+  successUrl: s.success_url ?? null,
   paymentIntentId:
     typeof s.payment_intent === 'string' ? s.payment_intent : (s.payment_intent?.id ?? null),
 });

@@ -29,6 +29,15 @@ import {
   BookkeepingReopenRequest,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SendBookkeepingPeriodBackRequest,
+  type BookkeepingReportPreview,
+  SaveBookkeepingCustomDefinitionRequest,
+  type BookkeepingCustomDefinition,
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  type BookkeepingReportAdjustment,
+  type BookkeepingReportDraft,
+  type BookkeepingReportEvidenceRow,
   SetBookkeepingReviewRequest,
   BookkeepingStatusRequest,
   ConnectBookkeepingRequest,
@@ -65,6 +74,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockFirmDocument } from './documents';
 import { setTimelineSource } from './client-timeline';
 import { registerServiceEngagement } from './service-engagements';
 import { teamFixtures } from './team';
@@ -368,6 +378,9 @@ const mockMissingStatements = (type: string) => (type === 'BALANCE_SHEET' ? ['Bu
 /** Review 2 (RP03): the reports that read the P&L, and what they say before its source is set. */
 const pnlType = (t: string) =>
   t === 'PROFIT_LOSS' || t === 'QUARTERLY_REVIEW' || t === 'YEAR_TO_DATE_SUMMARY';
+/** Review 3 (Flow-N11): a Custom report before its sections are chosen, as the API says. */
+const CUSTOM_SETUP_REASON =
+  'Set up this custom report first: choose its sections and filters in Edit Custom Report.';
 const PNL_SOURCE_REASON =
   "Choose where this client's P&L comes from first, in the client's Settings: the connected accounting software (QuickBooks...) or figures entered in Firmivra from what the client provides. The two are never added together.";
 /** Review 2 (RP03): a P&L entered in Firmivra is its period's income and expenses, as the API makes it. */
@@ -412,6 +425,82 @@ function enteredPnl(
 const ENTER_FIGURES_REASON =
   "Enter the period's income and expenses first: this client's P&L is made in Firmivra from the figures the client provides, so there is nothing to show yet.";
 /** Synthetic figures for the types BK-RPT works out; null for the rest. */
+/**
+ * Review 3 (Flow-N11): a Custom report's figures from its definition, as the API works them out:
+ * the P&L's sections and the lines by category (a category filter keeps only its rows), money in
+ * and out per chosen account, and the definition's notes.
+ */
+function mockCustomFigures(
+  def: BookkeepingCustomDefinition,
+  accounts: readonly BookkeepingAccount[],
+): BookkeepingReportFigures {
+  const pnl = mockFigures('PROFIT_LOSS')!;
+  const detail = mockFigures('TRANSACTION_DETAIL')!;
+  const cats = new Set(def.filters.categoryIds);
+  const keep = (s: BookkeepingReportFigures['sections'][number]) => {
+    const rows = cats.size
+      ? s.rows.filter((r) => r.source?.categoryId && cats.has(r.source.categoryId))
+      : s.rows;
+    return { ...s, rows, totalCents: rows.reduce((n, r) => n + (r.amountCents ?? 0), 0) };
+  };
+  const [income, cogs, expenses] = pnl.sections.map(keep) as [
+    BookkeepingReportFigures['sections'][number],
+    BookkeepingReportFigures['sections'][number],
+    BookkeepingReportFigures['sections'][number],
+  ];
+  const chosen = def.filters.accountIds.length
+    ? accounts.filter((a) => def.filters.accountIds.includes(a.id))
+    : accounts.filter((a) => !a.archived);
+  const net = income.totalCents - cogs.totalCents - expenses.totalCents;
+  const byAccount = {
+    title: 'By account',
+    rows: chosen.map((a, i) => ({
+      label: a.name,
+      amountCents: i === 0 ? net : 0,
+      count: i === 0 ? 12 : 0,
+      source: { accountId: a.id },
+    })),
+    totalCents: chosen.length ? net : 0,
+  };
+  const byKey = {
+    INCOME: income,
+    COST_OF_GOODS: cogs,
+    EXPENSES: expenses,
+    BY_CATEGORY: keep(detail.sections[0]!),
+    BY_ACCOUNT: byAccount,
+    UNCATEGORIZED: cats.size
+      ? { title: 'Uncategorized', rows: [], totalCents: 0 }
+      : mockFigures('UNCATEGORIZED')!.sections[0]!,
+  } as const;
+  const totals: Record<string, number> = {};
+  if (def.sections.includes('INCOME')) totals['incomeCents'] = income.totalCents;
+  if (def.sections.includes('COST_OF_GOODS')) totals['costOfGoodsCents'] = cogs.totalCents;
+  if (def.sections.includes('EXPENSES')) totals['expensesCents'] = expenses.totalCents;
+  if (['INCOME', 'COST_OF_GOODS', 'EXPENSES'].every((k) => def.sections.includes(k as never)))
+    totals['netIncomeCents'] = net;
+  const names = LEDGER_CATEGORIES.flatMap((c, i) =>
+    cats.has(uid('b960', i + 1)) ? [c[0] as string] : [],
+  ).sort();
+  return {
+    ...pnl,
+    type: 'CUSTOM',
+    notes: [
+      ...(def.filters.accountIds.length
+        ? [
+            `Only these accounts: ${chosen
+              .map((a) => a.name)
+              .sort()
+              .join(', ')}.`,
+          ]
+        : []),
+      ...(names.length ? [`Only these categories: ${names.join(', ')}.`] : []),
+      ...(def.notes?.trim() ? [def.notes.trim()] : []),
+    ],
+    sections: def.sections.map((k) => byKey[k]),
+    totals,
+  };
+}
+
 function mockFigures(type: string): BookkeepingReportFigures | null {
   const base = {
     basis: 'CASH' as const,
@@ -1036,6 +1125,7 @@ export function createBookkeepingMock({
       reportType: type,
       name: names[type] ?? type,
       customName: null,
+      customDefinition: null,
       periodLabel: period?.label ?? 'Year to date',
       basis: 'ACCRUAL',
       dueOn,
@@ -1046,6 +1136,8 @@ export function createBookkeepingMock({
       reviewedAt: status === 'APPROVED' || status === 'DELIVERED' ? nowIso() : null,
       reviewedBy: status === 'APPROVED' || status === 'DELIVERED' ? mockMe : null,
       reviewNote: null,
+      preparerNote: null,
+      sentBack: null,
       deliveredAt: status === 'DELIVERED' ? nowIso() : null,
       deliveredBy: status === 'DELIVERED' ? mockMe : null,
       engagementReportId: status === 'DELIVERED' ? id('b900') : null,
@@ -1278,6 +1370,7 @@ export function createBookkeepingMock({
           reopenedAt: null,
           reopenedBy: null,
           reopenReason: null,
+          sentBack: null,
           closeItems: items,
           reconciliations: [],
           accountsWithoutReconciliation: [],
@@ -1585,6 +1678,162 @@ export function createBookkeepingMock({
         : t === 'UPCOMING'
           ? inUpcoming(c.nextReportDueOn) && !c.paused
           : c.status === t;
+
+  // Review 3 (Flow-N1/N10): each report's draft adjustments and evidence (never the ledger's).
+  const reportDrafts = new Map<
+    string,
+    { adjustments: BookkeepingReportAdjustment[]; evidence: BookkeepingReportEvidenceRow[] }
+  >();
+  const draftStore = (rid: string) => {
+    const got = reportDrafts.get(rid) ?? { adjustments: [], evidence: [] };
+    reportDrafts.set(rid, got);
+    return got;
+  };
+  /** As the API: a report that lists records or counts takes no adjustments. */
+  const takesAdjustments = (f: BookkeepingReportFigures) =>
+    f.source === 'LEDGER' &&
+    ![
+      'UNCATEGORIZED',
+      'RECONCILIATION',
+      'BOOKKEEPING_STATUS',
+      'MISSING_DOCUMENTS',
+      'REFUND',
+      'SETTLEMENT',
+    ].includes(f.type);
+  /** The mock's P&L with the adjustments applied by category (other types stay as they are). */
+  const revise = (
+    f: BookkeepingReportFigures,
+    adjustments: readonly BookkeepingReportAdjustment[],
+  ): BookkeepingReportFigures => {
+    if (f.type !== 'PROFIT_LOSS' || !adjustments.length) return f;
+    const sections = f.sections.map((s) => ({ ...s, rows: s.rows.map((r) => ({ ...r })) }));
+    const typeOf = (id: string) =>
+      LEDGER_CATEGORIES.find((_, n) => uid('b960', n + 1) === id)?.[1] ?? 'EXPENSE';
+    const move = (cat: { id: string; name: string }, cents: number) => {
+      const income = typeOf(cat.id) === 'INCOME';
+      const section = sections.find((s) => s.title === (income ? 'Income' : 'Expenses'))!;
+      let row = section.rows.find((r) => r.source?.categoryId === cat.id);
+      if (!row) {
+        row = { label: cat.name, amountCents: 0, source: { categoryId: cat.id } };
+        section.rows.push(row);
+      }
+      row.amountCents = (row.amountCents ?? 0) + (income ? -cents : cents);
+    };
+    for (const a of adjustments) {
+      move(a.debitCategory, a.amountCents);
+      move(a.creditCategory, -a.amountCents);
+    }
+    for (const s of sections) s.totalCents = s.rows.reduce((n, r) => n + (r.amountCents ?? 0), 0);
+    const [i, c, e] = sections.map((s) => s.totalCents) as [number, number, number];
+    return {
+      ...f,
+      sections,
+      totals: {
+        ...f.totals,
+        incomeCents: i,
+        costOfGoodsCents: c,
+        expensesCents: e,
+        netIncomeCents: i - c - e,
+      },
+    };
+  };
+  /** A report's figures from its source, before the draft's adjustments. */
+  const sourcePreview = (rid: string) =>
+    run((): BookkeepingReportPreview => {
+      const r = findReport(rid);
+      // Review 2 (RP03): a P&L waits for its source, as the API does.
+      if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource) {
+        return {
+          supported: false,
+          reason: PNL_SOURCE_REASON,
+          period: mockPeriodOf(r.reportType),
+          figures: null,
+          missingStatements: [],
+        };
+      }
+      // A P&L entered in Firmivra: its period's figures, or a reason until they are entered.
+      const own = r.periodId ? periods.get(r.periodId) : undefined;
+      if (
+        r.reportType === 'PROFIT_LOSS' &&
+        findClient(r.bookkeepingClientId).pnlSource === 'MANUAL' &&
+        own
+      ) {
+        const range = { start: own.periodStart, end: own.periodEnd };
+        return own.incomeCents === null || own.expensesCents === null
+          ? {
+              supported: false,
+              reason: ENTER_FIGURES_REASON,
+              period: range,
+              figures: null,
+              missingStatements: [],
+            }
+          : {
+              supported: true,
+              reason: null,
+              period: range,
+              figures: enteredPnl(r.basis, own.incomeCents, own.expensesCents),
+              missingStatements: [],
+            };
+      }
+      const figures =
+        r.reportType === 'CUSTOM'
+          ? r.customDefinition
+            ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
+            : null
+          : mockFigures(r.reportType);
+      return figures
+        ? {
+            supported: true,
+            reason: null,
+            period: mockPeriodOf(r.reportType),
+            figures,
+            missingStatements: mockMissingStatements(r.reportType),
+          }
+        : {
+            supported: false,
+            reason: CUSTOM_SETUP_REASON,
+            period: MOCK_REPORT_PERIOD,
+            figures: null,
+            missingStatements: [],
+          };
+    });
+  const draftOf = async (rid: string): Promise<BookkeepingReportDraft> => {
+    const r = findReport(rid);
+    const p = await sourcePreview(rid);
+    const store = draftStore(rid);
+    const original = p.figures;
+    const adjustable = original !== null && takesAdjustments(original);
+    return {
+      reportId: rid,
+      editable: r.status === 'IN_PROGRESS',
+      adjustable,
+      reason: p.reason,
+      period: p.period,
+      original,
+      revised: original && adjustable ? revise(original, store.adjustments) : original,
+      adjustments: adjustable ? store.adjustments : [],
+      evidence: store.evidence,
+      sync: {
+        provider: 'QuickBooks Online',
+        status: 'SYNCED',
+        lastSyncedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      },
+      missingStatements: p.missingStatements,
+      preparerNote: r.preparerNote,
+      calculatedAt: nowIso(),
+    };
+  };
+  const draftEditable = (rid: string) => {
+    const r = findReport(rid);
+    if (r.status !== 'IN_PROGRESS')
+      throw fail(409, 'REPORT_STATE', 'A draft changes only while the report is in progress.');
+    return r;
+  };
+  const docRef = (id: string) => {
+    const d = mockFirmDocument(id);
+    if (!d) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+    return { id, fileName: d.fileName };
+  };
 
   const api: BookkeepingClient = {
     overview: (q = {}) =>
@@ -2358,6 +2607,7 @@ export function createBookkeepingMock({
           reopenedAt: null,
           reopenedBy: null,
           reopenReason: null,
+          sentBack: null,
           closeItems: settings.closeChecklist.map((k, n) => ({
             id: id('b500'),
             itemKey: k.key,
@@ -2419,15 +2669,18 @@ export function createBookkeepingMock({
         p.status = 'READY_FOR_REVIEW';
         p.readyForReviewAt = nowIso();
         p.readyForReviewBy = mockMe;
+        p.sentBack = null;
         return touchPeriod(p);
       }),
-    sendPeriodBack: (pid) =>
+    sendPeriodBack: (pid, body) =>
       run(() => {
         manage();
+        const input = parseInput(SendBookkeepingPeriodBackRequest, body);
         const p = findPeriod(pid);
         if (p.status !== 'READY_FOR_REVIEW' && p.status !== 'APPROVED')
           throw fail(409, 'PERIOD_STATE', 'Only a period in review can be sent back.');
         p.status = 'IN_PROGRESS';
+        p.sentBack = { by: mockMe, at: nowIso(), reason: input.reason };
         return touchPeriod(p);
       }),
     approvePeriod: (pid) =>
@@ -2827,78 +3080,150 @@ export function createBookkeepingMock({
         r.basis = input.basis ?? null;
         r.customName = input.customName ?? null;
         if (input.customName) r.name = input.customName;
+        // Review 3 (Flow-N3): the reviewer chosen at setup, else the client's.
+        if (input.reviewRouting)
+          Object.assign(
+            r,
+            routed(
+              { reviewRouting: input.reviewRouting, reviewerUserId: input.reviewerUserId ?? null },
+              null,
+            ),
+          );
         return r;
       }),
     getReport: (rid) => run(() => findReport(rid)),
     // BK-RPT: synthetic figures (the API works them out from the ledger and statements);
     // versions kept in the page; a Balance Sheet waits for the card's statement.
-    reportPreview: (rid) =>
-      run(() => {
+    reportDraft: (rid) => draftOf(rid),
+    saveReportDefinition: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(SaveBookkeepingCustomDefinitionRequest, body);
         const r = findReport(rid);
-        // Review 2 (RP03): a P&L waits for its source, as the API does.
-        if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource) {
-          return {
-            supported: false,
-            reason: PNL_SOURCE_REASON,
-            period: mockPeriodOf(r.reportType),
-            figures: null,
-            missingStatements: [],
-          };
-        }
-        // A P&L entered in Firmivra: its period's figures, or a reason until they are entered.
-        const own = r.periodId ? periods.get(r.periodId) : undefined;
+        if (r.reportType !== 'CUSTOM')
+          throw fail(409, 'NOT_CUSTOM', 'Only a custom report has sections and filters to set up');
+        if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+          throw fail(
+            409,
+            'REPORT_STATE',
+            'A custom report is set up only before it goes for review',
+          );
+        const c = findClient(r.bookkeepingClientId);
+        if (input.filters.accountIds.some((id) => !c.accounts.some((a) => a.id === id)))
+          throw fail(404, 'NOT_FOUND', 'That could not be found.');
         if (
-          r.reportType === 'PROFIT_LOSS' &&
-          findClient(r.bookkeepingClientId).pnlSource === 'MANUAL' &&
-          own
-        ) {
-          const range = { start: own.periodStart, end: own.periodEnd };
-          return own.incomeCents === null || own.expensesCents === null
-            ? {
-                supported: false,
-                reason: ENTER_FIGURES_REASON,
-                period: range,
-                figures: null,
-                missingStatements: [],
-              }
-            : {
-                supported: true,
-                reason: null,
-                period: range,
-                figures: enteredPnl(r.basis, own.incomeCents, own.expensesCents),
-                missingStatements: [],
-              };
-        }
-        const figures = mockFigures(r.reportType);
-        return figures
-          ? {
-              supported: true,
-              reason: null,
-              period: mockPeriodOf(r.reportType),
-              figures,
-              missingStatements: mockMissingStatements(r.reportType),
-            }
-          : {
-              supported: false,
-              reason: 'Figures for custom reports are not worked out yet.',
-              period: MOCK_REPORT_PERIOD,
-              figures: null,
-              missingStatements: [],
-            };
-      }),
+          input.filters.categoryIds.some(
+            (id) => !LEDGER_CATEGORIES.some((_, i) => uid('b960', i + 1) === id),
+          )
+        )
+          throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        const name = input.name.trim();
+        if (
+          [...reports.values()].some(
+            (x) =>
+              x.id !== r.id &&
+              x.bookkeepingClientId === r.bookkeepingClientId &&
+              x.reportType === 'CUSTOM' &&
+              x.customName === name &&
+              x.periodLabel === r.periodLabel,
+          )
+        )
+          throw fail(
+            409,
+            'DUPLICATE',
+            'This client already has a custom report of that title for the period',
+          );
+        r.customName = name;
+        r.name = name;
+        r.customDefinition = {
+          sections: input.sections,
+          filters: input.filters,
+          notes: input.notes?.trim() || null,
+        };
+      });
+      return api.reportPreview(rid);
+    },
+    addReportAdjustment: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(AddBookkeepingAdjustmentRequest, body);
+        draftEditable(rid);
+        const cats = LEDGER_CATEGORIES.map((c, i) => ({ id: uid('b960', i + 1), name: c[0] }));
+        const debit = cats.find((c) => c.id === input.debitCategoryId);
+        const credit = cats.find((c) => c.id === input.creditCategoryId);
+        if (!debit || !credit)
+          throw fail(
+            409,
+            'NOT_THIS_CLIENTS',
+            'The category does not belong to this bookkeeping client',
+          );
+        draftStore(rid).adjustments.push({
+          id: crypto.randomUUID(),
+          debitCategory: debit,
+          creditCategory: credit,
+          amountCents: input.amountCents,
+          reason: input.reason,
+          document: input.documentId ? docRef(input.documentId) : null,
+          createdBy: mockMe,
+          createdAt: nowIso(),
+        });
+      });
+      return draftOf(rid);
+    },
+    voidReportAdjustment: async (rid, adjustmentId) => {
+      await run(() => {
+        draftEditable(rid);
+        const store = draftStore(rid);
+        const at = store.adjustments.findIndex((a) => a.id === adjustmentId);
+        if (at < 0) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        store.adjustments.splice(at, 1);
+      });
+      return draftOf(rid);
+    },
+    addReportEvidence: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(AddBookkeepingEvidenceRequest, body);
+        draftEditable(rid);
+        const store = draftStore(rid);
+        if (store.evidence.some((e) => e.document.id === input.documentId))
+          throw fail(409, 'DUPLICATE', 'That document is already attached to this report');
+        store.evidence.push({
+          id: crypto.randomUUID(),
+          document: docRef(input.documentId),
+          note: input.note ?? null,
+          createdBy: mockMe,
+          createdAt: nowIso(),
+        });
+      });
+      return draftOf(rid);
+    },
+    removeReportEvidence: async (rid, evidenceId) => {
+      await run(() => {
+        draftEditable(rid);
+        const store = draftStore(rid);
+        const at = store.evidence.findIndex((e) => e.id === evidenceId);
+        if (at < 0) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        store.evidence.splice(at, 1);
+      });
+      return draftOf(rid);
+    },
+    reportPreview: async (rid) => {
+      const p = await sourcePreview(rid);
+      const { adjustments } = draftStore(rid);
+      return p.figures && adjustments.length && takesAdjustments(p.figures)
+        ? { ...p, figures: revise(p.figures, adjustments) }
+        : p;
+    },
     generateReport: (rid) =>
       run(() => {
         const r = findReport(rid);
         if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource)
           throw fail(409, 'PNL_SOURCE_NOT_SET', PNL_SOURCE_REASON);
-        const figures = mockFigures(r.reportType);
-        if (!figures) {
-          throw fail(
-            409,
-            'REPORT_NOT_SUPPORTED',
-            'Figures for custom reports are not worked out yet',
-          );
-        }
+        const figures =
+          r.reportType === 'CUSTOM'
+            ? r.customDefinition
+              ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
+              : null
+            : mockFigures(r.reportType);
+        if (!figures) throw fail(409, 'REPORT_NOT_SUPPORTED', CUSTOM_SETUP_REASON);
         if (mockMissingStatements(r.reportType).length)
           throw fail(
             409,
@@ -2931,7 +3256,7 @@ export function createBookkeepingMock({
           throw fail(409, 'REPORT_STATE', 'A delivered report cannot be changed.');
         if (input.dueOn !== undefined) r.dueOn = input.dueOn;
         if (input.basis !== undefined) r.basis = input.basis;
-        if (input.reviewNote !== undefined) r.reviewNote = input.reviewNote;
+        if (input.preparerNote !== undefined) r.preparerNote = input.preparerNote;
         return r;
       }),
     startReport: (rid) =>
@@ -2958,6 +3283,7 @@ export function createBookkeepingMock({
           r.reviewedAt = nowIso();
           r.reviewedBy = mockMe;
         } else r.status = 'IN_REVIEW';
+        r.sentBack = null;
         return r;
       }),
     setReportReview: (rid, body) =>
@@ -2972,7 +3298,7 @@ export function createBookkeepingMock({
         Object.assign(r, routed(body, r.generatedBy?.userId ?? null));
         return r;
       }),
-    sendReportBack: (rid, body = {}) =>
+    sendReportBack: (rid, body) =>
       run(() => {
         const input = parseInput(BookkeepingSendBackRequest, body);
         const r = findReport(rid);
@@ -2980,7 +3306,10 @@ export function createBookkeepingMock({
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED')
           throw fail(409, 'REPORT_STATE', 'Only a report in review can be sent back.');
         r.status = 'IN_PROGRESS';
-        r.reviewNote = input.note ?? null;
+        r.reviewNote = input.note;
+        r.reviewedAt = nowIso();
+        r.reviewedBy = mockMe;
+        r.sentBack = { by: mockMe, at: r.reviewedAt, reason: input.note };
         return r;
       }),
     approveReport: (rid) =>

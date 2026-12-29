@@ -1,5 +1,6 @@
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { review3bCompliance } from './review3b-client.js';
+import { complianceSchedules } from './schedules-client.js';
 import {
   AddDeadlineDocumentRequest,
   AddDeadlineLinkRequest,
@@ -103,6 +104,8 @@ export function createComplianceClient(request: ApiRequest) {
   return {
     // Review 3 (firmivra-team #91, part 2)
     ...review3bCompliance(request),
+    // Review 3: schedules by service (D01), the default reminders (D04) and Send Reminder Now
+    ...complianceSchedules(request),
     // Overview
     summary: async (): Promise<ComplianceSummary> =>
       request(ComplianceSummary, `${BASE}/deadlines/summary`),

@@ -1,6 +1,10 @@
 'use client';
 
-import { ApiRequestError, type ReportDefinitionView } from '@firmivra/types';
+import {
+  ApiRequestError,
+  type ReportDefinitionView,
+  type ReportFilterCondition,
+} from '@firmivra/types';
 import {
   Button,
   Checkbox,
@@ -30,7 +34,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { UnsavedDialog, useUnsavedGuard } from '../../tasks/_components/unsaved-guard';
-import { type FilterDraft, conditionsOf } from './filter-rules';
+import { type FilterDraft, conditionsOf, toDraft } from './filter-rules';
 import { type BuilderDraft, draftFrom, pack } from './report-drafts';
 import { CustomRangeDialog } from './report-date-controls';
 import { SaveReportDialog, ScheduleReportDialog } from './report-dialogs';
@@ -41,6 +45,7 @@ import {
   CategoryTile,
   PRESETS,
   RP_KEY,
+  connectOf,
   card,
   formatCell,
   kpiMoney,
@@ -74,11 +79,32 @@ const NOT_SUPPORTED_ACCRUAL =
   'Not supported — Firmivra reports on cash collected or invoices issued; accrual-basis recognized revenue schedules are not supported.';
 
 /**
- * Reports R08 (Review Two): what each Financial field means, by data source and field, as the API
+ * Reports R08 (Review Two): what a Financial field or Task Age means, by data source and field, as the API
  * computes it (apps/api/src/reports/sources.ts). The same key means different things in different
  * sources (Payments' `amount` is collected, never invoiced), so a definition is looked up by both.
  */
-export const FINANCIAL_FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> = {
+function clientLifeDefinitions(): Record<string, FieldDefinition> {
+  return {
+    cohort: { definition: 'The month the client joined, from Joined.' },
+    joinedOn: {
+      definition: 'Client Since, or the day the client was added when Client Since is blank.',
+    },
+    stage: { definition: 'The client’s status today, or Archived.' },
+    stageSince: {
+      definition:
+        'The day of the last status change, or the day the client was archived; empty when it was not recorded.',
+    },
+    retained: {
+      definition: '1 when still a client today: not archived and not Inactive. On Hold counts.',
+    },
+    left: { definition: '1 when archived or Inactive today.' },
+    retentionRate: {
+      definition: 'Retained divided by the clients in the group. Shown when the report is grouped.',
+    },
+  };
+}
+
+export const FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> = {
   invoices_payments: {
     subtotal: {
       definition:
@@ -99,6 +125,87 @@ export const FINANCIAL_FIELD_DEFINITIONS: Record<string, Record<string, FieldDef
     },
     // The mock's Invoices & Payments fields (apps/web/src/mocks/reports.ts).
     ...mockInvoiceDefinitions(),
+  },
+  receivables: {
+    originalTotal: {
+      definition: 'The invoice as billed, before any discount, tax included.',
+    },
+    discount: { definition: 'The discount given on the invoice. It is taken off once.' },
+    balanceDue: {
+      definition:
+        'Still owed today: Original Invoice Total less Discount less Amount Paid. Only open invoices with a balance are listed.',
+    },
+    total: { definition: 'The full invoice, after any discount, tax included.' },
+    paid: {
+      definition:
+        'Payments received on the invoice so far, online or recorded. A refund does not make money owed again.',
+    },
+    dueOn: { definition: 'The day payment is due. Aging counts from it, never the invoice date.' },
+    daysOverdue: {
+      definition: 'Days past the due date, in the firm’s days; empty before it is due.',
+    },
+  },
+  // Reports Review 3 R04, Item 11: the cohort, service and lifecycle rules, as the API's (sources.ts).
+  client_retention: clientLifeDefinitions(),
+  client_lifecycle: clientLifeDefinitions(),
+  client_services: {
+    serviceStatus: {
+      definition:
+        'The service’s status today. With more than one engagement of a service, the most current: Active, then Pending, Completed, Cancelled.',
+    },
+    addedOn: { definition: 'The day the client’s first engagement of the service was added.' },
+  },
+  // Reports Review 3 R03: as the API counts them (sources.ts).
+  bookkeeping_clients: {
+    syncStatus: {
+      definition:
+        'The client’s accounting software sync, as the Bookkeeping page shows it. Not Connected when the client has none.',
+    },
+    lastSyncOn: { definition: 'The day of the last sync that worked; empty when there is none.' },
+  },
+  payroll_runs: {
+    employees: { definition: 'Employees in the run, once its figures are confirmed.' },
+    grossPay: {
+      definition: 'Confirmed gross pay of a submitted run; empty until it is confirmed.',
+    },
+    netPay: { definition: 'Confirmed net pay of a submitted run; empty until it is confirmed.' },
+    totalCost: {
+      definition: 'Gross pay plus employer taxes and benefits, once the run is confirmed.',
+    },
+  },
+  campaigns: {
+    sent: { definition: 'Recipients the campaign went out to. Sent does not mean delivered.' },
+    delivered: { definition: 'Recipients whose delivery the channel confirmed.' },
+    failed: { definition: 'Recipients the campaign bounced from or could not be sent to.' },
+    opened: {
+      definition:
+        'Recipients who opened it, each counted once; empty when the channel reported none.',
+    },
+    clicked: {
+      definition:
+        'Recipients who clicked in it, each counted once; empty when the channel reported none.',
+    },
+  },
+  compliance_deadlines: {
+    effectiveDue: {
+      definition:
+        'The date the deadline is judged by: the extended due date when an extension was filed, otherwise the due date.',
+    },
+    status: {
+      definition:
+        'As of today, by the effective due date: Overdue is open and past it; Due Soon is within the days set in Compliance settings.',
+    },
+    daysLeft: {
+      definition:
+        'Days from today to the effective due date. Below zero is overdue; a completed, canceled or not applicable deadline has none.',
+    },
+  },
+  tasks: {
+    // Reports Review 3 R-N02: its start and stop, as the API counts them (sources.ts taskAge).
+    taskAge: {
+      definition:
+        'Starts: the day the task is created. Stops: the day it is completed; an open task counts to today. In whole days. A reopened task counts from its creation again; a canceled task has no age.',
+    },
   },
   payments_received: {
     amount: {
@@ -226,16 +333,24 @@ export function ReportBuilder() {
   const guard = useUnsavedGuard(draft);
 
   const [syncedId, setSyncedId] = useState<string | null>(null);
-  if (editId && savedOne.data && syncedId !== editId) {
+  if (editId && savedOne.data && sources.data && syncedId !== editId) {
     const s = savedOne.data;
     const d = s.definition;
+    const known = sources.data.find((x) => x.key === d.dataSource)?.fields ?? [];
     setName(s.name);
     setCategory(s.category);
     setSourceKey(d.dataSource);
     setColumns(d.columns);
     setPreset(d.date.rule === 'ROLLING' ? d.date.preset : 'this_year');
     setFixed(d.date.rule === 'FIXED' ? { from: d.date.from, to: d.date.to } : undefined);
-    setConds((d.filters.conditions as FilterDraft[]) ?? []);
+    setConds(
+      d.filters.conditions.map((c) =>
+        toDraft(
+          known.find((f) => f.key === c.field),
+          c as ReportFilterCondition,
+        ),
+      ),
+    );
     setGroupBy(d.groupBy ?? '');
     setSortBy(d.sortBy ?? '');
     setDesc(d.sortDescending);
@@ -249,8 +364,16 @@ export function ReportBuilder() {
 
   const canEdit = !editId || (!!savedOne.data?.canEdit && !savedOne.data?.archived);
 
-  const saveDefinition = async () => {
-    if (!definition || !savedOne.data || !editId) return;
+  const [saving, setSaving] = useState(false);
+  /**
+   * Item 5 (Reports Review 3): saves on the same report, so its id, schedules and sharing stay,
+   * then goes to the report, or on to where the person was going when the leave warning asked.
+   */
+  const saveDefinition = async (to = `/reports/${editId}`) => {
+    if (!definition || !savedOne.data || !editId || saving) return;
+    if (!name.trim()) return notice('Enter a report name.', 'error');
+    if (unfit) return notice('Fix the filters that do not fit, then save.', 'error');
+    setSaving(true);
     try {
       await api.reports.updateSaved(editId, {
         name: name.trim(),
@@ -259,8 +382,9 @@ export function ReportBuilder() {
       });
       await qc.invalidateQueries({ queryKey: [...RP_KEY] });
       guard.allow();
-      router.push(`/reports/${editId}`);
+      router.push(to);
     } catch (e) {
+      setSaving(false);
       const detail = e instanceof ApiRequestError ? e.details?.[0]?.message : undefined;
       notice(detail ?? errorMessage(e, RP_ERRORS), 'error');
     }
@@ -287,27 +411,36 @@ export function ReportBuilder() {
   // RP-F02, F10: only the filters that fit go to the preview; the others say why, in place.
   const filtered = conditionsOf(filterFields, conds);
   const unfit = filtered.problems.filter(Boolean).length;
+  // What the builder has no control for stays as the saved report has it.
+  const kept =
+    editId && savedOne.data?.definition.dataSource === src?.key
+      ? savedOne.data?.definition
+      : undefined;
   const definition: ReportDefinitionView | undefined = src
     ? {
         category: src.category,
         dataSource: src.key,
         columns: cols,
         filters: {
-          logic: 'AND',
+          logic: kept?.filters.logic ?? 'AND',
           conditions: filtered.conditions as ReportDefinitionView['filters']['conditions'],
-          groups: [],
+          groups: kept?.filters.groups ?? [],
         },
         groupBy: groupBy || null,
         sortBy: sortBy || null,
         sortDescending: desc,
         showTotals: totals,
         showPercentage: pct,
-        compareTo: compare ? 'PREVIOUS_PERIOD' : 'NONE',
+        compareTo: !compare
+          ? 'NONE'
+          : kept && kept.compareTo !== 'NONE'
+            ? kept.compareTo
+            : 'PREVIOUS_PERIOD',
         date: fixed ? { rule: 'FIXED', ...fixed } : { rule: 'ROLLING', preset: preset as never },
         chartType: chart as ReportDefinitionView['chartType'],
-        showDataLabels: false,
-        showLegend: true,
-        includeTaxRevenue: false,
+        showDataLabels: kept?.showDataLabels ?? false,
+        showLegend: kept?.showLegend ?? true,
+        includeTaxRevenue: kept?.includeTaxRevenue ?? false,
       }
     : undefined;
   const preview = useApiQuery([...RP_KEY, 'preview', JSON.stringify(definition), tick], () =>
@@ -475,7 +608,7 @@ export function ReportBuilder() {
                   {fields
                     .filter((f) => f.label.toLowerCase().includes(fieldSearch.toLowerCase()))
                     .map((f) => {
-                      const def = src ? FINANCIAL_FIELD_DEFINITIONS[src.key]?.[f.key] : undefined;
+                      const def = src ? FIELD_DEFINITIONS[src.key]?.[f.key] : undefined;
                       return (
                         <li key={f.key} className="flex items-center justify-between gap-2 py-1">
                           <Checkbox
@@ -600,6 +733,7 @@ export function ReportBuilder() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Select
                 label="Date Range"
+                disabled={src?.dateField === null}
                 value={fixed ? 'custom' : preset}
                 onChange={(e) => {
                   if (e.target.value === 'custom') setPicking(true);
@@ -614,7 +748,21 @@ export function ReportBuilder() {
                 ]}
               />
             </div>
+            {src?.dateField === null ? (
+              <p className="text-xs text-muted" data-testid="no-range">
+                {src.label} is a list as of today: it has no date to range by. Use a filter on one
+                of its dates instead.
+              </p>
+            ) : null}
             <FilterRows fields={filterFields} rows={conds} onChange={setConds} />
+            {kept && (kept.filters.logic === 'OR' || kept.filters.groups.length) ? (
+              <p className="text-sm text-muted" data-testid="kept-filters">
+                {kept.filters.logic === 'OR' ? 'This report matches any of these filters. ' : ''}
+                {kept.filters.groups.length
+                  ? 'Its grouped filters are not shown here and stay as they are.'
+                  : ''}
+              </p>
+            ) : null}
             {unfit ? (
               <p className="text-sm text-warning" role="status">
                 {unfit === 1 ? 'One filter is' : `${unfit} filters are`} not in the preview until
@@ -722,22 +870,18 @@ export function ReportBuilder() {
                 The preview could not run: {previewError}
               </p>
             ) : null}
-            {['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(category) ? (
+            {src?.connection?.connected === false ? (
               <div
                 className="mb-3 flex flex-col items-center justify-center gap-2 rounded-xl border border-divider bg-canvas p-6 text-center"
                 data-testid="builder-not-connected"
               >
                 <p className="font-semibold text-heading">Provider Not Connected</p>
-                <p className="max-w-sm text-xs text-muted">
-                  {category === 'BOOKKEEPING'
-                    ? 'Connect QuickBooks Online or Xero in Integrations.'
-                    : category === 'PAYROLL'
-                      ? 'Connect Gusto or ADP in Integrations.'
-                      : 'Connect Twilio or SendGrid in Integrations.'}{' '}
-                  You can configure fields and filters; live data appears once connected.
-                </p>
-                <Link href="/integrations" className="text-xs font-semibold text-link underline">
-                  Connect in Integrations →
+                <p className="max-w-sm text-xs text-muted">{src.connection.message}</p>
+                <Link
+                  href={connectOf(src.category).href}
+                  className="text-xs font-semibold text-link underline"
+                >
+                  {connectOf(src.category).label} →
                 </Link>
               </div>
             ) : null}
@@ -768,7 +912,11 @@ export function ReportBuilder() {
                 <BarChart chart={r.chart} kind={drawingOf(chart, facts)} />
               ) : previewError ? null : (
                 <p className={quiet}>
-                  {preview.isPending ? 'Loading…' : 'No rows match these fields and filters.'}
+                  {preview.isPending
+                    ? 'Loading…'
+                    : r?.table.total
+                      ? 'This list is as of today, so there is no chart over time.'
+                      : 'No rows match these fields and filters.'}
                 </p>
               )}
             </div>
@@ -817,7 +965,7 @@ export function ReportBuilder() {
                 <button
                   type="button"
                   className={primary}
-                  disabled={!definition || !canEdit}
+                  disabled={!definition || !canEdit || saving}
                   onClick={() => void saveDefinition()}
                 >
                   Save Changes
@@ -897,6 +1045,8 @@ export function ReportBuilder() {
       {dialog === 'save' && definition ? (
         <SaveReportDialog
           definition={definition}
+          restricted={!!src?.restricted}
+          copy={!!editId}
           defaultName={name}
           onClose={() => setDialog(undefined)}
           onSaved={(id) => {
@@ -908,6 +1058,7 @@ export function ReportBuilder() {
       {dialog === 'schedule' && definition ? (
         <ScheduleReportDialog
           target={{ kind: 'NEW', definition, name }}
+          dataSource={definition.dataSource}
           defaultName={`${name} schedule`}
           onClose={() => setDialog(undefined)}
           onNotice={(t, tone) => {
@@ -939,7 +1090,16 @@ export function ReportBuilder() {
           </ul>
         </Modal>
       ) : null}
-      <UnsavedDialog guard={guard} onSave={() => setDialog('save')} saving={false} />
+      {/* Item 5: editing a saved report saves that report; only a new one asks for a name. */}
+      <UnsavedDialog
+        guard={guard}
+        onSave={() => {
+          if (editId && canEdit) void saveDefinition(guard.pending ?? undefined);
+          else setDialog('save');
+        }}
+        saving={saving}
+        {...(editId && canEdit ? { saveLabel: 'Save Changes' } : {})}
+      />
     </div>
   );
 }

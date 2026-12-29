@@ -44,12 +44,15 @@ const savePrefs = async (reminders: Partial<PaymentPreferences['reminders']>) =>
 };
 
 /** An open invoice of client one due on `dueOn`, written straight to the database. */
-const open = (dueOn: string, extra: { emailClient?: boolean; cents?: number } = {}) =>
+const open = (
+  dueOn: string,
+  extra: { emailClient?: boolean; cents?: number; clientId?: string } = {},
+) =>
   t.inScope(t.ids.firmA, async (tx) => {
     const invoice = await tx.invoice.create({
       data: {
         businessId: t.ids.firmA,
-        clientId: t.ids.one,
+        clientId: extra.clientId ?? t.ids.one,
         number: `INV-R15-${randomUUID().slice(0, 8)}`,
         dueOn: new Date(`${dueOn}T00:00:00.000Z`),
         emailClient: extra.emailClient ?? true,
@@ -162,6 +165,19 @@ describe('R15: saved reminder settings drive the job', () => {
     // A retried or later run that day sends none again.
     expect(await runJob(new Date(later.getTime() + 15 * 60_000))).toMatchObject({ reminded: 0 });
     expect(await stepsOf(ids.in3!)).toEqual(['before-3']);
+  });
+
+  it('a client with no portal login is not reminded, and the audit log does not say so', async () => {
+    const client = await t.inScope(t.ids.firmA, (tx) =>
+      tx.client.create({ data: { businessId: t.ids.firmA, displayName: 'No login (fake)' } }),
+    );
+    const id = await open(nyDay(-1), { clientId: client.id });
+    expect(await runJob()).toMatchObject({ skipped: false, reminded: 0 });
+    const audits = await t.inScope(t.ids.firmA, (tx) =>
+      tx.auditLog.count({ where: { entityId: id, action: 'invoice.reminder_sent' } }),
+    );
+    expect(audits).toBe(0);
+    await cancel(id);
   });
 
   it('turned off, sends nothing, even at a step', async () => {

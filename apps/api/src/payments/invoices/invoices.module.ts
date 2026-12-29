@@ -30,6 +30,7 @@ import {
   PaymentMethodsQuery,
   type RecurringInvoiceList,
   type PaymentMethodsSummary,
+  type RevokedPayLinks,
   UpdateInvoiceRequest,
   SendInvoiceRequest,
 } from '@firmivra/types';
@@ -61,9 +62,10 @@ import { ReportsModule } from '../../reports/reports.module.js';
 import { INVOICE_LOGO_PROVIDERS } from './invoice-logo.js';
 
 const idPipe = new ZodValidationPipe(InvoiceId);
-/** send takes no fields at all. */
 /** Resend takes no choices: it goes the way the invoice was sent. */
 const ResendInvoiceRequest = z.strictObject({});
+/** Turning off the emailed links takes no fields. */
+const RevokePayLinksRequest = z.strictObject({});
 
 export function actorOf(auth: AuthContext, tenant: TenantContext): ClientsActor {
   if (tenant.kind !== 'staff') throw new Error('firm routes are for firm members');
@@ -171,6 +173,20 @@ export class InvoicesController {
     _body: z.output<typeof ResendInvoiceRequest>,
   ): Promise<Invoice> {
     return this.invoices.resend(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Client Portal Review 3 R10: turns off the View or Pay links emailed for it. */
+  @Post(':id/pay-links/revoke')
+  @HttpCode(200)
+  @Roles(...FIRM_MANAGERS)
+  revokePayLinks(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(RevokePayLinksRequest))
+    _body: z.output<typeof RevokePayLinksRequest>,
+  ): Promise<RevokedPayLinks> {
+    return this.invoices.revokePayLinks(tenant.businessId, actorOf(auth, tenant), id);
   }
 
   /** IP-F10: archived, never deleted (a draft, paid or canceled invoice). */

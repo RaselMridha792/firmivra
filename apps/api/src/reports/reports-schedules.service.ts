@@ -2,40 +2,76 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   OkResponse,
+  ReportRecipient,
+  ReportRecipientList,
+  ReportRunHistory,
   ReportRunStatusView,
   ReportScheduleDetail,
   ReportSchedulePage,
 } from '@firmivra/types';
+import { reportRunOutcome, reportRunReason } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.js';
-import { isAdmin, reportErrors, requireWrite, systemReport } from './reports.common.js';
-import type { CreateScheduleBody, SchedulesQuery, UpdateScheduleBody } from './reports-input.js';
-import { ReportsExportService } from './reports-export.service.js';
+import {
+  canWrite,
+  isAdmin,
+  reportErrors,
+  requireCustom,
+  requireWrite,
+  systemReport,
+} from './reports.common.js';
+import type {
+  CancelRunBody,
+  CreateScheduleBody,
+  HistoryQuery,
+  SchedulesQuery,
+  UpdateScheduleBody,
+} from './reports-input.js';
+import { ReportsExportService, runFiles } from './reports-export.service.js';
 import { ReportsSavedService } from './reports-saved.service.js';
-import { type Ctx, ReportsService } from './reports.service.js';
-import { type ScheduleShape, scheduleInclude, toScheduleRows } from './schedule-rows.js';
-import { describeSchedule, nextRun, ruleFrequency } from './schedule-math.js';
+import { ReportsService } from './reports.service.js';
+import {
+  nextFree,
+  reportNameOf,
+  type ScheduleShape,
+  scheduleInclude,
+  toScheduleRows,
+} from './schedule-rows.js';
+import { asDate, describeSchedule, fieldsOf, nextRun, ruleOf } from './schedule-math.js';
 import { sourceOf } from './sources.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
 type Query = z.output<typeof SchedulesQuery>;
 type Create = z.output<typeof CreateScheduleBody>;
 type Update = z.output<typeof UpdateScheduleBody>;
+type History = z.output<typeof HistoryQuery>;
+type Cancel = z.output<typeof CancelRunBody>;
 
 const ENTITY = 'report_schedule';
 const asTime = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
 const hhmm = (d: Date) => d.toISOString().slice(11, 16);
+
+/** Why a member may not receive a report; null when they may. One rule for the picker and saving. */
+export const recipientProblem = (
+  m: { role: string; status: string },
+  restricted: boolean,
+): ReportRecipient['reason'] =>
+  m.status !== 'ACTIVE'
+    ? 'NOT_ACTIVE'
+    : restricted && m.role !== 'OWNER' && m.role !== 'ADMIN'
+      ? 'DATA_NOT_ALLOWED'
+      : null;
 
 /**
  * Scheduled reports: a saved or built-in report, its frequency and run time in the firm's time
  * zone, a rolling date range and its recipients. A schedule only reaches firm members who may see
  * the report's data (an outside address is refused: there is no approved-recipient list yet), and
  * delivery never widens access. Delete Schedule stops future runs and keeps the schedule for the
- * runs that point at it. Only CSV is built for now (400 for PDF or Excel). `nextRunAt` is what the
- * scheduler job reads. Audited with ids.
+ * runs that point at it. `nextRunAt` is what the scheduler job reads (`report-schedule.job.ts`).
+ * Audited with ids.
  */
 @Injectable()
 export class ReportsSchedulesService {
@@ -139,9 +175,14 @@ export class ReportsSchedulesService {
       target: r.definitionId
         ? { kind: 'SAVED', id: r.definitionId }
         : { kind: 'SYSTEM', key: r.systemKey! },
+      dataSource:
+        r.definition?.dataSource ?? systemReport(r.systemKey ?? '')?.dataSource ?? 'clients',
       weekday: r.weekday,
       dayOfMonth: r.dayOfMonth,
       monthOfYear: r.monthOfYear,
+      intervalCount: r.intervalCount,
+      intervalUnit: r.intervalUnit,
+      startsOn: r.startsOn?.toISOString().slice(0, 10) ?? null,
       runTime: hhmm(r.runTime),
       timezone: r.timezone,
       datePreset: r.datePreset as ReportScheduleDetail['datePreset'],
@@ -165,23 +206,22 @@ export class ReportsSchedulesService {
     body: Create,
   ): Promise<ReportScheduleDetail> {
     requireWrite(tenant);
+    requireCustom(tenant, body.frequency);
     this.formats(body.formats);
     // The target is checked and, for Save & Schedule, the report saved first: nothing is scheduled if that fails.
     let target: { definitionId: string | null; systemKey: string | null };
     let dataSource: string;
     if (body.target.kind === 'NEW') {
-      const preflight = await this.inFirm(businessId, async (tx) => {
-        const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
-        return this.recipientsOk(
+      const preflight = await this.inFirm(businessId, (tx) =>
+        this.recipientsOk(
           tx,
           businessId,
-          ctx,
           sourceOf(body.target.kind === 'NEW' ? body.target.report.definition.dataSource : '')
             ?.restricted ?? false,
           body.recipientUserIds,
           body.recipientEmails,
-        );
-      });
+        ),
+      );
       void preflight;
       const saved = await this.saved.save(businessId, tenant, userId, body.target.report);
       target = { definitionId: saved.id, systemKey: null };
@@ -209,22 +249,21 @@ export class ReportsSchedulesService {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const source = sourceOf(dataSource);
       if (source?.restricted && !ctx.restricted) throw reportErrors.fieldNotAllowed([source.key]);
-      await this.recipientsOk(
+      const recipientIds = await this.recipientsOk(
         tx,
         businessId,
-        ctx,
         source?.restricted ?? false,
         body.recipientUserIds,
         body.recipientEmails,
       );
+      const fields = fieldsOf({
+        ...body,
+        weekday: body.weekday ?? null,
+        dayOfMonth: body.dayOfMonth ?? null,
+        monthOfYear: body.monthOfYear ?? null,
+      });
       const next = nextRun(
-        {
-          frequency: body.frequency,
-          weekday: body.weekday ?? null,
-          dayOfMonth: body.dayOfMonth ?? null,
-          monthOfYear: body.monthOfYear ?? null,
-          runTime: body.runTime,
-        },
+        { ...fields, frequency: body.frequency, runTime: body.runTime },
         ctx.timezone,
       );
       const row = await tx.reportSchedule.create({
@@ -233,11 +272,8 @@ export class ReportsSchedulesService {
           ...target,
           name: body.name.replace(/<[^>]*>/g, '').trim(),
           frequency: body.frequency,
-          weekday: body.frequency === 'WEEKLY' ? (body.weekday ?? null) : null,
-          dayOfMonth: ['MONTHLY', 'QUARTERLY', 'ANNUAL'].includes(body.frequency)
-            ? (body.dayOfMonth ?? null)
-            : null,
-          monthOfYear: body.frequency === 'ANNUAL' ? (body.monthOfYear ?? null) : null,
+          ...fields,
+          startsOn: asDate(fields.startsOn),
           runTime: asTime(body.runTime),
           timezone: ctx.timezone,
           datePreset: body.datePreset,
@@ -250,7 +286,7 @@ export class ReportsSchedulesService {
         },
         select: { id: true },
       });
-      await this.setRecipients(tx, businessId, row.id, body.recipientUserIds, body.recipientEmails);
+      await this.setRecipients(tx, businessId, row.id, recipientIds, []);
       await this.audit.logIn(
         tx,
         'report_schedule.created',
@@ -273,28 +309,35 @@ export class ReportsSchedulesService {
     requireWrite(tenant);
     if (body.formats) this.formats(body.formats);
     await this.inFirm(businessId, async (tx) => {
-      const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const cur = await this.load(tx, businessId, tenant, userId, id);
-      const frequency = ruleFrequency(body.frequency ?? cur.frequency);
+      const frequency = body.frequency ?? cur.frequency;
+      requireCustom(tenant, frequency, cur.frequency);
+      const old = ruleOf(cur);
       const rule = {
         frequency,
-        weekday: body.weekday !== undefined ? body.weekday : cur.weekday,
-        dayOfMonth: body.dayOfMonth !== undefined ? body.dayOfMonth : cur.dayOfMonth,
-        monthOfYear: body.monthOfYear !== undefined ? body.monthOfYear : cur.monthOfYear,
-        runTime: body.runTime ?? hhmm(cur.runTime),
+        weekday: body.weekday !== undefined ? body.weekday : old.weekday,
+        dayOfMonth: body.dayOfMonth !== undefined ? body.dayOfMonth : old.dayOfMonth,
+        monthOfYear: body.monthOfYear !== undefined ? body.monthOfYear : old.monthOfYear,
+        intervalCount: body.intervalCount !== undefined ? body.intervalCount : old.intervalCount,
+        intervalUnit: body.intervalUnit !== undefined ? body.intervalUnit : old.intervalUnit,
+        startsOn: body.startsOn !== undefined ? body.startsOn : old.startsOn,
+        runTime: body.runTime ?? old.runTime,
       };
       // The day fields each frequency needs, and no others (the database insists).
       if (frequency === 'WEEKLY' && rule.weekday == null)
         throw reportErrors.invalid('weekday', 'Choose the weekday');
-      if (frequency !== 'DAILY' && frequency !== 'WEEKLY' && rule.dayOfMonth == null)
+      if (['MONTHLY', 'QUARTERLY', 'ANNUAL'].includes(frequency) && rule.dayOfMonth == null)
         throw reportErrors.invalid('dayOfMonth', 'Choose the day of the month');
       if (frequency === 'ANNUAL' && rule.monthOfYear == null)
         throw reportErrors.invalid('monthOfYear', 'Choose the month');
-      const clean = {
-        weekday: frequency === 'WEEKLY' ? rule.weekday : null,
-        dayOfMonth: ['MONTHLY', 'QUARTERLY', 'ANNUAL'].includes(frequency) ? rule.dayOfMonth : null,
-        monthOfYear: frequency === 'ANNUAL' ? rule.monthOfYear : null,
-      };
+      if (frequency === 'CUSTOM') {
+        if (rule.intervalCount == null)
+          throw reportErrors.invalid('intervalCount', 'Choose how many, from 1 to 52');
+        if (rule.intervalUnit == null)
+          throw reportErrors.invalid('intervalUnit', 'Choose days, weeks or months');
+        if (rule.startsOn == null) throw reportErrors.invalid('startsOn', 'Choose the first date');
+      }
+      const clean = fieldsOf(rule);
       const deliverEmail = body.deliverEmail ?? cur.deliverEmail;
       const deliverInApp = body.deliverInApp ?? cur.deliverInApp;
       if (!deliverEmail && !deliverInApp)
@@ -307,20 +350,27 @@ export class ReportsSchedulesService {
         if (userIds.length + emails.length === 0)
           throw reportErrors.invalid('recipientUserIds', 'Add a recipient');
         const source = await this.sourceOfSchedule(tx, businessId, cur);
-        await this.recipientsOk(tx, businessId, ctx, source?.restricted ?? false, userIds, emails);
+        const recipientIds = await this.recipientsOk(
+          tx,
+          businessId,
+          source?.restricted ?? false,
+          userIds,
+          emails,
+        );
         await tx.reportScheduleRecipient.deleteMany({ where: { businessId, scheduleId: id } });
-        await this.setRecipients(tx, businessId, id, userIds, emails);
+        await this.setRecipients(tx, businessId, id, recipientIds, []);
       }
       const data = {
         ...(body.name ? { name: body.name.replace(/<[^>]*>/g, '').trim() } : {}),
         frequency,
         ...clean,
+        startsOn: asDate(clean.startsOn),
         runTime: asTime(rule.runTime),
         ...(body.datePreset ? { datePreset: body.datePreset } : {}),
         ...(body.formats ? { formats: body.formats } : {}),
         deliverEmail,
         deliverInApp,
-        nextRunAt: cur.active ? nextRun({ ...rule, ...clean }, cur.timezone) : null,
+        nextRunAt: cur.active ? await nextFree(tx, cur, { ...rule, ...clean }) : null,
       };
       await tx.reportSchedule.update({ where: { id }, data });
       // Audit Log Review 2, R03: each changed field's old and new value; recipients by name only.
@@ -349,24 +399,14 @@ export class ReportsSchedulesService {
     requireWrite(tenant);
     await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
+      requireCustom(tenant, cur.frequency);
       if (cur.active === active) return;
       await tx.reportSchedule.update({
         where: { id },
         data: {
           active,
           consecutiveFailures: active ? 0 : cur.consecutiveFailures,
-          nextRunAt: active
-            ? nextRun(
-                {
-                  frequency: ruleFrequency(cur.frequency),
-                  weekday: cur.weekday,
-                  dayOfMonth: cur.dayOfMonth,
-                  monthOfYear: cur.monthOfYear,
-                  runTime: hhmm(cur.runTime),
-                },
-                cur.timezone,
-              )
-            : null,
+          nextRunAt: active ? await nextFree(tx, cur, ruleOf(cur)) : null,
         },
       });
       await this.audit.logIn(
@@ -389,6 +429,7 @@ export class ReportsSchedulesService {
     requireWrite(tenant);
     const newId = await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
+      requireCustom(tenant, cur.frequency);
       const row = await tx.reportSchedule.create({
         data: {
           businessId,
@@ -399,6 +440,9 @@ export class ReportsSchedulesService {
           weekday: cur.weekday,
           dayOfMonth: cur.dayOfMonth,
           monthOfYear: cur.monthOfYear,
+          intervalCount: cur.intervalCount,
+          intervalUnit: cur.intervalUnit,
+          startsOn: cur.startsOn,
           runTime: cur.runTime,
           timezone: cur.timezone,
           datePreset: cur.datePreset,
@@ -439,7 +483,8 @@ export class ReportsSchedulesService {
   ): Promise<OkResponse> {
     requireWrite(tenant);
     await this.inFirm(businessId, async (tx) => {
-      await this.load(tx, businessId, tenant, userId, id);
+      const cur = await this.load(tx, businessId, tenant, userId, id);
+      requireCustom(tenant, cur.frequency);
       await tx.reportSchedule.update({
         where: { id },
         data: { deletedAt: new Date(), active: false, nextRunAt: null },
@@ -453,6 +498,136 @@ export class ReportsSchedulesService {
       );
     });
     return { ok: true };
+  }
+
+  /**
+   * Run history (Reports Review 3 row 02): the next run while the schedule is on, then every
+   * earlier one, newest first, with what became of each delivery.
+   */
+  async history(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    q: History,
+  ): Promise<ReportRunHistory> {
+    return this.inFirm(businessId, async (tx) => {
+      const s = await this.load(tx, businessId, tenant, userId, id);
+      const where = { businessId, scheduleId: id };
+      const [total, runs] = await Promise.all([
+        tx.reportRun.count({ where }),
+        tx.reportRun.findMany({
+          where,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+          include: { deliveries: { orderBy: { createdAt: 'asc' } } },
+        }),
+      ]);
+      const names = await memberNames(
+        tx,
+        businessId,
+        runs.flatMap((r) => [r.canceledByUserId, ...r.deliveries.map((d) => d.recipientUserId)]),
+      );
+      const person = (userId: string) => ({ userId, name: names.get(userId) ?? 'Former member' });
+      const items: ReportRunHistory['items'] = runs.map((r) => ({
+        runId: r.id,
+        scheduledFor: r.scheduledFor?.toISOString() ?? null,
+        status: r.status,
+        outcome: reportRunOutcome(
+          r.status,
+          r.deliveries.map((d) => d.status),
+        ),
+        createdAt: r.createdAt.toISOString(),
+        finishedAt: r.finishedAt?.toISOString() ?? null,
+        reason: reportRunReason(r.errorCode),
+        canceledBy: r.canceledByUserId ? person(r.canceledByUserId) : null,
+        formats: r.status === 'SUCCEEDED' ? runFiles(r).map((f) => f.format) : [],
+        deliveries: r.deliveries.map((d) => ({
+          recipient: person(d.recipientUserId),
+          channel: d.channel,
+          status: d.status,
+          at: (
+            d.deliveredAt ??
+            d.failedAt ??
+            d.canceledAt ??
+            d.sentAt ??
+            d.createdAt
+          ).toISOString(),
+          reason: d.status === 'FAILED' ? reportRunReason(d.errorCode) : null,
+        })),
+        canCancel: false,
+      }));
+      if (q.page === 1 && s.active && s.nextRunAt)
+        items.unshift({
+          runId: null,
+          scheduledFor: s.nextRunAt.toISOString(),
+          status: 'QUEUED',
+          outcome: 'QUEUED',
+          createdAt: null,
+          finishedAt: null,
+          reason: null,
+          canceledBy: null,
+          formats: [],
+          deliveries: [],
+          canCancel: canWrite(tenant),
+        });
+      return { items, total, page: q.page, pageSize: q.pageSize };
+    });
+  }
+
+  /**
+   * Cancel one run that has not started (Reports Review 3 row 03): it is kept in the history as
+   * canceled, and the schedule goes on with the run after it. The schedule row is changed only
+   * while that time is still its next one, so a run the job just took is never canceled.
+   */
+  async cancelRun(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Cancel,
+  ): Promise<ReportScheduleDetail> {
+    requireWrite(tenant);
+    await this.inFirm(businessId, async (tx) => {
+      const s = await this.load(tx, businessId, tenant, userId, id);
+      const at = new Date(body.scheduledFor);
+      const now = new Date();
+      if (!s.active || s.nextRunAt?.getTime() !== at.getTime()) throw reportErrors.runNotPending();
+      const next = await nextFree(tx, s, ruleOf(s), at > now ? at : now);
+      const { count } = await tx.reportSchedule.updateMany({
+        where: { businessId, id, active: true, deletedAt: null, nextRunAt: at },
+        data: { nextRunAt: next },
+      });
+      if (count !== 1) throw reportErrors.runNotPending();
+      const run = await tx.reportRun.create({
+        data: {
+          businessId,
+          definitionId: s.definitionId,
+          systemKey: s.systemKey,
+          scheduleId: id,
+          kind: 'SCHEDULED',
+          status: 'CANCELED',
+          scheduledFor: at,
+          requestedByUserId: s.ownerUserId,
+          format: s.formats[0] ?? null,
+          definitionSnapshot: { title: reportNameOf(s) },
+          sensitive: true,
+          finishedAt: now,
+          canceledAt: now,
+          canceledByUserId: userId,
+        },
+        select: { id: true },
+      });
+      await this.audit.logIn(
+        tx,
+        'report_schedule.run_canceled',
+        { type: ENTITY, id },
+        { runId: run.id, scheduledFor: at.toISOString() },
+        { businessId, actorUserId: userId },
+      );
+    });
+    return this.get(businessId, tenant, userId, id);
   }
 
   /** Run Now: a new snapshot with the current definition and data; the schedule's own timing is unchanged. */
@@ -475,8 +650,13 @@ export class ReportsSchedulesService {
       userId,
       { target, date: { rule: 'ROLLING', preset: cur.datePreset as never } } as never,
       undefined,
-      // The schedule's first format (IP-F23: CSV, Excel and PDF are all made now).
-      { kind: 'SCHEDULED', scheduleId: id, format: cur.formats[0] ?? 'CSV' },
+      // Every format of the schedule (IP-F23: CSV, Excel and PDF are all made now).
+      {
+        kind: 'SCHEDULED',
+        scheduleId: id,
+        format: cur.formats[0] ?? 'CSV',
+        moreFormats: cur.formats.slice(1),
+      },
     );
     await this.inFirm(businessId, (tx) =>
       tx.reportSchedule.update({
@@ -506,31 +686,84 @@ export class ReportsSchedulesService {
   }
 
   /**
-   * Recipients must be members of the firm and allowed to see the report's data: a restricted
-   * source (money, team data) goes only to Owner, Admin or a role with Manage on Reports. Outside
-   * addresses are refused: there is no approved-recipient list, so a schedule cannot disclose
-   * client data outside the firm.
+   * Who may receive a report on this source, by the rule `recipientsOk` applies on save (Reports
+   * Review 3 row 05): the picker disables the others with the reason. Members who joined only, so
+   * an open invite's person is never named.
+   */
+  async recipients(
+    businessId: string,
+    tenant: TenantContext,
+    dataSource: string,
+  ): Promise<ReportRecipientList> {
+    requireWrite(tenant);
+    const source = sourceOf(dataSource);
+    if (!source) throw notFound();
+    const restricted = source.restricted ?? false;
+    const members = await this.inFirm(businessId, (tx) =>
+      tx.membership.findMany({
+        where: { businessId, joinedAt: { not: null } },
+        select: { userId: true, role: true, status: true, user: { select: { name: true } } },
+      }),
+    );
+    return {
+      restricted,
+      items: members
+        .map((m) => ({
+          userId: m.userId,
+          name: m.user.name,
+          reason: recipientProblem(m, restricted),
+        }))
+        .sort(
+          (a, b) =>
+            Number(a.reason !== null) - Number(b.reason !== null) || a.name.localeCompare(b.name),
+        ),
+    };
+  }
+
+  /**
+   * Recipients must be active members of the firm and allowed to see the report's data: a
+   * restricted source (money, team data) goes only to an Owner or Admin. A typed address counts
+   * only as the member who signs in with it, under the same rule; any other is refused: there is
+   * no approved-recipient list, so a schedule cannot disclose client data outside the firm.
+   * Answers the members' ids.
    */
   private async recipientsOk(
     tx: TxClient,
     businessId: string,
-    ctx: Ctx,
     restricted: boolean,
     userIds: string[],
     emails: string[],
-  ) {
-    if (emails.length > 0)
-      throw reportErrors.recipientNotAllowed('Reports go only to people in your firm.');
-    if (userIds.length === 0) return;
-    const members = await tx.membership.findMany({
-      where: { businessId, userId: { in: [...new Set(userIds)] }, joinedAt: { not: null } },
-      select: { userId: true, role: true },
-    });
-    if (members.length !== new Set(userIds).size) throw reportErrors.notAMember();
-    if (restricted && members.some((m) => m.role !== 'OWNER' && m.role !== 'ADMIN')) {
-      throw reportErrors.recipientNotAllowed('That person may not see this report’s data.');
+  ): Promise<string[]> {
+    const ids = new Set(userIds);
+    const typed = new Set(emails.map((e) => e.toLowerCase()));
+    if (typed.size > 0) {
+      const found = await tx.membership.findMany({
+        where: {
+          businessId,
+          joinedAt: { not: null },
+          user: { email: { in: [...typed], mode: 'insensitive' } },
+        },
+        select: { userId: true, user: { select: { email: true } } },
+      });
+      for (const m of found) {
+        ids.add(m.userId);
+        typed.delete(m.user.email.toLowerCase());
+      }
+      if (typed.size > 0)
+        throw reportErrors.recipientNotAllowed('Reports go only to people in your firm.');
     }
-    void ctx;
+    if (ids.size === 0) return [];
+    const members = await tx.membership.findMany({
+      where: { businessId, userId: { in: [...ids] }, joinedAt: { not: null } },
+      select: { userId: true, role: true, status: true },
+    });
+    if (members.length !== ids.size) throw reportErrors.notAMember();
+    const problems = members.map((m) => recipientProblem(m, restricted));
+    if (problems.includes('NOT_ACTIVE'))
+      throw reportErrors.recipientNotAllowed('That person’s account is not active.');
+    if (problems.includes('DATA_NOT_ALLOWED'))
+      throw reportErrors.recipientNotAllowed('That person may not see this report’s data.');
+    return [...ids];
   }
 
   private async setRecipients(
@@ -554,13 +787,7 @@ export class ReportsSchedulesService {
 
   /** A schedule's one-line words. */
   describe(s: ScheduleShape): string {
-    return describeSchedule({
-      frequency: ruleFrequency(s.frequency),
-      weekday: s.weekday,
-      dayOfMonth: s.dayOfMonth,
-      monthOfYear: s.monthOfYear,
-      runTime: hhmm(s.runTime),
-    });
+    return describeSchedule(ruleOf(s));
   }
 
   isUnique(e: unknown): boolean {

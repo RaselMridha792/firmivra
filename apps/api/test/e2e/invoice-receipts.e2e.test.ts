@@ -132,6 +132,17 @@ describe('receipts (IP-F12)', () => {
     await autoReceipts(false);
   });
 
+  it('R10: a firm that never saved its payment settings sends the receipt', async () => {
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.paymentSettings.deleteMany({ where: { businessId: t.ids.firmA } }),
+    );
+    const invoiceId = await open();
+    const paid = Invoice.parse(expectOk(await record(invoiceId)).body);
+    expect(paid.offlinePayments[0]?.receiptSentAt).not.toBeNull();
+    expect(await sent(invoiceId)).toEqual({ receipts: 1, firmTold: true });
+    await autoReceipts(false);
+  });
+
   it('a Stripe payment: Automatic Receipts decides, and a retried webhook sends one', async () => {
     const receipts = t.app.get(InvoiceReceipts);
     const stripePaid = async () => {

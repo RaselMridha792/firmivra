@@ -40,6 +40,10 @@ const FIRM: Record<NotificationTargetKind, ((clientId: string) => string) | stri
   client: (c) => `/clients/${c}`,
   // Integrations Review 3 (R07): the firm's My requests, where the request shows its status.
   integration_request: '/integrations/requests',
+  // By its own id (below): the run itself.
+  report_run: null,
+  // By its own id (below): the deadline itself.
+  compliance_deadline: null,
 };
 
 /** Portal pages, by kind, after `/{firmSlug}`. */
@@ -77,6 +81,10 @@ const PORTAL: Record<NotificationTargetKind, string | null> = {
   client: null,
   // Integrations Review 3: a firm's request to Firmivra is the firm's business.
   integration_request: null,
+  // Reports Review 3: the firm's own report.
+  report_run: null,
+  // The portal has no page for one deadline: its reminder opens the client's home.
+  compliance_deadline: '/home',
 };
 
 /**
@@ -132,8 +140,12 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
   if (kind === 'advisory_plan') return `/business-advisory/plans/${id}/edit/review`;
   // T-D15: a series that failed to make a task opens its overview.
   if (kind === 'task_series') return `/tasks/recurring/${id}`;
+  // Reports Review 3 row 02: a scheduled report opens that run's page.
+  if (kind === 'report_run') return `/reports/runs/${id}`;
   // FS-R31: a completed signature request opens that request's detail page.
   if (kind === 'esign_request') return `/firm-sign/requests/${id}`;
+  // Compliance Review 3: a deadline's reminder opens the deadline (its page checks access again).
+  if (kind === 'compliance_deadline') return `/compliance/${id}`;
   const page = FIRM[kind];
   if (typeof page !== 'function') return page;
   return clientId ? page(clientId) : null;

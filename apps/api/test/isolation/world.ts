@@ -52,6 +52,8 @@ export interface BodyContext {
 export interface RecordCase {
   /** Each record param of the path (every param but firmSlug and the fixed ones), and its record. */
   params: Record<string, string>;
+  /** The query string of a GET that needs one; it names no record. */
+  query?: Record<string, string>;
   /**
    * A body that passes validation, so the record lookup is what answers. `own` is the acting
    * firm's, so on firm Q's requests only firm P's records can be the reason for a 404.

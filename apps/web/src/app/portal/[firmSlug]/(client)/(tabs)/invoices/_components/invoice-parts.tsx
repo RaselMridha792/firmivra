@@ -40,8 +40,11 @@ export const day = (date: string) =>
     year: 'numeric',
   });
 
+/** An invoice in the portal, or behind an email's link (R10), which leaves its service out. */
+export type ShownInvoice = Omit<MyInvoice, 'service'>;
+
 /** Some of an open invoice is paid and some is still due. */
-export const partlyPaid = (invoice: MyInvoice) =>
+export const partlyPaid = (invoice: ShownInvoice) =>
   (invoice.status === 'PENDING' || invoice.status === 'DUE_SOON') &&
   invoice.balanceDueCents > 0 &&
   invoice.balanceDueCents < invoice.totalCents;
@@ -52,7 +55,7 @@ export const partlyPaid = (invoice: MyInvoice) =>
  * `myInvoiceShownStatus`), so this page and the firm's Invoices say the same; a part payment
  * shows beside it, as a payment state of its own.
  */
-export function InvoiceStatus({ invoice }: { invoice: MyInvoice }) {
+export function InvoiceStatus({ invoice }: { invoice: ShownInvoice }) {
   if (invoice.paymentProcessing) return <Badge tone="info">Processing</Badge>;
   const shown = myInvoiceShownStatus(invoice);
   return (
@@ -80,8 +83,8 @@ export function usePay(slug: string) {
  * to Stripe. Returns the start function and the dialog to render.
  */
 function usePayStep(pay: ReturnType<typeof usePay>) {
-  const [asking, setAsking] = useState<MyInvoice | null>(null);
-  const start = (invoice: MyInvoice) =>
+  const [asking, setAsking] = useState<ShownInvoice | null>(null);
+  const start = (invoice: ShownInvoice) =>
     invoice.tipOffered ? setAsking(invoice) : pay.mutate({ id: invoice.id });
   const dialog = asking ? (
     <TipDialog
@@ -101,7 +104,7 @@ export function PayButton({
   invoice,
   pay,
 }: {
-  invoice: MyInvoice;
+  invoice: ShownInvoice;
   pay: ReturnType<typeof usePay>;
 }) {
   const step = usePayStep(pay);

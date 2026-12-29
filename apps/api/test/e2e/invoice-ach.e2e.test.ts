@@ -11,6 +11,7 @@ import { testDatabaseUrls } from '@firmivra/db/testing';
 import { AcceptedPayments, MyInvoiceDetail } from '@firmivra/types';
 import { InvoiceJobs } from '../../src/payments/invoices/invoice-jobs.js';
 import { chargeOf, FakeStripeGateway } from '../../src/payments/stripe/fake-stripe.js';
+import { jsonWithoutIds } from '../without-ids.js';
 import { codeOf, expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
 import { deliverEvent, stripeEvent } from './stripe-events.js';
 
@@ -251,7 +252,7 @@ describe('part 2: after a bank payment', () => {
       id: payment.id,
       method: 'ACH',
     });
-    expect(JSON.stringify(mine)).not.toContain('1357');
+    expect(jsonWithoutIds(mine)).not.toContain('1357');
     expect(JSON.stringify(mine)).not.toContain('us_bank_account');
     // Both sides: the client's login and the firm's members each get the bell item.
     expect((await bell(invoiceId, 'payment.failed')).length).toBeGreaterThanOrEqual(2);

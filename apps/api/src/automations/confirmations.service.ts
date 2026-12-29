@@ -1,18 +1,19 @@
+import { createHash } from 'node:crypto';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma, TxClient } from '@firmivra/db';
 import {
   type AutomationConfirmationList,
   type AutomationEventConfirmation,
   type ConfirmAutomationEventRequest,
-  isGridFirmRole,
   type PermissionModule,
-  roleCan,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { providerName } from './audit-events.js';
-import { autoErrors } from './automations.common.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
+import { isUniqueViolation } from '../workspaces/common.js';
+import { autoErrors, memberCan } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { eventOf } from './catalog.js';
 
@@ -59,7 +60,7 @@ const viewOf = (r: Row): AutomationEventConfirmation => ({
   eventLabel: eventOf(r.eventCode)?.label ?? r.eventCode,
   recordKind: r.recordKind,
   recordId: r.recordId,
-  occurrence: r.occurrenceKey.slice(`${r.eventCode}:${r.recordId}:`.length),
+  occurrence: r.occurrenceKey.slice(`${r.eventCode}:${r.recordId}:`.length).split('#')[0]!,
   client: r.client,
   confirmedBy: { userId: r.confirmedBy.userId, name: r.confirmedBy.user.name },
   confirmedAt: r.confirmedAt.toISOString(),
@@ -118,6 +119,7 @@ export class ConfirmationsService {
   constructor(
     private readonly read: AutomationsReadService,
     private readonly audit: AuditService,
+    private readonly grants: PermissionGrantsService,
   ) {}
 
   confirm(
@@ -135,17 +137,24 @@ export class ConfirmationsService {
       if (event.recordKind === 'client' && !body.reference)
         throw autoErrors.invalid('reference', 'Enter the event’s name');
       // Who may: an Owner or Admin, or a member with the source module's manage right.
-      const role = ctx.actor.role === 'STAFF' ? tenantRole(tenant) : ctx.actor.role;
       const module = PERMISSION_MODULE[event.module];
       const allowed =
         ctx.perms.admin ||
         (module !== undefined &&
-          isGridFirmRole(role as never) &&
-          roleCan(role as never, module, 'MANAGE'));
+          tenant.kind === 'staff' &&
+          (await memberCan(this.grants, tenant, userId, module, 'MANAGE')));
       if (!allowed) throw autoErrors.forbidden();
       // Another firm's record or document is 404 before anything else; then the switch; then
       // the evidence must be the record's client's.
       const clientId = await clientOfRecord(tx, businessId, event.recordKind, body.recordId);
+      // The legacy Staff role reaches only its assigned clients, as in the list below.
+      if (
+        tenant.kind === 'staff' &&
+        tenant.role === 'STAFF' &&
+        (await tx.client.count({ where: { businessId, id: clientId, assignedUserId: userId } })) ===
+          0
+      )
+        throw notFound();
       const evidence = body.evidenceDocumentId
         ? await tx.document.findFirst({
             where: { businessId, id: body.evidenceDocumentId, trashedAt: null, archivedAt: null },
@@ -155,13 +164,22 @@ export class ConfirmationsService {
       if (body.evidenceDocumentId && !evidence) throw notFound();
       if (!ctx.settings.manualConfirmationEnabled) throw autoErrors.manualConfirmationOff();
       if (evidence && evidence.clientId !== clientId) throw notFound();
-      const occurrenceKey = `${event.code}:${body.recordId}:${body.occurrence}`;
-      const known = await tx.automationEventConfirmation.findFirst({
-        where: { businessId, occurrenceKey },
-        select: { id: true },
-      });
+      let occurrenceKey = `${event.code}:${body.recordId}:${body.occurrence}`;
+      const find = () =>
+        tx.automationEventConfirmation.findFirst({
+          where: { businessId, occurrenceKey },
+          select: { reference: true },
+        });
+      let known = await find();
+      // Two custom events of one client on the same day are told apart by their names: the second
+      // one's key also carries its name (hashed, after a '#', which an occurrence never holds).
+      const name = body.reference?.toLowerCase();
+      if (known && event.recordKind === 'client' && known.reference?.toLowerCase() !== name) {
+        occurrenceKey += `#${createHash('sha256').update(name!).digest('hex').slice(0, 16)}`;
+        known = await find();
+      }
       if (known) throw autoErrors.alreadyConfirmed();
-      const row = await tx.automationEventConfirmation.create({
+      const saved = tx.automationEventConfirmation.create({
         data: {
           businessId,
           sourceModule: event.module,
@@ -176,6 +194,10 @@ export class ConfirmationsService {
           evidenceDocumentId: body.evidenceDocumentId ?? null,
         },
         select: confirmationSelect,
+      });
+      // Two people (or a double click) at the same moment: one row, and the other is told so.
+      const row = await saved.catch((error: unknown) => {
+        throw isUniqueViolation(error) ? autoErrors.alreadyConfirmed() : error;
       });
       // The reference and note may name the outcome; the audit keeps ids and facts only.
       await this.audit.logIn(
@@ -247,6 +269,3 @@ export async function attachProviderEvidence(
   });
   return count === 1;
 }
-
-/** The member's own role in the firm (the grid roles have a module manage right). */
-const tenantRole = (tenant: TenantContext) => (tenant.kind === 'staff' ? tenant.role : 'STAFF');

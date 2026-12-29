@@ -30,6 +30,7 @@ import {
   BookkeepingReconciliationId,
   BookkeepingReconciliationList,
   BookkeepingReopenRequest,
+  SendBookkeepingPeriodBackRequest,
   BookkeepingReportId,
   BookkeepingReportPage,
   BookkeepingReportRow,
@@ -48,6 +49,7 @@ import {
   DeliverBookkeepingReportRequest,
   LogBookkeepingActivityRequest,
   SaveBookkeepingSettingsRequest,
+  SaveBookkeepingCustomDefinitionRequest,
   UpdateBookkeepingAccountRequest,
   UpdateBookkeepingClientRequest,
   UpdateBookkeepingCloseItemRequest,
@@ -85,6 +87,13 @@ import {
   ClearBookkeepingReconciliationItemsRequest,
 } from './reconciliation-items.js';
 import { BookkeepingStatementRead } from './statement-read.js';
+import {
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  BookkeepingAdjustmentId,
+  BookkeepingEvidenceId,
+  BookkeepingReportDraft,
+} from './report-draft.js';
 
 const BASE = '/business/bookkeeping';
 const client = (id: string) => `${BASE}/clients/${parseInput(BookkeepingClientId, id)}`;
@@ -377,8 +386,15 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(BookkeepingPeriod, `${period(periodId)}/start`, post({})),
     markPeriodReady: async (periodId: string): Promise<BookkeepingPeriod> =>
       request(BookkeepingPeriod, `${period(periodId)}/ready`, post({})),
-    sendPeriodBack: async (periodId: string): Promise<BookkeepingPeriod> =>
-      request(BookkeepingPeriod, `${period(periodId)}/send-back`, post({})),
+    sendPeriodBack: async (
+      periodId: string,
+      body: SendBookkeepingPeriodBackRequest,
+    ): Promise<BookkeepingPeriod> =>
+      request(
+        BookkeepingPeriod,
+        `${period(periodId)}/send-back`,
+        post(parseInput(SendBookkeepingPeriodBackRequest, body)),
+      ),
     approvePeriod: async (periodId: string): Promise<BookkeepingPeriod> =>
       request(BookkeepingPeriod, `${period(periodId)}/approve`, post({})),
     closePeriod: async (periodId: string): Promise<BookkeepingPeriod> =>
@@ -501,6 +517,59 @@ export function createBookkeepingClient(request: ApiRequest) {
     /** BK-RPT: the figures generating would store, from the ledger for the report's period. */
     reportPreview: async (reportId: string): Promise<BookkeepingReportPreview> =>
       request(BookkeepingReportPreview, `${report(reportId)}/preview`),
+    /** Review 3 (Flow-N1/N10): the report's draft, worked out again on every read. */
+    reportDraft: async (reportId: string): Promise<BookkeepingReportDraft> =>
+      request(BookkeepingReportDraft, `${report(reportId)}/draft`),
+    /** Flow-N10: a balanced adjustment on the draft (never on the ledger or the period). */
+    addReportAdjustment: async (
+      reportId: string,
+      body: AddBookkeepingAdjustmentRequest,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/adjustments`,
+        post(parseInput(AddBookkeepingAdjustmentRequest, body)),
+      ),
+    voidReportAdjustment: async (
+      reportId: string,
+      adjustmentId: string,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/adjustments/${parseInput(BookkeepingAdjustmentId, adjustmentId)}/void`,
+        post({}),
+      ),
+    /** Flow-N1: one of the client's documents attached to the report as evidence. */
+    addReportEvidence: async (
+      reportId: string,
+      body: AddBookkeepingEvidenceRequest,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/evidence`,
+        post(parseInput(AddBookkeepingEvidenceRequest, body)),
+      ),
+    removeReportEvidence: async (
+      reportId: string,
+      evidenceId: string,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/evidence/${parseInput(BookkeepingEvidenceId, evidenceId)}`,
+        { method: 'DELETE' },
+      ),
+    /**
+     * Review 3 (Flow-N11): a Custom report's title, sections, filters and notes; answers the
+     * preview from the saved definition.
+     */
+    saveReportDefinition: async (
+      reportId: string,
+      body: SaveBookkeepingCustomDefinitionRequest,
+    ): Promise<BookkeepingReportPreview> =>
+      request(BookkeepingReportPreview, `${report(reportId)}/definition`, {
+        method: 'PUT',
+        body: parseInput(SaveBookkeepingCustomDefinitionRequest, body),
+      }),
     /** BK-RPT: a new immutable version of the report's figures. 409 REPORT_NOT_SUPPORTED, NO_PERIOD. */
     generateReport: async (reportId: string): Promise<BookkeepingReportVersionRow> =>
       request(BookkeepingReportVersionRow, `${report(reportId)}/generate`, {
@@ -526,7 +595,7 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(BookkeepingReportRow, `${report(reportId)}/submit-review`, post({})),
     sendReportBack: async (
       reportId: string,
-      body: BookkeepingSendBackRequest = {},
+      body: BookkeepingSendBackRequest,
     ): Promise<BookkeepingReportRow> =>
       request(
         BookkeepingReportRow,

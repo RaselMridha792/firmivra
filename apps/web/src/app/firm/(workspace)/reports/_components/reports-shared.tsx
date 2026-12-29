@@ -12,6 +12,27 @@ import {
   type Icon,
 } from '@phosphor-icons/react';
 import { type KeyboardEvent, useId, useRef, useState } from 'react';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
+import { dateTimeText, formatCell, moneyWhole } from './report-words';
+
+export {
+  COMPARE,
+  PRESETS,
+  dayText,
+  formatCell,
+  money,
+  moneyWhole,
+  rangeText,
+} from './report-words';
+
+/**
+ * Reports' times in the firm's zone, as a schedule is set in, never the viewer's own: a report
+ * scheduled for 7:40 AM shows 7:40 AM to everyone in the firm.
+ */
+export function useReportTime(): (iso: string) => string {
+  const timeZone = useFirmTimeZone();
+  return (iso: string) => dateTimeText(iso, timeZone);
+}
 
 /** Every query of the Reports module starts here: a change in one view refreshes the others. */
 export const RP_KEY = ['reports'] as const;
@@ -40,55 +61,6 @@ export function CategoryTile({ category, size = 'md' }: { category: string; size
   );
 }
 
-export const PRESETS = [
-  { value: 'today', label: 'Today' },
-  { value: 'last_7_days', label: 'Last 7 Days' },
-  { value: 'last_30_days', label: 'Last 30 Days' },
-  { value: 'this_month', label: 'This Month' },
-  { value: 'last_month', label: 'Last Month' },
-  { value: 'this_quarter', label: 'This Quarter' },
-  { value: 'last_quarter', label: 'Last Quarter' },
-  { value: 'this_year', label: 'This Year' },
-  { value: 'last_year', label: 'Last Year' },
-] as const;
-export const COMPARE = [
-  { value: 'NONE', label: 'No Comparison' },
-  { value: 'PREVIOUS_PERIOD', label: 'Previous Period' },
-  { value: 'SAME_PERIOD_LAST_YEAR', label: 'Same Period Last Year' },
-] as const;
-
-export const dayText = (d: string) =>
-  new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-export const rangeText = (r: { from: string; to: string }) =>
-  `${dayText(r.from)} – ${dayText(r.to)}`;
-export const dateTimeText = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-
-export const money = (cents: number) =>
-  `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-export const moneyWhole = (cents: number) =>
-  `${cents < 0 ? '-' : ''}$${Math.round(Math.abs(cents) / 100).toLocaleString('en-US')}`;
-
-/** A value as its field type shows it: money in cents, a percent, a day, a number or text. */
-export function formatCell(v: string | number | boolean | null | undefined, type: string): string {
-  if (v === null || v === undefined || v === '') return '—';
-  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
-  if (type === 'MONEY' && typeof v === 'number') return money(v);
-  if (type === 'PERCENT' && typeof v === 'number') return `${v}%`;
-  if (type === 'DATE' && typeof v === 'string') return dayText(v.slice(0, 10));
-  if (typeof v === 'number') return v.toLocaleString('en-US');
-  return v;
-}
 export const kpiValue = (k: ReportKpi) =>
   k.value === null
     ? 'N/A'
@@ -212,7 +184,7 @@ export function BarChart({
               onMouseLeave={() => setTip((t) => (t === i ? null : t))}
               onClick={() => setTip(i)}
               onKeyDown={(e) => keys(e, i)}
-              className={`relative flex h-full flex-1 cursor-default items-end justify-center gap-0.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-focus ${tip === i ? 'bg-canvas/60' : ''}`}
+              className={`relative flex h-full min-w-0 flex-1 cursor-default items-end justify-center gap-0.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-focus ${tip === i ? 'bg-canvas/60' : ''}`}
               data-testid="chart-point"
             >
               {kind === 'BAR'
@@ -290,9 +262,12 @@ export const RP_ERRORS: Record<string, string> = {
   EXPORT_NOT_ALLOWED: 'Your role cannot export reports.',
   NOT_THE_OWNER: 'Only the owner can change this report.',
   REPORT_ARCHIVED: 'Restore the report before changing it.',
-  RECIPIENT_NOT_ALLOWED: 'A recipient may not receive this report.',
+  RECIPIENT_NOT_ALLOWED:
+    'Someone in Send to cannot receive this report. Check that each address is an active member of your firm who can see its data.',
   NOT_A_MEMBER: 'That person is not on your team.',
   RUN_NOT_READY: 'The file is not ready yet.',
+  RUN_NOT_PENDING:
+    'That run already started or is no longer the next one, so it was not canceled. The history below is up to date.',
   FORBIDDEN: 'Your role cannot do this.',
 };
 /** An export's own refusals (IP-F23): never "check the highlighted fields", as it has none. */
@@ -324,6 +299,14 @@ export function ringOf(chart: ReportChart): {
     value: Math.round((chart.series[0]?.values[i] ?? 0) / div),
     tone: TONES[i % TONES.length]!,
   }));
-  const total = segments.reduce((n, x) => n + x.value, 0);
-  return { segments, center: `${chart.money ? '$' : ''}${total.toLocaleString('en-US')}` };
+  // The exact total, rounded once, so the middle agrees with the card beside it.
+  const total = chart.labels.reduce((n, _, i) => n + (chart.series[0]?.values[i] ?? 0), 0);
+  return { segments, center: chart.money ? moneyWhole(total) : total.toLocaleString('en-US') };
 }
+
+/** R03: where a category's outside service is connected. Accounting software is, client by client. */
+export const CONNECT: Record<string, { href: string; label: string }> = {
+  BOOKKEEPING: { href: '/bookkeeping', label: 'Go to Bookkeeping' },
+};
+export const connectOf = (category: string) =>
+  CONNECT[category] ?? { href: '/integrations', label: 'Connect in Integrations' };

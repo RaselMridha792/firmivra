@@ -25,16 +25,18 @@ export function StatusPill({
   status,
   reason,
   clientId,
+  engagementId,
 }: {
   status: BookkeepingStatus;
   reason?: string | null;
-  /** Bookkeeping Review 3: with it, Missing Documents opens the client's open document requests. */
+  /** Bookkeeping Review 3: with both, Missing Documents opens the open requests it counts. */
   clientId?: string;
+  engagementId?: string;
 }) {
-  if (status === 'MISSING_DOCUMENTS' && clientId)
+  if (status === 'MISSING_DOCUMENTS' && clientId && engagementId)
     return (
       <OriginLink
-        href={`/clients/${clientId}/documents?requests=open#document-requests`}
+        href={`/clients/${clientId}/documents?requests=open&serviceId=${engagementId}#document-requests`}
         title={reason ?? undefined}
         aria-label="Missing Documents: open the pending document requests"
         data-testid="missing-documents-link"
@@ -197,6 +199,8 @@ export const BK_ERRORS: Record<string, string> = {
   NOT_CONNECTED: 'No accounting software is connected for this client.',
   PROVIDER_SETUP_PENDING:
     "This client's accounting software is not set up in Firmivra yet. Integrations shows who acts next.",
+  NOT_ADJUSTABLE:
+    "This report's figures can't be adjusted in the draft. A P&L from entered figures changes on its period.",
   CONNECTION_EXISTS: 'This client is already connected to that software.',
   COMPANY_ALREADY_CONNECTED: 'That company is connected to another client.',
   DUPLICATE: 'That already exists.',
@@ -211,7 +215,8 @@ export const BK_ERRORS: Record<string, string> = {
   // Review 3 (Flow-N4).
   REVIEWER_IS_PREPARER: 'Choose a reviewer other than the person who prepared it.',
   // BK-RPT.
-  REPORT_NOT_SUPPORTED: 'Figures for this report type are not worked out yet.',
+  REPORT_NOT_SUPPORTED:
+    'Set up this custom report first: choose its sections and filters in Edit Custom Report.',
   NO_PERIOD: 'Set the bookkeeping period this report covers first.',
   // Review 2 (RP03).
   PNL_SOURCE_NOT_SET:

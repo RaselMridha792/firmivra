@@ -65,6 +65,8 @@ test('N13: the client summary’s Missing documents card opens the open requests
   const card = page.getByTestId('summary-documents');
   // The card is a link once the summary has loaded.
   await expect(card).toHaveAttribute('href', /\/documents\?requests=open/, { timeout: 60_000 });
+  // The missing items by name, not only their number.
+  await expect(card).toContainText(/[a-z]{3}.*(, | and )/i);
   await card.click();
   // The card adds its own way back (from=) to the scoped list.
   await expect(page).toHaveURL(/\/documents\?requests=open(&from=[^#]+)?#document-requests$/);

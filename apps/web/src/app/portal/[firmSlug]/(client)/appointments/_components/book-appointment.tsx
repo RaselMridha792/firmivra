@@ -220,6 +220,9 @@ function Booking({
             className={`rounded-card border p-4 text-left ${type?.id === item.id ? 'border-firm-primary bg-folder-surface' : 'border-border bg-surface hover:bg-canvas'}`}
           >
             <span className="block font-semibold text-heading">{item.name}</span>
+            {item.serviceName && item.serviceName !== item.name ? (
+              <span className="block text-sm text-text">{item.serviceName}</span>
+            ) : null}
             <span className="block text-sm text-muted">
               {item.durationMinutes} minutes · {LOCATION_LABELS[item.locationKind]}
             </span>

@@ -186,6 +186,26 @@ export function planError(e: unknown): string {
   return errorMessage(e, TP_ERRORS);
 }
 
+const TASK_FIELDS: Record<string, string> = {
+  title: 'Task',
+  assignedUserId: 'Owner',
+  dueOn: 'Due date',
+};
+
+/**
+ * A refused Add Implementation Task. The dialog highlights no field, so a VALIDATION_FAILED names
+ * each field with the API's own message instead of "Check the highlighted fields."
+ */
+export function taskError(e: unknown): string {
+  if (!(e instanceof ApiRequestError) || e.code !== 'VALIDATION_FAILED') return planError(e);
+  const lines = e.details?.length
+    ? e.details.map(({ path, message }) =>
+        TASK_FIELDS[path] ? `${TASK_FIELDS[path]}: ${message}` : message,
+      )
+    : [e.message];
+  return lines.map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(' ');
+}
+
 /** The note for the client is at most this long, wherever it is written. */
 export const CLIENT_NOTE_MAX = 2000;
 

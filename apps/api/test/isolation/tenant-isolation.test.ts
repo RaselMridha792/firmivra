@@ -137,6 +137,12 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
     value: 'quickbooks',
     routes: /\/business\/integrations\/providers\/:provider(\/connect|\/companies)?$/,
   },
+  // Each saved report record has version 1 (cases/report-builder.ts).
+  {
+    param: 'version',
+    value: '1',
+    routes: /\/business\/reports\/saved\/:id\/versions\/:version(\/restore)?$/,
+  },
   // Each tax plan record has a version 1 (cases/tax-planning.ts).
   {
     param: 'version',
@@ -236,6 +242,7 @@ async function call(route: ApiRoute, path: string, actor: Actor, body?: object):
   const method = route.method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete';
   let req = request(app.getHttpServer())
     [method](path)
+    .query(CASES[keyOf(route)]?.query ?? {})
     .set('authorization', `Bearer ${await tokenFor(actor.who, actor.pool)}`);
   if (actor.firmId) req = req.set('x-business-id', actor.firmId);
   return route.method === 'GET' || route.method === 'DELETE' ? req : req.send(body ?? {});

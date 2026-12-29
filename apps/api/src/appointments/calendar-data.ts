@@ -42,6 +42,33 @@ const memberRef = (m: { userId: string; user: { name: string } }): MemberRef => 
   name: m.user.name,
 });
 
+/**
+ * Client Portal Review 3 R16: the types clients can book online. Open to client booking, not
+ * archived, and for no service or for one that is active now.
+ */
+export const CLIENT_BOOKABLE = {
+  clientBookable: true,
+  archivedAt: null,
+  OR: [{ serviceId: null }, { service: { is: { status: 'ACTIVE', archivedAt: null } } }],
+} satisfies Prisma.AppointmentTypeWhereInput;
+
+/** What `serviceInactive` and `openToClients` read of a type's service. */
+export const TYPE_SERVICE_SELECT = {
+  select: { status: true, archivedAt: true },
+} satisfies Prisma.ServiceDefaultArgs;
+
+/** R16: the type is for a service that is not active now. */
+export const serviceInactive = (
+  service: { status: string; archivedAt: Date | null } | null,
+): boolean => service !== null && (service.status !== 'ACTIVE' || service.archivedAt !== null);
+
+/** `CLIENT_BOOKABLE` for a type already read. */
+export const openToClients = (t: {
+  clientBookable: boolean;
+  archivedAt: Date | null;
+  service: { status: string; archivedAt: Date | null } | null;
+}): boolean => t.clientBookable && t.archivedAt === null && !serviceInactive(t.service);
+
 /** The firm's active members, by name. */
 export async function activeMembers(tx: TxClient, businessId: string): Promise<MemberRef[]> {
   const rows = await tx.membership.findMany({
@@ -51,6 +78,27 @@ export async function activeMembers(tx: TxClient, businessId: string): Promise<M
   return rows
     .map(memberRef)
     .sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId));
+}
+
+/**
+ * Client Portal Review 3 R16: who a client can book for a type: its chosen staff who are still
+ * active, or every active member when none was ever chosen. Chosen staff who all left the firm
+ * leave no one. An appointment without a type may go to any active member.
+ */
+export async function bookableMembers(
+  tx: TxClient,
+  businessId: string,
+  typeId: string | null,
+): Promise<MemberRef[]> {
+  const members = await activeMembers(tx, businessId);
+  if (!typeId) return members;
+  const chosen = await tx.appointmentTypeStaff.findMany({
+    where: { businessId, appointmentTypeId: typeId },
+    select: { userId: true },
+  });
+  if (chosen.length === 0) return members;
+  const ids = new Set(chosen.map((c) => c.userId));
+  return members.filter((m) => ids.has(m.userId));
 }
 
 /** An active member of this firm, else 404 (another firm's, a former member, or no one). */
@@ -107,7 +155,8 @@ export const appointmentSelect = {
   leadId: true,
   lead: { select: { id: true, firstName: true, lastName: true, assignedUserId: true } },
   staff: { select: memberSelect },
-  type: { select: { id: true, name: true } },
+  // R17: `rescheduleCutoffHours` is the client's last moment to move it.
+  type: { select: { id: true, name: true, rescheduleCutoffHours: true } },
   // A1: the other clients who attend (ids only: a new time must suit them too).
   attendees: { select: { clientId: true } },
 } satisfies Prisma.AppointmentSelect;

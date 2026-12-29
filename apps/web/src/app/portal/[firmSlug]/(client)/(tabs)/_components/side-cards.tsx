@@ -176,9 +176,11 @@ function MessagesRightColumn({ slug, place }: { slug: string; place: Announcemen
         href={
           next
             ? `/${slug}/appointments?action=view&id=${next.id}`
-            : `/${slug}/appointments?book=new`
+            : booking
+              ? `/${slug}/appointments?book=new`
+              : `/${slug}/appointments`
         }
-        action={next ? 'View Appointment' : 'Schedule Now'}
+        action={next ? 'View Appointment' : booking ? 'Schedule Now' : 'View All'}
         blueAccent
       >
         {next ? (
@@ -235,9 +237,11 @@ function DefaultRightColumn({
         href={
           next
             ? `/${slug}/appointments?action=view&id=${next.id}`
-            : `/${slug}/appointments?book=new`
+            : booking
+              ? `/${slug}/appointments?book=new`
+              : `/${slug}/appointments`
         }
-        action={next ? 'View Appointment' : 'Schedule Now'}
+        action={next ? 'View Appointment' : booking ? 'Schedule Now' : 'View All'}
         blueAccent={blueAccents}
         compactIcon={showInvoiceInfo}
       >

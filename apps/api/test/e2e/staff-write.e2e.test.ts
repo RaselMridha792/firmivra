@@ -25,6 +25,7 @@ import { AppModule } from '../../src/app.module.js';
 import { ACTIVATION_MAILER, type ActivationEmail } from '../../src/auth/activation-mailer.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { jsonWithoutIds } from '../without-ids.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -1427,12 +1428,12 @@ describe('Staff Review 3: drafts (R04, R07)', () => {
     );
     expect(draft.saved).toEqual({ sections: ['account', 'details', 'compensation'], files: 0 });
     // The answer to a save and the list never carry the pay, sealed or open.
-    expect(JSON.stringify(draft)).not.toContain('4250');
+    expect(jsonWithoutIds(draft)).not.toContain('4250');
     expect(JSON.stringify(draft)).not.toContain('sealedPay');
     const list = ok(await call('get', '/staff-drafts', adminA)) as { items: StaffDraft[] };
     const listed = list.items.find((d) => d.id === draft.id);
     expect(listed?.saved.sections).toContain('compensation');
-    expect(JSON.stringify(list)).not.toContain('4250');
+    expect(jsonWithoutIds(list)).not.toContain('4250');
     expect(JSON.stringify(list)).not.toContain('sealedPay');
 
     // Reopened by its creator: pay and the other fields are back.
