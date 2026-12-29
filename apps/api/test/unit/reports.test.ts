@@ -1,8 +1,10 @@
 // R55: the Reports engine and its helpers, which need no database: date ranges in the firm's
 // zone and their comparisons, filter evaluation, definition checks, the one computation behind the
 // cards, chart and table, the CSV, and when a schedule next runs.
+import type { TenantContext } from '../../src/common/request-context.js';
 import { describe, expect, it } from 'vitest';
 import {
+  asOfToday,
   checkDefinition,
   chipsOf,
   comparisonOf,
@@ -11,6 +13,7 @@ import {
   matches,
   presetBounds,
   rangeOf,
+  statusMatches,
   type DateSpec,
   type Filters,
 } from '../../src/reports/engine.js';
@@ -21,10 +24,20 @@ import {
   safeFileName,
   toRow,
   toView,
+  requireCustom,
 } from '../../src/reports/reports.common.js';
 import { toCsv } from '../../src/reports/reports-export.service.js';
 import { describeSchedule, nextRun, zonedInstant } from '../../src/reports/schedule-math.js';
-import { SOURCES, type Row, sourceOf } from '../../src/reports/sources.js';
+import {
+  AGING_BUCKETS,
+  SOURCES,
+  type Row,
+  agingBucketOf,
+  isRetained,
+  daysPastDue,
+  sourceOf,
+  taskAge,
+} from '../../src/reports/sources.js';
 
 const TZ = 'America/New_York';
 
@@ -522,6 +535,36 @@ describe('the computation', () => {
     expect(compared.kpis.find((k) => k.key === 'total')?.previous).toBe(7_000);
   });
 
+  it('the search finds the statuses the report shows, by value or label, never a hidden one (Item 20)', () => {
+    const shown = { def: def({ columns: ['number', 'client', 'status', 'total'] }) };
+    const found = (search: string, over: object = shown) =>
+      compute(input({ ...over, search }) as never).all.map((r) => r.cells.number);
+    expect(found('OPEN')).toEqual(['1']);
+    expect(found('open')).toEqual(['1']);
+    expect(found('PAID')).toEqual(['2']);
+    // The cards and totals follow the same rows.
+    const paid = compute(input({ ...shown, search: 'Paid' }) as never);
+    expect(paid.kpis[0]).toMatchObject({ key: 'count', value: 1 });
+    expect(paid.totals).toEqual({ total: 20_000 });
+    // Without the Status column a match could not be seen, so there is none.
+    expect(found('OPEN', {})).toEqual([]);
+    // Grouped by it, the status is on the page.
+    const grouped = compute(
+      input({ def: def({ columns: ['total'], groupBy: 'status' }), search: 'open' }) as never,
+    );
+    expect(grouped.all.map((r) => r.cells.status)).toEqual(['OPEN']);
+  });
+
+  it('a status is found from the start of a word, with or without its underscore (Item 20)', () => {
+    const status = sourceOf('tax_plans')!.fields.find((f) => f.key === 'status')!;
+    expect(statusMatches(status, 'IN_PROGRESS', 'in progress')).toBe(true);
+    expect(statusMatches(status, 'IN_PROGRESS', 'in_prog')).toBe(true);
+    expect(statusMatches(status, 'IN_PROGRESS', 'progress')).toBe(true);
+    expect(statusMatches(status, 'IN_PROGRESS', 'ogress')).toBe(false);
+    expect(statusMatches({ ...status, options: [] }, 'UNPAID', 'paid')).toBe(false);
+    expect(statusMatches(status, null, 'draft')).toBe(false);
+  });
+
   it('a money filter is in cents, alone or with a status (RP-F10, Octavia Oct 28)', () => {
     const above = (conditions: object[]) => {
       const filters = { logic: 'AND' as const, conditions, groups: [] };
@@ -552,6 +595,174 @@ describe('the computation', () => {
     expect(page.rows).toHaveLength(10);
     const preview = compute(input({ rows: many, pageSize: 25, preview: true }) as never);
     expect(preview.rows).toHaveLength(10);
+  });
+});
+
+describe('AR Aging (Reports Review 3 R04)', () => {
+  const source = sourceOf('receivables')!;
+  const today = '2026-12-27';
+  const daysAgo = (n: number) =>
+    new Date(Date.parse(today) - n * 86_400_000).toISOString().slice(0, 10);
+  const report = SYSTEM_REPORTS.find((r) => r.key === 'ar_aging')!;
+  const row = (id: string, late: number | null, total: number, paid = 0): Row => {
+    const dueOn = late === null ? null : daysAgo(late);
+    return {
+      id,
+      cells: {
+        number: id,
+        client: 'A',
+        agingBucket: agingBucketOf(dueOn, today),
+        balanceDue: total - paid,
+        total,
+        paid,
+        dueOn,
+        daysOverdue: daysPastDue(dueOn, today) || null,
+        issuedOn: '2026-01-01',
+        assignedTo: null,
+      },
+      links: [],
+    };
+  };
+  const run = (rows: Row[], over: object = {}) =>
+    compute({
+      source,
+      def: {
+        ...report.definition,
+        category: 'FINANCIAL',
+        dataSource: 'receivables',
+        date: { rule: 'ROLLING', preset: 'this_year' },
+      },
+      rows,
+      compareRows: null,
+      range: asOfToday(TZ, new Date('2026-12-27T17:00:00Z')),
+      comparisonRange: null,
+      filters: [report.definition.filters],
+      search: undefined,
+      sort: undefined,
+      includeTax: false,
+      page: 1,
+      pageSize: 25,
+      preview: false,
+      ...over,
+    } as never);
+
+  it('buckets by days past the due date, at each edge; not due, due today or no due date is Current', () => {
+    const edges: [number | null, string][] = [
+      [null, 'Current'],
+      [-20, 'Current'],
+      [0, 'Current'],
+      [1, '1-30 days'],
+      [30, '1-30 days'],
+      [31, '31-60 days'],
+      [60, '31-60 days'],
+      [61, '61-90 days'],
+      [90, '61-90 days'],
+      [91, '91+ days'],
+      [400, '91+ days'],
+    ];
+    for (const [late, bucket] of edges)
+      expect(agingBucketOf(late === null ? null : daysAgo(late), today), String(late)).toBe(bucket);
+  });
+
+  it('adds up what is left to pay per bucket, in aging order, and reconciles', () => {
+    const c = run([
+      row('late', 120, 9_000),
+      row('new', -5, 5_000, 2_000),
+      row('mid', 45, 1_000),
+      row('late2', 95, 500),
+      row('first', 3, 20_000, 1_000),
+    ]);
+    expect(c.all.map((r) => [r.cells.agingBucket, r.cells.count, r.cells.balanceDue])).toEqual([
+      ['Current', 1, 3_000],
+      ['1-30 days', 1, 19_000],
+      ['31-60 days', 1, 1_000],
+      ['91+ days', 2, 9_500],
+    ]);
+    // Total less paid is the balance, and the cards, the breakdown and the totals agree.
+    expect(c.totals).toEqual({ count: 5, balanceDue: 32_500, total: 35_500, paid: 3_000 });
+    expect(c.kpis.find((k) => k.key === 'balanceDue')?.value).toBe(32_500);
+    expect(c.breakdown?.labels).toEqual(['Current', '1-30 days', '31-60 days', '91+ days']);
+    expect(c.breakdown?.series[0]?.values).toEqual([3_000, 19_000, 1_000, 9_500]);
+    // Oldest first when the heading is clicked: the aging order, reversed.
+    const oldest = run([row('a', 0, 1), row('b', 100, 1), row('c', 5, 1)], {
+      sort: { field: 'agingBucket', descending: true },
+    });
+    expect(oldest.all.map((r) => r.cells.agingBucket)).toEqual([
+      '91+ days',
+      '1-30 days',
+      'Current',
+    ]);
+  });
+
+  it('is as of today: every row whatever its dates, no chart over time, and its basis said', () => {
+    const c = run([row('old', 700, 1_000)]);
+    expect(c.total).toBe(1);
+    expect(c.chart).toBeNull();
+    expect(c.notices.join(' ')).toMatch(/as of today, aged from each invoice’s due date/);
+    // 01:30 UTC on Dec 28 is still Dec 27 for a firm in New York.
+    expect(asOfToday(TZ, new Date('2026-12-28T01:30:00Z'))).toEqual({
+      from: today,
+      to: today,
+      timezone: TZ,
+      label: 'As of Dec 27, 2026',
+    });
+    expect(source.fields.find((f) => f.key === 'agingBucket')?.options.map((o) => o.value)).toEqual(
+      [...AGING_BUCKETS],
+    );
+  });
+});
+
+describe('Task Age (Reports Review 3 R-N02)', () => {
+  const today = '2026-12-27';
+  const age = (status: string, createdOn: string, completedOn: string | null = null) =>
+    taskAge({ status, createdOn, completedOn }, today);
+
+  it('starts the day the task is created and stops the day it is completed', () => {
+    expect(age('OPEN', '2026-12-27')).toBe(0);
+    expect(age('OPEN', '2026-12-17')).toBe(10);
+    // Completed: it stays what it was, however long ago.
+    expect(age('DONE', '2026-10-01', '2026-10-05')).toBe(4);
+    expect(age('DONE', '2026-10-01', '2026-10-01')).toBe(0);
+    // Across the end of daylight saving (Nov 1), still whole days.
+    expect(age('DONE', '2026-10-31', '2026-11-02')).toBe(2);
+    // Canceled: when is not recorded, so no age is made up.
+    expect(age('CANCELLED', '2026-10-01')).toBeNull();
+  });
+
+  it('is never summed, and its rule is said on a report that shows it', () => {
+    const source = sourceOf('tasks')!;
+    expect(source.fields.find((f) => f.key === 'taskAge')).toMatchObject({
+      label: 'Task Age (days)',
+      aggregatable: false,
+      sortable: true,
+      filterable: true,
+    });
+    const notices = (columns: string[], groupBy: string | null = null) =>
+      compute({
+        source,
+        def: {
+          ...SYSTEM_REPORTS.find((r) => r.key === 'overdue_tasks')!.definition,
+          category: 'TEAM_PRODUCTIVITY',
+          dataSource: 'tasks',
+          columns,
+          groupBy,
+          date: { rule: 'ROLLING', preset: 'this_year' },
+        },
+        rows: [],
+        compareRows: null,
+        range: rangeOf({ rule: 'ROLLING', preset: 'this_year' }, TZ),
+        comparisonRange: null,
+        filters: [],
+        search: undefined,
+        sort: undefined,
+        includeTax: false,
+        page: 1,
+        pageSize: 25,
+        preview: false,
+      } as never).notices.join(' ');
+    expect(notices(['title', 'taskAge'])).toMatch(/from the day a task is created/);
+    expect(notices(['title'])).toBe('');
+    expect(notices(['title', 'taskAge'], 'status')).toBe('');
   });
 });
 
@@ -649,6 +860,61 @@ describe('schedules', () => {
     ).toBe('2026-10-17T12:00:00.000Z');
   });
 
+  it('custom ones count from their first date, at the same local time across daylight saving', () => {
+    const custom = (
+      intervalCount: number,
+      intervalUnit: 'DAY' | 'WEEK' | 'MONTH',
+      from: string,
+    ) => ({
+      frequency: 'CUSTOM' as const,
+      weekday: null,
+      dayOfMonth: null,
+      monthOfYear: null,
+      intervalCount,
+      intervalUnit,
+      startsOn: from,
+      runTime: '08:00',
+    });
+    const at = (rule: ReturnType<typeof custom>, after: string) =>
+      nextRun(rule, TZ, new Date(after)).toISOString();
+    const twoWeeks = custom(2, 'WEEK', '2026-10-26');
+    // Before it starts: the first date itself, never earlier.
+    expect(at(twoWeeks, '2026-09-01T00:00:00Z')).toBe('2026-10-26T12:00:00.000Z');
+    // At that moment: two weeks on, now in standard time; the Monday between is skipped.
+    expect(at(twoWeeks, '2026-10-26T12:00:00Z')).toBe('2026-11-09T13:00:00.000Z');
+    expect(at(twoWeeks, '2026-11-02T18:00:00Z')).toBe('2026-11-09T13:00:00.000Z');
+    // Years after: still on the same count.
+    expect(at(twoWeeks, '2028-10-25T00:00:00Z')).toBe('2028-11-06T13:00:00.000Z');
+    expect(at(custom(10, 'DAY', '2026-12-28'), '2026-12-29T00:00:00Z')).toBe(
+      '2027-01-07T13:00:00.000Z',
+    );
+    // From a 31st: a short month's last day, and back to the 31st after it.
+    const months = custom(1, 'MONTH', '2026-12-31');
+    expect(at(months, '2027-02-01T00:00:00Z')).toBe('2027-02-28T13:00:00.000Z');
+    expect(at(months, '2027-03-01T00:00:00Z')).toBe('2027-03-31T12:00:00.000Z');
+    expect(at(custom(3, 'MONTH', '2026-12-31'), '2027-01-01T00:00:00Z')).toBe(
+      '2027-03-31T12:00:00.000Z',
+    );
+    expect(describeSchedule(twoWeeks)).toBe('Every 2 weeks on Monday at 8:00 AM');
+    expect(describeSchedule(custom(1, 'WEEK', '2026-12-25'))).toBe(
+      'Every week on Friday at 8:00 AM',
+    );
+    expect(describeSchedule(custom(10, 'DAY', '2026-12-28'))).toBe('Every 10 days at 8:00 AM');
+    expect(describeSchedule(months)).toBe('Every month on the 31st at 8:00 AM');
+  });
+
+  it('are custom only for an Owner or an Admin; a standard one has no such rule', () => {
+    const as = (role: string) => ({ kind: 'staff', role }) as unknown as TenantContext;
+    for (const role of ['OWNER', 'ADMIN'])
+      expect(() => requireCustom(as(role), 'CUSTOM')).not.toThrow();
+    for (const role of ['MANAGER', 'STAFF', 'BOOKKEEPER', 'READ_ONLY']) {
+      expect(() => requireCustom(as(role), 'CUSTOM')).toThrow();
+      // To or from a custom one.
+      expect(() => requireCustom(as(role), 'WEEKLY', 'CUSTOM')).toThrow();
+      expect(() => requireCustom(as(role), 'WEEKLY')).not.toThrow();
+    }
+  });
+
   it('describe themselves in words', () => {
     const base = { weekday: null, dayOfMonth: null, monthOfYear: null };
     expect(describeSchedule({ ...base, frequency: 'DAILY', runTime: '00:05' })).toBe(
@@ -669,5 +935,86 @@ describe('schedules', () => {
         runTime: '12:00',
       }),
     ).toBe('Every year on December 31 at 12:00 PM');
+  });
+});
+
+describe('Client Retention (Reports Review 3 R04, Item 11)', () => {
+  const source = sourceOf('client_retention')!;
+  const report = SYSTEM_REPORTS.find((r) => r.key === 'client_retention')!;
+  const row = (id: string, joinedOn: string, stage: string): Row => ({
+    id,
+    links: [],
+    cells: {
+      client: id,
+      cohort: joinedOn.slice(0, 7),
+      joinedOn,
+      stage,
+      retained: isRetained(stage) ? 1 : 0,
+      left: isRetained(stage) ? 0 : 1,
+      retentionRate: null,
+    },
+  });
+  const run = (rows: Row[], over: object = {}, compareRows: Row[] | null = null) =>
+    compute({
+      source,
+      def: {
+        ...report.definition,
+        category: 'CLIENT',
+        dataSource: 'client_retention',
+        date: { rule: 'FIXED', from: '2020-01-01', to: '2020-12-31' },
+        ...over,
+      },
+      rows,
+      compareRows,
+      range: rangeOf({ rule: 'FIXED', from: '2020-01-01', to: '2020-12-31' }, TZ),
+      comparisonRange: compareRows
+        ? rangeOf({ rule: 'FIXED', from: '2019-01-01', to: '2019-12-31' }, TZ)
+        : null,
+      filters: [],
+      includeTax: false,
+      page: 1,
+      pageSize: 25,
+      preview: false,
+    } as never);
+
+  it('only an archived or Inactive client has left; On Hold is still a client', () => {
+    expect(isRetained('ON_HOLD')).toBe(true);
+    expect(isRetained('NEW')).toBe(true);
+    expect(isRetained('INACTIVE')).toBe(false);
+    expect(isRetained('ARCHIVED')).toBe(false);
+  });
+
+  it('works the rate out for each month, the total and the card, and never adds rates up', () => {
+    const r = run([
+      row('a', '2020-01-05', 'ACTIVE'),
+      row('b', '2020-01-20', 'ARCHIVED'),
+      row('c', '2020-01-21', 'INACTIVE'),
+      row('d', '2020-03-01', 'ON_HOLD'),
+    ]);
+    expect(r.rows.map((x) => x.cells)).toEqual([
+      { cohort: '2020-01', count: 3, retained: 1, left: 2, retentionRate: 33.3 },
+      { cohort: '2020-03', count: 1, retained: 1, left: 0, retentionRate: 100 },
+    ]);
+    expect(r.totals).toEqual({ count: 4, retained: 2, left: 2, retentionRate: 50 });
+    expect(r.kpis.find((k) => k.key === 'retentionRate')).toMatchObject({
+      label: 'Retention Rate',
+      type: 'PERCENT',
+      value: 50,
+    });
+  });
+
+  it('has no rate with no clients, and beside an earlier period gives both rates, not a change', () => {
+    const none = run([]);
+    expect(none.kpis.some((k) => k.key === 'retentionRate')).toBe(false);
+    expect(none.totals).toEqual({ count: 0, retained: 0, left: 0 });
+    const both = run([row('a', '2020-01-05', 'ACTIVE')], { compareTo: 'SAME_PERIOD_LAST_YEAR' }, [
+      row('b', '2019-01-05', 'ACTIVE'),
+      row('c', '2019-01-06', 'ARCHIVED'),
+    ]);
+    expect(both.kpis.find((k) => k.key === 'retentionRate')).toMatchObject({
+      value: 100,
+      previous: 50,
+      deltaPercent: null,
+    });
   });
 });

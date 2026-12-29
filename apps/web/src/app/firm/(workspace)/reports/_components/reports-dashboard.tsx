@@ -21,6 +21,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
+import { EditScheduleDialog, useMayChange } from './report-dialogs';
 import { CustomRangeDialog } from './report-date-controls';
 import { type DateState, datesFrom, withDates } from './report-dates';
 import {
@@ -29,6 +30,7 @@ import {
   PRESETS,
   RP_ERRORS,
   RP_KEY,
+  connectOf,
   ringOf,
   card,
   dateTimeText,
@@ -50,6 +52,7 @@ const hrefOf = (i: ReportInsight, dates: DateState) =>
 /** /reports: the dashboard: range, KPI cards, report categories, quick reports, recent, scheduled and insights. */
 export function ReportsDashboard() {
   const qc = useQueryClient();
+  const may = useMayChange();
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
@@ -71,6 +74,7 @@ export function ReportsDashboard() {
   /** A report opened from here: with the overview's dates, and Back to here. */
   const open = (href: string) => withOrigin(withDates(href, dates), here);
   const [custom, setCustom] = useState(false);
+  const [editing, setEditing] = useState<string>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const q = useApiQuery([...RP_KEY, 'dashboard', JSON.stringify(dates)], () =>
     api.reports.dashboard({
@@ -223,9 +227,9 @@ export function ReportsDashboard() {
             data-testid="category-cards"
           >
             {(d?.categories ?? []).map((c) => {
-              const isDisconnected = ['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(
-                c.category,
-              );
+              // R03: no provider and nothing of the firm's own to show yet.
+              const isDisconnected =
+                c.allowed && c.connection?.connected === false && !c.headline?.value;
               return (
                 <li key={c.category}>
                   <section className={`${card} flex h-full flex-col gap-2`} aria-label={c.label}>
@@ -251,13 +255,7 @@ export function ReportsDashboard() {
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted">
                           <span className="size-2 rounded-full bg-border" /> Not Connected
                         </span>
-                        <p className="text-xs text-muted">
-                          {c.category === 'BOOKKEEPING'
-                            ? 'Accounting software is not connected yet. Connect QuickBooks Online or Xero in Integrations.'
-                            : c.category === 'PAYROLL'
-                              ? 'Payroll provider is not connected yet. Connect Gusto or ADP in Integrations.'
-                              : 'Messaging provider is not connected yet. Connect Twilio or SendGrid in Integrations.'}
-                        </p>
+                        <p className="text-xs text-muted">{c.connection?.message}</p>
                       </div>
                     ) : c.chart && c.allowed ? (
                       <DonutChart
@@ -276,10 +274,10 @@ export function ReportsDashboard() {
                     {isDisconnected ? (
                       <div className="mt-auto flex flex-col gap-2">
                         <Link
-                          href="/integrations"
+                          href={connectOf(c.category).href}
                           className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-border px-4 text-sm font-medium text-action hover:bg-canvas"
                         >
-                          Connect in Integrations{' '}
+                          {connectOf(c.category).label}{' '}
                           <ArrowRight aria-hidden weight="bold" className="size-4" />
                         </Link>
                         <Link
@@ -427,8 +425,19 @@ export function ReportsDashboard() {
                   <span className="block truncate text-sm font-medium text-heading">{s.name}</span>
                   <span className="block text-xs text-muted">{s.description}</span>
                 </span>
+                {d?.canCreate && may.schedule(s) ? (
+                  <button
+                    type="button"
+                    aria-label={`Edit ${s.name}`}
+                    className={linkBtn}
+                    onClick={() => setEditing(s.id)}
+                  >
+                    Edit
+                  </button>
+                ) : null}
                 <span className="flex items-center gap-2 text-xs font-medium text-success">
                   <Toggle
+                    disabled={!may.schedule(s)}
                     label={`${s.name} ${s.active ? 'on' : 'off'}`}
                     checked={s.active}
                     onChange={() => void toggle(s.id, s.active)}
@@ -470,6 +479,13 @@ export function ReportsDashboard() {
           </ul>
         </section>
       </div>
+      {editing ? (
+        <EditScheduleDialog
+          id={editing}
+          onClose={() => setEditing(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
       {custom ? (
         <CustomRangeDialog
           initial={chosen.rule === 'FIXED' ? chosen : undefined}

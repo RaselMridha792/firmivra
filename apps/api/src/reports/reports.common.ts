@@ -22,6 +22,8 @@ export const reportErrors = {
   notAMember: () => refusal('NOT_A_MEMBER', 'That person is not a member of the firm'),
   recipientNotAllowed: (message: string) => refusal('RECIPIENT_NOT_ALLOWED', message),
   runNotReady: () => refusal('RUN_NOT_READY', 'The file is not ready yet'),
+  runNotPending: () =>
+    refusal('RUN_NOT_PENDING', 'That run already started or is no longer the next one'),
   invalidDefinition: (details: { path: string; message: string }[]) =>
     new BadRequestException({
       code: 'INVALID_DEFINITION',
@@ -70,6 +72,14 @@ export const isAdmin = isAdminTenant;
 
 export function requireWrite(t: TenantContext | undefined): void {
   if (!canWrite(t)) throw reportErrors.forbidden();
+}
+
+/**
+ * Reports Review 3 row 17: only an Owner or an Admin makes, copies or changes a custom schedule,
+ * whatever else a role may do. Standard schedules follow `requireWrite` alone.
+ */
+export function requireCustom(t: TenantContext | undefined, ...frequencies: string[]): void {
+  if (frequencies.includes('CUSTOM') && !isAdmin(t)) throw reportErrors.forbidden();
 }
 
 export const CATEGORY_LABELS: Record<ReportCategory, string> = {
@@ -132,18 +142,40 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
   {
     key: 'outstanding_invoices',
     name: 'Outstanding Invoices',
-    description: 'Open invoices and how overdue they are.',
+    // Reports Review 3 R-N02: original less discount less paid is the balance due.
+    description:
+      'What is left to pay on each open invoice: the original total, discount, payments and balance due.',
     category: 'FINANCIAL',
-    dataSource: 'invoices_payments',
+    dataSource: 'receivables',
     definition: {
       ...base,
-      columns: ['number', 'client', 'total', 'dueOn', 'daysOverdue'],
-      filters: {
-        logic: 'AND',
-        conditions: [{ field: 'status', op: 'IS', value: 'OPEN' }],
-        groups: [],
-      },
+      columns: [
+        'number',
+        'client',
+        'originalTotal',
+        'discount',
+        'paid',
+        'balanceDue',
+        'dueOn',
+        'daysOverdue',
+      ],
       sortBy: 'dueOn',
+      showTotals: true,
+    },
+  },
+  {
+    // Reports Review 3 R04: one row per bucket, in aging order.
+    key: 'ar_aging',
+    name: 'AR Aging',
+    description:
+      'What clients still owe, by days past the due date: Current, 1-30, 31-60, 61-90 and 91+ days.',
+    category: 'FINANCIAL',
+    dataSource: 'receivables',
+    definition: {
+      ...base,
+      columns: ['balanceDue', 'total', 'paid'],
+      groupBy: 'agingBucket',
+      sortBy: 'agingBucket',
       showTotals: true,
     },
   },
@@ -191,6 +223,55 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
     dataSource: 'clients',
     definition: { ...base, columns: [], groupBy: 'source', showTotals: true, showPercentage: true },
   },
+  // Reports Review 3 R04, Item 11: retention, clients by service and lifecycle.
+  {
+    key: 'client_retention',
+    name: 'Client Retention',
+    description: 'Of the clients who joined each month, how many are still clients today.',
+    category: 'CLIENT',
+    dataSource: 'client_retention',
+    definition: {
+      ...base,
+      columns: ['retained', 'left', 'retentionRate'],
+      groupBy: 'cohort',
+      sortBy: 'cohort',
+      showTotals: true,
+    },
+  },
+  {
+    key: 'clients_by_service',
+    name: 'Clients by Service',
+    description: 'How many clients have each service today.',
+    category: 'CLIENT',
+    dataSource: 'client_services',
+    definition: {
+      ...base,
+      columns: [],
+      filters: {
+        logic: 'AND',
+        conditions: [{ field: 'serviceStatus', op: 'IS', value: 'ACTIVE' }],
+        groups: [],
+      },
+      groupBy: 'service',
+      showTotals: true,
+      showPercentage: true,
+    },
+  },
+  {
+    key: 'client_lifecycle',
+    name: 'Client Lifecycle',
+    description: 'How many clients are at each stage today, from new to archived.',
+    category: 'CLIENT',
+    dataSource: 'client_lifecycle',
+    definition: {
+      ...base,
+      columns: [],
+      groupBy: 'stage',
+      sortBy: 'stage',
+      showTotals: true,
+      showPercentage: true,
+    },
+  },
   {
     key: 'returns_filed',
     name: 'Returns Filed',
@@ -235,6 +316,97 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
     category: 'TAX',
     dataSource: 'tax_plans',
     definition: { ...base, columns: [], groupBy: 'status', showTotals: true, showPercentage: true },
+  },
+  // Reports Review 3 R-N02: compliance reporting, in Tax Reports.
+  {
+    key: 'compliance_deadlines',
+    name: 'Compliance & Deadlines',
+    description: 'Open deadlines by effective due date, with their status and days left.',
+    category: 'TAX',
+    dataSource: 'compliance_deadlines',
+    definition: {
+      ...base,
+      columns: [
+        'deadline',
+        'client',
+        'type',
+        'status',
+        'effectiveDue',
+        'daysLeft',
+        'extendedDueOn',
+        'assignedTo',
+      ],
+      filters: {
+        logic: 'AND',
+        conditions: [
+          {
+            field: 'status',
+            op: 'IS_ANY_OF',
+            value: ['OVERDUE', 'DUE_SOON', 'UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'],
+          },
+        ],
+        groups: [],
+      },
+      sortBy: 'effectiveDue',
+    },
+  },
+  {
+    key: 'deadlines_by_status',
+    name: 'Deadlines by Status',
+    description: 'Every deadline by status: overdue, due soon, upcoming, completed and the rest.',
+    category: 'TAX',
+    dataSource: 'compliance_deadlines',
+    definition: { ...base, columns: [], groupBy: 'status', showTotals: true, showPercentage: true },
+  },
+  // Reports Review 3 R03: the categories whose data comes from a connected service.
+  {
+    key: 'bookkeeping_status',
+    name: 'Bookkeeping Status',
+    description: 'Each bookkeeping client with its status, accounting software and last sync.',
+    category: 'BOOKKEEPING',
+    dataSource: 'bookkeeping_clients',
+    definition: {
+      ...base,
+      columns: ['client', 'status', 'software', 'syncStatus', 'lastSyncOn', 'nextReportDueOn'],
+      sortBy: 'client',
+    },
+  },
+  {
+    key: 'payroll_summary',
+    name: 'Payroll Summary',
+    description: 'Pay runs in the period, with their status and confirmed amounts.',
+    category: 'PAYROLL',
+    dataSource: 'payroll_runs',
+    definition: {
+      ...base,
+      columns: ['client', 'payDate', 'status', 'employees', 'grossPay', 'netPay', 'totalCost'],
+      sortBy: 'payDate',
+      sortDescending: true,
+      showTotals: true,
+    },
+  },
+  {
+    key: 'communication_performance',
+    name: 'Communication Performance',
+    description: 'Campaigns sent in the period, with their delivery results.',
+    category: 'COMMUNICATIONS',
+    dataSource: 'campaigns',
+    definition: {
+      ...base,
+      columns: [
+        'campaign',
+        'channel',
+        'sentOn',
+        'sent',
+        'delivered',
+        'failed',
+        'opened',
+        'clicked',
+      ],
+      sortBy: 'sentOn',
+      sortDescending: true,
+      showTotals: true,
+    },
   },
   {
     key: 'lead_sources',

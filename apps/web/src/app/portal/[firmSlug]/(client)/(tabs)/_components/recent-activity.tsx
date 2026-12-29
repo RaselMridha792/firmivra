@@ -77,9 +77,10 @@ function activityIcon(item: NotificationItem): { glyph: ActivityGlyph; color: st
     case 'advisory_plan':
       return { glyph: 'service', color: 'text-firm-text' };
     // A completed signature request is the firm's: never in the portal. So is a firm's integration
-    // request (Integrations Review 3, R07).
+    // request (Integrations Review 3, R07); a scheduled report is the firm's too.
     case 'esign_request':
     case 'integration_request':
+    case 'report_run':
       return { glyph: 'service', color: 'text-firm-text' };
     // Compliance Review 3: a deadline's reminder from the firm.
     case 'compliance_deadline':
