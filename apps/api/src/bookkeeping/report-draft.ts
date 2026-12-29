@@ -20,6 +20,19 @@ export interface DraftAdjustment {
   creditCategory: { id: string; name: string; type: string };
 }
 
+/** Reports that list records or counts, not category amounts: an adjustment would change nothing. */
+const NO_ADJUSTMENTS: readonly string[] = [
+  'UNCATEGORIZED',
+  'RECONCILIATION',
+  'BOOKKEEPING_STATUS',
+  'MISSING_DOCUMENTS',
+  'REFUND',
+  'SETTLEMENT',
+];
+/** Whether a draft with these figures takes adjustments: ledger figures, by category. */
+export const takesAdjustments = (f: { type: string; source?: string | undefined }) =>
+  f.source === 'LEDGER' && !NO_ADJUSTMENTS.includes(f.type);
+
 /** Two lines per adjustment, dated the report's last day. */
 export function adjustmentLines(adjustments: readonly DraftAdjustment[], on: string): FigureLine[] {
   return adjustments.flatMap((a) => {

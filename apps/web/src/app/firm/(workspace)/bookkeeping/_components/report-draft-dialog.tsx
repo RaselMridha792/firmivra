@@ -336,7 +336,10 @@ export function ReportDraftDialog({
               >
                 Transactions
               </Link>{' '}
-              and Recalculate. Adjustments below stay in this draft and never change the ledger.
+              and Recalculate.
+              {d.adjustable
+                ? ' Adjustments below stay in this draft and never change the ledger.'
+                : ' This report lists records or counts, so it takes no adjustments.'}
             </p>
           ) : null}
         </section>

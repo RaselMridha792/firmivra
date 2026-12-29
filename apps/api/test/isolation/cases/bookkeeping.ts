@@ -529,7 +529,10 @@ export const cases: CaseModule['cases'] = {
   },
   [`POST ${BASE}/periods/:id/start`]: { params: periodId, expect: 409 },
   [`POST ${BASE}/periods/:id/ready`]: { params: periodId },
-  [`POST ${BASE}/periods/:id/send-back`]: { params: { id: 'bookkeepingPeriodReady' } },
+  [`POST ${BASE}/periods/:id/send-back`]: {
+    params: { id: 'bookkeepingPeriodReady' },
+    body: { reason: 'Fake send-back reason' },
+  },
   [`POST ${BASE}/periods/:id/approve`]: { params: { id: 'bookkeepingPeriodReady' } },
   [`POST ${BASE}/periods/:id/close`]: { params: { id: 'bookkeepingPeriodApproved' } },
   [`POST ${BASE}/periods/:id/reopen`]: {

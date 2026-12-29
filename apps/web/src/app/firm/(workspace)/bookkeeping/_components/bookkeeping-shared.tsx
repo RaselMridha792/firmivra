@@ -25,16 +25,18 @@ export function StatusPill({
   status,
   reason,
   clientId,
+  engagementId,
 }: {
   status: BookkeepingStatus;
   reason?: string | null;
-  /** Bookkeeping Review 3: with it, Missing Documents opens the client's open document requests. */
+  /** Bookkeeping Review 3: with both, Missing Documents opens the open requests it counts. */
   clientId?: string;
+  engagementId?: string;
 }) {
-  if (status === 'MISSING_DOCUMENTS' && clientId)
+  if (status === 'MISSING_DOCUMENTS' && clientId && engagementId)
     return (
       <OriginLink
-        href={`/clients/${clientId}/documents?requests=open#document-requests`}
+        href={`/clients/${clientId}/documents?requests=open&serviceId=${engagementId}#document-requests`}
         title={reason ?? undefined}
         aria-label="Missing Documents: open the pending document requests"
         data-testid="missing-documents-link"

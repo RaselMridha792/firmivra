@@ -184,7 +184,9 @@ test('Missing Documents: the tag opens the client’s open document requests, an
   await expect(tag).toBeVisible();
   const list = page.url();
   await tag.click();
-  await expect(page).toHaveURL(/\/clients\/[0-9a-f-]{36}\/documents\?requests=open/);
+  await expect(page).toHaveURL(
+    /\/clients\/[0-9a-f-]{36}\/documents\?requests=open&serviceId=[0-9a-f-]{36}/,
+  );
   const requests = page.getByTestId('document-requests');
   await expect(requests).toBeVisible();
   await expect(requests.getByTestId('requests-open-only')).toContainText(/open/i);

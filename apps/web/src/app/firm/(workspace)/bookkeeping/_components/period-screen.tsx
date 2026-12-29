@@ -24,6 +24,7 @@ import {
 } from './bookkeeping-shared';
 import { ReasonDialog, ReconDialog, cents, dollars } from './recon-parts';
 import { ReportMenu } from './report-actions';
+import { SentBackLine } from './sent-back-line';
 import { reportColumns } from './workspace-tabs';
 
 function FiguresDialog({
@@ -102,7 +103,7 @@ function FiguresDialog({
 export function PeriodScreen({ id }: { id: string }) {
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [dialog, setDialog] = useState<
-    'figures' | 'recon' | 'reopen' | { reopenRecon: BookkeepingReconciliation }
+    'figures' | 'recon' | 'reopen' | 'back' | { reopenRecon: BookkeepingReconciliation }
   >();
   const notice: Notice = (text, tone) => setMessage({ text, tone });
   const act = useAct(notice);
@@ -225,6 +226,7 @@ export function PeriodScreen({ id }: { id: string }) {
             {p.progress.done} of {p.progress.total}
             {p.reopenReason ? ` · Reopened: ${p.reopenReason}` : ''}
           </p>
+          {p.sentBack ? <SentBackLine sentBack={p.sentBack} /> : null}
         </div>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Period actions">
           {p.status === 'NOT_STARTED' ? (
@@ -249,11 +251,7 @@ export function PeriodScreen({ id }: { id: string }) {
           ) : null}
           {p.status === 'READY_FOR_REVIEW' ? (
             <>
-              <button
-                type="button"
-                className={subtle}
-                onClick={() => void act(() => api.bookkeeping.sendPeriodBack(p.id), 'Sent back.')}
-              >
+              <button type="button" className={subtle} onClick={() => setDialog('back')}>
                 Send Back
               </button>
               <button
@@ -438,6 +436,16 @@ export function PeriodScreen({ id }: { id: string }) {
         <FiguresDialog p={p} onClose={() => setDialog(undefined)} onNotice={notice} />
       ) : null}
       {dialog === 'recon' ? <ReconDialog p={p} onClose={() => setDialog(undefined)} /> : null}
+      {dialog === 'back' ? (
+        <ReasonDialog
+          title="Send this period back"
+          confirm="Send Back"
+          onClose={() => setDialog(undefined)}
+          onConfirm={async (reason) =>
+            void (await act(() => api.bookkeeping.sendPeriodBack(p.id, { reason }), 'Sent back.'))
+          }
+        />
+      ) : null}
       {dialog === 'reopen' ? (
         <ReasonDialog
           title="Reopen this period"
