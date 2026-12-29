@@ -20,6 +20,7 @@ import { errorMessage } from '../../lib/errors';
 import { shouldRetry, useApiQuery } from '../../lib/query';
 import { shortDate } from './format';
 import { FolderBar, MoveToFolder } from './folders';
+import { rowAction } from './row-action';
 import { StatusBadge } from './status-badge';
 
 /** The status filter's choices: all request statuses. */
@@ -31,6 +32,67 @@ const RANGES = [
   { value: '90', label: 'Last 90 Days' },
   { value: 'all', label: 'All Time' },
 ];
+
+/**
+ * FS-R34 (#71 item 8): a row's next valid action. Remind and Download act here, as on the
+ * request's page; the others open the place where it is done.
+ */
+function NextStep({ r }: { r: EsignRequestRow }) {
+  const action = rowAction(r);
+  const [done, setDone] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const link =
+    'inline-flex min-h-11 items-center whitespace-nowrap font-medium text-link underline-offset-2 hover:underline';
+  if (action.kind === 'link')
+    return (
+      <Link href={action.href} className={link} data-testid="row-next-step">
+        {action.label}
+      </Link>
+    );
+  async function run() {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      if (action.kind === 'remind') {
+        await api.esign.remind(r.id);
+        setDone('Reminder sent');
+      } else {
+        const file = await api.esign.download(r.id, 'final');
+        window.open(file.url, '_blank', 'noopener');
+      }
+    } catch (e) {
+      setFailed(errorMessage(e, ESIGN_ERRORS));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <span className="flex flex-col">
+      {done ? (
+        <span role="status" className="text-sm text-success" data-testid="row-next-done">
+          {done}
+        </span>
+      ) : (
+        <button
+          type="button"
+          className={`${link} text-left disabled:opacity-60`}
+          disabled={busy}
+          aria-label={`${action.label}: ${r.title}`}
+          onClick={() => void run()}
+          data-testid="row-next-step"
+        >
+          {action.label}
+        </button>
+      )}
+      {failed ? (
+        <span role="alert" className="text-sm text-danger">
+          {failed}
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 /** The first of the last `days` calendar days (today included), as the list's `from` (UTC). */
 const firstOfLast = (days: number) =>
@@ -127,7 +189,28 @@ export function RequestsTable({
     }
   }, [filters, storageKey]);
   // The cursors of the pages before this one, for Previous. Any new filter starts at page 1.
-  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  // FS-R34 (#71 item 7): the page is kept with the filters, so coming back from a request opens
+  // the same page (Previous still works: the earlier pages' cursors are kept too).
+  const pageKey = storageKey ? `${storageKey}-page` : null;
+  const [cursors, setCursors] = useState<(string | undefined)[]>(() => {
+    if (!pageKey || typeof window === 'undefined') return [undefined];
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(pageKey) ?? 'null') as unknown;
+      return Array.isArray(raw) && raw.length > 0 && raw[0] === null
+        ? raw.map((c) => (typeof c === 'string' ? c : undefined))
+        : [undefined];
+    } catch {
+      return [undefined];
+    }
+  });
+  useEffect(() => {
+    if (!pageKey) return;
+    try {
+      sessionStorage.setItem(pageKey, JSON.stringify(cursors.map((c) => c ?? null)));
+    } catch {
+      // Storage can be disabled; the list still works for this visit.
+    }
+  }, [cursors, pageKey]);
   const cursor = cursors.at(-1);
   const [shownQuick, setShownQuick] = useState(quickFilter);
   if (shownQuick !== quickFilter) {
@@ -138,13 +221,18 @@ export function RequestsTable({
   // FS-R34: q starts from the restored filters, so the visible box keeps its search after a
   // return from a request's detail page. No effect needed: the value is already in state.
   const [q, setQ] = useState(() => filters.q);
+  // The search last applied: only a changed search goes back to page 1 (not the first render,
+  // which would undo the page kept from before).
+  const [appliedQ, setAppliedQ] = useState(() => filters.q);
   useEffect(() => {
+    if (q === appliedQ) return;
     const timer = setTimeout(() => {
+      setAppliedQ(q);
       setFilters((f) => (f.q === q ? f : { ...f, q }));
       setCursors((c) => (c.length > 1 ? [undefined] : c));
     }, 300);
     return () => clearTimeout(timer);
-  }, [q]);
+  }, [q, appliedQ]);
   // FS-R35: All requests filtered to Draft or Completed shows that kind's folders.
   const folderKind =
     detailed && !quickFilter && (filters.status === 'DRAFT' || filters.status === 'COMPLETED')
@@ -248,6 +336,12 @@ export function RequestsTable({
             id: 'expires',
             label: 'Expires',
             cell: (r: EsignRequestRow) => cellDate(r.expiresAt, zone),
+          },
+          // FS-R34 (#71 item 8): the next valid action, right in the row.
+          {
+            id: 'next',
+            label: 'Next Step',
+            cell: (r: EsignRequestRow) => <NextStep r={r} />,
           },
         ]
       : []),
