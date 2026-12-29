@@ -2,7 +2,7 @@ import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/cale
 import type { TxClient } from '@firmivra/db';
 import type { AutomationCondition } from '@firmivra/types';
 import { liveClient } from '../tasks/task-common.js';
-import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName } from './audit-events.js';
+import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName, rowId } from './audit-events.js';
 import { CONFIRMABLE_EVENTS, eventOf, PROVIDER_EVENT } from './catalog.js';
 import type { FieldValue } from './logic.js';
 import { withClient } from '../appointments/appointment-party.js';
@@ -45,6 +45,12 @@ export interface Scope {
   /** Records created before this are not new (an immediate event for new records). */
   since: Date;
   recordId?: string;
+  /**
+   * Automations Review 3 R32: a run's own occurrence, for an event that is a row of its own (an
+   * audit entry, a confirmation, a sync, a provider event), so later ones never hide it. A dated
+   * record is read as it is now.
+   */
+  occurrence?: string;
   limit?: number;
   /** AU-F30: a confirmable event's source (Manual confirmation when left out). */
   source?: 'INTEGRATION_VERIFIED' | 'MANUAL' | 'EITHER';
@@ -117,8 +123,10 @@ export function timingHolds(
     return false;
   const moment = dueMoment(t, at, timezone, calendar, dateOnly);
   if (moment === null) return false;
+  // Before stops a day after the date: for a day, at its end in the firm's zone.
+  const last = dateOnly && timezone ? zonedInstant(timezone, dayOf(at), 1_440) : at.getTime() + DAY;
   return t.timing === 'BEFORE'
-    ? now.getTime() >= moment && now.getTime() <= at.getTime() + DAY
+    ? now.getTime() >= moment && now.getTime() <= last
     : now.getTime() >= moment;
 }
 
@@ -146,9 +154,11 @@ export function dueMoment(
         : businessDaysShifted(at, sign * t.offsetValue, calendar)
     ).getTime();
   }
-  return t.offsetUnit === 'DAY' && timezone
-    ? shiftDays(at, sign * t.offsetValue, timezone, dateOnly)
-    : at.getTime() + sign * t.offsetValue * UNIT_MS[t.offsetUnit];
+  if (t.offsetUnit === 'DAY' && timezone)
+    return shiftDays(at, sign * t.offsetValue, timezone, dateOnly);
+  // R32: hours and minutes around a day count from its start in the firm's zone, as days do.
+  const from = dateOnly && timezone ? zonedInstant(timezone, dayOf(at), 0) : at.getTime();
+  return from + sign * t.offsetValue * UNIT_MS[t.offsetUnit];
 }
 
 /**
@@ -234,11 +244,14 @@ type Loader = (tx: TxClient, scope: Scope) => Promise<Candidate[]>;
 const LOADERS: Record<string, Loader> = {
   // Automations Review 3 R03: on the rule's day (or the first scan after it), once for each live
   // client; the day is the occurrence, so a client is never acted on twice for it. A day before
-  // the rule was saved never runs (a rule saved late does nothing rather than act on the past).
+  // the rule was saved never runs (a rule saved late does nothing rather than act on the past),
+  // and a client added after the day was not there to act on.
   'client.on_date': async (tx, s) => {
     // A run's record looked up as it is now (a re-run, a branch's condition) has no day: today.
     const day = s.onDate ?? (s.recordId ? s.today : undefined);
     if (!day || s.today < day || day < (dayIn(s, s.since) ?? day)) return [];
+    const dayEnd =
+      s.onDate && s.timezone ? new Date(zonedInstant(s.timezone, day, 1_440)) : undefined;
     const out: Candidate[] = [];
     const maxRows = s.limit ?? Number.MAX_SAFE_INTEGER;
     let cursorId: string | undefined;
@@ -248,6 +261,7 @@ const LOADERS: Record<string, Loader> = {
         where: {
           businessId: s.businessId,
           archivedAt: null,
+          ...(dayEnd ? { createdAt: { lt: dayEnd } } : {}),
           ...(s.recordId ? { id: s.recordId } : {}),
         },
         select: {
@@ -717,6 +731,7 @@ export async function loadProviderEventCandidates(tx: TxClient, s: Scope): Promi
     businessId: s.businessId,
     receivedAt: { gte: s.since, lte: s.now },
     ...(s.recordId ? { clientId: s.recordId } : {}),
+    ...(s.occurrence ? { providerEventHash: s.occurrence } : {}),
     ...(filter?.connectionIds ? { connectionId: { in: filter.connectionIds } } : {}),
     ...(filter?.eventTypes ? { eventType: { in: filter.eventTypes } } : {}),
   };
@@ -801,6 +816,9 @@ async function loadConfirmed(tx: TxClient, event: string, s: Scope): Promise<Can
       businessId: s.businessId,
       eventCode: event,
       ...(s.recordId ? { recordId: s.recordId } : {}),
+      ...(s.recordId && s.occurrence
+        ? { occurrenceKey: `${event}:${s.recordId}:${s.occurrence}` }
+        : {}),
       ...(verifiedOnly
         ? { providerVerifiedAt: { gte: s.since, lte: s.now } }
         : { confirmedAt: { gte: s.since, lte: s.now } }),
@@ -958,6 +976,7 @@ async function syncRuns(
       finishedAt: { gte: s.since, lte: s.now },
       ...(errorCodes ? { errorCode: { in: errorCodes } } : {}),
       ...(s.recordId ? { connectionId: s.recordId } : {}),
+      ...(rowId(s.occurrence) ? { id: rowId(s.occurrence)! } : {}),
     },
     select: {
       id: true,
