@@ -179,6 +179,17 @@ describe('words, conditions and timing', () => {
         'ANY',
       ),
     ).toBe('Client type is Business or Source is set');
+    // Money is kept in cents and reads as dollars.
+    expect(
+      appliesTo(
+        'invoice.overdue',
+        [
+          { field: 'totalCents', operator: 'IS', value: 11_117 },
+          { field: 'balanceCents', operator: 'GREATER_THAN', value: 100_000 },
+        ],
+        'ALL',
+      ),
+    ).toMatch(/^Invoice total is \$111\.17 and Balance due .*\$1,000\.00$/);
     // Automations Review Two R05: a tag reads as its name, never its id; an unknown id stays hidden.
     const tag = '01a14c08-b3bc-71b9-8871-3093128ae2be';
     const gone = '01a14c08-b3bc-71b9-8871-3093128ae2bf';
