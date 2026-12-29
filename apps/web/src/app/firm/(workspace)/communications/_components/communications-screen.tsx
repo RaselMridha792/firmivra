@@ -1177,7 +1177,12 @@ function TemplatePicker({
       <ul className="max-h-80 overflow-auto" data-testid="template-picker">
         {items.length === 0 ? (
           <li className={quiet}>
-            {list.isError ? 'Templates are not available right now.' : 'No active templates yet.'}
+            {list.isError
+              ? 'Templates are not available right now.'
+              : 'No active templates yet. A draft must be activated first.'}{' '}
+            <Link href="/templates" className="font-medium text-link hover:underline">
+              Open Templates
+            </Link>
           </li>
         ) : null}
         {items.map((t) => (
@@ -1192,7 +1197,9 @@ function TemplatePicker({
                   ? 'Text Message'
                   : t.kind === 'ANNOUNCEMENT'
                     ? 'Announcement'
-                    : 'Email'}
+                    : t.kind === 'CAMPAIGN'
+                      ? 'Email campaign'
+                      : 'Email'}
               </span>
             </span>
             <button

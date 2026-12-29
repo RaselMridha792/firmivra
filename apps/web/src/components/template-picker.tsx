@@ -20,6 +20,7 @@ const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string 
   BOOKKEEPING: { slug: 'bookkeeping', noun: 'Bookkeeping' },
   DOCUMENT_REQUEST: { slug: 'document-request', noun: 'Document Request' },
   EMAIL: { slug: 'email', noun: 'Email' },
+  PORTAL_MESSAGE: { slug: 'portal-message', noun: 'Portal Message' },
 };
 
 /** What the picker gives back: the template's words, and any field it could not fill. */

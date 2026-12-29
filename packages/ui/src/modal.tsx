@@ -43,6 +43,8 @@ export function Modal({ open, title, subtitle, footer, children, onClose }: Moda
       ref={dialogRef}
       aria-labelledby={titleId}
       onCancel={(event) => {
+        // Escape in a dialog opened from inside this one is that dialog's, not this one's.
+        if (event.target !== event.currentTarget) return;
         // Escape asks the parent, which closes by setting `open` (a form with unsaved changes can
         // ask first); the browser does not close the dialog on its own.
         event.preventDefault();

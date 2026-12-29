@@ -2,9 +2,10 @@
 
 import type { MessageTemplateRow } from '@firmivra/types';
 import { Smiley } from '@phosphor-icons/react';
+import Link from 'next/link';
 import { type SyntheticEvent, useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
-import { errorMessage } from '../../../../../lib/errors';
+import { errorCode, errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 
 // New Message and the reply box (MSG-F11, F15): a message template of the channel's kind from
@@ -51,6 +52,12 @@ export function useCaret() {
 
 /** A message channel's template kind in the library. */
 export const TEMPLATE_KIND = { PORTAL: 'PORTAL_MESSAGE', EMAIL: 'EMAIL', SMS: 'SMS' } as const;
+/** Where a kind's templates are set up. */
+const LIBRARY = {
+  PORTAL_MESSAGE: '/templates/library/portal-message',
+  EMAIL: '/templates/library/email',
+  SMS: '/templates/library/sms',
+} as const;
 
 /** A template's text as plain text: an email template's markup becomes its lines. */
 export function plainText(body: string): string {
@@ -125,6 +132,21 @@ export function TemplatePicker({
           Use Template
         </button>
       </div>
+      {/* Templates Review 3 M08: with nothing to choose, why, and where it is set up. */}
+      {list.isSuccess && items.length === 0 ? (
+        <p className="text-xs text-muted" data-testid="no-message-templates">
+          A template must be active to be used here.{' '}
+          <Link href={LIBRARY[kind]} className="font-medium text-link hover:underline">
+            Set one up in Templates
+          </Link>
+        </p>
+      ) : list.isError ? (
+        <p className="text-xs text-muted">
+          {errorCode(list.error) === 'FORBIDDEN'
+            ? "Your role can't use templates. Ask an Owner or Admin for access."
+            : errorMessage(list.error)}
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-danger">
           {error}
