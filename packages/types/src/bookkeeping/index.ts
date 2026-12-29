@@ -8,3 +8,4 @@ export * from './refunds.js';
 export * from './reconciliation-items.js';
 export * from './statement-read.js';
 export * from './report-versions.js';
+export * from './report-draft.js';

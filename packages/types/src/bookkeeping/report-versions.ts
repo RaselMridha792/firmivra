@@ -53,6 +53,8 @@ export const BookkeepingReportFigures = z.object({
     // Review 2 (RP01): the period's refunds and chargebacks, and its processor settlements.
     'REFUND',
     'SETTLEMENT',
+    // Review 3 (Flow-N11): a Custom report, from its definition.
+    'CUSTOM',
   ]),
   basis: z.literal('CASH'),
   basisNote: z.string().nullable(),
@@ -69,13 +71,31 @@ export const BookkeepingReportFigures = z.object({
    * period(s). Never both. A version made before Review 2 is the ledger's.
    */
   source: z.enum(['LEDGER', 'MANUAL']).default('LEDGER'),
+  /**
+   * Review 3 (Flow-N10): a version made from a draft with adjustments keeps the source figures
+   * before them (original) and what changed (changes); its own sections and totals are the
+   * revised figures. Absent when there were no adjustments.
+   */
+  original: z
+    .object({
+      sections: z.array(
+        z.object({ title: z.string(), rows: z.array(BookkeepingFigureRow), totalCents: Int }),
+      ),
+      totals: z.record(z.string(), Int),
+    })
+    .optional(),
+  changes: z
+    .array(
+      z.object({ debit: z.string(), credit: z.string(), amountCents: Int, reason: z.string() }),
+    )
+    .optional(),
 });
 export type BookkeepingReportFigures = z.infer<typeof BookkeepingReportFigures>;
 
 /** GET /business/bookkeeping/reports/{id}/preview: what generating would store, not stored. */
 export const BookkeepingReportPreview = z.object({
   supported: z.boolean(),
-  /** Why there are no figures (a type not worked out yet, or no period). */
+  /** Why there are no figures (a Custom report not set up yet, or no period). */
   reason: z.string().nullable(),
   period: z.object({ start: z.iso.date(), end: z.iso.date() }).nullable(),
   figures: BookkeepingReportFigures.nullable(),
