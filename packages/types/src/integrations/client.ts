@@ -149,6 +149,13 @@ export function createIntegrationsClient(request: ApiRequest) {
         IntegrationSyncRunDetail,
         `${connection(id)}/history/${parseInput(IntegrationSyncRunId, runId)}`,
       ),
+    /** R11: the run's failed records again, in a new run. 409 NOTHING_TO_RETRY, NOT_SUPPORTED. */
+    retryFailed: async (id: string, runId: string): Promise<IntegrationSyncRun> =>
+      request(
+        IntegrationSyncRun,
+        `${connection(id)}/history/${parseInput(IntegrationSyncRunId, runId)}/retry`,
+        post(),
+      ),
     mappings: async (id: string): Promise<IntegrationMappings> =>
       request(IntegrationMappings, `${connection(id)}/mappings`),
     saveMappings: async (

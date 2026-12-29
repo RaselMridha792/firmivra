@@ -45,6 +45,7 @@ import {
   STALE_AFTER_MS,
   entityLabelOf,
 } from './integrations.common.js';
+import { recordErrorMessage, type RecordRun, recordsToRetry } from './sync-records.js';
 import type {
   ActivityQuery,
   HistoryQuery,
@@ -846,7 +847,7 @@ export class IntegrationsReadService {
     return this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({
         where: { businessId, id },
-        select: { provider: true },
+        select: { provider: true, connectedAt: true },
       });
       const r = c
         ? await tx.integrationSyncRun.findFirst({
@@ -858,8 +859,49 @@ export class IntegrationsReadService {
       return {
         ...toRun(r, this.registry.get(c.provider), names),
         guidance: guidanceFor(r.errorCode),
+        ...(await this.failedRecords(tx, c, r)),
       };
     });
+  }
+
+  /**
+   * Integrations Review 3 (R11): why the run's records failed, whether they can be sent again on
+   * their own, and the run this one retried, if any.
+   */
+  private async failedRecords(
+    tx: TxClient,
+    c: { provider: string; connectedAt: Date },
+    run: RecordRun & { failedCount: number; createdAt: Date },
+  ): Promise<Pick<IntegrationSyncRunDetail, 'failures' | 'retry' | 'retryOfRunId'>> {
+    const where = { businessId: run.businessId, runId: run.id };
+    const retried = await tx.integrationSyncRecord.findFirst({
+      where: { ...where, retryOfId: { not: null } },
+      select: { retryOf: { select: { runId: true } } },
+    });
+    const retryOfRunId = retried?.retryOf?.runId ?? null;
+    if (run.failedCount === 0) return { failures: [], retry: null, retryOfRunId };
+    const reasons = await tx.integrationSyncRecord.groupBy({
+      by: ['errorCode'],
+      where: { ...where, status: 'FAILED' },
+      _count: { _all: true },
+    });
+    const left = (await recordsToRetry(tx, run)).length;
+    const state = !this.registry.adapter(c.provider)?.retry
+      ? 'NOT_SUPPORTED'
+      : reasons.length === 0
+        ? 'NOT_LISTED'
+        : left === 0
+          ? 'DONE'
+          : c.connectedAt > run.createdAt
+            ? 'RECONNECTED'
+            : 'AVAILABLE';
+    return {
+      failures: reasons
+        .map((r) => ({ message: recordErrorMessage(r.errorCode ?? ''), count: r._count._all }))
+        .sort((a, b) => b.count - a.count || a.message.localeCompare(b.message)),
+      retry: { state, records: left },
+      retryOfRunId,
+    };
   }
 
   mappings(businessId: string, id: string): Promise<IntegrationMappings> {

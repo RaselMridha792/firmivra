@@ -76,6 +76,19 @@ describe('the scheduled invoices job', () => {
     expect(await openedAudits(due)).toHaveLength(1);
   });
 
+  it('leaves an invoice with nothing to pay out, and still opens the others of that day', async () => {
+    const bad = await scheduled(nyDay(0));
+    // As an edit made it before the API refused that: scheduled, with a $0.00 total.
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoice.update({ where: { id: bad }, data: { discountCents: 9_000 } }),
+    );
+    const good = await scheduled(nyDay(0));
+    expect(await runFor(new Date())).toMatchObject({ skipped: false, opened: 1 });
+    expect((await stateOf(good)).status).toBe('OPEN');
+    expect((await stateOf(bad)).status).toBe('SCHEDULED');
+    expect(await openedAudits(bad)).toHaveLength(0);
+  });
+
   it("goes by the firm's time zone, not UTC", async () => {
     const day = nyDay(5);
     const id = await scheduled(day);

@@ -19,6 +19,7 @@ import { requiredOpenText } from './task-table';
 import { safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { api } from '../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../lib/errors';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
   PRIORITY_LABEL,
@@ -28,7 +29,6 @@ import {
   TASK_ERRORS,
   dueText,
   shortName,
-  stamp,
   timeText,
 } from './task-shared';
 import { beforeText } from './task-form-parts';
@@ -195,6 +195,7 @@ export function TaskDetailScreen({
   /** Opened from a list's Convert to Recurring: the setup is open on arrival. */
   convertToRecurring?: boolean;
 }) {
+  const zone = useFirmZone();
   const router = useRouter();
   const query = useApiQuery([...TASKS_KEY, 'task', id], () => api.taskWork.task(id));
   const t: TaskDetail | undefined = query.data;
@@ -414,17 +415,17 @@ export function TaskDetailScreen({
                   ['Assigned To', t.assignedTo ? shortName(t.assignedTo.name) : '—'],
                   ['Also assigned', t.additionalAssignees.map((a) => a.name).join(', ') || '—'],
                   ['Start Date', t.startOn ?? '—'],
-                  ['Due', dueText(t)],
+                  ['Due', dueText(t, zone)],
                   ['Client Visible', t.clientVisible ? 'Yes' : 'No'],
                   [
                     'Created',
-                    `${stamp(t.createdAt)}${t.createdBy ? ` by ${t.createdBy.name}` : ''}`,
+                    `${zonedWhen(t.createdAt, zone)}${t.createdBy ? ` by ${t.createdBy.name}` : ''}`,
                   ],
                   ...(t.completedAt
                     ? [
                         [
                           'Completed',
-                          `${stamp(t.completedAt)}${t.completedBy ? ` by ${t.completedBy.name}` : ''}`,
+                          `${zonedWhen(t.completedAt, zone)}${t.completedBy ? ` by ${t.completedBy.name}` : ''}`,
                         ],
                       ]
                     : []),
@@ -835,6 +836,10 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
   const notCarried: [string, string][] = [
     ...(t.taxReturn
       ? [[`Related To: ${t.taxReturn.name}`, `The tax return. ${onePeriod}`] as [string, string]]
+      : []),
+    // Invoices Review 3 R11: an invoice is one bill, never copied to the next task.
+    ...(t.invoice
+      ? [[`Related To: Invoice ${t.invoice.name}`, `The invoice. ${onePeriod}`] as [string, string]]
       : []),
     // Tasks Review 3 R03: the series now keeps the tax plan and the custom note (carried above).
     ...(t.deadline

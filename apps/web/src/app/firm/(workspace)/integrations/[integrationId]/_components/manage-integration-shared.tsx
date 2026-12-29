@@ -26,6 +26,7 @@ export const INTEGRATION_ERROR_TEXTS: Record<string, string> = {
   NOT_SUPPORTED: 'The provider does not support that setting.',
   NOT_CONNECTED: 'Reconnect or resume the integration first.',
   SYNC_IN_PROGRESS: 'A sync is running. Wait for it to finish.',
+  NOTHING_TO_RETRY: 'This run has no failed records left to retry.',
   ALREADY_PAUSED: 'The integration is already in that state.',
   CREDENTIALS_REJECTED: 'The provider refused the credentials. Nothing was saved.',
   AUTHORIZATION_FAILED: 'The authorization could not be completed. Try again.',

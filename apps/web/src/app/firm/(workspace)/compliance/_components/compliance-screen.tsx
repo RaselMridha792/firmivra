@@ -43,6 +43,7 @@ import { TypeAheadFilter } from './type-ahead';
 import { ByClientView, ByTypeView, CalendarsView, TaxCalendarView } from './compliance-views';
 import { DeadlineTable } from './deadline-table';
 import { RecurringList } from './recurring-list';
+import { AtRiskQueue, queueFilterOf } from './at-risk-queue';
 import { ComplianceHelp } from './compliance-help';
 
 type Tab = 'overview' | 'all' | 'client' | 'type' | 'calendars' | 'recurring' | 'completed';
@@ -193,7 +194,12 @@ export function ComplianceScreen() {
     ),
     ...('mine' in f ? { mine: f.mine ? '1' : null } : {}),
   });
-  const [taxCalendar, setTaxCalendar] = useState(false);
+  // P08: the Tax Calendar, its month and the day picked are in the address too, so Back from a
+  // deadline opened there returns to it.
+  const taxCalendar = params.get('view') === 'tax-calendar';
+  const calMonth = /^\d{4}-(0[1-9]|1[0-2])$/.exec(params.get('cal') ?? '')?.[0];
+  const calDay = dayOf(params.get('calDay')) || undefined;
+  const NO_CALENDAR = { view: null, cal: null, calDay: null };
   const [settings, setSettings] = useState(false);
   const [message, setMessage] = useState<string>();
   // What is typed shows at once; the address (and the list) follows it.
@@ -222,7 +228,6 @@ export function ComplianceScreen() {
 
   /** Another view: a history step of its own, so browser Back returns to the view before. */
   const choose = (next: Tab, change: Partial<Filters> = {}) => {
-    setTaxCalendar(false);
     // Each view starts on its own date range; a card's filters replace the search as well.
     setDates(NO_DATES);
     if ('search' in change) setTerm(change.search ?? '');
@@ -233,6 +238,7 @@ export function ComplianceScreen() {
         date: null,
         start: null,
         end: null,
+        ...NO_CALENDAR,
         ...filterParams(change),
       },
       true,
@@ -242,7 +248,7 @@ export function ComplianceScreen() {
   const set = (change: Partial<Filters>) => go({ ...filterParams(change), risk: null });
   const query: ComplianceDeadlinesQuery = {
     // CD-F02 (Octavia, Oct 28): the overview's list is what is still to do (no Completed or Not
-    // Applicable), like its Upcoming card; every range is on the effective due date.
+    // Applicable), like its Upcoming card; every range is on the adjusted or extended effective date.
     tab: tab === 'completed' ? 'COMPLETED' : tab === 'overview' ? 'UPCOMING' : 'ALL',
     range: custom ? 'ALL' : filters.range,
     ...(filters.search.trim() ? { search: filters.search.trim() } : {}),
@@ -390,7 +396,7 @@ export function ComplianceScreen() {
           <button
             type="button"
             aria-pressed={taxCalendar}
-            onClick={() => setTaxCalendar(!taxCalendar)}
+            onClick={() => go(taxCalendar ? NO_CALENDAR : { view: 'tax-calendar' }, true)}
             className={outlined}
           >
             <CalendarCheck aria-hidden weight="fill" className="size-4" /> Tax Calendar
@@ -439,7 +445,7 @@ export function ComplianceScreen() {
         {card('next30', Warning, 'red', 'Upcoming (Next 30 Days)', s?.kpis.next30Days, () =>
           choose('overview'),
         )}
-        {card('overdue', Warning, 'amber', 'Overdue', s?.kpis.overdue, () =>
+        {card('overdue', Warning, 'amber', 'Past Due', s?.kpis.overdue, () =>
           choose('all', { ...BLANK, range: 'ALL', status: 'OVERDUE' }),
         )}
         {card(
@@ -470,7 +476,14 @@ export function ComplianceScreen() {
         )}
       </ul>
 
-      {taxCalendar ? <TaxCalendarView /> : null}
+      {taxCalendar ? (
+        <TaxCalendarView
+          {...(calMonth ? { month: calMonth } : {})}
+          {...(calDay ? { day: calDay } : {})}
+          onMonth={(month) => go({ cal: month, calDay: null })}
+          onDay={(day) => go({ calDay: day })}
+        />
+      ) : null}
       {!taxCalendar && tab === 'client' ? <ByClientView /> : null}
       {!taxCalendar && tab === 'type' ? <ByTypeView /> : null}
       {!taxCalendar && tab === 'calendars' ? <CalendarsView /> : null}
@@ -676,8 +689,8 @@ export function ComplianceScreen() {
                     data-testid="date-basis"
                   >
                     {tab === 'overview'
-                      ? 'Open deadlines only, by effective due date (the extended date when an extension was filed).'
-                      : 'Dates and ranges use the effective due date (the extended date when an extension was filed).'}
+                      ? 'Open deadlines only, by effective due date (after a weekend or holiday move, or the extended filing date).'
+                      : 'Dates and ranges use the effective due date (after a weekend or holiday move, or the extended filing date).'}
                   </span>
                 </span>
               </h2>
@@ -747,6 +760,20 @@ export function ComplianceScreen() {
             }
           />
         </div>
+      ) : null}
+
+      {!taxCalendar && tab === 'overview' ? (
+        <AtRiskQueue
+          filter={queueFilterOf(params.get('queue'))}
+          page={Math.max(1, Number(params.get('queuePage')) || 1)}
+          onChange={(queue, next) =>
+            go({
+              queue: queue === 'ALL' ? null : queue,
+              queuePage: next > 1 ? String(next) : null,
+              page: params.get('page'),
+            })
+          }
+        />
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">

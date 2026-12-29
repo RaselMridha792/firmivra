@@ -109,3 +109,5 @@ export * from './public-links/index.js';
 export * from './client-invitations/index.js';
 export * from './admin-website/index.js';
 export * from './public-plans/index.js';
+export * from './public-demo-requests/index.js';
+export * from './website-inquiries/index.js';

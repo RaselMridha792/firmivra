@@ -149,7 +149,11 @@ const auditMetadata = (entityId: string, action: string, businessId = ids.firmA)
   );
 
 const DAY = 86_400_000;
-const today = () => new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+// The firm's own day (New York unless it set another zone): what the API judges dates by.
+const today = () =>
+  new Date(
+    `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())}T00:00:00.000Z`,
+  );
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 /** The calendar day `n` days from today. */
 const plus = (n: number) => iso(new Date(today().getTime() + n * DAY));
@@ -2016,15 +2020,31 @@ describe('the overview, lists, calendar and exports', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     const lines = res.text.trim().split('\r\n');
     expect(lines[0]).toBe(
-      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to',
+      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to,' +
+        'Official due date,Internal target,Official payment date,Payment internal target',
     );
     expect(lines).toHaveLength(1 + 4);
     expect(lines.slice(1).every((l) => l.includes("'=SUM(A1)"))).toBe(true);
     expect(res.text).not.toMatch(/,=SUM/);
+    // R09: statuses in the screens' words, so a passed date reads Past Due.
+    const past = await call(
+      'get',
+      '/compliance/deadlines/export?status=OVERDUE',
+      people.ownerA,
+      undefined,
+      ids.firmC,
+    );
+    const pastLines = past.text.trim().split('\r\n').slice(1);
+    expect(pastLines).toHaveLength(2);
+    expect(pastLines.every((l) => l.includes(',Past Due,'))).toBe(true);
+    expect(past.text).not.toMatch(/overdue,/i);
     expect(
       (
         await asOwner(ids.firmD, (tx) =>
-          tx.auditLog.findMany({ where: { action: 'compliance.deadlines.exported' } }),
+          tx.auditLog.findMany({
+            // The database owner reads every firm's rows, and firm C was exported above.
+            where: { businessId: ids.firmD, action: 'compliance.deadlines.exported' },
+          }),
         )
       ).length,
     ).toBe(1);
@@ -3591,7 +3611,10 @@ describe('applicability rules and suggestions', () => {
       needsReview: 1,
       applied: 0,
       alreadyDecided: 0,
+      // Compliance Review 3, R08: each client decided for, with its date.
+      items: expect.any(Array),
     });
+    expect(res.items.every((i) => i.dueOn === '2031-09-15' && i.basis === null)).toBe(true);
     expect(exact(GenerateSuggestionsResult, await generate(rule.id))).toMatchObject({
       suggested: 0,
       needsReview: 0,
@@ -3731,15 +3754,22 @@ describe('applicability rules and suggestions', () => {
     expectError(await dismiss(randomUUID()), 404, 'NOT_FOUND');
   });
 
-  it('never invents a date: a formula entry needs the date, a fixed one keeps its own', async () => {
+  it('never invents a date: a formula entry takes the date given or each client’s fiscal year-end, a fixed one keeps its own', async () => {
     const r = await mkRule({
       name: `Formula ${run}`,
       target: { kind: 'CALENDAR_ENTRY', id: formula },
     });
-    expectError(await generate(r.id), 409, 'DUE_DATE_REQUIRED');
     expect(
       exact(GenerateSuggestionsResult, await generate(r.id, { dueOn: '2031-03-15' })),
     ).toMatchObject({ dueOn: '2031-03-15', suggested: 3 });
+    // Compliance Review 3, R08: with no date, each client's own year-end; the clients that
+    // already have a record for the rule keep it (the historical date stays).
+    expect(exact(GenerateSuggestionsResult, await generate(r.id))).toMatchObject({
+      dueOn: null,
+      suggested: 0,
+      needsReview: 0,
+      applied: 0,
+    });
     expectError(await generate(rule.id, { dueOn: '2031-09-16' }), 400, 'VALIDATION_FAILED');
     expect(
       exact(GenerateSuggestionsResult, await generate(rule.id, { dueOn: '2031-09-15' })).suggested,

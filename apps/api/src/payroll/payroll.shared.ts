@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
+  MAX_LEAD_BUSINESS_DAYS,
   PAYROLL_PROVIDERS,
   type PayrollErrorCode,
   type PayrollIssueSeverity,
@@ -113,6 +114,20 @@ export function mapPayrollDbError(error: unknown): never {
     default:
       throw error;
   }
+}
+
+// ---------- Settings ----------
+
+/**
+ * Compliance Review 3, P18: the firm's payroll lead time in business days, from the settings JSON
+ * (`processingLeadBusinessDays`); 0 when it is not set or not usable.
+ */
+export function processingLeadOf(settings: unknown): number {
+  const n = (settings as { processingLeadBusinessDays?: unknown } | null | undefined)
+    ?.processingLeadBusinessDays;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= MAX_LEAD_BUSINESS_DAYS
+    ? n
+    : 0;
 }
 
 // ---------- Providers and sync ----------

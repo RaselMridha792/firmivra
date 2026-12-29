@@ -19,6 +19,7 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
 import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
 import { INVOICE_LOGO_READER } from '../../src/payments/invoices/invoice-logo.js';
 import {
@@ -210,7 +211,15 @@ export async function startInvoiceApp(tag: string, stripe?: StripeGateway | null
   const files = new MemoryReportFiles();
   // R10: the stored logo files the invoice PDF reads, by key (a key not here is a file gone).
   const logos = new Map<string, Uint8Array>();
+  // The email provider: it takes every email, or refuses them while a test sets `refuse`. The API
+  // tries each invoice email once right after the change commits, so with the environment's own
+  // sender the outcome would follow whether an SMTP server happens to run (CI has none).
+  const mail = { refuse: false };
   const builder = Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
+    .overrideProvider(NOTIFY_SERVICE)
+    .useValue({
+      send: () => (mail.refuse ? Promise.reject(new Error('MessageRejected')) : Promise.resolve()),
+    })
     .overrideProvider(REPORT_FILES)
     .useValue(files)
     .overrideProvider(INVOICE_LOGO_READER)
@@ -325,6 +334,7 @@ export async function startInvoiceApp(tag: string, stripe?: StripeGateway | null
     draft,
     files,
     logos,
+    mail,
     tokenFor,
     appUrl: fx.appUrl,
   };

@@ -1,0 +1,74 @@
+import type {
+  ComplianceDeadline,
+  ComplianceDeadlineOverview,
+  ComplianceDueDates,
+  ComplianceInternalTarget,
+  ComplianceTargetBasis,
+} from '@firmivra/types';
+import { plus, today } from './compliance-base';
+import { mockLeadTimes } from './lead-times';
+
+/** The business day `count` business days before a date (weekends only, like the rest of the mock). */
+function businessDaysBefore(date: string, count: number): string {
+  const weekend = (day: string) => [0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay());
+  const back = (day: string) => {
+    let d = day;
+    while (weekend(d)) d = plus(d, -1);
+    return d;
+  };
+  let day = count === 0 ? back(date) : date;
+  for (let i = 0; i < count; i += 1) day = back(plus(day, -1));
+  return day;
+}
+
+/** P18 / D05: the official due date and the firm's targets next to it, as the API gives them. */
+export function mockTargets(
+  d: ComplianceDeadline,
+  dates: ComplianceDueDates,
+): Pick<ComplianceDeadlineOverview, 'officialDueOn' | 'internalTarget' | 'paymentTarget'> {
+  const lead = mockLeadTimes();
+  const officialDueOn = dates.extendedFiling.date ?? dates.adjusted.date ?? dates.original.date;
+  const open = ['UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'].includes(d.status);
+  const target = (
+    on: string,
+    officialOn: string,
+    basis: ComplianceTargetBasis,
+    leadBusinessDays: number | null,
+    cutoffTime: string | null,
+  ): ComplianceInternalTarget => ({
+    on,
+    officialOn,
+    basis,
+    leadBusinessDays,
+    cutoffTime,
+    passed: open && today() > on,
+  });
+  const planned = (
+    officialOn: string,
+    basis: ComplianceTargetBasis,
+    days: number,
+    cutoffTime: string | null,
+  ) =>
+    days === 0 && cutoffTime === null
+      ? null
+      : target(businessDaysBefore(officialOn, days), officialOn, basis, days, cutoffTime);
+  const unadjusted = dates.adjusted.date !== null && d.dueOn === dates.original.date;
+  const firmDate =
+    d.extendedDueOn === null && d.dueOn !== officialDueOn && !unadjusted
+      ? target(d.dueOn, officialDueOn, 'FIRM_DATE', null, null)
+      : null;
+  const isPayment = d.type === 'ESTIMATED_TAX' || d.type === 'SALES_TAX';
+  const payOn =
+    dates.payment.date ?? (isPayment ? (dates.adjusted.date ?? dates.original.date) : null);
+  const payment = payOn
+    ? planned(payOn, 'TAX_PAYMENT_LEAD_TIME', lead.taxPaymentDays, lead.taxPaymentCutoff)
+    : null;
+  if (isPayment && payOn === officialDueOn) {
+    return { officialDueOn, internalTarget: firmDate ?? payment, paymentTarget: null };
+  }
+  const payroll =
+    d.type === 'PAYROLL'
+      ? planned(officialDueOn, 'PAYROLL_LEAD_TIME', lead.payrollDays, null)
+      : null;
+  return { officialDueOn, internalTarget: firmDate ?? payroll, paymentTarget: payment };
+}

@@ -1,8 +1,8 @@
 // End-to-end: Tax Planning Review 3 R02 database table (migration tax_plan_layouts). A plan with a
 // saved working-copy layout and a layout frozen with a kept version reads, finalizes, shows its
-// versions and their PDF, duplicates, archives and restores as before: the existing endpoints work
-// with the table there and leave the layouts as they were. Another firm reaches neither the plan
-// nor its layouts. The screens and endpoints that save and use a layout come with R02.
+// versions and their PDF, duplicates, archives and restores: finalizing again freezes a copy of the
+// working copy with the new version, and nothing changes the layouts already there. Another firm
+// reaches neither the plan nor its layouts. Saving a layout is in tax-plan-layout-editing.
 // Synthetic data only.
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -97,7 +97,7 @@ const WORKING = {
   v: 1,
   logo: 'center',
   margins: 'wide',
-  texts: { title: 'Our plan for you (fake)' },
+  texts: { preparedFor: 'For you (fake)' },
   boxes: [],
   pictures: [],
 };
@@ -169,7 +169,7 @@ afterAll(async () => {
 });
 
 describe('a plan with saved layouts', () => {
-  it('works as before through the existing endpoints, and its layouts stay as saved', async () => {
+  it('keeps the saved layouts and freezes the working copy with each new version', async () => {
     const created = TaxPlanDetail.parse(
       ok(
         await call('post', '/plans', ownerA, {
@@ -251,6 +251,7 @@ describe('a plan with saved layouts', () => {
     await expect(layoutsOf(created.id)).resolves.toEqual([
       { version: null, content: WORKING, updatedByUserId: ownerA.id },
       { version: 1, content: KEPT, updatedByUserId: ownerA.id },
+      { version: 2, content: WORKING, updatedByUserId: ownerA.id },
     ]);
 
     // Another firm reaches neither the plan nor its layouts (as the API connects); firm A does.
@@ -261,6 +262,6 @@ describe('a plan with saved layouts', () => {
     ).resolves.toEqual([]);
     await expect(
       asApp('a', (tx) => tx.taxPlanLayout.count({ where: { planId: created.id } })),
-    ).resolves.toBe(2);
+    ).resolves.toBe(3);
   });
 });

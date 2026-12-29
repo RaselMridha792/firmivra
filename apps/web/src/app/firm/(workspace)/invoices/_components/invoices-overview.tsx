@@ -6,6 +6,7 @@ import {
   type InvoiceListItem,
   PAYMENT_METHOD_LABELS,
   type PaymentMethodKey,
+  type PaymentMethodsSummary,
 } from '@firmivra/types';
 import {
   ActionMenu,
@@ -51,6 +52,7 @@ import {
   Invoice as InvoiceIcon,
   Lifebuoy,
   ListBullets,
+  ListChecks,
   Lightning,
   MagnifyingGlass,
   PaperPlaneTilt,
@@ -65,17 +67,27 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useMemo, useState } from 'react';
 import { RequireRole } from '../../../../../components/require-role';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
+import { mergeListQuery } from '../../../../../lib/list-query';
+import { useListReturn } from '../../../../../lib/list-return';
 import { useApiQuery } from '../../../../../lib/query';
 import { InvoiceCancelForm } from './invoice-cancel-form';
 import { InvoiceCorrectForm } from './invoice-correct-form';
 import { InvoicePreviewDialog } from './invoice-preview';
 import { InvoiceHistoryForm } from './invoice-history';
+import {
+  type BulkDraft,
+  BulkSendDialog,
+  type SendAction,
+  SendInvoiceDialog,
+} from './invoice-send-dialog';
+import { ResendDialog } from './invoice-timeline';
 import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
 import { newTaskHref } from '../../tasks/_components/new-task-href';
@@ -83,10 +95,11 @@ import {
   card,
   dayText,
   DUE_SOON_DAYS,
+  firmMonth,
   INV_KEY,
   invoiceDay,
   linkBtn,
-  localToday,
+  useFirmToday,
   money,
   moneyWhole,
   outlined,
@@ -98,6 +111,7 @@ import {
   VIEW_LABEL,
   VIEW_ORDER,
   inView,
+  INVOICE_LIST_KEY,
   type InvoiceView,
   viewOf,
   ViewPill,
@@ -122,8 +136,10 @@ export function InvoicesOverview({
 } = {}) {
   const all = useAllInvoices();
   const items = useMemo(() => all.data?.items ?? [], [all.data]);
-  // IP-F06: the firm's calendar date from the API (the browser's only until it loads).
-  const today = all.data?.today ?? localToday();
+  // IP-F06: the firm's calendar date: the API's, else the firm's zone (never the computer's day,
+  // which is ahead of a New York firm's in Dhaka); the figures wait until it is known.
+  const firmToday = useFirmToday();
+  const today = all.data?.today ?? firmToday;
   const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'error' }>();
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="invoices-page">
@@ -142,26 +158,32 @@ export function InvoicesOverview({
           Showing the newest {items.length} invoices; older ones are not counted here.
         </p>
       ) : null}
-      <Kpis items={items} today={today} loading={all.isPending} ready={!!all.data} />
-      <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_15rem]">
-        <div className="flex min-w-0 flex-col gap-5">
-          <div className="grid min-w-0 gap-5 lg:grid-cols-3">
-            <ActivityChart items={items} today={today} />
-            <StatusChart items={items} today={today} />
-            <MethodsChart />
+      {today ? (
+        <>
+          <Kpis items={items} today={today} loading={all.isPending} ready={!!all.data} />
+          <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_15rem]">
+            <div className="flex min-w-0 flex-col gap-5">
+              <div className="grid min-w-0 gap-5 lg:grid-cols-3">
+                <ActivityChart items={items} today={today} />
+                <StatusChart items={items} today={today} />
+                <MethodsChart />
+              </div>
+              <InvoiceTable
+                items={items}
+                today={today}
+                initialStatus={initialStatus}
+                loading={all.isPending}
+                failed={all.isError}
+                portalBase={portalBase}
+                onNotice={(text, tone) => setNotice({ text, tone })}
+              />
+            </div>
+            <Side paymentsEnabled={all.data?.paymentsEnabled} loaded={!!all.data} />
           </div>
-          <InvoiceTable
-            items={items}
-            today={today}
-            initialStatus={initialStatus}
-            loading={all.isPending}
-            failed={all.isError}
-            portalBase={portalBase}
-            onNotice={(text, tone) => setNotice({ text, tone })}
-          />
-        </div>
-        <Side paymentsEnabled={all.data?.paymentsEnabled} loaded={!!all.data} />
-      </div>
+        </>
+      ) : (
+        <p className={quiet}>Loading invoices…</p>
+      )}
     </div>
   );
 }
@@ -190,9 +212,11 @@ function Header() {
       </div>
       <div className="grid w-full grid-cols-1 gap-2 sm:w-auto sm:grid-cols-2">
         <RequireRole roles={['OWNER', 'ADMIN']}>
-          <Link href="/invoices/new" className={primary}>
+          {/* R19: Create Invoice keeps the way back, so Cancel and Back return to this list as
+              it was (its search, filters and page). */}
+          <OriginLink href="/invoices/new" className={primary}>
             <Plus aria-hidden weight="bold" className="size-5" /> Create Invoice
-          </Link>
+          </OriginLink>
           <Link href="/invoices/record-payment" className={outlined}>
             <Receipt aria-hidden weight="fill" className="size-5 text-action" /> Record Payment
           </Link>
@@ -216,6 +240,23 @@ const shiftMonth = (ym: string, by: number) => {
   const d = new Date(Date.UTC(y, m - 1 + by, 1));
   return d.toISOString().slice(0, 7);
 };
+/** The last day (YYYY-MM-DD) of a month (YYYY-MM). */
+const monthEnd = (ym: string) => {
+  const [y = 0, m = 1] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+};
+/**
+ * Invoices Review 3 R17: the money collected from `from` to `to` by firm month, as All Payments
+ * counts it (part payments in the month they came in, refunds off on their day). Payment Methods
+ * shows less only when refunds leave a method at or below zero: its chart has no slice for that.
+ */
+function useCollected(key: string, range: { from: string; to: string } | null) {
+  return useApiQuery([...INV_KEY, 'payment-methods', key, range?.from, range?.to], () =>
+    range ? api.invoices.paymentMethods(range) : Promise.resolve(null),
+  );
+}
+const inMonth = (summary: PaymentMethodsSummary | null | undefined, ym: string) =>
+  summary?.months.find((m) => m.month === ym)?.amountCents ?? 0;
 /** "12%" up or down against last month; none when last month had nothing to compare. */
 function trendOf(now: number, before: number, goodWhenUp: boolean): KpiTrend | undefined {
   if (before <= 0) return undefined;
@@ -247,11 +288,10 @@ function Kpis({
   const open = items.filter((i) => i.status === 'OPEN');
   const sum = (list: InvoiceListItem[], f: (i: InvoiceListItem) => number) =>
     list.reduce((n, i) => n + f(i), 0);
-  const paidIn = (ym: string) =>
-    sum(
-      items.filter((i) => i.status === 'PAID' && i.paidAt && monthOf(i.paidAt) === ym),
-      (i) => i.totalCents,
-    );
+  // R17: Paid This Month is the money received this month, part payments included and refunds
+  // taken off, so it matches All Payments and Invoice Activity.
+  const collected = useCollected('kpi', ready ? { from: `${lastMonth}-01`, to: today } : null);
+  const paidIn = (ym: string) => inMonth(collected.data, ym);
   // IP-F06: the firm's due rules, as the API works them out on the firm's calendar.
   const overdue = open.filter((i) => i.dueState === 'OVERDUE');
   const dueToday = open.filter((i) => i.dueState === 'DUE_TODAY');
@@ -274,11 +314,11 @@ function Kpis({
       <KpiCard
         icon={CheckCircle}
         tone="green"
-        value={show(paidIn(thisMonth))}
+        value={collected.data ? moneyWhole(paidIn(thisMonth)) : '—'}
         label="Paid This Month"
-        trend={trendOf(paidIn(thisMonth), paidIn(lastMonth), true)}
+        trend={collected.data ? trendOf(paidIn(thisMonth), paidIn(lastMonth), true) : undefined}
         note="vs last month"
-        loading={loading}
+        loading={loading || (ready && collected.isPending)}
       />
       <KpiCard
         icon={WarningDiamond}
@@ -309,7 +349,7 @@ function Kpis({
         tone="purple"
         value={show(sum(items, paidCents))}
         label="Total Collected"
-        note="all invoices"
+        note="all invoices, before refunds"
         loading={loading}
       />
     </section>
@@ -342,6 +382,7 @@ const MONTH_RE = /^\d{4}-\d{2}$/;
  * 24, none after this month, on the firm's calendar), each month labelled with its year.
  */
 function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: string }) {
+  const zone = useFirmZone();
   const year = Number(today.slice(0, 4));
   const thisMonth = today.slice(0, 7);
   const [range, setRange] = useState<'year' | 'last' | 'custom'>('year');
@@ -367,13 +408,19 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
         : problem
           ? []
           : monthsBetween(from, to);
+  // R17: Paid is the money received in the month (Payment Methods' months), as Paid This Month.
+  const last = months[months.length - 1];
+  const collected = useCollected(
+    'activity',
+    months[0] && last
+      ? { from: `${months[0]}-01`, to: monthEnd(last) < today ? monthEnd(last) : today }
+      : null,
+  );
   const at = (ym: string) => ({
     sent: items
-      .filter((i) => i.issuedAt && monthOf(i.issuedAt) === ym)
+      .filter((i) => i.issuedAt && firmMonth(i.issuedAt, zone) === ym)
       .reduce((n, i) => n + i.totalCents, 0),
-    paid: items
-      .filter((i) => i.status === 'PAID' && i.paidAt && monthOf(i.paidAt) === ym)
-      .reduce((n, i) => n + i.totalCents, 0),
+    paid: inMonth(collected.data, ym),
     overdue: items
       .filter((i) => i.overdue && i.dueOn && monthOf(i.dueOn) === ym)
       .reduce((n, i) => n + i.balanceDueCents, 0),
@@ -435,7 +482,9 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
           </span>
         ))}
       </p>
-      {problem ? null : top === 0 ? (
+      {problem ? null : top === 0 && collected.isPending ? (
+        <p className={quiet}>Loading…</p>
+      ) : top === 0 ? (
         <p className={quiet}>No invoices sent or paid from {span}.</p>
       ) : (
         <div className="flex gap-2">
@@ -461,20 +510,29 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
                     <span
                       key={s.key}
                       className={`w-1 rounded-t-sm sm:w-1.5 ${s.bar}`}
-                      style={{ height: `${(d[s.key] / top) * 100}%` }}
+                      style={{ height: `${(Math.max(0, d[s.key]) / top) * 100}%` }}
                       title={`${monthLabel(months[i]!)} ${s.label}: ${money(d[s.key])}`}
                     />
                   ))}
                 </li>
               ))}
             </ul>
-            <ul className="mt-1 flex gap-1 text-[10px] text-muted" data-testid="activity-months">
+            <ul
+              className="mt-1 flex gap-0.5 text-[10px] text-muted sm:gap-1"
+              data-testid="activity-months"
+            >
+              {/* R17: each name keeps its bars' width and centre; past 12 months, every other one. */}
               {months.map((m, i) => (
-                <li key={m} className="flex-1 text-center">
-                  {MONTHS[Number(m.slice(5, 7)) - 1]}
-                  {i === 0 || m.endsWith('-01') ? (
-                    <span className="block">{m.slice(0, 4)}</span>
-                  ) : null}
+                <li
+                  key={m}
+                  className="flex min-w-0 flex-1 flex-col items-center whitespace-nowrap tracking-tight"
+                >
+                  {months.length <= 12 || i % 2 === 0 ? (
+                    <span>{MONTHS[Number(m.slice(5, 7)) - 1]}</span>
+                  ) : (
+                    <span aria-hidden>&nbsp;</span>
+                  )}
+                  {i === 0 || m.endsWith('-01') ? <span>{m.slice(0, 4)}</span> : null}
                 </li>
               ))}
             </ul>
@@ -491,6 +549,7 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
  * for every status or one (All resets), the two together.
  */
 function StatusChart({ items, today }: { items: InvoiceListItem[]; today: string }) {
+  const zone = useFirmZone();
   const year = today.slice(0, 4);
   const last = String(Number(year) - 1);
   const [range, setRange] = useState<'all' | 'year' | 'last' | 'custom'>('all');
@@ -509,9 +568,15 @@ function StatusChart({ items, today }: { items: InvoiceListItem[]; today: string
         : range === 'last'
           ? day.startsWith(last)
           : (!from || day >= from) && (!to || day <= to);
+  // R17: a deleted draft (kept as archived) is not an invoice to count; the Draft tab leaves it out too.
   const list = problem
     ? []
-    : items.filter((i) => inRange(invoiceDay(i)) && (!only || inView(i, only)));
+    : items.filter(
+        (i) =>
+          !(i.status === 'DRAFT' && i.archivedAt) &&
+          inRange(invoiceDay(i, zone)) &&
+          (!only || inView(i, only)),
+      );
   const segments = VIEW_ORDER.filter((v) => !only || v === only).map((v) => ({
     label: VIEW_LABEL[v],
     value: list.filter((i) => (only ? true : viewOf(i) === v)).length,
@@ -531,8 +596,8 @@ function StatusChart({ items, today }: { items: InvoiceListItem[]; today: string
             onChange={(e) => setRange(e.target.value as typeof range)}
             options={[
               { value: 'all', label: 'All Invoices' },
-              { value: 'year', label: 'This Year' },
-              { value: 'last', label: 'Last Year' },
+              { value: 'year', label: `This Year (${year})` },
+              { value: 'last', label: `Last Year (${last})` },
               { value: 'custom', label: 'Custom Range…' },
             ]}
           />
@@ -603,9 +668,17 @@ function MethodsChart() {
   return (
     <section className={card} aria-labelledby="inv-methods" data-testid="invoice-methods-chart">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="inv-methods" className="font-display text-lg font-bold text-heading">
-          Payment Methods
-        </h2>
+        <div>
+          <h2 id="inv-methods" className="font-display text-lg font-bold text-heading">
+            Payment Methods
+          </h2>
+          {/* R17: the days the amounts cover (this year to today, on the firm's calendar). */}
+          {q.data ? (
+            <p className="text-xs text-muted" data-testid="methods-range">
+              {dayText(q.data.from)} – {dayText(q.data.to)}
+            </p>
+          ) : null}
+        </div>
         <Select
           label="Payment method"
           hideLabel
@@ -676,6 +749,7 @@ function InvoiceTable({
 }) {
   const router = useRouter();
   const qc = useQueryClient();
+  const zone = useFirmZone();
   const { role, firm } = useFirm();
   const canChange = role === 'OWNER' || role === 'ADMIN';
   // IP-F11 (Octavia, Oct 27): the tab, filters, search and page are kept in the address, so Back
@@ -699,25 +773,27 @@ function InvoiceTable({
   const [size, setSize] = useState(() =>
     SIZES.includes(Number(said('size'))) ? Number(said('size')) : 10,
   );
-  useEffect(() => {
-    const next = new URLSearchParams(window.location.search);
-    const put = (k: string, v: string) => (v ? next.set(k, v) : next.delete(k));
-    put('tab', tab === 'ALL' ? '' : tab);
-    put('client', clientId);
-    put('service', service);
-    put('method', method);
-    put('status', status);
-    put('from', from);
-    put('to', to);
-    put('q', search.trim());
-    put('page', page > 1 ? String(page) : '');
-    put('size', size !== 10 ? String(size) : '');
-    const qs = next.toString();
-    const url = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
-    if (url !== `${window.location.pathname}${window.location.search}`) {
-      window.history.replaceState(window.history.state, '', url);
-    }
-  }, [tab, clientId, service, method, status, from, to, search, page, size]);
+  // Invoices Review 3 R19: written with Next's own history state (useListReturn), so browser Back
+  // from an invoice reopens the list with its search and filters, not as it first loaded; the
+  // invoice's Back to Invoices & Payments opens this address too, and the scroll comes back.
+  const pathname = usePathname();
+  const listQuery = mergeListQuery(
+    params.toString(),
+    {
+      tab: tab === 'ALL' ? '' : tab,
+      client: clientId,
+      service,
+      method,
+      status,
+      from,
+      to,
+      q: search.trim(),
+      page: page > 1 ? String(page) : '',
+      size: size !== 10 ? String(size) : '',
+    },
+    {},
+  );
+  useListReturn(INVOICE_LIST_KEY, `${pathname}${listQuery}`, !loading);
   const [selected, setSelected] = useState<string[]>([]);
   const [canceling, setCanceling] = useState<InvoiceListItem>();
   // IP-F10: Archive, Delete (a draft never sent: archived) and Restore, each confirmed.
@@ -761,7 +837,7 @@ function InvoiceTable({
   const services = [...new Set(items.map((i) => i.service?.title ?? i.title))].sort();
   const term = search.trim().toLowerCase();
   const filtered = items.filter((i) => {
-    const day = invoiceDay(i);
+    const day = invoiceDay(i, zone);
     return (
       (!clientId || i.client.id === clientId) &&
       (!service || (i.service?.title ?? i.title) === service) &&
@@ -807,44 +883,36 @@ function InvoiceTable({
   };
   const refresh = () => qc.invalidateQueries({ queryKey: [...INV_KEY] });
   const drafts = items.filter((i) => selected.includes(i.id) && i.status === 'DRAFT');
-  const sendDrafts = async () => {
+  // Invoices R08 (the lead's Dec 25 answer): the bulk send asks first too (BulkSendDialog).
+  const [bulkAsk, setBulkAsk] = useState(false);
+  const sendDrafts = async (send: readonly BulkDraft[], emailClient: boolean) => {
     setBusy(true);
     let sent = 0;
     let problem = '';
-    for (const d of drafts) {
+    for (const d of send) {
       try {
-        await api.invoices.send(d.id);
+        await api.invoices.send(d.id, { emailClient });
         sent += 1;
       } catch (e) {
         problem ||= `${d.number}: ${errorMessage(e, INVOICE_ERRORS)}`;
       }
     }
     setBusy(false);
+    setBulkAsk(false);
     setSelected([]);
     await refresh();
-    onNotice(
-      problem ? `Sent ${sent}. ${problem}` : `Sent ${sent} invoice${sent === 1 ? '' : 's'}.`,
-      problem ? 'error' : 'success',
-    );
+    const done = `${emailClient ? 'Sent' : 'Published'} ${sent} invoice${sent === 1 ? '' : 's'}${emailClient ? '' : ' to the client portal only'}.`;
+    onNotice(problem ? `${done} ${problem}` : done, problem ? 'error' : 'success');
   };
-  const send = async (i: InvoiceListItem) => {
-    try {
-      await api.invoices.send(i.id);
-      await refresh();
-      onNotice(`${i.number} sent.`, 'success');
-    } catch (e) {
-      onNotice(errorMessage(e, INVOICE_ERRORS), 'error');
-    }
-  };
+  // Invoices Review 3 R08: a send from the list asks first (SendInvoiceDialog): where it goes,
+  // by which channel and when. A draft with a later send day is scheduled, not sent.
+  const [sending, setSending] = useState<{ invoice: InvoiceListItem; action: SendAction } | null>(
+    null,
+  );
+  const later = (i: InvoiceListItem) => !!i.scheduledFor && i.scheduledFor > today;
   // IP-F10 (Octavia, Oct 27): the invoice again to its client, and its payment page's link.
-  const resend = async (i: InvoiceListItem) => {
-    try {
-      await api.invoices.resend(i.id);
-      onNotice(`${i.number} sent to the client again.`, 'success');
-    } catch (e) {
-      onNotice(errorMessage(e, INVOICE_ERRORS), 'error');
-    }
-  };
+  // Invoices Review 3 R07: Resend first shows the last send and its recipient (ResendDialog).
+  const [resending, setResending] = useState<InvoiceListItem | null>(null);
   const payLink = (i: InvoiceListItem) =>
     portalBase && firm ? `${portalBase.replace(/\/$/, '')}/${firm.slug}/invoices/${i.id}` : '';
   const copyLink = async (i: InvoiceListItem) => {
@@ -928,15 +996,40 @@ function InvoiceTable({
             {
               title: 'Send & Collect',
               items: draft
-                ? [{ label: 'Send Invoice', icon: PaperPlaneTilt, onSelect: () => void send(i) }]
+                ? later(i)
+                  ? [
+                      {
+                        label: 'Schedule Send',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'SCHEDULE' }),
+                      },
+                    ]
+                  : [
+                      {
+                        label: 'Send to Client',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'SEND' }),
+                      },
+                      {
+                        label: 'Publish to Portal',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'PUBLISH' }),
+                      },
+                    ]
                 : scheduled
                   ? // Q24 (I-N03): a scheduled invoice can go now instead of on its day.
-                    [{ label: 'Send Now', icon: PaperPlaneTilt, onSelect: () => void send(i) }]
+                    [
+                      {
+                        label: 'Send Now',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'SEND_NOW' }),
+                      },
+                    ]
                   : [
                       {
                         label: 'Resend Invoice',
                         icon: PaperPlaneTilt,
-                        onSelect: () => void resend(i),
+                        onSelect: () => setResending(i),
                       },
                       ...(payLink(i)
                         ? [
@@ -1014,15 +1107,18 @@ function InvoiceTable({
                 newTaskHref({
                   clientId: i.client.id,
                   engagementId: i.service?.id,
-                  // I-P01: the task is about this invoice.
+                  // I-P01: the task is about this invoice; R11: and keeps a link to it.
                   invoice: i.number,
+                  invoiceId: i.id,
                 }),
               ),
           },
           {
             label: 'Schedule Follow-Up',
             icon: CalendarPlus,
-            onSelect: () => toOrigin(`/calendar/new?clientId=${i.client.id}${withService}`),
+            // Invoices Review 3 R06: the appointment is about this invoice, and keeps its link.
+            onSelect: () =>
+              toOrigin(`/calendar/new?clientId=${i.client.id}&invoiceId=${i.id}${withService}`),
           },
           ...(canChange
             ? [
@@ -1219,7 +1315,7 @@ function InvoiceTable({
                     {
                       label: `Send ${drafts.length} draft${drafts.length === 1 ? '' : 's'}`,
                       icon: PaperPlaneTilt,
-                      onClick: () => void sendDrafts(),
+                      onClick: () => setBulkAsk(true),
                     },
                   ]
                 : []
@@ -1306,7 +1402,7 @@ function InvoiceTable({
                     </td>
                     <td className="p-2">{i.client.displayName}</td>
                     <td className="p-2">{i.service?.title ?? i.title}</td>
-                    <td className="p-2 whitespace-nowrap">{dayText(invoiceDay(i))}</td>
+                    <td className="p-2 whitespace-nowrap">{dayText(invoiceDay(i, zone))}</td>
                     <td className="p-2 whitespace-nowrap">{dayText(i.dueOn)}</td>
                     <td className="p-2 text-right">{money(i.totalCents, i.currency)}</td>
                     <td className={`p-2 text-right ${paidCents(i) > 0 ? 'text-success' : ''}`}>
@@ -1385,6 +1481,38 @@ function InvoiceTable({
           onDone={(text) => onNotice(text, 'success')}
         />
       ) : null}
+      {bulkAsk && drafts.length > 0 ? (
+        <BulkSendDialog
+          drafts={drafts}
+          today={today}
+          onClose={() => setBulkAsk(false)}
+          onConfirm={sendDrafts}
+        />
+      ) : null}
+      {sending ? (
+        <SendInvoiceDialog
+          invoice={{
+            id: sending.invoice.id,
+            number: sending.invoice.number,
+            clientName: sending.invoice.client.displayName,
+            sendOn: sending.invoice.scheduledFor,
+          }}
+          action={sending.action}
+          onClose={() => setSending(null)}
+          onDone={(_what, text) => {
+            setSending(null);
+            void refresh();
+            onNotice(text, 'success');
+          }}
+        />
+      ) : null}
+      {resending ? (
+        <ResendDialog
+          invoice={resending}
+          onClose={() => setResending(null)}
+          onDone={(text) => onNotice(text, 'success')}
+        />
+      ) : null}
       {messageFor ? (
         <NewMessageDialog
           clientId={messageFor.i.client.id}
@@ -1431,15 +1559,18 @@ function Side({ paymentsEnabled, loaded }: { paymentsEnabled?: boolean; loaded: 
   const links = [
     { href: '/invoices/new', label: 'Create Invoice', icon: FileText, change: true },
     { href: '/invoices/record-payment', label: 'Record Payment', icon: Receipt, change: true },
-    // I-N09: the invoice templates (Settings > Payments), with Back to this list.
+    // I-N09: the invoice templates (Settings > Payments), with Back to this list. R18: Settings >
+    // Payments is the Owner's and Admins' (Staff get no access there), so only they see the link.
     {
       href: '/settings/payments#invoice-templates',
       label: 'Invoice Templates',
       icon: Copy,
-      change: false,
+      change: true,
     },
     { href: '/services-pricing', label: 'Services & Pricing', icon: ListBullets, change: false },
     { href: '/reports', label: 'Payment Reports', icon: ChartBar, change: false },
+    // Invoices Review 3 R10: drafts, scheduled, overdue and failed sends, with the next action.
+    { href: '/invoices/work-queue', label: 'Billing Work Queue', icon: ListChecks, change: false },
     // IP-F17: the routes the review found missing.
     { href: '/invoices/payments', label: 'View All Payments', icon: ListBullets, change: false },
     {
@@ -1470,8 +1601,8 @@ function Side({ paymentsEnabled, loaded }: { paymentsEnabled?: boolean; loaded: 
             const item = (
               <li key={l.href}>
                 {/* IP-F11: another module (Templates, Reports…) opens with Back to Invoices &
-                    Payments, which returns to this list with its filters. */}
-                {l.href.startsWith('/invoices') ? (
+                    Payments, which returns to this list with its filters; R19: Create Invoice too. */}
+                {l.href.startsWith('/invoices') && l.href !== '/invoices/new' ? (
                   <Link href={l.href} className="flex min-h-9 items-center gap-3 text-sm text-link">
                     <l.icon aria-hidden weight="fill" className="size-5 text-action" />
                     {l.label}
@@ -1545,11 +1676,14 @@ function Side({ paymentsEnabled, loaded }: { paymentsEnabled?: boolean; loaded: 
           <Lifebuoy aria-hidden weight="fill" className="size-6 text-danger" /> Need Help?
         </h2>
         <ul className="flex flex-col gap-1 text-sm">
-          <li>
-            <Link href="/settings/payments" className={linkBtn}>
-              Setting Up Payments <ArrowSquareOut aria-hidden className="size-3.5" />
-            </Link>
-          </li>
+          {/* R18: as Payment Settings above, only for the Owner and Admins. */}
+          <RequireRole roles={['OWNER', 'ADMIN']}>
+            <li>
+              <Link href="/settings/payments" className={linkBtn}>
+                Setting Up Payments <ArrowSquareOut aria-hidden className="size-3.5" />
+              </Link>
+            </li>
+          </RequireRole>
           <li>
             <Link href="/services-pricing" className={linkBtn}>
               Services &amp; Pricing <ArrowSquareOut aria-hidden className="size-3.5" />

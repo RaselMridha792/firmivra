@@ -56,7 +56,7 @@ export const INVOICE_LIMITS = {
   maxCents: 99_999_999,
 } as const;
 
-/** An open invoice shows "Due Soon" this many days before its due date, and once it is past due. */
+/** An open invoice shows "Due Soon" from this many days before its due date (to 2 days before). */
 export const DUE_SOON_DAYS = 7;
 
 // ---------- What the client sees ----------
@@ -155,6 +155,43 @@ export function invoiceDueState(
   return days <= DUE_SOON_DAYS ? 'DUE_SOON' : null;
 }
 
+/** The words for each due state, the same in the firm's Invoices and in the client portal. */
+export const INVOICE_DUE_STATE_LABELS: Readonly<Record<InvoiceDueState, string>> = {
+  DUE_SOON: 'Due Soon',
+  DUE_TOMORROW: 'Due Tomorrow',
+  DUE_TODAY: 'Due Today',
+  OVERDUE: 'Overdue',
+};
+
+/**
+ * Invoices Review 3 R01: the one status the portal shows for an invoice. An open invoice shows
+ * the firm's due state (Due Soon 7 to 2 days before, Due Tomorrow, Due Today, Overdue from the
+ * next midnight on the firm's calendar), else Pending; Paid, Upcoming and Canceled as they are,
+ * so a paid or canceled invoice is never in a due bucket.
+ */
+export const MyInvoiceShownStatus = z.enum([
+  'PENDING',
+  'DUE_SOON',
+  'DUE_TOMORROW',
+  'DUE_TODAY',
+  'OVERDUE',
+  'PAID',
+  'UPCOMING',
+  'CANCELED',
+]);
+export type MyInvoiceShownStatus = z.infer<typeof MyInvoiceShownStatus>;
+export const MY_INVOICE_SHOWN_STATUS_LABELS: Readonly<Record<MyInvoiceShownStatus, string>> = {
+  ...MY_INVOICE_STATUS_LABELS,
+  ...INVOICE_DUE_STATE_LABELS,
+};
+export function myInvoiceShownStatus(invoice: {
+  status: MyInvoiceStatus;
+  dueState: InvoiceDueState | null;
+}): MyInvoiceShownStatus {
+  if (invoice.status !== 'PENDING' && invoice.status !== 'DUE_SOON') return invoice.status;
+  return invoice.dueState ?? 'PENDING';
+}
+
 // ---------- Amounts (computed by the database; these only preview them) ----------
 /** One line's amount: quantity x unit amount, rounded to cents half up, as the database does. */
 export function lineAmountCents(quantity: number, unitAmountCents: number): number {
@@ -239,6 +276,12 @@ export const InvoiceLine = z.object({
   amountCents: Cents,
   /** IP-F03: the invoice's tax rate applies to this line. */
   taxable: z.boolean(),
+  /**
+   * Invoices Review 3 R03: the package or plan (Services & Pricing) the line bills, with the name
+   * it had when the line was written; a later rename or price change never rewrites the invoice.
+   * Null for a service or a custom line.
+   */
+  package: z.object({ id: z.uuid(), name: z.string() }).nullable().optional(),
 });
 export type InvoiceLine = z.infer<typeof InvoiceLine>;
 
@@ -495,6 +538,12 @@ export const Invoice = InvoiceListItem.extend({
   assignedTo: MemberRef.nullable(),
   /** IP-F03: the invoice template it uses. */
   template: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /**
+   * Invoices Review 3 R04: the template's memo and footer, as the client's invoice, its PDF and
+   * the firm's previews all print them; null without a template or without that text.
+   */
+  memo: z.string().nullable().optional(),
+  footer: z.string().nullable().optional(),
   /** IP-F03: the chosen tax rate's id (the amounts are in `tax`). */
   taxRateId: z.uuid().nullable(),
   /** IP-F04: the client gets the email when the invoice opens (the portal shows it either way). */
@@ -557,6 +606,16 @@ export const PaymentMethodsSummary = z.object({
     z.object({ method: PaymentMethodKey, amountCents: z.number().int(), count: z.number().int() }),
   ),
   totalCents: z.number().int(),
+  /**
+   * Invoices Review 3 R17: all of the money by month of the firm's calendar (`2026-12`), payments
+   * in and refunds out on their own day, every method together, as All Payments totals it; months
+   * with none are left out. A method that refunds leave at or below zero is in no item and not in
+   * `totalCents`, but its money is counted here. The overview's Paid This Month and Invoice
+   * Activity read it.
+   */
+  months: z.array(
+    z.object({ month: z.string().regex(/^\d{4}-\d{2}$/), amountCents: z.number().int() }),
+  ),
 });
 export type PaymentMethodsSummary = z.infer<typeof PaymentMethodsSummary>;
 
@@ -573,6 +632,67 @@ export const InvoiceList = z.object({
   today: CalendarDate,
 });
 export type InvoiceList = z.infer<typeof InvoiceList>;
+
+// ---------- Invoices Review 3 R10: the billing work queue ----------
+
+/**
+ * The work queue's views: drafts not sent yet, invoices scheduled to go out, overdue balances,
+ * and invoices whose latest email to the client failed.
+ */
+export const InvoiceWorkQueueView = z.enum(['DRAFTS', 'SCHEDULED', 'OVERDUE', 'FAILED_SENDS']);
+export type InvoiceWorkQueueView = z.infer<typeof InvoiceWorkQueueView>;
+export const INVOICE_WORK_QUEUE_LABELS: Readonly<Record<InvoiceWorkQueueView, string>> = {
+  DRAFTS: 'Drafts',
+  SCHEDULED: 'Scheduled',
+  OVERDUE: 'Overdue Balances',
+  FAILED_SENDS: 'Failed Sends',
+};
+
+/** What to do next on a row of the queue. */
+export const InvoiceNextAction = z.enum(['SEND', 'WAIT_FOR_SEND', 'REMIND_OR_RECORD', 'RESEND']);
+export type InvoiceNextAction = z.infer<typeof InvoiceNextAction>;
+export const INVOICE_NEXT_ACTION_LABELS: Readonly<Record<InvoiceNextAction, string>> = {
+  SEND: 'Review and send',
+  WAIT_FOR_SEND: 'Check before it sends',
+  REMIND_OR_RECORD: 'Send a reminder or record a payment',
+  RESEND: 'Check the email address and resend',
+};
+
+/** The email that failed: which one, when and to which address (masked). */
+export const InvoiceFailedSend = z.object({
+  event: z.enum(['INVOICE', 'REMINDER', 'OVERDUE_NOTICE']),
+  at: DateTime,
+  destination: z.string(),
+});
+export type InvoiceFailedSend = z.infer<typeof InvoiceFailedSend>;
+
+export const InvoiceWorkQueueItem = z.object({
+  view: InvoiceWorkQueueView,
+  /** The invoice as the list shows it: its status, balance, due and send days. */
+  invoice: InvoiceListItem,
+  nextAction: InvoiceNextAction,
+  /** FAILED_SENDS only: the email that failed. */
+  failedSend: InvoiceFailedSend.nullable(),
+});
+export type InvoiceWorkQueueItem = z.infer<typeof InvoiceWorkQueueItem>;
+
+/**
+ * GET /business/invoices/work-queue: every row of the four views (at most `limit` per view,
+ * oldest work first), with the full count of each. Staff see their own clients' invoices only;
+ * archived and canceled invoices are never work.
+ */
+export const InvoiceWorkQueue = z.object({
+  items: z.array(InvoiceWorkQueueItem),
+  counts: z.object({
+    DRAFTS: z.number().int(),
+    SCHEDULED: z.number().int(),
+    OVERDUE: z.number().int(),
+    FAILED_SENDS: z.number().int(),
+  }),
+  /** The firm's calendar date now (IP-F06): overdue days count from it. */
+  today: CalendarDate,
+});
+export type InvoiceWorkQueue = z.infer<typeof InvoiceWorkQueue>;
 
 const Amount = z
   .number()
@@ -594,6 +714,13 @@ const LineInput = z.strictObject({
   unitAmountCents: Amount,
   /** IP-F03: the invoice's tax rate applies to it; not taxable when left out. */
   taxable: z.boolean().optional().default(false),
+  /**
+   * Invoices Review 3 R03: one of the firm's packages or plans (Services & Pricing), for any
+   * client: active and not archived (404 otherwise, though a line keeps the one it already has).
+   * The line keeps the reference and the package's name; its description and price stay the
+   * line's own. Null or left out: a service or a custom line.
+   */
+  packageId: z.uuid().nullable().optional(),
 });
 
 /** A note on an invoice: up to 1,000 characters; empty is none. */
@@ -681,7 +808,9 @@ const DraftFields = {
   requirePaymentBeforeDue: z.boolean().optional(),
   /**
    * IP-F05: repeat this invoice; null or left out keeps it one-time (and ends a schedule the
-   * draft had). The schedule starts from the day the invoice opens, when it is sent.
+   * draft had). The schedule starts from the day the invoice opens, when it is sent. Once it
+   * started, or once a one-time invoice is scheduled or sent, an edit can't change it (Invoices
+   * Review 3 R05): left out or the same values pass, anything else is refused (recurrenceProblem).
    */
   recurring: InvoiceRecurrenceInput.nullable().optional(),
 };
@@ -808,6 +937,76 @@ export const AddInvoiceHistoryRequest = z.strictObject({
 });
 export type AddInvoiceHistoryRequest = z.input<typeof AddInvoiceHistoryRequest>;
 
+// ---------- Invoices Review 3 R07: the invoice's activity timeline ----------
+/** What went to the client: the invoice, the same invoice again, a reminder, or a receipt. */
+export const InvoiceTimelineEvent = z.enum([
+  'INVOICE_SENT',
+  'INVOICE_RESENT',
+  'REMINDER',
+  'OVERDUE_NOTICE',
+  'RECEIPT',
+]);
+export type InvoiceTimelineEvent = z.infer<typeof InvoiceTimelineEvent>;
+export const INVOICE_TIMELINE_EVENT_LABELS: Readonly<Record<InvoiceTimelineEvent, string>> = {
+  INVOICE_SENT: 'Invoice sent',
+  INVOICE_RESENT: 'Invoice resent',
+  REMINDER: 'Payment reminder',
+  OVERDUE_NOTICE: 'Overdue notice',
+  RECEIPT: 'Receipt',
+};
+
+/**
+ * What became of it. QUEUED: the email waits to go out. SENT: the email was handed to the mail
+ * service (never "delivered": the mail service does not confirm that to us). FAILED: the email
+ * could not be sent. NOT_EMAILED: no email was made for it (email is off for the invoice, the
+ * client turned the email off, or nobody could be reached).
+ */
+export const InvoiceTimelineOutcome = z.enum(['QUEUED', 'SENT', 'FAILED', 'NOT_EMAILED']);
+export type InvoiceTimelineOutcome = z.infer<typeof InvoiceTimelineOutcome>;
+export const INVOICE_TIMELINE_OUTCOME_LABELS: Readonly<Record<InvoiceTimelineOutcome, string>> = {
+  QUEUED: 'Queued',
+  SENT: 'Sent',
+  FAILED: 'Failed',
+  NOT_EMAILED: 'Not emailed',
+};
+
+/** Where it went: an email address (masked), or only the notice in the client's portal. */
+export const InvoiceTimelineChannel = z.enum(['EMAIL', 'PORTAL']);
+export type InvoiceTimelineChannel = z.infer<typeof InvoiceTimelineChannel>;
+
+/** One send to one recipient (firm only). */
+export const InvoiceTimelineItem = z.object({
+  id: z.uuid(),
+  event: InvoiceTimelineEvent,
+  /** Who did it; null with `automatic` for the system (a schedule, a reminder), else not recorded. */
+  actor: MemberRef.nullable(),
+  automatic: z.boolean(),
+  at: DateTime,
+  channel: InvoiceTimelineChannel,
+  /** A masked email address (`j•••@example.test`), or words for a portal-only notice. */
+  destination: z.string(),
+  outcome: InvoiceTimelineOutcome,
+});
+export type InvoiceTimelineItem = z.infer<typeof InvoiceTimelineItem>;
+
+/**
+ * GET /business/invoices/{id}/timeline: every invoice, reminder and receipt send, newest first
+ * (at most 200), the latest send of the invoice itself (shown before a resend), or null, and where
+ * a send would go now (shown before any send).
+ */
+export const InvoiceTimeline = z.object({
+  items: z.array(InvoiceTimelineItem),
+  lastSend: InvoiceTimelineItem.nullable(),
+  /**
+   * Who a send reaches now: the masked address of each of the client's active primary portal
+   * logins. Empty: the client has no login to notify, so a send reaches nobody yet.
+   */
+  recipients: z.array(z.string()).default([]),
+  /** The invoice's "Send email notification to client": false, a send is a portal notice only. */
+  emailClient: z.boolean().default(true),
+});
+export type InvoiceTimeline = z.infer<typeof InvoiceTimeline>;
+
 // ---------- IP-F17: View All Payments and Recurring Invoices ----------
 /** GET /business/invoices/payments: both days included, the firm's calendar; this year by default. */
 export const ListPaymentsQuery = z
@@ -881,6 +1080,11 @@ export const RecurringInvoiceRow = z.object({
   amountCents: z.number().int(),
   autoSend: z.boolean(),
   autopay: z.boolean(),
+  /**
+   * Invoices Review 3 R05: it only waits for its draft invoice to be sent: nothing was made yet.
+   * It can be ended (the draft stays, as a one-time invoice) but not paused or resumed.
+   */
+  waiting: z.boolean().optional(),
 });
 export type RecurringInvoiceRow = z.infer<typeof RecurringInvoiceRow>;
 export const RecurringInvoiceList = z.object({ items: z.array(RecurringInvoiceRow) });
@@ -898,7 +1102,7 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
   /** Invoices made so far, the first one included. */
   occurrences: z.number().int(),
   delivery: InvoiceDelivery,
-  /** True while it only waits for its draft invoice to be sent (nothing can be done to it yet). */
+  /** True while it only waits for its draft invoice to be sent (R05: it can only be ended). */
   waiting: z.boolean(),
   /** The firm's time zone, the one the send days are in. */
   timezone: z.string(),
@@ -919,6 +1123,8 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
       quantity: z.number(),
       unitAmountCents: z.number().int(),
       taxable: z.boolean(),
+      /** R03: the package or plan the line bills, as on the invoice it started from. */
+      package: z.object({ id: z.uuid(), name: z.string() }).nullable().optional(),
     }),
   ),
   discountCents: Cents.default(0),
@@ -945,6 +1151,15 @@ export type UpdateRecurringInvoiceRequest = z.input<typeof UpdateRecurringInvoic
 export const InvoicePdfLink = z.object({ url: z.string(), expiresAt: DateTime });
 export type InvoicePdfLink = z.infer<typeof InvoicePdfLink>;
 export type UpdateInvoiceRequest = z.input<typeof UpdateInvoiceRequest>;
+
+/**
+ * POST /business/invoices/{id}/send (Owner and Admin). Invoices Review 3 R08: the send names its
+ * channel. `emailClient: true` is Send to Client (the email and the portal notice); `false` is
+ * Publish to Portal (the portal notice only, no email). It is kept on the invoice, so a scheduled
+ * send and the later reminders follow it. Left out: the invoice's own setting, as before.
+ */
+export const SendInvoiceRequest = z.strictObject({ emailClient: z.boolean().optional() });
+export type SendInvoiceRequest = z.input<typeof SendInvoiceRequest>;
 
 /** POST /business/invoices/{id}/cancel (Owner and Admin). The reason stays with the firm. */
 export const CancelInvoiceRequest = z.strictObject({
@@ -1058,8 +1273,13 @@ export const MyInvoice = z.object({
   /** The day it was issued, or (Upcoming, or canceled while Upcoming) its scheduled day. */
   issuedOn: CalendarDate,
   dueOn: CalendarDate.nullable(),
-  /** Open and past its due date: for styling the date only (the status stays Due Soon). */
+  /** Open with a balance and past its due date on the firm's calendar (`dueState` OVERDUE). */
   overdue: z.boolean(),
+  /**
+   * Invoices Review 3 R01: Due Soon, Due Tomorrow, Due Today or Overdue on the firm's calendar,
+   * by the same rule as the firm's Invoices (`invoiceDueState`); null when none applies.
+   */
+  dueState: InvoiceDueState.nullable().default(null),
   paidAt: DateTime.nullable(),
   canceledAt: DateTime.nullable(),
   /** A payment was submitted and waits for Stripe's confirmation: show "Processing", not Paid. */
@@ -1085,6 +1305,9 @@ export const MyInvoiceDetail = MyInvoice.extend({
   /** The firm's terms and notes for the client (IP-F02); the firm's internal note never comes. */
   paymentTerms: PaymentTerm.nullable(),
   notesToClient: z.string().nullable(),
+  /** Invoices Review 3 R04: the invoice template's memo and footer, as on the firm's PDF. */
+  memo: z.string().nullable().optional(),
+  footer: z.string().nullable().optional(),
   /** Newest first. */
   payments: z.array(MyInvoicePayment),
   /** Check and cash payments the firm recorded, live ones only; newest first. */
@@ -1246,6 +1469,12 @@ export const InvoiceErrorCode = z.enum([
    */
   'RECURRING_END_TOO_SOON',
   /**
+   * 409 (Invoices Review 3 R05, create or update with Recurring on): the invoice's total is $0, so
+   * a schedule would bill nothing. Nothing is saved: no invoice and no schedule. Add an amount,
+   * or turn Recurring off to keep a $0 draft.
+   */
+  'RECURRING_ZERO_TOTAL',
+  /**
    * 409 (create, update): the payment terms are neither standard nor in the firm's own list (nor
    * the draft's current terms); choose other terms.
    */
@@ -1257,7 +1486,8 @@ export const InvoiceErrorCode = z.enum([
   'NOT_RESENDABLE',
   /**
    * 409 (IP-F18, pause, resume, end): the schedule is not in a state that allows it (resume a
-   * paused one, pause an active one, end either); one waiting for its draft is changed there.
+   * paused one, pause an active one, end either); one waiting for its draft can only be ended
+   * (R05), and is otherwise changed through that draft.
    */
   'RECURRING_STATE',
   /**
@@ -1314,6 +1544,8 @@ export const INVOICE_ERRORS = {
   RECEIPT_NOT_AVAILABLE: 'A receipt can be sent once the payment has gone through.',
   RECURRING_END_TOO_SOON:
     'The schedule ends before its second invoice. Choose a later end date or turn Recurring off.',
+  RECURRING_ZERO_TOTAL:
+    'A recurring invoice needs a total above $0.00. Nothing was saved. Add an amount, or turn Recurring off to save a $0.00 draft.',
   TERMS_NOT_OFFERED:
     "These payment terms are not in your firm's list. Choose other terms, or add them in Settings > Payments.",
   PAYMENT_PROVIDER_UNAVAILABLE:

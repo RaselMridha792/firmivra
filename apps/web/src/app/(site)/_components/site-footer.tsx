@@ -11,27 +11,31 @@ import { copyrightYear, type SiteAccountLinks } from '../../../lib/site-links';
 import logoWhite from '../../../components/app-shell/firmivra-logo-white.png';
 import about from './art/footer/about.svg';
 import contact from './art/footer/contact.svg';
+import demo from './art/footer/demo.svg';
 import faq from './art/footer/faq.svg';
 import features from './art/footer/features.svg';
 import home from './art/footer/home.svg';
 import login from './art/footer/login.svg';
 import pricing from './art/footer/pricing.svg';
 import privacy from './art/footer/privacy.svg';
+import refund from './art/footer/refund.svg';
 import signup from './art/footer/signup.svg';
 import support from './art/footer/support.svg';
 import terms from './art/footer/terms.svg';
 import workflow from './art/footer/workflow.svg';
+import { ScheduleDemoButton } from './schedule-demo';
 
 interface FooterLink {
   label: string;
+  /** Empty for Schedule Demo, which opens the demo request dialog (FIR-70 H07). */
   href: string;
   icon: StaticImageData;
 }
 
 /**
  * The website footer (FIR-70 H04). Video Tutorials, Careers and Meet the Team are not in this
- * phase (no content yet), so they are left out. Terms and Privacy open the legal pages that exist
- * today on the firm workspace host.
+ * phase (no content yet), so they are left out. Terms, Privacy and Refund open the legal pages
+ * on the firm workspace host.
  */
 export function SiteFooter({ links }: { links: SiteAccountLinks }) {
   const columns: { title: string; items: FooterLink[] }[] = [
@@ -56,6 +60,7 @@ export function SiteFooter({ links }: { links: SiteAccountLinks }) {
     {
       title: 'Your next step',
       items: [
+        { label: 'Schedule Demo', href: '', icon: demo },
         { label: 'Start a 14-day free trial', href: links.trial, icon: signup },
         { label: 'Log In', href: links.logIn, icon: login },
       ],
@@ -64,6 +69,7 @@ export function SiteFooter({ links }: { links: SiteAccountLinks }) {
   const legal: FooterLink[] = [
     { label: 'Terms of Service', href: COMPANY.termsUrl, icon: terms },
     { label: 'Privacy Policy', href: COMPANY.privacyUrl, icon: privacy },
+    { label: 'Refund Policy', href: COMPANY.refundUrl, icon: refund },
   ];
   const socials = [
     { label: 'YouTube', Icon: YoutubeLogo, tone: 'bg-danger' },
@@ -149,6 +155,9 @@ function FooterAnchor({ item }: { item: FooterLink }) {
   );
   const className =
     'flex items-center gap-4 font-bold hover:text-site-mint focus-visible:outline-white';
+  if (item.href === '') {
+    return <ScheduleDemoButton className={className}>{inner}</ScheduleDemoButton>;
+  }
   return item.href.startsWith('/') ? (
     <Link href={item.href} className={className}>
       {inner}

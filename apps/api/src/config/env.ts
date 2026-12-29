@@ -17,6 +17,8 @@ export const EnvSchema = z
     APP_BASE_URL: z.url(),
     PORTAL_BASE_URL: z.url(),
     ADMIN_BASE_URL: z.url(),
+    /** The public website, where it is served. Its pages may call the /public/ routes only. */
+    WEBSITE_BASE_URL: z.url().optional(),
     /**
      * Portal sign-up's phone code (SMS fallback, Rasel Oct 8): `optional` (the default until SNS
      * SMS registration is approved) completes a sign-up once the email is verified and sends no

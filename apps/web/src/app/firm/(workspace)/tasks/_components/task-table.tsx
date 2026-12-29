@@ -39,6 +39,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useMembers } from './task-data';
 import {
@@ -136,6 +137,7 @@ export function TaskTable({
   /** Where Add Task goes: a service workspace passes its client, service and period. */
   newTaskHref?: string;
 }) {
+  const zone = useFirmZone();
   const router = useRouter();
   const toOrigin = useOriginNavigate();
   // From a service workspace, a task's own pages get Back to the workspace (SH1).
@@ -278,10 +280,10 @@ export function TaskTable({
       cell: (t) => (
         <span
           data-overdue={t.overdue || undefined}
-          aria-label={t.overdue ? `${dueText(t)} (overdue)` : undefined}
+          aria-label={t.overdue ? `${dueText(t, zone)} (overdue)` : undefined}
           className={t.overdue ? 'font-semibold text-danger' : ''}
         >
-          {dueText(t)}
+          {dueText(t, zone)}
         </span>
       ),
     },
@@ -510,7 +512,7 @@ export function TaskTable({
                   <span
                     className={`shrink-0 text-xs ${t.overdue ? 'font-semibold text-danger' : 'text-muted'}`}
                   >
-                    {dueText(t)}
+                    {dueText(t, zone)}
                   </span>
                   {statusCell(t)}
                   {rowMenu(t)}

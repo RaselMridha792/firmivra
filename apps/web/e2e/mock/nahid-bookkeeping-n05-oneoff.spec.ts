@@ -48,7 +48,7 @@ test.describe('in the firm’s evening, from a US time zone', () => {
     const title = 'Fake: due today, entered in the evening';
     const origin = await startTask(page, title);
     await page.locator('#tf-due').fill('2026-12-14');
-    await saveAndFind(page, origin, title, /Dec 14, 2026/);
+    await saveAndFind(page, origin, title, /Today/);
   });
 });
 

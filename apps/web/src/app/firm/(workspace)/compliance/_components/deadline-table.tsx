@@ -1,6 +1,10 @@
 'use client';
 
-import type { ComplianceDeadlineRow, ComplianceDeadlinesQuery } from '@firmivra/types';
+import type {
+  ComplianceDeadlineListItem,
+  ComplianceDeadlineRow,
+  ComplianceDeadlinesQuery,
+} from '@firmivra/types';
 import { ActionMenu, BulkBar, type Column, Table, Toast } from '@firmivra/ui';
 import {
   Archive,
@@ -17,8 +21,8 @@ import {
   UserSwitch,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
@@ -32,6 +36,36 @@ import {
   timeText,
 } from './compliance-shared';
 import { type BulkKind, BulkDialog, DeadlineDialog, type SingleKind } from './deadline-dialogs';
+import { targetText } from './internal-target';
+
+/** P18 / D05: a row's official due date with the firm's targets under it, when it has any. */
+function TargetLines({ d }: { d: ComplianceDeadlineListItem }) {
+  if (!d.internalTarget && !d.paymentTarget) return null;
+  return (
+    <span className="block text-xs text-muted">
+      {d.internalTarget ? (
+        <>
+          <span className="block" data-testid="row-official">
+            Official due date: {dayText(d.officialDueOn)}
+          </span>
+          <span className="block" data-testid="row-target">
+            Internal target: {targetText(d.internalTarget)}
+          </span>
+        </>
+      ) : null}
+      {d.paymentTarget ? (
+        <>
+          <span className="block" data-testid="row-payment-official">
+            Official payment date: {dayText(d.paymentTarget.officialOn)}
+          </span>
+          <span className="block" data-testid="row-payment-target">
+            Payment target: {targetText(d.paymentTarget)}
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
+}
 
 type Dialog =
   | { kind: SingleKind; row: ComplianceDeadlineRow }
@@ -58,7 +92,8 @@ export function DeadlineTable({
   /** The Overview's short list: no paging controls beyond the first page. */
   compact?: boolean;
 }) {
-  const router = useRouter();
+  // P08 / P40: a deadline opened from this list keeps the way back to the same tab and filters.
+  const navigate = useOriginNavigate();
   const list = useApiQuery([...COMPLIANCE_KEY, 'deadlines', query], () =>
     api.compliance.deadlines({ ...query, pageSize }),
   );
@@ -79,7 +114,7 @@ export function DeadlineTable({
   const page = Number(query.page ?? 1);
   const sort = { id: query.sort ?? 'dueOn', descending: query.direction === 'desc' };
 
-  const columns: Column<ComplianceDeadlineRow>[] = [
+  const columns: Column<ComplianceDeadlineListItem>[] = [
     {
       id: 'dueOn',
       label: 'Date',
@@ -89,7 +124,7 @@ export function DeadlineTable({
           data-overdue={d.displayStatus === 'OVERDUE' || undefined}
           aria-label={
             d.displayStatus === 'OVERDUE'
-              ? `${dayText(d.extendedDueOn ?? d.dueOn)} (overdue)`
+              ? `${dayText(d.extendedDueOn ?? d.dueOn)} (past due)`
               : undefined
           }
           className="whitespace-nowrap"
@@ -98,6 +133,7 @@ export function DeadlineTable({
           {d.dueTime ? (
             <span className="block text-xs text-muted">{timeText(d.dueTime)}</span>
           ) : null}
+          <TargetLines d={d} />
         </span>
       ),
     },
@@ -106,13 +142,13 @@ export function DeadlineTable({
       label: 'Deadline / Task',
       sortable: true,
       cell: (d) => (
-        <Link
+        <OriginLink
           href={`/compliance/${d.id}`}
           data-testid="deadline-link"
           className="font-medium text-heading hover:underline"
         >
           {d.name}
-        </Link>
+        </OriginLink>
       ),
     },
     {
@@ -147,8 +183,8 @@ export function DeadlineTable({
     return [
       {
         items: [
-          item('View', Eye, () => router.push(`/compliance/${d.id}`)),
-          item('Edit', PencilSimple, () => router.push(`/compliance/${d.id}/edit`)),
+          item('View', Eye, () => navigate(`/compliance/${d.id}`)),
+          item('Edit', PencilSimple, () => navigate(`/compliance/${d.id}/edit`)),
           ...(open
             ? [
                 item('Mark In Progress', Spinner, () =>
@@ -159,7 +195,7 @@ export function DeadlineTable({
                 item('Reminder', Bell, () => setDialog({ kind: 'reminders', row: d })),
                 // One task per deadline: no second request while one runs, View Task once made.
                 ...(made[d.id]
-                  ? [item('View Task', ListChecks, () => router.push(`/tasks/${made[d.id]}`))]
+                  ? [item('View Task', ListChecks, () => navigate(`/tasks/${made[d.id]}`))]
                   : task.isPending && task.variables === d.id
                     ? []
                     : [
@@ -174,7 +210,7 @@ export function DeadlineTable({
                           }),
                         ),
                       ]),
-                item('Add Document', FileArrowUp, () => router.push(`/compliance/${d.id}#related`)),
+                item('Add Document', FileArrowUp, () => navigate(`/compliance/${d.id}#related`)),
                 item('Not Applicable', Prohibit, () =>
                   setDialog({ kind: 'notApplicable', row: d }),
                 ),
