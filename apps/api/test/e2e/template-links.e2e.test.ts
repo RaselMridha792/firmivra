@@ -434,3 +434,101 @@ describe('Templates Review 3 DB items', () => {
     }
   });
 });
+
+describe('R3-R05: the portal client’s own announcement preference', () => {
+  const clients = {
+    a: { id: randomUUID(), email: `t75l-portal-a-${run}@t75.test` },
+    b: { id: randomUUID(), email: `t75l-portal-b-${run}@t75.test` },
+  };
+  const slugOf = (firm: 'a' | 'b') => `t75l-${firm}-${run}`;
+  const prefs = async (
+    who: { email: string },
+    firm: 'a' | 'b',
+    body?: { announcements: boolean },
+  ) => {
+    const path = `/api/v1/portal/${slugOf(firm)}/me/announcement-preferences`;
+    const req = body
+      ? request(app.getHttpServer()).put(path).send(body)
+      : request(app.getHttpServer()).get(path);
+    return req
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(who.email)}`);
+  };
+  const optOuts = (firm: 'a' | 'b') =>
+    inFirm(firm, (tx) =>
+      tx.communicationOptOut.findMany({
+        where: { clientId: ids[`client${firm}`], category: 'ANNOUNCEMENT' },
+        select: { channel: true, source: true },
+        orderBy: { channel: 'asc' },
+      }),
+    );
+
+  beforeAll(async () => {
+    await inScope({ kind: 'platform' }, async (tx) => {
+      for (const c of Object.values(clients))
+        await tx.user.create({
+          data: { id: c.id, cognitoSub: c.id, pool: 'CLIENT', email: c.email, name: 'Fake Client' },
+        });
+    });
+    for (const firm of ['a', 'b'] as const)
+      await inFirm(firm, (tx) =>
+        tx.clientAccount.create({
+          data: {
+            businessId: firms[firm],
+            userId: clients[firm].id,
+            clientId: ids[`client${firm}`],
+            email: clients[firm].email,
+            status: 'ACTIVE',
+          },
+        }),
+      );
+  });
+
+  it('turns announcements off and on again for the client’s own record only', async () => {
+    // The firm-side opt-out test above left rows for these clients: start from none.
+    for (const firm of ['a', 'b'] as const)
+      await inFirm(firm, (tx) =>
+        tx.communicationOptOut.deleteMany({ where: { clientId: ids[`client${firm}`] } }),
+      );
+    const start = await prefs(clients.a, 'a');
+    expect(start.status, JSON.stringify(start.body)).toBe(200);
+    expect(start.body).toEqual({ announcements: true });
+
+    const off = await prefs(clients.a, 'a', { announcements: false });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    expect(off.body).toEqual({ announcements: false });
+    expect(await optOuts('a')).toEqual([
+      { channel: 'EMAIL', source: 'SETTINGS' },
+      { channel: 'PORTAL', source: 'SETTINGS' },
+    ]);
+    expect((await prefs(clients.a, 'a')).body).toEqual({ announcements: false });
+    // The other firm's client is untouched.
+    expect(await optOuts('b')).toEqual([]);
+    expect((await prefs(clients.b, 'b')).body).toEqual({ announcements: true });
+    // The change is audited (the switch only).
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'client.announcement_preferences_updated', entityId: ids.clienta },
+      }),
+    );
+    expect(audit.length).toBeGreaterThan(0);
+
+    const on = await prefs(clients.a, 'a', { announcements: true });
+    expect(on.body).toEqual({ announcements: true });
+    expect(await optOuts('a')).toEqual([]);
+  });
+
+  it('refuses another firm’s portal, a staff login, and a bad body', async () => {
+    // A client of firm B on firm A's portal never reaches A's records.
+    const foreign = await prefs(clients.b, 'a');
+    expect([401, 403, 404]).toContain(foreign.status);
+    const staff = await prefs(people.ownerA, 'a');
+    expect([401, 403]).toContain(staff.status);
+    const bad = await request(app.getHttpServer())
+      .put(`/api/v1/portal/${slugOf('a')}/me/announcement-preferences`)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(clients.a.email)}`)
+      .send({ announcements: 'no', extra: 1 });
+    expect(bad.status).toBe(400);
+  });
+});

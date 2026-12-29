@@ -2,6 +2,8 @@ import {
   type AnnouncementUnsubscribeClient,
   AnnouncementUnsubscribeToken,
   ApiRequestError,
+  type MyAnnouncementPreferencesClient,
+  UpdateMyAnnouncementPreferences,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 
@@ -33,6 +35,24 @@ export function announcementUnsubscribeMock(): AnnouncementUnsubscribeClient {
       await mockDelay();
       check(token);
       used = true;
+    },
+  };
+}
+
+/** R3-R05: the portal client's own announcement preference in mock mode, kept in memory. */
+let saved: Map<string, boolean> | undefined;
+const myPrefs = () => (saved ??= new Map<string, boolean>());
+export function myAnnouncementPreferencesMock(firmSlug: string): MyAnnouncementPreferencesClient {
+  return {
+    get: async () => {
+      await mockDelay();
+      return { announcements: myPrefs().get(firmSlug) ?? true };
+    },
+    update: async (body) => {
+      await mockDelay();
+      const announcements = UpdateMyAnnouncementPreferences.parse(body).announcements;
+      myPrefs().set(firmSlug, announcements);
+      return { announcements };
     },
   };
 }

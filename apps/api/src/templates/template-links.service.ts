@@ -57,6 +57,8 @@ export function makeUnsubscribeToken(businessId: string): string {
 
 /** R3-R05 (#75 approval): an unsubscribe link works for 30 days. */
 export const UNSUBSCRIBE_TOKEN_DAYS = 30;
+/** R3-R05: the channels an announcement reaches a client on. */
+const ANNOUNCED = ['PORTAL', 'EMAIL'] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -316,6 +318,83 @@ export class TemplateLinksService {
       { channel: 'EMAIL' },
     );
     return { ok: true };
+  }
+
+  /** The client record of the caller's own portal login, or 404 while it has none. */
+  private async myClient(tx: TxClient, businessId: string, accountId: string): Promise<string> {
+    const account = await tx.clientAccount.findFirst({
+      where: { businessId, id: accountId, status: 'ACTIVE' },
+      select: { clientId: true },
+    });
+    if (!account?.clientId) throw notFound();
+    return account.clientId;
+  }
+
+  /**
+   * R3-R05 (My Profile): whether the portal client gets the firm's announcements. They are off
+   * when the client opted out of them in the portal or by email (here, at sign-up or by a link).
+   */
+  async myAnnouncementPreferences(
+    businessId: string,
+    accountId: string,
+  ): Promise<{ announcements: boolean }> {
+    return this.inFirm(businessId, async (tx) => {
+      const clientId = await this.myClient(tx, businessId, accountId);
+      const off = await tx.communicationOptOut.count({
+        where: { businessId, clientId, category: 'ANNOUNCEMENT', channel: { in: [...ANNOUNCED] } },
+      });
+      return { announcements: off === 0 };
+    });
+  }
+
+  /**
+   * Off: opt-outs from announcements in the portal and by email (source SETTINGS). On: those
+   * opt-outs are removed, whatever recorded them. Essential notices are never affected.
+   */
+  async setMyAnnouncementPreferences(
+    businessId: string,
+    accountId: string,
+    announcements: boolean,
+  ): Promise<{ announcements: boolean }> {
+    const clientId = await this.inFirm(businessId, async (tx) => {
+      const id = await this.myClient(tx, businessId, accountId);
+      if (announcements)
+        await tx.communicationOptOut.deleteMany({
+          where: {
+            businessId,
+            clientId: id,
+            category: 'ANNOUNCEMENT',
+            channel: { in: [...ANNOUNCED] },
+          },
+        });
+      else
+        for (const channel of ANNOUNCED)
+          await tx.communicationOptOut.upsert({
+            where: {
+              businessId_clientId_channel_category: {
+                businessId,
+                clientId: id,
+                channel,
+                category: 'ANNOUNCEMENT',
+              },
+            },
+            create: {
+              businessId,
+              clientId: id,
+              channel,
+              category: 'ANNOUNCEMENT',
+              source: 'SETTINGS',
+            },
+            update: { source: 'SETTINGS' },
+          });
+      return id;
+    });
+    await this.audit.log(
+      'client.announcement_preferences_updated',
+      { type: 'client', id: clientId },
+      { announcements },
+    );
+    return { announcements };
   }
 
   private parseToken(token: string): { businessId: string; hash: string } {

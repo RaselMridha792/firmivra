@@ -383,3 +383,28 @@ export function createAnnouncementUnsubscribeClient(request: ApiRequest) {
   };
 }
 export type AnnouncementUnsubscribeClient = ReturnType<typeof createAnnouncementUnsubscribeClient>;
+
+/**
+ * R3-R05: the portal client's own announcement preference (My Profile). Off records opt-outs from
+ * announcements in the portal and by email; essential notices about the account are not affected.
+ */
+export const MyAnnouncementPreferences = z.object({ announcements: z.boolean() });
+export type MyAnnouncementPreferences = z.infer<typeof MyAnnouncementPreferences>;
+export const UpdateMyAnnouncementPreferences = z.strictObject({ announcements: z.boolean() });
+export type UpdateMyAnnouncementPreferences = z.input<typeof UpdateMyAnnouncementPreferences>;
+
+/** R3-R05: `api.portal(slug).announcementPreferences`, the client's own, at this firm. */
+export function createMyAnnouncementPreferencesClient(request: ApiRequest, firmSlug: string) {
+  const path = `/portal/${encodeURIComponent(firmSlug)}/me/announcement-preferences`;
+  return {
+    get: async (): Promise<MyAnnouncementPreferences> => request(MyAnnouncementPreferences, path),
+    update: async (body: UpdateMyAnnouncementPreferences): Promise<MyAnnouncementPreferences> =>
+      request(MyAnnouncementPreferences, path, {
+        method: 'PUT',
+        body: parseInput(UpdateMyAnnouncementPreferences, body),
+      }),
+  };
+}
+export type MyAnnouncementPreferencesClient = ReturnType<
+  typeof createMyAnnouncementPreferencesClient
+>;

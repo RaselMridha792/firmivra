@@ -10,4 +10,8 @@ export {
   AnnouncementUnsubscribeToken,
   createAnnouncementUnsubscribeClient,
   type AnnouncementUnsubscribeClient,
+  MyAnnouncementPreferences,
+  UpdateMyAnnouncementPreferences,
+  createMyAnnouncementPreferencesClient,
+  type MyAnnouncementPreferencesClient,
 } from './client.js';

@@ -1,7 +1,11 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { z } from 'zod';
-import type { OkResponse } from '@firmivra/types';
+import {
+  type MyAnnouncementPreferences,
+  type OkResponse,
+  UpdateMyAnnouncementPreferences,
+} from '@firmivra/types';
 import {
   Access,
   CurrentAuth,
@@ -248,4 +252,39 @@ export class AnnouncementUnsubscribeController {
     await this.links.confirmUnsubscribe(token);
     return OK;
   }
+}
+
+/**
+ * R3-R05 (portal My Profile): the client's own announcement preference at this firm. The client
+ * comes from their login, never the URL; another firm's login is refused by the guards.
+ */
+@Controller('portal/:firmSlug/me/announcement-preferences')
+@Roles('CLIENT')
+export class MyAnnouncementPreferencesController {
+  constructor(private readonly links: TemplateLinksService) {}
+
+  @Get()
+  get(@CurrentTenant() tenant: TenantContext | undefined): Promise<MyAnnouncementPreferences> {
+    const me = clientOf(tenant);
+    return this.links.myAnnouncementPreferences(me.businessId, me.clientAccountId);
+  }
+
+  @Put()
+  update(
+    @CurrentTenant() tenant: TenantContext | undefined,
+    @Body(new ZodValidationPipe(UpdateMyAnnouncementPreferences))
+    body: Out<typeof UpdateMyAnnouncementPreferences>,
+  ): Promise<MyAnnouncementPreferences> {
+    const me = clientOf(tenant);
+    return this.links.setMyAnnouncementPreferences(
+      me.businessId,
+      me.clientAccountId,
+      body.announcements,
+    );
+  }
+}
+
+function clientOf(tenant: TenantContext | undefined) {
+  if (tenant?.kind !== 'client') throw new Error('portal routes need a signed-in client');
+  return tenant;
 }

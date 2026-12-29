@@ -118,6 +118,7 @@ import {
   createTemplatesClient,
   createTemplateLinksClient,
   createAnnouncementUnsubscribeClient,
+  createMyAnnouncementPreferencesClient,
   createAutomationsClient,
   createReportsClient,
   createAdvisoryClient,
@@ -246,7 +247,10 @@ import { sharedTeamMock } from '../mocks/team';
 import { createBookkeepingTermsMock } from '../mocks/bookkeeping-terms';
 import { myBookkeepingTermsMock } from '../mocks/my-bookkeeping-terms';
 import { createPortalInvitationsMock, portalInvitationMock } from '../mocks/portal-invitations';
-import { announcementUnsubscribeMock } from '../mocks/announcement-unsubscribe';
+import {
+  announcementUnsubscribeMock,
+  myAnnouncementPreferencesMock,
+} from '../mocks/announcement-unsubscribe';
 import { createClientPortalMock } from '../mocks/client-portal';
 import { createAdminWebsiteMock } from '../mocks/admin-website';
 import { createPublicPlansMock } from '../mocks/public-plans';
@@ -659,6 +663,11 @@ export const api = {
     dev && mocked('templates')
       ? announcementUnsubscribeMock()
       : createAnnouncementUnsubscribeClient(request),
+  /** R3-R05: the portal client's own announcement preference (My Profile). */
+  myAnnouncementPreferences: (firmSlug: string) =>
+    dev && mocked('myNotifications')
+      ? myAnnouncementPreferencesMock(firmSlug)
+      : createMyAnnouncementPreferencesClient(request, firmSlug),
   /** Bookkeeping (R38): clients, connections, periods and the close, reconciliations and reports. Mock: NEXT_PUBLIC_API_MOCK=bookkeeping (mocks/bookkeeping.ts, R56). */
   bookkeeping:
     dev && mocked('bookkeeping')
