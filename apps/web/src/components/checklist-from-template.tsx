@@ -25,16 +25,21 @@ export interface ChecklistChoice {
 
 interface Props {
   client: { id: string; displayName: string };
-  engagementId: string;
+  /** The client's service it is for, when the screen is a service's own. */
+  engagementId?: string;
+  /** M13: the tax plan it is linked to. */
+  taxPlanId?: string;
   /** What can be started here; the first is chosen. */
   choices: readonly [ChecklistChoice, ...ChecklistChoice[]];
   /** The action, for tests (data-target). */
   target: string;
+  /** After a checklist was started and its message closed. */
+  onDone?: () => void;
 }
 
 /**
  * Templates Review 3 M12: Use a Template where a checklist is needed. One of the firm's active
- * Task templates becomes one internal task on this client's service, with the steps staff
+ * Task templates becomes one internal task for this client, with the steps staff
  * reviewed as its checklist. Nothing is sent to the client; the template is not changed.
  */
 export function ChecklistFromTemplate(props: Props) {
@@ -61,8 +66,10 @@ export function ChecklistFromTemplate(props: Props) {
 function ChecklistDialog({
   client,
   engagementId,
+  taxPlanId,
   choices,
   template,
+  onDone,
   onClose,
 }: Props & { template: { id: string; name: string }; onClose: () => void }) {
   const qc = useQueryClient();
@@ -85,7 +92,8 @@ function ChecklistDialog({
     () =>
       api.taskWork.create({
         clientId: client.id,
-        engagementId,
+        ...(engagementId ? { engagementId } : {}),
+        ...(taxPlanId ? { taxPlanId } : {}),
         title: choice.title,
         ...(choice.details ? { details: choice.details } : {}),
         ...(dueOn ? { dueOn } : {}),
@@ -98,13 +106,17 @@ function ChecklistDialog({
   );
 
   if (start.isSuccess) {
+    const done = () => {
+      onClose();
+      onDone?.();
+    };
     return (
       <Modal
         open
         title={`${choice.label} started`}
         subtitle={client.displayName}
-        onClose={onClose}
-        footer={<Button onClick={onClose}>Done</Button>}
+        onClose={done}
+        footer={<Button onClick={done}>Done</Button>}
       >
         <p className="text-sm text-text" data-testid="checklist-started">
           An internal task holds these steps as its checklist. The client does not see it.{' '}
