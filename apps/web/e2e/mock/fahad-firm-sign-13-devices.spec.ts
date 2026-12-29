@@ -9,7 +9,7 @@ const SIGN_CODE = '123456';
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const app = (path: string) => `http://app.localhost:${port}${path}`;
 const portal = (path: string) => `http://portal.localhost:${port}${path}`;
-const DRAFT = '0199b6e0-0000-7000-8000-000000000004';
+const DRAFT = '0199b6e0-0000-7000-8000-000000000006';
 const COMPLETED = '0199b6e0-0000-7000-8000-000000000001';
 
 const DEVICES = [
