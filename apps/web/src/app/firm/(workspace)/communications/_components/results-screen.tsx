@@ -50,14 +50,14 @@ import {
   StatusPill,
   card,
   channelOf,
-  dateTimeText,
   dayText,
   linkBtn,
   percent,
   plain,
   quiet,
   subtle,
-  timeText,
+  useFirmTime,
+  zonedText,
 } from './communications-shared';
 
 const TABS = ['Overview', 'Recipients', 'Activity', 'Message', 'Settings'] as const;
@@ -164,7 +164,7 @@ export function ResultsScreen({ id }: { id: string }) {
           </div>
           <p className="mt-1 text-sm text-muted">
             {when
-              ? `${d.sentAt ? 'Sent' : 'Scheduled for'} ${dayText(when)} at ${timeText(when)}`
+              ? `${d.sentAt ? 'Sent' : 'Scheduled for'} ${zonedText(when, d.timezone)}`
               : 'Not sent yet'}{' '}
             · Created by {d.createdBy.name}
           </p>
@@ -782,6 +782,7 @@ function RecipientTable({
 }
 
 function ActivityPanel({ id }: { id: string }) {
+  const firmTime = useFirmTime();
   const list = useApiQuery([...COMM_KEY, 'activity', id], () =>
     api.communications.activity(id, { page: 1, pageSize: 50 }),
   );
@@ -796,7 +797,7 @@ function ActivityPanel({ id }: { id: string }) {
             className="flex flex-wrap justify-between gap-2 border-t border-divider py-2 text-sm first:border-t-0"
           >
             <span className="text-heading">{a.message}</span>
-            <span className="text-muted">{dateTimeText(a.occurredAt)}</span>
+            <span className="text-muted">{firmTime(a.occurredAt)}</span>
           </li>
         ))}
       </ul>

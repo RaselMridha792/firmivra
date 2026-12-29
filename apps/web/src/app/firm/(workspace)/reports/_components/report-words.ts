@@ -25,13 +25,16 @@ export const dayText = (d: string) =>
   });
 export const rangeText = (r: { from: string; to: string }) =>
   `${dayText(r.from)} – ${dayText(r.to)}`;
-export const dateTimeText = (iso: string) =>
+/** A time in the firm's zone, with its name; the browser's zone only while the firm's loads. */
+export const dateTimeText = (iso: string, timeZone?: string) =>
   new Date(iso).toLocaleString('en-US', {
+    timeZone,
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    timeZoneName: 'short',
   });
 
 export const money = (cents: number) =>

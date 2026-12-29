@@ -56,6 +56,7 @@ import {
   RP_ERRORS,
   RP_KEY,
   connectOf,
+  moneyWhole,
   ringOf,
   card,
   formatCell,
@@ -859,6 +860,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                   showPercent
                   segments={ringOf(r.breakdown).segments}
                   centerValue={ringOf(r.breakdown).center}
+                  valueText={r.breakdown.money ? (v) => moneyWhole(v * 100) : undefined}
                 />
               ) : (
                 <p className={quiet}>
