@@ -823,6 +823,8 @@ function store() {
     offlineKeys: new Map<string, string>(),
     /** `{paymentId}:{idempotencyKey}` of the refunds made through this mock (keys are per payment). */
     refunds: new Set<string>(),
+    /** R10: the invoices whose emailed links were turned off. */
+    endedLinks: new Set<string>(),
     /**
      * The API numbers invoices: Invoices Review 3 R16, `{prefix}{year}-{4 digits}` with the firm's
      * saved prefix (Settings > Payments), after the last number of that prefix and year.
@@ -1493,6 +1495,15 @@ export function createInvoicesMock(
       // R07: Save & Notify sends the updated invoice again (the API's default for a sent one).
       if (sent && b.sendUpdate !== false) addSend(r, now());
       return toInvoice(r, today());
+    },
+    // R10: as the API, how many emailed links were turned off (one per invoice here, then none).
+    revokePayLinks: async (id) => {
+      await mockDelay();
+      manager();
+      const r = find(parseInput(InvoiceId, id));
+      const revoked = s.endedLinks.has(r.id) ? 0 : 1;
+      s.endedLinks.add(r.id);
+      return { revoked };
     },
     resend: async (id) => {
       await mockDelay();

@@ -1412,6 +1412,17 @@ function EditorForm({
                 Publish to Portal does not.
               </p>
             )}
+            {/* R10: off for everyone until text messages (SMS) are set up. */}
+            <Checkbox
+              label="Send text message to client"
+              checked={false}
+              disabled
+              readOnly
+              className="text-sm"
+            />
+            <p className="text-xs text-muted">
+              Text messages aren&apos;t available until SMS is set up.
+            </p>
             {tipOffered ? (
               <>
                 <Checkbox

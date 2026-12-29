@@ -242,6 +242,36 @@ function intakeSecureLink(
   };
 }
 
+/**
+ * Client Portal Review 3 R10: an invoice email's ways in. With its own link: "View or Pay
+ * Invoice" (that one invoice, no sign-in) and a separate "Sign In to Client Portal". Without one,
+ * the portal's button only.
+ */
+function invoiceActions(
+  data: { link: string; secureLink?: string; secureLinkExpiresAt?: Date },
+  b: Branding,
+  o: RenderOptions,
+  portalAction: string,
+): { how: string; blocks: Block[] } {
+  if (field(data, 'secureLink') === undefined) {
+    return {
+      how: 'Sign in to the client portal to see and pay it.',
+      blocks: [button(portalAction, link(data, 'link', o))],
+    };
+  }
+  return {
+    how: 'View or pay it with the secure link below, no sign-in needed.',
+    blocks: [
+      button('View or Pay Invoice', link(data, 'secureLink', o)),
+      text('Prefer to sign in? The same invoice is in your client portal.'),
+      secondaryButton('Sign In to Client Portal', link(data, 'link', o)),
+      small(
+        `The secure link opens only this invoice and works until ${dateTime(data, 'secureLinkExpiresAt', b.timeZone)}.`,
+      ),
+    ],
+  };
+}
+
 /** "Hi Sam," or, without a name, "Hello,". */
 function hello(data: { name: string }): Block {
   const name = field(data, 'name');
@@ -966,15 +996,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
 
   'invoice.sent': (d, b, o) => {
     const firm = b.name;
+    const ways = invoiceActions(d, b, o, 'View invoice');
     return {
       channel: 'email',
       subject: `New invoice from ${firm}`,
       blocks: [
         hello(d),
-        text(
-          `${firm} sent you invoice ${required(d, 'invoiceNumber')}. Sign in to the client portal to see and pay it.`,
-        ),
-        button('View invoice', link(d, 'link', o)),
+        text(`${firm} sent you invoice ${required(d, 'invoiceNumber')}. ${ways.how}`),
+        ...ways.blocks,
       ],
     };
   },
@@ -982,29 +1011,31 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
   // I-C02, I-N04: the invoice's number and due date, never an amount; the portal to pay it.
   'invoice.reminder': (d, b, o) => {
     const firm = b.name;
+    const ways = invoiceActions(d, b, o, 'View and pay');
     return {
       channel: 'email',
       subject: `Reminder: invoice ${required(d, 'invoiceNumber')} is due ${calendarDate(required(d, 'dueOn'))}`,
       blocks: [
         hello(d),
         text(
-          `This is a reminder that invoice ${required(d, 'invoiceNumber')} from ${firm} is due on ${calendarDate(required(d, 'dueOn'))}. Sign in to the client portal to see and pay it.`,
+          `This is a reminder that invoice ${required(d, 'invoiceNumber')} from ${firm} is due on ${calendarDate(required(d, 'dueOn'))}. ${ways.how}`,
         ),
-        button('View and pay', link(d, 'link', o)),
+        ...ways.blocks,
       ],
     };
   },
   'invoice.overdue': (d, b, o) => {
     const firm = b.name;
+    const ways = invoiceActions(d, b, o, 'View and pay');
     return {
       channel: 'email',
       subject: `Invoice ${required(d, 'invoiceNumber')} is overdue`,
       blocks: [
         hello(d),
         text(
-          `Invoice ${required(d, 'invoiceNumber')} from ${firm} was due on ${calendarDate(required(d, 'dueOn'))} and is still open. Sign in to the client portal to see and pay it.`,
+          `Invoice ${required(d, 'invoiceNumber')} from ${firm} was due on ${calendarDate(required(d, 'dueOn'))} and is still open. ${ways.how}`,
         ),
-        button('View and pay', link(d, 'link', o)),
+        ...ways.blocks,
       ],
     };
   },

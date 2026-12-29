@@ -62,6 +62,7 @@ import {
   createPublicPackagesClient,
   createMyIntakesClient,
   createIntakeLinkClient,
+  createPayLinkClient,
   createLeadRoutingClient,
   createLeadTransferClient,
   createMyIntakeAgreementsClient,
@@ -180,6 +181,7 @@ import { myAdvisoryMock } from '../mocks/my-advisory';
 import { createFirmApplicationsMock } from '../mocks/firm-applications';
 import { myIntakesMock } from '../mocks/intake';
 import { intakeLinkMock } from '../mocks/intake-link';
+import { payLinkMock } from '../mocks/pay-link';
 import { createLeadSequencesMock } from '../mocks/lead-sequences';
 import { leadRoutingMock } from '../mocks/lead-routing';
 import { createLeadTransferMock } from '../mocks/lead-transfer';
@@ -912,6 +914,9 @@ export const api = {
     dev && mocked('intakeLink')
       ? intakeLinkMock(firmSlug)
       : createIntakeLinkClient(request, firmSlug),
+  /** An invoice email's View or Pay link (Client Portal Review 3 R10), at /{slug}/pay (public). */
+  payLink: (firmSlug: string) =>
+    dev && mocked('payLink') ? payLinkMock(firmSlug) : createPayLinkClient(request, firmSlug),
   /** Firm Sign (R13): the signer pages at /{slug}/sign, no account (a link plus a code). */
   signing: (firmSlug: string) =>
     dev && mocked('signing')
