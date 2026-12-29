@@ -66,6 +66,7 @@ import {
   planError,
   quiet,
   subtle,
+  taskError,
   toDollars,
   customKey,
   dayText,
@@ -2489,7 +2490,7 @@ function PlanTasks({
                   } catch (e) {
                     // R08 (C15): the dialog says what went wrong and what to do; a toast behind
                     // the dialog read as a silent failure.
-                    setProblem(planError(e));
+                    setProblem(taskError(e));
                   }
                   setBusy(false);
                 }}
