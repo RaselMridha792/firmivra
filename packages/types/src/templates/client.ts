@@ -54,6 +54,10 @@ import {
   TemplateTagsQuery,
   CreateEsignTemplateLinkRequest,
   EsignTemplateLinkList,
+  CreatePackageTemplateLinkRequest,
+  CreateServiceTemplateLinkRequest,
+  ServiceTemplateLinkList,
+  ServiceTemplateLinksQuery,
 } from './schemas.js';
 
 const TEMPLATES = '/business/templates';
@@ -350,6 +354,27 @@ export function createTemplateLinksClient(request: ApiRequest) {
           method: 'DELETE',
         },
       );
+    },
+    /** R3-M18: the templates mapped to a service or a package. */
+    services: async (query: ServiceTemplateLinksQuery): Promise<ServiceTemplateLinkList> =>
+      request(
+        ServiceTemplateLinkList,
+        `${BASE}/services${toQuery(parseInput(ServiceTemplateLinksQuery, query))}`,
+      ),
+    addToService: async (body: CreateServiceTemplateLinkRequest): Promise<{ id: string }> =>
+      request(z.object({ id: z.uuid() }), `${BASE}/services`, {
+        method: 'POST',
+        body: parseInput(CreateServiceTemplateLinkRequest, body),
+      }),
+    addToPackage: async (body: CreatePackageTemplateLinkRequest): Promise<{ id: string }> =>
+      request(z.object({ id: z.uuid() }), `${BASE}/packages`, {
+        method: 'POST',
+        body: parseInput(CreatePackageTemplateLinkRequest, body),
+      }),
+    removeService: async (id: string): Promise<void> => {
+      await request(OkResponse, `${BASE}/services/${parseInput(z.uuid(), id)}`, {
+        method: 'DELETE',
+      });
     },
   };
 }

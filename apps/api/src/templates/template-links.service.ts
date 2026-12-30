@@ -2,6 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type { z } from 'zod';
+import {
+  SERVICE_TEMPLATE_KINDS,
+  type MessageTemplateKind,
+  type ServiceTemplateKind,
+  type ServiceTemplateLinkList,
+} from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
@@ -15,8 +21,10 @@ import type {
   CreateServiceLinkBody,
   CreateWorkflowLinkBody,
   LinkKind,
+  ServiceLinksQuery,
   UpdateLinkBody,
 } from './template-links.input.js';
+import { visibleTo } from './templates.common.js';
 
 type CreateBody =
   | z.output<typeof CreateEsignLinkBody>
@@ -123,6 +131,71 @@ export class TemplateLinksService {
     });
   }
 
+  /**
+   * R3-M18: the templates mapped to a service or a package (or all the firm's), with each
+   * template's name where the caller may see it. A template archived since stays listed.
+   */
+  serviceLinks(
+    businessId: string,
+    actor: ClientsActor,
+    q: z.output<typeof ServiceLinksQuery>,
+  ): Promise<ServiceTemplateLinkList> {
+    return this.inFirm(businessId, async (tx) => {
+      if (q.serviceId) await this.exists(tx, businessId, 'service', q.serviceId);
+      if (q.packageId) await this.exists(tx, businessId, 'servicePackage', q.packageId);
+      const rows = await tx.serviceTemplateLink.findMany({
+        where: {
+          businessId,
+          ...(q.serviceId ? { serviceId: q.serviceId } : {}),
+          ...(q.packageId ? { packageId: q.packageId } : {}),
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: 200,
+      });
+      const seen = await tx.messageTemplate.findMany({
+        where: { businessId, id: { in: rows.map((r) => r.templateId) }, ...visibleTo(actor) },
+        select: { id: true, name: true, kind: true, status: true },
+      });
+      const byId = new Map(seen.map(({ id, ...t }) => [id, t]));
+      return rows.map((r) => ({
+        id: r.id,
+        serviceId: r.serviceId,
+        packageId: r.packageId,
+        kind: r.kind,
+        templateId: r.templateId,
+        template: byId.get(r.templateId) ?? null,
+        createdAt: r.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  /** R3-M18: only an active template, of a kind that fits what it is mapped as. */
+  private async fits(
+    tx: TxClient,
+    businessId: string,
+    templateId: string,
+    kind: ServiceTemplateKind,
+  ): Promise<void> {
+    const t = await tx.messageTemplate.findFirst({
+      where: { id: templateId, businessId },
+      select: { kind: true, status: true },
+    });
+    if (!t) throw notFound();
+    if (t.status !== 'ACTIVE') {
+      throw new BadRequestException({
+        code: 'TEMPLATE_NOT_ACTIVE',
+        message: 'Activate this template before mapping it',
+      });
+    }
+    const kinds: readonly MessageTemplateKind[] = SERVICE_TEMPLATE_KINDS[kind];
+    if (!kinds.includes(t.kind)) {
+      throw new BadRequestException({
+        code: 'TEMPLATE_KIND_MISMATCH',
+        message: 'This kind of template does not fit here',
+      });
+    }
+  }
+
   async create(
     businessId: string,
     actor: ClientsActor,
@@ -174,7 +247,7 @@ export class TemplateLinksService {
       if (kind === 'services') {
         const b = body as
           z.output<typeof CreateServiceLinkBody> | z.output<typeof CreatePackageLinkBody>;
-        await this.exists(tx, businessId, 'messageTemplate', b.templateId);
+        await this.fits(tx, businessId, b.templateId, b.kind);
         if ('serviceId' in b) await this.exists(tx, businessId, 'service', b.serviceId);
         if ('packageId' in b) await this.exists(tx, businessId, 'servicePackage', b.packageId);
         return tx.serviceTemplateLink.create({
@@ -217,7 +290,11 @@ export class TemplateLinksService {
           data: Record<string, unknown>;
         }) => Promise<{ id: string }>;
       };
-      if (!(await repo.findFirst({ where: { id, businessId } }))) throw notFound();
+      const cur = await repo.findFirst({ where: { id, businessId } });
+      if (!cur) throw notFound();
+      if (kind === 'services' && body.kind) {
+        await this.fits(tx, businessId, (cur as { templateId: string }).templateId, body.kind);
+      }
       return repo.update({ where: { id }, data: body });
     });
     await this.audit.log(`${ACTION[kind]}.updated`, { type: ACTION[kind], id: row.id }, {});

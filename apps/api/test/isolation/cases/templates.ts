@@ -87,6 +87,9 @@ export const records: CaseModule['records'] = {
   tplPatch: template(),
   /** TP-F08: a Task template, which stands for one of the firm's task templates. */
   tplTask: template({ kind: 'TASK', subject: null, body: 'Fake step' }),
+  /** R3-M18: active ones, which a service or package may be mapped to. */
+  tplIntakeActive: template({ kind: 'INTAKE_ORGANIZER', subject: null, status: 'ACTIVE' }),
+  tplAgreementActive: template({ kind: 'ENGAGEMENT_AGREEMENT', subject: null, status: 'ACTIVE' }),
   tplArchive: template(),
   tplRestore: template({ status: 'ARCHIVED', archivedAt: STAMP }),
   tplShares: template(),

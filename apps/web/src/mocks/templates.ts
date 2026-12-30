@@ -31,6 +31,11 @@ import {
   type TemplateCategory,
   type TemplatesClient,
   type TemplateLinksClient,
+  CreatePackageTemplateLinkRequest,
+  CreateServiceTemplateLinkRequest,
+  SERVICE_TEMPLATE_KINDS,
+  type ServiceTemplateKind,
+  ServiceTemplateLinksQuery,
   type EsignTemplateLinkList,
   CreateEsignTemplateLinkRequest,
   type TemplateVersion,
@@ -75,6 +80,8 @@ const copy = <T>(value: T): T => structuredClone(value);
 const nowIso = () => new Date().toISOString();
 /** The id of the seeded ENGAGEMENT_AGREEMENT mock template, shared with the links mock. */
 let agreementTemplateId: string | undefined;
+/** R3-M18: the templates mock's own record, for the service links to check and name. */
+let templateRecord: ((id: string) => MessageTemplateDetail | undefined) | undefined;
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
 const OTHER: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Team Member' };
@@ -458,6 +465,8 @@ export function createTemplatesMock({
       c.templateCount = 0;
     });
   }
+
+  templateRecord = (templateId) => recs.find((x) => x.d.id === templateId)?.d;
 
   const find = (templateId: string) => {
     const r = recs.find((x) => x.d.id === templateId);
@@ -1495,7 +1504,73 @@ export function createTemplateLinksMock({
         },
       ]
     : [];
+  let services: {
+    id: string;
+    serviceId: string | null;
+    packageId: string | null;
+    kind: ServiceTemplateKind;
+    templateId: string;
+    createdAt: string;
+  }[] = [];
+  let made = 0;
+  /** As the API: a manager, an active template of a kind that fits, once. */
+  const map = async (
+    target: { serviceId: string } | { packageId: string },
+    kind: ServiceTemplateKind,
+    templateId: string,
+  ) => {
+    await mockDelay();
+    if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+    const t = templateRecord?.(templateId);
+    if (!t) throw fail(404, 'NOT_FOUND', 'That template was not found.');
+    if (t.status !== 'ACTIVE')
+      throw fail(400, 'TEMPLATE_NOT_ACTIVE', 'Activate this template before mapping it');
+    const kinds: readonly MessageTemplateKind[] = SERVICE_TEMPLATE_KINDS[kind];
+    if (!kinds.includes(t.kind))
+      throw fail(400, 'TEMPLATE_KIND_MISMATCH', 'This kind of template does not fit here');
+    const row = { serviceId: null, packageId: null, ...target, kind, templateId };
+    if (
+      services.some(
+        (l) =>
+          l.serviceId === row.serviceId &&
+          l.packageId === row.packageId &&
+          l.kind === kind &&
+          l.templateId === templateId,
+      )
+    )
+      throw fail(400, 'INVALID_LINK', 'That link cannot be saved');
+    const id = uuid('8200', ++made);
+    services = [...services, { id, ...row, createdAt: nowIso() }];
+    return { id };
+  };
   return {
+    services: async (query) => {
+      await mockDelay();
+      const q = parseInput(ServiceTemplateLinksQuery, query);
+      return services
+        .filter(
+          (l) =>
+            (!q.serviceId || l.serviceId === q.serviceId) &&
+            (!q.packageId || l.packageId === q.packageId),
+        )
+        .map((l) => {
+          const t = templateRecord?.(l.templateId);
+          return { ...l, template: t ? { name: t.name, kind: t.kind, status: t.status } : null };
+        });
+    },
+    addToService: async (body) => {
+      const { serviceId, kind, templateId } = parseInput(CreateServiceTemplateLinkRequest, body);
+      return map({ serviceId }, kind, templateId);
+    },
+    addToPackage: async (body) => {
+      const { packageId, kind, templateId } = parseInput(CreatePackageTemplateLinkRequest, body);
+      return map({ packageId }, kind, templateId);
+    },
+    removeService: async (id) => {
+      await mockDelay();
+      if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+      services = services.filter((l) => l.id !== id);
+    },
     esign: async () => {
       await mockDelay();
       return copy(links);

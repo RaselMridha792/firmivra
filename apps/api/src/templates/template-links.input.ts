@@ -1,6 +1,12 @@
 // T75 Templates Review 3 DB contract: the API parses every JSON column with zod before it reaches
 // the tenant-scoped client, and fixed values are enums (never free text).
 import { z } from 'zod';
+import {
+  CreatePackageTemplateLinkRequest,
+  CreateServiceTemplateLinkRequest,
+  ServiceTemplateKind,
+  ServiceTemplateLinksQuery,
+} from '@firmivra/types';
 import { badTextPaths } from '../workspaces/input.js';
 
 const clean = <S extends z.ZodType>(schema: S): S =>
@@ -49,20 +55,9 @@ export const CreateOptOutBody = clean(
 export const CreateWorkflowLinkBody = clean(
   z.object({ templateId: id, module: z.enum(['TAX', 'BOOKKEEPING']), workflowKey: name }),
 );
-export const CreateServiceLinkBody = clean(
-  z.object({
-    serviceId: id,
-    kind: z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']),
-    templateId: id,
-  }),
-);
-export const CreatePackageLinkBody = clean(
-  z.object({
-    packageId: id,
-    kind: z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']),
-    templateId: id,
-  }),
-);
+export const CreateServiceLinkBody = clean(CreateServiceTemplateLinkRequest);
+export const CreatePackageLinkBody = clean(CreatePackageTemplateLinkRequest);
+export const ServiceLinksQuery = clean(ServiceTemplateLinksQuery);
 export const CreateDraftApprovalBody = clean(z.object({ reportId: id }));
 
 export const UpdateLinkBody = clean(
@@ -72,7 +67,7 @@ export const UpdateLinkBody = clean(
       criteria: criteria.optional(),
       fieldMapping: fieldMapping.optional(),
       workflowKey: name.optional(),
-      kind: z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']).optional(),
+      kind: ServiceTemplateKind.optional(),
     })
     .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to update' }),
 );

@@ -101,7 +101,7 @@ export const records: CaseModule['records'] = {
   t75OptOutDelete: optOut(),
   t75WorkflowLink: workflowLink('tpl'),
   t75WorkflowLinkDelete: workflowLink('tplPatch'),
-  t75ServiceLink: serviceLink('tpl'),
+  t75ServiceLink: serviceLink('tplAgreementActive'),
   t75ServiceLinkDelete: serviceLink('tplPatch'),
   t75DraftApprovalDelete: draftApproval(),
 };
@@ -148,12 +148,12 @@ export const cases: CaseModule['cases'] = {
 
   [`POST ${B}/services`]: {
     params: {},
-    bodyIds: { serviceId: 'service', templateId: 'tpl' },
+    bodyIds: { serviceId: 'service', templateId: 'tplIntakeActive' },
     body: { kind: 'INTAKE' },
   },
   [`POST ${B}/packages`]: {
     params: {},
-    bodyIds: { packageId: 'catalogPackage', templateId: 'tpl' },
+    bodyIds: { packageId: 'catalogPackage', templateId: 'tplAgreementActive' },
     body: { kind: 'AGREEMENT' },
   },
   [`PUT ${B}/services/:id`]: {
