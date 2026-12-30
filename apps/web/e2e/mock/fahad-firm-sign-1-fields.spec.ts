@@ -62,6 +62,8 @@ test('FS-N07: the sidebar Remove saves at once and stays removed after a reload'
   await page.getByTestId('field-panel').getByRole('button', { name: 'Remove' }).click();
   await expect(page.getByTestId('field-box')).toHaveCount(1);
   await expect(page.getByRole('link', { name: 'Next: Settings' })).toBeVisible();
+  // The removal is saved when the button no longer says "Saving…".
+  await expect(page.getByRole('button', { name: 'Save fields' })).toBeVisible();
 
   await page.reload();
   await expect(page.getByTestId('field-box')).toHaveCount(1);

@@ -52,6 +52,8 @@ test('the revision names its original and who signs again; sent, it shows what c
   await page.goto(app(`/firm-sign/requests/${id}/prepare?step=review`));
   await page.getByLabel(/I checked the documents/).check();
   await page.getByRole('button', { name: 'Send for signature' }).click();
+  // Sent: the page leaves the review step for the request.
+  await expect(page).toHaveURL(/\/firm-sign\/requests\/[0-9a-f-]+$/);
   await page.goto(revision);
   const facts = page.getByTestId('correction-facts');
   await expect(facts).toContainText('Reason: Wrong pay period (test).');
