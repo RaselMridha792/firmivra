@@ -17,6 +17,9 @@ import { toPlainText } from './template-text';
 const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string }>> = {
   APPOINTMENT: { slug: 'appointment', noun: 'Appointment' },
   INVOICE_PAYMENT: { slug: 'invoice-payment', noun: 'Invoice & Payment' },
+  // Templates M06: a document request's message, and a document follow-up by email.
+  DOCUMENT_REQUEST: { slug: 'document-request', noun: 'Document Request' },
+  EMAIL: { slug: 'email', noun: 'Email' },
 };
 
 /** What the picker gives back: the template's words, and any field it could not fill. */

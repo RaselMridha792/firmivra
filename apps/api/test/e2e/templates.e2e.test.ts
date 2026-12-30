@@ -2903,3 +2903,75 @@ describe('M07: invoice and payment messages from a template', () => {
     );
   });
 });
+
+describe('M06: document request messages, apart from request checklists', () => {
+  const page = (who: Who, firm: 'a' | 'b' = 'a') =>
+    call(
+      'get',
+      '/templates?tab=all&kind=DOCUMENT_REQUEST&status=ACTIVE&pageSize=100',
+      who,
+      undefined,
+      firm,
+    ).then((r) => MessageTemplatePage.parse(ok(r)).items.map((i) => i.id));
+
+  it("a request's message comes from a Document Request template, for the chosen client", async () => {
+    const t = await make({
+      kind: 'DOCUMENT_REQUEST',
+      status: 'ACTIVE',
+      access: 'TEAM',
+      subject: 'Documents for [Client First Name]',
+      body: '<p>Hello [Client First Name], please upload the documents listed below.</p>',
+    });
+    // Staff pick it (a team template); another firm never sees it.
+    expect(await page(people.staffA)).toContain(t.id);
+    expect(await page(people.ownerB, 'b')).not.toContain(t.id);
+    // The words only: the documents asked for are the request checklist's, not the template's.
+    const shown = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c1 })),
+    );
+    expect(shown.unresolved).toEqual([]);
+    expect(shown.body).toContain('please upload the documents listed below');
+    expect(shown.recipient).not.toBeNull();
+    // Staff reach only their own clients; another firm's template is not found.
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c2 }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.ownerB, {}, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('a document message sent from an Email template records the use', async () => {
+    const t = await make({
+      status: 'ACTIVE',
+      access: 'TEAM',
+      name: mark('Missing Documents'),
+      subject: 'A few documents are still needed',
+    });
+    const d = ok(
+      await call('post', '/outbound-messages', people.staffA, {
+        channel: 'EMAIL',
+        subject: 'A few documents are still needed',
+        body: `Please upload the rest (${run})`,
+        clientIds: [clients.c1],
+        templateId: t.id,
+      }),
+      201,
+    ) as { id: string; updatedAt: string };
+    ok(
+      await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+        version: d.updatedAt,
+      }),
+    );
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(1);
+    expect(after.recentUses[0]).toMatchObject({
+      purpose: 'MESSAGE',
+      usedIn: { module: 'outbound_message', id: d.id },
+    });
+  });
+});

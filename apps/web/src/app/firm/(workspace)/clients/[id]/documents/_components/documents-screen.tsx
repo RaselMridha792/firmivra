@@ -13,12 +13,14 @@ import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { ClientTabHeader } from '../../_components/client-tab-header';
 import { DocumentList } from './document-list';
+import { DocumentTemplates } from './document-templates';
 import { RequestDocumentForm } from './request-document-form';
 import { RequestList } from './request-list';
 
 export function DocumentsScreen({ clientId }: { clientId: string }) {
   const { role } = useFirm();
   const [requesting, setRequesting] = useState(false);
+  const [notice, setNotice] = useState('');
   const [category, setCategory] = useState('');
   const [year, setYear] = useState('');
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
@@ -63,8 +65,19 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
           </div>
         }
       />
+      {notice ? (
+        <p role="status" className="text-sm text-success" data-testid="client-documents-notice">
+          {notice}
+        </p>
+      ) : null}
       {/* N8-37: the open requests come first. */}
       <RequestList clientId={clientId} />
+      {/* Templates M06: request checklists and document messages, kept apart. */}
+      <DocumentTemplates
+        clientId={clientId}
+        canRequest={Boolean(role && roleCan(role, 'DOCUMENTS', 'CREATE'))}
+        onSent={setNotice}
+      />
       <PageState query={categories}>
         {(items) => (
           <div className="flex flex-col gap-2">
