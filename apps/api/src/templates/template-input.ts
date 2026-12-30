@@ -1,5 +1,6 @@
 import {
   ArchiveMessageTemplateRequest as ArchiveContract,
+  RestoreTemplateVersionRequest as RestoreVersionContract,
   BulkTemplatesRequest as BulkContract,
   CreateMessageTemplateRequest as CreateContract,
   CreateTemplateCategoryRequest as CreateCategoryContract,
@@ -39,6 +40,7 @@ export const TemplatesQuery = clean(QueryContract);
 export const CreateTemplateBody = clean(CreateContract);
 export const UpdateTemplateBody = clean(UpdateContract);
 export const ArchiveTemplateBody = clean(ArchiveContract);
+export const RestoreVersionBody = clean(RestoreVersionContract);
 export const SharesBody = clean(SharesContract);
 export const BulkBody = clean(BulkContract);
 export const PreviewBody = clean(PreviewContract);

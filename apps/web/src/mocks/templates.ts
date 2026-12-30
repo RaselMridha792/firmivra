@@ -1013,12 +1013,21 @@ export function createTemplatesMock({
         if (!v) throw fail(404, 'NOT_FOUND', 'That version was not found.');
         return v;
       }),
-    restoreVersion: (templateId, version) =>
+    restoreVersion: (templateId, version, body = {}) =>
       run(() => {
         const r = find(templateId);
         needEdit(r);
         const v = r.versions.find((x) => x.version === version);
         if (!v) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+        // R3-R10, as the API: an older text changes what automations send; confirm first.
+        const changed = v.name !== r.d.name || v.subject !== r.d.subject || v.body !== r.d.body;
+        if (changed && r.d.automationCount > 0 && !body.confirmAutomationImpact) {
+          throw fail(
+            409,
+            'AUTOMATION_IN_USE',
+            `${r.d.automationCount} active automation${r.d.automationCount === 1 ? ' uses' : 's use'} this template. Confirm to change or archive it.`,
+          );
+        }
         r.d.name = v.name;
         r.d.subject = v.subject;
         r.d.body = v.body;

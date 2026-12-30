@@ -554,6 +554,7 @@ export class TemplatesService {
     actor: ClientsActor,
     id: string,
     version: number,
+    body: { confirmAutomationImpact?: boolean | undefined } = {},
   ): Promise<MessageTemplateDetail> {
     const { detail, saved } = await this.write(businessId, async (tx) => {
       const cur = await this.lock(tx, businessId, actor, id);
@@ -563,6 +564,16 @@ export class TemplatesService {
         where: { businessId, templateId: id, version },
       });
       if (!old) throw notFound();
+      // R3-R10: an older text changes what an automation sends; confirm first, as an edit does.
+      const textChanged =
+        old.name !== cur.name ||
+        old.subject !== cur.subject ||
+        old.body !== cur.body ||
+        JSON.stringify(old.structure ?? null) !== JSON.stringify(cur.structure ?? null);
+      if (textChanged && !body.confirmAutomationImpact) {
+        const used = await automationCount(tx, businessId, id);
+        if (used > 0) throw templateErrors.automationInUse(used);
+      }
       if (old.name !== cur.name) await this.uniqueName(tx, businessId, cur.kind, old.name, id);
       const next = cur.version + 1;
       // TP-F08: the structure the version had (a TAX_WORKFLOW or BOOKKEEPING one).

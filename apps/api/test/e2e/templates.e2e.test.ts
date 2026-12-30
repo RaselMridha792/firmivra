@@ -2626,3 +2626,143 @@ describe('R3-R09: permissions and private data', () => {
     );
   });
 });
+
+describe('R3-R10: sent history and dependencies', () => {
+  const sendFrom = async (templateId: string, text: string) => {
+    const d = ok(
+      await call('post', '/outbound-messages', people.staffA, {
+        channel: 'PORTAL',
+        subject: 'From a template (fake)',
+        body: text,
+        clientIds: [clients.c1],
+        templateId,
+      }),
+      201,
+    ) as { id: string; updatedAt: string };
+    ok(
+      await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+        version: d.updatedAt,
+      }),
+    );
+    return d.id;
+  };
+  const sent = (id: string) =>
+    inFirm('a', (tx) =>
+      tx.outboundMessage.findUniqueOrThrow({
+        where: { id },
+        select: { body: true, templateId: true, status: true },
+      }),
+    );
+
+  it('what went out, and the version it came from, stay after an edit, a rollback and an archive', async () => {
+    const t = await make({
+      status: 'ACTIVE',
+      subject: 'Hello (fake)',
+      access: 'TEAM',
+      body: '<p>Version one</p>',
+    });
+    const first = await sendFrom(t.id, `Sent from version one ${run}`);
+    const v2 = detail(await patchT(t.id, { etag: t.etag, body: '<p>Version two</p>' }));
+    expect(v2.version).toBe(2);
+    const second = await sendFrom(t.id, `Sent from version two ${run}`);
+
+    // Roll back to version 1 (a new version 3), then archive.
+    const v3 = detail(
+      await call('post', `/templates/${t.id}/versions/1/restore`, people.ownerA, {}),
+    );
+    expect([v3.version, v3.body]).toEqual([3, '<p>Version one</p>']);
+    ok(await call('post', `/templates/${t.id}/archive`, people.ownerA, {}));
+
+    // What went out is unchanged, and still names its template.
+    expect(await sent(first)).toMatchObject({
+      body: `Sent from version one ${run}`,
+      templateId: t.id,
+    });
+    expect(await sent(second)).toMatchObject({
+      body: `Sent from version two ${run}`,
+      templateId: t.id,
+    });
+
+    // Each use keeps its version, who sent it and when; the count is the sends.
+    const after = await getT(t.id);
+    expect(after.status).toBe('ARCHIVED');
+    expect(after.useCount).toBe(2);
+    expect(after.recentUses.map((u) => u.version).sort()).toEqual([1, 2]);
+    for (const u of after.recentUses) {
+      expect(u).toMatchObject({
+        purpose: 'MESSAGE',
+        usedBy: { userId: people.staffA.id },
+        usedIn: { module: 'outbound_message' },
+      });
+      expect(Number.isNaN(Date.parse(u.usedAt))).toBe(false);
+    }
+    expect(after.recentUses.map((u) => u.usedIn?.id).sort()).toEqual([first, second].sort());
+    expect(after.lastUsedAt).toBe(
+      after.recentUses
+        .map((u) => u.usedAt)
+        .sort()
+        .at(-1),
+    );
+
+    // The history keeps every version as saved, with who and when.
+    const versions = TemplateVersionList.parse(
+      ok(await call('get', `/templates/${t.id}/versions`, people.ownerA)),
+    ).items;
+    expect(versions.map((v) => v.version).sort()).toEqual([1, 2, 3]);
+    const one = TemplateVersion.parse(
+      ok(await call('get', `/templates/${t.id}/versions/1`, people.ownerA)),
+    );
+    expect(one.body).toBe('<p>Version one</p>');
+    // The library counts the uses too.
+    const page = MessageTemplatePage.parse(
+      ok(await call('get', '/templates?tab=all&status=ARCHIVED&pageSize=100', people.ownerA)),
+    );
+    expect(page.items.find((i) => i.id === t.id)?.useCount).toBe(2);
+
+    // Firm B reads none of it.
+    for (const path of [`/templates/${t.id}`, `/templates/${t.id}/versions`]) {
+      expectError(await call('get', path, people.ownerB, undefined, 'b'), 404, 'NOT_FOUND');
+    }
+  });
+
+  it('a rollback that changes what an active automation sends asks to confirm first', async () => {
+    const t = await make({
+      subject: 'S',
+      status: 'ACTIVE',
+      includeInAutomations: true,
+      body: '<p>First text</p>',
+    });
+    const v2 = detail(await patchT(t.id, { etag: t.etag, body: '<p>Second text</p>' }));
+    await inFirm('a', async (tx) => {
+      const rule = await tx.automationRule.create({
+        data: { businessId: firms.a, name: mark('Rule'), category: 'CLIENTS' },
+      });
+      const v = await tx.automationRuleVersion.create({
+        data: {
+          businessId: firms.a,
+          ruleId: rule.id,
+          version: 1,
+          triggerModule: 'CLIENTS',
+          triggerEvent: 'client.created',
+          actions: [{ id: 'a1', type: 'SEND_EMAIL', templateId: t.id }],
+        },
+      });
+      await tx.automationRule.update({
+        where: { id: rule.id },
+        data: { status: 'ACTIVE', currentVersionId: v.id },
+      });
+    });
+    const restore = (body: object) =>
+      call('post', `/templates/${t.id}/versions/1/restore`, people.ownerA, body);
+    expectError(await restore({}), 409, 'AUTOMATION_IN_USE');
+    // Refused, nothing changed.
+    expect((await getT(t.id)).version).toBe(v2.version);
+    // Restoring the version it already has changes no text, so it needs no yes.
+    expect(
+      (await call('post', `/templates/${t.id}/versions/2/restore`, people.ownerA, {})).status,
+    ).toBe(200);
+    const done = detail(await restore({ confirmAutomationImpact: true }));
+    expect(done.body).toBe('<p>First text</p>');
+    expectError(await restore({ unknown: true }), 400, 'VALIDATION_FAILED');
+  });
+});

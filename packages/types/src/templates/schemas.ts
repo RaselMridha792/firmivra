@@ -354,6 +354,15 @@ export const ArchiveMessageTemplateRequest = z.strictObject({
 });
 export type ArchiveMessageTemplateRequest = z.input<typeof ArchiveMessageTemplateRequest>;
 
+/**
+ * POST .../{id}/versions/{version}/restore (R3-R10): bringing back an older text changes what an
+ * automation sends, so it confirms when automations use it (409 AUTOMATION_IN_USE), as an edit does.
+ */
+export const RestoreTemplateVersionRequest = z.strictObject({
+  confirmAutomationImpact: z.boolean().optional(),
+});
+export type RestoreTemplateVersionRequest = z.input<typeof RestoreTemplateVersionRequest>;
+
 /** PUT .../{id}/shares: who a SELECTED template is shared with (and makes it SELECTED). */
 export const SetTemplateSharesRequest = z.strictObject({
   userIds: z.array(z.uuid()).max(100),
