@@ -21,6 +21,7 @@ import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { DeliveryPanel } from './delivery-panel';
 import { FormPanel } from './form-panel';
 import { MessagePanel } from './message-panel';
+import { clientReturnName } from '../../../tax-returns/_components/return-name';
 import { fromClient, RecipientPanel } from './recipient-panel';
 import { ReviewPanel } from './review-panel';
 import { ScheduleModal } from './schedule-modal';
@@ -148,6 +149,10 @@ export function SendIntakeScreen({
   const { firm } = useFirm();
   // EXPIRY-01: dates and times are the firm's.
   const timeZone = useFirmTimeZone() ?? 'America/New_York';
+  // M10: the return's year and type, for the organizer's words, while its client is the recipient.
+  const forReturn = useApiQuery(['intake-forms', 'send', 'tax-return', initialTaxReturnId], () =>
+    initialTaxReturnId ? api.taxReturnWorkspace.get(initialTaxReturnId) : Promise.resolve(null),
+  );
   const forms = useApiQuery(FORMS_KEY, () =>
     api.intakeForms.forms({ templates: 'all', status: 'PUBLISHED' }),
   );
@@ -400,6 +405,13 @@ export function SendIntakeScreen({
             formId={form ? choices.formId : ''}
             recipient={choices.recipient}
             emailed={choices.channel === 'EMAIL'}
+            taxReturn={
+              forReturn.data &&
+              choices.recipient?.kind === 'CLIENT' &&
+              choices.recipient.id === initialClientId
+                ? { taxYear: forReturn.data.taxYear, title: clientReturnName(forReturn.data) }
+                : undefined
+            }
           />
         </div>
         <div className="flex min-w-0 flex-col lg:col-span-2 xl:col-span-1">

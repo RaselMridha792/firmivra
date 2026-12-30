@@ -77,12 +77,13 @@ test('Y10: Branding & Letterhead says where the footer, disclaimer and signature
   );
 });
 
-test('P02: a Bookkeeping template says what starts a client’s bookkeeping', async ({ page }) => {
+test('P02: a Bookkeeping template opens Bookkeeping, where a client’s work starts from it', async ({
+  page,
+}) => {
   const name = 'Monthly Books Completed';
   await page.goto(`${base}/library/bookkeeping`);
+  // Templates Review 3 M11: it starts on a client's Bookkeeping page, so Use goes there.
   await expect(
-    page.getByRole('row', { name: new RegExp(name) }).getByRole('button', { name: `Use ${name}` }),
-  ).toHaveAccessibleDescription(
-    /a client’s bookkeeping starts when you add the client under Bookkeeping, and each new period’s close checklist comes from Bookkeeping Settings/,
-  );
+    page.getByRole('row', { name: new RegExp(name) }).getByRole('link', { name: /Bookkeeping/ }),
+  ).toHaveAttribute('href', /^\/bookkeeping/);
 });

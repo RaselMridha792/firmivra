@@ -28,6 +28,7 @@ import { useApiQuery } from '../../../../../../lib/query';
 import { BusinessIdentityCard } from './business-identity-card';
 import { ScheduleForm } from '../../../calendar/_components/schedule-form';
 import { IntakeFormCard } from './intake-form-card';
+import { MissingInformationCard, StatusNotice } from './return-messages';
 import {
   AssignDialog,
   DetailsDialog,
@@ -588,6 +589,7 @@ function TabBody({
           <IntakeFormCard detail={detail} onNotice={onNotice} />
           <DocumentChecklist detail={detail} />
           <ReturnDocumentsPanel detail={detail} onNotice={onNotice} />
+          <MissingInformationCard detail={detail} onNotice={onNotice} />
         </div>
       );
     case 'preparation':
@@ -683,9 +685,12 @@ function Overview({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Not
           title="Return Progress"
           testId="return-progress"
           action={
-            <Link href={withFrom(`/tax-returns/${detail.id}/review`)} className={textButton}>
-              View Workflow
-            </Link>
+            <span className="flex flex-wrap items-center gap-4">
+              <StatusNotice detail={detail} onNotice={onNotice} />
+              <Link href={withFrom(`/tax-returns/${detail.id}/review`)} className={textButton}>
+                View Workflow
+              </Link>
+            </span>
           }
         >
           <WorkflowStepper status={detail.workflowStatus} frame={2} />

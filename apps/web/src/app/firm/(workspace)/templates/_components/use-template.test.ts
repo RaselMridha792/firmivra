@@ -50,7 +50,8 @@ describe('templateUse', () => {
       reason: 'Choose the task template it stands for under Structure in the editor first.',
     });
     expect(templateUse(row('TAX_WORKFLOW'), true)).toEqual({
-      reason: expect.stringMatching(/^Tax Returns cannot start from a template yet/) as string,
+      href: '/tax-returns',
+      label: 'Open Tax Returns',
     });
     // Review 3 M11: it starts on a client's Bookkeeping page.
     expect(templateUse(row('BOOKKEEPING'), true)).toEqual({

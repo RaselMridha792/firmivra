@@ -23,19 +23,11 @@ const LINKED: Partial<
   INTAKE_ORGANIZER: { noun: 'intake template', href: (id) => `/intake-forms/send?formId=${id}` },
 };
 
-/**
- * TP-F08 (the lead's default, Nov 7): Tax Returns take no template yet, so these keep their
- * structure for reference; no new flow is invented.
- */
-const NOT_YET: Partial<Record<MessageTemplateRow['kind'], string>> = {
-  TAX_WORKFLOW:
-    'Tax Returns cannot start from a template yet. This one keeps its steps for reference.',
-};
-
 /** The kinds used inside their own module, on a client's record there. */
 const MODULE: Partial<Record<MessageTemplateRow['kind'], { href: string; label: string }>> = {
   BOOKKEEPING: { href: '/bookkeeping', label: 'Open Bookkeeping' },
   PAYROLL: { href: '/payroll', label: 'Open Payroll' },
+  TAX_WORKFLOW: { href: '/tax-returns', label: 'Open Tax Returns' },
 };
 
 /**
@@ -48,7 +40,8 @@ const MODULE: Partial<Record<MessageTemplateRow['kind'], { href: string; label: 
  * - Bookkeeping (Review 3 M11): the Bookkeeping clients; Use a Template on a client's page starts
  *   an onboarding, a close or a cleanup from it.
  * - Payroll (Review 3 M12): the Payroll clients; a run's own actions use its words.
- * - Tax Workflow: off, with the reason.
+ * - Tax Workflow (Review 3 M10): Tax Returns; Use a Template on a return's Preparation or Reviewer
+ *   checklist adds its steps there.
  * Only an active template can be used (TP-F13, TP-F14); the API refuses the others too.
  */
 export function templateUse(
@@ -56,12 +49,10 @@ export function templateUse(
   canActivate: boolean,
 ): TemplateUse | null {
   const linked = LINKED[row.kind];
-  const notYet = NOT_YET[row.kind];
   const message = row.kind in CHANNEL;
-  if (!message && !linked && !notYet && !MODULE[row.kind]) return null;
+  if (!message && !linked && !MODULE[row.kind]) return null;
   const blocked = blockedUseReason(row.status, canActivate);
   if (blocked) return { reason: blocked };
-  if (notYet) return { reason: notYet };
   const inModule = MODULE[row.kind];
   if (inModule) return inModule;
   if (linked) {

@@ -27,7 +27,7 @@ import {
   unfilledFields,
 } from './send-model';
 import { TemplatePicker } from '../../../../../../components/template-picker';
-import { formWords } from '../../_components/form-words';
+import { formWords, type ReturnWords } from '../../_components/form-words';
 
 /**
  * A calendar day (or none): the calendar icon, the day as "Oct 10, 2026" and a clear button. The
@@ -188,6 +188,7 @@ export function MessagePanel({
   formId = '',
   recipient,
   emailed,
+  taxReturn,
 }: {
   values: MessageValues;
   set: (patch: Partial<MessageValues>) => void;
@@ -199,6 +200,8 @@ export function MessagePanel({
   recipient: Recipient | undefined;
   /** The form goes by email, with its secure link. */
   emailed: boolean;
+  /** M10: the return the form is for. */
+  taxReturn?: ReturnWords | undefined;
 }) {
   const open = unfilledFields(values);
   const chosenForm = useApiQuery(['intake-forms', 'send', 'form', formId], () =>
@@ -223,6 +226,11 @@ export function MessagePanel({
       testId="send-message"
       grow
     >
+      {taxReturn ? (
+        <p className="text-sm text-muted" data-testid="send-for-return">
+          For the {taxReturn.taxYear} {taxReturn.title}. The answers go to that return.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2" data-testid="send-words">
         <p className="min-w-0 flex-1 text-sm text-muted">
           {recipient
@@ -241,7 +249,7 @@ export function MessagePanel({
             channel={emailed ? 'Email with the form’s secure link' : 'Client portal'}
             maxLength={MESSAGE_MAX}
             onPick={(t) => {
-              const fill = formWords({ dueOn: values.dueOn || null, emailed });
+              const fill = formWords({ dueOn: values.dueOn || null, emailed, taxReturn });
               set({
                 template: { id: t.templateId, name: t.name, unresolved: t.unresolved },
                 message: fill(t.text).slice(0, MESSAGE_MAX),

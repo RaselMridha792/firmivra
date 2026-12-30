@@ -4,6 +4,7 @@ import {
   CarryForwardTaxReturnRequest,
   ChangeTaxReturnStatusRequest,
   CreateTaxApprovalRequest,
+  AddTaxChecklistFromTemplateRequest,
   CreateTaxChecklistItemRequest,
   CreateTaxValidationIssueRequest,
   CreateWorkspaceTaxReturnRequest,
@@ -57,6 +58,7 @@ export const AttemptBody = clean(RecordTaxFilingAttemptRequest);
 export const UpdateAttemptBody = clean(UpdateTaxFilingAttemptRequest);
 export const PaperFiledBody = clean(PaperFiledRequest);
 export const ChecklistItemBody = clean(CreateTaxChecklistItemRequest);
+export const ChecklistFromTemplateBody = clean(AddTaxChecklistFromTemplateRequest);
 export const UpdateChecklistItemBody = clean(UpdateTaxChecklistItemRequest);
 export const ApprovalBody = clean(CreateTaxApprovalRequest);
 export const ApproveBody = clean(ApproveTaxApprovalRequest);

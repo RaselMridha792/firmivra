@@ -1,6 +1,10 @@
 'use client';
 
-import { MESSAGE_ERRORS, type MessageTemplateKind } from '@firmivra/types';
+import {
+  type CreateMessageThreadRequest,
+  MESSAGE_ERRORS,
+  type MessageTemplateKind,
+} from '@firmivra/types';
 import { Button, Input, Modal, Textarea } from '@firmivra/ui';
 import { type ReactNode, useState } from 'react';
 import { api } from '../lib/api';
@@ -26,6 +30,7 @@ export function ClientMessageDialog({
   subject: initialSubject,
   target,
   engagementId,
+  related,
   before,
   fill = (text) => text,
   sendLabel = 'Send Message',
@@ -44,6 +49,8 @@ export function ClientMessageDialog({
   subject: string;
   target: string;
   engagementId: string | undefined;
+  /** M10: the record the conversation is linked to, as Send Message does from it. */
+  related?: CreateMessageThreadRequest['related'];
   before?: () => Promise<unknown>;
   /** Fills what the record itself knows into a template's words, e.g. its due date. */
   fill?: (text: string) => string;
@@ -77,6 +84,7 @@ export function ClientMessageDialog({
         body,
         addToTimeline: true,
         ...(engagementId ? { engagementId } : {}),
+        ...(related ? { related } : {}),
         ...(choices.delivery ? { delivery: choices.delivery } : {}),
       });
     },

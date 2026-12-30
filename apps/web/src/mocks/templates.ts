@@ -57,6 +57,7 @@ import { clientAuthFixtures } from './client-auth';
 import { clientFixtures } from './clients';
 import { mockLeadForTemplate } from './leads-pipeline';
 import { requestTemplateFixtures } from './document-library';
+import { taxReturnMockPerson } from './tax-return-people';
 import { teamFixtures } from './team';
 
 /**
@@ -424,6 +425,32 @@ export function createTemplatesMock({
         uses: 124,
         days: 1,
       }),
+      (() => {
+        const t = build({
+          kind: 'TAX_WORKFLOW',
+          name: 'Form 1040 Workflow',
+          subject: null,
+          body: html('The steps of an individual return.'),
+          days: 2,
+        });
+        t.d.structure = {
+          sections: [
+            {
+              title: 'Preparation',
+              items: ['Enter W-2 income', 'Check dependents', 'Confirm bank details for a refund'],
+            },
+            {
+              title: 'Review',
+              items: [
+                'Compare with prior-year return',
+                'Check the state return',
+                'Read every note',
+              ],
+            },
+          ],
+        };
+        return t;
+      })(),
       build({
         kind: 'EMAIL',
         name: 'Private Draft Idea',
@@ -1025,7 +1052,8 @@ export function createTemplatesMock({
             )
           : null;
         // M04, as the API: a lead's own details, services and appointment.
-        const person = intakeMockPerson(input.clientId ?? input.leadId);
+        const person =
+          intakeMockPerson(input.clientId ?? input.leadId) ?? taxReturnMockPerson(input.clientId);
         const lead =
           input.leadId && !person ? mockLeadForTemplate(input.leadId, input.appointmentId) : null;
         const leadName = lead ? `${lead.firstName} ${lead.lastName}`.trim() : undefined;
@@ -1039,7 +1067,7 @@ export function createTemplatesMock({
         const name = client?.displayName ?? signUp?.name ?? person?.name ?? leadName;
         const values = {
           // As the API: no record fills these, so for a real person they stay open.
-          ...(name ? { 'Organizer Link': '', 'Tax Year': '' } : {}),
+          ...(name ? { 'Organizer Link': '', 'Tax Year': '', 'Return Type': '' } : {}),
           ...(name
             ? {
                 'Client First Name': name.split(' ')[0]!,

@@ -154,6 +154,15 @@ export const cases: CaseModule['cases'] = {
     params: ret,
     body: { section: 'PREPARATION', label: 'Fake new line' },
   },
+  'POST /api/v1/business/tax-returns/:id/checklist/from-template': {
+    params: ret,
+    bodyIds: { templateId: 'tplTaxWorkflow' },
+    body: {
+      section: 'REVIEW',
+      templateId: '00000000-0000-4000-8000-000000000000',
+      labels: ['Fake template line'],
+    },
+  },
   'PATCH /api/v1/business/tax-returns/:id/checklist/:itemId': {
     params: { id: 'taxReturn', itemId: 'taxChecklistItem' },
     body: { note: 'Fake note' },

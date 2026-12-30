@@ -8,6 +8,7 @@ import {
   CarryForwardTaxReturnRequest,
   ChangeTaxReturnStatusRequest,
   CreateTaxApprovalRequest,
+  AddTaxChecklistFromTemplateRequest,
   CreateTaxChecklistItemRequest,
   CreateTaxValidationIssueRequest,
   CreateWorkspaceTaxReturnRequest,
@@ -247,6 +248,18 @@ export function createTaxReturnWorkspaceClient(request: ApiRequest) {
           TaxChecklist,
           `${ret(id)}/checklist`,
           post(parseInput(CreateTaxChecklistItemRequest, body)),
+        )
+      ).items,
+    /** M10: a template's reviewed steps as open lines of the preparation or review checklist. */
+    addChecklistFromTemplate: async (
+      id: string,
+      body: AddTaxChecklistFromTemplateRequest,
+    ): Promise<TaxChecklist['items']> =>
+      (
+        await request(
+          TaxChecklist,
+          `${ret(id)}/checklist/from-template`,
+          post(parseInput(AddTaxChecklistFromTemplateRequest, body)),
         )
       ).items,
     updateChecklistItem: async (
