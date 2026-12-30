@@ -48,6 +48,7 @@ import {
 import { DeadlineDialog, type SingleKind } from './deadline-dialogs';
 import { DetailCard, Facts } from './detail-card';
 import { FiscalYearCard } from './fiscal-year-card';
+import { DeadlineTemplatesCard } from './deadline-templates';
 import { RemindersCard } from './reminders-card';
 import { TargetDateCard } from './target-date-card';
 
@@ -399,6 +400,8 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
           onDone={(text) => setMessage({ text, tone: 'success' })}
           onError={fail}
         />
+        {/* Templates Review 3 M16: the firm's own words for this deadline, while it is open. */}
+        {d && open && !d.archived ? <DeadlineTemplatesCard deadline={d} onDone={done} /> : null}
         {/* Compliance Review 3, D01: the firm's target date and the schedule behind it. */}
         {d && !overview.isPending ? (
           <TargetDateCard

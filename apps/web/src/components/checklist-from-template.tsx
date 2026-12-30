@@ -21,6 +21,8 @@ export interface ChecklistChoice {
   details?: string;
   /** The due date offered; staff may change it. */
   dueOn?: string;
+  /** M16: who may be given it, when someone must be named (an escalation's managers). */
+  assignees?: readonly { userId: string; name: string }[];
 }
 
 interface Props {
@@ -29,6 +31,8 @@ interface Props {
   engagementId?: string;
   /** M13: the tax plan it is linked to. */
   taxPlanId?: string;
+  /** M16: the compliance deadline it is linked to. */
+  deadlineId?: string;
   /** What can be started here; the first is chosen. */
   choices: readonly [ChecklistChoice, ...ChecklistChoice[]];
   /** The action, for tests (data-target). */
@@ -67,6 +71,7 @@ function ChecklistDialog({
   client,
   engagementId,
   taxPlanId,
+  deadlineId,
   choices,
   template,
   onDone,
@@ -82,6 +87,7 @@ function ChecklistDialog({
   const [edited, setEdited] = useState<string>();
   const [dates, setDates] = useState<Record<string, string>>({});
   const dueOn = dates[choice.value] ?? choice.dueOn ?? '';
+  const [assignee, setAssignee] = useState('');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const own = detail.data ? taskTemplateSteps(detail.data) : [];
   const words = edited ?? own.join('\n');
@@ -94,12 +100,15 @@ function ChecklistDialog({
         clientId: client.id,
         ...(engagementId ? { engagementId } : {}),
         ...(taxPlanId ? { taxPlanId } : {}),
+        ...(deadlineId ? { deadlineId } : {}),
+        ...(choice.assignees ? { assignedUserId: assignee } : {}),
         title: choice.title,
         ...(choice.details ? { details: choice.details } : {}),
         ...(dueOn ? { dueOn } : {}),
         clientVisible: false,
         checklist: steps.map((label) => ({ label })),
-        ...(linkedId ? { templateId: linkedId } : {}),
+        // A deadline takes one task for each template, and that one is its Create Task's own.
+        ...(linkedId && !deadlineId ? { templateId: linkedId } : {}),
         idempotencyKey,
       }),
     { onSuccess: () => qc.invalidateQueries({ queryKey: ['tasks'] }) },
@@ -139,7 +148,12 @@ function ChecklistDialog({
             Cancel
           </Button>
           <Button
-            disabled={!detail.isSuccess || problem !== null || start.isPending}
+            disabled={
+              !detail.isSuccess ||
+              problem !== null ||
+              start.isPending ||
+              (choice.assignees !== undefined && !assignee)
+            }
             onClick={() => start.mutate()}
           >
             {start.isPending ? 'Starting…' : `Start ${choice.label}`}
@@ -157,6 +171,17 @@ function ChecklistDialog({
           />
         ) : null}
         {choice.details ? <p className="text-sm text-text">{choice.details}</p> : null}
+        {choice.assignees ? (
+          <Select
+            label="Assign to *"
+            value={assignee}
+            onChange={(e) => setAssignee(e.target.value)}
+            options={[
+              { value: '', label: 'Choose a person…' },
+              ...choice.assignees.map((m) => ({ value: m.userId, label: m.name })),
+            ]}
+          />
+        ) : null}
         <Input
           label="Due date (optional)"
           type="date"
