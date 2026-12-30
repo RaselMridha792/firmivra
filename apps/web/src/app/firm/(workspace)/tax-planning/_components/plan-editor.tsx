@@ -43,6 +43,7 @@ import { CustomGoals, customGoalsValid, goalDraftProblem } from './custom-goals'
 import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
 import { FIELD, IDLE, type StepNo, type StepSave, stepHref } from './plan-progress';
 import { PlanSteps, rememberPosition } from './plan-steps';
+import { PlanChecklists } from './plan-templates';
 import { PlanWorkflow } from './plan-workflow';
 import { Disclaimer } from './tp-shell';
 import {
@@ -2406,7 +2407,7 @@ function PlanTasks({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-lg font-bold text-heading">Implementation Tasks</h2>
-        <span className="flex gap-3">
+        <span className="flex flex-wrap items-center gap-3">
           <Link href="/tasks" className={linkBtn}>
             Open Tasks <ArrowRight aria-hidden weight="bold" className="size-3" />
           </Link>
@@ -2420,6 +2421,12 @@ function PlanTasks({
               <Plus aria-hidden weight="bold" className="size-4" /> Add Task
             </button>
           ) : null}
+          <PlanChecklists
+            plan={plan}
+            kinds={['implementation']}
+            target="Implementation checklist"
+            onDone={onSaved}
+          />
         </span>
       </div>
       {plan.tasks.length === 0 ? (

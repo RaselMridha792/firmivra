@@ -16,6 +16,8 @@ import { useFirmZone, zonedDayKey } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { TP_KEY, card, useWhen, dayText, outlined, planError, primary } from './tp-shared';
 import { NextFields } from './plan-steps';
+import { workChecklists } from './plan-checklists';
+import { PlanChecklists, useClientWords } from './plan-templates';
 
 /**
  * Tax Planning Review 2, the approved workflow: where the plan stands, the next action and whose
@@ -197,6 +199,14 @@ export function PlanWorkflow({
           ))}
         </div>
       ) : null}
+      {/* Templates Review 3 M13: the discovery and the strategy review, each its own checklist. */}
+      <PlanChecklists
+        plan={plan}
+        kinds={workChecklists(plan.status)}
+        target="Discovery and strategy review"
+        heading="Discovery and strategy review checklists"
+        onDone={onSaved}
+      />
       <details open={expanded} className="text-sm">
         <summary className="cursor-pointer font-semibold text-heading">
           Readiness checklist ({done} of {w.readiness.length} complete)
@@ -286,6 +296,7 @@ export function PlanWorkflow({
       ) : null}
       {dialog === 'SEND_TO_CLIENT' || dialog === 'DELIVER' ? (
         <SendDialog
+          clientId={plan.client.id}
           purposes={[
             ...(w.actions.includes('SEND_TO_CLIENT') ? (['REVIEW'] as const) : []),
             ...(w.actions.includes('DELIVER') ? (['DELIVERY'] as const) : []),
@@ -307,6 +318,7 @@ export function PlanWorkflow({
       ) : null}
       {dialog === 'REQUEST_INFORMATION' || dialog === 'RECORD_CLIENT_REQUEST' ? (
         <RequestDialog
+          clientId={plan.client.id}
           firm={dialog === 'REQUEST_INFORMATION'}
           onClose={close}
           onSubmit={async (kind, body) => {
@@ -573,11 +585,13 @@ function ReviewerDialog({
 }
 
 function SendDialog({
+  clientId,
   purposes,
   initial,
   onClose,
   onSubmit,
 }: {
+  clientId: string;
   purposes: readonly ('REVIEW' | 'DELIVERY')[];
   initial: 'REVIEW' | 'DELIVERY';
   onClose: () => void;
@@ -590,13 +604,22 @@ function SendDialog({
   const [purpose, setPurpose] = useState(initial);
   const [channel, setChannel] = useState<'PORTAL_MESSAGE' | 'EMAIL'>('PORTAL_MESSAGE');
   const [msg, setMsg] = useState('');
+  const words = useClientWords({
+    clientId,
+    value: msg,
+    onChange: setMsg,
+    target: 'Plan message',
+    label: 'Message (optional)',
+    rows: 3,
+    limit: 2_000,
+  });
   return (
     <Shell
       title="Send Plan to Client"
       subtitle="Only the client notes are sent, never the internal ones."
       testId="send-plan"
       submit="Send"
-      disabled={false}
+      disabled={words.blocked}
       onClose={onClose}
       onSubmit={() =>
         onSubmit({ channel, purpose, ...(msg.trim() ? { message: msg.trim() } : {}) })
@@ -621,21 +644,18 @@ function SendDialog({
           { value: 'EMAIL', label: 'Email' },
         ]}
       />
-      <Textarea
-        label="Message (optional)"
-        rows={3}
-        value={msg}
-        onChange={(e) => setMsg(e.target.value)}
-      />
+      {words.field}
     </Shell>
   );
 }
 
 function RequestDialog({
+  clientId,
   firm,
   onClose,
   onSubmit,
 }: {
+  clientId: string;
   firm: boolean;
   onClose: () => void;
   onSubmit: (kind: string, body: string) => Promise<void>;
@@ -645,6 +665,15 @@ function RequestDialog({
     : (['QUESTION', 'INFORMATION', 'REVISION', 'MEETING'] as const);
   const [kind, setKind] = useState<string>(kinds[0]);
   const [body, setBody] = useState('');
+  const words = useClientWords({
+    clientId,
+    value: body,
+    onChange: setBody,
+    target: 'Information request',
+    label: 'What you need *',
+    rows: 4,
+    limit: 4_000,
+  });
   return (
     <Shell
       title={firm ? 'Request Information' : "Record Client's Request"}
@@ -655,7 +684,7 @@ function RequestDialog({
       }
       testId="request-dialog"
       submit={firm ? 'Send Request' : 'Record Request'}
-      disabled={!body.trim()}
+      disabled={!body.trim() || (firm && words.blocked)}
       onClose={onClose}
       onSubmit={() => onSubmit(kind, body.trim())}
     >
@@ -668,13 +697,17 @@ function RequestDialog({
           label: firm && k === 'INFORMATION' ? 'A response' : REQUEST_KIND[k],
         }))}
       />
-      <Textarea
-        label={firm ? 'What you need *' : 'Their request *'}
-        rows={4}
-        maxLength={4000}
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-      />
+      {firm ? (
+        words.field
+      ) : (
+        <Textarea
+          label="Their request *"
+          rows={4}
+          maxLength={4000}
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+        />
+      )}
     </Shell>
   );
 }

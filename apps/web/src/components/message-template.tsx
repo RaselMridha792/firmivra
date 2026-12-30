@@ -17,6 +17,7 @@ export function useMessageTemplate({
   clientId,
   text,
   target,
+  maxLength = MESSAGE_LIMIT,
   onUse,
 }: {
   /** The kinds that fit; Portal Message unless the screen has its own (M12 Payroll). */
@@ -25,6 +26,8 @@ export function useMessageTemplate({
   /** What would be sent now, to see which unfilled fields are still in it. */
   text: string;
   target: string;
+  /** The longest text this message takes, when shorter than a conversation's. */
+  maxLength?: number;
   onUse: (picked: PickedTemplate) => void;
 }): { picker: ReactNode; unfilled: boolean; used: boolean; reset: () => void } {
   const [picked, setPicked] = useState<PickedTemplate>();
@@ -37,7 +40,7 @@ export function useMessageTemplate({
             kind={kind}
             target={target}
             channel="Message in the client portal conversation"
-            maxLength={MESSAGE_LIMIT}
+            maxLength={maxLength}
             context={{ clientId }}
             onPick={(t) => {
               // A second template keeps the first one's unfilled fields in sight.

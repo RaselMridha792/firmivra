@@ -21,20 +21,29 @@ export interface ChecklistChoice {
   details?: string;
   /** The due date offered; staff may change it. */
   dueOn?: string;
+  /** M16: who may be given it, when someone must be named (an escalation's managers). */
+  assignees?: readonly { userId: string; name: string }[];
 }
 
 interface Props {
   client: { id: string; displayName: string };
-  engagementId: string;
+  /** The client's service it is for, when the screen is a service's own. */
+  engagementId?: string;
+  /** M13: the tax plan it is linked to. */
+  taxPlanId?: string;
+  /** M16: the compliance deadline it is linked to. */
+  deadlineId?: string;
   /** What can be started here; the first is chosen. */
   choices: readonly [ChecklistChoice, ...ChecklistChoice[]];
   /** The action, for tests (data-target). */
   target: string;
+  /** After a checklist was started and its message closed. */
+  onDone?: () => void;
 }
 
 /**
  * Templates Review 3 M12: Use a Template where a checklist is needed. One of the firm's active
- * Task templates becomes one internal task on this client's service, with the steps staff
+ * Task templates becomes one internal task for this client, with the steps staff
  * reviewed as its checklist. Nothing is sent to the client; the template is not changed.
  */
 export function ChecklistFromTemplate(props: Props) {
@@ -61,8 +70,11 @@ export function ChecklistFromTemplate(props: Props) {
 function ChecklistDialog({
   client,
   engagementId,
+  taxPlanId,
+  deadlineId,
   choices,
   template,
+  onDone,
   onClose,
 }: Props & { template: { id: string; name: string }; onClose: () => void }) {
   const qc = useQueryClient();
@@ -75,6 +87,7 @@ function ChecklistDialog({
   const [edited, setEdited] = useState<string>();
   const [dates, setDates] = useState<Record<string, string>>({});
   const dueOn = dates[choice.value] ?? choice.dueOn ?? '';
+  const [assignee, setAssignee] = useState('');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const own = detail.data ? taskTemplateSteps(detail.data) : [];
   const words = edited ?? own.join('\n');
@@ -85,26 +98,34 @@ function ChecklistDialog({
     () =>
       api.taskWork.create({
         clientId: client.id,
-        engagementId,
+        ...(engagementId ? { engagementId } : {}),
+        ...(taxPlanId ? { taxPlanId } : {}),
+        ...(deadlineId ? { deadlineId } : {}),
+        ...(choice.assignees ? { assignedUserId: assignee } : {}),
         title: choice.title,
         ...(choice.details ? { details: choice.details } : {}),
         ...(dueOn ? { dueOn } : {}),
         clientVisible: false,
         checklist: steps.map((label) => ({ label })),
-        ...(linkedId ? { templateId: linkedId } : {}),
+        // A deadline takes one task for each template, and that one is its Create Task's own.
+        ...(linkedId && !deadlineId ? { templateId: linkedId } : {}),
         idempotencyKey,
       }),
     { onSuccess: () => qc.invalidateQueries({ queryKey: ['tasks'] }) },
   );
 
   if (start.isSuccess) {
+    const done = () => {
+      onClose();
+      onDone?.();
+    };
     return (
       <Modal
         open
         title={`${choice.label} started`}
         subtitle={client.displayName}
-        onClose={onClose}
-        footer={<Button onClick={onClose}>Done</Button>}
+        onClose={done}
+        footer={<Button onClick={done}>Done</Button>}
       >
         <p className="text-sm text-text" data-testid="checklist-started">
           An internal task holds these steps as its checklist. The client does not see it.{' '}
@@ -127,7 +148,12 @@ function ChecklistDialog({
             Cancel
           </Button>
           <Button
-            disabled={!detail.isSuccess || problem !== null || start.isPending}
+            disabled={
+              !detail.isSuccess ||
+              problem !== null ||
+              start.isPending ||
+              (choice.assignees !== undefined && !assignee)
+            }
             onClick={() => start.mutate()}
           >
             {start.isPending ? 'Starting…' : `Start ${choice.label}`}
@@ -145,6 +171,17 @@ function ChecklistDialog({
           />
         ) : null}
         {choice.details ? <p className="text-sm text-text">{choice.details}</p> : null}
+        {choice.assignees ? (
+          <Select
+            label="Assign to *"
+            value={assignee}
+            onChange={(e) => setAssignee(e.target.value)}
+            options={[
+              { value: '', label: 'Choose a person…' },
+              ...choice.assignees.map((m) => ({ value: m.userId, label: m.name })),
+            ]}
+          />
+        ) : null}
         <Input
           label="Due date (optional)"
           type="date"
