@@ -39,6 +39,7 @@ import {
   ViewFullPage,
   type PreviewData,
 } from './package-parts';
+import { ServiceTemplates } from './service-templates';
 import { TestCheckoutPanel } from './test-checkout';
 
 const yes = (v: boolean) => (v ? 'Yes' : 'No');
@@ -343,6 +344,11 @@ export function PackageDetailScreen({ id }: { id: string }) {
           >
             <PackagePreview data={preview} />
           </Panel>
+          {p ? (
+            <Panel title="Templates (Not Visible to Clients)" testId="detail-templates">
+              <ServiceTemplates target={{ packageId: p.id }} noun="package" />
+            </Panel>
+          ) : null}
           <Panel title="Internal Notes (Not Visible to Clients)" testId="detail-notes">
             <p className="whitespace-pre-line text-sm text-text">
               {p?.internalNotes || <span className="text-muted">No internal notes.</span>}

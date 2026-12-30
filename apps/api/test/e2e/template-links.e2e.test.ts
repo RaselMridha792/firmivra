@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { AppModule } from '../../src/app.module.js';
+import { CatalogServicesService } from '../../src/catalog/catalog-services.service.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import {
@@ -94,6 +95,27 @@ async function call(
 const codeOf = (res: request.Response) => (res.body as { error?: { code: string } }).error?.code;
 const expectError = (res: request.Response, status: number, code: string) =>
   expect([res.status, codeOf(res)], JSON.stringify(res.body)).toEqual([status, code]);
+/** One of firm A's templates of a kind, active unless told otherwise (M18). */
+const active = async (
+  kind: 'INTAKE_ORGANIZER' | 'ENGAGEMENT_AGREEMENT' | 'TAX_WORKFLOW' | 'TASK',
+  extra: { status?: 'DRAFT'; access?: 'PRIVATE' } = {},
+) =>
+  (
+    await inFirm('a', (tx) =>
+      tx.messageTemplate.create({
+        data: {
+          businessId: firms.a,
+          kind,
+          name: mark(kind),
+          body: '<p>Fake body</p>',
+          status: 'ACTIVE',
+          ownerUserId: people.ownerA.id,
+          ...extra,
+        },
+        select: { id: true },
+      }),
+    )
+  ).id;
 const mark = (what: string) => `Fake ${what} ${run} ${randomUUID().slice(0, 6)}`;
 
 beforeAll(async () => {
@@ -310,23 +332,127 @@ describe('Templates Review 3 DB items', () => {
     const svc = await call('post', '/services', people.ownerA, {
       serviceId: ids.servicea,
       kind: 'INTAKE',
-      templateId: ids.tpla,
+      templateId: await active('INTAKE_ORGANIZER'),
     });
     expect(svc.status).toBe(201);
+    const agreement = await active('ENGAGEMENT_AGREEMENT');
     const pkg = await call('post', '/packages', people.ownerA, {
       packageId: ids.pkga,
       kind: 'AGREEMENT',
-      templateId: ids.tpla,
+      templateId: agreement,
     });
     expect(pkg.status, JSON.stringify(pkg.body)).toBe(201);
     expectError(
       await call('post', '/packages', people.ownerA, {
         packageId: ids.pkgb,
         kind: 'AGREEMENT',
-        templateId: ids.tpla,
+        templateId: agreement,
       }),
       404,
       'NOT_FOUND',
+    );
+  });
+
+  it('maps only an active template of the kind that fits, once (M18)', async () => {
+    const map = (body: object) => call('post', '/services', people.ownerA, body);
+    const serviceId = ids.servicea;
+    const draft = await active('TAX_WORKFLOW', { status: 'DRAFT' });
+    expectError(
+      await map({ serviceId, kind: 'WORKFLOW', templateId: draft }),
+      400,
+      'TEMPLATE_NOT_ACTIVE',
+    );
+    const workflow = await active('TAX_WORKFLOW');
+    expectError(
+      await map({ serviceId, kind: 'INTAKE', templateId: workflow }),
+      400,
+      'TEMPLATE_KIND_MISMATCH',
+    );
+    const made = await map({ serviceId, kind: 'WORKFLOW', templateId: workflow });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const { id } = made.body as { id: string };
+    expectError(
+      await map({ serviceId, kind: 'WORKFLOW', templateId: workflow }),
+      400,
+      'INVALID_LINK',
+    );
+    expectError(
+      await call('put', `/services/${id}`, people.ownerA, { kind: 'AGREEMENT' }),
+      400,
+      'TEMPLATE_KIND_MISMATCH',
+    );
+    expectError(
+      await call('post', '/services', people.staffA, {
+        serviceId,
+        kind: 'WORKFLOW',
+        templateId: workflow,
+      }),
+      403,
+      'FORBIDDEN',
+    );
+  });
+
+  it('lists one service’s mapped templates, and hides a private one’s name (M18)', async () => {
+    const service = await inFirm('a', (tx) =>
+      tx.service.create({
+        data: { businessId: firms.a, kind: 'PAYROLL', name: mark('mapped service') },
+      }),
+    );
+    const open = await active('TASK');
+    const hidden = await active('TASK', { access: 'PRIVATE' });
+    for (const templateId of [open, hidden]) {
+      const res = await call('post', '/services', people.ownerA, {
+        serviceId: service.id,
+        kind: 'WORKFLOW',
+        templateId,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+    }
+    const names = async (who: Who) => {
+      const res = await call('get', `/services?serviceId=${service.id}`, who);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return Object.fromEntries(
+        (res.body as { templateId: string; template: { name: string } | null }[]).map((l) => [
+          l.templateId,
+          l.template?.name ?? null,
+        ]),
+      );
+    };
+    expect(await names(people.ownerA)).toEqual({
+      [open]: expect.any(String),
+      [hidden]: expect.any(String),
+    });
+    expect(await names(people.staffA)).toEqual({ [open]: expect.any(String), [hidden]: null });
+    // Another firm's service is not found, and asking for both at once is refused.
+    expectError(
+      await call('get', `/services?serviceId=${ids.serviceb}`, people.ownerA),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      (await call('get', `/services?serviceId=${service.id}&packageId=${ids.pkga}`, people.ownerA))
+        .status,
+    ).toBe(400);
+  });
+
+  it('a mapped template never blocks deleting a service nobody used (M18)', async () => {
+    const service = await inFirm('a', (tx) =>
+      tx.service.create({
+        data: { businessId: firms.a, kind: 'OTHER', name: mark('unused service') },
+      }),
+    );
+    const templateId = await active('INTAKE_ORGANIZER');
+    await call('post', '/services', people.ownerA, {
+      serviceId: service.id,
+      kind: 'INTAKE',
+      templateId,
+    });
+    await app.get(CatalogServicesService).remove(firms.a, service.id);
+    expect(await inFirm('a', (tx) => tx.serviceTemplateLink.count({ where: { templateId } }))).toBe(
+      0,
+    );
+    expect(await inFirm('a', (tx) => tx.messageTemplate.count({ where: { id: templateId } }))).toBe(
+      1,
     );
   });
 

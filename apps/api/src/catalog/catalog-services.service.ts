@@ -515,6 +515,8 @@ export class CatalogServicesService {
         await tx.serviceInclusion.deleteMany({ where: { serviceId: id } });
         await tx.serviceLineItem.deleteMany({ where: { serviceId: id } });
         await tx.serviceAddOn.deleteMany({ where: { serviceId: id } });
+        // R3-M18: a mapped template is a setting, not a use of the service.
+        await tx.serviceTemplateLink.deleteMany({ where: { businessId, serviceId: id } });
         // Anything that ever used the service holds a restricting foreign key: the database
         // refuses, this transaction rolls back (the children above come back) and the answer is
         // IN_USE.
