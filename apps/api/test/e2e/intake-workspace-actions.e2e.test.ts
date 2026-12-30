@@ -1211,6 +1211,168 @@ describe('one form', () => {
     expect(later.delivery).toBeUndefined();
   });
 
+  describe('Templates Review 3 M05: the firm’s own words from a template', () => {
+    const tpl = {} as Record<'email' | 'draft' | 'sms' | 'other', string>;
+    const uses = (entityId: string) =>
+      inFirm('a', (tx) =>
+        tx.messageTemplateUse.findMany({
+          where: { businessId: firms.a, entityType: 'intake', entityId },
+          select: { templateId: true, purpose: true, usedByUserId: true },
+        }),
+      );
+    const words = (templateId: string) => ({
+      templateId,
+      subject: 'Finish your form',
+      text: 'Hello Sam,\nYour answers are saved. Please finish the form.',
+    });
+    beforeAll(async () => {
+      for (const [key, firm, kind, status] of [
+        ['email', 'a', 'EMAIL', 'ACTIVE'],
+        ['draft', 'a', 'EMAIL', 'DRAFT'],
+        ['sms', 'a', 'SMS', 'ACTIVE'],
+        ['other', 'b', 'EMAIL', 'ACTIVE'],
+      ] as const) {
+        tpl[key] = await inFirm(firm, async (tx) => {
+          const t = await tx.messageTemplate.create({
+            data: {
+              businessId: firms[firm],
+              ownerUserId: firm === 'a' ? ownerA.id : ownerB.id,
+              kind,
+              status,
+              name: `Fake M05 ${key} ${run}`,
+              subject: kind === 'EMAIL' ? 'Fake subject' : null,
+              body: 'Fake words',
+            },
+            select: { id: true },
+          });
+          return t.id;
+        });
+      }
+    });
+
+    it('a reminder goes by email in those words, with the form’s link, and its use is kept', async () => {
+      const id = await inFirm('a', async (tx) => {
+        const i = await tx.intake.findFirstOrThrow({
+          where: { businessId: firms.a, engagement: { clientId: ids.mailClient! }, status: 'SENT' },
+          select: { id: true },
+        });
+        return i.id;
+      });
+      const before = mail.length;
+      const done = AssignedFormRecord.parse(
+        ok(await call('post', `/intakes/${id}/remind`, ownerA, { message: words(tpl.email) })),
+      );
+      expect(done.delivery).toMatchObject({ status: 'SENT' });
+      const sent = mail.slice(before).filter((m) => m.template === 'intake.sent');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        to: people.mailClient.email,
+        data: { subject: 'Finish your form', message: words(tpl.email).text },
+      });
+      expect((sent[0]!.data as { link: string }).link).toContain(`/intake/${id}`);
+      expect(await uses(id)).toEqual([
+        { templateId: tpl.email, purpose: 'message', usedByUserId: ownerA.id },
+      ]);
+      // The audit keeps the template, never the words.
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { entityId: id, action: 'intake.reminded' },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true },
+        }),
+      );
+      expect(audit.metadata).toMatchObject({ templateId: tpl.email });
+      expect(JSON.stringify(audit.metadata)).not.toContain('Finish');
+    });
+
+    it('a lead’s reminder carries the words and a new secure link', async () => {
+      const before = mail.length;
+      ok(
+        await call('post', `/intakes/${ids.leadForm}/remind`, ownerA, {
+          message: words(tpl.email),
+        }),
+      );
+      const sent = mail.slice(before).filter((m) => m.template === 'intake.lead-link');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ data: { subject: 'Finish your form' } });
+      expect((sent[0]!.data as { link: string }).link).toContain('#token=');
+    });
+
+    it('another firm’s, a draft, another kind or an unknown template is 404, and nothing goes out', async () => {
+      const before = mail.length;
+      for (const id of [tpl.other, tpl.draft, tpl.sms, randomUUID()]) {
+        expectError(
+          await call('post', `/intakes/${ids.sent}/remind`, ownerA, { message: words(id) }),
+          404,
+          'NOT_FOUND',
+        );
+        expectError(
+          await call('post', '/intakes/send', ownerA, sendBody({ templateId: id })),
+          404,
+          'NOT_FOUND',
+        );
+      }
+      expect(mail.length).toBe(before);
+      expectError(
+        await call('post', `/intakes/${ids.submitted}/remind`, ownerA, {
+          message: words(tpl.email),
+        }),
+        409,
+        'INVALID_STATUS',
+      );
+    });
+
+    it('refuses a reminder longer than a form’s message can be', async () => {
+      expectError(
+        await call('post', `/intakes/${ids.sent}/remind`, ownerA, {
+          message: { ...words(tpl.email), text: 'x'.repeat(501) },
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+    });
+
+    it('an invite keeps the template its words came from', async () => {
+      const client = await inFirm('a', async (tx) => {
+        const c = await tx.client.create({
+          data: {
+            businessId: firms.a,
+            displayName: 'Invited Fake',
+            email: `invited-${run}@client.test`,
+          },
+          select: { id: true },
+        });
+        await tx.engagement.create({
+          data: {
+            businessId: firms.a,
+            clientId: c.id,
+            serviceId: ids.service!,
+            title: 'Invited tax',
+          },
+        });
+        return c.id;
+      });
+      const sent = SendIntakeFormResult.parse(
+        ok(
+          await call(
+            'post',
+            '/intakes/send',
+            ownerA,
+            sendBody({
+              recipient: { kind: 'CLIENT', id: client },
+              channel: 'EMAIL',
+              templateId: tpl.email,
+              message: 'x'.repeat(500),
+            }),
+          ),
+        ),
+      );
+      expect(await uses(sent.form.id)).toEqual([
+        { templateId: tpl.email, purpose: 'message', usedByUserId: ownerA.id },
+      ]);
+    });
+  });
+
   it('exports the answers as a PDF behind a short link', async () => {
     const link = FormFileLink.parse(ok(await call('get', `/intakes/${ids.submitted}/pdf`, adminA)));
     expect(link.url).toMatch(/^memory:tenant\/[0-9a-f-]+\/reports\/intake-/);

@@ -4,7 +4,11 @@ import { CalendarDate, MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { IntakeFormStatus, IntakeStatus } from '../db-enums.js';
 import { UPLOAD_LIMITS } from '../documents/schemas.js';
+import { ActionMessage } from '../templates/action-message.js';
 import { FormColors } from './definition.js';
+
+/** The longest message a form's email carries (the database's own limit for it). */
+export const INTAKE_MESSAGE_MAX = 500;
 
 /** The most a firm may set as its intake files' size limit: the documents' limit, in MB. */
 export const INTAKE_MAX_FILE_SIZE_MB = UPLOAD_LIMITS.maxBytes / (1024 * 1024);
@@ -417,7 +421,9 @@ export const SendIntakeFormRequest = z.strictObject({
   taxReturnId: z.uuid().optional(),
   channel: FormDeliveryChannel,
   subject: text(200),
-  message: text(500, 'many'),
+  message: text(INTAKE_MESSAGE_MAX, 'many'),
+  /** Templates Review 3 M05: the active Email template the words came from; its use is recorded. */
+  templateId: z.uuid().optional(),
   dueOn: CalendarDate.nullable().optional(),
   /**
    * Intake Forms Review Two EXPIRY-01. `expiresAt`: the exact expiration (later than now; the
@@ -436,7 +442,10 @@ export const SendIntakeFormRequest = z.strictObject({
 export type SendIntakeFormRequest = z.input<typeof SendIntakeFormRequest>;
 
 /** Save as Draft on the send screen: nothing is sent. */
-export const SaveSendDraftRequest = SendIntakeFormRequest.omit({ idempotencyKey: true }).partial();
+export const SaveSendDraftRequest = SendIntakeFormRequest.omit({
+  idempotencyKey: true,
+  templateId: true,
+}).partial();
 export type SaveSendDraftRequest = z.input<typeof SaveSendDraftRequest>;
 
 export const SendDraft = z.object({
@@ -583,6 +592,19 @@ export type AssignedFormRecord = z.infer<typeof AssignedFormRecord>;
 
 export const AddFormNoteRequest = z.strictObject({ text: text(2000, 'many') });
 export type AddFormNoteRequest = z.input<typeof AddFormNoteRequest>;
+
+/**
+ * POST /business/intakes/{id}/remind (Send Follow-Up). Templates Review 3 M05: `message` is the
+ * reminder in the firm's own words, from one of its Email templates. It goes by email with the
+ * form's link, whatever way the form was sent, and becomes the form's message. Without it the
+ * form's own words go again.
+ */
+export const RemindIntakeRequest = z.strictObject({
+  message: ActionMessage.extend({
+    text: z.string().trim().min(1, 'Enter the message').max(INTAKE_MESSAGE_MAX),
+  }).optional(),
+});
+export type RemindIntakeRequest = z.input<typeof RemindIntakeRequest>;
 
 /** Row More menu: assign, extend expiration. */
 export const UpdateAssignedFormRequest = z

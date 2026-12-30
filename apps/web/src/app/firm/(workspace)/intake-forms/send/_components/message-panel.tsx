@@ -17,7 +17,17 @@ import {
   UNAVAILABLE,
 } from './panel';
 import { PersonPicker } from './person-picker';
-import { type FieldErrors, formatDay, type Member, MESSAGE_MAX } from './send-model';
+import {
+  type FieldErrors,
+  formatDay,
+  type Member,
+  MESSAGE_MAX,
+  type Recipient,
+  type SendChoices,
+  unfilledFields,
+} from './send-model';
+import { TemplatePicker } from '../../../../../../components/template-picker';
+import { formWords } from '../../_components/form-words';
 
 /**
  * A calendar day (or none): the calendar icon, the day as "Oct 10, 2026" and a clear button. The
@@ -166,6 +176,7 @@ export interface MessageValues {
   assignee: Member | undefined;
   reminders: boolean;
   allowSave: boolean;
+  template?: SendChoices['template'];
 }
 
 /** Step 4: subject, message, dates, who it is assigned to, reminders and save-and-continue. */
@@ -175,6 +186,8 @@ export function MessagePanel({
   errors,
   onEditSchedule,
   formId = '',
+  recipient,
+  emailed,
 }: {
   values: MessageValues;
   set: (patch: Partial<MessageValues>) => void;
@@ -182,7 +195,12 @@ export function MessagePanel({
   onEditSchedule: () => void;
   /** The chosen form: its own default expiration (EXPIRY-01). */
   formId?: string;
+  /** M05: whom a template is filled in for. */
+  recipient: Recipient | undefined;
+  /** The form goes by email, with its secure link. */
+  emailed: boolean;
 }) {
+  const open = unfilledFields(values);
   const chosenForm = useApiQuery(['intake-forms', 'send', 'form', formId], () =>
     formId ? api.intakeForms.form(formId) : Promise.resolve(null),
   );
@@ -205,6 +223,34 @@ export function MessagePanel({
       testId="send-message"
       grow
     >
+      <div className="flex flex-wrap items-center justify-between gap-2" data-testid="send-words">
+        <p className="min-w-0 flex-1 text-sm text-muted">
+          {recipient
+            ? values.template
+              ? `Words from “${values.template.name}”. Edit them here; the template is not changed.`
+              : 'Write the invitation, or start from one of your Email templates.'
+            : 'Choose who it goes to first to use a template.'}
+        </p>
+        {recipient ? (
+          <TemplatePicker
+            kind="EMAIL"
+            context={
+              recipient.kind === 'LEAD' ? { leadId: recipient.id } : { clientId: recipient.id }
+            }
+            target="Form Invite"
+            channel={emailed ? 'Email with the form’s secure link' : 'Client portal'}
+            maxLength={MESSAGE_MAX}
+            onPick={(t) => {
+              const fill = formWords({ dueOn: values.dueOn || null, emailed });
+              set({
+                template: { id: t.templateId, name: t.name, unresolved: t.unresolved },
+                message: fill(t.text).slice(0, MESSAGE_MAX),
+                ...(t.subject ? { subject: fill(t.subject).slice(0, 200) } : {}),
+              });
+            }}
+          />
+        ) : null}
+      </div>
       <div className="flex flex-col gap-1">
         <FieldLabel id={subjectLabelId} htmlFor={subjectId} required>
           Subject
@@ -243,6 +289,11 @@ export function MessagePanel({
           </p>
         </div>
       </div>
+      {open.length > 0 ? (
+        <p role="alert" className="text-sm text-warning" data-testid="send-words-unfilled">
+          Replace {open.map((f) => `[${f}]`).join(', ')} before you send.
+        </p>
+      ) : null}
       {/* Bottom-aligned: a label that wraps in a narrow column keeps both boxes level. */}
       <div className="grid items-end gap-4 sm:grid-cols-2">
         <DateField

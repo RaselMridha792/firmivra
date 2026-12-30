@@ -1,10 +1,11 @@
 import { type Expiry, expiryBody, expiryError } from '../../_components/expiry';
-import type {
-  FormDeliveryChannel,
-  QuestionType,
-  ReminderSchedule,
-  SaveSendDraftRequest,
-  SendIntakeFormRequest,
+import {
+  INTAKE_MESSAGE_MAX,
+  type FormDeliveryChannel,
+  type QuestionType,
+  type ReminderSchedule,
+  type SaveSendDraftRequest,
+  type SendIntakeFormRequest,
 } from '@firmivra/types';
 
 /** Who the form goes to: a client or a lead from the firm's own lists. */
@@ -37,7 +38,7 @@ export interface SendNotice {
   link?: { href: string; label: string };
 }
 
-export const MESSAGE_MAX = 500;
+export const MESSAGE_MAX = INTAKE_MESSAGE_MAX;
 
 export const CHANNEL_LABELS: Record<FormDeliveryChannel, string> = {
   EMAIL: 'Email',
@@ -197,7 +198,13 @@ export interface SendChoices {
   reminders: boolean;
   allowSave: boolean;
   sendMeCopy: boolean;
+  /** M05: the template the words came from, and its fields still to fill. */
+  template?: { id: string; name: string; unresolved: string[] };
 }
+
+/** The template's `[fields]` nobody has replaced yet: they hold Send Form. */
+export const unfilledFields = (c: Pick<SendChoices, 'template' | 'subject' | 'message'>) =>
+  (c.template?.unresolved ?? []).filter((f) => `${c.subject}\n${c.message}`.includes(`[${f}]`));
 
 const recipientRef = (r: Recipient) =>
   r.kind === 'CLIENT' ? { kind: 'CLIENT' as const, id: r.id } : { kind: 'LEAD' as const, id: r.id };
@@ -225,6 +232,7 @@ export function sendBody(
     reminders: reminderBody(c),
     allowSaveAndContinue: c.allowSave,
     sendMeCopy: c.channel === 'EMAIL' && c.sendMeCopy,
+    ...(c.template ? { templateId: c.template.id } : {}),
   };
 }
 
@@ -252,6 +260,8 @@ export function draftBody(c: SendChoices, timeZone: string): SaveSendDraftReques
 export function missingSteps(c: SendChoices, formChosen: boolean): string[] {
   const missing: string[] = [];
   if (!c.recipient) missing.push('choose a recipient');
+  const open = unfilledFields(c);
+  if (open.length > 0) missing.push(`replace ${open.map((f) => `[${f}]`).join(', ')}`);
   if (!formChosen) missing.push('choose a form');
   if (c.recipient && !channelState(c.recipient, c.channel).available)
     missing.push('choose a delivery method this recipient can receive');

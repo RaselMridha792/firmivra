@@ -147,10 +147,11 @@ export const cases: CaseModule['cases'] = {
   'POST /api/v1/business/intake-forms/:id/restore': { params: { id: 'builderTemplate' } },
 
   // Send Intake Form and its drafts.
+  // Templates Review 3 M05: the template its words came from.
   'POST /api/v1/business/intakes/send': {
     params: {},
-    bodyIds: sendIds,
-    body: () => ({ ...sendFields, idempotencyKey: randomUUID() }),
+    bodyIds: { ...sendIds, templateId: 'tplActive' },
+    body: () => ({ ...sendFields, templateId: PLACEHOLDER, idempotencyKey: randomUUID() }),
   },
   'POST /api/v1/business/intakes/send-drafts': {
     params: {},
@@ -176,7 +177,13 @@ export const cases: CaseModule['cases'] = {
     body: { assignedUserId: PLACEHOLDER },
   },
   'POST /api/v1/business/intakes/:id/resend': { params: { id: 'intake' } },
-  'POST /api/v1/business/intakes/:id/remind': { params: { id: 'intake' } },
+  'POST /api/v1/business/intakes/:id/remind': {
+    params: { id: 'intake' },
+    bodyIds: { 'message.templateId': 'tplActive' },
+    body: {
+      message: { templateId: PLACEHOLDER, subject: 'Fake reminder', text: 'Fake reminder text' },
+    },
+  },
   'POST /api/v1/business/intakes/:id/secure-link/turn-off': { params: { id: 'intake' } },
   'POST /api/v1/business/intakes/:id/archive': { params: { id: 'intake' } },
   // Intake Forms Review 3 (R2-24c): Restore an archived form.

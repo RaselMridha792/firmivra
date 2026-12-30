@@ -51,6 +51,7 @@ import {
   AUTOMATION_TEMPLATE_KINDS,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
+import { intakeMockPerson } from './intake-people';
 import { mockMe } from './appointments';
 import { clientAuthFixtures } from './client-auth';
 import { clientFixtures } from './clients';
@@ -1024,7 +1025,9 @@ export function createTemplatesMock({
             )
           : null;
         // M04, as the API: a lead's own details, services and appointment.
-        const lead = input.leadId ? mockLeadForTemplate(input.leadId, input.appointmentId) : null;
+        const person = intakeMockPerson(input.clientId ?? input.leadId);
+        const lead =
+          input.leadId && !person ? mockLeadForTemplate(input.leadId, input.appointmentId) : null;
         const leadName = lead ? `${lead.firstName} ${lead.lastName}`.trim() : undefined;
         const when = lead?.appointment ? new Date(lead.appointment.startsAt) : null;
         const inZone = (options: Intl.DateTimeFormatOptions) =>
@@ -1033,8 +1036,10 @@ export function createTemplatesMock({
                 when,
               )
             : '';
-        const name = client?.displayName ?? signUp?.name ?? leadName;
+        const name = client?.displayName ?? signUp?.name ?? person?.name ?? leadName;
         const values = {
+          // As the API: no record fills these, so for a real person they stay open.
+          ...(name ? { 'Organizer Link': '', 'Tax Year': '' } : {}),
           ...(name
             ? {
                 'Client First Name': name.split(' ')[0]!,
@@ -1082,11 +1087,13 @@ export function createTemplatesMock({
           withheld,
           recipient: client
             ? { name: client.displayName, email: client.email ?? null, phone: client.phone ?? null }
-            : signUp
-              ? { name: signUp.name, email: signUp.email, phone: null }
-              : lead
-                ? { name: leadName!, email: lead.email, phone: lead.phone }
-                : null,
+            : person
+              ? { name: person.name, email: person.email, phone: null }
+              : signUp
+                ? { name: signUp.name, email: signUp.email, phone: null }
+                : lead
+                  ? { name: leadName!, email: lead.email, phone: lead.phone }
+                  : null,
           sample: true,
           sms:
             r.d.kind === 'SMS'

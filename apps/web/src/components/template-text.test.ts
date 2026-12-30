@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toPlainText } from './template-text';
+import { fitWords, toPlainText } from './template-text';
 
 describe('toPlainText (R3-R01)', () => {
   it('keeps plain text (an SMS) as it is', () => {
@@ -18,5 +18,12 @@ describe('toPlainText (R3-R01)', () => {
     expect(
       toPlainText('<p>Tom &amp; Jerry&#39;s &lt;firm&gt;&nbsp;Inc.</p><style>p{}</style>'),
     ).toBe("Tom & Jerry's <firm> Inc.");
+  });
+});
+
+describe('fitWords (Templates Review 3 M05)', () => {
+  it('says when the end of a template is left out, counting its words and not its tags', () => {
+    expect(fitWords('<p>Hello</p>', 5)).toEqual({ text: 'Hello', cut: false });
+    expect(fitWords('<p>Hello there</p>', 5)).toEqual({ text: 'Hello', cut: true });
   });
 });

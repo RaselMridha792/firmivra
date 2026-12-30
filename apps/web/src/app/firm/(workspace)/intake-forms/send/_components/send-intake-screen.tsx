@@ -38,6 +38,7 @@ import {
   today,
   usableChannel,
   validate,
+  unfilledFields,
 } from './send-model';
 
 /** The screen's own reads, under the module's key so a send refreshes the dashboard too. */
@@ -242,19 +243,26 @@ export function SendIntakeScreen({
   function chooseKind(next: Recipient['kind']) {
     if (next === kind) return;
     setKind(next);
-    set({ recipient: undefined });
+    set({ recipient: undefined, ...forget() });
   }
 
+  /** M05: a template's words name the person they were filled for: another one starts again. */
+  const forget = (): Partial<State> =>
+    state.template ? { template: undefined, subject: null, message: null } : {};
+
   function chooseRecipient(recipient: Recipient | undefined) {
-    set(
-      recipient
+    set({
+      ...(recipient?.id === state.recipient?.id ? {} : forget()),
+      ...(recipient
         ? { recipient, channel: usableChannel(recipient, state.channel) }
-        : { recipient: undefined },
-    );
+        : { recipient: undefined }),
+    });
   }
 
   function onSend() {
     const found = validate(choices, kind, !!form, today(), timeZone);
+    const open = unfilledFields(choices);
+    if (open.length > 0) found.message ??= `Replace ${open.map((f) => `[${f}]`).join(', ')} first.`;
     const recipient = choices.recipient;
     if (!recipient || Object.keys(found).length > 0) {
       setErrors(found);
@@ -390,6 +398,8 @@ export function SendIntakeScreen({
             errors={errors}
             onEditSchedule={() => setScheduleOpen(true)}
             formId={form ? choices.formId : ''}
+            recipient={choices.recipient}
+            emailed={choices.channel === 'EMAIL'}
           />
         </div>
         <div className="flex min-w-0 flex-col lg:col-span-2 xl:col-span-1">

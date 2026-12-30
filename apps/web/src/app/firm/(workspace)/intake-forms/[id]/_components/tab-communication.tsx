@@ -4,6 +4,7 @@ import { Timeline, type TimelineItem } from '@firmivra/ui';
 import { Envelope } from '@phosphor-icons/react';
 import { InfoCard } from './detail-cards';
 import { useDetail } from './detail-frame';
+import { FormMessages } from './form-messages';
 import { eventMeta, stamp } from './detail-shared';
 
 /** Communication tab: the form sent, resent and reminded, newest first. */
@@ -21,19 +22,22 @@ export function CommunicationTab() {
       ...(e.by ? { actor: e.by } : {}),
     }));
   return (
-    <InfoCard icon={Envelope} title="Communication" edit={false} testId="communication">
-      <Timeline
-        items={items}
-        variant="rail"
-        label="Communication history"
-        emptyText={
-          loading
-            ? 'Loading…'
-            : record
-              ? 'Nothing was sent for this form yet.'
-              : 'The communication history is not available right now.'
-        }
-      />
-    </InfoCard>
+    <div className="flex flex-col gap-4">
+      <FormMessages />
+      <InfoCard icon={Envelope} title="Communication" edit={false} testId="communication">
+        <Timeline
+          items={items}
+          variant="rail"
+          label="Communication history"
+          emptyText={
+            loading
+              ? 'Loading…'
+              : record
+                ? 'Nothing was sent for this form yet.'
+                : 'The communication history is not available right now.'
+          }
+        />
+      </InfoCard>
+    </div>
   );
 }

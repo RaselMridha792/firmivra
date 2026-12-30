@@ -34,3 +34,9 @@ export function toPlainText(html: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+/** M05: a template's plain words cut to what the message takes, and whether its end was left out. */
+export function fitWords(body: string, maxLength: number): { text: string; cut: boolean } {
+  const whole = toPlainText(body);
+  return { text: whole.slice(0, maxLength), cut: whole.length > maxLength };
+}

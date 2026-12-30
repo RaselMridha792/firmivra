@@ -40,6 +40,8 @@ export function useActionEmail({
   audience,
   adds,
   store,
+  fill = (text) => text,
+  maxLength = TEXT_LIMIT,
 }: {
   /** An existing client, a waiting sign-up or a lead: one only, so their notices stay separate. */
   context: { clientId: string } | { signUpId: string } | { leadId: string } | null;
@@ -49,6 +51,10 @@ export function useActionEmail({
   audience: string;
   /** What Firmivra adds under the words. */
   adds: string;
+  /** The longest text this action's email takes. */
+  maxLength?: number;
+  /** Fills what the record itself knows into the words, e.g. a form's link (M05). */
+  fill?: (text: string) => string;
   /** Where the words are kept when they outlast this screen (M04: Convert to Client's steps). */
   store?: {
     draft: ActionEmailDraft | undefined;
@@ -80,13 +86,13 @@ export function useActionEmail({
           context={context}
           channel="Email"
           subtitle={audience}
-          maxLength={TEXT_LIMIT}
+          maxLength={maxLength}
           onPick={(t) =>
             setDraft({
               templateId: t.templateId,
               name: t.name,
-              subject: (t.subject ?? '').slice(0, SUBJECT_LIMIT),
-              text: t.text,
+              subject: fill(t.subject ?? '').slice(0, SUBJECT_LIMIT),
+              text: fill(t.text).slice(0, maxLength),
               unresolved: t.unresolved,
             })
           }
@@ -103,7 +109,7 @@ export function useActionEmail({
           <Textarea
             label="Email message"
             rows={6}
-            maxLength={TEXT_LIMIT}
+            maxLength={maxLength}
             value={draft.text}
             onChange={(e) => setDraft({ ...draft, text: e.target.value })}
           />

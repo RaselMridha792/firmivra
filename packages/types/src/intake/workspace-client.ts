@@ -22,6 +22,7 @@ import {
   IntakeSettingsChangeList,
   ResetIntakeSettingsRequest,
   SaveIntakeFormRequest,
+  RemindIntakeRequest,
   SaveSendDraftRequest,
   SendDraft,
   SendIntakeFormRequest,
@@ -89,8 +90,12 @@ export function createIntakeFormsClient(request: ApiRequest) {
     resend: async (id: string): Promise<AssignedFormRecord> =>
       request(AssignedFormRecord, `${intake(id)}/resend`, post()),
     /** A reminder now; not for a submitted or completed form (409 INVALID_STATUS). */
-    remind: async (id: string): Promise<AssignedFormRecord> =>
-      request(AssignedFormRecord, `${intake(id)}/remind`, post()),
+    remind: async (id: string, body: RemindIntakeRequest = {}): Promise<AssignedFormRecord> =>
+      request(
+        AssignedFormRecord,
+        `${intake(id)}/remind`,
+        post(parseInput(RemindIntakeRequest, body)),
+      ),
     /**
      * Intake Forms Review 3, R2-19b/21: Turn off secure link (Edit on Intake Forms). The emailed
      * link stops opening the form at once; the portal and the next email's new link still work.

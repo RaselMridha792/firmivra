@@ -32,6 +32,7 @@ import {
   RequestIntakeCorrectionRequest,
   ResetIntakeSettingsRequest,
   SaveIntakeFormRequest,
+  RemindIntakeRequest,
   SaveSendDraftRequest,
   type SendDraft,
   SendIntakeFormRequest,
@@ -749,7 +750,12 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
    * true result. Owen Hartley stands for a client with no portal sign-in: nothing reaches him,
    * and History says so.
    */
-  const nudge = async (id: string, kind: 'resend' | 'remind'): Promise<AssignedFormRecord> => {
+  const nudge = async (
+    id: string,
+    kind: 'resend' | 'remind',
+    body?: RemindIntakeRequest,
+  ): Promise<AssignedFormRecord> => {
+    if (body) parseInput(RemindIntakeRequest, body);
     await mockDelay();
     const r = find(id);
     if (!['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(r.status))
@@ -1098,7 +1104,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     // 19b as the API: only an open form, and the answer says what really happened.
     resend: async (id) => nudge(id, 'resend'),
-    remind: async (id) => nudge(id, 'remind'),
+    remind: async (id, body = {}) => nudge(id, 'remind', body),
     // R2-19b/21 as the API: the emailed link off at once, kept in History.
     turnOffSecureLink: async (id) => {
       await mockDelay();

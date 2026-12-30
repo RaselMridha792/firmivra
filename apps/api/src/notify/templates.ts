@@ -1230,7 +1230,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `${firm} sent you a form to fill in`,
       blocks: [
-        text('Hello,'),
+        ...(GREETS.test(message.trim()) ? [] : [text('Hello,')]),
         ...(message ? [text(message)] : []),
         text(`${firm} sent you ${required(d, 'formTitle')}. Open it with the secure link below.`),
         button('Open my form', link(d, 'link', o)),
@@ -1254,7 +1254,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `${firm} sent you a form to fill in`,
       blocks: [
-        hello(d),
+        ...(GREETS.test(message.trim()) ? [] : [hello(d)]),
         ...(message ? [text(message)] : []),
         text(
           secure

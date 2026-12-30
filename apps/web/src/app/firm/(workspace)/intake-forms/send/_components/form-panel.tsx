@@ -134,7 +134,9 @@ export function FormPanel({
             {chosen?.name ?? 'No form selected'}
           </p>
           <p className="text-sm text-muted">
-            {chosen ? questions(chosen.questionCount) : 'Choose a form above'}
+            {chosen
+              ? `${questions(chosen.questionCount)}${chosen.service ? ` · ${chosen.service.name}` : ''}`
+              : 'Choose a form above'}
           </p>
         </div>
         <Button

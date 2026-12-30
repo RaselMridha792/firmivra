@@ -74,6 +74,7 @@ import {
   SendLeadMessageRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
+import { intakeMockClient } from './intake-people';
 import { mockMe } from './appointments';
 import {
   clientFixtures,
@@ -1350,6 +1351,7 @@ export function createMessagesMock(
     clientId in CLIENTS ||
     ARCHIVED.includes(clientId) ||
     serviceMockClient(clientId) ||
+    intakeMockClient(clientId) ||
     taxReturnMockClient(clientId)
       ? role !== 'STAFF' || STAFF_CLIENTS.includes(clientId)
       : false;

@@ -11,7 +11,7 @@ import { useState } from 'react';
 import { api } from '../lib/api';
 import { errorCode, errorMessage } from '../lib/errors';
 import { useApiMutation, useApiQuery } from '../lib/query';
-import { toPlainText } from './template-text';
+import { fitWords } from './template-text';
 
 /** The Templates library page of a kind, where a missing template is set up. */
 const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string }>> = {
@@ -294,7 +294,8 @@ function ReviewStep({
   onClose: () => void;
   onUse: (text: string) => void;
 }) {
-  const [text, setText] = useState(() => toPlainText(rendered.body).slice(0, maxLength));
+  const fitted = fitWords(rendered.body, maxLength);
+  const [text, setText] = useState(fitted.text);
   const to = rendered.recipient;
   return (
     <Modal
@@ -332,6 +333,16 @@ function ReviewStep({
           <p role="alert" className="rounded-lg bg-warning-soft p-3 text-sm text-warning">
             Not filled: {rendered.unresolved.map((u) => `[${u}]`).join(', ')}. Replace these before
             it goes out.
+          </p>
+        )}
+        {fitted.cut && (
+          <p
+            role="alert"
+            className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+            data-testid="review-cut"
+          >
+            This template is longer than the {maxLength} characters this message takes, so its end
+            is left out. Check how it ends before you use it.
           </p>
         )}
         <Textarea
