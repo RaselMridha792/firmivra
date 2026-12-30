@@ -499,11 +499,10 @@ describe('firm uploads and confirm', () => {
       410,
       'UPLOAD_EXPIRED',
     );
-    expectError(
-      await confirm(people.ownerA, `${ticket.uploadToken.slice(0, -2)}xx`),
-      410,
-      'UPLOAD_EXPIRED',
-    );
+    // The character before the last always changes the tag; only 2 bits of the last one count.
+    const t = ticket.uploadToken;
+    const forged = `${t.slice(0, -2)}${t.at(-2) === 'x' ? 'y' : 'x'}${t.at(-1)}`;
+    expectError(await confirm(people.ownerA, forged), 410, 'UPLOAD_EXPIRED');
     exact(FirmDocument, await confirm(people.ownerA));
     expectError(await confirm(people.ownerA), 410, 'UPLOAD_EXPIRED');
 

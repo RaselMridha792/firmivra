@@ -173,6 +173,33 @@ export function toCondition(f: FilterField, d: FilterDraft): ReportFilterConditi
   return { field: f.key, op, value: f.type === 'TEXT' ? d.value.trim() : d.value };
 }
 
+/**
+ * A saved condition as the row that shows it (Reports Review 3 Item 5): cents as dollars, a range in
+ * its two boxes, a list as its choices, so saving an unchanged filter keeps its value.
+ */
+export function toDraft(f: FilterField | undefined, c: ReportFilterCondition): FilterDraft {
+  const money = f?.type === 'MONEY';
+  const text = (v: unknown): string => {
+    if (v === null || v === undefined) return '';
+    if (money && typeof v === 'number') return (v / 100).toFixed(2).replace(/\.00$/, '');
+    return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+      ? String(v)
+      : '';
+  };
+  const v: unknown = c.value;
+  const range =
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? (v as { from?: unknown; to?: unknown })
+      : null;
+  return {
+    field: c.field,
+    op: c.op,
+    value: Array.isArray(v) ? '' : text(range ? range.from : v),
+    to: range ? text(range.to) : '',
+    values: Array.isArray(v) ? v.map(text) : [],
+  };
+}
+
 /** The drafts that fit as conditions, and each draft's problem by its position. */
 export function conditionsOf(
   fields: readonly FilterField[],

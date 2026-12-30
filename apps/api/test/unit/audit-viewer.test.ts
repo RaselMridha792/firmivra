@@ -346,6 +346,10 @@ describe('outcomeOf (AL-R05)', () => {
     expect(outcomeOf('access.denied')).toBe('DENIED');
     expect(outcomeOf('payment.failed')).toBe('FAILED');
     expect(outcomeOf('esign.signer_auth_failed')).toBe('FAILED');
+    // A refused upload or a blocked sign-in did not happen: never "Completed".
+    expect(outcomeOf('document.upload_refused')).toBe('DENIED');
+    expect(outcomeOf('lead.file_refused')).toBe('DENIED');
+    expect(outcomeOf('auth.sign_in_blocked')).toBe('DENIED');
     expect(outcomeOf('client.updated')).toBe('COMPLETED');
     expect(outcomeOf('auth.sign_in', 'FAILURE')).toBe('FAILED');
     expect(outcomeOf('auth.sign_in', 'DENIED')).toBe('DENIED');

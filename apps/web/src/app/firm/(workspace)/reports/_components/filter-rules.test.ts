@@ -8,6 +8,7 @@ import {
   newDraft,
   onField,
   toCondition,
+  toDraft,
 } from './filter-rules';
 
 const field = (key: string, type: FilterField['type'], options: string[] = []): FilterField => ({
@@ -21,6 +22,37 @@ const status = field('status', 'STATUS', ['OPEN', 'PAID']);
 const issued = field('issuedOn', 'DATE');
 const client = field('client', 'TEXT');
 const draft = (over: Partial<FilterDraft>): FilterDraft => ({ ...newDraft(total), ...over });
+
+describe('a saved filter opened for editing (Reports Review 3 Item 5)', () => {
+  it('comes back as the same condition, whatever its type', () => {
+    for (const [f, c] of [
+      [total, { field: 'total', op: 'GREATER_THAN', value: 50_050 }],
+      [total, { field: 'total', op: 'BETWEEN', value: { from: 1_000, to: 200_000 } }],
+      [field('days', 'NUMBER'), { field: 'days', op: 'EQUALS', value: 7 }],
+      [status, { field: 'status', op: 'IS_ANY_OF', value: ['OPEN', 'PAID'] }],
+      [status, { field: 'status', op: 'IS', value: 'OPEN' }],
+      [status, { field: 'status', op: 'IS_EMPTY' }],
+      [
+        issued,
+        { field: 'issuedOn', op: 'BETWEEN', value: { from: '2026-01-01', to: '2026-02-01' } },
+      ],
+      [issued, { field: 'issuedOn', op: 'RELATIVE', value: 'this_month' }],
+      [client, { field: 'client', op: 'STARTS_WITH', value: 'Sam' }],
+      [field('overdue', 'BOOLEAN'), { field: 'overdue', op: 'IS', value: false }],
+    ] as const) {
+      const d = toDraft(f, c as never);
+      expect(draftProblem(f, d)).toBeNull();
+      expect(toCondition(f, d)).toEqual(c);
+    }
+    expect(toDraft(total, { field: 'total', op: 'EQUALS', value: 50_050 })).toMatchObject({
+      value: '500.50',
+    });
+    // A field the source no longer has stays as a row that says so.
+    expect(
+      draftProblem(undefined, toDraft(undefined, { field: 'gone', op: 'IS', value: 'x' })),
+    ).toBe('Choose a field.');
+  });
+});
 
 describe('report filter rules (RP-F02, F09, F10, Octavia Oct 28)', () => {
   it('start a filter with an operator its type takes, never "is" on a number', () => {

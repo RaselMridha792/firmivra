@@ -3,7 +3,8 @@
 import type { ReportResult, ReportTableRow } from '@firmivra/types';
 import { useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { dateTimeText, formatCell } from './reports-shared';
+import { formatCell } from './reports-shared';
+import { dateTimeText } from './report-words';
 
 // RP-Y09 (Octavia's Reports review, Oct 28): a report prints as a document, not as the screen.
 // The print copy sits beside the app under <body>; in print only it shows, so the sidebar, the
@@ -71,8 +72,8 @@ export function ReportPrint({
           ))}
           <p className="text-xs text-muted">
             {printedAt
-              ? `Printed ${dateTimeText(printedAt)}`
-              : `Run ${dateTimeText(result.generatedAt)}`}
+              ? `Printed ${dateTimeText(printedAt, result.range.timezone)}`
+              : `Run ${dateTimeText(result.generatedAt, result.range.timezone)}`}
           </p>
         </header>
         {result.kpis.length ? (

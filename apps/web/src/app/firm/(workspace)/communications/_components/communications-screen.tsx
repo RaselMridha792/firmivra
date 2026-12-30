@@ -56,12 +56,12 @@ import {
   StatusPill,
   card,
   channelOf,
-  dateTimeText,
   dayText,
   hrefOf,
   linkBtn,
   quiet,
   statusLabel,
+  useFirmTime,
 } from './communications-shared';
 import { SegmentsPanel } from './segments-panel';
 
@@ -124,6 +124,7 @@ function presetOf(view: CommsView): ListPreset {
 
 /** /communications: the overview and the lists behind its tabs. */
 export function CommunicationsScreen({ initial = COMMS_VIEW }: { initial?: CommsView }) {
+  const firmTime = useFirmTime();
   const router = useRouter();
   const qc = useQueryClient();
   // Communications Review 3 R07: the tab and the list come from the address and are kept there.
@@ -228,7 +229,7 @@ export function CommunicationsScreen({ initial = COMMS_VIEW }: { initial?: Comms
     {
       id: 'when',
       label: 'Sent / Scheduled',
-      cell: (r) => dateTimeText(r.scheduledFor ?? r.sentAt ?? r.updatedAt),
+      cell: (r) => firmTime(r.scheduledFor ?? r.sentAt ?? r.updatedAt),
     },
   ];
 

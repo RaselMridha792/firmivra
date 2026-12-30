@@ -42,6 +42,15 @@ export async function clientRowsFilter(
     ['client_account', accounts],
     ['engagement', await tx.engagement.findMany({ where: own, select })],
     ['invoice', await tx.invoice.findMany({ where: own, select })],
+    // These write rows with their own id only (Stripe's payment events, a schedule's daily run).
+    [
+      'payment',
+      await tx.payment.findMany({ where: { businessId, invoice: { clientId: id } }, select }),
+    ],
+    ['recurring_invoice', await tx.recurringInvoice.findMany({ where: own, select })],
+    ['document_request_packet', await tx.documentRequestPacket.findMany({ where: own, select })],
+    ['task_series', await tx.taskSeries.findMany({ where: own, select })],
+    ['project_deadline', await tx.projectDeadline.findMany({ where: own, select })],
     ['document', await tx.document.findMany({ where: own, select })],
     ['document_request', await tx.documentRequest.findMany({ where: own, select })],
     ['appointment', await tx.appointment.findMany({ where: own, select })],

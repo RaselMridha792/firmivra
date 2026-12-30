@@ -12,10 +12,16 @@ import {
 // stored, so no setting ever moves an official date.
 
 /**
- * FIRM_DATE: the due date the firm chose on this deadline. PAYROLL_LEAD_TIME: the lead time in
- * Payroll Settings (payroll deadlines). TAX_PAYMENT_LEAD_TIME: the one in Tax Payment Settings.
+ * PORTAL, CLIENT, INTAKE and FIRM_DEFAULT: the schedule of the client's service (D01, see
+ * ScheduleSource), which counts before the others but is never after FIRM_DATE. FIRM_DATE: the due
+ * date the firm chose on this deadline. PAYROLL_LEAD_TIME: the lead time in Payroll Settings
+ * (payroll deadlines). TAX_PAYMENT_LEAD_TIME: the one in Tax Payment Settings.
  */
 export const ComplianceTargetBasis = z.enum([
+  'PORTAL',
+  'CLIENT',
+  'INTAKE',
+  'FIRM_DEFAULT',
   'FIRM_DATE',
   'PAYROLL_LEAD_TIME',
   'TAX_PAYMENT_LEAD_TIME',
@@ -28,7 +34,7 @@ export const ComplianceInternalTarget = z.object({
   /** The official date it is counted from, unchanged. */
   officialOn: ComplianceDay,
   basis: ComplianceTargetBasis,
-  /** Business days before `officialOn` (weekends and US federal holidays skipped); null for FIRM_DATE. */
+  /** Business days before `officialOn` (weekends and US federal holidays skipped); null for FIRM_DATE and a schedule. */
   leadBusinessDays: z.number().int().nullable(),
   /** The time on that day, in the firm's time zone; null when the firm has no cut-off. */
   cutoffTime: ComplianceTimeOfDay.nullable(),

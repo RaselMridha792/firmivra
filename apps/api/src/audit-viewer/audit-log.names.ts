@@ -167,13 +167,22 @@ const FINDERS: Record<string, { words: string; find: Finder }> = {
   },
   client_account: {
     words: 'portal account',
-    find: async (tx, businessId, ids) =>
-      (
-        await tx.clientAccount.findMany({
-          where: { businessId, id: { in: ids } },
-          select: { id: true, email: true, client: { select: { displayName: true } } },
-        })
-      ).map((r) => ({ id: r.id, name: r.client?.displayName ?? r.email })),
+    // One not linked to a client yet (a new sign-up) has the person's name, never their email.
+    find: async (tx, businessId, ids) => {
+      const accounts = await tx.clientAccount.findMany({
+        where: { businessId, id: { in: ids } },
+        select: { id: true, userId: true, client: { select: { displayName: true } } },
+      });
+      const people = await tx.user.findMany({
+        where: { id: { in: accounts.filter((r) => !r.client).map((r) => r.userId) } },
+        select: { id: true, name: true },
+      });
+      const names = new Map(people.map((p) => [p.id, p.name]));
+      return accounts.map((r) => ({
+        id: r.id,
+        name: r.client?.displayName ?? names.get(r.userId) ?? 'Portal account',
+      }));
+    },
   },
   firm_office: {
     words: 'location',

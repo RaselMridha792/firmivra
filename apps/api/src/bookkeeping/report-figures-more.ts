@@ -99,6 +99,8 @@ export const MORE_REPORT_TYPES: readonly MoreReportType[] = [
   'SETTLEMENT',
 ];
 
+/** A draft adjustment's line (report-draft.ts). */
+const ADJUSTMENT = 'ADJUSTMENT';
 const LIABILITY_ACCOUNTS = ['CREDIT_CARD', 'LOAN'];
 const words = (code: string) => code.charAt(0) + code.slice(1).toLowerCase().replaceAll('_', ' ');
 const names = (list: readonly { name: string }[]) => list.map((a) => a.name).join(', ');
@@ -210,11 +212,14 @@ function generalLedger(counted: readonly FigureLine[]) {
 /** The bank accounts' lines, each in exactly one place, so the sections add up to the change. */
 function cashFlow(counted: readonly FigureLine[], ctx: FigureContext, notes: string[]) {
   const bank = counted.filter((l) => l.account.type === 'BANK');
+  // Review 3 (Flow-N10): a draft adjustment moves an amount between activities; its two lines net
+  // to zero, so the change in cash stays what the bank lines say.
+  const adjusted = counted.filter((l) => l.kind === ADJUSTMENT);
   const operating = new Map<string, FigureRow>();
   const investing = new Map<string, FigureRow>();
   const financing = new Map<string, FigureRow>();
   const between = new Map<string, FigureRow>();
-  for (const l of bank) {
+  for (const l of [...bank, ...adjusted]) {
     const sign = l.direction === 'CREDIT' ? 1 : -1;
     if (l.kind === 'TRANSFER') {
       const other = l.transferPairAccountType ?? null;
@@ -449,6 +454,22 @@ export function moreFigures(
         liabilities.push({ label: r.account.name, amountCents: Math.abs(r.endingBalanceCents) });
       else assets.push({ label: r.account.name, amountCents: r.endingBalanceCents });
     }
+    // Review 3 (Flow-N10): a draft adjustment of an asset or liability category is its own row; one
+    // of income, expenses or equity shows in net assets, which is what is left.
+    const adjusted = { ASSET: new Map<string, number>(), LIABILITY: new Map<string, number>() };
+    for (const l of counted.filter((x) => x.kind === ADJUSTMENT)) {
+      const type = l.category?.type;
+      if (!l.category || (type !== 'ASSET' && type !== 'LIABILITY')) continue;
+      const up = type === 'ASSET' ? 'DEBIT' : 'CREDIT';
+      const cents = l.direction === up ? l.amountCents : -l.amountCents;
+      adjusted[type].set(l.category.name, (adjusted[type].get(l.category.name) ?? 0) + cents);
+    }
+    for (const [label, amountCents] of adjusted.ASSET) assets.push({ label, amountCents });
+    for (const [label, amountCents] of adjusted.LIABILITY) liabilities.push({ label, amountCents });
+    if (adjusted.ASSET.size + adjusted.LIABILITY.size)
+      notes.push(
+        `Only the draft adjustments, not a full balance: ${[...adjusted.ASSET.keys(), ...adjusted.LIABILITY.keys()].join(', ')}.`,
+      );
     const a = section('Assets', assets.sort(byLabel));
     const li = section('Liabilities', liabilities.sort(byLabel));
     notes.push(

@@ -1349,7 +1349,10 @@ describe('packages', () => {
 describe('promotions', () => {
   it('creates, lists, updates and ends; stacking and codes are checked', async () => {
     const cat = await mkCategory();
-    const today = new Date().toISOString().slice(0, 10);
+    // Today in the firm's zone (no settings row: New York), or before 5 AM UTC it starts tomorrow.
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(
+      new Date(),
+    );
     const farOff = '2099-01-01';
     const farEnd = '2099-12-31';
     const body = (o: object = {}) => ({
@@ -1893,6 +1896,77 @@ describe('firm B against firm A', () => {
     // Firm A's record remains intact; its derived guard still reflects that the package uses it.
     const still = exact(CatalogService, await call('get', `/services/${svc.id}`, people.ownerA));
     expect(still).toEqual({ ...svc, deletable: false });
+  });
+});
+
+describe('promotion dates without a time', () => {
+  const setZone = (timezone: string) =>
+    asOwner(ids.firmB, (tx) =>
+      tx.businessSettings.upsert({
+        where: { businessId: ids.firmB },
+        create: { businessId: ids.firmB, timezone },
+        update: { timezone },
+      }),
+    );
+
+  it.each([
+    // A plain winter day (CST).
+    ['America/Chicago', '2030-01-24', '2030-01-24T06:00:00.000Z', '2030-01-25T05:59:59.999Z'],
+    // The clocks go forward: the day has 23 hours.
+    ['America/Chicago', '2030-03-10', '2030-03-10T06:00:00.000Z', '2030-03-11T04:59:59.999Z'],
+    // The clocks go back: the day has 25 hours.
+    ['America/Chicago', '2030-11-03', '2030-11-03T05:00:00.000Z', '2030-11-04T05:59:59.999Z'],
+    // Ahead of UTC.
+    ['Pacific/Guam', '2030-01-24', '2030-01-23T14:00:00.000Z', '2030-01-24T13:59:59.999Z'],
+  ])('in %s, %s runs from its midnight to its last moment', async (zone, day, start, end) => {
+    await setZone(zone);
+    const input = {
+      name: name('date only'),
+      discountType: 'PERCENTAGE',
+      value: 1_000,
+      appliesTo: 'ALL',
+      startsOn: day,
+      endsOn: day,
+    };
+    const whole = { startsAt: start, endsAt: end, startsOn: day, endsOn: day };
+    const made = exact(
+      Promotion,
+      await call('post', '/promotions', people.ownerB, input, ids.firmB),
+      201,
+    );
+    expect(made).toMatchObject(whole);
+    const saved = await call('put', `/promotions/${made.id}`, people.ownerB, input, ids.firmB);
+    expect(exact(Promotion, saved)).toMatchObject(whole);
+    const list = await call('get', '/promotions', people.ownerB, undefined, ids.firmB);
+    expect(exact(PromotionList, list).items.find((p) => p.id === made.id)).toMatchObject(whole);
+  });
+
+  it('keeps an exact start and end, and names their days in the firm’s zone', async () => {
+    await setZone('America/Chicago');
+    const made = exact(
+      Promotion,
+      await call(
+        'post',
+        '/promotions',
+        people.ownerB,
+        {
+          name: name('exact'),
+          discountType: 'PERCENTAGE',
+          value: 1_000,
+          appliesTo: 'ALL',
+          startsAt: '2030-01-24T16:30:00.000Z',
+          endsAt: '2030-02-01T03:00:00.000Z',
+        },
+        ids.firmB,
+      ),
+      201,
+    );
+    expect(made).toMatchObject({
+      startsAt: '2030-01-24T16:30:00.000Z',
+      endsAt: '2030-02-01T03:00:00.000Z',
+      startsOn: '2030-01-24',
+      endsOn: '2030-01-31',
+    });
   });
 });
 

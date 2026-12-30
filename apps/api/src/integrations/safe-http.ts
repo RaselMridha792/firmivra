@@ -7,7 +7,8 @@ import { isIP } from 'node:net';
 // addresses only. The check is made on the address the connection actually uses (a custom DNS
 // lookup), so a name that resolves to a private address, or changes between the check and the
 // connection, is refused. A short timeout and a cap on the body read keep a slow or huge answer
-// from holding the request.
+// from holding the request. A provider's own API goes through the same guarded connection
+// (`exchange`), which also returns the answer.
 
 export interface OutboundResult {
   status: number | null;
@@ -23,8 +24,20 @@ export interface OutboundHttp {
 /** Nest token for the outbound HTTP client (tests replace it). */
 export const OUTBOUND_HTTP = Symbol('OUTBOUND_HTTP');
 
+/** A POST to a provider's API, and its answer. `status` is null when none came (`failure` says why). */
+export interface ProviderHttp {
+  exchange(
+    url: string,
+    headers: Record<string, string>,
+    body: string,
+  ): Promise<{ status: number | null; body: string; failure: OutboundResult['failure'] }>;
+}
+
 const TIMEOUT_MS = 8_000;
 const MAX_BYTES = 64 * 1024;
+/** A provider answers with a page of records: slower and larger than a webhook's receipt. */
+const PROVIDER_TIMEOUT_MS = 30_000;
+const PROVIDER_MAX_BYTES = 8 * 1024 * 1024;
 
 /** True for an address a webhook must never reach: private, loopback, link-local, metadata, reserved. */
 export function isBlockedAddress(address: string): boolean {
@@ -82,13 +95,51 @@ export function checkWebhookUrl(raw: string): URL | null {
   return url;
 }
 
-export class SafeOutboundHttp implements OutboundHttp {
-  post(rawUrl: string, headers: Record<string, string>, body: string): Promise<OutboundResult> {
+export class SafeOutboundHttp implements OutboundHttp, ProviderHttp {
+  async post(
+    rawUrl: string,
+    headers: Record<string, string>,
+    body: string,
+  ): Promise<OutboundResult> {
+    const { status, durationMs, failure } = await this.send(
+      rawUrl,
+      { ...headers, 'content-type': 'application/json' },
+      body,
+      { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES, keep: false },
+    );
+    return { status, durationMs, failure };
+  }
+
+  /** The answer in full, or `unreachable` when it is cut short or larger than the cap. */
+  async exchange(rawUrl: string, headers: Record<string, string>, body: string) {
+    const out = await this.send(rawUrl, headers, body, {
+      timeoutMs: PROVIDER_TIMEOUT_MS,
+      maxBytes: PROVIDER_MAX_BYTES,
+      keep: true,
+    });
+    return out.complete
+      ? { status: out.status, body: out.text, failure: out.failure }
+      : { status: null, body: '', failure: out.failure ?? ('unreachable' as const) };
+  }
+
+  private send(
+    rawUrl: string,
+    headers: Record<string, string>,
+    body: string,
+    limits: { timeoutMs: number; maxBytes: number; keep: boolean },
+  ): Promise<OutboundResult & { text: string; complete: boolean }> {
     const started = Date.now();
-    const done = (status: number | null, failure: OutboundResult['failure']): OutboundResult => ({
+    const chunks: Buffer[] = [];
+    const done = (
+      status: number | null,
+      failure: OutboundResult['failure'],
+      complete = false,
+    ): OutboundResult & { text: string; complete: boolean } => ({
       status,
       durationMs: Date.now() - started,
       failure,
+      text: Buffer.concat(chunks).toString('utf8'),
+      complete,
     });
     const url = checkWebhookUrl(rawUrl);
     if (!url) return Promise.resolve(done(null, 'blocked'));
@@ -97,12 +148,8 @@ export class SafeOutboundHttp implements OutboundHttp {
         url,
         {
           method: 'POST',
-          headers: {
-            ...headers,
-            'content-type': 'application/json',
-            'content-length': String(Buffer.byteLength(body)),
-          },
-          timeout: TIMEOUT_MS,
+          headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) },
+          timeout: limits.timeoutMs,
           // Checked on the address the socket really uses.
           lookup: (hostname, options, callback) => {
             dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
@@ -122,10 +169,13 @@ export class SafeOutboundHttp implements OutboundHttp {
           let read = 0;
           res.on('data', (chunk: Buffer) => {
             read += chunk.length;
-            if (read > MAX_BYTES) res.destroy();
+            if (read > limits.maxBytes) res.destroy();
+            else if (limits.keep) chunks.push(chunk);
           });
-          res.on('end', () => resolve(done(res.statusCode ?? null, null)));
+          res.on('end', () => resolve(done(res.statusCode ?? null, null, true)));
           res.on('error', () => resolve(done(res.statusCode ?? null, null)));
+          // Cut off (the cap above, or the other side): `end` never comes.
+          res.on('close', () => resolve(done(res.statusCode ?? null, null)));
         },
       );
       req.on('timeout', () => {

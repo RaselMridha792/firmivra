@@ -46,7 +46,8 @@ export class InvoiceNotices {
 
   /**
    * I-C02, I-N04: a reminder before the due date or an overdue notice, to the client, once per
-   * `eventKey` (the invoice, its step and its due date). True when the Notifier has it.
+   * `eventKey` (the invoice, its step and its due date). True when a notice was
+   * written: false when the client has no portal login to tell, or was told already.
    */
   async remind(
     event: 'invoice.reminder' | 'invoice.overdue',
@@ -92,7 +93,7 @@ export class InvoiceNotices {
         ...(email ? {} : { channels: { inApp: true, email: false, sms: false } }),
       });
       if (result.failed) this.logger.warn(`${event} for invoice ${invoiceId} was not written`);
-      return !result.failed;
+      return result.written > 0;
     } catch (error) {
       const name = error instanceof Error ? error.name : 'Error';
       this.logger.warn(`${event} for invoice ${invoiceId} failed (${name})`);

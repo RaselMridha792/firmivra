@@ -5,8 +5,11 @@ import {
   ReportCategory,
   ReportFormat,
   ReportFrequency,
+  ReportIntervalUnit,
   ReportRunKind,
   ReportRunStatus,
+  ReportDeliveryChannel,
+  ReportDeliveryStatus,
   ReportVisibility,
   RevenueBasis,
 } from '../db-enums.js';
@@ -196,6 +199,14 @@ export const ReportField = z.object({
 });
 export type ReportField = z.infer<typeof ReportField>;
 
+/**
+ * Reports Review 3 R03: whether the outside service a category's data comes from is connected for
+ * the firm (accounting software, a payroll provider, an email or text channel), and what that means
+ * for its reports. Absent or null: the category needs none.
+ */
+export const ReportConnection = z.object({ connected: z.boolean(), message: z.string() });
+export type ReportConnection = z.infer<typeof ReportConnection>;
+
 export const ReportDataSource = z.object({
   key: ReportSourceKey,
   category: ReportCategory,
@@ -209,6 +220,12 @@ export const ReportDataSource = z.object({
   /** Comparison and the tax toggle make sense only for some sources. */
   supportsComparison: z.boolean(),
   supportsTaxToggle: z.boolean(),
+  /**
+   * Money or team data: only an Owner, an Admin or a role with Manage on Reports opens a report of
+   * it, however it is shared (Reports Review 3 R05).
+   */
+  restricted: z.boolean().optional(),
+  connection: ReportConnection.nullable().optional(),
 });
 export type ReportDataSource = z.infer<typeof ReportDataSource>;
 export const ReportDataSourceList = z.object({ items: z.array(ReportDataSource) });
@@ -245,13 +262,34 @@ export type ReportLookupKind = z.infer<typeof ReportLookupKind>;
 export const ReportLookupQuery = z.strictObject({
   kind: ReportLookupKind,
   search: SearchText.optional(),
-  limit: z.coerce.number().int().min(1).max(50).optional().default(20),
+  limit: z.coerce.number().int().min(1).max(200).optional().default(20),
 });
 export type ReportLookupQuery = z.input<typeof ReportLookupQuery>;
 export const ReportLookupList = z.object({
   items: z.array(z.object({ id: z.string(), label: z.string() })),
 });
 export type ReportLookupList = z.infer<typeof ReportLookupList>;
+
+/**
+ * GET /business/reports/recipients?dataSource= (Reports Review 3 row 05): the firm's members and
+ * whether a schedule of a report on that source may go to them, by the rule that saving applies.
+ * For who may schedule (403 otherwise). Someone who was invited but never joined is not listed.
+ */
+export const ReportRecipientsQuery = z.strictObject({ dataSource: ReportSourceKey });
+export type ReportRecipientsQuery = z.input<typeof ReportRecipientsQuery>;
+export const ReportRecipient = z.object({
+  userId: z.uuid(),
+  name: z.string(),
+  /** Why not; null: they may receive it. */
+  reason: z.enum(['NOT_ACTIVE', 'DATA_NOT_ALLOWED']).nullable(),
+});
+export type ReportRecipient = z.infer<typeof ReportRecipient>;
+export const ReportRecipientList = z.object({
+  /** The source has money or team data: Owners and Admins only. */
+  restricted: z.boolean(),
+  items: z.array(ReportRecipient),
+});
+export type ReportRecipientList = z.infer<typeof ReportRecipientList>;
 
 // ---------- A report definition (the builder's output) ----------
 
@@ -409,7 +447,17 @@ export type ReportTableColumn = z.infer<typeof ReportTableColumn>;
 
 /** Where a row's menu goes: the source record, when the caller may open it. */
 export const ReportRowLink = z.object({
-  kind: z.enum(['CLIENT', 'INVOICE', 'PAYMENT', 'RETURN', 'LEAD', 'TASK', 'CAMPAIGN', 'SERVICE']),
+  kind: z.enum([
+    'CLIENT',
+    'INVOICE',
+    'PAYMENT',
+    'RETURN',
+    'LEAD',
+    'TASK',
+    'CAMPAIGN',
+    'SERVICE',
+    'DEADLINE',
+  ]),
   id: z.uuid(),
 });
 export type ReportRowLink = z.infer<typeof ReportRowLink>;
@@ -465,6 +513,7 @@ export const ReportResult = z.object({
   comparisonRange: ReportRange.nullable(),
   /** The report's own words for why a range or comparison was adapted or turned off. */
   notices: z.array(z.string()),
+  connection: ReportConnection.nullable().optional(),
   kpis: z.array(ReportKpi),
   chart: ReportChart.nullable(),
   breakdown: ReportChart.nullable(),
@@ -516,6 +565,7 @@ export const ReportsCategoryCard = z.object({
   reportKey: ReportSystemKey,
   /** The caller may open it (Team Productivity and money reports are permission-gated). */
   allowed: z.boolean(),
+  connection: ReportConnection.nullable().optional(),
 });
 export type ReportsCategoryCard = z.infer<typeof ReportsCategoryCard>;
 
@@ -628,6 +678,8 @@ export const SavedReportsQuery = z.strictObject({
   dataSource: ReportSourceKey.optional(),
   /** `mine`: the caller's; `shared`: shared with them; `favorites`; `all`: all they may open. */
   tab: z.enum(['all', 'mine', 'shared', 'favorites']).optional().default('all'),
+  /** Reports Review 3 R-N01: how it is shared (Only Me, Selected People, Everyone), beside `tab`. */
+  visibility: ReportVisibility.optional(),
   includeArchived: z.union([z.boolean(), z.stringbool()]).optional(),
   search: SearchText.optional(),
   /** RP-Y01 (Octavia, Oct 28): changed in the last so many days (the library's Updated facet). */
@@ -692,6 +744,39 @@ export type UpdateSavedReportRequest = z.input<typeof UpdateSavedReportRequest>;
 export const DuplicateSavedReportRequest = z.strictObject({ name: text(120).optional() });
 export type DuplicateSavedReportRequest = z.input<typeof DuplicateSavedReportRequest>;
 
+// ---------- Earlier versions of a saved report (Reports Review 3 row 14) ----------
+
+/** One kept definition. `savedBy` null: kept by Firmivra, not saved by a person. */
+export const ReportVersionRow = z.object({
+  version: z.number().int().min(1),
+  savedAt: DateTime,
+  savedBy: PersonRef.nullable(),
+  /** This version put an earlier one back. */
+  restoredFrom: z.number().int().nullable(),
+  /** It is the report's definition now. */
+  current: z.boolean(),
+});
+export type ReportVersionRow = z.infer<typeof ReportVersionRow>;
+export const ReportVersionNumber = z.coerce.number().int().min(1).max(1_000_000);
+/** GET .../saved/{id}/versions: newest first, for whoever may change the report (403 NOT_THE_OWNER). */
+export const ReportVersionsQuery = z.strictObject({
+  page: z.coerce.number().int().min(1).optional().default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).optional().default(10),
+});
+export type ReportVersionsQuery = z.input<typeof ReportVersionsQuery>;
+export const ReportVersionPage = z.object({ items: z.array(ReportVersionRow).max(50), ...Page });
+export type ReportVersionPage = z.infer<typeof ReportVersionPage>;
+/** GET .../saved/{id}/versions/{version}: the definition itself, to compare with the report's. */
+export const ReportVersionDetail = ReportVersionRow.extend({ definition: ReportDefinitionView });
+export type ReportVersionDetail = z.infer<typeof ReportVersionDetail>;
+/**
+ * POST .../saved/{id}/versions/{version}/restore: puts that definition back on the same report, as
+ * a new version. The name, schedules and sharing stay. 409 SAVE_CONFLICT when someone saved after
+ * `etag` was read; 400 INVALID_DEFINITION when it uses a field Firmivra no longer has.
+ */
+export const RestoreReportVersionRequest = z.strictObject({ etag: z.string().min(1).max(100) });
+export type RestoreReportVersionRequest = z.input<typeof RestoreReportVersionRequest>;
+
 // ---------- Exports and print ----------
 
 /**
@@ -721,10 +806,25 @@ export const ReportRunStatusView = z.object({
   fileName: z.string().nullable(),
   /** The file is ready to download (a link is made by GET .../download). */
   ready: z.boolean(),
+  /** The report's name when it ran, and the report to open: a saved one or a built-in one. */
+  title: z.string(),
+  savedReportId: SavedReportId.nullable(),
+  systemKey: ReportSystemKey.nullable(),
+  /** The dates it covers; null for a run that was never made. */
+  rangeFrom: Day.nullable(),
+  rangeTo: Day.nullable(),
+  /** Each file made (a schedule can ask for more than one format). */
+  formats: z.array(ReportFormat),
+  /** Only who asked for the run, an Owner or an Admin; a recipient opens the report instead. */
+  canDownload: z.boolean(),
   createdAt: DateTime,
   finishedAt: DateTime.nullable(),
 });
 export type ReportRunStatusView = z.infer<typeof ReportRunStatusView>;
+
+/** GET .../runs/{id}/download: which of the run's files; its first when left out. */
+export const ReportDownloadQuery = z.strictObject({ format: ReportFormat.optional() });
+export type ReportDownloadQuery = z.input<typeof ReportDownloadQuery>;
 export { DownloadLink as ReportDownloadLink };
 
 // ---------- Schedules ----------
@@ -734,19 +834,26 @@ const RunTime = z.string().regex(/^([01]\d|2[0-3]):[0-5][05]$/, 'Use HH:mm in 5 
 
 const ScheduleFields = {
   name: text(120),
-  /** CUSTOM is in the database but has no screen yet, so it is refused here until it does. */
-  frequency: ReportFrequency.exclude(['CUSTOM']),
+  /** CUSTOM (every so many days, weeks or months): only an Owner or an Admin makes or changes one. */
+  frequency: ReportFrequency,
   /** WEEKLY: 0 (Sunday) to 6. */
   weekday: z.number().int().min(0).max(6).nullable().optional(),
   /** MONTHLY, QUARTERLY and ANNUAL: 1 to 31 (clamped to a short month's last day). */
   dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
   /** ANNUAL: 1 to 12. */
   monthOfYear: z.number().int().min(1).max(12).nullable().optional(),
+  /** CUSTOM: every `intervalCount` units, counted from `startsOn`, its first date. */
+  intervalCount: z.number().int().min(1).max(52).nullable().optional(),
+  intervalUnit: ReportIntervalUnit.nullable().optional(),
+  startsOn: Day.nullable().optional(),
   runTime: RunTime,
   /** The range each run covers: a rolling preset (a recurring report is never fixed). */
   datePreset: ReportDatePreset,
   formats: z.array(ReportFormat).min(1).max(3),
-  /** Members of the firm and approved outside addresses; each must be allowed to see the data (409 RECIPIENT_NOT_ALLOWED). */
+  /**
+   * Active members of the firm, by id or by their sign-in email; each must be allowed to see the
+   * data (409 RECIPIENT_NOT_ALLOWED). An address outside the firm is refused the same way.
+   */
   recipientUserIds: z.array(z.uuid()).max(50).optional().default([]),
   recipientEmails: z.array(z.email().max(254)).max(20).optional().default([]),
   deliverEmail: z.boolean().optional().default(true),
@@ -760,6 +867,9 @@ const checkSchedule = (
     weekday?: number | null;
     dayOfMonth?: number | null;
     monthOfYear?: number | null;
+    intervalCount?: number | null;
+    intervalUnit?: string | null;
+    startsOn?: string | null;
     recipientUserIds: string[];
     recipientEmails: string[];
     deliverEmail: boolean;
@@ -775,6 +885,11 @@ const checkSchedule = (
     need(s.dayOfMonth != null, 'dayOfMonth', 'Choose the day of the month');
   }
   if (s.frequency === 'ANNUAL') need(s.monthOfYear != null, 'monthOfYear', 'Choose the month');
+  if (s.frequency === 'CUSTOM') {
+    need(s.intervalCount != null, 'intervalCount', 'Choose how many, from 1 to 52');
+    need(s.intervalUnit != null, 'intervalUnit', 'Choose days, weeks or months');
+    need(s.startsOn != null, 'startsOn', 'Choose the first date');
+  }
   need(
     s.recipientUserIds.length + s.recipientEmails.length > 0,
     'recipientUserIds',
@@ -808,6 +923,9 @@ export const UpdateReportScheduleRequest = z
     weekday: ScheduleFields.weekday,
     dayOfMonth: ScheduleFields.dayOfMonth,
     monthOfYear: ScheduleFields.monthOfYear,
+    intervalCount: ScheduleFields.intervalCount,
+    intervalUnit: ScheduleFields.intervalUnit,
+    startsOn: ScheduleFields.startsOn,
     runTime: RunTime.optional(),
     datePreset: ReportDatePreset.optional(),
     formats: ScheduleFields.formats.optional(),
@@ -824,9 +942,14 @@ export const ReportScheduleDetail = ReportScheduleRow.extend({
     z.object({ kind: z.literal('SYSTEM'), key: ReportSystemKey }),
     z.object({ kind: z.literal('SAVED'), id: SavedReportId }),
   ]),
+  /** The report's data source: Edit Schedule lists who may receive it (Reports Review 3 row 04). */
+  dataSource: ReportSourceKey,
   weekday: z.number().int().nullable(),
   dayOfMonth: z.number().int().nullable(),
   monthOfYear: z.number().int().nullable(),
+  intervalCount: z.number().int().nullable(),
+  intervalUnit: ReportIntervalUnit.nullable(),
+  startsOn: Day.nullable(),
   runTime: z.string(),
   timezone: z.string(),
   datePreset: ReportDatePreset,
@@ -848,6 +971,60 @@ export const ReportSchedulesQuery = z.strictObject({
 export type ReportSchedulesQuery = z.input<typeof ReportSchedulesQuery>;
 export const ReportSchedulePage = z.object({ items: z.array(ReportScheduleRow).max(100), ...Page });
 export type ReportSchedulePage = z.infer<typeof ReportSchedulePage>;
+
+// ---------- Run history (Reports Review 3 rows 02 and 03) ----------
+
+/** One recipient on one channel. SENT is not DELIVERED: nothing confirmed that it arrived. */
+export const ReportDeliveryRow = z.object({
+  recipient: PersonRef,
+  channel: ReportDeliveryChannel,
+  status: ReportDeliveryStatus,
+  /** When it reached that status. */
+  at: DateTime,
+  /** What went wrong and what to do; null unless it failed. */
+  reason: z.string().nullable(),
+});
+export type ReportDeliveryRow = z.infer<typeof ReportDeliveryRow>;
+
+export const ReportRunHistoryRow = z.object({
+  /** Null: the schedule's next run, which has not started. */
+  runId: ReportRunId.nullable(),
+  /** The time it was scheduled for; null for Run Now. */
+  scheduledFor: DateTime.nullable(),
+  /** Making the report, apart from delivering it. */
+  status: ReportRunStatus,
+  /** Making and delivering together (`reportRunOutcome`). */
+  outcome: z.enum(['QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'CANCELED', 'NOT_SENT']),
+  createdAt: DateTime.nullable(),
+  finishedAt: DateTime.nullable(),
+  /** What went wrong and what to do; null unless the report was not made. */
+  reason: z.string().nullable(),
+  canceledBy: PersonRef.nullable(),
+  /** The files the caller may download. */
+  formats: z.array(ReportFormat),
+  deliveries: z.array(ReportDeliveryRow),
+  /** Only the next run, before it starts, by someone who may change the schedule. */
+  canCancel: z.boolean(),
+});
+export type ReportRunHistoryRow = z.infer<typeof ReportRunHistoryRow>;
+
+/** GET .../schedules/{id}/runs: newest first; the first page starts with the next run. */
+export const ReportRunHistoryQuery = z.strictObject({
+  page: z.coerce.number().int().min(1).optional().default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).optional().default(10),
+});
+export type ReportRunHistoryQuery = z.input<typeof ReportRunHistoryQuery>;
+/** `total` counts the runs that exist, without the next one. */
+export const ReportRunHistory = z.object({ items: z.array(ReportRunHistoryRow).max(51), ...Page });
+export type ReportRunHistory = z.infer<typeof ReportRunHistory>;
+
+/**
+ * POST .../schedules/{id}/cancel-run: cancels one run that has not started, named by its time so a
+ * late click never cancels the one after it (409 RUN_NOT_PENDING). The report, the schedule and
+ * the later runs stay.
+ */
+export const CancelReportRunRequest = z.strictObject({ scheduledFor: DateTime });
+export type CancelReportRunRequest = z.input<typeof CancelReportRunRequest>;
 
 // ---------- Metric settings ----------
 
@@ -900,5 +1077,7 @@ export const ReportErrorCode = z.enum([
   'NOT_A_MEMBER',
   /** 409: the file is not ready (queued or failed). */
   'RUN_NOT_READY',
+  /** 409: the run already started, was canceled, or is no longer the next one. */
+  'RUN_NOT_PENDING',
 ]);
 export type ReportErrorCode = z.infer<typeof ReportErrorCode>;

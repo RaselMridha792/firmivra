@@ -56,6 +56,10 @@ export const ComplianceErrorCode = z.enum([
   'SUGGESTION_STATE',
   'SUGGESTION_OUTDATED',
   'RULE_INACTIVE',
+  // Review 3, Send Reminder Now
+  'REMINDER_BLOCKED',
+  'RECIPIENT_CHANGED',
+  'REMINDER_JUST_SENT',
 ]);
 export type ComplianceErrorCode = z.infer<typeof ComplianceErrorCode>;
 
@@ -221,7 +225,10 @@ export const ComplianceDeadline = ComplianceDeadlineRow.extend({
   applicabilityReason: z.string().nullable(),
   recurrence: z.object({ id: z.uuid(), name: z.string() }).nullable(),
   createdBy: MemberRef.nullable(),
+  /** The reminders it has now: the firm's default while it inherits them and is open (D04). */
   reminders: z.array(ComplianceReminderOut),
+  /** Whether the reminders are the firm's default; false once the deadline has its own. */
+  remindersInherited: z.boolean(),
   documents: z.array(ComplianceDeadlineDocument),
   tasks: z.array(ComplianceDeadlineTask),
   relatedDeadlines: z.array(ComplianceRelatedDeadline),

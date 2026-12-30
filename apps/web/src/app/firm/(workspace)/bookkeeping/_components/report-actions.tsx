@@ -18,6 +18,7 @@ import { useApiQuery } from '../../../../../lib/query';
 import { type Notice, useAct } from './use-act';
 import { ReportFiguresDialog } from './report-figures-dialog';
 import { ReportDraftDialog, canOpenDraft } from './report-draft-dialog';
+import { CustomReportDialog, canEditCustom } from './custom-report-dialog';
 import { BK_KEY, dayText, quiet } from './bookkeeping-shared';
 import { ReviewerDialog, reviewText } from './review-routing-dialog';
 
@@ -186,6 +187,7 @@ function NoteDialog({
 }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [missing, setMissing] = useState(false);
   return (
     <Modal
       open
@@ -199,6 +201,11 @@ function NoteDialog({
           <Button
             disabled={busy}
             onClick={async () => {
+              // Flow-N4: a report goes back only with its reason.
+              if (!note.trim()) {
+                setMissing(true);
+                return;
+              }
               setBusy(true);
               await onConfirm(note.trim());
               onClose();
@@ -209,7 +216,17 @@ function NoteDialog({
         </>
       }
     >
-      <Input label="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <Input
+        label="Reason"
+        required
+        value={note}
+        error={missing ? 'Say why the report goes back.' : undefined}
+        hint="The preparer sees this on the report."
+        onChange={(e) => {
+          setNote(e.target.value);
+          setMissing(false);
+        }}
+      />
     </Modal>
   );
 }
@@ -231,14 +248,20 @@ export function ReportMenu({
   canManage?: boolean;
 }) {
   const act = useAct(onNotice);
-  const [dialog, setDialog] = useState<'back' | 'deliver' | 'figures' | 'draft' | 'reviewer'>();
+  const [dialog, setDialog] = useState<
+    'back' | 'deliver' | 'figures' | 'draft' | 'reviewer' | 'custom'
+  >();
   const beforeReview = row.status === 'NOT_STARTED' || row.status === 'IN_PROGRESS';
   const draft = canOpenDraft(row);
   // BK-RPT: every report shows its figures and versions.
   const items: ActionMenuItem[] = [
-    // Review 3 (Open Draft): an in-progress P&L opens as a draft to change before review.
+    // Review 3 (Flow-N1): a report in progress opens as a draft to check before review.
     ...(draft
       ? [{ label: 'Open Draft', icon: PencilSimple, onSelect: () => setDialog('draft') }]
+      : []),
+    // Review 3 (Flow-N11): a Custom report's title, sections, filters and notes.
+    ...(canEditCustom(row)
+      ? [{ label: 'Edit Custom Report', onSelect: () => setDialog('custom') }]
       : []),
     { label: 'Figures & Versions', onSelect: () => setDialog('figures') },
   ];
@@ -314,10 +337,7 @@ export function ReportMenu({
           confirm="Send Back"
           onClose={() => setDialog(undefined)}
           onConfirm={async (note) =>
-            void (await act(
-              () => api.bookkeeping.sendReportBack(row.id, note ? { note } : {}),
-              'Sent back.',
-            ))
+            void (await act(() => api.bookkeeping.sendReportBack(row.id, { note }), 'Sent back.'))
           }
         />
       ) : null}
@@ -334,6 +354,9 @@ export function ReportMenu({
       ) : null}
       {dialog === 'draft' ? (
         <ReportDraftDialog row={row} onClose={() => setDialog(undefined)} onNotice={onNotice} />
+      ) : null}
+      {dialog === 'custom' ? (
+        <CustomReportDialog row={row} onClose={() => setDialog(undefined)} onNotice={onNotice} />
       ) : null}
       {dialog === 'figures' ? (
         <ReportFiguresDialog row={row} onClose={() => setDialog(undefined)} />
