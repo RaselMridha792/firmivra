@@ -11,6 +11,7 @@ import { Button, Input, Modal } from '@firmivra/ui';
 import {
   ArrowLeft,
   BellRinging,
+  ChatText,
   Clock,
   FileMagnifyingGlass,
   FilePdf,
@@ -59,6 +60,8 @@ import { type SendAction, SendInvoiceDialog } from './invoice-send-dialog';
 import { InvoiceTimelineCard, ResendDialog } from './invoice-timeline';
 import { downloadInvoicePdf, InvoicePreviewDialog } from './invoice-preview';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
+import { InvoiceMessageDialog } from './invoice-message';
+import { invoiceMessagePurposes } from './invoice-message-purposes';
 
 /** Q23 (IP-041): how the client paid, once Stripe says: "card ••4242" or "bank ••6789". */
 const methodText = (p: { methodType: string | null; last4: string | null }) => {
@@ -134,6 +137,8 @@ export function InvoiceDetail({
   const [notice, setNotice] = useState(() => savedText(invoiceId));
   useEffect(() => clearSaved(), []);
   const [reminding, setReminding] = useState(false);
+  // Templates M07: a message about this invoice from an Invoice & Payment template.
+  const [messaging, setMessaging] = useState(false);
   // Client Portal Review 3 R10: turning off the View or Pay links in emails already sent.
   const [endingLinks, setEndingLinks] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -313,6 +318,12 @@ export function InvoiceDetail({
                 </button>
               ) : null}
             </RequireRole>
+            {/* Templates M07: a message about this invoice, from a template (Staff too). */}
+            {invoiceMessagePurposes(i).length > 0 ? (
+              <button type="button" className={outlined} onClick={() => setMessaging(true)}>
+                <ChatText aria-hidden weight="fill" className="size-5 text-action" /> Message Client
+              </button>
+            ) : null}
             {/* Q24: everyone who can open the invoice can preview it (Staff too). */}
             <button type="button" className={outlined} onClick={() => setPreviewing(true)}>
               <FileMagnifyingGlass aria-hidden weight="fill" className="size-5 text-action" />{' '}
@@ -677,6 +688,17 @@ export function InvoiceDetail({
           </dl>
         </aside>
       </div>
+      {messaging && i ? (
+        <InvoiceMessageDialog
+          invoice={i}
+          onClose={() => setMessaging(false)}
+          onSent={(text) => {
+            setMessaging(false);
+            setFailure('');
+            setNotice(text);
+          }}
+        />
+      ) : null}
       {reminding && i ? (
         // Q24 (I-N03): the list's reminder composer, the same subject.
         <NewMessageDialog

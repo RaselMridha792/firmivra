@@ -5,7 +5,7 @@ import {
   type PreviewTemplateRequest,
   type RenderedTemplate,
 } from '@firmivra/types';
-import { Button, Modal, Textarea } from '@firmivra/ui';
+import { Badge, Button, Modal, Textarea } from '@firmivra/ui';
 import Link from 'next/link';
 import { useState } from 'react';
 import { api } from '../lib/api';
@@ -24,6 +24,8 @@ export interface PickedTemplate {
   templateId: string;
   name: string;
   text: string;
+  /** M07: the template's subject, filled the same way (null when the kind has none). */
+  subject: string | null;
   unresolved: string[];
 }
 
@@ -39,6 +41,8 @@ interface TemplatePickerProps {
   channel: string;
   /** The longest text the box takes. */
   maxLength: number;
+  /** M07: templates that fit what this is about come first, marked Suggested (by name). */
+  suggest?: (name: string) => boolean;
 }
 
 /**
@@ -55,6 +59,7 @@ export function TemplatePicker({
   target,
   channel,
   maxLength,
+  suggest,
 }: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -73,6 +78,7 @@ export function TemplatePicker({
           context={context}
           channel={channel}
           maxLength={maxLength}
+          suggest={suggest}
           onClose={() => setOpen(false)}
           onPick={(p) => {
             onPick(p);
@@ -89,6 +95,7 @@ function PickerDialog({
   context,
   channel,
   maxLength,
+  suggest,
   onClose,
   onPick,
 }: {
@@ -96,6 +103,7 @@ function PickerDialog({
   context: TemplatePickerProps['context'];
   channel: string;
   maxLength: number;
+  suggest?: TemplatePickerProps['suggest'];
   onClose: () => void;
   onPick: (picked: PickedTemplate) => void;
 }) {
@@ -113,7 +121,10 @@ function PickerDialog({
       pageSize: 100,
     }),
   );
-  const items = list.data?.items ?? [];
+  const all = list.data?.items ?? [];
+  const suggested = (name: string) => suggest?.(name) ?? false;
+  // Suggested first, each group in name order (the list's own order).
+  const items = [...all.filter((t) => suggested(t.name)), ...all.filter((t) => !suggested(t.name))];
   const forbidden = list.isError && errorCode(list.error) === 'FORBIDDEN';
   const setUp = library ? `/templates/library/${library.slug}` : '/templates';
 
@@ -141,6 +152,7 @@ function PickerDialog({
             templateId: review.id,
             name: review.name,
             text,
+            subject: review.rendered.subject ? toPlainText(review.rendered.subject) : null,
             unresolved: review.rendered.unresolved,
           })
         }
@@ -189,7 +201,14 @@ function PickerDialog({
                 className="flex items-center justify-between gap-3 border-t border-divider py-2 first:border-t-0"
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium text-heading">{t.name}</span>
+                  <span className="block truncate text-sm font-medium text-heading">
+                    {t.name}
+                    {suggested(t.name) && (
+                      <span className="ml-2 inline-block align-middle">
+                        <Badge tone="info">Suggested</Badge>
+                      </span>
+                    )}
+                  </span>
                   {t.description && (
                     <span className="block truncate text-xs text-muted">{t.description}</span>
                   )}

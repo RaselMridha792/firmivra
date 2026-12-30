@@ -2766,3 +2766,140 @@ describe('R3-R10: sent history and dependencies', () => {
     expectError(await restore({ unknown: true }), 400, 'VALIDATION_FAILED');
   });
 });
+
+describe('M07: invoice and payment messages from a template', () => {
+  const openInvoice = (firm: 'a' | 'b', clientId: string) =>
+    inFirm(firm, async (tx) => {
+      const { id } = await tx.invoice.create({
+        data: {
+          businessId: firms[firm],
+          clientId,
+          number: `INV-M07-${randomUUID().slice(0, 8)}`,
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms[firm],
+          invoiceId: id,
+          description: 'Fake',
+          unitAmountCents: 12_500,
+        },
+      });
+      await tx.invoice.update({ where: { id }, data: { status: 'OPEN', issuedAt: new Date() } });
+      return tx.invoice.findUniqueOrThrow({ where: { id }, select: { id: true, number: true } });
+    });
+
+  it('fills from the invoice, goes out linked to it, and records the template use', async () => {
+    const inv = await openInvoice('a', clients.c1);
+    const t = await make({
+      kind: 'INVOICE_PAYMENT',
+      status: 'ACTIVE',
+      access: 'TEAM',
+      subject: 'Invoice [Invoice Number]',
+      body: '<p>Invoice [Invoice Number] for [Balance Due]</p>',
+    });
+    const shown = RenderedTemplate.parse(
+      ok(
+        await call('post', `/templates/${t.id}/preview`, people.staffA, {
+          clientId: clients.c1,
+          invoiceId: inv.id,
+        }),
+      ),
+    );
+    expect(shown.unresolved).toEqual([]);
+    expect(shown.subject).toContain(inv.number);
+    expect(shown.body).toContain('$125.00');
+    // A part payment: Balance Due is what is still to pay, as on the invoice page.
+    ok(
+      await call('post', `/invoices/${inv.id}/offline-payments`, people.ownerA, {
+        method: 'CASH',
+        amountCents: 2_500,
+        receivedOn: '2026-01-02',
+        sendReceipt: false,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const part = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { invoiceId: inv.id })),
+    );
+    expect(part.body).toContain('$100.00');
+
+    const d = ok(
+      await call('post', '/outbound-messages', people.staffA, {
+        channel: 'PORTAL',
+        subject: `Invoice ${inv.number}`,
+        body: `Invoice ${inv.number} for $125.00 (${run})`,
+        clientIds: [clients.c1],
+        templateId: t.id,
+        related: { type: 'invoice', id: inv.id },
+      }),
+      201,
+    ) as { id: string; updatedAt: string; related: { type: string; id: string } };
+    expect(d.related).toMatchObject({ type: 'invoice', id: inv.id });
+    ok(
+      await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+        version: d.updatedAt,
+      }),
+    );
+    const row = await inFirm('a', (tx) =>
+      tx.outboundMessage.findUniqueOrThrow({
+        where: { id: d.id },
+        select: { templateId: true, relatedEntityType: true, relatedEntityId: true },
+      }),
+    );
+    expect(row).toEqual({
+      templateId: t.id,
+      relatedEntityType: 'invoice',
+      relatedEntityId: inv.id,
+    });
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(1);
+    expect(after.recentUses[0]).toMatchObject({
+      version: 1,
+      purpose: 'MESSAGE',
+      usedBy: { userId: people.staffA.id },
+      usedIn: { module: 'outbound_message', id: d.id },
+    });
+  });
+
+  it("another firm's invoice, or one out of Staff's reach, is not found", async () => {
+    const mine = await openInvoice('a', clients.c2);
+    const theirs = await openInvoice('b', clients.cB);
+    const t = await make({ kind: 'INVOICE_PAYMENT', status: 'ACTIVE', access: 'TEAM' });
+    // Another firm's invoice: neither filled from nor linked.
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId: theirs.id }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      (
+        await call('post', '/outbound-messages', people.ownerA, {
+          channel: 'PORTAL',
+          body: `Not ours ${run}`,
+          clientIds: [clients.c1],
+          related: { type: 'invoice', id: theirs.id },
+        })
+      ).status,
+    ).toBe(404);
+    // The other firm cannot reach this one's invoice either.
+    expectError(
+      await call(
+        'post',
+        `/templates/${(await make({ kind: 'INVOICE_PAYMENT' }, people.ownerB, 'b')).id}/preview`,
+        people.ownerB,
+        { invoiceId: mine.id },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    // Staff reach only their own clients' invoices.
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.staffA, { invoiceId: mine.id }),
+      404,
+      'NOT_FOUND',
+    );
+  });
+});

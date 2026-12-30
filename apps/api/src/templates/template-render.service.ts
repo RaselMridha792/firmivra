@@ -281,6 +281,12 @@ export class TemplateRenderService {
         totalCents: true,
         issuedAt: true,
         dueOn: true,
+        // Templates M07: what was received, as the invoice page counts it (invoice-view money()).
+        payments: {
+          where: { status: { in: ['SUCCEEDED', 'REFUNDED'] } },
+          select: { amountCents: true },
+        },
+        offlinePayments: { where: { voidedAt: null }, select: { amountCents: true } },
       },
     });
     if (!i) throw notFound();
@@ -293,9 +299,14 @@ export class TemplateRenderService {
       'Payment Status',
       i.status === 'PAID' ? 'Paid' : i.status === 'OPEN' ? 'Open' : null,
     );
-    // Money is the invoice's total while it is open and nothing once paid; partial payments are
-    // not summed here, so a field this cannot be sure of stays unresolved.
+    // Templates M07: what is still to pay, as on the invoice page: the total less what was
+    // received (Stripe payments that succeeded or were later refunded, and live offline payments);
+    // nothing once paid. A draft or canceled invoice has no balance to state.
     if (i.status === 'PAID') put(values, 'Balance Due', money(0, i.currency));
+    if (i.status === 'OPEN') {
+      const received = [...i.payments, ...i.offlinePayments].reduce((s, p) => s + p.amountCents, 0);
+      put(values, 'Balance Due', money(Math.max(0, i.totalCents - received), i.currency));
+    }
     // Client Portal Review 3 R10: the invoice's own page, where Pay Now is.
     if (i.status === 'OPEN') put(values, 'Payment Link', this.portal(slug, `/invoices/${id}`));
   }
