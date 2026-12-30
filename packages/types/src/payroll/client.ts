@@ -1,5 +1,9 @@
 import { type ApiDownload, type ApiFile, type ApiRequest, parseInput, toQuery } from '../client.js';
 import {
+  MatchPayrollWorkerRequest,
+  PayrollComparisonQuery,
+  PayrollProviderComparison,
+  PayrollSyncResult,
   AddPayrollClientRequest,
   AddPayrollReportRequest,
   CompletePayrollRunRequest,
@@ -166,6 +170,18 @@ export function createPayrollClient(request: ApiRequest, download?: ApiDownload)
       ),
     sync: async (id: string): Promise<PayrollSyncQueued> =>
       request(PayrollSyncQueued, `${client(id)}/sync`, post({})),
+    /** F01/B03: what the last payroll sync brought and what it could not place. */
+    syncResult: async (id: string): Promise<PayrollSyncResult> =>
+      request(PayrollSyncResult, `${client(id)}/sync-result`),
+    /** F09/B02/B03: Firmivra's runs beside the provider's own, read now; nothing is saved. */
+    compareWithProvider: async (
+      id: string,
+      query: PayrollComparisonQuery,
+    ): Promise<PayrollProviderComparison> =>
+      request(
+        PayrollProviderComparison,
+        `${client(id)}/provider-comparison${toQuery(parseInput(PayrollComparisonQuery, query))}`,
+      ),
     /** Flow-N7: "Auto-sync Completed Payrolls" for one payroll provider connection (Owner or Admin). */
     setAutoSync: async (
       connectionId: string,
@@ -211,6 +227,17 @@ export function createPayrollClient(request: ApiRequest, download?: ApiDownload)
         method: 'PATCH',
         body: parseInput(UpdatePayrollWorkerRequest, body),
       }),
+    /** F01/B03: confirm that this worker is the provider's one the last sync could not place. */
+    matchWorker: async (
+      id: string,
+      workerId: string,
+      body: MatchPayrollWorkerRequest,
+    ): Promise<PayrollWorker> =>
+      request(
+        PayrollWorker,
+        `${client(id)}/workers/${parseInput(PayrollWorkerId, workerId)}/match`,
+        post(parseInput(MatchPayrollWorkerRequest, body)),
+      ),
 
     // Locations (Flow-N4): every role that reaches the client lists them; Owner and Admin change them.
     locations: async (id: string): Promise<PayrollLocationList> =>

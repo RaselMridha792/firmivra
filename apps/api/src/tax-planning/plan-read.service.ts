@@ -21,8 +21,10 @@ import {
   entityLabel,
   estimateView,
   figuresOf,
+  frozenReason,
   iso,
   isStale,
+  OPEN_FOR_WORK,
   type Perms,
   permsOf,
   planTotals,
@@ -300,6 +302,29 @@ export class TaxPlanReadService {
   }
 
   /**
+   * R10: the plan's content was frozen from this version on. What moves updated_at then (the
+   * client's approval or request, a new assignee) is not a change to it. A plan opened for work
+   * since then may have changed, whatever its status is now.
+   */
+  private async frozenSince(
+    ctx: TaxCtx,
+    plan: PlanShape,
+    finalized: { createdAt: Date },
+  ): Promise<boolean> {
+    if (frozenReason(plan.status) === null) return false;
+    const opened = await ctx.tx.taxPlanEvent.findFirst({
+      where: {
+        businessId: ctx.businessId,
+        planId: plan.id,
+        createdAt: { gt: finalized.createdAt },
+        OR: [{ kind: { in: ['REVISE', 'REOPEN'] } }, { toStatus: { in: [...OPEN_FOR_WORK] } }],
+      },
+      select: { id: true },
+    });
+    return opened === null;
+  }
+
+  /**
    * Tax Planning Review 2's approved workflow for the detail: the next action and its owner, the
    * actions that fit, the readiness checklist, the reviewer, the versions sent and approved, the
    * approvals, the delivery and the requests.
@@ -377,7 +402,9 @@ export class TaxPlanReadService {
       targetSet: plan.targetCompletionOn !== null,
       discussions,
       finalBlockers: blockers,
-      finalizedCurrent: finalized !== null && plan.updatedAt <= finalized.createdAt,
+      finalizedCurrent:
+        finalized !== null &&
+        (plan.updatedAt <= finalized.createdAt || (await this.frozenSince(ctx, plan, finalized))),
       sentVersion: sent?.version ?? null,
       approvedVersion: approvals[0]?.version ?? null,
       delivered: plan.deliveredAt !== null,

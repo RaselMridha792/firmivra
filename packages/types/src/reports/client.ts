@@ -2,6 +2,7 @@ import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { DownloadLink } from '../documents/schemas.js';
 import { OkResponse } from '../schemas.js';
 import {
+  CancelReportRunRequest,
   CreateReportScheduleRequest,
   DuplicateSavedReportRequest,
   ExportReportRequest,
@@ -11,7 +12,12 @@ import {
   ReportDataSourceList,
   ReportLookupList,
   ReportLookupQuery,
+  ReportRecipientList,
+  ReportRecipientsQuery,
+  ReportDownloadQuery,
   ReportResult,
+  ReportRunHistory,
+  ReportRunHistoryQuery,
   ReportRunId,
   ReportRunStatusView,
   ReportScheduleDetail,
@@ -22,6 +28,11 @@ import {
   ReportsDashboard,
   ReportsDashboardQuery,
   RunReportRequest,
+  ReportVersionDetail,
+  ReportVersionNumber,
+  ReportVersionPage,
+  ReportVersionsQuery,
+  RestoreReportVersionRequest,
   SaveReportRequest,
   SaveReportSettingsRequest,
   SavedReportDetail,
@@ -99,6 +110,28 @@ export function createReportsClient(request: ApiRequest) {
       request(SavedReportDetail, `${saved(id)}/archive`, post()),
     restoreSaved: async (id: string): Promise<SavedReportDetail> =>
       request(SavedReportDetail, `${saved(id)}/restore`, post()),
+    /** Its definitions so far, newest first; 403 NOT_THE_OWNER. */
+    versions: async (id: string, query: ReportVersionsQuery = {}): Promise<ReportVersionPage> =>
+      request(
+        ReportVersionPage,
+        `${saved(id)}/versions${toQuery(parseInput(ReportVersionsQuery, query))}`,
+      ),
+    version: async (id: string, version: number): Promise<ReportVersionDetail> =>
+      request(
+        ReportVersionDetail,
+        `${saved(id)}/versions/${parseInput(ReportVersionNumber, version)}`,
+      ),
+    /** On the same report; 409 SAVE_CONFLICT, REPORT_ARCHIVED; 400 INVALID_DEFINITION. */
+    restoreVersion: async (
+      id: string,
+      version: number,
+      body: RestoreReportVersionRequest,
+    ): Promise<SavedReportDetail> =>
+      request(
+        SavedReportDetail,
+        `${saved(id)}/versions/${parseInput(ReportVersionNumber, version)}/restore`,
+        post(parseInput(RestoreReportVersionRequest, body)),
+      ),
     favorite: async (id: string): Promise<SavedReportDetail> =>
       request(SavedReportDetail, `${saved(id)}/favorite`, { method: 'PUT' }),
     unfavorite: async (id: string): Promise<SavedReportDetail> =>
@@ -111,10 +144,19 @@ export function createReportsClient(request: ApiRequest) {
     runStatus: async (runId: string): Promise<ReportRunStatusView> =>
       request(ReportRunStatusView, runPath(runId)),
     /** A 5-minute link; 409 RUN_NOT_READY until the file is made. */
-    download: async (runId: string): Promise<DownloadLink> =>
-      request(DownloadLink, `${runPath(runId)}/download`),
+    download: async (runId: string, query: ReportDownloadQuery = {}): Promise<DownloadLink> =>
+      request(
+        DownloadLink,
+        `${runPath(runId)}/download${toQuery(parseInput(ReportDownloadQuery, query))}`,
+      ),
 
     // ----- Schedules -----
+    /** Who a schedule of a report on this source may go to, and why not. */
+    recipients: async (query: ReportRecipientsQuery): Promise<ReportRecipientList> =>
+      request(
+        ReportRecipientList,
+        `${BASE}/recipients${toQuery(parseInput(ReportRecipientsQuery, query))}`,
+      ),
     schedules: async (query: ReportSchedulesQuery = {}): Promise<ReportSchedulePage> =>
       request(
         ReportSchedulePage,
@@ -145,6 +187,25 @@ export function createReportsClient(request: ApiRequest) {
     /** Run Now: a new snapshot with the current definition and data. */
     runScheduleNow: async (id: string): Promise<ReportRunStatusView> =>
       request(ReportRunStatusView, `${schedule(id)}/run-now`, post()),
+    /** Run history: the next run, then every earlier one with its deliveries. */
+    scheduleRuns: async (
+      id: string,
+      query: ReportRunHistoryQuery = {},
+    ): Promise<ReportRunHistory> =>
+      request(
+        ReportRunHistory,
+        `${schedule(id)}/runs${toQuery(parseInput(ReportRunHistoryQuery, query))}`,
+      ),
+    /** 409 RUN_NOT_PENDING once it started. Later runs stay. */
+    cancelScheduleRun: async (
+      id: string,
+      body: CancelReportRunRequest,
+    ): Promise<ReportScheduleDetail> =>
+      request(
+        ReportScheduleDetail,
+        `${schedule(id)}/cancel-run`,
+        post(parseInput(CancelReportRunRequest, body)),
+      ),
     /** Delete Schedule: stops future runs; earlier runs and history stay. */
     deleteSchedule: async (id: string): Promise<OkResponse> =>
       request(OkResponse, schedule(id), { method: 'DELETE' }),

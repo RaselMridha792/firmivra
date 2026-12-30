@@ -647,6 +647,7 @@ export class IntakeLinkService {
       const ids = { businessId, intakeId: id, submissionId: draft.id };
       await lockVersion(
         tx,
+        this.audit,
         ids,
         answers,
         null,

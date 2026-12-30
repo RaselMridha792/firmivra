@@ -1117,6 +1117,8 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
     .object({ engagementId: z.uuid(), service: z.string(), stopsOn: CalendarDate })
     .nullable()
     .optional(),
+  /** R13: its tax rate was removed, so each invoice is made as a draft without tax to complete. */
+  taxRateRemoved: z.boolean().default(false),
   lines: z.array(
     z.object({
       description: z.string(),

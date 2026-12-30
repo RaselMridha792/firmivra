@@ -345,6 +345,32 @@ describe('the booking page (GET /portal/:slug/booking-types/:id, public)', () =>
     expect(exact(PublicBookingType, await visit(hidden.id)).state).toBe('HIDDEN');
   });
 
+  it('R16: takes no bookings while the type’s service is not active', async () => {
+    const service = await asOwner(ids.firmP, (tx) =>
+      tx.service.create({
+        data: {
+          businessId: ids.firmP,
+          name: `Fake paused service ${run}`,
+          kind: 'OTHER',
+          status: 'INACTIVE',
+        },
+        select: { id: true },
+      }),
+    );
+    const link = (serviceId: string | null) =>
+      asOwner(ids.firmP, (tx) =>
+        tx.appointmentType.update({ where: { id: live.id }, data: { serviceId } }),
+      );
+    await link(service.id);
+    try {
+      expect(exact(PublicBookingType, await visit(live.id)).state).toBe('HIDDEN');
+      expect((await linkOf(live.id)).state).toBe('HIDDEN');
+    } finally {
+      await link(null);
+    }
+    expect(exact(PublicBookingType, await visit(live.id)).state).toBe('LIVE');
+  });
+
   it("is 404 for another firm's type, an unknown type, and a slug that is not an active firm", async () => {
     expectError(await visit(live.id, ids.slugQ), 404, 'NOT_FOUND');
     expectError(await visit(ids.typeQ), 404, 'NOT_FOUND');

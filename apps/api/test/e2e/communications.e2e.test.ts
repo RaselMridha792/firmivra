@@ -2167,6 +2167,36 @@ describe('test send, templates and files', () => {
     expectError(await call('post', `/${d.id}/test-send`, staffA, {}), 404, 'NOT_FOUND');
   });
 
+  it('a text test asks for the missing profile number before it checks whose number it is', async () => {
+    // No SMS sender is connected in tests, so the draft is made as an email and turned into a text.
+    const d = await draft({ name: mark('Text test') });
+    await inFirm('a', (tx) =>
+      tx.communication.update({ where: { id: d.id }, data: { channel: 'SMS' } }),
+    );
+    const setPhone = (phone: string | null) =>
+      asOwner({ kind: 'platform' }, (tx) =>
+        tx.user.update({ where: { id: ownerA.id }, data: { phone } }),
+      );
+    const refusal = async (body: object) => {
+      const res = await call('post', `/${d.id}/test-send`, ownerA, body);
+      expectError(res, 400, 'TEST_SEND_REFUSED');
+      return (res.body as { error: { message: string } }).error.message;
+    };
+    await setPhone(null);
+    const add = 'Add your phone number to your profile first';
+    expect(await refusal({ toPhone: '+17705550123' })).toBe(add);
+    expect(await refusal({})).toBe(add);
+    // With a number on the profile, someone else's is still refused.
+    await setPhone('+17705550124');
+    try {
+      expect(await refusal({ toPhone: '+17705550123' })).toBe(
+        'A test goes only to your own number',
+      );
+    } finally {
+      await setPhone(null);
+    }
+  });
+
   it('turns a draft into a NEW template and leaves the rest alone', async () => {
     const d = await draft();
     await edit(d.id, { subject: 'Reusable', body: '<p>Reusable body</p>', previewText: 'pre' });

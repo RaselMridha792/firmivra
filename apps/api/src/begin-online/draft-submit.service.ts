@@ -167,6 +167,7 @@ export class DraftSubmitService {
         // published both (400 VALIDATION_FAILED without it, 409 TERMS_OUTDATED for old versions).
         await lockVersion(
           tx,
+          this.audit,
           ids,
           answers,
           null,

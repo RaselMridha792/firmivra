@@ -2,6 +2,8 @@
 // report to run, export or schedule, a client or service in the quick filters, people to share with
 // or send to). A write case runs in a fresh world, so one record serves them all.
 import { randomUUID } from 'node:crypto';
+import type { Prisma } from '@firmivra/db';
+import { versionBody } from '../../../src/reports/definition-versions.js';
 import type { CaseModule } from '../world.js';
 
 const BASE = '/api/v1/business';
@@ -10,6 +12,8 @@ const tag = () => randomUUID().slice(0, 8);
 const STAMP = new Date('2026-01-01T00:00:00.000Z');
 const ETAG = STAMP.toISOString();
 const PLACEHOLDER = randomUUID();
+/** The schedule's next time, which Cancel This Run names. */
+const NEXT_RUN = new Date(Date.now() + 86_400_000);
 
 const definition = {
   category: 'CLIENT',
@@ -37,6 +41,16 @@ export const records: CaseModule['records'] = {
           updatedAt: STAMP,
         },
       });
+      await tx.reportDefinitionVersion.create({
+        data: {
+          businessId,
+          definitionId: row.id,
+          version: 1,
+          name: row.name,
+          definition: versionBody(row) as unknown as Prisma.InputJsonValue,
+          savedByUserId: owner.id,
+        },
+      });
       return row.id;
     },
   },
@@ -54,7 +68,7 @@ export const records: CaseModule['records'] = {
           formats: ['CSV'],
           deliverEmail: true,
           ownerUserId: owner.id,
-          nextRunAt: new Date(Date.now() + 86_400_000),
+          nextRunAt: NEXT_RUN,
         },
       });
       await tx.reportScheduleRecipient.create({
@@ -97,6 +111,12 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/reports/saved/:id/duplicate`]: { params: { id: 'reportSaved' }, body: {} },
   [`POST ${BASE}/reports/saved/:id/archive`]: { params: { id: 'reportSaved' } },
   [`POST ${BASE}/reports/saved/:id/restore`]: { params: { id: 'reportSaved' } },
+  [`GET ${BASE}/reports/saved/:id/versions`]: { params: { id: 'reportSaved' } },
+  [`GET ${BASE}/reports/saved/:id/versions/:version`]: { params: { id: 'reportSaved' } },
+  [`POST ${BASE}/reports/saved/:id/versions/:version/restore`]: {
+    params: { id: 'reportSaved' },
+    body: { etag: ETAG },
+  },
   [`PUT ${BASE}/reports/saved/:id/favorite`]: { params: { id: 'reportSaved' } },
   [`DELETE ${BASE}/reports/saved/:id/favorite`]: { params: { id: 'reportSaved' } },
   [`POST ${BASE}/reports/saved`]: {
@@ -172,6 +192,11 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/reports/schedules/:id/pause`]: { params: { id: 'reportSchedule' } },
   [`POST ${BASE}/reports/schedules/:id/resume`]: { params: { id: 'reportSchedule' } },
   [`POST ${BASE}/reports/schedules/:id/duplicate`]: { params: { id: 'reportSchedule' } },
+  [`GET ${BASE}/reports/schedules/:id/runs`]: { params: { id: 'reportSchedule' } },
+  [`POST ${BASE}/reports/schedules/:id/cancel-run`]: {
+    params: { id: 'reportSchedule' },
+    body: { scheduledFor: NEXT_RUN.toISOString() },
+  },
   // No file store in tests: the run's file cannot be written.
   [`POST ${BASE}/reports/schedules/:id/run-now`]: { params: { id: 'reportSchedule' }, expect: 409 },
 };

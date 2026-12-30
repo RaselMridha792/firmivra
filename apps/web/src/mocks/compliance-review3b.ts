@@ -31,7 +31,7 @@ import {
   toRow,
   today,
 } from './compliance-base';
-import { mockTargets } from './compliance-targets';
+import { type MockSchedule, mockTargets } from './compliance-targets';
 
 /**
  * The calls Compliance Review 3 (firmivra-team #91, part 2) adds to `api.compliance`, as the API
@@ -44,6 +44,7 @@ interface Context {
   find: (deadlineId: string) => ComplianceDeadline;
   /** The stored recurring definitions and templates. */
   recurrences: ComplianceRecurrence[];
+  scheduleOf: (d: ComplianceDeadline) => MockSchedule;
   /** 403 FORBIDDEN for Staff. */
   staffBlocked: () => void;
   /** Every stored deadline, its Due Soon and Overdue worked out for today. */
@@ -101,6 +102,7 @@ export function mockNextAction(
 export function mockOverview(
   d: ComplianceDeadline,
   recurrences: ComplianceRecurrence[],
+  schedule?: MockSchedule,
 ): ComplianceDeadlineOverview {
   const dueDates = mockDueDates(d, recurrences);
   const due = d.extendedDueOn ?? d.dueOn;
@@ -112,7 +114,7 @@ export function mockOverview(
     : [];
   return {
     id: d.id,
-    ...mockTargets(d, dueDates),
+    ...mockTargets(d, dueDates, schedule),
     nextAction: mockNextAction(d, effectiveDue(d, recurrences)),
     nextReminder: upcoming[0] ?? null,
     dueDates,
@@ -232,13 +234,18 @@ export function createReview3bMock({
   run,
   find,
   recurrences,
+  scheduleOf,
   staffBlocked,
   live,
   settings,
   library,
 }: Context): Methods {
   return {
-    deadlineOverview: (deadlineId) => run(() => mockOverview(find(deadlineId), recurrences)),
+    deadlineOverview: (deadlineId) =>
+      run(() => {
+        const d = find(deadlineId);
+        return mockOverview(d, recurrences, scheduleOf(d));
+      }),
     restoreRecurrence: (recurrenceId) =>
       run(() => {
         staffBlocked();

@@ -86,7 +86,7 @@ const select = {
   discountPercent: true,
   discountCents: true,
   discountReason: true,
-  taxRate: { select: { rateBps: true } },
+  taxRate: { select: { rateBps: true, archivedAt: true } },
   invoices: {
     select: { id: true, number: true, recurringPeriodOn: true, status: true, totalCents: true },
     orderBy: { recurringPeriodOn: 'desc' as const },
@@ -101,9 +101,11 @@ const ruleOf = (r: Row): RecurrenceRule => ({
   intervalUnit: r.intervalUnit as RecurrenceRule['intervalUnit'],
 });
 
-/** The send day of period `k` (0 is the first invoice's), or null past the end. */
+/**
+ * The send day of period `k` (0 is the first invoice's), or null past the end date. "After N
+ * invoices" counts the invoices made, not the periods: one missed while paused uses up none.
+ */
 function periodDay(r: Row, k: number): string | null {
-  if (r.maxOccurrences !== null && k >= r.maxOccurrences) return null;
   const on = recurringPeriodOn(day(r.startOn)!, ruleOf(r), k);
   const end = day(r.endOn);
   return end !== null && on > end ? null : on;
@@ -111,6 +113,7 @@ function periodDay(r: Row, k: number): string | null {
 
 /** The first period on or after `today` that has not been made, and its index. */
 function nextFrom(r: Row, today: string): { k: number; on: string } | null {
+  if (r.maxOccurrences !== null && r.occurrences >= r.maxOccurrences) return null;
   for (let k = Math.max(1, r.occurrences); k < r.occurrences + 1_000; k += 1) {
     const on = periodDay(r, k);
     if (on === null) return null;
@@ -159,7 +162,8 @@ export class RecurringSchedulesService {
     if (r.status === 'ACTIVE' && r.nextSendOn) {
       const first = day(r.nextSendOn)!;
       upcoming.push(first);
-      for (let k = r.occurrences + 1; upcoming.length < 3 && k < r.occurrences + 10; k += 1) {
+      const left = Math.min(3, (r.maxOccurrences ?? Infinity) - r.occurrences);
+      for (let k = r.occurrences + 1; upcoming.length < left && k < r.occurrences + 1_000; k += 1) {
         const on = periodDay(r, k);
         if (on === null) break;
         if (on > first) upcoming.push(on);
@@ -199,6 +203,7 @@ export class RecurringSchedulesService {
       timezone: timeZone,
       upcoming: billingStop ? upcoming.filter((on) => on < billingStop.stopsOn) : upcoming,
       billingStop,
+      taxRateRemoved: r.taxRate !== null && r.taxRate.archivedAt !== null,
       discountCents: r.discountCents,
       discountReason: r.discountReason,
       lines: r.lines.map((l) => ({

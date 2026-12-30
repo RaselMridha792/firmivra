@@ -104,6 +104,7 @@ export class FakeStripeGateway implements StripeGateway {
       status: 'open',
       amountTotal: params.amountCents + params.tipCents,
       expiresAt: params.expiresAt,
+      successUrl: params.successUrl,
       paymentIntentId: `pi_${id.slice(3)}`,
       accountId: params.accountId,
       params,

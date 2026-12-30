@@ -4,6 +4,7 @@
 // active engagement is used as is. With both fields the client's own engagement decides; another
 // firm's or an inactive service is 404 and makes nothing. Synthetic data only.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { InvoicesService } from '../../src/payments/invoices/invoices.service.js';
 import { codeOf, expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
 
 let t: Awaited<ReturnType<typeof startInvoiceApp>>;
@@ -138,5 +139,48 @@ describe('An invoice for a catalog service (I-N01)', () => {
     }
     expect(await engagementsOf(t.ids.two, svc.bookkeeping)).toEqual([]);
     expect(await engagementsOf(t.ids.two, svc.inactive)).toEqual([]);
+  });
+});
+
+describe('One invoice, one legal issuer (MIXED_ENTITIES)', () => {
+  // Today's requests name one service, so no route can mix issuers: the guard is asked directly,
+  // on real rows, so that it holds when an invoice may name several services.
+  it('refuses services of different entities, or of an entity and none; one entity is fine', async () => {
+    const invoices = t.app.get(InvoicesService);
+    const seen = await t.inScope(t.ids.firmA, async (tx) => {
+      const A = { businessId: t.ids.firmA };
+      const books = await tx.service.findFirstOrThrow({
+        where: { ...A, id: svc.bookkeeping },
+        select: { entityId: true },
+      });
+      const other = await tx.businessEntity.create({
+        data: { ...A, legalName: `Fake second issuer ${t.run}` },
+      });
+      const service = async (label: string, entityId: string | null) =>
+        (
+          await tx.service.create({
+            data: { ...A, entityId, kind: 'OTHER', name: `${label} ${t.run}` },
+          })
+        ).id;
+      const sameEntity = await service('Same issuer', books.entityId);
+      const otherEntity = await service('Other issuer', other.id);
+      const issuerOf = (ids: string[]) =>
+        invoices['entityIdForReferences'](tx, t.ids.firmA, null, ids).catch(
+          (e: { getStatus(): number; getResponse(): { code: string } }) => [
+            e.getStatus(),
+            e.getResponse().code,
+          ],
+        );
+      return {
+        entityId: books.entityId,
+        same: await issuerOf([svc.bookkeeping, sameEntity]),
+        different: await issuerOf([svc.bookkeeping, otherEntity]),
+        withNone: await issuerOf([svc.bookkeeping, svc.payroll]),
+      };
+    });
+    expect(seen.entityId).not.toBeNull();
+    expect(seen.same).toBe(seen.entityId);
+    expect(seen.different).toEqual([409, 'MIXED_ENTITIES']);
+    expect(seen.withNone).toEqual([409, 'MIXED_ENTITIES']);
   });
 });

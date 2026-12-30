@@ -24,6 +24,7 @@ import {
   BookkeepingClientWorkspace,
   BookkeepingTransactionPage,
   ClientTimelinePage,
+  BookkeepingReportDraft,
   BookkeepingReportPreview,
   BookkeepingReportVersionList,
   BookkeepingReportVersionRow,
@@ -1966,11 +1967,27 @@ describe('periods and the close workflow', () => {
       403,
       'FORBIDDEN',
     );
+    // Flow-N4: it goes back with a reason, shown until it is sent for review again.
+    for (const body of [{}, { reason: '  ' }])
+      expectError(
+        await call('post', `/periods/${id}/send-back`, people.adminA, body),
+        400,
+        'VALIDATION_FAILED',
+      );
+    const reason = 'Fake: the November fee is missing';
     expect(
-      exact(BookkeepingPeriod, await call('post', `/periods/${id}/send-back`, people.adminA, {}))
-        .status,
-    ).toBe('IN_PROGRESS');
-    await call('post', `/periods/${id}/ready`, people.staffA, {});
+      exact(
+        BookkeepingPeriod,
+        await call('post', `/periods/${id}/send-back`, people.adminA, { reason }),
+      ),
+    ).toMatchObject({
+      status: 'IN_PROGRESS',
+      sentBack: { by: { userId: people.adminA.id }, reason },
+    });
+    expect(
+      exact(BookkeepingPeriod, await call('post', `/periods/${id}/ready`, people.staffA, {}))
+        .sentBack,
+    ).toBeNull();
     const approved = exact(
       BookkeepingPeriod,
       await call('post', `/periods/${id}/approve`, people.ownerA, {}),
@@ -2087,6 +2104,8 @@ describe('periods and the close workflow', () => {
       closeVersion: 2,
       reopenReason: 'Late invoice found',
       reopenedBy: { userId: people.ownerA.id },
+      // The earlier send-back is history, not why it is open now.
+      sentBack: null,
       approvedAt: null,
       closedAt: null,
     });
@@ -2851,15 +2870,31 @@ describe('reports', () => {
     expect(history.items.map((a) => a.kind)).toContain('REPORT');
   });
 
-  it('sends a report back with a note, and Staff cannot', async () => {
+  it('sends a report back with a required reason kept apart from the preparer note (Flow-N4), and Staff cannot', async () => {
     const r = await mkReport(bk);
     await call('post', `/reports/${r.id}/start`, people.staffA, {});
+    // The preparer's own note, before review.
+    const prepared = exact(
+      BookkeepingReportRow,
+      await call('patch', `/reports/${r.id}`, people.staffA, { preparerNote: 'Owner draws moved' }),
+    );
+    expect(prepared).toMatchObject({ preparerNote: 'Owner draws moved', sentBack: null });
     await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
     expectError(
-      await call('post', `/reports/${r.id}/send-back`, people.staffA, {}),
+      await call('post', `/reports/${r.id}/send-back`, people.staffA, { note: 'Fake reason' }),
       403,
       'FORBIDDEN',
     );
+    // The reason is required: missing, empty or blank is 400 and the report stays in review.
+    for (const body of [{}, { note: '' }, { note: '   ' }, { note: null }])
+      expectError(
+        await call('post', `/reports/${r.id}/send-back`, people.adminA, body),
+        400,
+        'VALIDATION_FAILED',
+      );
+    expect(
+      exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staffA)).status,
+    ).toBe('IN_REVIEW');
     const back = exact(
       BookkeepingReportRow,
       await call('post', `/reports/${r.id}/send-back`, people.adminA, {
@@ -2869,18 +2904,61 @@ describe('reports', () => {
     expect(back).toMatchObject({
       status: 'IN_PROGRESS',
       reviewNote: 'Check the owner draws',
-      reviewedAt: null,
+      // The preparer's note is not overwritten by the reason.
+      preparerNote: 'Owner draws moved',
+      sentBack: { by: { userId: people.adminA.id }, reason: 'Check the owner draws' },
     });
+    expect(back.sentBack?.by?.name).toBeTruthy();
+    // Every reader of the report sees the reason: the record and both lists.
+    const seen = exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staffA));
+    expect(seen.sentBack?.reason).toBe('Check the owner draws');
+    const firmList = exact(
+      BookkeepingReportPage,
+      await call('get', `/reports?pageSize=100`, people.ownerA),
+    );
+    expect(firmList.items.find((x) => x.id === r.id)?.sentBack?.reason).toBe(
+      'Check the owner draws',
+    );
     expectError(
-      await call('post', `/reports/${r.id}/send-back`, people.adminA, {}),
+      await call('post', `/reports/${r.id}/send-back`, people.adminA, { note: 'Again' }),
       409,
       'REPORT_STATE',
     );
+    // Resubmitted: no longer shown as sent back, the reviewer still has the reason.
+    const again = exact(
+      BookkeepingReportRow,
+      await call('post', `/reports/${r.id}/submit-review`, people.staffA, {}),
+    );
+    expect(again).toMatchObject({
+      status: 'IN_REVIEW',
+      sentBack: null,
+      reviewNote: 'Check the owner draws',
+    });
+    const back2 = exact(
+      BookkeepingReportRow,
+      await call('post', `/reports/${r.id}/send-back`, people.adminA, { note: 'One more line' }),
+    );
+    expect(back2.sentBack?.reason).toBe('One more line');
+    expect(await auditActions(r.id)).toContain('bookkeeping.report.sent_back');
     const noted = exact(
       BookkeepingReportRow,
-      await call('patch', `/reports/${r.id}`, people.staffA, { reviewNote: null, dueOn: day(-3) }),
+      await call('patch', `/reports/${r.id}`, people.staffA, {
+        preparerNote: null,
+        dueOn: day(-3),
+      }),
     );
-    expect(noted).toMatchObject({ reviewNote: null, dueOn: day(-3), overdue: true });
+    expect(noted).toMatchObject({
+      preparerNote: null,
+      reviewNote: 'One more line',
+      dueOn: day(-3),
+      overdue: true,
+    });
+    // The old field is not accepted for the preparer's note any more.
+    expectError(
+      await call('patch', `/reports/${r.id}`, people.staffA, { reviewNote: 'x' }),
+      400,
+      'VALIDATION_FAILED',
+    );
     expectError(
       await call('patch', `/reports/${r.id}`, people.staffA, {}),
       400,
@@ -3572,7 +3650,7 @@ describe('report figures and versions (BK-RPT part 1)', () => {
       'NOT_FOUND',
     );
 
-    // A type not worked out yet, and a report with no period, say so.
+    // A Custom report not set up yet (Flow-N11), and a report with no period, say so.
     const bs = await mkReport(bk, {
       reportType: 'CUSTOM',
       customName: 'Fake custom report',
@@ -5182,5 +5260,581 @@ describe('every action is audited without client data in the log', () => {
     ]) {
       expect(actions.has(a), a).toBe(true);
     }
+  });
+});
+
+describe('report draft, adjustments and evidence (Review 3 Flow-N1, Flow-N10)', () => {
+  it('adjusts a draft without touching the ledger, keeps evidence, and versions the revised figures with the original and the changes', async () => {
+    const bk = await bkFor(clients.assigned);
+    await ledgerPnl(bk);
+    const ws = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${bk}`, people.ownerA),
+    );
+    const A = { businessId: ids.firmA, engagementId: ws.engagementId };
+    const tag = randomUUID().slice(0, 6);
+    const p = await mkPeriod(bk);
+    const acct = await mkAccount(bk, { name: `Fake draft checking ${tag}` });
+    const category = (name: string, type: 'INCOME' | 'EXPENSE') =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingCategory.create({
+          data: { ...A, name: `${name} ${tag}`, type },
+          select: { id: true },
+        }),
+      ).then((c) => c.id);
+    const fees = await category('Fake Draft Fees', 'INCOME');
+    const rent = await category('Fake Draft Rent', 'EXPENSE');
+    const supplies = await category('Fake Draft Supplies', 'EXPENSE');
+    const line = (cents: number, direction: 'DEBIT' | 'CREDIT', categoryId: string) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingTransaction.create({
+          data: {
+            ...A,
+            accountId: acct.id,
+            transactionDate: new Date(`${p.periodStart}T00:00:00.000Z`),
+            description: 'Fake draft line',
+            amountCents: cents,
+            direction,
+            status: 'CATEGORIZED',
+            source: 'MANUAL',
+            categoryId,
+          },
+        }),
+      );
+    await line(120_000, 'CREDIT', fees);
+    await line(30_000, 'DEBIT', rent);
+    const ledger = () =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingTransaction.findMany({
+          where: { ...A, accountId: acct.id },
+          select: { amountCents: true, categoryId: true, direction: true },
+          orderBy: { amountCents: 'asc' },
+        }),
+      );
+    const ledgerBefore = await ledger();
+    const doc = await mkDocument(clients.assigned, ws.engagementId);
+    const r = await mkReport(bk, { reportType: 'PROFIT_LOSS', periodId: p.id });
+
+    // Not started: the draft reads, but nothing changes it yet.
+    const d0 = exact(
+      BookkeepingReportDraft,
+      await call('get', `/reports/${r.id}/draft`, people.staffA),
+    );
+    expect(d0).toMatchObject({
+      editable: false,
+      adjustable: true,
+      reason: null,
+      adjustments: [],
+      evidence: [],
+      preparerNote: null,
+    });
+    expect(d0.original!.totals).toMatchObject({ incomeCents: 120_000, netIncomeCents: 90_000 });
+    expect(d0.revised).toEqual(d0.original);
+    // A rent refund booked as fees: fees go down (debit), rent goes down (credit).
+    const move = {
+      debitCategoryId: fees,
+      creditCategoryId: rent,
+      amountCents: 10_000,
+      reason: 'Fake: a rent refund was booked as fees',
+    };
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, move),
+      409,
+      'REPORT_STATE',
+    );
+    await call('post', `/reports/${r.id}/start`, people.staffA, {});
+
+    // A balanced move, with its evidence: the revised figures change, the source does not.
+    const d1 = exact(
+      BookkeepingReportDraft,
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        documentId: doc,
+      }),
+    );
+    expect(d1.editable).toBe(true);
+    expect(d1.adjustments).toHaveLength(1);
+    expect(d1.adjustments[0]).toMatchObject({
+      debitCategory: { id: fees },
+      creditCategory: { id: rent },
+      amountCents: 10_000,
+      reason: move.reason,
+      document: { id: doc, fileName: 'statement.pdf' },
+      createdBy: { userId: people.staffA.id },
+    });
+    expect(d1.original!.totals).toMatchObject({ incomeCents: 120_000, expensesCents: 30_000 });
+    expect(d1.revised!.totals).toMatchObject({
+      incomeCents: 110_000,
+      expensesCents: 20_000,
+      netIncomeCents: 90_000,
+    });
+    // The adjustments' account opens no lines.
+    for (const s of d1.revised!.sections)
+      for (const row of s.rows)
+        expect(row.source?.accountId).not.toBe('00000000-0000-4000-8000-00000000ad00');
+    expect(await ledger()).toEqual(ledgerBefore);
+    const preview = exact(
+      BookkeepingReportPreview,
+      await call('get', `/reports/${r.id}/preview`, people.staffA),
+    );
+    // The preview is what Generate stores: the revised figures, the source's and the changes.
+    expect(preview.figures!.totals).toEqual(d1.revised!.totals);
+    expect(preview.figures!.original!.totals).toEqual(d1.original!.totals);
+    expect(preview.figures!.changes).toHaveLength(1);
+
+    // A move within expenses keeps the totals and changes the rows.
+    const d2 = exact(
+      BookkeepingReportDraft,
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        debitCategoryId: supplies,
+        creditCategoryId: rent,
+        amountCents: 2_500,
+        reason: 'Fake: printer paper filed as rent',
+      }),
+    );
+    expect(d2.revised!.totals).toMatchObject({ expensesCents: 20_000, netIncomeCents: 90_000 });
+    const rows = d2.revised!.sections.flatMap((s) => s.rows);
+    expect(rows.find((x) => x.label.startsWith('Fake Draft Supplies'))?.amountCents).toBe(2_500);
+    expect(rows.find((x) => x.label.startsWith('Fake Draft Rent'))?.amountCents).toBe(17_500);
+
+    // Refused: the same category twice, a category or document that isn't this client's.
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        creditCategoryId: fees,
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        creditCategoryId: randomUUID(),
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, {
+        ...move,
+        documentId: randomUUID(),
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    for (const bad of [{ amountCents: 0 }, { amountCents: -5 }, { reason: '  ' }])
+      expectError(
+        await call('post', `/reports/${r.id}/adjustments`, people.staffA, { ...move, ...bad }),
+        400,
+        'VALIDATION_FAILED',
+      );
+
+    // Evidence: attached once, removed, and the document stays in the client's documents.
+    const e1 = exact(
+      BookkeepingReportDraft,
+      await call('post', `/reports/${r.id}/evidence`, people.staffA, {
+        documentId: doc,
+        note: 'Fake: the landlord credit memo',
+      }),
+    );
+    expect(e1.evidence).toHaveLength(1);
+    expect(e1.evidence[0]).toMatchObject({
+      document: { id: doc },
+      note: 'Fake: the landlord credit memo',
+    });
+    expectError(
+      await call('post', `/reports/${r.id}/evidence`, people.staffA, { documentId: doc }),
+      409,
+      'DUPLICATE',
+    );
+    const evidenceId = e1.evidence[0]!.id;
+    const e2 = exact(
+      BookkeepingReportDraft,
+      await call('delete', `/reports/${r.id}/evidence/${evidenceId}`, people.staffA),
+    );
+    expect(e2.evidence).toEqual([]);
+    expectError(
+      await call('delete', `/reports/${r.id}/evidence/${evidenceId}`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expect(await asOwner(ids.firmA, (tx) => tx.document.count({ where: { id: doc } }))).toBe(1);
+    await call('post', `/reports/${r.id}/evidence`, people.staffA, { documentId: doc });
+
+    // Void: kept for the record, left out of the draft.
+    const v = exact(
+      BookkeepingReportDraft,
+      await call(
+        'post',
+        `/reports/${r.id}/adjustments/${d2.adjustments[1]!.id}/void`,
+        people.staffA,
+        {},
+      ),
+    );
+    expect(v.adjustments.map((a) => a.amountCents)).toEqual([10_000]);
+    expectError(
+      await call(
+        'post',
+        `/reports/${r.id}/adjustments/${d2.adjustments[1]!.id}/void`,
+        people.staffA,
+        {},
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingReportAdjustment.count({ where: { reportId: r.id } }),
+      ),
+    ).toBe(2);
+
+    // Out of reach: another firm, and Staff not assigned to the client.
+    expectError(await call('get', `/reports/${r.id}/draft`, people.staff2A), 404, 'NOT_FOUND');
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staff2A, move),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/reports/${r.id}/draft`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+
+    // The version is the revised figures, with the original and the change summary beside them.
+    const ver = exact(
+      BookkeepingReportVersionRow,
+      await call('post', `/reports/${r.id}/generate`, people.staffA, {}),
+    );
+    expect(ver.figures.totals).toMatchObject({ incomeCents: 110_000, expensesCents: 20_000 });
+    expect(ver.figures.original!.totals).toMatchObject({
+      incomeCents: 120_000,
+      expensesCents: 30_000,
+    });
+    expect(ver.figures.changes).toEqual([
+      {
+        debit: `Fake Draft Fees ${tag}`,
+        credit: `Fake Draft Rent ${tag}`,
+        amountCents: 10_000,
+        reason: move.reason,
+      },
+    ]);
+    const csv = await call('get', `/reports/${r.id}/versions/${ver.version}/csv`, people.staffA);
+    expect(csv.status).toBe(200);
+    expect(csv.text).toContain('Original total');
+    expect(csv.text).toContain(move.reason);
+
+    // In review the draft is fixed.
+    await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
+    const fixed = exact(
+      BookkeepingReportDraft,
+      await call('get', `/reports/${r.id}/draft`, people.staffA),
+    );
+    expect(fixed.editable).toBe(false);
+    expectError(
+      await call('post', `/reports/${r.id}/adjustments`, people.staffA, move),
+      409,
+      'REPORT_STATE',
+    );
+    expectError(
+      await call('post', `/reports/${r.id}/evidence`, people.staffA, { documentId: doc }),
+      409,
+      'REPORT_STATE',
+    );
+    expect(await auditActions(r.id)).toEqual(
+      expect.arrayContaining([
+        'bookkeeping.report.adjustment_added',
+        'bookkeeping.report.adjustment_voided',
+        'bookkeeping.report.evidence_added',
+        'bookkeeping.report.evidence_removed',
+      ]),
+    );
+
+    // A P&L from entered figures changes on its period, not in the draft.
+    await call('patch', `/clients/${bk}`, people.staffA, { pnlSource: 'MANUAL' });
+    const manual = await mkReport(bk, { reportType: 'PROFIT_LOSS', periodId: p.id });
+    await call('post', `/reports/${manual.id}/start`, people.staffA, {});
+    const md = exact(
+      BookkeepingReportDraft,
+      await call('get', `/reports/${manual.id}/draft`, people.staffA),
+    );
+    expect(md.adjustable).toBe(false);
+    expectError(
+      await call('post', `/reports/${manual.id}/adjustments`, people.staffA, move),
+      409,
+      'NOT_ADJUSTABLE',
+    );
+    await ledgerPnl(bk);
+  });
+});
+
+describe('custom report definition (Review 3 Flow-N11)', () => {
+  it('sets up a Custom report (title, sections, filters, notes), works it out and versions it', async () => {
+    const bk = await bkFor(clients.assigned);
+    const ws = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${bk}`, people.ownerA),
+    );
+    const A = { businessId: ids.firmA, engagementId: ws.engagementId };
+    const tag = randomUUID().slice(0, 6);
+    const p = await mkPeriod(bk);
+    const checking = await mkAccount(bk, { name: `Fake custom checking ${tag}` });
+    const card = await mkAccount(bk, { name: `Fake custom card ${tag}`, type: 'CREDIT_CARD' });
+    const category = (name: string, type: 'INCOME' | 'EXPENSE', engagementId = A.engagementId) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingCategory.create({
+          data: { businessId: ids.firmA, engagementId, name: `${name} ${tag}`, type },
+          select: { id: true },
+        }),
+      ).then((c) => c.id);
+    const fees = await category('Fake Custom Fees', 'INCOME');
+    const rent = await category('Fake Custom Rent', 'EXPENSE');
+    const line = (
+      accountId: string,
+      cents: number,
+      direction: 'DEBIT' | 'CREDIT',
+      categoryId: string | null,
+    ) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.bookkeepingTransaction.create({
+          data: {
+            ...A,
+            accountId,
+            transactionDate: new Date(`${p.periodStart}T00:00:00.000Z`),
+            description: 'Fake custom line',
+            amountCents: cents,
+            direction,
+            status: categoryId ? 'CATEGORIZED' : 'UNCATEGORIZED',
+            source: 'MANUAL',
+            categoryId,
+          },
+        }),
+      );
+    await line(checking.id, 50_000, 'CREDIT', fees);
+    await line(checking.id, 20_000, 'DEBIT', rent);
+    await line(card.id, 7_000, 'DEBIT', rent);
+    await line(checking.id, 1_500, 'DEBIT', null);
+
+    const r = await mkReport(bk, {
+      reportType: 'CUSTOM',
+      customName: `Fake custom ${tag}`,
+      periodId: p.id,
+    });
+    expect(r.customDefinition).toBeNull();
+    // Not set up yet: no figures, and it says how to set it up.
+    const before = exact(
+      BookkeepingReportPreview,
+      await call('get', `/reports/${r.id}/preview`, people.staffA),
+    );
+    expect(before.supported).toBe(false);
+    expect(before.reason).toMatch(/^Set up this custom report first/);
+
+    const body = {
+      name: `Fake checking review ${tag}`,
+      sections: ['INCOME', 'EXPENSES', 'BY_ACCOUNT', 'UNCATEGORIZED'],
+      filters: { accountIds: [checking.id], categoryIds: [] },
+      notes: 'Fake: checking only, for the lender.',
+    };
+    // Validation.
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, { ...body, sections: [] }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        sections: ['INCOME', 'INCOME'],
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, { ...body, name: ' ' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // An unknown id is 404; another client's category is 409.
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        filters: { accountIds: [randomUUID()], categoryIds: [] },
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    const otherWs = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${await bkFor(clients.ledger)}`, people.ownerA),
+    );
+    const theirs = await category('Fake Custom Theirs', 'EXPENSE', otherWs.engagementId);
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        filters: { accountIds: [], categoryIds: [theirs] },
+      }),
+      409,
+      'NOT_THIS_CLIENTS',
+    );
+    // Only a Custom report.
+    const pnl = await mkReport(bk, { reportType: 'PROFIT_LOSS', periodId: p.id });
+    expectError(
+      await call('put', `/reports/${pnl.id}/definition`, people.staffA, body),
+      409,
+      'NOT_CUSTOM',
+    );
+    // Another firm's report is 404.
+    expect(
+      (await call('put', `/reports/${r.id}/definition`, people.ownerB, body, ids.firmB)).status,
+    ).toBe(404);
+
+    // Saved: the preview is worked out from it, checking only.
+    const saved = exact(
+      BookkeepingReportPreview,
+      await call('put', `/reports/${r.id}/definition`, people.staffA, body),
+    );
+    expect(saved.supported).toBe(true);
+    const f = saved.figures!;
+    expect(f.type).toBe('CUSTOM');
+    expect(f.sections.map((s) => s.title)).toEqual([
+      'Income',
+      'Expenses',
+      'By account',
+      'Uncategorized',
+    ]);
+    expect(f.totals).toMatchObject({ incomeCents: 50_000, expensesCents: 20_000 });
+    expect(f.totals).not.toHaveProperty('netIncomeCents');
+    expect(f.sections[2]!.rows).toEqual([
+      {
+        label: `Fake custom checking ${tag}`,
+        amountCents: 50_000 - 20_000 - 1_500,
+        count: 3,
+        source: { accountId: checking.id },
+      },
+    ]);
+    expect(f.sections[3]!.totalCents).toBe(-1_500);
+    expect(f.notes).toEqual([
+      `Only these accounts: Fake custom checking ${tag}.`,
+      'Fake: checking only, for the lender.',
+    ]);
+    const row = exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staffA));
+    expect(row.name).toBe(`Fake checking review ${tag}`);
+    expect(row.customDefinition).toEqual({
+      sections: body.sections,
+      filters: body.filters,
+      notes: body.notes,
+    });
+
+    // A category filter: rent only, on every account; net income needs all three P&L sections.
+    const rentOnly = exact(
+      BookkeepingReportPreview,
+      await call('put', `/reports/${r.id}/definition`, people.staffA, {
+        ...body,
+        sections: ['INCOME', 'COST_OF_GOODS', 'EXPENSES'],
+        filters: { accountIds: [], categoryIds: [rent] },
+        notes: null,
+      }),
+    ).figures!;
+    expect(rentOnly.totals).toMatchObject({
+      incomeCents: 0,
+      expensesCents: 27_000,
+      netIncomeCents: -27_000,
+    });
+    expect(rentOnly.notes).toEqual([`Only these categories: Fake Custom Rent ${tag}.`]);
+
+    // The same title as another Custom report of the client for the period is refused.
+    const twin = await mkReport(bk, {
+      reportType: 'CUSTOM',
+      customName: `Fake twin ${tag}`,
+      periodLabel: r.periodLabel,
+      periodId: p.id,
+    });
+    expectError(
+      await call('put', `/reports/${twin.id}/definition`, people.staffA, body),
+      409,
+      'DUPLICATE',
+    );
+
+    // Recalculating stores a new version from the definition.
+    await call('put', `/reports/${r.id}/definition`, people.staffA, body);
+    await call('post', `/reports/${r.id}/start`, people.staffA, {});
+    const v = exact(
+      BookkeepingReportVersionRow,
+      await call('post', `/reports/${r.id}/generate`, people.staffA, {}),
+    );
+    expect(v.figures.type).toBe('CUSTOM');
+    expect(v.figures.totals).toMatchObject({ incomeCents: 50_000, expensesCents: 20_000 });
+
+    // Fixed once it goes for review.
+    await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
+    expectError(
+      await call('put', `/reports/${r.id}/definition`, people.staffA, body),
+      409,
+      'REPORT_STATE',
+    );
+    expect(await auditActions(r.id)).toEqual(
+      expect.arrayContaining(['bookkeeping.report.definition_saved']),
+    );
+  });
+});
+
+describe('report setup with its reviewer (Review 3 Flow-N3)', () => {
+  it('takes the reviewer chosen at setup, with the Choose Reviewer rules, and else the client reviewer', async () => {
+    const bk = await bkFor(clients.assigned);
+    const tag = randomUUID().slice(0, 6);
+    const add = (who: (typeof people)[keyof typeof people], body: object) =>
+      call('post', `/clients/${bk}/reports`, who, {
+        reportType: 'TRIAL_BALANCE',
+        periodLabel: `Fake setup ${tag} ${(reports += 1)}`,
+        ...body,
+      });
+
+    // An assigned reviewer, chosen here.
+    const assigned = exact(
+      BookkeepingReportRow,
+      await add(people.staffA, { reviewRouting: 'ASSIGNED', reviewerUserId: people.adminA.id }),
+      201,
+    );
+    expect(assigned).toMatchObject({
+      reviewRouting: 'ASSIGNED',
+      reviewer: { userId: people.adminA.id },
+    });
+    // Self-review and no review: an Owner or Admin only.
+    expectError(await add(people.staffA, { reviewRouting: 'SELF' }), 403, 'FORBIDDEN');
+    const none = exact(
+      BookkeepingReportRow,
+      await add(people.ownerA, { reviewRouting: 'NONE', reviewerUserId: null }),
+      201,
+    );
+    expect(none).toMatchObject({ reviewRouting: 'NONE', reviewer: null });
+    // A Read Only member never reviews; an assigned review needs its reviewer and only then.
+    expectError(
+      await add(people.staffA, { reviewRouting: 'ASSIGNED', reviewerUserId: people.readOnlyA.id }),
+      409,
+      'NOT_A_MEMBER',
+    );
+    expectError(
+      await add(people.staffA, { reviewRouting: 'ASSIGNED', reviewerUserId: null }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await add(people.ownerA, { reviewRouting: 'SELF', reviewerUserId: people.adminA.id }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await add(people.ownerA, { reviewerUserId: people.adminA.id }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Not chosen: the client's reviewer, as before.
+    const before = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${bk}`, people.ownerA),
+    );
+    const plain = exact(BookkeepingReportRow, await add(people.staffA, {}), 201);
+    expect(plain.reviewer?.userId ?? null).toBe(before.reviewer?.userId ?? null);
+    expect(await auditActions(assigned.id)).toContain('bookkeeping.report.added');
   });
 });

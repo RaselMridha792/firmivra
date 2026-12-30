@@ -18,7 +18,11 @@ import {
   reasonInfo,
   toSummary,
 } from '../../src/integrations/integrations.common.js';
-import { checkWebhookUrl, isBlockedAddress } from '../../src/integrations/safe-http.js';
+import {
+  checkWebhookUrl,
+  isBlockedAddress,
+  SafeOutboundHttp,
+} from '../../src/integrations/safe-http.js';
 import {
   MemorySecretStore,
   createSecretStore,
@@ -273,5 +277,17 @@ describe('the secret store', () => {
       /production/,
     );
     expect(createSecretStore({ NODE_ENV: 'development' })).toBeInstanceOf(MemorySecretStore);
+  });
+});
+
+describe('a provider API call', () => {
+  it('goes through the same guard as a webhook: never plain http, never a private address', async () => {
+    const http = new SafeOutboundHttp();
+    for (const url of ['http://api.example.com/', 'https://127.0.0.1/', 'https://169.254.169.254/'])
+      expect(await http.exchange(url, {}, '')).toEqual({
+        status: null,
+        body: '',
+        failure: 'blocked',
+      });
   });
 });

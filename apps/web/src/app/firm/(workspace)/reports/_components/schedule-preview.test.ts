@@ -54,4 +54,26 @@ describe('schedulePreview', () => {
     expect(offsetIn('UTC', new Date('2026-11-06T12:00:00Z'))).toBe('UTC+00:00');
     expect(offsetIn('Asia/Kolkata', new Date('2026-11-06T12:00:00Z'))).toBe('UTC+05:30');
   });
+
+  it('counts a custom interval from its first date, and says what is missing', () => {
+    const custom = {
+      ...rule,
+      frequency: 'CUSTOM' as const,
+      weekday: null,
+      intervalCount: 2,
+      intervalUnit: 'WEEK' as const,
+      startsOn: '2026-12-28',
+    };
+    const now = new Date('2026-12-29T12:00:00Z');
+    expect(schedulePreview(custom, NY, now)).toEqual({
+      text: 'Mon, Jan 11, 2027, 8:00 AM EST (America/New_York, UTC−05:00)',
+    });
+    for (const intervalCount of [0, 53, 1.5, NaN])
+      expect(schedulePreview({ ...custom, intervalCount }, NY, now)).toEqual({
+        problem: 'Choose a number from 1 to 52.',
+      });
+    expect(schedulePreview({ ...custom, startsOn: null }, NY, now)).toEqual({
+      problem: 'Choose the first date.',
+    });
+  });
 });

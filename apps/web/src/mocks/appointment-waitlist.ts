@@ -61,7 +61,7 @@ export function myWaitlistMock(firmSlug: string): MyWaitlistClient {
     if (s.seeded) return;
     s.seeded = true;
     for (const a of await appointments.list({ when: 'upcoming' })) {
-      if (!a.type || !a.changeableUntil || a.attending) continue;
+      if (!a.type || !a.reschedulableUntil || a.attending) continue;
       const free = await appointments.slots({
         typeId: a.type.id,
         from: dateOf(new Date().toISOString()),

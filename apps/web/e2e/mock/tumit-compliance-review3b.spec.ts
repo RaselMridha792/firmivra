@@ -263,8 +263,8 @@ test('Red-N1: the header leads with the official due date, the owner, status and
   await expect(head.getByTestId('headline-target')).toContainText('Same as the official due date');
   await expect(head.getByTestId('headline-owner')).toContainText('Unassigned');
   await expect(head.getByTestId('headline-action')).toContainText('Assign an owner');
-  // Added from the form with no reminders: none is still to come.
-  await expect(head.getByTestId('headline-reminder')).toContainText('No reminder still to come');
+  // Added from the form as it opens: the firm's default reminders (D04).
+  await expect(head.getByTestId('headline-reminder')).toContainText('before');
   // The date history stays below, with the four due dates.
   await expect(page.getByTestId('due-original')).toContainText('Mar 15, 2031');
 
@@ -393,7 +393,8 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
   const statutory = dates.locator('li', { hasText: 'Statutory date' });
   await expect(statutory).toContainText('None → Apr 15, 2031');
   await expect(statutory.getByText('Added', { exact: true })).toBeVisible();
-  await expect(dialog).toContainText('No reminders before or after.');
+  // The firm's default reminders (D04), counted from the new date.
+  await expect(dialog.getByTestId('preview-reminders').locator('li').first()).toBeVisible();
   await expect(dialog).toContainText('No open tasks are linked.');
 
   // Back to Editing saves nothing and keeps what was typed.

@@ -14,6 +14,7 @@ import {
   section,
   step,
 } from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Quarterly Tax (the "File Business Quarterly Taxes" card): docs/specs/NOTES-begin-online.md
 // section 4, mockups `business Information.png`, `Taxes & Income.png`, `Business Expenses.png`
@@ -539,6 +540,7 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
               'If you need to provide more details about your expenses, one-time costs, or anything else, please include them here.',
           },
         ),
+        scheduleSection,
       ],
       { subtitle: 'Business Expenses for Each Quarter' },
     ),
