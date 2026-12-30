@@ -451,7 +451,7 @@ function ActivityTime({
 }) {
   if (timeZone && firmTimeZone && timeZone !== firmTimeZone) {
     return (
-      <time dateTime={at} className="max-w-48 text-right text-xs break-words text-muted">
+      <time dateTime={at} className="block max-w-48 text-right text-xs break-words text-muted">
         {when(at, timeZone, firmTimeZone)}
       </time>
     );
