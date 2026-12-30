@@ -255,6 +255,29 @@ export function createTemplatesMock({
     }
     return { used: [...new Set(used)], unknown: [...new Set(unknown)] };
   };
+  // R3-R09, as the API: Staff may not add a sensitive field; one already in the template may stay.
+  const checkSensitive = (
+    after: (string | null | undefined)[],
+    before: (string | null | undefined)[] = [],
+  ) => {
+    if (role !== 'STAFF') return;
+    const had = new Set(
+      before.flatMap((x) => [...(x ?? '').matchAll(TOKEN)].map((m) => m[1]!.trim().toLowerCase())),
+    );
+    for (const x of after)
+      for (const m of (x ?? '').matchAll(TOKEN)) {
+        const k = m[1]!.trim();
+        if (SENSITIVE.includes(k.toLowerCase()) && !had.has(k.toLowerCase())) {
+          const name =
+            FIELD_DEFS.find(([, key]) => key.toLowerCase() === k.toLowerCase())?.[1] ?? k;
+          throw fail(
+            403,
+            'SENSITIVE_FIELD_NOT_ALLOWED',
+            `Only an Owner or an Admin can add [${name}] to a template`,
+          );
+        }
+      }
+  };
   const html = (p: string) =>
     `<p>Hi [Client First Name],</p><p>${p}</p><p>Best regards,<br>[Staff Name]<br>[Business Name]</p>`;
   const plain = (p: string) => `Hi [Client First Name], ${p} - [Business Name]`;
@@ -766,6 +789,7 @@ export function createTemplatesMock({
           );
         const subject = input.subject ?? null;
         checkRules(input.kind, status, subject, input.includeInAutomations ?? false);
+        checkSensitive([subject, input.previewText, input.body]);
         const shares = (input.sharedWithUserIds ?? []).map((u) => {
           const m = memberOf(u);
           if (!m) throw fail(409, 'NOT_A_MEMBER', 'That person is not on your team.');
@@ -832,6 +856,10 @@ export function createTemplatesMock({
           );
         const auto = input.includeInAutomations ?? r.d.includeInAutomations;
         checkRules(kind, status, subject, auto);
+        checkSensitive(
+          [subject, input.previewText ?? r.d.previewText, input.body ?? r.d.body],
+          [r.d.subject, r.d.previewText, r.d.body],
+        );
         if (input.sharedWithUserIds) {
           r.d.sharedWith = input.sharedWithUserIds.map((u) => {
             const m = memberOf(u);
@@ -1363,12 +1391,15 @@ export function createTemplatesMock({
       }),
     mergeFields: () =>
       run(() => [
-        ...FIELD_DEFS.map(([group, key, label, example]): MergeField => ({
+        // As the API: Staff are not offered the sensitive fields.
+        ...FIELD_DEFS.filter(
+          ([, key]) => role !== 'STAFF' || !SENSITIVE.includes(key.toLowerCase()),
+        ).map(([group, key, label, example]): MergeField => ({
           key,
           token: `[${key}]`,
           label,
           group,
-          sensitive: false,
+          sensitive: SENSITIVE.includes(key.toLowerCase()),
           example,
           customId: null,
           fallback: null,

@@ -42,6 +42,7 @@ import {
   SUBJECT_KINDS,
   canEdit,
   canShare,
+  checkSensitiveFields,
   etagOf,
   isAdmin,
   templateErrors,
@@ -121,6 +122,8 @@ export class TemplatesService {
     actor: ClientsActor,
     body: Create,
   ): Promise<MessageTemplateDetail> {
+    // R3-R09: Staff may not add a sensitive field.
+    checkSensitiveFields(actor, [body.subject, body.previewText, body.body]);
     const detail = await this.write(businessId, async (tx) => {
       const id = await this.insert(tx, businessId, actor, body);
       return this.reader.detailIn(tx, businessId, actor, id);
@@ -279,6 +282,12 @@ export class TemplatesService {
         categoryId: body.categoryId === undefined ? cur.categoryId : body.categoryId,
       };
       if (next.body === '') throw templateErrors.invalid('body', 'Write the template');
+      // R3-R09: Staff may not add a sensitive field; one already there may stay.
+      checkSensitiveFields(
+        actor,
+        [next.subject, next.previewText, next.body],
+        [cur.subject, cur.previewText, cur.body],
+      );
       if (body.access !== undefined || body.sharedWithUserIds !== undefined) {
         if (!canShare(cur, actor)) throw templateErrors.notTheOwner();
       }
@@ -834,6 +843,7 @@ export class TemplatesService {
             .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`)
             .join('');
     }
+    checkSensitiveFields(actor, [text]);
     const template = await this.write(businessId, async (tx) => {
       const id = await this.insert(tx, businessId, actor, {
         kind: body.kind,

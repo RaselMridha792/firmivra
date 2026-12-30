@@ -609,7 +609,14 @@ export class CommunicationsService {
             status: 'ACTIVE',
             archivedAt: null,
             kind: { in: ['EMAIL', 'SMS', 'ANNOUNCEMENT'] },
-            OR: [{ access: { not: 'PRIVATE' } }, { ownerUserId: ctx.userId }],
+            // R3-R09: a selected template only for the people it is shared with, as Templates says.
+            OR: [
+              { access: 'TEAM' },
+              ctx.perms.admin
+                ? { access: 'SELECTED' }
+                : { access: 'SELECTED', shares: { some: { userId: ctx.userId } } },
+              { ownerUserId: ctx.userId },
+            ],
           },
           select: { id: true, name: true, kind: true, category: { select: { name: true } } },
           orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
@@ -948,10 +955,16 @@ export class CommunicationsService {
   }> {
     const t = await ctx.tx.messageTemplate.findFirst({
       where: { businessId: ctx.businessId, id: templateId },
+      include: { shares: { where: { userId: ctx.userId }, select: { userId: true } } },
     });
     if (!t)
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'This template was not found' });
-    const mine = t.access !== 'PRIVATE' || t.ownerUserId === ctx.userId || ctx.perms.admin;
+    // R3-R09: a selected template only for the people it is shared with, as Templates says.
+    const mine =
+      ctx.perms.admin ||
+      t.ownerUserId === ctx.userId ||
+      t.access === 'TEAM' ||
+      (t.access === 'SELECTED' && t.shares.length > 0);
     // Templates Review Two P03: an email takes an Email or a Campaign template (a campaign is an
     // email to many), as the composer offers; SMS and Announcement take their own kind.
     const fits = t.kind === channel || (channel === 'EMAIL' && t.kind === 'CAMPAIGN');

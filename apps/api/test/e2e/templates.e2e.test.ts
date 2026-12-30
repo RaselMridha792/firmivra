@@ -2404,3 +2404,225 @@ describe('attachments', () => {
     expectError(await start(t.id, pdf), 409, 'TEMPLATE_ARCHIVED');
   });
 });
+
+describe('R3-R09: permissions and private data', () => {
+  const active = (body: object = {}) =>
+    make({ status: 'ACTIVE', subject: 'Hello (fake)', ...body }, people.ownerA);
+  const draftMessage = (templateId: string, who: Who) =>
+    call('post', '/outbound-messages', who, {
+      channel: 'EMAIL',
+      subject: 'From a template (fake)',
+      body: 'Hello',
+      // Staff reach only their own clients: c1 is the first one's, c2 the second's.
+      clientIds: [who === people.staffA2 ? clients.c2 : clients.c1],
+      templateId,
+    });
+  const campaign = (templateId: string, who: Who) =>
+    call('post', '/communications', who, { channel: 'EMAIL', name: mark('Campaign'), templateId });
+
+  it('a template is used only by who may see it, and only while active', async () => {
+    const team = await active({ access: 'TEAM' });
+    const sel = await active({ access: 'SELECTED', sharedWithUserIds: [people.staffA2.id] });
+    const priv = await active({ access: 'PRIVATE' });
+    const draft = await make({ access: 'TEAM' }, people.ownerA);
+    const archived = await active({ access: 'TEAM' });
+    ok(await call('post', `/templates/${archived.id}/archive`, people.ownerA, {}));
+
+    // Messages: Staff use the team's and one shared with them; never another's private or selected.
+    expect((await draftMessage(team.id, people.staffA)).status).toBe(201);
+    expect((await draftMessage(sel.id, people.staffA2)).status).toBe(201);
+    expectError(await draftMessage(sel.id, people.staffA), 404, 'NOT_FOUND');
+    expectError(await draftMessage(priv.id, people.staffA), 404, 'NOT_FOUND');
+    expect((await draftMessage(priv.id, people.ownerA)).status).toBe(201);
+    // A draft or archived template is not used, by anyone.
+    expectError(await draftMessage(draft.id, people.ownerA), 404, 'NOT_FOUND');
+    expectError(await draftMessage(archived.id, people.ownerA), 404, 'NOT_FOUND');
+
+    // Communications: the same people, the same states.
+    expect((await campaign(team.id, people.staffA)).status).toBe(201);
+    expect((await campaign(sel.id, people.staffA2)).status).toBe(201);
+    expectError(await campaign(sel.id, people.staffA), 409, 'TEMPLATE_NOT_ALLOWED');
+    expectError(await campaign(priv.id, people.staffA), 409, 'TEMPLATE_NOT_ALLOWED');
+    expect((await campaign(sel.id, people.adminA)).status).toBe(201);
+    expectError(await campaign(draft.id, people.ownerA), 409, 'TEMPLATE_NOT_ALLOWED');
+    expectError(await campaign(archived.id, people.ownerA), 409, 'TEMPLATE_NOT_ALLOWED');
+
+    // The Communications overview offers each person only what they may use.
+    const offered = async (who: Who) =>
+      (
+        ok(await call('get', '/communications/overview', who)) as {
+          templates: { id: string }[];
+        }
+      ).templates.map((t) => t.id);
+    const touch = async (id: string) => {
+      const t = await getT(id);
+      ok(await patchT(id, { etag: t.etag, description: mark('Touched') }));
+    };
+    // Most recently changed first, so these three are in the overview's five.
+    for (const t of [team, sel, priv]) await touch(t.id);
+    const staff = await offered(people.staffA);
+    expect(staff).toContain(team.id);
+    expect(staff).not.toContain(sel.id);
+    expect(staff).not.toContain(priv.id);
+    const staff2 = await offered(people.staffA2);
+    expect(staff2).toEqual(expect.arrayContaining([team.id, sel.id]));
+    expect(staff2).not.toContain(priv.id);
+
+    // Firm B uses none of firm A's.
+    expectError(
+      await call(
+        'post',
+        '/communications',
+        people.ownerB,
+        { channel: 'EMAIL', name: mark('B'), templateId: team.id },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('Staff are not offered a sensitive field and may not add one; one already there may stay', async () => {
+    const sensitive = BUILT_IN_FIELDS.filter((f) => f.sensitive).map((f) => f.key);
+    expect(sensitive.length).toBeGreaterThan(0);
+    const keys = async (who: Who) =>
+      MergeFieldList.parse(ok(await call('get', '/template-merge-fields', who))).items.map(
+        (f) => f.key,
+      );
+    expect(await keys(people.staffA)).not.toEqual(expect.arrayContaining([sensitive[0]]));
+    expect(await keys(people.adminA)).toEqual(expect.arrayContaining(sensitive));
+
+    for (const field of sensitive) {
+      expectError(
+        await call('post', '/templates', people.staffA, {
+          kind: 'EMAIL',
+          name: mark('Sensitive'),
+          body: `<p>Amount: [${field}]</p>`,
+        }),
+        403,
+        'SENSITIVE_FIELD_NOT_ALLOWED',
+      );
+    }
+    // In the subject, in any case, and by import.
+    expectError(
+      await call('post', '/templates', people.staffA, {
+        kind: 'EMAIL',
+        name: mark('Sensitive'),
+        subject: `Due: [${sensitive[0]!.toUpperCase()}]`,
+        body: '<p>Hello</p>',
+      }),
+      403,
+      'SENSITIVE_FIELD_NOT_ALLOWED',
+    );
+    expectError(
+      await call('post', '/templates/import', people.staffA, {
+        kind: 'EMAIL',
+        name: mark('Imported'),
+        format: 'TEXT',
+        content: `Pay here: [${sensitive[0]}]`,
+      }),
+      403,
+      'SENSITIVE_FIELD_NOT_ALLOWED',
+    );
+
+    // An Admin adds one to a team template; Staff keep editing it, but add no other.
+    const t = await make(
+      { access: 'TEAM', body: `<p>Amount: [${sensitive[0]}]</p>` },
+      people.adminA,
+    );
+    const kept = detail(
+      await patchT(
+        t.id,
+        { etag: t.etag, body: `<p>Your amount: [${sensitive[0]}]</p>` },
+        people.staffA,
+      ),
+    );
+    expect(kept.body).toContain(`[${sensitive[0]}]`);
+    expectError(
+      await patchT(
+        t.id,
+        { etag: kept.etag, body: `<p>[${sensitive[0]}] [${sensitive[1]}]</p>` },
+        people.staffA,
+      ),
+      403,
+      'SENSITIVE_FIELD_NOT_ALLOWED',
+    );
+    // An Owner may.
+    expect(
+      (
+        await patchT(
+          t.id,
+          { etag: kept.etag, body: `<p>[${sensitive[0]}] [${sensitive[1]}]</p>` },
+          people.ownerA,
+        )
+      ).status,
+    ).toBe(200);
+    // Refusals change nothing and are not versions.
+    expect((await getT(t.id)).version).toBe(3);
+  });
+
+  it('custom fields: only Owner and Admin change them, and a missing value falls back safely', async () => {
+    const withFallback = MergeField.parse(
+      ok(
+        await call('post', '/template-merge-fields', people.adminA, {
+          key: `Office${run.replace(/[^a-z]/gi, 'x')}`,
+          label: 'Office',
+          fallback: '<b>Main office</b>',
+        }),
+        201,
+      ),
+    );
+    const without = MergeField.parse(
+      ok(
+        await call('post', '/template-merge-fields', people.ownerA, {
+          key: `Desk${run.replace(/[^a-z]/gi, 'x')}`,
+          label: 'Desk',
+        }),
+        201,
+      ),
+    );
+    // The fallback is kept as text, never markup.
+    expect(withFallback.fallback).toBe('Main office');
+    for (const res of [
+      await call('put', `/template-merge-fields/${withFallback.customId}`, people.staffA, {
+        label: 'Changed',
+      }),
+      await call('delete', `/template-merge-fields/${withFallback.customId}`, people.staffA),
+    ]) {
+      expectError(res, 403, 'FORBIDDEN');
+    }
+    // Firm B neither sees nor changes them.
+    const inB = MergeFieldList.parse(
+      ok(await call('get', '/template-merge-fields', people.ownerB, undefined, 'b')),
+    );
+    expect(inB.items.map((f) => f.key)).not.toContain(withFallback.key);
+    expectError(
+      await call(
+        'delete',
+        `/template-merge-fields/${withFallback.customId}`,
+        people.ownerB,
+        undefined,
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+
+    // Staff use them: a live preview fills the fallback, and one with none is listed unresolved.
+    const t = await make(
+      { body: `<p>Visit [${withFallback.key}] at [${without.key}]</p>` },
+      people.staffA,
+    );
+    const live = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c1 })),
+    );
+    expect(live.body).toContain('Visit Main office at');
+    expect(live.unresolved).toEqual([without.key]);
+    // Staff preview only their own clients.
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c2 }),
+      404,
+      'NOT_FOUND',
+    );
+  });
+});
