@@ -2975,3 +2975,40 @@ describe('M06: document request messages, apart from request checklists', () => 
     });
   });
 });
+
+describe('M08: New Message from a shared template', () => {
+  const thread = (who: Who, templateId: string, clientId = clients.c1, firm: 'a' | 'b' = 'a') =>
+    call(
+      'post',
+      `/clients/${clientId}/message-threads`,
+      who,
+      { subject: 'From a template (fake)', body: `Hello (${run})`, templateId },
+      firm,
+    );
+
+  it('records the use of a template the sender may use', async () => {
+    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    const made = ok(await thread(people.staffA, t.id), 201) as { id: string };
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(1);
+    expect(after.recentUses[0]).toMatchObject({
+      version: 1,
+      purpose: 'MESSAGE',
+      usedBy: { userId: people.staffA.id },
+      usedIn: { module: 'message_thread', id: made.id },
+    });
+  });
+
+  it("another's private, a draft, or another firm's template is not found, and nothing is sent", async () => {
+    const own = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'PRIVATE' });
+    const draft = await make({ kind: 'PORTAL_MESSAGE', access: 'TEAM' });
+    const other = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE' }, people.ownerB, 'b');
+    for (const id of [own.id, draft.id, other.id, randomUUID()]) {
+      expectError(await thread(people.staffA, id), 404, 'NOT_FOUND');
+    }
+    expect((await getT(own.id)).useCount).toBe(0);
+    // The other firm cannot use this firm's template for its own client either.
+    const team = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    expectError(await thread(people.ownerB, team.id, clients.cB, 'b'), 404, 'NOT_FOUND');
+  });
+});
