@@ -329,6 +329,7 @@ const ACTION_WORD: Record<string, string> = {
   started: 'Started (its first invoice sent)',
   updated: 'Changed',
   paused: 'Paused',
+  paused_client_archived: 'Paused because the client was archived',
   resumed: 'Resumed',
   ended: 'Ended',
   invoice_made: 'Invoice made',
@@ -408,6 +409,16 @@ export function RecurringDetailScreen({ id }: { id: string }) {
         <p role="status" className="rounded-lg bg-info-soft p-3 text-sm text-info">
           This recurring invoice has not started: it starts when its draft invoice is sent. Change
           it on that draft, or end it here to keep the draft as a one-time invoice.
+        </p>
+      ) : null}
+      {d.pausedReason === 'CLIENT_ARCHIVED' ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-client-archived"
+        >
+          Paused because this client was archived. No invoice is made. Restoring the client does not
+          start it again: restore the client, then choose Resume here.
         </p>
       ) : null}
       {d.billingStop ? (

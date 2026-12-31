@@ -14,6 +14,8 @@ import {
 } from '@nestjs/common';
 import type { z } from 'zod';
 import {
+  ArchivePreviewRequest,
+  type ArchivePreview,
   BulkClientsRequest,
   type BulkClientsResponse,
   canSeeFullTaxId,
@@ -128,6 +130,19 @@ export class ClientsController {
     @Body(new ZodValidationPipe(BulkClientsRequest)) body: z.output<typeof BulkClientsRequest>,
   ): Promise<BulkClientsResponse> {
     return this.clients.bulk(tenant.businessId, actorOf(auth, tenant), body);
+  }
+
+  /** Owner and Admin: what archiving these clients would also pause. Changes nothing. */
+  @Post('archive-preview')
+  @HttpCode(200)
+  @Roles(...FIRM_MANAGERS)
+  archivePreview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(ArchivePreviewRequest))
+    body: z.output<typeof ArchivePreviewRequest>,
+  ): Promise<ArchivePreview> {
+    return this.clients.archivePreview(tenant.businessId, actorOf(auth, tenant), body.clientIds);
   }
 
   /**

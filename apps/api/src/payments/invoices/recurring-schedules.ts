@@ -34,11 +34,11 @@ import {
 } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
 import { DATABASE } from '../../database/database.module.js';
-import { memberNames } from '../../workspaces/common.js';
+import { lockClient, memberNames } from '../../workspaces/common.js';
 import { lockInvoice } from '../checkout/checkout-sessions.js';
 import { conflict, day, firmToday, notFound, toDate } from './invoice-view.js';
 import { InvoiceNotices } from './invoice-notices.js';
-import { InvoicesService, scheduleTotal } from './invoices.service.js';
+import { archived, InvoicesService, scheduleTotal } from './invoices.service.js';
 
 // IP-F18 (Octavia's Invoices & Payments review, Oct 27): a recurring invoice's own page and its
 // management. Pause stops the next invoices; Resume starts again from the next send day on or after
@@ -122,6 +122,11 @@ function nextFrom(r: Row, today: string): { k: number; on: string } | null {
   return null;
 }
 
+/** The pause written when the client was archived (ClientsService.pauseRecurring). */
+const archivedClientPause = (e: { action: string; metadata: unknown } | undefined): boolean =>
+  e?.action === 'recurring_invoice.paused' &&
+  (e.metadata as { reason?: unknown } | null)?.reason === 'client_archived';
+
 const waiting = (r: Row) => r.status === 'PAUSED' && r.occurrences === 0;
 
 @Injectable()
@@ -173,8 +178,9 @@ export class RecurringSchedulesService {
       where: { businessId, entityType: 'recurring_invoice', entityId: r.id },
       orderBy: { createdAt: 'desc' },
       take: 50,
-      select: { action: true, createdAt: true, actorUserId: true },
+      select: { action: true, createdAt: true, actorUserId: true, metadata: true },
     });
+    const lastPause = events.find((e) => e.action === 'recurring_invoice.paused');
     const names = await memberNames(
       tx,
       businessId,
@@ -203,6 +209,8 @@ export class RecurringSchedulesService {
       timezone: timeZone,
       upcoming: billingStop ? upcoming.filter((on) => on < billingStop.stopsOn) : upcoming,
       billingStop,
+      pausedReason:
+        r.status === 'PAUSED' && archivedClientPause(lastPause) ? 'CLIENT_ARCHIVED' : null,
       taxRateRemoved: r.taxRate !== null && r.taxRate.archivedAt !== null,
       discountCents: r.discountCents,
       discountReason: r.discountReason,
@@ -223,7 +231,9 @@ export class RecurringSchedulesService {
           totalCents: i.totalCents,
         })),
       history: events.map((e) => ({
-        action: e.action.replace(/^recurring_invoice\./, ''),
+        action: archivedClientPause(e)
+          ? 'paused_client_archived'
+          : e.action.replace(/^recurring_invoice\./, ''),
         at: e.createdAt.toISOString(),
         by: e.actorUserId ? (names.get(e.actorUserId) ?? null) : null,
       })),
@@ -261,6 +271,12 @@ export class RecurringSchedulesService {
         data = { status: 'PAUSED', pausedAt: new Date() };
       } else if (action === 'resume') {
         if (r.status !== 'PAUSED') throw stateError('Only a paused recurring invoice can resume');
+        // The client's lock first, the order archiving takes them in: an archived client is not billed.
+        await lockClient(tx, businessId, r.clientId);
+        const live = await tx.client.count({
+          where: { businessId, id: r.clientId, archivedAt: null },
+        });
+        if (live === 0) throw archived();
         const next = nextFrom(r, today);
         data = next
           ? { status: 'ACTIVE', pausedAt: null, nextSendOn: toDate(next.on) }

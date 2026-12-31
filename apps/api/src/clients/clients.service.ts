@@ -14,6 +14,7 @@ import {
   serviceIdsOf,
   zipStateCheck,
   type BulkClientsRequest,
+  type ArchivePreview,
   type BulkClientsResponse,
   type ClientExportLink,
   type ClientListItem,
@@ -1692,7 +1693,32 @@ export class ClientsService {
     return { field, value };
   }
 
-  /** Owner and Admin (the route says so). Hidden from the default list; never deleted. */
+  /** Owner and Admin: how many active recurring invoices archiving these clients would pause. */
+  async archivePreview(
+    businessId: string,
+    actor: ClientsActor,
+    clientIds: string[],
+  ): Promise<ArchivePreview> {
+    const ids = [...new Set(clientIds)];
+    const preview = await this.inFirm(businessId, async (tx) => {
+      const reachable = await tx.client.count({
+        where: { AND: [{ businessId, id: { in: ids } }, this.reach(actor)] },
+      });
+      if (reachable !== ids.length) throw notFound();
+      return {
+        recurringInvoices: await tx.recurringInvoice.count({
+          where: { businessId, status: 'ACTIVE', client: { id: { in: ids }, archivedAt: null } },
+        }),
+      };
+    });
+    await this.audit.log('clients.archive_previewed', { type: 'client' }, { clients: ids.length });
+    return preview;
+  }
+
+  /**
+   * Owner and Admin (the route says so). Hidden from the default list; never deleted. Its active
+   * recurring invoices are paused; restoring the client leaves them so, for someone to resume.
+   */
   async archive(businessId: string, actor: ClientsActor, id: string): Promise<ClientRecord> {
     return this.setArchived(businessId, actor, id, true);
   }
@@ -1757,6 +1783,7 @@ export class ClientsService {
         data: { archivedAt: archive ? new Date() : null },
         select: { clientNumber: true, archivedAt: true },
       });
+      const paused = archive ? await this.pauseRecurring(tx, businessId, id) : 0;
       return {
         row: await this.find(tx, businessId, actor, id),
         changed: true,
@@ -1770,6 +1797,7 @@ export class ClientsService {
               to: iso(after.archivedAt),
             },
           ],
+          ...(paused ? { recurringInvoicesPaused: paused } : {}),
         },
       };
     });
@@ -1784,6 +1812,24 @@ export class ClientsService {
       details,
     );
     return this.record(businessId, actor, row, {});
+  }
+
+  /** An archived client is not billed: each active recurring invoice is paused, and says why. */
+  private async pauseRecurring(tx: TxClient, businessId: string, clientId: string) {
+    const paused = await tx.recurringInvoice.updateManyAndReturn({
+      where: { businessId, clientId, status: 'ACTIVE' },
+      data: { status: 'PAUSED', pausedAt: new Date() },
+      select: { id: true },
+    });
+    for (const { id } of paused) {
+      await this.audit.logIn(
+        tx,
+        'recurring_invoice.paused',
+        { type: 'recurring_invoice', id },
+        { clientId, reason: 'client_archived' },
+      );
+    }
+    return paused.length;
   }
 
   /** A change in the firm's scope; a unique email collision becomes 409 DUPLICATE_EMAIL. */

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { ArchiveBillingNote } from '../../_components/archive-billing-note';
 import { CLIENT_ERRORS, CLIENTS } from '../../_components/client-parts';
 
 /**
@@ -52,6 +53,7 @@ export function ArchiveAction({ client }: { client: ClientRecord }) {
           The client leaves your active list and their record can&apos;t be changed until you
           restore it. Nothing is deleted.
         </p>
+        {confirming ? <ArchiveBillingNote clientIds={[client.id]} /> : null}
         {archive.error ? (
           <p role="alert" className="mt-3 text-sm text-danger">
             {errorMessage(archive.error, CLIENT_ERRORS)}
