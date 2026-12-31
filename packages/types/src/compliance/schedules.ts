@@ -220,10 +220,11 @@ export const ReminderRecipient = z.object({
 });
 export type ReminderRecipient = z.infer<typeof ReminderRecipient>;
 
-/** One recorded try of a reminder sent by hand, newest first. */
+/** One recorded try of a reminder, by hand or on schedule, newest first. */
 export const ReminderSend = z.object({
   id: z.uuid(),
   sentAt: ComplianceDateTime,
+  /** Who sent it by hand; null for a scheduled reminder. */
   sentBy: z.string().nullable(),
   to: z.enum(['STAFF', 'CLIENT']),
   recipient: z.string(),

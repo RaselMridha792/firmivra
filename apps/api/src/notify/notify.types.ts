@@ -355,7 +355,7 @@ export interface NotifyTemplates {
   };
 
   // ----- Compliance (Review 3, Send Reminder Now) -----
-  /** To the deadline's assigned member: a reminder a colleague sent by hand. */
+  /** To the deadline's assigned member: a reminder sent by hand or on its day. */
   'compliance-deadline.reminder': IgnoredFirmName & {
     name: string;
     /** The deadline's name: the firm's own words. */

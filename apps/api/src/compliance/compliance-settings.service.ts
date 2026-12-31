@@ -8,6 +8,8 @@ import type {
   UpdateComplianceSettingsRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { addDays, zonedInstant } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { memberNames } from '../workspaces/common.js';
@@ -19,7 +21,7 @@ import {
   reminderRows,
   txOf,
 } from './compliance.mappers.js';
-import { addDays, errors, inFirm, OPEN_STATUSES, parseDay } from './compliance.shared.js';
+import { errors, inFirm, OPEN_STATUSES } from './compliance.shared.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
 /** Deadlines written at once when the default reminders change. */
@@ -148,6 +150,8 @@ export class ComplianceSettingsService {
     const byId =
       !!term && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(term);
     const contains = { contains: term ?? '', mode: 'insensitive' as const };
+    // The days asked for are the firm's own, not UTC's.
+    const timeZone = await firmTimeZone(txOf(db), businessId);
     const where: Prisma.ComplianceLogWhereInput = {
       businessId,
       ...(q.kind ? { kind: q.kind } : {}),
@@ -175,8 +179,8 @@ export class ComplianceSettingsService {
       ...(q.from || q.to
         ? {
             createdAt: {
-              ...(q.from ? { gte: parseDay(q.from) } : {}),
-              ...(q.to ? { lt: addDays(parseDay(q.to), 1) } : {}),
+              ...(q.from ? { gte: new Date(zonedInstant(timeZone, q.from, 0)) } : {}),
+              ...(q.to ? { lt: new Date(zonedInstant(timeZone, addDays(q.to, 1), 0)) } : {}),
             },
           }
         : {}),
