@@ -545,7 +545,16 @@ describe('R11 missed-run recovery', () => {
     const end = zonedInstant(NY, yesterday, 1_440);
     const { clientId, tagId } = await taggedClient('R03 On the day', end - 60_000);
     await inFirm('a', (tx) =>
-      tx.client.update({ where: { id: clientId }, data: { createdAt: new Date(end - 60_000) } }),
+      tx.client.update({
+        where: { id: clientId },
+        data: { createdAt: new Date(end - 60_000), updatedAt: new Date(end - 60_000) },
+      }),
+    );
+    await inFirm('a', (tx) =>
+      tx.clientTag.updateMany({
+        where: { clientId, tagId },
+        data: { createdAt: new Date(end - 60_000) },
+      }),
     );
     const live = await createRule(
       {
@@ -567,6 +576,115 @@ describe('R11 missed-run recovery', () => {
       expect(await notesOf(late)).toBe(0);
     } finally {
       ok(await pause(live.id));
+    }
+  });
+
+  it('#81 "On a date you choose" acts on who matches that day: one late scan catches up, a later match never starts it', async () => {
+    const yesterday = addDays(zonedDate(NY, Date.now()), -1);
+    const start = zonedInstant(NY, yesterday, 0);
+    const end = zonedInstant(NY, yesterday, 1_440);
+    /** A client who has the tag since `at`, and whose record last changed then. */
+    const tagged = async (name: string, tagId: string, at: number) => {
+      const id = await freshClient(name, { createdAt: new Date(start - DAY) });
+      await inFirm('a', async (tx) => {
+        await tx.clientTag.create({
+          data: { businessId: firms.a, clientId: id, tagId, createdAt: new Date(at) },
+        });
+        await tx.client.update({ where: { id }, data: { updatedAt: new Date(start - DAY) } });
+      });
+      return id;
+    };
+    const { tagId } = await taggedClient('D81 tag', start);
+    const onTheDay = await tagged('D81 On the day', tagId, end - 60_000);
+    const changedLater = await tagged('D81 Changed later', tagId, end + 60_000);
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.on_date', onDate: yesterday },
+        conditions: [{ field: 'tags', operator: 'INCLUDES', value: [tagId] }],
+        actions: [note()],
+      },
+      { name: mark('D81 day') },
+    );
+    ok(await activate(live.id));
+    try {
+      await savedAt(live.id, start - DAY / 2);
+      await engine.scanRule(firms.a, live.id);
+      expect(await notesOf(onTheDay)).toBe(1);
+      expect(await notesOf(changedLater)).toBe(0);
+      const page = await runs(`?ruleId=${live.id}&pageSize=20`);
+      expect(page.items.find((r) => r.client?.id === changedLater)?.status).toBe('SKIPPED');
+      // The day was looked at: someone who matches from now on is not acted on.
+      const after = await tagged('D81 After', tagId, end - 120_000);
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+      expect(await notesOf(after)).toBe(0);
+      expect(await auditActions(live.id)).toContain('automation_rule.date_checked');
+      const why = ok(await call('get', `/rules/${live.id}/explain?clientId=${after}`, ownerA));
+      expect(why).toMatchObject({ outcome: 'CONDITIONS_NOT_MET' });
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('#81 a resumed rule acts on what happens from then on, never on the pause', async () => {
+    const live = await createRule(clientCreated(), { name: mark('D81 resume') });
+    ok(await activate(live.id));
+    try {
+      const before = await freshClient('D81 Before');
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      ok(await pause(live.id));
+      const during = await freshClient('D81 During');
+      ok(await activate(live.id));
+      const after = await freshClient('D81 After');
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+      expect([await notesOf(before), await notesOf(during), await notesOf(after)]).toEqual([
+        1, 0, 1,
+      ]);
+      const page = await runs(`?ruleId=${live.id}&pageSize=10`);
+      const missed = page.items.find((r) => r.client?.id === during)!;
+      expect(missed.status).toBe('SKIPPED');
+      expect((await runDetail(missed.id)).error?.message).toContain('before the rule was resumed');
+      const why = ok(await call('get', `/rules/${live.id}/explain?clientId=${during}`, ownerA));
+      expect(why).toMatchObject({ outcome: 'SKIPPED' });
+      expect((why as { message: string }).message).toMatch(/did not act on it\.$/);
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('#81 a resumed rule leaves out a dated record of the pause and what only matches later', async () => {
+    const { clientId, tagId } = await taggedClient('D81 dated', Date.now() - 9 * DAY);
+    const yesterday = addDays(zonedDate(NY, Date.now()), -1);
+    const overdue = await overdueRule(tagId, {});
+    const tag = await inFirm('a', (tx) =>
+      tx.tag.create({ data: { businessId: firms.a, name: mark('D81 later') } }),
+    );
+    const matchLater = await createRule(
+      clientCreated([note()], {
+        conditions: [{ field: 'tags', operator: 'INCLUDES', value: [tag.id] }],
+      }),
+      { name: mark('D81 match later') },
+    );
+    const all = [overdue, matchLater];
+    for (const r of all) ok(await activate(r.id));
+    try {
+      for (const r of all) ok(await pause(r.id));
+      await openInvoice(clientId, yesterday, Date.now() - 2 * DAY);
+      const during = await freshClient('D81 During the pause');
+      for (const r of all) ok(await activate(r.id));
+      // It matches only now, after the resume.
+      await inFirm('a', (tx) =>
+        tx.clientTag.create({ data: { businessId: firms.a, clientId: during, tagId: tag.id } }),
+      );
+      await engine.scanRule(firms.a, overdue.id);
+      await engine.scanRule(firms.a, matchLater.id);
+      expect(await notesOf(clientId)).toBe(0);
+      expect(await notesOf(during)).toBe(0);
+      // An invoice that comes due after the resume is acted on.
+      await openInvoice(clientId, yesterday, Date.now());
+      expect(await engine.scanRule(firms.a, overdue.id)).toMatchObject({ started: 1 });
+    } finally {
+      for (const r of all) ok(await pause(r.id));
     }
   });
 
@@ -1205,6 +1323,35 @@ describe('R13 emergency pause and resume', () => {
       );
       expect(audit.map((a) => a.action)).toEqual(
         expect.arrayContaining(['automation_settings.paused', 'automation_settings.resumed']),
+      );
+    } finally {
+      await resumeIfPaused();
+      ok(await pause(live.id));
+    }
+  });
+
+  it('#81 a run is not run again by hand while the firm is paused', async () => {
+    const live = await createRule(clientCreated([note({ config: { body: 'x' } })]), {
+      name: mark('D81 rerun'),
+    });
+    ok(await activate(live.id));
+    try {
+      await freshClient('D81 Rerun');
+      await engine.scanRule(firms.a, live.id);
+      const [made] = (await runs(`?ruleId=${live.id}&pageSize=10`)).items;
+      ok(await call('post', '/settings/pause', ownerA, {}));
+      const body = { reason: 'Fake reason' };
+      expectError(
+        await call('post', `/runs/${made!.id}/rerun`, ownerA, body),
+        409,
+        'AUTOMATIONS_PAUSED',
+      );
+      await resumeIfPaused();
+      // Not paused: the usual answer for a run with nothing to retry.
+      expectError(
+        await call('post', `/runs/${made!.id}/rerun`, ownerA, body),
+        409,
+        'RERUN_NOT_ALLOWED',
       );
     } finally {
       await resumeIfPaused();

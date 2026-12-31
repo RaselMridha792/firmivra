@@ -107,7 +107,9 @@ export function RuleMenu({
               ? []
               : [
                   // Automations Review 3 R27: the same review as the builder's before it goes live.
-                  item('Activate', Play, () => setDialog('activate')),
+                  item(row.status === 'PAUSED' ? 'Resume' : 'Activate', Play, () =>
+                    setDialog('activate'),
+                  ),
                 ]),
         ]
       : []),
@@ -142,6 +144,7 @@ export function RuleMenu({
         <ListActivateReview
           id={row.id}
           name={row.name}
+          resuming={row.status === 'PAUSED'}
           onClose={() => setDialog(undefined)}
           onActivate={() => {
             setDialog(undefined);
@@ -225,6 +228,7 @@ export function ActivateReviewDialog({
   loading,
   failed,
   pending,
+  resuming = false,
   onClose,
   onActivate,
 }: {
@@ -234,6 +238,8 @@ export function ActivateReviewDialog({
   loading: boolean;
   failed: boolean;
   pending: boolean;
+  /** The rule is paused: turning it on resumes it (#81, Dec 29). */
+  resuming?: boolean;
   onClose: () => void;
   onActivate: () => void;
 }) {
@@ -241,7 +247,13 @@ export function ActivateReviewDialog({
   return (
     <Modal
       open
-      title={mode === 'test' ? 'Test only' : 'Review before activating'}
+      title={
+        mode === 'test'
+          ? 'Test only'
+          : resuming
+            ? 'Review before resuming'
+            : 'Review before activating'
+      }
       subtitle={
         mode === 'test'
           ? `${name} · a dry run: nothing is saved, sent or changed`
@@ -263,7 +275,7 @@ export function ActivateReviewDialog({
               data-testid="review-activate"
               onClick={onActivate}
             >
-              Activate
+              {resuming ? 'Resume' : 'Activate'}
             </Button>
           </>
         )
@@ -271,6 +283,15 @@ export function ActivateReviewDialog({
     >
       {preview ? (
         <div className="flex flex-col gap-3" data-testid="activate-review">
+          {mode === 'activate' && resuming ? (
+            <p
+              className="rounded-control bg-canvas px-3 py-2 text-sm text-heading"
+              data-testid="resume-note"
+            >
+              This rule acts only on what happens after you resume it. Anything that came due during
+              the pause is not acted on; the log shows it as Skipped.
+            </p>
+          ) : null}
           <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-2 text-sm">
             <dt className="text-text">Trigger and timing</dt>
             <dd className="text-heading">{preview.triggerPreview}</dd>
@@ -313,11 +334,13 @@ export function ActivateReviewDialog({
 export function ListActivateReview({
   id,
   name,
+  resuming,
   onClose,
   onActivate,
 }: {
   id: string;
   name: string;
+  resuming: boolean;
   onClose: () => void;
   onActivate: () => void;
 }) {
@@ -330,6 +353,7 @@ export function ListActivateReview({
       loading={q.isLoading}
       failed={q.isError}
       pending={false}
+      resuming={resuming}
       onClose={onClose}
       onActivate={onActivate}
     />

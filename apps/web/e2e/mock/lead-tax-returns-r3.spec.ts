@@ -27,18 +27,20 @@ test('Missing 02/03: Tax Season Progress names its year, and sits beside the tab
   await expect(table).toBeVisible();
   await expect(season).toBeVisible();
   // Under the table at 1280 px, so the table has the page's width.
-  const below = async () => {
-    const t = (await table.boundingBox())!;
-    const s = (await season.boundingBox())!;
-    return s.y >= t.y + t.height - 1;
-  };
-  expect(await below()).toBe(true);
+  // Polled: the first load can draw the table again, and for that moment it has no box.
+  await expect
+    .poll(async () => {
+      const t = await table.boundingBox();
+      const s = await season.boundingBox();
+      return t !== null && s !== null && s.y >= t.y + t.height - 1;
+    })
+    .toBe(true);
   await page.setViewportSize({ width: 1600, height: 900 });
   await expect
     .poll(async () => {
-      const t = (await table.boundingBox())!;
-      const s = (await season.boundingBox())!;
-      return s.x >= t.x + t.width - 1;
+      const t = await table.boundingBox();
+      const s = await season.boundingBox();
+      return t !== null && s !== null && s.x >= t.x + t.width - 1;
     })
     .toBe(true);
   // A status in the chart counts that year: the list follows it there.
