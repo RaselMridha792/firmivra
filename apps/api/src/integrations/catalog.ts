@@ -497,7 +497,7 @@ export const PROVIDERS: readonly IntegrationProvider[] = [
     category: 'PAYROLL_HR',
     summary: 'Employees and completed payrolls',
     description:
-      'Bring employees and completed payrolls from one QuickBooks Payroll company into the payroll client it belongs to. Firmivra only reads: it never runs payroll or changes anything in QuickBooks. Contractors, tax forms, filings and onboarding progress are not shared by QuickBooks, so they stay there.',
+      'Bring employees and completed payrolls from one QuickBooks Payroll company into the payroll client it belongs to. Your firm connects one QuickBooks Payroll company for now, and each pay period brings in one payroll. Firmivra only reads: it never runs payroll or changes anything in QuickBooks. Contractors, tax forms, filings and onboarding progress are not shared by QuickBooks, so they stay there.',
     popularity: 66,
     directions: ['IMPORT'],
     frequencies: [60, 240, 1_440],
