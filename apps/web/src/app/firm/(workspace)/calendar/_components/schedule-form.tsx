@@ -64,6 +64,7 @@ import { pickPrefill } from './prefill-type';
 import { AttendeePicker } from './attendee-picker';
 import { conflictOf, equipmentChoices, equipmentClashes } from './equipment';
 import { StaffDayPanel } from './staff-day-panel';
+import { isChangeWords, isReminderWords } from './appointment-template-fit';
 import { localParts, todayIn, toInstant } from './time';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { CALENDAR_ERRORS } from './shared';
@@ -929,6 +930,10 @@ function FormBody({
   // its service (the appointment names the exact return).
   const linkClientId = form.contact?.kind === 'CLIENT' ? form.contact.id : null;
   const [confirmationTemplate, setConfirmationTemplate] = useState<PickedTemplate | null>(null);
+  // Templates M03: on an existing appointment, the firm's words for the client's notice of this
+  // change (a new time or place) and the template they came from; never kept on the appointment.
+  const [changeMessage, setChangeMessage] = useState('');
+  const [changeTemplate, setChangeTemplate] = useState<PickedTemplate | null>(null);
   // A-X07 (Business Advisory Review Two, B21): a client whose texts are stopped gets no text
   // reminder; the SMS row says why. Texts need the firm's SMS too.
   const textsStopped = form.contact?.kind === 'CLIENT' ? (form.contact.textsStopped ?? null) : null;
@@ -1439,7 +1444,16 @@ function FormBody({
     if (!check()) return;
     const c = contactInput();
     if (!c) return;
-    const body = { ...fields(), contact: c };
+    const body = {
+      ...fields(),
+      contact: c,
+      ...(record && changeMessage.trim()
+        ? {
+            changeMessage: changeMessage.trim(),
+            ...(changeTemplate ? { changeTemplateId: changeTemplate.templateId } : {}),
+          }
+        : {}),
+    };
     if (record) {
       // Review 2 (R2): the repeat itself changes on this appointment alone; with another scope
       // the change keeps the series' repeat as it is.
@@ -2132,6 +2146,44 @@ function FormBody({
               show as blanks.
             </p>
           )}
+          {record ? (
+            // Templates M03: the words for the client's notice of this change.
+            <div className="flex flex-col gap-1" data-testid="change-message">
+              <Textarea
+                label="Message about this change (optional)"
+                hint="Added to the email the client gets when the time or place changes. It is not kept on the appointment."
+                rows={2}
+                maxLength={500}
+                value={changeMessage}
+                onChange={(e) => {
+                  setChangeMessage(e.target.value);
+                  setChangeTemplate(null);
+                }}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <TemplatePicker
+                  kind="APPOINTMENT"
+                  target="Message about this change"
+                  channel="Message about this change, in the email the client receives"
+                  maxLength={500}
+                  context={{
+                    ...(linkClientId ? { clientId: linkClientId } : {}),
+                    appointmentId: record.id,
+                  }}
+                  suggest={isChangeWords}
+                  onPick={(t) => {
+                    setChangeMessage(t.text.slice(0, 500));
+                    setChangeTemplate(t);
+                  }}
+                />
+                {changeTemplate && (
+                  <span className="text-xs text-muted" data-testid="change-template-note">
+                    From “{changeTemplate.name}”. Edit it here; the template is not changed.
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : null}
         </Section>
 
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.1fr_1.3fr_0.75fr]">
@@ -2344,6 +2396,31 @@ function FormBody({
                       })
                     }
                   />
+                ) : null}
+                {ok && form.reminders[ch].on ? (
+                  // Templates M03: a reminder's note from the firm's Appointment templates.
+                  <div className="col-span-3">
+                    <TemplatePicker
+                      kind="APPOINTMENT"
+                      target={`${label} note`}
+                      channel={`${label} reminder note, in the reminder the client receives`}
+                      maxLength={500}
+                      context={{
+                        ...(linkClientId ? { clientId: linkClientId } : {}),
+                        ...(record?.id ? { appointmentId: record.id } : {}),
+                      }}
+                      suggest={isReminderWords}
+                      onPick={(t) =>
+                        setReminders({
+                          ...form.reminders,
+                          [ch]: {
+                            ...form.reminders[ch],
+                            note: t.text.replace(/\s+/g, ' ').trim().slice(0, 500),
+                          },
+                        })
+                      }
+                    />
+                  </div>
                 ) : null}
               </div>
             ))}

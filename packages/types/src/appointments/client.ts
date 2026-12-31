@@ -25,6 +25,7 @@ import {
   CancelAppointmentRequest,
   CancelMyAppointmentRequest,
   CompleteAppointmentRequest,
+  NoShowAppointmentRequest,
   CreateAppointmentTypeRequest,
   CreateBlockedTimeRequest,
   FreeSlotsBlockResult,
@@ -203,8 +204,13 @@ export function createAppointmentsClient(request: ApiRequest) {
         `${appointment(id)}/complete`,
         post(parseInput(CompleteAppointmentRequest, body)),
       ),
-    noShow: async (id: string): Promise<Appointment> =>
-      request(Appointment, `${appointment(id)}/no-show`, post()),
+    /** Templates M03: optionally the firm's words for the client's notice, and their template. */
+    noShow: async (id: string, body: NoShowAppointmentRequest = {}): Promise<Appointment> =>
+      request(
+        Appointment,
+        `${appointment(id)}/no-show`,
+        post(parseInput(NoShowAppointmentRequest, body)),
+      ),
   };
 }
 export type AppointmentsClient = ReturnType<typeof createAppointmentsClient>;

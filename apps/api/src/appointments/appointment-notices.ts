@@ -28,6 +28,11 @@ export interface NoticeTo {
   clientIds?: readonly string[];
   /** The changed notice is a reschedule, rather than a location or detail update. */
   noticeKind?: 'RESCHEDULE' | 'CONFIRMED';
+  /**
+   * Templates M03: the firm's own words for this one notice (a change or a no-show), in place of
+   * the appointment's stored ones; never kept on the appointment.
+   */
+  message?: string;
 }
 
 /**
@@ -212,6 +217,7 @@ export class AppointmentNotices {
         ...(to.noticeKind ? { noticeKind: to.noticeKind } : {}),
         // Review 2 (B7, B9): the firm's own words and the instructions shown in email.
         ...(await noticeWords(tx, businessId, appointmentId, template)),
+        ...(to.message ? { message: to.message } : {}),
       };
       const out: NotifyMessage<AppointmentNotice>[] = [];
       for (const p of people) {

@@ -408,6 +408,14 @@ export const UpdateAppointmentDetailsRequest = z
      * changes on one appointment only (400 with another scope).
      */
     scope: SeriesScope,
+    /**
+     * Templates M03: the firm's own words in the client's notice of this change (a new time, a
+     * new place), up to 500 characters; nothing is kept on the appointment. Only a change the
+     * client hears about takes it.
+     */
+    changeMessage: text(500, 'many'),
+    /** The Appointment template those words came from (active, one the member may use, else 404). */
+    changeTemplateId: z.uuid(),
   })
   .partial()
   .required({ version: true });
