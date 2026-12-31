@@ -19,12 +19,12 @@ test('BA-06: the invited Client ID is named, and the request waits for the firm'
     'Invited to the portal as Client ID CL-10002',
   );
   // Never merged automatically: Approve stays off, and linking needs the checks first.
-  await expect(p.getByRole('button', { name: 'Approve' })).toBeDisabled();
+  await expect(p.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
   await expect(p.getByRole('button', { name: 'Link Existing Record' })).toBeDisabled();
 
   // A phone-only match is not the invited record.
   await page.getByRole('button', { name: "Review Lee Roe's request" }).click();
   await expect(p).toContainText('CL-10005 · Lee Roe · same phone number');
   await expect(p.getByTestId('invited-CL-10005')).toHaveCount(0);
-  await expect(p.getByRole('button', { name: 'Approve' })).toBeDisabled();
+  await expect(p.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
 });
