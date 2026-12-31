@@ -510,7 +510,12 @@ async function seedDeadlines(
     });
   }
 
-  // Reminders on the open ones: two weeks ahead by email, and three days ahead in-app.
+  // Reminders on the open ones: two weeks ahead by email, and three days ahead in-app. They are the
+  // deadline's own, so it does not follow the firm's default.
+  await tx.complianceDeadline.updateMany({
+    where: { businessId, id: { in: open } },
+    data: { remindersInherited: false },
+  });
   for (const deadlineId of open) {
     for (const [daysBefore, channels] of [
       [14, ['EMAIL']],

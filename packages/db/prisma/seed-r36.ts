@@ -17,11 +17,9 @@ export async function seedR36(prisma: Prisma, businesses: { lvp: string; testFir
   // Invoices and Payments: a sample tax rate, the standard invoice template, a deposit account, the default payment settings and for LVP, a recurring schedule and a saved card.
   for (const businessId of [businesses.lvp, businesses.testFirmB]) {
     await runInScope(prisma, { kind: 'business', businessId }, async (tx) => {
-      await tx.invoiceTaxRate.upsert({
-        where: { businessId_name: { businessId, name: 'Sample sales tax' } },
-        update: {},
-        create: { businessId, name: 'Sample sales tax', rateBps: 800, isDefault: true },
-      });
+      const tax = { businessId, name: 'Sample sales tax' };
+      if (!(await tx.invoiceTaxRate.findFirst({ where: tax })))
+        await tx.invoiceTaxRate.create({ data: { ...tax, rateBps: 800, isDefault: true } });
       await tx.depositAccount.upsert({
         where: { businessId_name: { businessId, name: 'Operating Bank Account' } },
         update: {},
