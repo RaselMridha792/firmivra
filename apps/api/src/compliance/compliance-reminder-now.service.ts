@@ -182,18 +182,17 @@ export class ComplianceReminderNowService {
     }
     let item = await reminderItem(this.database, businessId, key, target.userId);
     // Tried before and still not delivered: this is the sender's try again.
-    if (item?.delivery && item.delivery.status !== 'SENT' && done.length > 0) {
+    if (item?.delivery && !item.delivery.taken && done.length > 0) {
       await this.notifier.retryDelivery(businessId, item.delivery.id, item.delivery.attempts);
       item = await reminderItem(this.database, businessId, key, target.userId);
     }
     const outcome: Record<Channel, string | null> = {
       IN_APP: item ? null : 'NOT_WRITTEN',
-      EMAIL:
-        item?.delivery?.status === 'SENT'
-          ? null
-          : item?.delivery?.status === 'SKIPPED'
-            ? 'SKIPPED'
-            : 'NOT_DELIVERED',
+      EMAIL: item?.delivery?.taken
+        ? null
+        : item?.delivery?.status === 'SKIPPED'
+          ? 'SKIPPED'
+          : 'NOT_DELIVERED',
     };
     const attempt = (channel: Channel) => done.filter((r) => r.channel === channel).length;
     const rows = CHANNELS.filter((c) => !sent(c)).map((channel) => ({
@@ -351,11 +350,16 @@ export class ComplianceReminderNowService {
   ): Promise<Map<string, Date>> {
     const out = new Map<string, Date>();
     if (failed.length === 0) return out;
+    // Not BOUNCED (Clients Review 3 R01): that retry reached nobody.
+    const arrived = {
+      channel: 'EMAIL',
+      status: { in: ['SENT', 'DELIVERED'] },
+    } satisfies Prisma.NotificationDeliveryWhereInput;
     const where: Prisma.NotificationWhereInput = {
       businessId,
       entityType: 'compliance_deadline',
       entityId: deadlineId,
-      deliveries: { some: { channel: 'EMAIL', status: 'SENT' } },
+      deliveries: { some: arrived },
     };
     const items = await tx.notification.findMany({
       where,
@@ -363,7 +367,7 @@ export class ComplianceReminderNowService {
       take: 100,
       select: {
         eventKey: true,
-        deliveries: { where: { channel: 'EMAIL', status: 'SENT' }, select: { sentAt: true } },
+        deliveries: { where: arrived, select: { sentAt: true } },
       },
     });
     for (const item of items) {
