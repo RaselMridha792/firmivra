@@ -452,7 +452,16 @@ export type PreviewTemplateRequest = z.input<typeof PreviewTemplateRequest>;
  * Campaign) gets the footer and disclaimer (never the firm signature: the sender's My Signature
  * stays as it is; no letterhead). A Letter or Notice gets the letterhead (when it is on), the firm
  * signature, the footer and the disclaimer in previews and when printed.
+ *
+ * R3-R12: Preview shows what the client receives, so every kind whose words staff email through
+ * Messages or Communications is here: those emails carry the footer and disclaimer. Notices with
+ * their own email (an appointment's, a lead's) carry neither, so their kinds are not.
  */
+export const FOOTER_EMAIL_KINDS: readonly MessageTemplateKind[] = [
+  'EMAIL',
+  'CAMPAIGN',
+  'INVOICE_PAYMENT',
+];
 export const TemplateBrandingView = z.object({
   /** The firm's logo, name and contact lines; null when the letterhead is off or not a letter. */
   letterhead: z

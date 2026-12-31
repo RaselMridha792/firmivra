@@ -7,6 +7,7 @@ import {
   CreateEmailImageUploadRequest,
   CreateMessageTemplateRequest,
   CreateTemplateCategoryRequest,
+  FOOTER_EMAIL_KINDS,
   ImportTemplateRequest,
   StartTemplateImportRequest,
   MergeTemplateCategoryRequest,
@@ -204,7 +205,7 @@ export function createTemplatesMock({
   // on) and the firm signature; other kinds none.
   const brandingView = (kind: MessageTemplateKind) => {
     const letter = kind === 'LETTER_NOTICE';
-    if (!letter && kind !== 'EMAIL' && kind !== 'CAMPAIGN') return null;
+    if (!letter && !FOOTER_EMAIL_KINDS.includes(kind)) return null;
     const footer = branding.footerText?.trim() || null;
     const disclaimer = branding.disclaimer?.trim() || null;
     if (!letter) return { letterhead: null, signature: null, footer, disclaimer };

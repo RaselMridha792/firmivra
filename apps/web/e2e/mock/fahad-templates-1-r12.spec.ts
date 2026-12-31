@@ -83,3 +83,26 @@ test('R3-R12: Help inside a dialog closes without closing the dialog', async ({ 
   await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeVisible();
   await noSideScroll(page);
 });
+
+test('R3-R12: Preview shows the footer of a template that is emailed from an invoice, and none where its email has none', async ({
+  page,
+}) => {
+  const body = page
+    .getByTestId('preview-dialog')
+    .locator('iframe[data-testid="preview-body"]')
+    .contentFrame();
+  const open = async (slug: string) => {
+    await page.goto(`${base}/library/${slug}`);
+    await page
+      .getByRole('button', { name: /^Preview / })
+      .first()
+      .click({ timeout: 60_000 });
+    await expect(body.locator('body')).toContainText(/\S/);
+  };
+  await open('invoice-payment');
+  await expect(body.locator('[data-part="footer"]')).toContainText('100 Main Street');
+  await expect(page.getByTestId('footer-email-only')).toContainText('only when it is emailed');
+  await open('appointment');
+  await expect(body.locator('[data-part="footer"]')).toHaveCount(0);
+  await expect(page.getByTestId('footer-email-only')).toHaveCount(0);
+});

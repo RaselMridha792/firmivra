@@ -183,6 +183,13 @@ export function PreviewDialog({
                 title={`Content of ${template.name}`}
               />
             )}
+            {template.kind === 'INVOICE_PAYMENT' &&
+            (p.branding?.footer || p.branding?.disclaimer) ? (
+              // R3-R12: these words also go out in the portal or on an invoice, without a footer.
+              <p className="text-xs text-muted" data-testid="footer-email-only">
+                Shown as an email. Your footer and disclaimer are added only when it is emailed.
+              </p>
+            ) : null}
             {template.kind === 'LETTER_NOTICE' ? (
               <div>
                 <Button

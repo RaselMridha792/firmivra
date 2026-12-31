@@ -2968,7 +2968,14 @@ describe('R3-R12: branding against the firm details, and what was sent', () => {
         });
       }
       expect((await of({ kind: 'LETTER_NOTICE', subject: 'S' }))?.footer).toBe(`Footer ${run}`);
-      for (const kind of ['SMS', 'PORTAL_MESSAGE']) {
+      // Emailed from an invoice (Message Client), it carries the footer too, so Preview shows it.
+      expect(await of({ kind: 'INVOICE_PAYMENT', body: '<p>Hello</p>' })).toMatchObject({
+        letterhead: null,
+        signature: null,
+        footer: `Footer ${run}`,
+      });
+      // An appointment's and a lead's own emails carry no firm footer: Preview shows none.
+      for (const kind of ['SMS', 'PORTAL_MESSAGE', 'APPOINTMENT', 'LEAD_FOLLOW_UP']) {
         expect(await of({ kind, body: 'Hello' })).toBeNull();
       }
     } finally {
