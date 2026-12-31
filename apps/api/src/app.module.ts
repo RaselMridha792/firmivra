@@ -101,6 +101,7 @@ import { EsignModule } from './esign/esign.module.js';
 import { PaymentsSetupModule } from './payments/setup/payments-setup.controller.js';
 import { StripeClientModule } from './payments/stripe/stripe-client.module.js';
 import { ComplianceModule } from './compliance/compliance.module.js';
+import { AgreementWordsModule } from './templates/agreement-words.module.js';
 import { TemplatesModule } from './templates/templates.module.js';
 import { IntegrationsModule } from './integrations/integrations.module.js';
 import { ReportsModule } from './reports/reports.module.js';
@@ -229,6 +230,7 @@ export class AppModule {
         AutomationsModule,
         ComplianceModule,
         TemplatesModule,
+        AgreementWordsModule,
         IntegrationsModule,
         TaxPlanningModule,
         AdvisoryModule,

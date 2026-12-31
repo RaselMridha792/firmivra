@@ -87,7 +87,10 @@ describe('M09: Use in Firm Sign from an approved agreement', () => {
   });
 
   it('only an active agreement linked to this Firm Sign template; nothing is made otherwise', async () => {
-    const before = await w.inFirm(w.a.id, (tx) => tx.esignRequest.count());
+    // Counted from this file's own Firm Sign template: other files make requests in the same firm.
+    const before = await w.inFirm(w.a.id, (tx) =>
+      tx.esignRequest.count({ where: { templateId: esignTemplateId } }),
+    );
     // A draft agreement is not approved.
     const draft = await agreement({ status: 'DRAFT' });
     await link(draft);
@@ -101,7 +104,11 @@ describe('M09: Use in Firm Sign from an approved agreement', () => {
     expect((await use(mine)).status).toBe(404);
     // An unknown id.
     expect((await use(crypto.randomUUID())).status).toBe(404);
-    expect(await w.inFirm(w.a.id, (tx) => tx.esignRequest.count())).toBe(before);
+    expect(
+      await w.inFirm(w.a.id, (tx) =>
+        tx.esignRequest.count({ where: { templateId: esignTemplateId } }),
+      ),
+    ).toBe(before);
   });
 
   it("another firm neither reaches this firm's agreement nor its Firm Sign template", async () => {
