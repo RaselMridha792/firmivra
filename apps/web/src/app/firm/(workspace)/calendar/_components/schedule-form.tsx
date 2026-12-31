@@ -64,7 +64,7 @@ import { pickPrefill } from './prefill-type';
 import { AttendeePicker } from './attendee-picker';
 import { conflictOf, equipmentChoices, equipmentClashes } from './equipment';
 import { StaffDayPanel } from './staff-day-panel';
-import { isChangeWords, isReminderWords } from './appointment-template-fit';
+import { isAgendaWords, isChangeWords, isReminderWords } from './appointment-template-fit';
 import { localParts, todayIn, toInstant } from './time';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { CALENDAR_ERRORS } from './shared';
@@ -2080,6 +2080,21 @@ function FormBody({
               maxLength={2000}
               value={form.clientInstructions}
               onChange={(e) => set('clientInstructions', e.target.value)}
+            />
+          </div>
+          {/* Templates M14: a meeting's agenda or preparation from the firm's Appointment templates. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <TemplatePicker
+              kind="APPOINTMENT"
+              target="Client Instructions"
+              channel="Client instructions, shown to the client where you choose below"
+              maxLength={2000}
+              context={{
+                ...(linkClientId ? { clientId: linkClientId } : {}),
+                ...(record?.id ? { appointmentId: record.id } : {}),
+              }}
+              suggest={isAgendaWords}
+              onPick={(t) => set('clientInstructions', t.text.slice(0, 2000))}
             />
           </div>
           {/* Review 2 (B9): each channel on its own; internal notes never show to the client. */}

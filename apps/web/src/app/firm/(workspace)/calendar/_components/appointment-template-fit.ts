@@ -6,3 +6,5 @@ export const isCancelWords = (name: string) => /cancel/i.test(name);
 export const isNoShowWords = (name: string) => /no.?show|missed/i.test(name);
 export const isChangeWords = (name: string) => /reschedul|changed|moved/i.test(name);
 export const isReminderWords = (name: string) => /remind/i.test(name);
+/** Templates M14: a meeting's agenda or what to prepare (Client Instructions). */
+export const isAgendaWords = (name: string) => /agenda|prepar/i.test(name);

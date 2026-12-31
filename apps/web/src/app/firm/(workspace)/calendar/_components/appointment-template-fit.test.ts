@@ -1,6 +1,7 @@
 import { STARTER_TEMPLATES } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
 import {
+  isAgendaWords,
   isCancelWords,
   isChangeWords,
   isNoShowWords,
@@ -27,5 +28,11 @@ describe('Appointment templates suggested for each action (M03)', () => {
       expect(fit('Appointment Confirmation')).toBe(false);
       expect(fit('Post-Appointment Follow-Up')).toBe(false);
     }
+  });
+
+  it('suggests a meeting agenda or preparation for Client Instructions (M14)', () => {
+    expect(isAgendaWords('Advisory Meeting Agenda')).toBe(true);
+    expect(isAgendaWords('Meeting Preparation Checklist')).toBe(true);
+    expect(starters.filter(isAgendaWords)).toEqual([]);
   });
 });

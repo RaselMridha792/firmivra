@@ -38,6 +38,7 @@ import {
   meetingsTab,
   scheduleMeetingHref,
 } from './ba-shared';
+import { AdvisoryTemplatesMenu } from './advisory-templates';
 import { IndustryField } from './industries';
 
 const TABS = [
@@ -143,6 +144,12 @@ export function ClientShell({
             <CalendarDots aria-hidden weight="fill" className="size-5 text-action" /> Schedule
             Meeting
           </Link>
+          {/* Templates M14: the shared templates where advisory staff work on this client. */}
+          <AdvisoryTemplatesMenu
+            client={c?.client}
+            engagementId={c?.engagementId}
+            documentsHref={`${base}/documents`}
+          />
           <ActionMenu
             label="Generate Report"
             className="[&>button]:min-h-11 [&>button]:border-action [&>button]:bg-action [&>button]:px-5 [&>button]:text-on-action"
