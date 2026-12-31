@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createDatabase } from '@firmivra/db';
+import { createSlots, JOB_SLOTS } from '../../src/common/job-slots.js';
 import { DATABASE_LIMITS, OUTSIDE_CALL_LIMITS } from '../../src/database/database.module.js';
 
 const fx = inject('fixtures');
@@ -28,5 +29,39 @@ describe('a busy connection pool', () => {
       [{ ok: 2 }],
       [{ ok: 3 }],
     ]);
+  }, 30_000);
+});
+
+describe('background jobs that start in the same second', () => {
+  // As the real jobs do: one connection keeps the lock while the work takes another.
+  const jobs = (db: typeof busy, slot: ReturnType<typeof createSlots>) =>
+    Promise.allSettled(
+      Array.from({ length: 12 }, () =>
+        slot(() =>
+          db.withScope({ kind: 'platform' }, async () => {
+            await db.withScope(scope, (tx) => tx.$queryRaw`SELECT 1 AS ok FROM pg_sleep(0.05)`);
+          }),
+        ),
+      ),
+    );
+  const failed = (all: PromiseSettledResult<void>[]) =>
+    all.filter((r) => r.status === 'rejected').length;
+
+  it('finish, and a request gets a connection meanwhile; without slots they hold each other up', async () => {
+    const db = createDatabase(fx.appUrl, {
+      maxConnections: 10,
+      transactionOptions: { maxWait: 1_000, timeout: 5_000 },
+    });
+    try {
+      expect(failed(await jobs(db, createSlots(12)))).toBeGreaterThan(0);
+
+      const running = jobs(db, createSlots(JOB_SLOTS));
+      await expect(
+        db.withScope(scope, (tx) => tx.$queryRaw`SELECT 1 AS ok`, { maxWait: 500 }),
+      ).resolves.toEqual([{ ok: 1 }]);
+      expect(failed(await running)).toBe(0);
+    } finally {
+      await db.disconnect();
+    }
   }, 30_000);
 });

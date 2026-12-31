@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { EsignErrorCode, EsignReadinessCode } from '@firmivra/types';
+import { inJobSlot } from '../../common/job-slots.js';
 import { type RequestStore, requestContext } from '../../common/request-context.js';
 import { esignJobsOn } from '../lifecycle/lifecycle.job.js';
 import {
@@ -75,7 +76,7 @@ export class EsignBulkJob implements OnApplicationBootstrap, OnModuleDestroy {
     this.timer = setInterval(() => {
       if (this.running) return;
       this.running = true;
-      void this.run().finally(() => (this.running = false));
+      void inJobSlot(() => this.run()).finally(() => (this.running = false));
     }, BULK_JOB_INTERVAL_MS);
     this.timer.unref();
   }

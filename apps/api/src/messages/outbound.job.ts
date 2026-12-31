@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { Database } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { requestContext } from '../common/request-context.js';
 import { communicationJobsOn } from '../communications/communications-delivery.service.js';
 import { DATABASE } from '../database/database.module.js';
@@ -54,7 +55,7 @@ export class OutboundMessagesJob implements OnApplicationBootstrap, OnModuleDest
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {
