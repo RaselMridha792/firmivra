@@ -12,7 +12,7 @@ import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import type { NotifyConfig } from '../notify/config.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
-import { IntakeSendService } from './intake-send.service.js';
+import { goesByEmail, IntakeSendService } from './intake-send.service.js';
 import { newLeadLink } from './lead-link.js';
 
 /**
@@ -232,7 +232,7 @@ export class IntakeScheduleJobs implements OnApplicationBootstrap, OnModuleDestr
                 r.id,
                 null,
                 `intake.reminder:${kind}:${r.id}:${(r.expiresAt ?? r.sentAt)?.toISOString()}`,
-                r.deliveryChannel === 'EMAIL',
+                goesByEmail(r.deliveryChannel),
                 'intake.reminder',
               );
               delivered = outcome.portalNotice || outcome.status !== 'FAILED';
