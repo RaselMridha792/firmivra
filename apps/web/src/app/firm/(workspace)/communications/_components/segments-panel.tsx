@@ -35,11 +35,10 @@ import {
   COMM_ERRORS,
   COMM_KEY,
   card,
-  dateTimeText,
   dayText,
   gold,
   quiet,
-  timeText,
+  useFirmTime,
 } from './communications-shared';
 
 type Cond = { field: string; op: SegmentField['operators'][number]; value: string | string[] };
@@ -73,6 +72,7 @@ export function SegmentDialog({
   onClose: () => void;
   onNotice: Notice;
 }) {
+  const firmTime = useFirmTime();
   const qc = useQueryClient();
   const fields = useApiQuery([...COMM_KEY, 'segment-fields'], () =>
     api.communications.segmentFields(),
@@ -398,7 +398,7 @@ export function SegmentDialog({
             ) : (
               <>
                 {preview.data.count} {preview.data.count === 1 ? 'person matches' : 'people match'}{' '}
-                right now (at {timeText(preview.data.calculatedAt)}).
+                right now (at {firmTime(preview.data.calculatedAt)}).
                 <span className="mt-1 block text-xs" data-testid="segment-sample">
                   For example:{' '}
                   {preview.data.sample
@@ -605,6 +605,7 @@ function MembersDialog({
 
 /** The Segments & Lists tab. */
 export function SegmentsPanel({ canManage, onNotice }: { canManage: boolean; onNotice: Notice }) {
+  const firmTime = useFirmTime();
   const act = useAct(onNotice);
   const [search, setSearch] = useState('');
   const [type, setType] = useState('');
@@ -670,7 +671,7 @@ export function SegmentsPanel({ canManage, onNotice }: { canManage: boolean; onN
       label: 'Last Refreshed',
       cell: (r) =>
         r.lastRefreshedAt ? (
-          <span className="whitespace-nowrap">{dateTimeText(r.lastRefreshedAt)}</span>
+          <span className="whitespace-nowrap">{firmTime(r.lastRefreshedAt)}</span>
         ) : (
           '—'
         ),

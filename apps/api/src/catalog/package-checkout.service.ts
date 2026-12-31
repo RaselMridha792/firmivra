@@ -13,6 +13,7 @@ import {
   type TestOrderDiscount,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { usableTimeZone } from '../appointments/calendar.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
@@ -24,6 +25,7 @@ import { defaultMemo, firmToday, toDate } from '../payments/invoices/invoice-vie
 import { InvoicesService } from '../payments/invoices/invoices.service.js';
 import { packagePublicState } from './catalog-packages.service.js';
 import {
+  dayOf,
   discountOf,
   errors,
   inFirm,
@@ -172,8 +174,6 @@ const rulesOf = (p: PromotionRow): PromotionRules & { promoCode: string | null }
   promoCode: p.promoCode,
   eligibility: p.eligibility,
 });
-
-const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 
 const orderInclude = {
   package: { select: { name: true } },
@@ -797,6 +797,7 @@ export class PackageCheckoutService {
           scope: [],
         };
       } else {
+        const zone = usableTimeZone(timeZone);
         const rules = rulesOf(p);
         const verdict = promotionEligibility(rules, item, now, automatic, isNew);
         // Only real orders use a promotion (redemptions), so a test never meets or moves a limit
@@ -813,8 +814,8 @@ export class PackageCheckoutService {
           promotion: {
             id: p.id,
             name: p.name,
-            startsOn: dayOf(p.startsAt),
-            endsOn: dayOf(p.endsAt),
+            startsOn: dayOf(p.startsAt, zone),
+            endsOn: dayOf(p.endsAt, zone),
             eligibility: p.eligibility,
             usageLimit: p.usageLimit,
             // R13: the exact start and end, read in the firm's zone.

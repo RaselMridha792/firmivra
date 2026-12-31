@@ -5,6 +5,7 @@
 // overlapping run never makes a period twice; a paused or ended schedule makes nothing.
 // Synthetic data only.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RecurringInvoiceDetail } from '@firmivra/types';
 import { zonedInstant } from '../../src/appointments/calendar.js';
 import { InvoiceJobs } from '../../src/payments/invoices/invoice-jobs.js';
 import { codeOf, expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
@@ -75,6 +76,16 @@ const scheduleOf = (id: string) =>
     tx.recurringInvoice.findUniqueOrThrow({
       where: { businessId_id: { businessId: t.ids.firmA, id } },
       select: { status: true, nextSendOn: true, occurrences: true, autoSend: true },
+    }),
+  );
+const setSchedule = (
+  id: string,
+  data: { maxOccurrences?: number; taxRateId?: string; templateId?: string; autoSend?: boolean },
+) =>
+  t.inScope(t.ids.firmA, (tx) =>
+    tx.recurringInvoice.update({
+      where: { businessId_id: { businessId: t.ids.firmA, id } },
+      data,
     }),
   );
 /** One run of the daily job for firm A at `now`; another test file may hold the lock a moment. */
@@ -203,6 +214,68 @@ describe('recurring generation on a controlled clock (Invoices Review 3 R13)', (
       occurrences: 1,
       nextSendOn: null,
     });
+  });
+
+  it('ends after the number of invoices made, not the periods missed while paused', async () => {
+    const { id } = await startedDueOn(nyDay(-42));
+    await setSchedule(id, { maxOccurrences: 3 });
+    expectOk(await t.firm('post', `/recurring/${id}/pause`, t.people.ownerA, {}));
+    const resumed = RecurringInvoiceDetail.parse(
+      expectOk(await t.firm('post', `/recurring/${id}/resume`, t.people.ownerA, {})).body,
+    );
+    // Periods 42 and 21 days ago passed while paused; one invoice of three is made.
+    expect(resumed).toMatchObject({ status: 'ACTIVE', occurrences: 1, nextSendOn: nyDay(0) });
+    expect(resumed.upcoming).toEqual([nyDay(0), nyDay(21)]);
+    await runAt();
+    await runAt(nyAt(nyDay(21), 60));
+    expect(await made(id)).toHaveLength(3);
+    expect(await scheduleOf(id)).toMatchObject({ status: 'COMPLETED', occurrences: 3 });
+  });
+
+  it('a removed tax rate holds the invoice as a draft and says so; it never stops the schedule', async () => {
+    const rate = await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoiceTaxRate.create({
+        data: { businessId: t.ids.firmA, name: `Fake rate ${nyDay(0)}`, rateBps: 500 },
+      }),
+    );
+    const { id } = await startedDueOn(nyDay(0));
+    await setSchedule(id, { taxRateId: rate.id, autoSend: true });
+    const read = async () =>
+      RecurringInvoiceDetail.parse(
+        expectOk(await t.firm('get', `/recurring/${id}`, t.people.ownerA)).body,
+      );
+    expect((await read()).taxRateRemoved).toBe(false);
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoiceTaxRate.update({ where: { id: rate.id }, data: { archivedAt: new Date() } }),
+    );
+    expect((await read()).taxRateRemoved).toBe(true);
+    const now = await t.firm('post', `/recurring/${id}/send-now`, t.people.ownerA, {});
+    expect([now.status, codeOf(now)]).toEqual([409, 'TAX_RATE_REMOVED']);
+    await runAt();
+    expect((await made(id)).map((i) => i.status)).toEqual(['OPEN', 'DRAFT']);
+    expect(await scheduleOf(id)).toMatchObject({ status: 'ACTIVE', occurrences: 2 });
+    const [audit] = await t.inScope(t.ids.firmA, (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: id, action: 'recurring_invoice.invoice_made' },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit?.metadata).toMatchObject({ opened: false, held: 'tax_rate_removed' });
+  });
+
+  it('a removed template goes back to the firm’s default look', async () => {
+    const template = await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoiceTemplate.create({
+        data: { businessId: t.ids.firmA, name: `Fake template ${nyDay(0)}` },
+      }),
+    );
+    const { id } = await startedDueOn(nyDay(0));
+    await setSchedule(id, { templateId: template.id });
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoiceTemplate.update({ where: { id: template.id }, data: { archivedAt: new Date() } }),
+    );
+    await runAt();
+    expect(await made(id)).toHaveLength(2);
   });
 });
 

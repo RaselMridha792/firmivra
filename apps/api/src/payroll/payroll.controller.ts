@@ -69,6 +69,10 @@ import {
   type PayrollYearEnd,
   PayrollYearEndQuery,
   ReopenPayrollRunRequest,
+  MatchPayrollWorkerRequest,
+  PayrollComparisonQuery,
+  type PayrollProviderComparison,
+  type PayrollSyncResult,
   ResolvePayrollIssueRequest,
   SavePayrollLinesRequest,
   SavePayrollSettingsRequest,
@@ -93,6 +97,7 @@ import { actorOf } from '../workspaces/common.js';
 import { PayrollClientsService } from './payroll-clients.service.js';
 import { PayrollConfirmationsService } from './payroll-confirmations.service.js';
 import { PayrollLocationsService } from './payroll-locations.service.js';
+import { PayrollProviderService } from './payroll-provider.service.js';
 import { PayrollRecordsService } from './payroll-records.service.js';
 import { PayrollRunsService } from './payroll-runs.service.js';
 import { PayrollWorkersService } from './payroll-workers.service.js';
@@ -127,6 +132,7 @@ export class PayrollController {
     private readonly records: PayrollRecordsService,
     private readonly confirmations: PayrollConfirmationsService,
     private readonly locations: PayrollLocationsService,
+    private readonly provider: PayrollProviderService,
   ) {}
 
   // ---------- Overview, settings ----------
@@ -323,6 +329,27 @@ export class PayrollController {
     return this.clients.sync(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /** F01/B03: what the last payroll sync brought and what it could not place. */
+  @Get('clients/:id/sync-result')
+  syncResult(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+  ): Promise<PayrollSyncResult> {
+    return this.provider.syncResult(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** F09/B02/B03: Firmivra's runs beside the provider's own, read now. */
+  @Get('clients/:id/provider-comparison')
+  compareWithProvider(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Query(pipe(PayrollComparisonQuery)) q: z.output<typeof PayrollComparisonQuery>,
+  ): Promise<PayrollProviderComparison> {
+    return this.provider.compare(tenant.businessId, actorOf(auth, tenant), id, q);
+  }
+
   /** Flow-N7: "Auto-sync Completed Payrolls" for one payroll provider connection. */
   @Patch('connections/:connectionId/auto-sync')
   @Roles(...FIRM_MANAGERS)
@@ -387,6 +414,19 @@ export class PayrollController {
     @Body(pipe(UpdatePayrollWorkerRequest)) body: z.output<typeof UpdatePayrollWorkerRequest>,
   ): Promise<PayrollWorker> {
     return this.workers.update(tenant.businessId, actorOf(auth, tenant), id, worker, body);
+  }
+
+  /** F01/B03: this worker is the provider's one the last sync could not place. */
+  @Post('clients/:id/workers/:workerId/match')
+  @HttpCode(200)
+  matchWorker(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Param('workerId', workerId) worker: string,
+    @Body(pipe(MatchPayrollWorkerRequest)) body: z.output<typeof MatchPayrollWorkerRequest>,
+  ): Promise<PayrollWorker> {
+    return this.provider.matchWorker(tenant.businessId, actorOf(auth, tenant), id, worker, body);
   }
 
   // ---------- Locations (Flow-N4) ----------

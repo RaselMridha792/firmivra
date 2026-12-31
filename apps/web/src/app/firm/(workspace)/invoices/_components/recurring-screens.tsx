@@ -329,6 +329,7 @@ const ACTION_WORD: Record<string, string> = {
   started: 'Started (its first invoice sent)',
   updated: 'Changed',
   paused: 'Paused',
+  paused_client_archived: 'Paused because the client was archived',
   resumed: 'Resumed',
   ended: 'Ended',
   invoice_made: 'Invoice made',
@@ -410,6 +411,16 @@ export function RecurringDetailScreen({ id }: { id: string }) {
           it on that draft, or end it here to keep the draft as a one-time invoice.
         </p>
       ) : null}
+      {d.pausedReason === 'CLIENT_ARCHIVED' ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-client-archived"
+        >
+          Paused because this client was archived. No invoice is made. Restoring the client does not
+          start it again: restore the client, then choose Resume here.
+        </p>
+      ) : null}
       {d.billingStop ? (
         <p
           role="status"
@@ -419,6 +430,17 @@ export function RecurringDetailScreen({ id }: { id: string }) {
           Billing for {d.billingStop.service} is paused from {dayText(d.billingStop.stopsOn)}: no
           invoice is made for a send day on or after it until billing resumes in that service&apos;s
           Service &amp; Billing. Invoices already made are not changed.
+        </p>
+      ) : null}
+      {d.taxRateRemoved && (d.status === 'ACTIVE' || d.status === 'PAUSED') ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-tax-removed"
+        >
+          The tax rate of this recurring invoice was removed. Each new invoice is made as a draft
+          without tax, for you to add a current rate and send. To bill automatically again, end this
+          one and start a new one with a current rate.
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-3">

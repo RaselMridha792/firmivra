@@ -10,7 +10,7 @@ import type {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { legacyFirmRole } from '../common/request-context.js';
-import { addressChanged } from '../communications/communications.common.js';
+import { addressChanged, carryConsent } from '../communications/communications.common.js';
 import { DATABASE } from '../database/database.module.js';
 import { notFound } from './leads.service.js';
 import {
@@ -43,6 +43,9 @@ function phoneKey(v: string | null | undefined): string | null {
   const digits = (v ?? '').replace(/\D/g, '');
   return digits.length >= 7 ? digits.slice(-10) : null;
 }
+/** One number, however it is written; one too short to compare by its digits, only as it is. */
+const samePhone = (a: string | null, b: string | null) =>
+  a === b || (phoneKey(a) !== null && phoneKey(a) === phoneKey(b));
 const nameKey = (first: string, last: string) =>
   `${first} ${last}`.toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -286,9 +289,11 @@ export class LeadMergeService {
       await tx.lead.update({ where: { id }, data });
       // Communications Review 3 R09: a primary address picked from the other lead no longer has
       // the kept lead's old bounce. Keep the consent history, mark it cleared, and audit it here.
+      // No address from the other lead, or the same one written differently, is no new
+      // address to try: the bounce stays.
       for (const [channel, changed] of [
-        ['EMAIL', data.email !== undefined && data.email !== kept.email],
-        ['SMS', data.phone !== undefined && data.phone !== kept.phone],
+        ['EMAIL', !!data.email && emailKey(merged.email) !== emailKey(kept.email)],
+        ['SMS', !!data.phone && !samePhone(merged.phone, kept.phone)],
       ] as const)
         if (
           changed &&
@@ -301,9 +306,33 @@ export class LeadMergeService {
             { channel, reason: 'address_changed' },
           );
 
-      // Every phone and email of both, but the kept primaries, as the kept lead's other contacts.
       const email = (data.email as string | undefined) ?? kept.email;
       const phone = data.phone === undefined ? kept.phone : (data.phone as string | null);
+      // Where the kept lead now uses the other lead's address (picked, or the same on both), an
+      // opt-out, a complaint or a bounce of that address keeps counting.
+      for (const [channel, same] of [
+        ['EMAIL', !!email && emailKey(email) === emailKey(merged.email)],
+        ['SMS', !!phone && samePhone(phone, merged.phone)],
+      ] as const) {
+        const status = same
+          ? await carryConsent(
+              tx,
+              businessId,
+              { fromLeadId: merged.id, toLeadId: id },
+              channel,
+              actor.userId,
+            )
+          : null;
+        if (status)
+          await this.audit.logIn(
+            tx,
+            'communication_consent.carried',
+            { type: 'lead', id },
+            { channel, status, mergedLeadId: merged.id },
+          );
+      }
+
+      // Every phone and email of both, but the kept primaries, as the kept lead's other contacts.
       const have = new Set([`EMAIL:${emailKey(email)}`, `PHONE:${phoneKey(phone)}`]);
       const others: { kind: LeadContactKind; value: string; label: string | null }[] = [];
       const offer = (kind: LeadContactKind, value: string | null, label: string | null) => {

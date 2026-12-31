@@ -215,14 +215,16 @@ export function signerActor(
 
 /**
  * AL-R05: what came of an entry. The stored outcome where the row has one; otherwise a refused
- * request (`access.denied`) is DENIED, an action that records a failure (`payment.failed`) is
- * FAILED, and every other entry is a change that happened (a failed change writes no row).
+ * request (`access.denied`, `document.upload_refused`, `auth.sign_in_blocked`) is DENIED, an
+ * action that records a failure (`payment.failed`) is FAILED, and every other entry is a change
+ * that happened (a failed change writes no row).
  */
 export function outcomeOf(
   action: string,
   stored?: 'SUCCESS' | 'FAILURE' | 'DENIED' | null,
 ): AuditEntry['outcome'] {
   if (stored === 'DENIED' || action === 'access.denied') return 'DENIED';
+  if (!stored && /[._](refused|blocked)$/.test(action)) return 'DENIED';
   if (stored === 'FAILURE' || /(^|[._])(failed|failure)$/.test(action)) return 'FAILED';
   return 'COMPLETED';
 }

@@ -87,7 +87,7 @@ export const schedulingSelect = {
       phone: true,
     },
   },
-  type: { select: { id: true, name: true, color: true } },
+  type: { select: { id: true, name: true, rescheduleCutoffHours: true, color: true } },
   // A1: the other clients who attend (a group appointment), for staff only.
   attendees: {
     orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],

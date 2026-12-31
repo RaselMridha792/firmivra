@@ -348,7 +348,10 @@ describe('the main page and marketplace', () => {
     const search = IntegrationsOverview.parse(
       ok(await call('get', '/integrations?search=quick', people.ownerA)),
     );
-    expect(search.items.map((c) => c.provider.provider)).toEqual(['quickbooks']);
+    expect(search.items.map((c) => c.provider.provider).sort()).toEqual([
+      'quickbooks',
+      'quickbooks_payroll',
+    ]);
     expect(
       IntegrationsOverview.parse(
         ok(await call('get', '/integrations?tab=attention', people.ownerA)),

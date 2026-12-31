@@ -471,7 +471,7 @@ const plusMonths = (d: string, n: number) => {
 };
 let schedules: Map<string, RecurringInvoiceDetail> | null = null;
 /** IP-F18: the mock's recurring invoices (an active monthly one, a paused quarterly one), per page. */
-function mockSchedules(): Map<string, RecurringInvoiceDetail> {
+export function mockSchedules(): Map<string, RecurringInvoiceDetail> {
   if (schedules) return schedules;
   const [a, b] = clientFixtures();
   const first = `${today().slice(0, 8)}01`;
@@ -503,6 +503,8 @@ function mockSchedules(): Map<string, RecurringInvoiceDetail> {
     lines: [
       { description: 'Monthly bookkeeping', quantity: 1, unitAmountCents: 45_000, taxable: false },
     ],
+    pausedReason: null,
+    taxRateRemoved: false,
     discountCents: 0,
     discountReason: null,
     invoices: [0, 1, 2].map((k) => ({
@@ -822,6 +824,8 @@ function store() {
     offlineKeys: new Map<string, string>(),
     /** `{paymentId}:{idempotencyKey}` of the refunds made through this mock (keys are per payment). */
     refunds: new Set<string>(),
+    /** R10: the invoices whose emailed links were turned off. */
+    endedLinks: new Set<string>(),
     /**
      * The API numbers invoices: Invoices Review 3 R16, `{prefix}{year}-{4 digits}` with the firm's
      * saved prefix (Settings > Payments), after the last number of that prefix and year.
@@ -1174,6 +1178,8 @@ export function createInvoicesMock(
             unitAmountCents: l.unitAmountCents,
             taxable: l.taxable ?? false,
           })),
+          pausedReason: null,
+          taxRateRemoved: false,
           discountCents: r.discountCents,
           discountReason: r.discountReason ?? null,
           invoices: [],
@@ -1492,6 +1498,15 @@ export function createInvoicesMock(
       if (sent && b.sendUpdate !== false) addSend(r, now());
       return toInvoice(r, today());
     },
+    // R10: as the API, how many emailed links were turned off (one per invoice here, then none).
+    revokePayLinks: async (id) => {
+      await mockDelay();
+      manager();
+      const r = find(parseInput(InvoiceId, id));
+      const revoked = s.endedLinks.has(r.id) ? 0 : 1;
+      s.endedLinks.add(r.id);
+      return { revoked };
+    },
     resend: async (id) => {
       await mockDelay();
       manager();
@@ -1691,6 +1706,8 @@ export function createInvoicesMock(
       return copy({
         ...d,
         billingStop: stop,
+        // A spec removes the schedule's tax rate with 'firmivra-mock:recurring-tax-removed' = 'on'.
+        taxRateRemoved: sessionStorage.getItem('firmivra-mock:recurring-tax-removed') === 'on',
         upcoming: stop ? d.upcoming.filter((on) => on < stop.stopsOn) : d.upcoming,
       });
     },
@@ -1743,6 +1760,7 @@ export function createInvoicesMock(
         Object.assign(d, { status: 'PAUSED', upcoming: [] });
       } else if (action === 'resume') {
         if (d.status !== 'PAUSED') throw state('Only a paused recurring invoice can resume');
+        d.pausedReason = null;
         const next =
           d.nextSendOn && d.nextSendOn >= today() ? d.nextSendOn : plusMonths(today(), 1);
         Object.assign(d, {

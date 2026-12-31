@@ -170,7 +170,8 @@ test('Add New Client creates the client and opens their record', async ({ page }
   await dialog.getByLabel('Email').fill('avery.testcase@example.test');
   await dialog.getByLabel('Phone').fill('404 555 0100');
   await dialog.getByLabel('Street address').fill('1 Fake Street');
-  await dialog.getByLabel('City').fill('Faketown');
+  // Clients Review 3 R03 (city): 30301 is listed for Atlanta; another city asks to confirm first.
+  await dialog.getByLabel('City').fill('Atlanta');
   await dialog.getByLabel('State').selectOption('GA');
   await dialog.getByLabel('ZIP code').fill('30301');
   await dialog.getByRole('button', { name: 'Add Client' }).click();

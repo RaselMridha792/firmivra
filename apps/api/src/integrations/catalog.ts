@@ -140,6 +140,7 @@ export const NOT_YET_READY: Record<string, 'DEVELOPER_SETUP' | 'ENABLE' | 'CHOOS
   custom_api: 'ENABLE',
   tax_software: 'CHOOSE_SYSTEM',
   payroll_providers: 'CHOOSE_SYSTEM',
+  quickbooks_payroll: 'DEVELOPER_SETUP',
   square: 'DEVELOPER_SETUP',
   xero: 'DEVELOPER_SETUP',
   calendly: 'DEVELOPER_SETUP',
@@ -487,6 +488,32 @@ export const PROVIDERS: readonly IntegrationProvider[] = [
     directions: ['IMPORT'],
     entities: [entity('payroll', 'Payroll runs', 'Runs and reports', ['IMPORT'])],
     multipleConnections: true,
+  }),
+  // Payroll Review 3 (F01/B03, F09/B02/B03): what Intuit's Workforce API lets an app read. It has no
+  // test company ("not available in sandbox"), so there is no TEST environment to offer.
+  build({
+    provider: 'quickbooks_payroll',
+    name: 'QuickBooks Payroll',
+    category: 'PAYROLL_HR',
+    summary: 'Employees and completed payrolls',
+    description:
+      'Bring employees and completed payrolls from one QuickBooks Payroll company into the payroll client it belongs to. Your firm connects one QuickBooks Payroll company for now, and each pay period brings in one payroll. Firmivra only reads: it never runs payroll or changes anything in QuickBooks. Contractors, tax forms, filings and onboarding progress are not shared by QuickBooks, so they stay there.',
+    popularity: 66,
+    directions: ['IMPORT'],
+    frequencies: [60, 240, 1_440],
+    entities: [
+      entity(
+        'payroll',
+        'Employees and completed payrolls',
+        'Employees, approved payrolls and their totals',
+        ['IMPORT'],
+      ),
+    ],
+    permissions: [
+      permission('qb.company.read', 'Read the company’s name'),
+      permission('qb.employee.read', 'Read employees’ names, jobs and status', 'payroll'),
+      permission('qb.payroll.compensation.read', 'Read approved pay statements', 'payroll'),
+    ],
   }),
   build({
     provider: 'square',

@@ -590,7 +590,8 @@ describe('the client portal', () => {
     const mine = list.items.find((a) => a.id === record.id);
     expect(mine).toMatchObject({
       attending: true,
-      changeableUntil: null,
+      cancellableUntil: null,
+      reschedulableUntil: null,
       staffName: 'Fake R55 staffA',
       instructions: 'Bring last year return (fake)',
       locationKind: 'VIDEO',
@@ -604,7 +605,7 @@ describe('the client portal', () => {
     // The client's own copy says it is theirs.
     const own = exact(MyAppointmentList, await portal('get', '?when=upcoming', people.primary));
     expect(own.items.find((a) => a.id === record.id)).toMatchObject({ attending: false });
-    expect(own.items.find((a) => a.id === record.id)?.changeableUntil).not.toBeNull();
+    expect(own.items.find((a) => a.id === record.id)?.reschedulableUntil).not.toBeNull();
 
     // Only its own client changes it.
     expectError(await portal('post', `/${record.id}/cancel`, people.guest, {}), 404, 'NOT_FOUND');

@@ -211,3 +211,49 @@ test('a one-time invoice already sent or scheduled shows Recurring read only, wi
   await expect(card.getByTestId('recurring-locked')).toContainText('this one is already scheduled');
   await expect(card.getByRole('switch')).toHaveCount(0);
 });
+
+test('R13: a schedule whose tax rate was removed says what happens to its invoices', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const open = async () => {
+    await page.goto(`http://app.localhost:${port}/invoices/recurring`);
+    await page.locator('a[href^="/invoices/recurring/"]').first().click();
+    await expect(page.getByTestId('recurring-detail')).toBeVisible();
+  };
+  await open();
+  const note = page.getByTestId('recurring-tax-removed');
+  await expect(note).toHaveCount(0);
+  await page.evaluate(() => sessionStorage.setItem('firmivra-mock:recurring-tax-removed', 'on'));
+  await open();
+  await expect(note).toContainText('made as a draft without tax');
+  await shoot(page, 'r13-tax-rate-removed');
+});
+
+test('archiving a client says how many recurring invoices pause, and the schedule says why', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.goto(app('/clients'));
+  const list = page.getByTestId('clients-table');
+  await list.getByRole('link', { name: 'Jamie Sample' }).first().click({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Archive client' }).click({ timeout: 60_000 });
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByTestId('archive-billing-note')).toContainText(
+    '1 active recurring invoice will be paused.',
+  );
+  await shoot(page, 'archive-note');
+  await dialog.getByRole('button', { name: 'Archive' }).click();
+  await expect(page.getByRole('button', { name: 'Restore client' })).toBeVisible();
+
+  const recurring = await recurringList(page);
+  await recurring.getByRole('link', { name: 'Monthly bookkeeping' }).first().click();
+  const detail = page.getByTestId('recurring-detail');
+  await expect(detail.getByTestId('recurring-client-archived')).toContainText(
+    'Paused because this client was archived.',
+  );
+  await expect(detail.getByTestId('recurring-history')).toContainText(
+    'Paused because the client was archived',
+  );
+  await shoot(page, 'recurring-client-archived');
+});

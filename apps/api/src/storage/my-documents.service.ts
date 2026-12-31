@@ -1,7 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   type CreateMyUploadRequest,
+  DOCUMENT_ERRORS,
   type DownloadLink,
   type ListMyDocumentsQuery,
   type MyDocument,
@@ -42,11 +43,51 @@ import { checkDocumentFileSize, documentFileSizeMb } from './document-file-size.
 import { UploadsService } from './uploads.service.js';
 
 type ListQuery = z.output<typeof ListMyDocumentsQuery>;
+
+/** R20: 403 for a download of a file this login may only view. */
+const viewOnlyRefusal = () =>
+  new ForbiddenException({
+    code: 'VIEW_ONLY',
+    message: DOCUMENT_ERRORS.VIEW_ONLY,
+  });
 type UploadBody = z.output<typeof CreateMyUploadRequest>;
 type Source = ListQuery['source'];
 
 const isTax = (kind: string) => (TAX_SERVICE_KINDS as readonly string[]).includes(kind);
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
+
+/**
+ * Clients Review 3 R20 (the lead's rule on #84, Dec 27): a live grant of the firm's file to this
+ * login: not revoked, and with no end date or one still ahead.
+ */
+export const liveGrant = (clientAccountId: string) =>
+  ({
+    clientAccountId,
+    revokedAt: null,
+    OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+  }) satisfies Prisma.DocumentShareWhereInput;
+
+/**
+ * R20: of the firm's files `ids`, the ones this login may view but not download: it has a live
+ * grant on the file, and none of its live grants allows Download.
+ */
+export async function viewOnlyOf(
+  tx: TxClient,
+  login: PortalCaller,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const grants = await tx.documentShare.findMany({
+    where: {
+      businessId: login.businessId,
+      documentId: { in: [...ids] },
+      ...liveGrant(login.clientAccountId),
+    },
+    select: { documentId: true, canDownload: true },
+  });
+  const download = new Set(grants.filter((g) => g.canDownload).map((g) => g.documentId));
+  return new Set(grants.filter((g) => !download.has(g.documentId)).map((g) => g.documentId));
+}
 
 /**
  * The documents this login may see in a source; null when it may see none there. Never INTERNAL,
@@ -58,7 +99,21 @@ const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
 export function visible(login: PortalLogin, source: Source): Prisma.DocumentWhereInput | null {
   if (!login.clientId) return null;
   const theirs = { businessId: login.businessId, clientId: login.clientId, ...LIVE_DOCUMENT };
-  if (source === 'FIRM') return login.household ? { ...theirs, direction: 'FIRM_TO_CLIENT' } : null;
+  // R20: once this login has a grant on one of the firm's files, the grant decides: one live grant
+  // is enough, and a revoked or ended one hides the file. A household login with no grant on the
+  // file sees it as before; an AUTHORIZED login sees only the files granted to it.
+  if (source === 'FIRM') {
+    return {
+      ...theirs,
+      direction: 'FIRM_TO_CLIENT',
+      OR: [
+        ...(login.household
+          ? [{ documentShares: { none: { clientAccountId: login.clientAccountId } } }]
+          : []),
+        { documentShares: { some: liveGrant(login.clientAccountId) } },
+      ],
+    };
+  }
   return login.household
     ? { ...theirs, direction: 'CLIENT_TO_FIRM' }
     : { ...theirs, direction: 'CLIENT_TO_FIRM', uploadedByUserId: login.userId };
@@ -155,9 +210,14 @@ export class MyDocumentsService {
       );
       const last = page.at(-1);
       const next = rows.length > q.limit && last;
+      const viewOnly = await viewOnlyOf(
+        tx,
+        login,
+        page.filter((r) => r.direction === 'FIRM_TO_CLIENT').map((r) => r.id),
+      );
       return {
         result: {
-          items: page.map((r) => toMyDocument(r, people)),
+          items: page.map((r) => ({ ...toMyDocument(r, people), viewOnly: viewOnly.has(r.id) })),
           nextCursor: next ? (byName ? encodeNameCursor(last.id) : encodeCursor(last)) : null,
           years: years.flatMap((y) => (y.taxYear === null ? [] : [y.taxYear])),
         },
@@ -203,7 +263,12 @@ export class MyDocumentsService {
   async get(caller: PortalCaller, id: string): Promise<MyDocument> {
     const { row, doc } = await this.inFirm(caller.businessId, async (tx) => {
       const row = await this.find(tx, await portalLogin(tx, caller), id);
-      return { row, doc: toMyDocument(row, await peopleOf(tx, [row.uploadedByUserId])) };
+      const viewOnly =
+        row.direction === 'FIRM_TO_CLIENT' && (await viewOnlyOf(tx, caller, [row.id])).has(row.id);
+      return {
+        row,
+        doc: { ...toMyDocument(row, await peopleOf(tx, [row.uploadedByUserId])), viewOnly },
+      };
     });
     await this.audit.log(
       'document.viewed',
@@ -218,9 +283,14 @@ export class MyDocumentsService {
    * PORTAL_BLOCKED_TEXT for the document's source (never that it failed the malware scan).
    */
   async download(caller: PortalCaller, id: string, view = false): Promise<DownloadLink> {
-    const row = await this.inFirm(caller.businessId, async (tx) =>
-      this.find(tx, await portalLogin(tx, caller), id),
-    );
+    const row = await this.inFirm(caller.businessId, async (tx) => {
+      const row = await this.find(tx, await portalLogin(tx, caller), id);
+      // R20: a file granted with Download unticked opens to view, never to download.
+      if (!view && row.direction === 'FIRM_TO_CLIENT') {
+        if ((await viewOnlyOf(tx, caller, [row.id])).has(row.id)) throw viewOnlyRefusal();
+      }
+      return row;
+    });
     const blocked = PORTAL_BLOCKED_TEXT[sourceOf(row)];
     return this.uploads.downloadLink(
       row,

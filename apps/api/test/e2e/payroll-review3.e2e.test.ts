@@ -297,13 +297,14 @@ describe('F04: a saved pay period on the Payroll task', () => {
 });
 
 describe('F06: date boundaries', () => {
-  const from = '2027-01-01';
-  const to = '2027-01-31';
+  // Years ahead, so none of them is ever today or the next payday of the checks below.
+  const from = '2031-01-01';
+  const to = '2031-01-31';
   const dates = [
-    { n: 1, date: '2026-12-31' },
-    { n: 2, date: '2027-01-01' },
-    { n: 3, date: '2027-01-31' },
-    { n: 4, date: '2027-02-01' },
+    { n: 1, date: '2030-12-31' },
+    { n: 2, date: '2031-01-01' },
+    { n: 3, date: '2031-01-31' },
+    { n: 4, date: '2031-02-01' },
   ];
   const made: { n: number; pcId: string; runId: string }[] = [];
 

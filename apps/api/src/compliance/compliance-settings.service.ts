@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { Database, Prisma } from '@firmivra/db';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   ComplianceLog,
   ComplianceLogPage,
@@ -8,6 +8,8 @@ import type {
   UpdateComplianceSettingsRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { addDays, zonedInstant } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { memberNames } from '../workspaces/common.js';
@@ -16,10 +18,26 @@ import {
   loadSettings,
   memberRefOf,
   reachWhere,
+  reminderRows,
   txOf,
 } from './compliance.mappers.js';
-import { errors, inFirm, parseDay, addDays } from './compliance.shared.js';
+import { errors, inFirm, OPEN_STATUSES } from './compliance.shared.js';
 import { auditChanges } from '../audit/audit-changes.js';
+
+/** Deadlines written at once when the default reminders change. */
+const FOLLOW_BATCH = 500;
+
+const sameReminders = (
+  a: ComplianceSettings['defaultReminders'],
+  b: ComplianceSettings['defaultReminders'],
+) => {
+  const text = (list: typeof a) =>
+    list
+      .map((r) => `${r.daysBefore}:${r.inApp}:${[...r.channels].sort().join('+')}`)
+      .sort()
+      .join('|');
+  return text(a) === text(b);
+};
 
 /**
  * The firm's Compliance settings (the Settings button) and the compliance log (Frame 3, Logs):
@@ -52,15 +70,16 @@ export class ComplianceSettingsService {
         if (found !== ids.length) throw errors.templateNotFound();
       }
       const current = await loadSettings(tx, businessId);
+      const defaultReminders = (body.defaultReminders ?? current.defaultReminders).map((r) => ({
+        daysBefore: r.daysBefore,
+        inApp: r.inApp,
+        channels: r.channels,
+      }));
       const next = {
         dueSoonDays: body.dueSoonDays ?? current.dueSoonDays,
         atRiskDays: body.atRiskDays ?? current.atRiskDays,
         staleCalendarDays: body.staleCalendarDays ?? current.staleCalendarDays,
-        defaultReminders: (body.defaultReminders ?? current.defaultReminders).map((r) => ({
-          daysBefore: r.daysBefore,
-          inApp: r.inApp,
-          channels: r.channels,
-        })) as Prisma.InputJsonValue,
+        defaultReminders: defaultReminders as Prisma.InputJsonValue,
         sendPastDueNotice: body.sendPastDueNotice ?? current.sendPastDueNotice,
         escalateToManager: body.escalateToManager ?? current.escalateToManager,
         escalateAfterDays: body.escalateAfterDays ?? current.escalateAfterDays,
@@ -73,15 +92,49 @@ export class ComplianceSettingsService {
         create: { businessId, ...next },
         update: next,
       });
+      // D04: open deadlines that inherit the default follow it; the others keep their reminders.
+      const followed = sameReminders(current.defaultReminders, defaultReminders)
+        ? null
+        : await this.followDefault(tx, businessId, defaultReminders);
       await this.audit.logIn(
         tx,
         'compliance.settings.updated',
         { type: 'compliance_settings', id: businessId },
         // Audit Log Review 2, R03: each changed setting's old and new value.
-        auditChanges(current, next, { fields: Object.keys(body) }),
+        {
+          ...auditChanges(current, next, { fields: Object.keys(body) }),
+          ...(followed === null ? {} : { deadlinesFollowed: followed }),
+        },
       );
       return loadSettings(tx, businessId);
     });
+  }
+
+  /** Gives every open deadline that inherits the firm's default its new reminders. */
+  private async followDefault(
+    tx: TxClient,
+    businessId: string,
+    reminders: ComplianceSettings['defaultReminders'],
+  ): Promise<number> {
+    const following = await tx.complianceDeadline.findMany({
+      where: {
+        businessId,
+        remindersInherited: true,
+        archivedAt: null,
+        status: { in: [...OPEN_STATUSES] },
+      },
+      select: { id: true },
+    });
+    for (let at = 0; at < following.length; at += FOLLOW_BATCH) {
+      const ids = following.slice(at, at + FOLLOW_BATCH).map((d) => d.id);
+      await tx.complianceDeadlineReminder.deleteMany({
+        where: { businessId, deadlineId: { in: ids } },
+      });
+      await tx.complianceDeadlineReminder.createMany({
+        data: ids.flatMap((id) => reminderRows(businessId, id, reminders)),
+      });
+    }
+    return following.length;
   }
 
   async logs(
@@ -97,6 +150,8 @@ export class ComplianceSettingsService {
     const byId =
       !!term && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(term);
     const contains = { contains: term ?? '', mode: 'insensitive' as const };
+    // The days asked for are the firm's own, not UTC's.
+    const timeZone = await firmTimeZone(txOf(db), businessId);
     const where: Prisma.ComplianceLogWhereInput = {
       businessId,
       ...(q.kind ? { kind: q.kind } : {}),
@@ -124,8 +179,8 @@ export class ComplianceSettingsService {
       ...(q.from || q.to
         ? {
             createdAt: {
-              ...(q.from ? { gte: parseDay(q.from) } : {}),
-              ...(q.to ? { lt: addDays(parseDay(q.to), 1) } : {}),
+              ...(q.from ? { gte: new Date(zonedInstant(timeZone, q.from, 0)) } : {}),
+              ...(q.to ? { lt: new Date(zonedInstant(timeZone, addDays(q.to, 1), 0)) } : {}),
             },
           }
         : {}),

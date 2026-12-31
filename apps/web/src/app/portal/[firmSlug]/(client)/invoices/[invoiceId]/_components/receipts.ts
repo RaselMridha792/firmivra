@@ -33,7 +33,9 @@ export const pendingMethod = (p: Pick<MyInvoiceDetail['payments'][number], 'meth
   p.method === 'ACH' ? 'Bank transfer (ACH)' : p.method === 'CARD' ? 'Card' : 'Online payment';
 
 /** Every payment that has a receipt, newest first. A pending or failed card payment has none. */
-export function receiptsOf(invoice: MyInvoiceDetail): Receipt[] {
+export function receiptsOf(
+  invoice: Pick<MyInvoiceDetail, 'payments' | 'offlinePayments'>,
+): Receipt[] {
   const cards: Receipt[] = invoice.payments
     .filter((p) => p.status === 'SUCCEEDED' || p.status === 'REFUNDED')
     .map((p) => ({
@@ -70,5 +72,5 @@ export function receiptFor(invoice: MyInvoiceDetail, paymentId: string): Receipt
  * N1: the invoice is paid, so its page says "Already paid" with the receipt and never asks for
  * another payment.
  */
-export const alreadyPaid = (invoice: MyInvoiceDetail) =>
+export const alreadyPaid = (invoice: Pick<MyInvoiceDetail, 'status' | 'balanceDueCents'>) =>
   invoice.status === 'PAID' && invoice.balanceDueCents === 0;

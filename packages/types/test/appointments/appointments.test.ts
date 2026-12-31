@@ -73,8 +73,16 @@ describe('appointment schemas', () => {
     expect(CreateAppointmentTypeRequest.parse(type)).toMatchObject({
       locationKind: 'VIDEO',
       clientBookable: false,
-      cancelCutoffHours: 0,
+      rescheduleCutoffHours: 0,
+      rescheduleNoticeHours: 0,
     });
+    // R16: no one chosen unless sent; an id counts once, in any letter case.
+    expect(CreateAppointmentTypeRequest.parse(type).staffUserIds).toEqual([]);
+    const staffId = '0199b6a0-0000-7000-8000-0000000000f1';
+    expect(
+      UpdateAppointmentTypeRequest.parse({ staffUserIds: [staffId, staffId.toUpperCase()] }),
+    ).toEqual({ staffUserIds: [staffId] });
+    expect(UpdateAppointmentTypeRequest.safeParse({ staffUserIds: ['Sam'] }).success).toBe(false);
     expect(CreateAppointmentTypeRequest.safeParse({ ...type, durationMinutes: 20 }).success).toBe(
       false,
     );
@@ -224,9 +232,9 @@ describe('appointment schemas (R12 contract follow-ups)', () => {
     expect(slots('9999-12-01', '9999-12-02')).toBe(false);
   });
 
-  it('names CLIENT_ARCHIVED, BLOCK_LIMIT and, for now, CUTOFF_NOT_SUPPORTED', () => {
+  it('names CLIENT_ARCHIVED and BLOCK_LIMIT', () => {
     expect(AppointmentErrorCode.options).toEqual(
-      expect.arrayContaining(['CLIENT_ARCHIVED', 'CUTOFF_NOT_SUPPORTED', 'BLOCK_LIMIT']),
+      expect.arrayContaining(['CLIENT_ARCHIVED', 'BLOCK_LIMIT']),
     );
   });
 
@@ -335,12 +343,19 @@ describe('meeting methods of an appointment type (A1)', () => {
       durationMinutes: 30,
       locationKind: 'PHONE',
       methods: ['PHONE', 'VIDEO'],
-      cancelCutoffHours: 24,
+      rescheduleCutoffHours: 24,
     };
-    expect(BookableType.parse(read).methods).toEqual(['PHONE', 'VIDEO']);
+    expect(BookableType.parse({ ...read, serviceName: null }).methods).toEqual(['PHONE', 'VIDEO']);
     expect(
-      AppointmentType.parse({ ...read, clientBookable: true, sortOrder: 0, archivedAt: null })
-        .methods,
+      AppointmentType.parse({
+        ...read,
+        clientBookable: true,
+        serviceInactive: false,
+        staff: [],
+        rescheduleNoticeHours: 0,
+        sortOrder: 0,
+        archivedAt: null,
+      }).methods,
     ).toEqual(['PHONE', 'VIDEO']);
     const book = { typeId, startsAt: at };
     expect(BookMyAppointmentRequest.parse(book)).toEqual(book);

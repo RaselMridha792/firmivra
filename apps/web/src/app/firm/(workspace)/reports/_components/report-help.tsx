@@ -44,11 +44,11 @@ const HELP = {
   },
   library: {
     topic: 'Saved reports and sharing',
-    text: 'Save Changes keeps the same report for everyone it is shared with; Save As makes a copy that is yours. Only its owner, an Owner or an Admin changes or archives a report. Archived ones can be restored.',
+    text: 'Save Changes keeps the same report for everyone it is shared with; Save As makes a copy that is yours. Only its owner, an Owner or an Admin changes or archives a report. Archived ones can be restored. Version History shows earlier definitions and can put one back.',
   },
   schedules: {
     topic: 'Scheduled reports',
-    text: 'A schedule makes the report on its days at its time, in your firm’s time zone, and sends it only to members of your firm. Pause stops it without deleting it.',
+    text: 'A schedule makes the report on its days at its time, in your firm’s time zone, and sends it only to members of your firm. Owners and Admins can also choose a custom interval, such as every two weeks, counted from its first date. Pause stops it without deleting it. Run History shows what was made and sent, and cancels the next run only.',
   },
   insights: {
     topic: 'Insights',

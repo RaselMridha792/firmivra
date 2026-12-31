@@ -21,6 +21,7 @@ import { type EmailSendLog, trackedTransport } from './email-sends.js';
 import { PreferenceSource } from './preferences.js';
 import { NotifyTemplateError, render } from './templates.js';
 import {
+  EMAIL_TAG,
   type EmailTransport,
   SesEmailTransport,
   type SmsTransport,
@@ -138,7 +139,7 @@ export class SendingNotifyService implements NotifyService {
     }
     if (await this.skipped(message, channel, fail)) {
       this.logger.log(`${what} not sent: the recipient turned this off`);
-      return;
+      return { providerMessageId: null, skipped: 'PREFERENCE_OFF' };
     }
     const rendered = render(template, message.data, branding, {
       canReply: replyTo !== null,
@@ -150,7 +151,7 @@ export class SendingNotifyService implements NotifyService {
         const email = this.deps.email;
         if (!email) {
           this.logger.log(`${what} written to the log only (EMAIL_MODE=log)`);
-          return;
+          return { providerMessageId: null, skipped: 'LOG_ONLY' };
         }
         // Firm emails carry the firm's name (as the email shows it); Firmivra's own carry
         // EMAIL_FROM's name.
@@ -163,6 +164,15 @@ export class SendingNotifyService implements NotifyService {
           text: rendered.text,
           html: rendered.html,
           ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          // R01: a firm's outbox email names its row, for the delivered and bounced events.
+          ...(message.businessId && message.deliveryId
+            ? {
+                tags: [
+                  { name: EMAIL_TAG.business, value: message.businessId },
+                  { name: EMAIL_TAG.delivery, value: message.deliveryId },
+                ],
+              }
+            : {}),
         });
         this.logger.log(`${what} sent`);
         return { providerMessageId: providerMessageId || null };

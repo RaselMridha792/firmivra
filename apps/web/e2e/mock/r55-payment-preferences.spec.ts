@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 
 // R55, Octavia's Invoices & Payments review of Oct 27, IP-F13: Settings > Payments shows Invoice
 // Defaults, Reminders & Automations and Taxes & Fees, every option off until the firm turns it
-// on; Save Changes validates, Cancel restores, Reset to Default asks first. Mock mode, as Owner.
+// on, but Automatic receipts (Client Portal Review 3 R10); Save Changes validates, Cancel restores,
+// Reset to Default asks first. Mock mode, as Owner.
 const SHOTS = process.env['INVOICE_SHOTS'];
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 
@@ -14,9 +15,10 @@ test('the billing sections save, validate, cancel and reset with a confirmation'
   for (const title of ['Invoice Defaults', 'Reminders & Automations', 'Taxes & Fees']) {
     await expect(page.getByRole('heading', { name: title })).toBeVisible();
   }
-  for (const name of ['Payment reminders', 'Automatic receipts', 'Tipping']) {
+  for (const name of ['Payment reminders', 'Tipping']) {
     await expect(page.getByRole('switch', { name })).not.toBeChecked();
   }
+  await expect(page.getByRole('switch', { name: 'Automatic receipts' })).toBeChecked();
   await expect(page.getByText('No taxes yet. Add the rates your firm charges.')).toBeVisible();
   // The billing sections' own buttons (Accepted Client Payments above has its own, PAY-3).
   const actions = page.getByTestId('billing-actions');
@@ -31,7 +33,7 @@ test('the billing sections save, validate, cancel and reset with a confirmation'
   await page.getByLabel('Invoice number prefix').fill('LVP-');
   await save.click();
   await expect(page.getByRole('status').filter({ hasText: 'Changes saved.' })).toBeVisible();
-  await expect(page.getByRole('switch', { name: 'Automatic receipts' })).toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Automatic receipts' })).not.toBeChecked();
 
   // Cancel restores the saved values.
   await page.getByRole('switch', { name: 'Tipping' }).click();
@@ -55,7 +57,7 @@ test('the billing sections save, validate, cancel and reset with a confirmation'
   const dialog = page.getByRole('dialog', { name: 'Reset billing settings to default?' });
   await expect(dialog).toContainText('Your tax rates and templates stay.');
   await dialog.getByRole('button', { name: 'Reset' }).click();
-  await expect(page.getByRole('switch', { name: 'Automatic receipts' })).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Automatic receipts' })).toBeChecked();
   await expect(page.getByLabel('Invoice number prefix')).toHaveValue('INV-');
 });
 

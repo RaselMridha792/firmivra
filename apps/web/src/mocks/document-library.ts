@@ -933,6 +933,37 @@ export function createDocumentLibraryMock(options: {
       record(id, 'SHARE_CHANGED', `Access of ${g.recipient.name} changed`);
       return structuredClone(g);
     },
+    // Clients Review 3 R13, as the API: the share email again to the client's main login.
+    resendShare: async (id, sid) => {
+      await mockDelay();
+      const d = await libraryDoc(id);
+      const g = shareOf(id, sid);
+      if (g.recipient.kind !== 'CLIENT')
+        throw new ApiRequestError(
+          409,
+          'INVALID_STATUS',
+          "Only a client's access has a share email",
+        );
+      if (g.expiresAt && new Date(g.expiresAt).getTime() <= Date.now())
+        throw new ApiRequestError(409, 'INVALID_STATUS', 'This access has expired');
+      if (d.scanStatus !== 'CLEAN')
+        throw new ApiRequestError(409, 'FILE_NOT_READY', 'The file is not ready');
+      const main = loginsOf(d.client.id).find((l) => l.primary);
+      record(
+        id,
+        'SHARE_RESENT',
+        main ? 'Share email sent again' : 'Share email not sent again (failed)',
+      );
+      return {
+        shareId: g.id,
+        status: main ? ('SENT' as const) : ('FAILED' as const),
+        to: main?.email ?? null,
+        reason: main
+          ? null
+          : 'No email was sent: this client has no active main portal login. Invite them to the portal first.',
+        at: new Date().toISOString(),
+      };
+    },
     revokeShare: async (id, sid) => {
       await mockDelay();
       const g = shareOf(id, sid);

@@ -13,7 +13,6 @@ import {
   COMM_ERRORS,
   COMM_KEY,
   channelOf,
-  dateTimeText,
   EXCLUSION_REASON,
   MISSING_CHANNEL,
   plain,
@@ -144,7 +143,7 @@ export function ReviewDialog({
                 <>
                   <dt className="text-muted">When</dt>
                   <dd className="text-heading">
-                    {scheduledFor ? dateTimeText(scheduledFor) : 'Immediately'}
+                    {scheduledFor ? zonedText(scheduledFor, detail.timezone) : 'Immediately'}
                   </dd>
                 </>
               )}
