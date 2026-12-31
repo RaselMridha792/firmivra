@@ -14,7 +14,13 @@ import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { liveAnnouncement, Notifier } from '../notifications/notifier.js';
 import { fill } from '../templates/merge-fields.js';
-import { e164, type Person } from './communications-audience.service.js';
+import {
+  CommunicationAudienceService,
+  e164,
+  FAILURE_CODE,
+  keyOf,
+  type Person,
+} from './communications-audience.service.js';
 import {
   CommunicationProviders,
   type DeliveryMessage,
@@ -104,6 +110,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly campaigns: CommunicationsService,
+    private readonly audiences: CommunicationAudienceService,
     private readonly providers: CommunicationProviders,
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
@@ -359,14 +366,15 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
    * R3-R05: a live announcement's clients without a portal login get it by email, through
    * Firmivra Mail (held on a test site like any campaign email). Each email carries a new no-login
    * unsubscribe link (only its hash is stored, 30 days); it stops announcement emails only. None
-   * while the firm's announcements are off; they wait, queued, until it turns them on again.
+   * while the firm's announcements are off; they wait, queued, until it turns them on again. As
+   * they can wait, each client's opt-outs and address are checked again right before the send.
    */
   private async announcementEmails(businessId: string, now: Date): Promise<number> {
     const adapter = this.providers.get(FIRMIVRA_MAIL);
     const prepared = await this.inFirm(businessId, async (tx) => {
       const policy = await announcementSettingsIn(tx, businessId);
       if (!policy.enabled) return null;
-      const queued = await tx.communicationRecipient.findMany({
+      const waiting = await tx.communicationRecipient.findMany({
         where: {
           businessId,
           status: 'QUEUED',
@@ -382,6 +390,28 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
           },
         },
       });
+      const personOf = (r: (typeof waiting)[number]): Person => ({
+        kind: 'CLIENT',
+        id: r.clientId as string,
+        name: r.client?.displayName ?? '',
+        email: r.client?.email ?? null,
+        phone: r.client?.phone ?? null,
+      });
+      const { reasons } = await this.audiences.announcementReach(
+        { tx, businessId },
+        waiting.map(personOf),
+      );
+      const queued: ((typeof waiting)[number] & { person: Person })[] = [];
+      for (const r of waiting) {
+        const person = personOf(r);
+        const reason = reasons.get(keyOf(person));
+        if (!reason) queued.push({ ...r, person });
+        else
+          await tx.communicationRecipient.updateMany({
+            where: { businessId, id: r.id, status: 'QUEUED' },
+            data: { status: 'NOT_SENT', failureCode: FAILURE_CODE[reason] },
+          });
+      }
       if (!queued.length) return null;
       const [business, custom] = await Promise.all([
         tx.business.findUnique({ where: { id: businessId }, select: { name: true, slug: true } }),
@@ -424,7 +454,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
     }[] = [];
     for (const r of queued) {
       const base = { id: r.id, communicationId: r.communicationId };
-      const to = r.client?.email ?? null;
+      const to = r.person.email;
       if (!adapter) {
         outcomes.push({ ...base, ok: false, code: 'provider_error' });
         continue;
@@ -433,14 +463,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
         outcomes.push({ ...base, ok: false, code: 'missing_address' });
         continue;
       }
-      const p: Person = {
-        kind: 'CLIENT',
-        id: r.clientId as string,
-        name: r.client?.displayName ?? '',
-        email: to,
-        phone: r.client?.phone ?? null,
-      };
-      const values = this.campaigns.valuesFor(p, firmName, custom);
+      const values = this.campaigns.valuesFor(r.person, firmName, custom);
       const c = r.communication;
       const link = announcementUnsubscribeUrl(
         this.env.PORTAL_BASE_URL,
