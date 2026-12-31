@@ -1208,6 +1208,8 @@ export const AutomationErrorCode = z.enum([
   'INVALID_DEFINITION',
   /** 409: a re-run needs the confirmation that the rule changed, or the run has nothing to retry. */
   'RERUN_NOT_ALLOWED',
+  /** 409: the firm's automations are paused, so nothing is run again by hand either. */
+  'AUTOMATIONS_PAUSED',
   /** 409: a connection the action needs is not active; retries are paused. */
   'INTEGRATION_INACTIVE',
   /** 409: a person is not an active member of the firm. */

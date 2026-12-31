@@ -41,7 +41,7 @@ import {
 } from './catalog.js';
 import { mayAct } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
-import { fill, matches, viewOf } from './logic.js';
+import { fill, matches, ON_DATE, viewOf } from './logic.js';
 import {
   type Candidate,
   type Timing,
@@ -50,6 +50,7 @@ import {
   missedSince,
   providerEventFilterOf,
 } from './matching.js';
+import { DATE_CHECKED, dateChecked, dayOver, duringPause, pausesOf } from './rule-activity.js';
 
 type Action = {
   id: string;
@@ -80,6 +81,8 @@ const short = (s: string) => s.slice(0, 280);
 const addDays = (d: string, n: number) =>
   new Date(Date.parse(`${d}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 
+/** #81 (Dec 29): the code of a run skipped because it came due while its rule was paused. */
+const RULE_PAUSED = 'RULE_PAUSED';
 /** Automations Review 3 R11: due longer ago than three 5-minute scans is a missed run. */
 const MISSED_AFTER_MS = 15 * 60_000;
 type MissedPolicy = 'RUN_ONCE' | 'SKIP' | 'REPLAY_WINDOW';
@@ -332,6 +335,15 @@ export class AutomationEngine {
               businessCalendarLookbackStart(now, ctx.timezone),
             )
           : undefined;
+      const timing = { timing: v.timing, offsetValue: v.offsetValue, offsetUnit: v.offsetUnit };
+      // #81 (Dec 29): a date rule acts on who matches on its day. Once a scan has looked at the
+      // day, nothing more is found after it; when none did (the scheduler was down), one later
+      // scan catches up.
+      const dayEnd = dayOver(view.trigger.onDate, ctx.today, ctx.timezone);
+      if (dayEnd !== null && (await dateChecked(tx, businessId, ruleId, v.id))) return [];
+      const matchDay = dayEnd !== null ? view.trigger.onDate! : ctx.today;
+      // #81 (Dec 29): what happened while the rule was paused is never acted on after it.
+      const pauses = await pausesOf(tx, businessId, [ruleId]);
       // A page whose matching occurrences all have runs already ends the newest-first read.
       const handledPage = async (page: Candidate[]): Promise<boolean> => {
         const pageKeys = [
@@ -345,7 +357,7 @@ export class AutomationEngine {
                     ...condition,
                     value: condition.value ?? undefined,
                   })),
-                  ctx.today,
+                  matchDay,
                 ),
               )
               .map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`),
@@ -372,35 +384,32 @@ export class AutomationEngine {
               v.matchMode,
             )
           : undefined;
-      const found = await loadCandidates(
-        tx,
-        v.triggerEvent,
-        { timing: v.timing, offsetValue: v.offsetValue, offsetUnit: v.offsetUnit },
-        {
-          businessId,
-          now,
-          today: ctx.today,
-          timezone: ctx.timezone,
-          since: v.createdAt,
-          ...(calendar ? { calendar } : {}),
-          ...(view.trigger.source ? { source: view.trigger.source } : {}),
-          ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
-          stopAuditPageIfHandled: handledPage,
-          // Automations Review 3 R03: provider events are read newest first within a hard cap;
-          // positive Connection and Event type conditions narrow the read itself.
-          ...(v.triggerEvent === PROVIDER_EVENT ? { stopProviderPageIfHandled: handledPage } : {}),
-          ...(providerFilter ? { providerEventFilter: providerFilter } : {}),
-        },
+      const found = await loadCandidates(tx, v.triggerEvent, timing, {
+        businessId,
+        now,
+        today: ctx.today,
+        timezone: ctx.timezone,
+        since: v.createdAt,
+        ...(calendar ? { calendar } : {}),
+        ...(view.trigger.source ? { source: view.trigger.source } : {}),
+        ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
+        stopAuditPageIfHandled: handledPage,
+        // Automations Review 3 R03: provider events are read newest first within a hard cap;
+        // positive Connection and Event type conditions narrow the read itself.
+        ...(v.triggerEvent === PROVIDER_EVENT ? { stopProviderPageIfHandled: handledPage } : {}),
+        ...(providerFilter ? { providerEventFilter: providerFilter } : {}),
+      });
+      const hit = found.filter(
+        (c) =>
+          !duringPause(pauses.get(ruleId), v.triggerEvent, timing, c, ctx.timezone, calendar) &&
+          matches(
+            c.fields,
+            v.matchMode,
+            view.conditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+            matchDay,
+          ),
       );
-      const hit = found.filter((c) =>
-        matches(
-          c.fields,
-          v.matchMode,
-          view.conditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
-          ctx.today,
-        ),
-      );
-      if (hit.length === 0) return [];
+      if (hit.length === 0 && !view.trigger.onDate) return [];
       const threshold = view.settings.safetyThreshold ?? ctx.settings.safetyThreshold;
       // A rule that would act on more records than its threshold does nothing and says so.
       const keys = hit.map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`);
@@ -426,6 +435,20 @@ export class AutomationEngine {
         );
         return [];
       }
+      // Not after a safety stop: that scan acted on nobody.
+      if (
+        view.trigger.onDate &&
+        view.trigger.onDate <= ctx.today &&
+        view.trigger.onDate >= zonedDate(ctx.timezone, v.createdAt.getTime()) &&
+        !(await dateChecked(tx, businessId, ruleId, v.id))
+      )
+        await this.audit.logIn(
+          tx,
+          DATE_CHECKED,
+          { type: 'automation_rule', id: ruleId },
+          { ruleId, versionId: v.id, day: view.trigger.onDate, matching: fresh.length },
+        );
+      if (fresh.length === 0) return [];
       const window = view.settings.preventDuplicatesDays;
       const recent = window
         ? new Set(
@@ -451,7 +474,6 @@ export class AutomationEngine {
         policy: view.settings.missedRunPolicy ?? ctx.settings.missedRunPolicy,
         days: view.settings.missedRunWindowDays ?? ctx.settings.missedRunWindowDays,
       };
-      const timing = { timing: v.timing, offsetValue: v.offsetValue, offsetUnit: v.offsetUnit };
       // Automations Review 3 R12: other live rules on the same event and timing that set the same
       // client field to something else (Conflicting rules, in Automation Settings).
       const rivals = await this.rivalsOf(tx, businessId, rule.id, v, view.actions, {
@@ -520,6 +542,22 @@ export class AutomationEngine {
           await this.skippedRun(tx, businessId, rule.id, v, c, now, window);
           continue;
         }
+        // #81: found after the day was over, and changed since: whether it matched on the day is
+        // no longer known, so it is not acted on.
+        if (dayEnd !== null && c.changedAt && c.changedAt.getTime() >= dayEnd) {
+          result.skipped += 1;
+          await this.skipWith(
+            tx,
+            businessId,
+            rule.id,
+            v,
+            c,
+            now,
+            'MISSED_RUN',
+            `This client changed after ${matchDay}, and automations were not running on that day, so it is not known whether they matched then.`,
+          );
+          continue;
+        }
         // Missed: it came due while this version was live, and more than three scans ago (the
         // first moment a running scheduler would have found it, never a record that only now
         // became due: missedSince).
@@ -568,12 +606,16 @@ export class AutomationEngine {
               (action) => moments.get(action.id) === r.moment && actionsConflict(action, r),
             );
           if (!matchesRule) return false;
+          if (duringPause(r.pauses, v.triggerEvent, timing, c, ctx.timezone, calendar))
+            return false;
 
           const sourceEventKey = `${v.triggerEvent}:${c.recordId}:${c.occurrence}`;
           const previous = rivalOccurrenceRuns.get(`${r.id}:${sourceEventKey}`);
           const previousDidNotRun =
             previous?.status === 'SKIPPED' &&
-            ['DUPLICATE_WINDOW', 'MISSED_RUN', 'RULE_CONFLICT'].includes(previous.errorCode ?? '');
+            ['DUPLICATE_WINDOW', 'MISSED_RUN', 'RULE_CONFLICT', RULE_PAUSED].includes(
+              previous.errorCode ?? '',
+            );
           // A prior RULE_CONFLICT skip still proves a clash under Skip both: its rival must also
           // skip. Under precedence policies, only a rule that actually ran wins over its rival.
           if (previous) {
@@ -694,6 +736,11 @@ export class AutomationEngine {
       },
       include: { currentVersion: true },
     });
+    const pauses = await pausesOf(
+      tx,
+      businessId,
+      others.map((o) => o.id),
+    );
     return others.flatMap((o) => {
       const ov = o.currentVersion;
       if (
@@ -723,6 +770,7 @@ export class AutomationEngine {
             matchMode: ov.matchMode,
             conditions: view.conditions,
             versionCreatedAt: ov.createdAt,
+            pauses: pauses.get(o.id),
             preventDuplicatesDays: view.settings.preventDuplicatesDays,
             missedPolicy: view.settings.missedRunPolicy ?? missedDefaults.policy,
             missedRunWindowDays: view.settings.missedRunWindowDays ?? missedDefaults.days,
@@ -730,6 +778,69 @@ export class AutomationEngine {
         ];
       });
     });
+  }
+
+  /**
+   * #81 (Dec 29): a paused rule is resumed. Everything it would act on at this moment came due
+   * before it, so each is kept as a Skipped run that says why, and the rule acts only on what
+   * comes after. A date rule resumed on its own day still acts on that day. In the caller's
+   * transaction, before the rule is active again.
+   */
+  async skipBacklog(tx: TxClient, businessId: string, ruleId: string, now: Date): Promise<number> {
+    const ctx = await this.system(tx, businessId);
+    const rule = await tx.automationRule.findFirst({
+      where: { businessId, id: ruleId },
+      select: { currentVersion: true },
+    });
+    const v = rule?.currentVersion;
+    if (!v || v.triggerEvent === ON_DATE) return 0;
+    const view = viewOf(v);
+    const calendar =
+      v.offsetUnit === 'BUSINESS_DAY'
+        ? await this.read.businessCalendar(
+            tx,
+            businessId,
+            ctx.timezone,
+            businessCalendarLookbackStart(now, ctx.timezone),
+          )
+        : undefined;
+    const found = await loadCandidates(
+      tx,
+      v.triggerEvent,
+      { timing: v.timing, offsetValue: v.offsetValue, offsetUnit: v.offsetUnit },
+      {
+        businessId,
+        now,
+        today: ctx.today,
+        timezone: ctx.timezone,
+        since: v.createdAt,
+        ...(calendar ? { calendar } : {}),
+        ...(view.trigger.source ? { source: view.trigger.source } : {}),
+      },
+    );
+    const conditions = view.conditions.map((c) => ({ ...c, value: c.value ?? undefined }));
+    const { count } = await tx.automationRun.createMany({
+      data: found
+        .filter((c) => matches(c.fields, v.matchMode, conditions, ctx.today))
+        .map((c) => ({
+          businessId,
+          ruleId,
+          ruleVersionId: v.id,
+          sourceModule: v.triggerModule,
+          sourceEventKey: `${v.triggerEvent}:${c.recordId}:${c.occurrence}`,
+          clientId: c.clientId,
+          recordKind: c.recordKind,
+          recordId: c.recordId,
+          correlationId: randomUUID(),
+          status: 'SKIPPED' as const,
+          finishedAt: now,
+          errorCode: RULE_PAUSED,
+          message: 'This came due before the rule was resumed, so the rule did not act on it.',
+        })),
+      // What it already ran for keeps its run.
+      skipDuplicates: true,
+    });
+    return count;
   }
 
   /** Automations Review 3 R11, R12: a Skipped run for this occurrence, saying why. */

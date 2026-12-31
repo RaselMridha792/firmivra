@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ApiRequestError,
   type ClientLink,
   type ClientRecord,
   type AutomationCustomFieldDefinition,
@@ -23,6 +24,7 @@ import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { TextArea } from '../../../../setup/_components/fields';
 import { CLIENT_ERRORS, CLIENTS, formatPhone } from '../../_components/client-parts';
 import { DuplicatePhoneDialog, duplicateOf } from '../../_components/duplicate-phone';
+import { useZipCity, ZipCityNotice } from '../../_components/zip-city';
 import { useClientRecord } from './use-client-record';
 
 const CONTACT_FIELDS = ['displayName', 'email', 'phone'] as const;
@@ -188,6 +190,9 @@ function bodies(client: ClientRecord, values: Values) {
   return { contact: changed(CONTACT_FIELDS), profile };
 }
 
+/** What a Save sends: the changed fields, and (R03) whether the user kept the address's city. */
+type Saving = ReturnType<typeof bodies> & { confirmCity?: boolean };
+
 /**
  * Edit the client's contact details and profile. Checked with the contract's schemas before
  * anything is sent, and (Octavia's E5) with the same required fields as Add New Client: email,
@@ -234,27 +239,50 @@ export function EditClient({
   // Clients Review 2: a phone another client has asks first (Possible duplicate client).
   const [duplicate, setDuplicate] = useState<{
     details: DuplicatePhoneDetails;
-    saving: ReturnType<typeof bodies>;
+    saving: Saving;
   } | null>(null);
   const save = useApiMutation(
     async ({
       contact,
       profile,
       allowDuplicatePhone,
-    }: ReturnType<typeof bodies> & { allowDuplicatePhone?: boolean }) => {
+      confirmCity,
+    }: Saving & { allowDuplicatePhone?: boolean }) => {
       if (Object.keys(contact).length) {
         await api.clients.update(client.id, {
           ...contact,
           ...(allowDuplicatePhone ? { allowDuplicatePhone: true } : {}),
         });
       }
-      if (Object.keys(profile).length) await api.clients.updateProfile(client.id, profile);
+      if (Object.keys(profile).length) {
+        // R03: a city the user kept for this ZIP goes with the address change.
+        await api.clients.updateProfile(
+          client.id,
+          confirmCity && profile.address
+            ? { ...profile, address: { ...profile.address, confirmCity: true } }
+            : profile,
+        );
+      }
     },
     { invalidate: CLIENTS },
   );
   const business = client.accountType === 'BUSINESS';
-  // Clients Review 2 (G10): a ZIP that doesn't match the state warns, never blocks.
-  const zipWarning = zipStateWarning(form.watch('postalCode') ?? '', form.watch('state') ?? '');
+  // Clients Review 3 R03: a ZIP of another state, or one no US ZIP has, is said while typing and
+  // refused on Save (clientFormIssues), here, in the unsaved-changes dialog and on the server.
+  const zipWarning = form.formState.errors.postalCode
+    ? undefined
+    : zipStateWarning(form.watch('postalCode') ?? '', form.watch('state') ?? '');
+  // R03 (city, Dec 26): only when this edit changes the address, so an address saved before the
+  // ZIP code list doesn't hold up an unrelated change; the server checks it the same way.
+  const saved = initial(client);
+  const addressChanged = ADDRESS_FIELDS.some((k) => (form.watch(k) ?? '') !== saved[k]);
+  const zipCity = useZipCity(
+    form.watch('postalCode') ?? '',
+    form.watch('state') ?? '',
+    form.watch('city') ?? '',
+    addressChanged,
+  );
+  const cityAsked = Boolean(zipCity.warning) && !zipCity.confirmed;
   const field = (name: keyof Values) => ({
     error: form.formState.errors[name]?.message,
     ...form.register(name),
@@ -262,6 +290,7 @@ export function EditClient({
 
   const submit = form.handleSubmit((values) => {
     const { contact, profile: baseProfile } = bodies(client, values);
+    const changedAddress = ADDRESS_FIELDS.some((k) => values[k] !== saved[k]);
     const invalidNumber = customFieldDefinitions.find(
       (definition) =>
         !definition.archivedAt &&
@@ -291,6 +320,8 @@ export function EditClient({
           state: values.state,
           postalCode: values.postalCode,
           country: client.profile.address.country,
+          confirmCity: zipCity.confirmed,
+          unchanged: !changedAddress,
         },
         responsibleParty: { name: values.rpName, email: values.rpEmail, phone: values.rpPhone },
       },
@@ -310,22 +341,28 @@ export function EditClient({
     }
     if (!valid) return;
     if (!checks.some(Boolean)) return setOpen(false);
+    const confirmCity = zipCity.confirmed;
     save.mutate(
-      { contact, profile },
+      { contact, profile, confirmCity },
       {
         onSuccess: () => setOpen(false),
         onError: (error) => {
           const details = duplicateOf(error);
-          if (details) setDuplicate({ details, saving: { contact, profile } });
+          if (details) setDuplicate({ details, saving: { contact, profile, confirmCity } });
+          // R03: the server's own check (say the ZIP code list didn't load here) names the field.
+          else if (error instanceof ApiRequestError) {
+            for (const d of error.details ?? []) {
+              form.setError(fieldOf(d.path.split('.')), { message: d.message });
+            }
+          }
         },
       },
     );
   });
   const saveAnyway = () => {
     if (!duplicate) return;
-    const { contact, profile } = duplicate.saving;
     save.mutate(
-      { contact, profile, allowDuplicatePhone: true },
+      { ...duplicate.saving, allowDuplicatePhone: true },
       {
         onSuccess: () => {
           setDuplicate(null);
@@ -528,18 +565,32 @@ export function EditClient({
             </legend>
             <Input label="Street address *" {...field('line1')} />
             <Input label="Apt, suite (optional)" {...field('line2')} />
-            <Input label="City *" {...field('city')} />
+            <Input
+              label="City *"
+              {...field('city')}
+              // R03: the notice below asks about the city; one message, not two.
+              error={cityAsked ? undefined : form.formState.errors.city?.message}
+            />
             <Input label="State *" placeholder="GA" {...field('state')} />
             <Input label="ZIP code *" inputMode="numeric" {...field('postalCode')} />
             {zipWarning ? (
               <p
                 role="status"
                 data-testid="zip-warning"
-                className="text-sm text-warning sm:col-span-2"
+                className="text-sm text-danger sm:col-span-2"
               >
                 {zipWarning}
               </p>
             ) : null}
+            <ZipCityNotice
+              check={zipCity}
+              city={form.watch('city') ?? ''}
+              onUse={(listed) => {
+                form.setValue('city', listed, { shouldDirty: true });
+                form.clearErrors('city');
+              }}
+              onKeep={() => form.clearErrors('city')}
+            />
           </fieldset>
           {business ? (
             <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="responsible-party-fields">
@@ -614,6 +665,8 @@ export function EditClient({
           {save.error && !duplicateOf(save.error) ? (
             <p role="alert" className="text-sm text-danger">
               {errorMessage(save.error, CLIENT_ERRORS)}
+              {/* Clients Review 3 R20: the draft stays; saving again is safe (the same values). */}{' '}
+              Your changes are still here; Save changes tries again.
             </p>
           ) : null}
           {duplicate ? (

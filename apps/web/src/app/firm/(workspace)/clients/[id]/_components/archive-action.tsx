@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { ArchiveBillingNote } from '../../_components/archive-billing-note';
 import { CLIENT_ERRORS, CLIENTS } from '../../_components/client-parts';
 
 /**
@@ -48,10 +49,21 @@ export function ArchiveAction({ client }: { client: ClientRecord }) {
         title={`Archive ${client.displayName}?`}
         onClose={() => setConfirming(false)}
       >
-        <p className="text-sm text-muted">
+        <p className="text-sm text-muted" data-testid="archive-effects">
           The client leaves your active list and their record can&apos;t be changed until you
-          restore it. Nothing is deleted.
+          restore it. Nothing is deleted: their services, files and contact choices stay as they
+          are.
         </p>
+        <p className="mt-2 text-sm text-muted">
+          Until you restore them, no service, message or invoice can be added for them, automations
+          send them nothing, and they can&apos;t upload files in the client portal. Restore brings
+          them back with the status they had.
+        </p>
+        {/* Clients Review 3 R17 (the lead's Dec 27 answer): archiving keeps the portal sign-in. */}
+        <p className="mt-2 text-sm text-muted" data-testid="archive-portal">
+          They can still sign in to the client portal and see their own files.
+        </p>
+        {confirming ? <ArchiveBillingNote clientIds={[client.id]} /> : null}
         {archive.error ? (
           <p role="alert" className="mt-3 text-sm text-danger">
             {errorMessage(archive.error, CLIENT_ERRORS)}

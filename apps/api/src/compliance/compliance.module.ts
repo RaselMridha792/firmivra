@@ -11,6 +11,7 @@ import { ClientComplianceController, ComplianceController } from './compliance.c
 import { ComplianceFiscalYearService } from './compliance-fiscal-year.service.js';
 import { MyFiscalYearController } from './compliance-portal.controller.js';
 import { ComplianceReminderNowService } from './compliance-reminder-now.service.js';
+import { ComplianceReminderJob } from './compliance-reminder.job.js';
 import {
   ClientSchedulesController,
   DeadlineSchedulesController,
@@ -42,11 +43,12 @@ import { NotificationsModule } from '../notifications/notifications.controller.j
     ComplianceFiscalYearService,
     ComplianceSchedulesService,
     ComplianceReminderNowService,
+    ComplianceReminderJob,
   ],
   // Automations' Create deadline (R55, the lead's one-off exception): Compliance's own create.
   exports: [ComplianceDeadlineActionsService],
   // Compliance Review 3, part 2: due dates, the header, the At Risk queue and change previews.
-  // NotificationsModule: the Notifier, for Send Reminder Now.
+  // NotificationsModule: the Notifier, for the reminders sent by hand and on schedule.
   imports: [ComplianceInsightsModule, NotificationsModule],
 })
 export class ComplianceModule {}

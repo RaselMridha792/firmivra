@@ -2251,6 +2251,8 @@ export function createAutomationsMock({
         const input = parseInput(RerunAutomationRequest, body);
         const r = runs.find((x) => x.id === runId);
         if (!r) throw fail(404, 'NOT_FOUND', 'That run was not found.');
+        if (settings.pausedAt)
+          throw fail(409, 'AUTOMATIONS_PAUSED', 'The firm’s automations are paused.');
         if (!r.canRerun) throw fail(409, 'RERUN_NOT_ALLOWED', 'Only a failed run can be re-run.');
         const current = rules.find((x) => x.detail.id === r.rule.id);
         if (

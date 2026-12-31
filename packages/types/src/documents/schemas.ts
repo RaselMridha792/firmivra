@@ -493,6 +493,12 @@ export const MyDocument = z.object({
    * replacement), and the request it answers. The API sends them; optional for older readers.
    */
   version: z.number().int().positive().optional(),
+  /**
+   * Clients Review 3 R20: the firm shared this file with this login to view only (Download
+   * unticked on every live grant): it opens to view, and a download is refused (403 VIEW_ONLY).
+   * Optional for older readers.
+   */
+  viewOnly: z.boolean().optional(),
   request: z.object({ id: z.uuid(), title: z.string() }).nullable().optional(),
   /** R09: the return the client uploaded it for. Optional for older readers. */
   taxReturn: ReturnRef.nullable().optional(),
@@ -711,6 +717,8 @@ export const DocumentErrorCode = z.enum([
    * `PORTAL_BLOCKED_TEXT[source]`.
    */
   'FILE_BLOCKED',
+  // Clients Review 3 R20: the firm shared the file to view only.
+  'VIEW_ONLY',
 ]);
 export type DocumentErrorCode = z.infer<typeof DocumentErrorCode>;
 
@@ -740,4 +748,5 @@ export const DOCUMENT_ERRORS = {
   UPLOAD_FAILED: 'The upload did not go through. Check your connection and try again.',
   SCAN_PENDING: 'This file is still being checked. Try again in a moment.',
   FILE_BLOCKED: "This file couldn't be checked, so it can't be downloaded.",
+  VIEW_ONLY: 'Your firm shared this file to view only, so it can’t be downloaded.',
 } as const satisfies Record<DocumentErrorCode, string>;
