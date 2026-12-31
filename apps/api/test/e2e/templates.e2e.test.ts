@@ -31,6 +31,9 @@ import {
   OkResponse,
   RenderedTemplate,
   StarterTemplatesStatus,
+  TEMPLATE_BODY_MAX_CHARS,
+  TEMPLATE_IMPORT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_CHARS,
   TemplateAttachment,
   TemplateBranding,
   TemplateCategory,
@@ -2764,5 +2767,99 @@ describe('R3-R10: sent history and dependencies', () => {
     const done = detail(await restore({ confirmAutomationImpact: true }));
     expect(done.body).toBe('<p>First text</p>');
     expectError(await restore({ unknown: true }), 400, 'VALIDATION_FAILED');
+  });
+});
+
+describe('R3-R11: import and file limits', () => {
+  const ticket = (sizeBytes: number, more: object = {}) =>
+    call('post', '/templates/import/uploads', people.staffA, {
+      fileName: 'limits.docx',
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      sizeBytes,
+      sha256: 'a'.repeat(64),
+      ...more,
+    });
+  const importText = (content: string, format: 'TEXT' | 'HTML' = 'TEXT', kind = 'EMAIL') =>
+    call('post', '/templates/import', people.staffA, {
+      kind,
+      name: mark('Limits'),
+      format,
+      content,
+    });
+
+  it("a Word document's own limit: exactly 10 MB is taken, a byte more, empty or another type is not", async () => {
+    expect(TEMPLATE_IMPORT_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect((await ticket(TEMPLATE_IMPORT_MAX_BYTES)).status).toBe(201);
+    for (const res of [
+      await ticket(TEMPLATE_IMPORT_MAX_BYTES + 1),
+      await ticket(0),
+      await ticket(1024, { contentType: 'application/pdf' }),
+      await ticket(1024, { fileName: 'limits.doc' }),
+    ]) {
+      expectError(res, 400, 'VALIDATION_FAILED');
+    }
+  });
+
+  it('pasted content up to 200,000 characters; what it makes holds at most 50,000', async () => {
+    // Under the template's limit: taken.
+    const fits = ImportTemplateResult.parse(ok(await importText('a'.repeat(49_000)), 201));
+    expect(fits.template.body.length).toBeLessThanOrEqual(TEMPLATE_BODY_MAX_CHARS);
+    // Within the paste limit, but longer than a template holds once converted: a clear 400.
+    const long = await importText('a'.repeat(TEMPLATE_IMPORT_MAX_CHARS));
+    expectError(long, 400, 'VALIDATION_FAILED');
+    expect(JSON.stringify(long.body)).toContain('50,000 characters');
+    // Over the paste limit.
+    expectError(
+      await importText('a'.repeat(TEMPLATE_IMPORT_MAX_CHARS + 1)),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Escaping counts: 12,500 "<" are 50,000 characters once escaped, plus the paragraph.
+    expectError(await importText('<'.repeat(12_500)), 400, 'VALIDATION_FAILED');
+  });
+
+  it('what is stored and what is shown carry no script, handler, frame or unsafe link', async () => {
+    const html = ImportTemplateResult.parse(
+      ok(
+        await importText(
+          [
+            '<p>Hello [Client First Name]</p>',
+            '<img src="x" onerror="alert(1)">',
+            '<iframe src="https://evil.example.test"></iframe>',
+            '<svg onload="alert(1)"><circle /></svg>',
+            '<form action="https://evil.example.test"><input name="p" /></form>',
+            '<a href="data:text/html;base64,PHNjcmlwdD4=">data</a>',
+            '<a href="https://portal.example.test/ok">ok</a>',
+            '<style>body{display:none}</style>',
+          ].join(''),
+          'HTML',
+        ),
+        201,
+      ),
+    );
+    const unsafe = /<script|onerror|onload|<iframe|<svg|<form|<input|data:text|<style|javascript:/i;
+    expect(html.template.body).not.toMatch(unsafe);
+    expect(html.template.body).toContain('href="https://portal.example.test/ok"');
+    expect(html.removed).toBeGreaterThanOrEqual(5);
+    const shown = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${html.template.id}/preview`, people.staffA, {})),
+    );
+    expect(shown.body).not.toMatch(unsafe);
+
+    // Plain text is never read as markup: it is stored and shown escaped.
+    const text = ImportTemplateResult.parse(
+      ok(await importText('<img src=x onerror=alert(1)> and <b>bold</b>'), 201),
+    );
+    expect(text.template.body).not.toContain('<img');
+    expect(text.template.body).toContain('&lt;img');
+    const plain = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${text.template.id}/preview`, people.staffA, {})),
+    );
+    expect(plain.body).not.toContain('<img');
+    // An SMS takes HTML as its plain text only.
+    const sms = ImportTemplateResult.parse(
+      ok(await importText('<p>Hi <script>alert(1)</script><b>there</b></p>', 'HTML', 'SMS'), 201),
+    );
+    expect(sms.template.body).not.toMatch(/<|script|alert/);
   });
 });

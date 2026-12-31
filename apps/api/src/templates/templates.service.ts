@@ -9,6 +9,7 @@ import type {
   RenderedTemplate,
   TemplateStructureOptions,
 } from '@firmivra/types';
+import { TEMPLATE_BODY_MAX_CHARS } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
@@ -853,6 +854,14 @@ export class TemplatesService {
             .split(/\n{2,}/)
             .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`)
             .join('');
+    }
+    // R3-R11: the converted, cleaned content is a template's own, held to its limit (a clear 400,
+    // never the database's refusal).
+    if (text.length > TEMPLATE_BODY_MAX_CHARS) {
+      throw templateErrors.invalid(
+        body.format === 'DOCX' ? 'uploadToken' : 'content',
+        `Once converted, this is longer than a template holds (${TEMPLATE_BODY_MAX_CHARS.toLocaleString('en-US')} characters). Import a shorter part.`,
+      );
     }
     checkSensitiveFields(actor, [text]);
     const template = await this.write(businessId, async (tx) => {

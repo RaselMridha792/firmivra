@@ -1,8 +1,8 @@
 'use client';
 
 import {
-  TEMPLATE_ATTACHMENT_MAX_BYTES,
   TEMPLATE_IMPORT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_CHARS,
   TEMPLATE_DOCX_TYPE,
   type MergeField,
   type MessageTemplateKind,
@@ -369,7 +369,7 @@ export function ImportDialog({
             <FileDropzone
               label="Word document"
               accept={[TEMPLATE_DOCX_TYPE, '.docx']}
-              maxBytes={TEMPLATE_ATTACHMENT_MAX_BYTES}
+              maxBytes={TEMPLATE_IMPORT_MAX_BYTES}
               title="Drag & drop a Word document here or click to choose"
               hints={[
                 'A .docx file up to 10 MB. Its text and formatting are kept; images are left out.',
@@ -397,9 +397,16 @@ export function ImportDialog({
             label="Content"
             value={content}
             rows={8}
+            maxLength={TEMPLATE_IMPORT_MAX_CHARS}
             onChange={(e) => setContent(e.target.value)}
           />
         )}
+        {/* R3-R11: import's own limits, apart from an attachment's. */}
+        <p className="text-sm text-muted" data-testid="import-limits">
+          Import limits: a Word document up to 10 MB, or up to 200,000 characters of pasted HTML or
+          text. The template it makes holds up to 50,000 characters. Attachments are separate: up to
+          10 files of up to 10 MB each, added in the editor.
+        </p>
         {send.isError ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(send.error, IMPORT_ERRORS)}
