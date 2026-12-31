@@ -19,6 +19,7 @@ import { type FormEvent, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { ArchiveBillingNote } from './archive-billing-note';
 import { ACCOUNT_TYPES, CLIENT_ERRORS, CLIENTS, clientKey } from './client-parts';
 import { DuplicatePhoneDialog, duplicateOf } from './duplicate-phone';
 import { bulkSummary, STAGE_ORDER, STAGES } from './list-parts';
@@ -577,11 +578,14 @@ export function BulkDialog({
             </p>
           </>
         ) : (
-          <p className="text-sm text-text">
-            {kind === 'ARCHIVE'
-              ? 'Archived clients leave the list and keep their history. You can restore them later.'
-              : 'Restored clients come back to the list as they were.'}
-          </p>
+          <>
+            <p className="text-sm text-text">
+              {kind === 'ARCHIVE'
+                ? 'Archived clients leave the list and keep their history. You can restore them later.'
+                : 'Restored clients come back to the list as they were. Recurring invoices paused when they were archived stay paused until someone resumes them.'}
+            </p>
+            {kind === 'ARCHIVE' ? <ArchiveBillingNote clientIds={clientIds} /> : null}
+          </>
         )}
         {preview.length ? (
           <p className="text-sm font-medium text-text" data-testid="bulk-preview">

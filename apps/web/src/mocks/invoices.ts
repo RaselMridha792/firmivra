@@ -471,7 +471,7 @@ const plusMonths = (d: string, n: number) => {
 };
 let schedules: Map<string, RecurringInvoiceDetail> | null = null;
 /** IP-F18: the mock's recurring invoices (an active monthly one, a paused quarterly one), per page. */
-function mockSchedules(): Map<string, RecurringInvoiceDetail> {
+export function mockSchedules(): Map<string, RecurringInvoiceDetail> {
   if (schedules) return schedules;
   const [a, b] = clientFixtures();
   const first = `${today().slice(0, 8)}01`;
@@ -503,6 +503,7 @@ function mockSchedules(): Map<string, RecurringInvoiceDetail> {
     lines: [
       { description: 'Monthly bookkeeping', quantity: 1, unitAmountCents: 45_000, taxable: false },
     ],
+    pausedReason: null,
     taxRateRemoved: false,
     discountCents: 0,
     discountReason: null,
@@ -1177,6 +1178,7 @@ export function createInvoicesMock(
             unitAmountCents: l.unitAmountCents,
             taxable: l.taxable ?? false,
           })),
+          pausedReason: null,
           taxRateRemoved: false,
           discountCents: r.discountCents,
           discountReason: r.discountReason ?? null,
@@ -1758,6 +1760,7 @@ export function createInvoicesMock(
         Object.assign(d, { status: 'PAUSED', upcoming: [] });
       } else if (action === 'resume') {
         if (d.status !== 'PAUSED') throw state('Only a paused recurring invoice can resume');
+        d.pausedReason = null;
         const next =
           d.nextSendOn && d.nextSendOn >= today() ? d.nextSendOn : plusMonths(today(), 1);
         Object.assign(d, {

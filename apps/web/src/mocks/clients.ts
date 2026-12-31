@@ -1,6 +1,7 @@
 import {
   ApiRequestError,
   SetClientTagsRequest,
+  ArchivePreviewRequest,
   BulkClientsRequest,
   ClientId,
   ClientTimelineQuery,
@@ -37,6 +38,7 @@ import {
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
 import { serviceEntriesOf, timelineOf } from './client-timeline';
+import { mockActiveSchedules, mockPauseSchedules } from './recurring-archive-link';
 import { mockFirmTags, mockResolveTags } from './tags';
 import { taxStatusFixtures } from './tax-statuses';
 import { teamFixtures } from './team';
@@ -791,6 +793,7 @@ export function createClientsMock(
           unchanged += 1;
           continue;
         } else {
+          if (req.action === 'ARCHIVE') await mockPauseSchedules(id, 'Adam Admin');
           save({ ...row, archivedAt: req.action === 'ARCHIVE' ? now() : null, updatedAt: now() });
         }
         updated += 1;
@@ -1125,11 +1128,19 @@ export function createClientsMock(
         updatedAt: now(),
       });
     },
+    archivePreview: async (body) => {
+      await pause();
+      const { clientIds } = parseInput(ArchivePreviewRequest, body);
+      if (staffOnly) throw forbidden();
+      clientIds.forEach((id) => find(id));
+      return { recurringInvoices: await mockActiveSchedules(clientIds) };
+    },
     archive: async (id) => {
       await pause();
       const cid = parseInput(ClientId, id);
       if (staffOnly) throw forbidden();
       const row = find(cid);
+      if (!row.archivedAt) await mockPauseSchedules(cid, 'Adam Admin');
       return row.archivedAt
         ? structuredClone(row)
         : save({ ...row, archivedAt: now(), updatedAt: now() });

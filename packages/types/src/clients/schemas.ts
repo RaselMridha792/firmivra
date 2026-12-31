@@ -474,6 +474,20 @@ export const BulkClientsResponse = z.object({
 });
 export type BulkClientsResponse = z.infer<typeof BulkClientsResponse>;
 
+/**
+ * POST /business/clients/archive-preview (Owner and Admin): what archiving these clients would also
+ * do, before they are archived. Nothing changes. Another firm's client refuses the request (404).
+ */
+export const ArchivePreviewRequest = z.strictObject({
+  clientIds: z.array(z.uuid()).min(1).max(100),
+});
+export type ArchivePreviewRequest = z.input<typeof ArchivePreviewRequest>;
+export const ArchivePreview = z.object({
+  /** Active recurring invoices archiving pauses. Restoring the client does not resume them. */
+  recurringInvoices: z.number().int().nonnegative(),
+});
+export type ArchivePreview = z.infer<typeof ArchivePreview>;
+
 /** P4-6: one soft warning about a saved field (ClientProfile.warnings). */
 export const ClientProfileWarning = z.object({
   path: z.string(),
