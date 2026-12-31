@@ -30,6 +30,7 @@ import {
   BookkeepingReconciliationId,
   BookkeepingReconciliationList,
   BookkeepingReopenRequest,
+  SendBookkeepingPeriodBackRequest,
   BookkeepingReportId,
   BookkeepingReportPage,
   BookkeepingReportRow,
@@ -385,8 +386,15 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(BookkeepingPeriod, `${period(periodId)}/start`, post({})),
     markPeriodReady: async (periodId: string): Promise<BookkeepingPeriod> =>
       request(BookkeepingPeriod, `${period(periodId)}/ready`, post({})),
-    sendPeriodBack: async (periodId: string): Promise<BookkeepingPeriod> =>
-      request(BookkeepingPeriod, `${period(periodId)}/send-back`, post({})),
+    sendPeriodBack: async (
+      periodId: string,
+      body: SendBookkeepingPeriodBackRequest,
+    ): Promise<BookkeepingPeriod> =>
+      request(
+        BookkeepingPeriod,
+        `${period(periodId)}/send-back`,
+        post(parseInput(SendBookkeepingPeriodBackRequest, body)),
+      ),
     approvePeriod: async (periodId: string): Promise<BookkeepingPeriod> =>
       request(BookkeepingPeriod, `${period(periodId)}/approve`, post({})),
     closePeriod: async (periodId: string): Promise<BookkeepingPeriod> =>

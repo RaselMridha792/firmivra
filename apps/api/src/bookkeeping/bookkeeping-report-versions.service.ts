@@ -21,7 +21,13 @@ import {
   memberRefOf,
   reachEngagement,
 } from './bookkeeping.mappers.js';
-import { adjustmentLines, dollars, draftReason, withoutAdjustmentSource } from './report-draft.js';
+import {
+  adjustmentLines,
+  dollars,
+  draftReason,
+  takesAdjustments,
+  withoutAdjustmentSource,
+} from './report-draft.js';
 import { customDefinitionOf, customFigures } from './report-custom.js';
 import {
   csvCell,
@@ -315,9 +321,14 @@ export class BookkeepingReportVersionsService {
     actor: BookkeepingActor,
     id: string,
   ): Promise<BookkeepingReportPreview> {
-    const out = await inFirm(this.database, businessId, async (tx) =>
-      this.figures(tx, businessId, await this.report(tx, businessId, actor, id)),
-    );
+    // Review 3 (Flow-N10): with the draft's adjustments, as generating it would store them.
+    const out = await inFirm(this.database, businessId, async (tx) => {
+      const r = await this.report(tx, businessId, actor, id);
+      const found = await this.figures(tx, businessId, r);
+      return 'figures' in found
+        ? { ...found, figures: (await this.adjusted(tx, businessId, r, found)).figures }
+        : found;
+    });
     if ('figures' in out) {
       return {
         supported: true,
@@ -406,7 +417,7 @@ export class BookkeepingReportVersionsService {
     ]);
     const out = await this.figures(tx, businessId, r);
     const original = 'figures' in out ? out.figures : null;
-    const adjustable = original?.source === 'LEDGER';
+    const adjustable = original !== null && takesAdjustments(original);
     const revised =
       original && adjustable && adjustments.length && 'figures' in out
         ? await this.revisedFigures(tx, businessId, r, adjustments, out.period.end)
@@ -455,6 +466,35 @@ export class BookkeepingReportVersionsService {
     };
   }
 
+  /**
+   * Review 3 (Flow-N10): the figures a version stores. With live draft adjustments they are the
+   * revised figures, and keep the source figures and the change summary beside them.
+   */
+  private async adjusted(
+    tx: TxClient,
+    businessId: string,
+    r: Awaited<ReturnType<BookkeepingReportVersionsService['report']>>,
+    out: { figures: BookkeepingReportFigures; period: { end: string } },
+  ): Promise<{ figures: BookkeepingReportFigures; adjustments: number }> {
+    const list = takesAdjustments(out.figures)
+      ? await this.adjustmentsOf(tx, businessId, r.id)
+      : [];
+    if (!list.length) return { figures: out.figures, adjustments: 0 };
+    return {
+      figures: {
+        ...(await this.revisedFigures(tx, businessId, r, list, out.period.end)),
+        original: { sections: out.figures.sections, totals: out.figures.totals },
+        changes: list.map((a) => ({
+          debit: a.debitCategory.name,
+          credit: a.creditCategory.name,
+          amountCents: Number(a.amountCents),
+          reason: a.reason,
+        })),
+      },
+      adjustments: list.length,
+    };
+  }
+
   /** The source figures with the adjustments added in (never stored on the ledger or period). */
   private async revisedFigures(
     tx: TxClient,
@@ -497,7 +537,7 @@ export class BookkeepingReportVersionsService {
         throw errors.notThisClients('category');
       if (body.documentId) await this.documentOf(tx, businessId, r.engagementId, body.documentId);
       const out = await this.figures(tx, businessId, r);
-      if (!('figures' in out) || out.figures.source !== 'LEDGER') throw errors.notAdjustable();
+      if (!('figures' in out) || !takesAdjustments(out.figures)) throw errors.notAdjustable();
       const made = await tx.bookkeepingReportAdjustment.create({
         data: {
           ...scope,
@@ -785,22 +825,7 @@ export class BookkeepingReportVersionsService {
               : errors.noPeriod();
       }
       if (out.missing.length) throw errors.statementsMissing(out.missing.join(', '));
-      // Review 3 (Flow-N10): with draft adjustments, the version is the revised figures and keeps
-      // the source figures and the change summary beside them.
-      const adjustments =
-        out.figures.source === 'LEDGER' ? await this.adjustmentsOf(tx, businessId, r.id) : [];
-      const figures: BookkeepingReportFigures = adjustments.length
-        ? {
-            ...(await this.revisedFigures(tx, businessId, r, adjustments, out.period.end)),
-            original: { sections: out.figures.sections, totals: out.figures.totals },
-            changes: adjustments.map((a) => ({
-              debit: a.debitCategory.name,
-              credit: a.creditCategory.name,
-              amountCents: Number(a.amountCents),
-              reason: a.reason,
-            })),
-          }
-        : out.figures;
+      const { figures, adjustments } = await this.adjusted(tx, businessId, r, out);
       const made = await tx.bookkeepingReportVersion.create({
         data: {
           businessId,
@@ -826,7 +851,7 @@ export class BookkeepingReportVersionsService {
         tx,
         'bookkeeping.report.generated',
         { type: 'bookkeeping_report', id: r.id },
-        { version: made.version, lines: figures.lineCount, adjustments: adjustments.length },
+        { version: made.version, lines: figures.lineCount, adjustments },
       );
       return this.toRow(made, await memberNames(tx, businessId, [actor.userId]));
     });

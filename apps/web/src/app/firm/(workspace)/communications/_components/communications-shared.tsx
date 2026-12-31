@@ -1,6 +1,7 @@
 import type { CommunicationDetail, CommunicationRow } from '@firmivra/types';
 import { Badge, tileTones, type TileTone } from '@firmivra/ui';
 import { ChatCircleDots, EnvelopeSimple, Megaphone, type Icon } from '@phosphor-icons/react';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 
 /** Every query of the Communications module starts here: a change in one view refreshes the others. */
 export const COMM_KEY = ['communications'] as const;
@@ -67,12 +68,8 @@ export function StatusPill({ status }: { status: Status }) {
 
 export const dayText = (iso: string) =>
   new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-export const timeText = (iso: string) =>
-  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-export const dateTimeText = (iso: string) => `${dayText(iso)}, ${timeText(iso)}`;
-
 /** A time in the firm's time zone, with its zone ("Dec 20, 2026, 9:00 AM EST"). */
-export function zonedText(iso: string, timeZone: string): string {
+export function zonedText(iso: string, timeZone: string | undefined): string {
   const parts = {
     month: 'short',
     day: 'numeric',
@@ -86,6 +83,12 @@ export function zonedText(iso: string, timeZone: string): string {
   } catch {
     return new Date(iso).toLocaleString('en-US', parts);
   }
+}
+
+/** Communications' times in the firm's zone, as they are scheduled in, never the viewer's own. */
+export function useFirmTime(): (iso: string) => string {
+  const timeZone = useFirmTimeZone();
+  return (iso: string) => zonedText(iso, timeZone);
 }
 export const percent = (n: number | null) => (n === null ? '—' : `${n}%`);
 export const plain = (html: string) =>

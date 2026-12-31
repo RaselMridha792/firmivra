@@ -1000,6 +1000,14 @@ export const BookkeepingPeriod = BookkeepingPeriodSummary.extend({
   reopenedAt: DateTime.nullable(),
   reopenedBy: MemberRef.nullable(),
   reopenReason: z.string().nullable(),
+  /**
+   * Review 3 (Flow-N4): set while a period sent back from review is being worked again: who sent
+   * it back, when, and why. Null once it goes for review again.
+   */
+  sentBack: z
+    .object({ by: MemberRef.nullable(), at: DateTime, reason: z.string() })
+    .nullable()
+    .default(null),
   /** The period's checklist, in order. */
   closeItems: z.array(BookkeepingCloseItem),
   reconciliations: z.array(BookkeepingReconciliation),
@@ -1028,6 +1036,12 @@ export const BookkeepingSendBackRequest = z.strictObject({
   note: text(1000, 'many', 'Say why the report goes back'),
 });
 export type BookkeepingSendBackRequest = z.input<typeof BookkeepingSendBackRequest>;
+
+/** Review 3 (Flow-N4): a period sent back from review needs its reason too. */
+export const SendBookkeepingPeriodBackRequest = z.strictObject({
+  reason: text(500, 'many', 'Say why the period goes back'),
+});
+export type SendBookkeepingPeriodBackRequest = z.input<typeof SendBookkeepingPeriodBackRequest>;
 
 // ---------- Reconciliations ----------
 

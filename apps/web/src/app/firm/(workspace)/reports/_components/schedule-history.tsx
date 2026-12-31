@@ -13,7 +13,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import type { Notice } from './report-dialogs';
-import { RP_ERRORS, RP_KEY, dateTimeText, linkBtn } from './reports-shared';
+import { RP_ERRORS, RP_KEY, linkBtn, useReportTime } from './reports-shared';
 import { downloadRun } from './run-download';
 
 type Tone = 'success' | 'danger' | 'neutral' | 'info';
@@ -29,22 +29,21 @@ export const OUTCOMES: Record<ReportRunOutcome, { label: string; tone: Tone }> =
 const CHANNEL = { EMAIL: 'Email', IN_APP: 'In-app notice' } as const;
 
 /** Making the report, in its own words: never mixed up with delivering it. */
-function madeText(r: ReportRunHistoryRow): string {
+function madeText(r: ReportRunHistoryRow, timeText: (iso: string) => string): string {
   if (r.runId === null) return 'Not made yet. This is the next run.';
   if (r.status === 'CANCELED')
-    return `Canceled${r.canceledBy ? ` by ${r.canceledBy.name}` : ''}${r.finishedAt ? ` on ${dateTimeText(r.finishedAt)}` : ''}. The report was not made.`;
+    return `Canceled${r.canceledBy ? ` by ${r.canceledBy.name}` : ''}${r.finishedAt ? ` on ${timeText(r.finishedAt)}` : ''}. The report was not made.`;
   if (r.status === 'FAILED') return `The report was not made. ${r.reason ?? ''}`.trim();
-  if (r.status === 'SUCCEEDED')
-    return `Report made ${r.finishedAt ? dateTimeText(r.finishedAt) : ''}.`;
+  if (r.status === 'SUCCEEDED') return `Report made ${r.finishedAt ? timeText(r.finishedAt) : ''}.`;
   return 'The report is being made.';
 }
 
-const deliveryText = (d: ReportDeliveryRow) =>
+const deliveryText = (d: ReportDeliveryRow, timeText: (iso: string) => string) =>
   d.status === 'QUEUED'
     ? 'Waiting to be sent'
     : d.status === 'SENT'
-      ? `Sent ${dateTimeText(d.at)}. Delivery is not confirmed.`
-      : `${OUTCOMES[d.status].label} ${dateTimeText(d.at)}`;
+      ? `Sent ${timeText(d.at)}. Delivery is not confirmed.`
+      : `${OUTCOMES[d.status].label} ${timeText(d.at)}`;
 
 /**
  * A schedule's run history (rows 02 and 03): the next run, which can be canceled until it starts,
@@ -60,6 +59,7 @@ export function ScheduleHistoryDialog({
   onNotice: Notice;
 }) {
   const qc = useQueryClient();
+  const timeText = useReportTime();
   const [page, setPage] = useState(1);
   const [canceling, setCanceling] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -133,18 +133,18 @@ export function ScheduleHistoryDialog({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-heading">
-                      {at ? dateTimeText(at) : ''}
+                      {at ? timeText(at) : ''}
                       {r.scheduledFor ? '' : ' (Run Now)'}
                     </span>
                     <Badge tone={o.tone}>{o.label}</Badge>
                   </div>
-                  <p className="text-sm text-text">{madeText(r)}</p>
+                  <p className="text-sm text-text">{madeText(r, timeText)}</p>
                   {r.deliveries.length > 0 ? (
                     <ul aria-label="Deliveries" className="flex flex-col gap-1 text-sm text-muted">
                       {r.deliveries.map((d) => (
                         <li key={`${d.recipient.userId}-${d.channel}`}>
                           <span className="font-medium text-heading">{d.recipient.name}</span>,{' '}
-                          {CHANNEL[d.channel]}: {deliveryText(d)}
+                          {CHANNEL[d.channel]}: {deliveryText(d, timeText)}
                           {d.reason ? <span className="block text-danger">{d.reason}</span> : null}
                         </li>
                       ))}

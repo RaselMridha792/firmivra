@@ -12,18 +12,27 @@ import {
   type Icon,
 } from '@phosphor-icons/react';
 import { type KeyboardEvent, useId, useRef, useState } from 'react';
-import { formatCell, moneyWhole } from './report-words';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
+import { dateTimeText, formatCell, moneyWhole } from './report-words';
 
 export {
   COMPARE,
   PRESETS,
-  dateTimeText,
   dayText,
   formatCell,
   money,
   moneyWhole,
   rangeText,
 } from './report-words';
+
+/**
+ * Reports' times in the firm's zone, as a schedule is set in, never the viewer's own: a report
+ * scheduled for 7:40 AM shows 7:40 AM to everyone in the firm.
+ */
+export function useReportTime(): (iso: string) => string {
+  const timeZone = useFirmTimeZone();
+  return (iso: string) => dateTimeText(iso, timeZone);
+}
 
 /** Every query of the Reports module starts here: a change in one view refreshes the others. */
 export const RP_KEY = ['reports'] as const;

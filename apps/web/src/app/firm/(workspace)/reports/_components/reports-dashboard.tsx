@@ -33,7 +33,7 @@ import {
   connectOf,
   ringOf,
   card,
-  dateTimeText,
+  useReportTime,
   kpiMoney,
   kpiTrend,
   linkBtn,
@@ -51,6 +51,7 @@ const hrefOf = (i: ReportInsight, dates: DateState) =>
 
 /** /reports: the dashboard: range, KPI cards, report categories, quick reports, recent, scheduled and insights. */
 export function ReportsDashboard() {
+  const timeText = useReportTime();
   const qc = useQueryClient();
   const may = useMayChange();
   const params = useSearchParams();
@@ -383,9 +384,7 @@ export function ReportsDashboard() {
                 <CategoryTile category={r.category} size="sm" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-heading">{r.name}</span>
-                  <span className="block text-xs text-muted">
-                    Generated on {dateTimeText(r.at)}
-                  </span>
+                  <span className="block text-xs text-muted">Generated on {timeText(r.at)}</span>
                 </span>
                 <Link
                   href={withOrigin(

@@ -8,7 +8,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import type { Notice } from './report-dialogs';
-import { RP_ERRORS, RP_KEY, dateTimeText, linkBtn } from './reports-shared';
+import { RP_ERRORS, RP_KEY, linkBtn, useReportTime } from './reports-shared';
 import { versionChanges } from './version-changes';
 
 /**
@@ -26,6 +26,7 @@ export function VersionHistoryDialog({
   onNotice: Notice;
 }) {
   const qc = useQueryClient();
+  const timeText = useReportTime();
   const [page, setPage] = useState(1);
   const [chosen, setChosen] = useState<number>();
   const [busy, setBusy] = useState(false);
@@ -105,8 +106,8 @@ export function VersionHistoryDialog({
                     </span>
                     <span className="block text-sm text-muted">
                       {v.savedBy
-                        ? `Saved by ${v.savedBy.name} on ${dateTimeText(v.savedAt)}`
-                        : `Kept by Firmivra on ${dateTimeText(v.savedAt)}`}
+                        ? `Saved by ${v.savedBy.name} on ${timeText(v.savedAt)}`
+                        : `Kept by Firmivra on ${timeText(v.savedAt)}`}
                       {v.restoredFrom ? `. Restored from version ${v.restoredFrom}` : ''}
                     </span>
                   </span>
