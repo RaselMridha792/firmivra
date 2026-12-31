@@ -343,6 +343,12 @@ export const UseEsignTemplateBody = z
     /** The request's name; the template's name when left out. */
     title: text(200).optional(),
     roles: z.array(EsignTemplateRoleFill).max(20).default([]),
+    /**
+     * Templates M09: the approved (Active) Engagement Agreement template, linked to this Firm Sign
+     * template, the request is made from: its words, filled for the client, become the request's
+     * email subject and message, and the use is recorded on it. One the sender may use, else 404.
+     */
+    agreementTemplateId: z.uuid().optional(),
   })
   .refine((b) => !b.engagementId || b.clientId, {
     path: ['engagementId'],

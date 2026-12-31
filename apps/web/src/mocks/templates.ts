@@ -1481,7 +1481,8 @@ export function createTemplateLinksMock({
         {
           id: '0199c0f0-8100-7000-8000-000000000001',
           templateId: agreementTemplateId,
-          esignTemplateId: '0199c0f0-e100-7000-8000-000000000001',
+          // Templates M09: the Firm Sign mock's own Tax Engagement Letter, so Use in Firm Sign opens.
+          esignTemplateId: '00000000-0000-4000-8000-0000000007e0',
           fieldMapping: [{ source: 'Client Name', target: 'Signer Name' }],
           createdAt: now,
           updatedAt: now,

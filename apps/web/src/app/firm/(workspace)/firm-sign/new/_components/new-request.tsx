@@ -37,6 +37,7 @@ import {
 export function NewRequest({
   clientId,
   templateId,
+  agreementId,
   documentId,
   engagementId,
   taxReturnId,
@@ -45,6 +46,11 @@ export function NewRequest({
 }: {
   clientId?: string;
   templateId?: string;
+  /**
+   * Templates M09: Use in Firm Sign on an approved Engagement Agreement (Templates) names it; its
+   * words, filled for the client, become the request's email.
+   */
+  agreementId?: string;
   /** The wizard step the new draft opens on (FS-R36: a template's content edit, 'fields'). */
   step?: StepId;
   /** The service the request is for (a tax return's Signatures). */
@@ -62,6 +68,13 @@ export function NewRequest({
           <StartForm
             fromClient={ClientId.safeParse(clientId).success ? clientId : undefined}
             fromTemplate={EsignTemplateId.safeParse(templateId).success ? templateId : undefined}
+            fromAgreement={
+              EsignTemplateId.safeParse(templateId).success &&
+              agreementId &&
+              /^[0-9a-f-]{36}$/i.test(agreementId)
+                ? agreementId
+                : undefined
+            }
             fromDocument={DocumentId.safeParse(documentId).success ? documentId : undefined}
             fromEngagement={
               engagementId && /^[0-9a-f-]{36}$/i.test(engagementId) ? engagementId : undefined
@@ -93,6 +106,7 @@ export function NewRequest({
 function StartForm({
   fromClient,
   fromTemplate,
+  fromAgreement,
   fromDocument,
   fromEngagement,
   forReturn,
@@ -101,6 +115,7 @@ function StartForm({
 }: {
   fromClient?: string;
   fromTemplate?: string;
+  fromAgreement?: string;
   fromDocument?: string;
   fromEngagement?: string;
   forReturn?: { taxReturnId: string; authorizationId?: string };
@@ -114,6 +129,14 @@ function StartForm({
     fromTemplate ? 'template' : 'vault',
   );
   const [templateId, setTemplateId] = useState(fromTemplate ?? '');
+  // Templates M09: the agreement counts only while its own Firm Sign template stays chosen.
+  const agreementId =
+    fromAgreement && source === 'template' && templateId === fromTemplate ? fromAgreement : '';
+  const agreement = useQuery({
+    queryKey: ['templates', 'agreement', agreementId],
+    queryFn: () => api.templates.get(agreementId),
+    enabled: !!agreementId,
+  });
   const [roles, setRoles] = useState<Record<string, RoleDraft>>({});
   const [roleErrors, setRoleErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string>();
@@ -250,6 +273,7 @@ function StartForm({
       ...(title.trim() && { title }),
       ...(clientId && { clientId }),
       ...(engagementId && { engagementId }),
+      ...(agreementId && { agreementTemplateId: agreementId }),
       roles: given.map((c) => ({
         key: c.r.key,
         ...(c.who && { who: c.who }),
@@ -433,6 +457,15 @@ function StartForm({
               }}
             />
           )}
+          {agreementId ? (
+            <p className="text-sm text-text" data-testid="agreement-note">
+              {agreement.data
+                ? `The email to the signers comes from the agreement “${agreement.data.name}”, filled for the client.`
+                : 'The email to the signers comes from the engagement agreement, filled for the client.'}{' '}
+              You choose who signs here, and check everything before it is sent; the email can still
+              be changed in Settings.
+            </p>
+          ) : null}
           {templateId && (template.isError || template.data?.archivedAt) && (
             <p role="alert" className="text-sm text-danger">
               {template.data?.archivedAt

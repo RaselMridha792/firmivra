@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import {
   ESIGN_ERRORS,
@@ -33,6 +33,27 @@ import {
 import { EsignTemplatesService, forbidden } from './templates.service.js';
 
 type Fill = z.output<typeof UseEsignTemplateBody>['roles'][number];
+
+/**
+ * Templates M09: the approved Engagement Agreement a request is made from (TemplatesService gives
+ * it; left out where Templates is not loaded).
+ */
+export const AGREEMENT_WORDS = Symbol('AGREEMENT_WORDS');
+export interface AgreementWords {
+  agreementWords(
+    businessId: string,
+    actor: { userId: string; role: 'OWNER' | 'ADMIN' | 'STAFF' },
+    id: string,
+    esignTemplateId: string,
+    clientId: string | null,
+  ): Promise<{ subject: string | null; message: string; version: number }>;
+  recordAgreementUse(
+    businessId: string,
+    use: { templateId: string; version: number; requestId: string; userId: string },
+  ): Promise<void>;
+}
+const SUBJECT_MAX = 200;
+const MESSAGE_MAX = 1000;
 /** The portal login that fills a role by itself. */
 const LOGIN_FOR: Partial<Record<EsignTemplateRole['role'], string>> = {
   CLIENT: 'PRIMARY',
@@ -80,6 +101,7 @@ export class EsignTemplateUseService {
     @Inject(ESIGN_STORE) private readonly store: Pick<EsignStore, 'keyFor' | 'put'>,
     @Inject(CODE_HASHER) private readonly codes: Pick<CodeHasher, 'hash'>,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
+    @Optional() @Inject(AGREEMENT_WORDS) private readonly agreements?: AgreementWords,
   ) {}
 
   async use(
@@ -104,6 +126,7 @@ export class EsignTemplateUseService {
     const service = body.engagementId ?? null;
     const engagementId = await this.requests.openService(businessId, clientId, service);
     const recipients = await this.recipients(businessId, actor, clientId, v, body.roles);
+    const agreement = await this.agreement(businessId, actor, t.id, clientId, body);
     const [id, docId, now] = [options.id ?? randomUUID(), randomUUID(), new Date()];
     const s3Key = this.store.keyFor(businessId, id, `source/${docId}`);
     const roleOf = new Map(v.roles.map((role, i) => [role.key, recipients[i]!.id]));
@@ -122,6 +145,11 @@ export class EsignTemplateUseService {
       createdAt: now,
       lastActivityAt: now,
       template: { id: t.id, version: v.version },
+      // Templates M09: the agreement's words are the request's email (still editable in Settings).
+      ...(agreement && {
+        emailSubject: agreement.subject ?? v.emailSubject,
+        emailMessage: agreement.message,
+      }),
     };
     const document = {
       id: docId,
@@ -159,9 +187,55 @@ export class EsignTemplateUseService {
     await this.audit.log(
       'esign.request_created',
       { type: 'esign_request', id },
-      { clientId, engagementId, source, templateId: t.id, templateVersion: v.version },
+      {
+        clientId,
+        engagementId,
+        source,
+        templateId: t.id,
+        templateVersion: v.version,
+        ...(agreement && { agreementTemplateId: body.agreementTemplateId }),
+      },
     );
+    if (agreement && body.agreementTemplateId) {
+      await this.agreements?.recordAgreementUse(businessId, {
+        templateId: body.agreementTemplateId,
+        version: agreement.version,
+        requestId: id,
+        userId: actor.userId,
+      });
+    }
     return this.requests.answer(businessId, written);
+  }
+
+  /** Templates M09: the agreement's words, when the request is made from one (400 when too long). */
+  private async agreement(
+    businessId: string,
+    actor: EsignActor,
+    esignTemplateId: string,
+    clientId: string | null,
+    body: z.output<typeof UseEsignTemplateBody>,
+  ) {
+    if (!body.agreementTemplateId || !this.agreements) return null;
+    // A Manager reaches templates as Staff do (their own, a team one, or one shared with them).
+    const role = actor.role === 'OWNER' || actor.role === 'ADMIN' ? actor.role : 'STAFF';
+    const words = await this.agreements.agreementWords(
+      businessId,
+      { userId: actor.userId, role },
+      body.agreementTemplateId,
+      esignTemplateId,
+      clientId,
+    );
+    if ((words.subject?.length ?? 0) > SUBJECT_MAX)
+      throw invalid(
+        'agreementTemplateId',
+        `The agreement's subject is longer than ${SUBJECT_MAX} characters`,
+      );
+    if (words.message.length > MESSAGE_MAX)
+      throw invalid(
+        'agreementTemplateId',
+        `The agreement's message is longer than a Firm Sign email allows (${MESSAGE_MAX} characters)`,
+      );
+    return words;
   }
 
   /** Who fills each role (the fills, else CLIENT, SPOUSE and PREPARER fill themselves). */

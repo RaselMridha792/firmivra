@@ -17,6 +17,7 @@ import { isUniqueViolation, notFound } from '../workspaces/common.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { escapeHtml } from './merge-fields.js';
 import { sanitize, stripTags, toPlainText } from './html.js';
+import { recordTemplateUse } from './template-use.js';
 import type {
   ArchiveTemplateBody,
   BulkBody,
@@ -113,6 +114,66 @@ export class TemplatesService {
       if (isUniqueViolation(e)) throw templateErrors.duplicateName('template');
       throw e;
     }
+  }
+
+  // ---------- Firm Sign agreements (M09) ----------
+
+  /**
+   * Templates M09: an approved (Active) Engagement Agreement's words for a Firm Sign request made
+   * from the Firm Sign template it is linked to, filled for the client when one is chosen. One the
+   * sender may use, and linked to that Firm Sign template, else 404. Plain text, as the request's
+   * email carries it.
+   */
+  async agreementWords(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    esignTemplateId: string,
+    clientId: string | null,
+  ): Promise<{ subject: string | null; message: string; version: number }> {
+    return this.inFirm(businessId, async (tx) => {
+      const t = await tx.messageTemplate.findFirst({
+        where: {
+          AND: [
+            { businessId, id, status: 'ACTIVE', kind: 'ENGAGEMENT_AGREEMENT' },
+            visibleTo(actor),
+          ],
+        },
+      });
+      if (!t) throw notFound();
+      const link = await tx.esignTemplateLink.findFirst({
+        where: { businessId, templateId: id, esignTemplateId },
+        select: { id: true },
+      });
+      if (!link) throw notFound();
+      const values = await this.renderer.liveValues(tx, businessId, actor, {
+        ...(clientId ? { clientId } : {}),
+      });
+      const r = this.renderer.render(t, values, false);
+      return {
+        subject: r.subject ? toPlainText(r.subject) : null,
+        message: toPlainText(r.body),
+        version: t.version,
+      };
+    });
+  }
+
+  /** Templates M09: the agreement's use, on the Firm Sign request it was written into. */
+  async recordAgreementUse(
+    businessId: string,
+    use: { templateId: string; version: number; requestId: string; userId: string },
+  ): Promise<void> {
+    await this.inFirm(businessId, (tx) =>
+      recordTemplateUse(tx, {
+        businessId,
+        templateId: use.templateId,
+        version: use.version,
+        purpose: 'MESSAGE',
+        entityType: 'esign_request',
+        entityId: use.requestId,
+        usedByUserId: use.userId,
+      }),
+    );
   }
 
   // ---------- Create ----------

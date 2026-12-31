@@ -50,7 +50,9 @@ import { EsignPrepareService } from './requests/prepare.service.js';
 import { EsignRequestsService } from './requests/requests.service.js';
 import { EsignSendService } from './requests/send.service.js';
 import { EsignTemplateCopyService } from './templates/template-copy.service.js';
-import { EsignTemplateUseService } from './templates/template-use.service.js';
+import { AGREEMENT_WORDS, EsignTemplateUseService } from './templates/template-use.service.js';
+import { TemplatesModule } from '../templates/templates.module.js';
+import { TemplatesService } from '../templates/templates.service.js';
 import {
   EsignTemplateVersionSaveController,
   EsignTemplateVersionsController,
@@ -87,6 +89,8 @@ import { EsignSignerService } from './signer/signer.service.js';
     FieldEncryptionModule,
     // The scan results router (global in the app; named here so this module also stands alone).
     ScanRouterModule,
+    // Templates M09: an approved agreement's words for a request made from its Firm Sign template.
+    TemplatesModule,
   ],
   controllers: [
     EsignStatusController,
@@ -113,6 +117,7 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignTemplatesService,
     EsignTemplateCopyService,
     EsignTemplateUseService,
+    { provide: AGREEMENT_WORDS, useExisting: TemplatesService },
     EsignTemplateVersionsService,
     EsignBulkService,
     EsignBulkJob,

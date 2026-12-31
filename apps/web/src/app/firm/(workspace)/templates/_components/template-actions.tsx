@@ -310,7 +310,8 @@ export function UseTemplate({
             const link = links.data?.find((l) => l.templateId === row.id);
             return link
               ? {
-                  href: `/firm-sign/new?templateId=${link.esignTemplateId}`,
+                  // Templates M09: the agreement too, so its words become the request's email.
+                  href: `/firm-sign/new?templateId=${link.esignTemplateId}&agreement=${row.id}`,
                   label: 'Use in Firm Sign',
                 }
               : {

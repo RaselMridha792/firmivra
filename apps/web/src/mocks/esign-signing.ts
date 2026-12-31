@@ -927,6 +927,39 @@ export function esignAdminMock(ctx: EsignAdminContext): AdminClient {
               methodOf(role) === 'ACCESS_CODE' ? fills.get(role.key)?.accessCode : undefined,
           })),
         });
+        // Templates M09, as the API: an Active Engagement Agreement linked to this template gives
+        // the request's email, filled for the client (the Templates mock's own preview).
+        let agreement: { subject: string | null; message: string } | null = null;
+        if (input.agreementTemplateId) {
+          const { api } = await import('../lib/api');
+          const id = input.agreementTemplateId;
+          const linked = (await api.templateLinks.esign()).some(
+            (l) => l.templateId === id && l.esignTemplateId === t.id,
+          );
+          const a = linked ? await api.templates.get(id).catch(() => null) : null;
+          if (!a || a.status !== 'ACTIVE' || a.kind !== 'ENGAGEMENT_AGREEMENT')
+            throw fail(404, 'NOT_FOUND', 'Not found');
+          const shown = await api.templates.preview(
+            id,
+            input.clientId ? { clientId: input.clientId } : {},
+          );
+          const plain = (html: string) =>
+            html
+              .replace(/<\/(p|div|li)>/gi, '\n')
+              .replace(/<[^>]+>/g, '')
+              .replace(/\n{3,}/g, '\n\n')
+              .trim();
+          agreement = {
+            subject: shown.subject ? plain(shown.subject) : null,
+            message: plain(shown.body),
+          };
+          if (agreement.message.length > 1000)
+            throw fail(
+              400,
+              'VALIDATION_FAILED',
+              "The agreement's message is longer than a Firm Sign email allows (1000 characters)",
+            );
+        }
         const created = await ctx.client.create({
           title: input.title ?? t.name,
           clientId: input.clientId,
@@ -955,8 +988,8 @@ export function esignAdminMock(ctx: EsignAdminContext): AdminClient {
         r.expiryDays = t.expiryDays;
         r.reminders = { ...t.reminders };
         r.expiryWarningDays = t.expiryWarningDays;
-        r.emailSubject = t.emailSubject;
-        r.emailMessage = t.emailMessage;
+        r.emailSubject = agreement?.subject ?? t.emailSubject;
+        r.emailMessage = agreement?.message ?? t.emailMessage;
         // The mock's own recipients and fields calls check and fill in the rest, as the API does.
         // A later refusal (an inactive login, say) discards the new draft too.
         try {
