@@ -2863,3 +2863,154 @@ describe('R3-R11: import and file limits', () => {
     expect(sms.template.body).not.toMatch(/<|script|alert/);
   });
 });
+
+describe('R3-R12: branding against the firm details, and what was sent', () => {
+  const brandingOf = async (id: string) =>
+    RenderedTemplate.parse(ok(await call('post', `/templates/${id}/preview`, people.ownerA, {})))
+      .branding;
+  const details = {
+    addressLine1: '100 Fake Street',
+    addressLine2: null,
+    city: 'Springfield',
+    state: 'IL',
+    postalCode: '62701',
+    contactPhone: '(555) 010-0000',
+    contactEmail: 'office@firm.example.test',
+    website: 'https://firm.example.test',
+  };
+
+  it("a letter's letterhead is the firm's approved name and details, as they are now", async () => {
+    const before = await inFirm('a', (tx) =>
+      tx.businessSettings.findUnique({ where: { businessId: firms.a } }),
+    );
+    const firm = await asOwner({ kind: 'platform' }, (tx) =>
+      tx.business.findUniqueOrThrow({
+        where: { id: firms.a },
+        select: { name: true, legalName: true },
+      }),
+    );
+    const letter = await make({
+      kind: 'LETTER_NOTICE',
+      subject: 'Letter',
+      body: '<p>Dear client</p>',
+    });
+    try {
+      await inFirm('a', (tx) =>
+        tx.businessSettings.upsert({
+          where: { businessId: firms.a },
+          update: details,
+          create: { businessId: firms.a, ...details },
+        }),
+      );
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: `Fake Legal ${run}` } }),
+      );
+      expect((await brandingOf(letter.id))?.letterhead).toMatchObject({
+        name: `Fake Legal ${run}`,
+        lines: [
+          '100 Fake Street',
+          'Springfield, IL 62701',
+          '(555) 010-0000',
+          'office@firm.example.test',
+          'https://firm.example.test',
+        ],
+      });
+      // Without a legal name, the firm's name; a changed detail shows at once.
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: null } }),
+      );
+      await inFirm('a', (tx) =>
+        tx.businessSettings.update({
+          where: { businessId: firms.a },
+          data: { contactPhone: '(555) 010-9999' },
+        }),
+      );
+      const now = (await brandingOf(letter.id))?.letterhead;
+      expect(now?.name).toBe(firm.name);
+      expect(now?.lines).toContain('(555) 010-9999');
+      // Firm B's letter carries firm B's details, never firm A's.
+      const theirs = await make(
+        { kind: 'LETTER_NOTICE', subject: 'L', body: '<p>x</p>' },
+        people.ownerB,
+        'b',
+      );
+      const b = RenderedTemplate.parse(
+        ok(await call('post', `/templates/${theirs.id}/preview`, people.ownerB, {}, 'b')),
+      ).branding?.letterhead;
+      expect(b?.lines ?? []).not.toContain('100 Fake Street');
+    } finally {
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: firm.legalName } }),
+      );
+      if (before) {
+        const { businessId: _b, ...rest } = before;
+        await inFirm('a', (tx) =>
+          tx.businessSettings.update({
+            where: { businessId: firms.a },
+            data: Object.fromEntries(
+              Object.keys(details).map((k) => [k, rest[k as keyof typeof rest]]),
+            ),
+          }),
+        );
+      }
+    }
+  });
+
+  it('each kind carries only its own branding: an email the footer, a letter the letterhead, a text or a portal message none', async () => {
+    ok(await call('put', '/template-branding', people.ownerA, { footerText: `Footer ${run}` }));
+    try {
+      const of = async (body: object) => brandingOf((await make(body)).id);
+      for (const kind of ['EMAIL', 'CAMPAIGN']) {
+        expect(await of({ kind, subject: 'S' })).toMatchObject({
+          letterhead: null,
+          signature: null,
+          footer: `Footer ${run}`,
+        });
+      }
+      expect((await of({ kind: 'LETTER_NOTICE', subject: 'S' }))?.footer).toBe(`Footer ${run}`);
+      for (const kind of ['SMS', 'PORTAL_MESSAGE']) {
+        expect(await of({ kind, body: 'Hello' })).toBeNull();
+      }
+    } finally {
+      ok(await call('put', '/template-branding', people.ownerA, { footerText: null }));
+    }
+  });
+
+  it('changing the branding changes neither a sent message nor the template', async () => {
+    const t = await make({ status: 'ACTIVE', access: 'TEAM', subject: 'Hello (fake)' });
+    ok(await call('put', '/template-branding', people.ownerA, { footerText: `Old footer ${run}` }));
+    try {
+      const d = ok(
+        await call('post', '/outbound-messages', people.staffA, {
+          channel: 'PORTAL',
+          subject: 'From a template (fake)',
+          body: `Sent before the change (${run})`,
+          clientIds: [clients.c1],
+          templateId: t.id,
+        }),
+        201,
+      ) as { id: string; updatedAt: string };
+      ok(
+        await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+          version: d.updatedAt,
+        }),
+      );
+      const sent = () =>
+        inFirm('a', (tx) =>
+          tx.outboundMessage.findUniqueOrThrow({
+            where: { id: d.id },
+            select: { body: true, subject: true },
+          }),
+        );
+      const was = await sent();
+      ok(
+        await call('put', '/template-branding', people.ownerA, { footerText: `New footer ${run}` }),
+      );
+      expect(await sent()).toEqual(was);
+      const after = await getT(t.id);
+      expect([after.version, after.body]).toEqual([t.version, t.body]);
+    } finally {
+      ok(await call('put', '/template-branding', people.ownerA, { footerText: null }));
+    }
+  });
+});
