@@ -294,7 +294,10 @@ export class TemplatesController {
     return this.templates.restore(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  // M19: using a template (the pickers' preview with a client's values) and marking a favorite
+  // need only the grid's Templates view; Create, Edit and Delete still guard the library itself.
   @Put(':id/favorite')
+  @Access('TEMPLATES', 'VIEW')
   favorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -304,6 +307,7 @@ export class TemplatesController {
   }
 
   @Delete(':id/favorite')
+  @Access('TEMPLATES', 'VIEW')
   unfavorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -364,6 +368,7 @@ export class TemplatesController {
   // ----- Preview and test send -----
 
   @Post(':id/preview')
+  @Access('TEMPLATES', 'VIEW')
   @HttpCode(200)
   preview(
     @CurrentAuth() auth: AuthContext,

@@ -45,7 +45,7 @@ import {
   smsSegments,
   AUTOMATION_TEMPLATE_KINDS,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockOwnGrant } from '../lib/mock';
 import { mockMe } from './appointments';
 import { clientFixtures } from './clients';
 import { requestTemplateFixtures } from './document-library';
@@ -185,6 +185,13 @@ export function createTemplatesMock({
   };
   const manage = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+  };
+  // M19, as the API: the grid's Templates cell a spec gave (view lists, uses and favorites;
+  // create saves a new one).
+  const grid = (capability: 'VIEW' | 'CREATE') => {
+    const own = mockOwnGrant('TEMPLATES');
+    if (own && !own.includes(capability))
+      throw fail(403, 'FORBIDDEN', 'This action is not permitted');
   };
 
   const categories: TemplateCategory[] = [];
@@ -732,6 +739,7 @@ export function createTemplatesMock({
       }),
     list: (q = {}) =>
       run(() => {
+        grid('VIEW');
         const query = parseInput(MessageTemplatesQuery, q);
         const term = query.search?.toLowerCase();
         let rows = recs.filter((r) => visible(r));
@@ -781,6 +789,7 @@ export function createTemplatesMock({
     get: (templateId) => run(() => detailOf(find(templateId))),
     create: (body) =>
       run(() => {
+        grid('CREATE');
         const input = parseInput(CreateMessageTemplateRequest, body);
         categoryOk(input.kind, input.categoryId);
         uniqueName(input.kind, input.name);
@@ -939,6 +948,7 @@ export function createTemplatesMock({
       }),
     favorite: (templateId) =>
       run(() => {
+        grid('VIEW');
         const r = find(templateId);
         r.favorite = true;
         return detailOf(r);
@@ -1041,6 +1051,7 @@ export function createTemplatesMock({
       }),
     preview: (templateId, body = {}) =>
       run(() => {
+        grid('VIEW');
         const input = parseInput(PreviewTemplateRequest, body);
         const r = find(templateId);
         // TP-F04: the editor's unsaved words, as the API previews them (nothing saved).
