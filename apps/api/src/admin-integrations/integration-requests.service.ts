@@ -98,7 +98,7 @@ const FORMER: Person = { name: 'Former member', email: null };
  * The admin site never opens a firm's scope: firms' names come from admin scope, the requester's
  * and the Super Admins' names and emails from the platform's logins (PlatformPrisma, as Audit &
  * Security names its actors). A change commits with its platform audit row (old and new status;
- * whether there is a note, never its text); a change to Available or Declined is a decision whose
+ * whether there is a note, never its text); Under Review, Available or Declined is a decision whose
  * notice the platform's job sends (IntegrationRequestNoticeJob), so saving never waits on it.
  */
 @Injectable()
@@ -225,7 +225,7 @@ export class AdminIntegrationRequestsService {
   /**
    * R07 / O13: a new status and/or internal note. The row is locked first, so the status it moves
    * from is the one saved. Saving the status it already has is no change (no row, no notice); a
-   * change to Available or Declined marks the notice due (`noticeDue`).
+   * change to Under Review, Available or Declined marks the notice due (`noticeDue`).
    */
   async update(id: string, body: Update): Promise<AdminIntegrationRequestDetail> {
     await this.admin.transaction(async (tx) => {
@@ -271,7 +271,7 @@ export class AdminIntegrationRequestsService {
           },
         });
         // Octavia (Dec 24): every Super Admin gets a bell item for every status change, the
-        // interim ones included (the requester still hears only of Available or Unavailable).
+        // interim ones included (the firm hears of Under Review, Available and Unavailable).
         // createMany: no RETURNING, since an admin may insert another's item but reads only their own.
         const admins = await tx.platformAdmin.findMany({
           where: { role: 'SUPER_ADMIN' },
