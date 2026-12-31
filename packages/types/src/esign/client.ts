@@ -27,6 +27,10 @@ import {
   EsignMergeValues,
   EsignReadiness,
   EsignRecipientId,
+  EsignFieldImage,
+  EsignFieldImageBody,
+  esignImageRef,
+  EsignWordCheck,
   EsignRequestDetail,
   EsignRequestId,
   EsignContentType,
@@ -194,6 +198,20 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
      */
     documentContentUrl: (id: string, documentId: string): string =>
       `${baseUrl}${one(id)}/documents/${parseInput(EsignDocumentId, documentId)}/content`,
+    /** Whether a Word file has something its PDF pages do not show. */
+    wordCheck: async (id: string, documentId: string): Promise<EsignWordCheck> =>
+      request(
+        EsignWordCheck,
+        `${one(id)}/documents/${parseInput(EsignDocumentId, documentId)}/word-check`,
+      ),
+    /** A Preparer image field's picture (a PNG); its `value` goes into the field. */
+    addFieldImage: async (id: string, body: EsignFieldImageBody): Promise<EsignFieldImage> =>
+      post(EsignFieldImage, `${one(id)}/field-images`, parseInput(EsignFieldImageBody, body)),
+    /** Same-origin address of that picture, from the field's value; null without one. */
+    fieldImageUrl: (id: string, value: string | null): string | null => {
+      const sha256 = esignImageRef(value);
+      return sha256 && `${baseUrl}${one(id)}/field-images/${sha256}/content`;
+    },
     putPagePlan: async (id: string, body: EsignPutPagePlanBody): Promise<EsignRequestDetail> =>
       put(EsignRequestDetail, `${one(id)}/page-plan`, parseInput(EsignPutPagePlanBody, body)),
     putRecipients: async (id: string, body: EsignPutRecipientsBody): Promise<EsignRequestDetail> =>

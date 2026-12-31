@@ -84,16 +84,18 @@ export function placeBox(page: PDFPage, box: FieldBox) {
   return { w, h, at, rotate: degrees(r) };
 }
 
+/** An image in the middle of a box, as large as fits, its proportions kept. */
+export function drawInBox(page: PDFPage, box: FieldBox, image: PDFImage) {
+  const { w, h, at, rotate } = placeBox(page, box);
+  const scale = Math.min(w / image.width, h / image.height);
+  const iw = image.width * scale;
+  const ih = image.height * scale;
+  page.drawImage(image, { ...at((w - iw) / 2, (h - ih) / 2), width: iw, height: ih, rotate });
+}
+
 function stamp(page: PDFPage, item: Stamp, font: PDFFont, images: Map<Uint8Array, PDFImage>) {
+  if (item.kind === 'IMAGE') return drawInBox(page, item, images.get(item.png)!);
   const { w, h, at, rotate } = placeBox(page, item);
-  if (item.kind === 'IMAGE') {
-    const image = images.get(item.png)!;
-    const scale = Math.min(w / image.width, h / image.height);
-    const iw = image.width * scale;
-    const ih = image.height * scale;
-    page.drawImage(image, { ...at((w - iw) / 2, (h - ih) / 2), width: iw, height: ih, rotate });
-    return;
-  }
   if (item.kind === 'CHECK') {
     if (!item.checked) return;
     const size = Math.max(4, Math.min(h * 0.7, 14, (w * 0.95) / font.widthOfTextAtSize('X', 1)));

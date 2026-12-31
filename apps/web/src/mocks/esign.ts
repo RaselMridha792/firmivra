@@ -14,7 +14,9 @@ import {
   type EsignEvent,
   type EsignEventType,
   type EsignField,
+  EsignFieldImageBody,
   EsignFromVaultBody,
+  esignImageRef,
   type EsignMergeKey,
   type EsignReadiness,
   type EsignRecipient,
@@ -66,6 +68,7 @@ import { esignFoldersMock } from './esign-folders';
 import {
   esignAdminMock,
   type EsignBaseClient,
+  esignConsent,
   esignDefaults,
   esignTemplateStore,
 } from './esign-signing';
@@ -735,10 +738,12 @@ export function createEsignMock(
       return r.sentAt ? [...decide, 'DOWNLOAD'] : decide;
     }
     const approvers = r.recipients.filter((x) => x.kind === 'APPROVER');
+    // A replacement stays: the request it replaced names it.
+    const discard: EsignAction[] = r.replacesRequestId ? [] : ['DISCARD'];
     if (r.status === 'DRAFT')
       return approvers.some((x) => x.status !== 'APPROVED')
-        ? ['EDIT', 'DISCARD', 'SUBMIT_FOR_APPROVAL']
-        : ['EDIT', 'DISCARD', 'SEND'];
+        ? ['EDIT', ...discard, 'SUBMIT_FOR_APPROVAL']
+        : ['EDIT', ...discard, 'SEND'];
     if (r.status === 'NEEDS_APPROVAL') return approver ? ['APPROVE', 'VOID'] : ['VOID'];
     if (OPEN.includes(r.status) && r.recipients.some((x) => x.delivery === 'IN_PERSON'))
       return ['REMIND', 'VOID', 'CORRECT', 'REPLACE', 'DOWNLOAD', 'START_IN_PERSON'];
@@ -828,6 +833,7 @@ export function createEsignMock(
     if (own && ['PENDING', 'ACTIVE'].includes(own.status)) return { id: own.id, title: own.title };
     throw fail(409, 'ENGAGEMENT_MISMATCH', 'Choose one of the client’s open services');
   };
+  const fieldImages = new Map<string, string>();
   const readiness = (r: EsignRequestDetail): EsignReadiness => {
     const problems: EsignReadiness['problems'] = [];
     const add = (
@@ -873,6 +879,9 @@ export function createEsignMock(
       add('REMINDER_AFTER_EXPIRY');
     if (esignDefaults().requireApproval && !r.recipients.some((x) => x.kind === 'APPROVER'))
       add('APPROVER_MISSING');
+    for (const f of r.fields)
+      if (f.type === 'PREPARER_IMAGE' && !f.value) add('IMAGE_MISSING', { fieldId: f.id });
+    if (!esignConsent()) add('NO_CONSENT');
     return { ready: problems.length === 0, problems, autoSignaturePage: r.fields.length === 0 };
   };
 
@@ -1096,6 +1105,9 @@ export function createEsignMock(
       if (contentType === 'application/pdf' && name.includes('broken')) {
         throw fail(409, 'PDF_UNREADABLE', 'The file could not be read');
       }
+      if (name.endsWith('.docx') && name.includes('broken')) {
+        throw fail(409, 'WORD_UNREADABLE', 'The Word file could not be read');
+      }
       const pageCount = contentType === 'application/pdf' ? 2 : 1;
       if (r.pagePlan.length + pageCount > ESIGN_MAX_PAGES) {
         throw fail(409, 'TOO_MANY_PAGES', 'At most 100 pages');
@@ -1166,6 +1178,26 @@ export function createEsignMock(
         .map((d, position) => ({ ...d, position }));
       touched(r);
       return view(r);
+    },
+    addFieldImage: async (requestId, body) => {
+      await on();
+      const { png } = parseInput(EsignFieldImageBody, body);
+      draft(requestId);
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(png));
+      const hex = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      fieldImages.set(hex, png);
+      return { value: `img:${hex}` };
+    },
+    fieldImageUrl: (_requestId, value) => {
+      const png = fieldImages.get(esignImageRef(value) ?? '');
+      return png ? `data:image/png;base64,${png}` : null;
+    },
+    // Mock: a Word file named "letterhead" has a header its PDF pages do not show.
+    wordCheck: async (requestId, documentId) => {
+      await on();
+      const d = find(requestId).documents.find((x) => x.id === documentId);
+      if (!d) throw notFound();
+      return { leavesOut: /letterhead.*\.docx$/i.test(d.fileName) };
     },
     documentContentUrl: (requestId, documentId) => {
       parseInput(EsignRequestId, requestId);
@@ -1327,6 +1359,8 @@ export function createEsignMock(
       await on();
       parseInput(SendEsignRequestBody, body);
       const r = draft(requestId);
+      if (!esignConsent())
+        throw fail(409, 'CONSENT_NOT_PUBLISHED', 'Publish your consent text in Signing Settings.');
       if (!readiness(r).ready) throw fail(409, 'NOT_READY', 'The request is not ready to send');
       const now = Date.now();
       const signers = r.recipients.filter((x) => x.kind === 'SIGNER');
@@ -1539,6 +1573,8 @@ const VIEWER_CALLS = [
   'readiness',
   'mergeValues',
   'documentContentUrl',
+  'fieldImageUrl',
+  'wordCheck',
   'download',
   'events',
   'delivery',

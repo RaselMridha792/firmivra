@@ -1,7 +1,7 @@
 // End-to-end over the real database (FS-008 / FS-N13): the e-signature consent is a fail-safe.
 // Nothing is signed before the signer agrees to the firm's current consent text; the agreement is
 // its own event, pinned to that version, and a newer version asks again. Firm B starts with no
-// consent text (its first send publishes the default). Synthetic data only.
+// consent text (its send is blocked until it publishes one). Synthetic data only.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ESIGN_DEFAULT_CONSENT_MARKDOWN } from '@firmivra/types';
 import {
@@ -9,6 +9,7 @@ import {
   type EsignFirm,
   esignDbWorld,
   linkToken,
+  readyDraft,
   sentRequest,
   signerBrowser,
 } from './esign-db.js';
@@ -96,20 +97,33 @@ describe('FS-008 consent fail-safe on PostgreSQL', () => {
     expect(types.filter((t) => t === 'CONSENTED')).toHaveLength(1);
   });
 
-  it('a firm with no consent text: the signer reads and agrees to the default first', async () => {
-    const { d, b } = await opened(w.b, 'Fake letter default consent');
-    const consent = await b.call('get', '/consent');
-    expect(consent.status).toBe(200);
-    const body = consent.body as { versionId: string; version: number; bodyMarkdown: string };
-    expect([body.version, body.bodyMarkdown]).toEqual([1, ESIGN_DEFAULT_CONSENT_MARKDOWN]);
-    expect((await b.call('get', '/envelope')).status).toBe(409);
-    expect(step(await b.call('post', '/consent', { versionId: body.versionId, agree: true }))).toBe(
-      'SIGN',
+  it('a firm with no consent text: the send is blocked until one is published', async () => {
+    const d = await readyDraft(w, w.b, 'Fake letter without consent');
+    const send = () =>
+      w.call('post', `/api/v1/esign/requests/${d.id}/send`, w.b.people.owner, { confirm: true });
+    const refused = await send();
+    expect(refused.status).toBe(409);
+    expect((refused.body as { error: { code: string; message: string } }).error).toMatchObject({
+      code: 'CONSENT_NOT_PUBLISHED',
+      message: 'Publish your consent text in Signing Settings.',
+    });
+    const versions = () =>
+      w.inFirm(w.b.id, (tx) => tx.esignConsentVersion.count({ where: { businessId: w.b.id } }));
+    // Nothing was published for the firm, and nothing was sent.
+    expect(await versions()).toBe(0);
+    const draft = await w.inFirm(w.b.id, (tx) =>
+      tx.esignRequest.findUniqueOrThrow({ where: { id: d.id } }),
     );
-    const me = await w.inFirm(w.b.id, (tx) =>
-      tx.esignRecipient.findUniqueOrThrow({ where: { id: d.signer } }),
+    expect(draft.status).toBe('DRAFT');
+    const published = await w.call(
+      'post',
+      '/api/v1/esign/settings/consent-versions',
+      w.b.people.owner,
+      { bodyMarkdown: ESIGN_DEFAULT_CONSENT_MARKDOWN },
     );
-    expect(me.consentVersionId).toBe(body.versionId);
+    expect(published.status).toBe(201);
+    expect((await send()).status).toBeLessThan(300);
+    expect(await versions()).toBe(1);
     // Firm A's signer link never reads firm B's consent.
     const other = signerBrowser(w, w.a);
     expect((await other.open(await linkToken(w, w.b, d.id, d.signer))).status).toBe(404);

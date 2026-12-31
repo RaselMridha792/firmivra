@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { ESIGN_ERRORS, type EsignRequestDetail } from '@firmivra/types';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type { EsignRequestDetail } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
 import { EsignOpenPixels } from '../opens/open-pixels.service.js';
@@ -29,8 +29,14 @@ import {
   type EsignRequestRecord,
 } from './esign.repository.js';
 import { filesBusy, packetBudget } from './esign-uploads.js';
+import { imageOf, imagesOf, readImage } from './field-images.js';
 import { EsignPrepareService } from './prepare.service.js';
-import { type EsignActor, EsignRequestsService, esignRefusal } from './requests.service.js';
+import {
+  type EsignActor,
+  EsignRequestsService,
+  esignRefusal,
+  notReady,
+} from './requests.service.js';
 import { EsignStaffUpdateService } from '../staff-update.service.js';
 
 const DAY_MS = 86_400_000;
@@ -74,13 +80,7 @@ export class EsignSendService {
     const record = await this.requests.draft(businessId, actor, id);
     const parts = await this.repo.parts(businessId, id);
     const readiness = await this.prepare.check(businessId, actor, record, parts);
-    if (!readiness.ready) {
-      throw new ConflictException({
-        code: 'NOT_READY',
-        message: ESIGN_ERRORS.NOT_READY,
-        details: readiness.problems,
-      });
-    }
+    if (!readiness.ready) throw notReady(readiness.problems);
     const originalSha256 = await this.storePacket(businessId, id, parts);
     const correction = await this.correction(businessId, actor, record, parts, originalSha256);
     const [firm, caller, sender] = await Promise.all([
@@ -117,14 +117,6 @@ export class EsignSendService {
     );
     if (!sent) throw esignRefusal('INVALID_STATE');
     const { emailIds } = sent;
-    if (sent.defaultConsentId) {
-      // The firm had no consent text: its first send published the default one (version 1).
-      await this.audit.log(
-        'esign.consent_published',
-        { type: 'esign_consent_version', id: sent.defaultConsentId },
-        { version: 1, source: 'DEFAULT', requestId: id },
-      );
-    }
     await this.audit.log('esign.request_sent', entity(id), {
       clientId: record.clientId,
       recipientIds: turn.map((t) => t.recipientId),
@@ -216,12 +208,24 @@ export class EsignSendService {
         parts.documents.map(async (d) => {
           const bytes = await this.store.read(businessId, d.s3Key);
           if (!bytes) throw new Error(`esign document ${d.id} is missing from the store`);
-          return { documentId: d.id, contentType: d.contentType, bytes };
+          const { contentType, pageCount } = d;
+          return { documentId: d.id, contentType, bytes, pageCount };
         }),
       );
+      // Preparer images are part of the packet, so every signer sees them where they will be.
+      const pngs = new Map<string, Uint8Array>();
+      for (const sha of imagesOf(parts.fields)) {
+        const png = await readImage(this.store, businessId, id, sha);
+        if (!png) throw new Error(`esign request ${id} is missing a field image`);
+        pngs.set(sha, png);
+      }
+      const pictures = parts.fields.flatMap(({ type, value, pageIndex, x, y, w, h }) => {
+        const png = pngs.get(imageOf({ type, value }) ?? '');
+        return png ? [{ pageIndex, x, y, w, h, png }] : [];
+      });
       let packet: Uint8Array;
       try {
-        packet = await this.pdf.compose(files, parts.pagePlan);
+        packet = await this.pdf.compose(files, parts.pagePlan, pictures);
       } catch (error) {
         if (error instanceof EsignEngineError) throw esignRefusal(error.code);
         throw error;

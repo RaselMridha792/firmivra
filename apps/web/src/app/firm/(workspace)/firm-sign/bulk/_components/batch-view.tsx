@@ -11,6 +11,7 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { shortDate } from '../../../../../../components/esign/format';
 import { PageState } from '../../../../../../components/page-state';
+import { PublishConsent } from '../../../../../../components/esign/consent-notice';
 import { api } from '../../../../../../lib/api';
 import { shouldRetry } from '../../../../../../lib/query';
 
@@ -36,6 +37,16 @@ function why(problem: Item['problem']) {
   );
 }
 
+/** FS-008: a row stopped by the missing consent text says how to publish it. */
+function whyCell({ problem }: Item) {
+  if (problem !== 'NO_CONSENT' && problem !== 'CONSENT_NOT_PUBLISHED') return why(problem);
+  return (
+    <span className="flex flex-wrap gap-x-1">
+      {why('NO_CONSENT')} <PublishConsent />
+    </span>
+  );
+}
+
 const COLUMNS: Column<Item>[] = [
   { id: 'client', label: 'Client', cell: (i) => i.clientName },
   {
@@ -43,7 +54,7 @@ const COLUMNS: Column<Item>[] = [
     label: 'Result',
     cell: (i) => <Badge tone={STATE[i.state].tone}>{STATE[i.state].label}</Badge>,
   },
-  { id: 'why', label: 'Why not', cell: (i) => why(i.problem) },
+  { id: 'why', label: 'Why not', cell: whyCell },
   {
     id: 'request',
     label: 'Request',

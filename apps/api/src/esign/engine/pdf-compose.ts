@@ -3,6 +3,7 @@ import {
   PDFArray,
   PDFDict,
   PDFDocument,
+  type PDFImage,
   PDFName,
   PDFNull,
   type PDFObject,
@@ -13,11 +14,13 @@ import { ESIGN_MAX_PAGES, type EsignPage, UPLOAD_LIMITS } from '@firmivra/types'
 import {
   EsignEngineError,
   type InspectedFile,
+  type PacketPicture,
   type PageSize,
   type SourceFile,
 } from './engine.types.js';
 import { type ImageHeader, readImageHeader } from './images.js';
 import { docxToPdf } from './docx-pdf.js';
+import { drawInBox } from './pdf-finalize.js';
 
 export { docxToPdf };
 
@@ -204,7 +207,11 @@ export async function inspect(
  * rotation (clockwise), so nothing is redrawn. An image becomes a page of imagePageSize().
  * A plan naming a file or page that doesn't exist is the caller's bug and throws a plain Error.
  */
-export async function compose(files: SourceFile[], plan: EsignPage[]): Promise<Uint8Array> {
+export async function compose(
+  files: SourceFile[],
+  plan: EsignPage[],
+  pictures: PacketPicture[] = [],
+): Promise<Uint8Array> {
   if (plan.length < 1) throw new Error('The page plan is empty');
   if (plan.length > ESIGN_MAX_PAGES) throw new EsignEngineError('TOO_MANY_PAGES');
 
@@ -215,6 +222,12 @@ export async function compose(files: SourceFile[], plan: EsignPage[]): Promise<U
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       ) {
         const bytes = await docxToPdf(file.bytes);
+        // The plan was made from the pages it had then: with another count, pages would be missing
+        // or fields on the wrong page.
+        if (file.pageCount !== undefined) {
+          const { length } = (await loadPdf(bytes)).getPages();
+          if (length !== file.pageCount) throw new EsignEngineError('WORD_PAGES_CHANGED');
+        }
         return { ...file, bytes, contentType: 'application/pdf' as const };
       }
       return file;
@@ -276,6 +289,14 @@ export async function compose(files: SourceFile[], plan: EsignPage[]): Promise<U
       page.setRotation(degrees(embedded.header.turn));
     }
     page.setRotation(degrees((ownRotation(page) + entry.rotation) % 360));
+  }
+  const embedded = new Map<Uint8Array, PDFImage>();
+  for (const p of pictures) {
+    const page = out.getPages()[p.pageIndex];
+    if (!page) throw new Error(`No packet page ${p.pageIndex}`);
+    const image = embedded.get(p.png) ?? (await out.embedPng(p.png));
+    embedded.set(p.png, image);
+    drawInBox(page, p, image);
   }
   dropLeftOutPages(out);
   return out.save({ useObjectStreams: false });

@@ -191,7 +191,7 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
       required: recipientId !== null && type !== 'CHECKBOX' && type !== 'TIMESTAMP',
       label,
       mergeKey: null,
-      value: type === 'PREPARER_IMAGE' ? label || 'Preparer image' : '',
+      value: '',
       options:
         type === 'DROPDOWN' ? ['Option 1', 'Option 2'] : type === 'RADIO' ? ['Choice 1'] : [],
       groupKey: type === 'RADIO' ? `group-${onPage + 1}` : null,
@@ -294,6 +294,7 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
           </p>
           {active && (
             <FieldPanel
+              requestId={r.id}
               f={active}
               signers={signers}
               values={values}
@@ -359,6 +360,11 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
                             colour={colour}
                             owner={name}
                             text={f.recipientId === null ? senderText(f, values) : undefined}
+                            image={
+                              f.type === 'PREPARER_IMAGE'
+                                ? (api.esign.fieldImageUrl(r.id, f.value) ?? undefined)
+                                : undefined
+                            }
                             active={f.key === activeKey}
                             focus={f.key === focusKey}
                             frame={() => framesRef.current.get(i)?.getBoundingClientRect()}

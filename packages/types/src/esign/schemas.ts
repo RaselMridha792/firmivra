@@ -462,6 +462,13 @@ export type UpdateEsignRequestBody = z.input<typeof UpdateEsignRequestBody>;
 
 // ---------- Documents and pages ----------
 /**
+ * GET /esign/requests/{id}/documents/{documentId}/word-check: whether a Word file has an image, a
+ * header, a footer or notes that its PDF pages do not show. False for any other type.
+ */
+export const EsignWordCheck = z.strictObject({ leavesOut: z.boolean() });
+export type EsignWordCheck = z.infer<typeof EsignWordCheck>;
+
+/**
  * POST /esign/requests/{id}/documents/uploads (DRAFT only): step 1 of an upload, as in Documents
  * (`uploadFile()` runs all three steps). The answer is an UploadTicket.
  */
@@ -499,7 +506,7 @@ export { UploadTicket as EsignUploadTicket };
 
 /**
  * POST /esign/requests/{id}/documents/uploads/confirm: the API reads the stored file (pages and
- * sizes; 409 PDF_ENCRYPTED, PDF_UNREADABLE or TOO_MANY_PAGES) and adds its pages to the end of
+ * sizes; 409 PDF_ENCRYPTED, PDF_UNREADABLE, WORD_UNREADABLE or TOO_MANY_PAGES) and adds its pages to the end of
  * the page plan. 410 UPLOAD_EXPIRED, 409 UPLOAD_MISMATCH.
  */
 export const ConfirmEsignUploadBody = z.strictObject({ uploadToken: z.string().min(1).max(4000) });
@@ -637,6 +644,28 @@ export type EsignPutRecipientsBody = z.input<typeof EsignPutRecipientsBody>;
 
 // ---------- Fields ----------
 const Fraction = z.number().min(0).max(1);
+/** A Preparer image field's value: the SHA-256 of its picture, stored with the request. */
+const IMAGE_REF = /^img:([0-9a-f]{64})$/;
+/** The SHA-256 a Preparer image field's value names, or null (no picture chosen). */
+export const esignImageRef = (value: string | null | undefined): string | null =>
+  IMAGE_REF.exec(value ?? '')?.[1] ?? null;
+/** A field image's limits: the same as a signature image's. */
+export const ESIGN_FIELD_IMAGE = { maxBytes: 200 * 1024, maxWidth: 1600, maxHeight: 600 } as const;
+/**
+ * POST /esign/requests/{id}/field-images (DRAFT only): a Preparer image field's picture, a PNG
+ * in base64 (the screen turns a JPG into one). 400 IMAGE_INVALID. The answer's `value` goes into
+ * the field's own value with the next PUT fields.
+ */
+export const EsignFieldImageBody = z.strictObject({
+  png: z
+    .string()
+    .min(1)
+    .max(Math.ceil(ESIGN_FIELD_IMAGE.maxBytes / 3) * 4 + 4, 'The image is too large')
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/, 'Not a PNG image'),
+});
+export type EsignFieldImageBody = z.input<typeof EsignFieldImageBody>;
+export const EsignFieldImage = z.strictObject({ value: z.string().regex(IMAGE_REF) });
+export type EsignFieldImage = z.infer<typeof EsignFieldImage>;
 
 /** One field in PUT /esign/requests/{id}/fields. `id` keeps an existing field. */
 export const EsignPutField = z
@@ -677,13 +706,23 @@ export const EsignPutField = z
     if (f.type === 'PREPARER_IMAGE' && f.recipientId !== null) {
       issue('recipientId', 'A preparer image is placed by staff, never by a signer');
     }
+    if (f.type === 'PREPARER_IMAGE') {
+      if (f.mergeKey !== undefined || (f.value !== undefined && !IMAGE_REF.test(f.value)))
+        issue('value', 'Choose an image for this field');
+    }
     if (f.type === 'TIMESTAMP' && (f.value !== undefined || f.mergeKey !== undefined)) {
       issue('value', 'A timestamp is filled by the server when the signer signs');
     }
     if (f.recipientId !== null && (f.mergeKey !== undefined || f.value !== undefined)) {
       issue('value', 'Only the sender’s fields take a value or a merge field');
     }
-    if (f.recipientId === null && f.mergeKey === undefined && f.value === undefined) {
+    // A Preparer image may wait for its picture; the readiness check asks for it before sending.
+    if (
+      f.type !== 'PREPARER_IMAGE' &&
+      f.recipientId === null &&
+      f.mergeKey === undefined &&
+      f.value === undefined
+    ) {
       issue('value', 'Give the field a value or a merge field');
     }
     if (f.mergeKey !== undefined && f.value !== undefined) {
@@ -765,6 +804,8 @@ export const EsignReadinessCode = z.enum([
   'FIELD_CLIPPED',
   /** FS-N07: a field points at a page that is not in the packet. */
   'FIELD_OFF_PAGE',
+  /** FS-N07: a Preparer image field has no picture. */
+  'IMAGE_MISSING',
 ]);
 export type EsignReadinessCode = z.infer<typeof EsignReadinessCode>;
 
@@ -784,10 +825,11 @@ export const ESIGN_READINESS_TEXT = {
   REMINDER_AFTER_EXPIRY: 'The first reminder would come after the request expires.',
   APPROVAL_PENDING: 'An approver has not approved it yet.',
   APPROVER_MISSING: 'Your firm asks for an approval first. Add an approver.',
-  NO_CONSENT: 'Publish your firm’s consent text in Signing Settings first.',
+  NO_CONSENT: 'Your firm has not published its consent text yet.',
   FIELD_OVERLAP: 'Two fields cover each other. Move one before sending.',
   FIELD_CLIPPED: 'A field runs past the edge of the page. Move it inside the page.',
   FIELD_OFF_PAGE: 'A field is on a page that is no longer in the packet.',
+  IMAGE_MISSING: 'Choose the picture for a Preparer image field.',
 } as const satisfies Record<EsignReadinessCode, string>;
 
 export const EsignReadiness = z.object({
@@ -811,7 +853,7 @@ export type EsignReadiness = z.infer<typeof EsignReadiness>;
 
 /**
  * POST /esign/requests/{id}/send: `confirm: true` is the review screen's explicit confirmation.
- * 409 NOT_READY when the readiness check fails, INVALID_STATE unless DRAFT.
+ * 409 NOT_READY when the readiness check fails, CONSENT_NOT_PUBLISHED, INVALID_STATE unless DRAFT.
  */
 export const SendEsignRequestBody = z.strictObject({ confirm: z.literal(true) });
 export type SendEsignRequestBody = z.input<typeof SendEsignRequestBody>;

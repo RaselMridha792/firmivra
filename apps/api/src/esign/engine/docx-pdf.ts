@@ -1,16 +1,21 @@
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import { labelIn, markNumbers } from './docx-numbering.js';
+import { EsignEngineError } from './engine.types.js';
 import { printableWith } from './pdf-finalize.js';
 
 // FS-C04: a Word (.docx) file as Letter PDF pages that keep its page order and readable layout.
 // Every Word page break starts a new PDF page: explicit breaks (<w:br w:type="page"/>), "page
 // break before" on a paragraph or its style, and section breaks that are not continuous. Headings,
-// bold, italic, underline, lists, alignment, indents, paragraph spacing and simple tables are kept.
-// Images are not drawn. Everything runs in memory on a file of at most 10 MB.
+// bold, italic, underline, lists with their numbers, alignment, indents, paragraph spacing and
+// simple tables are kept; all text of a table cell is drawn, over more pages when it is long.
+// Images, headers, footers and notes are not drawn: docxLeavesOut says so, for the sender to see.
+// Everything runs in memory on a file of at most 10 MB.
 
 const DOCUMENT = 'word/document.xml';
 const STYLES = 'word/styles.xml';
+const NUMBERING = 'word/numbering.xml';
 const PAGE_BREAK_RUN = '<w:r><w:br w:type="page"/></w:r>';
 
 const isOn = (tag: string) => !/w:val="(?:0|false|off)"/.test(tag);
@@ -78,7 +83,8 @@ interface Paragraph {
   type: 'paragraph';
   kind: Kind;
   align: 'left' | 'center' | 'right';
-  bullet: boolean;
+  /** What a list puts before it: its number as Word shows it, or a bullet; '' for no list. */
+  label: string;
   /** Left indent in points. */
   indent: number;
   inlines: Inline[];
@@ -98,7 +104,7 @@ interface DocElement {
   styleName?: string | null;
   styleId?: string | null;
   alignment?: string | null;
-  numbering?: unknown;
+  numbering?: { isOrdered?: boolean; level?: string | number } | null;
   indent?: { start?: string | null };
   isBold?: boolean;
   isItalic?: boolean;
@@ -127,20 +133,27 @@ export function blocksOf(root: DocElement): Block[] {
     if (el.type === 'table') return void blocks.push({ type: 'table', rows: rowsOf(el) });
     el.children?.forEach(walk);
   };
+  const counts: number[] = [];
   const paragraph = (p: DocElement) => {
     const base = {
       type: 'paragraph' as const,
       kind: kindOf(p),
       align: alignOf(p.alignment),
-      bullet: !!p.numbering,
-      indent: twipsToPoints(p.indent?.start),
+      label: listLabel(p, counts),
+      indent: twipsToPoints(p.indent?.start) || Number(p.numbering?.level ?? 0) * 18,
     };
     let current: Paragraph = { ...base, inlines: [] };
     const inline = (el: DocElement, style: Style) => {
-      if (el.type === 'text') current.inlines.push({ text: el.value ?? '', ...style });
-      else if (el.type === 'tab') current.inlines.push({ text: ' ', ...style });
+      if (el.type === 'text') {
+        const text = el.value ?? '';
+        if (labelIn(text) === null) current.inlines.push({ text, ...style });
+      } else if (el.type === 'tab') current.inlines.push({ text: ' ', ...style });
       else if (el.type === 'break' && el.breakType === 'page') {
-        if (current.inlines.length) blocks.push(current);
+        if (current.inlines.length) {
+          blocks.push(current);
+          // Its number stays with its first part.
+          base.label = '';
+        }
         blocks.push({ type: 'page' });
         current = { ...base, inlines: [] };
       } else if (el.type === 'break') current.inlines.push({ br: true });
@@ -161,12 +174,39 @@ export function blocksOf(root: DocElement): Block[] {
   return blocks;
 }
 
+/** The number written into a list paragraph (markNumbers), or null. */
+function markedLabel(el: DocElement): string | null {
+  if (el.type === 'text') return labelIn(el.value ?? '');
+  for (const c of el.children ?? []) {
+    const found = markedLabel(c);
+    if (found !== null) return found;
+  }
+  return null;
+}
+/** A list paragraph's number or bullet. An ordered one without its number counts 1, 2, 3 a level. */
+function listLabel(p: DocElement, counts: number[]): string {
+  const marked = markedLabel(p);
+  if (marked !== null) return marked;
+  if (!p.numbering) return '';
+  if (!p.numbering.isOrdered) return '•';
+  const level = Number(p.numbering.level ?? 0) || 0;
+  counts.length = Math.min(counts.length, level + 1);
+  counts[level] = (counts[level] ?? 0) + 1;
+  return `${counts[level]}.`;
+}
+
 const textOf = (el: DocElement): string => {
-  if (el.type === 'text') return el.value ?? '';
+  if (el.type === 'text') {
+    const text = el.value ?? '';
+    const label = labelIn(text);
+    return label === null ? text : label && `${label} `;
+  }
   if (el.type === 'tab') return ' ';
   if (el.type === 'break') return '\n';
   const inner = (el.children ?? []).map(textOf).join('');
-  return el.type === 'paragraph' ? `${inner}\n` : inner;
+  if (el.type !== 'paragraph') return inner;
+  const bullet = el.numbering && !el.numbering.isOrdered && markedLabel(el) === null;
+  return `${bullet ? '• ' : ''}${inner}\n`;
 };
 function rowsOf(table: DocElement): string[][] {
   return (table.children ?? [])
@@ -184,8 +224,9 @@ const PARAGRAPH_GAP = 8;
 const LINE = 1.4;
 const CELL_SIZE = 9.5;
 const CELL_PAD = 4;
-/** No table row is drawn taller than a page; its extra lines are left out. */
-const MAX_CELL_LINES = 40;
+const CELL_LEAD = CELL_SIZE * LINE;
+/** The lines of a table row that fit in `height`, its padding counted. */
+const cellLines = (height: number) => Math.floor((height - CELL_PAD * 2) / CELL_LEAD + 1e-6);
 
 interface Fonts {
   regular: PDFFont;
@@ -240,7 +281,7 @@ function wrap(inlines: Inline[], fonts: Fonts, size: number, width: number, head
           lines.push([]);
         } else {
           // Longer than a whole line: cut it.
-          let n = text.length - 1;
+          let n = Math.max(1, text.length - 1);
           while (n > 1 && font.widthOfTextAtSize(text.slice(0, n), size) > width) n -= 1;
           line.push({ text: text.slice(0, n), font, underline: piece.underline, spaced: false });
           text = text.slice(n);
@@ -286,8 +327,11 @@ function drawParagraph(w: Writer, p: Paragraph, fonts: Fonts) {
   const size = SIZES[p.kind];
   const heading = p.kind !== 'body';
   const lead = size * LINE;
-  const bulletIndent = p.bullet ? 14 : 0;
-  const left = MARGIN + p.indent + bulletIndent;
+  const label = p.label && printableWith(fonts.regular, p.label);
+  const labelIndent = label
+    ? Math.max(14, fonts.regular.widthOfTextAtSize(label, size) + size * 0.4)
+    : 0;
+  const left = MARGIN + p.indent + labelIndent;
   const width = LETTER.width - MARGIN - left;
   if (heading && w.used) w.y -= size * 0.5;
   const lines = wrap(p.inlines, fonts, size, width, heading);
@@ -301,9 +345,9 @@ function drawParagraph(w: Writer, p: Paragraph, fonts: Fonts) {
           ? left + width - used
           : left;
     const base = w.y - size;
-    if (i === 0 && p.bullet) {
-      w.page.drawText('•', {
-        x: left - bulletIndent,
+    if (i === 0 && label) {
+      w.page.drawText(label, {
+        x: left - labelIndent,
         y: base,
         size,
         font: fonts.regular,
@@ -325,7 +369,7 @@ function drawParagraph(w: Writer, p: Paragraph, fonts: Fonts) {
       x += wide;
     }
     w.y -= lead;
-    if (line.length) w.used = true;
+    if (line.length || label) w.used = true;
   });
   // A blank paragraph is a blank line; it starts nothing on an empty page.
   if (!p.inlines.length && !w.used) w.y += lead;
@@ -335,7 +379,7 @@ function drawParagraph(w: Writer, p: Paragraph, fonts: Fonts) {
 function drawTable(w: Writer, t: TableBlock, fonts: Fonts) {
   const columns = Math.max(1, ...t.rows.map((r) => r.length));
   const colWidth = (LETTER.width - MARGIN * 2) / columns;
-  const lead = CELL_SIZE * LINE;
+  const wholePage = cellLines(LETTER.height - MARGIN * 2);
   for (const row of t.rows) {
     const cells = Array.from({ length: columns }, (_, i) =>
       wrap(
@@ -349,72 +393,119 @@ function drawTable(w: Writer, t: TableBlock, fonts: Fonts) {
         CELL_SIZE,
         colWidth - CELL_PAD * 2,
         false,
-      ).slice(0, MAX_CELL_LINES),
+      ),
     );
-    const height = Math.max(...cells.map((c) => c.length)) * lead + CELL_PAD * 2;
-    w.room(height);
-    const top = w.y;
-    cells.forEach((lines, i) => {
-      const x = MARGIN + i * colWidth;
-      w.page.drawRectangle({
-        x,
-        y: top - height,
-        width: colWidth,
-        height,
-        borderColor: INK,
-        borderWidth: 0.5,
-      });
-      lines.forEach((line, n) => {
-        let cx = x + CELL_PAD;
-        for (const word of line) {
-          if (word.spaced) cx += word.font.widthOfTextAtSize(' ', CELL_SIZE);
-          w.page.drawText(word.text, {
-            x: cx,
-            y: top - CELL_PAD - n * lead - CELL_SIZE,
-            size: CELL_SIZE,
-            font: word.font,
-            color: INK,
-          });
-          cx += word.font.widthOfTextAtSize(word.text, CELL_SIZE);
-        }
-      });
-    });
-    w.y = top - height;
-    w.used = true;
+    const total = Math.max(...cells.map((c) => c.length));
+    // A row that fits a page stays whole; a longer one goes on over the next pages.
+    if (total <= wholePage) w.room(total * CELL_LEAD + CELL_PAD * 2);
+    else if (cellLines(w.y - MARGIN) < 3) w.newPage();
+    for (let from = 0; from < total;) {
+      const count = Math.min(total - from, Math.max(1, cellLines(w.y - MARGIN)));
+      drawRow(
+        w,
+        cells.map((c) => c.slice(from, from + count)),
+        count,
+        colWidth,
+      );
+      from += count;
+      if (from < total) w.newPage();
+    }
   }
   w.y -= PARAGRAPH_GAP;
 }
 
-/** The Word file's blocks, page breaks marked; an unreadable file has none. */
-async function readDocx(bytes: Uint8Array): Promise<Block[]> {
+/** One table row, or the part of it on this page: `count` lines high. */
+function drawRow(w: Writer, cells: Word[][][], count: number, colWidth: number) {
+  const height = count * CELL_LEAD + CELL_PAD * 2;
+  const top = w.y;
+  cells.forEach((lines, i) => {
+    const x = MARGIN + i * colWidth;
+    w.page.drawRectangle({
+      x,
+      y: top - height,
+      width: colWidth,
+      height,
+      borderColor: INK,
+      borderWidth: 0.5,
+    });
+    lines.forEach((line, n) => {
+      let cx = x + CELL_PAD;
+      for (const word of line) {
+        if (word.spaced) cx += word.font.widthOfTextAtSize(' ', CELL_SIZE);
+        w.page.drawText(word.text, {
+          x: cx,
+          y: top - CELL_PAD - n * CELL_LEAD - CELL_SIZE,
+          size: CELL_SIZE,
+          font: word.font,
+          color: INK,
+        });
+        cx += word.font.widthOfTextAtSize(word.text, CELL_SIZE);
+      }
+    });
+  });
+  w.y = top - height;
+  w.used = true;
+}
+
+const hasText = (blocks: Block[]) =>
+  blocks.some((b) =>
+    b.type === 'paragraph'
+      ? b.inlines.some((i) => 'text' in i && i.text.trim() !== '')
+      : b.type === 'table' && b.rows.some((r) => r.some((c) => c.trim() !== '')),
+  );
+
+/** The Word file's blocks, page breaks and list numbers marked. */
+async function blocksIn(bytes: Uint8Array): Promise<Block[]> {
+  const zip = await JSZip.loadAsync(bytes);
+  const part = async (name: string) => (await zip.file(name)?.async('string')) ?? '';
+  const styles = await part(STYLES);
+  // A tracked change to a paragraph's settings holds the old ones, which are not shown.
+  const main = (await part(DOCUMENT)).replace(/<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, '');
+  if (main) {
+    const numbered = markNumbers(main, await part(NUMBERING), styles);
+    zip.file(DOCUMENT, markPageBreaks(numbered, breakBeforeStyles(styles)));
+  }
+  const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+  let root: DocElement | undefined;
+  await mammoth.convertToHtml(
+    { buffer },
+    {
+      transformDocument: (el: DocElement) => {
+        root = el;
+        return el;
+      },
+    },
+  );
+  return root ? blocksOf(root) : [];
+}
+
+/**
+ * Whether the Word file has something its PDF pages do not show: an image or drawing, or a header,
+ * footer, footnote or endnote with something in it.
+ */
+export async function docxLeavesOut(bytes: Uint8Array): Promise<boolean> {
   try {
     const zip = await JSZip.loadAsync(bytes);
-    const main = zip.file(DOCUMENT);
-    if (main) {
-      const styles = zip.file(STYLES);
-      const ids = styles ? breakBeforeStyles(await styles.async('string')) : new Set<string>();
-      zip.file(DOCUMENT, markPageBreaks(await main.async('string'), ids));
-    }
-    const buffer = await zip.generateAsync({ type: 'nodebuffer' });
-    let root: DocElement | undefined;
-    await mammoth.convertToHtml(
-      { buffer },
-      {
-        transformDocument: (el: DocElement) => {
-          root = el;
-          return el;
-        },
-      },
-    );
-    return root ? blocksOf(root) : [];
+    const drawn = /<w:(?:drawing|pict|object)\b/;
+    if (drawn.test((await zip.file(DOCUMENT)?.async('string')) ?? '')) return true;
+    const filled =
+      /<w:t\b[^>]*>[^<]*[^<\s][^<]*<\/w:t>|<w:(?:drawing|pict|object|fldSimple|instrText)\b/;
+    for (const file of zip.file(/^word\/(?:header|footer|footnotes|endnotes)\d*\.xml$/))
+      if (filled.test(await file.async('string'))) return true;
+    return false;
   } catch {
-    return [];
+    // Its pages say it can't be read.
+    return false;
   }
 }
 
-/** Converts a DOCX Word document to Letter PDF pages, one or more per Word page. */
+/**
+ * Converts a DOCX Word document to Letter PDF pages, one or more per Word page. People sign these
+ * pages: a file that can't be read, or has no text, is refused (WORD_UNREADABLE), never blank.
+ */
 export async function docxToPdf(bytes: Uint8Array): Promise<Uint8Array> {
-  const blocks = await readDocx(bytes);
+  const blocks = await blocksIn(bytes).catch((): Block[] => []);
+  if (!hasText(blocks)) throw new EsignEngineError('WORD_UNREADABLE');
   const doc = await PDFDocument.create({ updateMetadata: false });
   const fonts: Fonts = {
     regular: doc.embedStandardFont(StandardFonts.Helvetica),

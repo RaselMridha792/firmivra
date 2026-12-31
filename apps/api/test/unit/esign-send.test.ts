@@ -4,6 +4,7 @@
 // invitations queued and emailed (none for IN_PERSON, the Signature center for PORTAL), a failed
 // email that leaves the request sent with no secret in the log, the audit, the double-click and
 // the access rules. Synthetic data only.
+import { PngSignatureCheck } from '../../src/esign/engine/signer-security.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,7 +48,15 @@ beforeEach(() => {
   w = esignWorld();
   notify = new FakeNotify();
   requests = new EsignRequestsService(w.repo, w.directory, w.modules, w.store, w.audit, fakeHasher);
-  const prepare = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+  const prepare = new EsignPrepareService(
+    requests,
+    w.repo,
+    w.directory,
+    esignRules,
+    w.audit,
+    w.store,
+    new PngSignatureCheck(),
+  );
   svc = new EsignSendService(
     requests,
     prepare,

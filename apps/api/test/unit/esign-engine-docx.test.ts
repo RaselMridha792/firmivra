@@ -1,12 +1,14 @@
-import { PDFDocument } from 'pdf-lib';
+import { decodePDFRawStream, PDFDocument, PDFRawStream } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
+import { markNumbers, numberText } from '../../src/esign/engine/docx-numbering.js';
 import {
   blocksOf,
   breakBeforeStyles,
+  docxLeavesOut,
   docxToPdf,
   markPageBreaks,
 } from '../../src/esign/engine/docx-pdf.js';
-import { inspect } from '../../src/esign/engine/pdf-compose.js';
+import { compose, inspect } from '../../src/esign/engine/pdf-compose.js';
 import { DOCX, zip } from '../office-files.js';
 
 // FS-C04: a Word file keeps its page order: every Word page break starts a new PDF page, and
@@ -17,8 +19,9 @@ const para = (text: string, props = '') =>
   `<w:p>${props && `<w:pPr>${props}</w:pPr>`}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 const pageBreak = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
 
-function docx(body: string, styles?: string): Buffer {
+function docx(body: string, styles?: string, more: { name: string; data: string }[] = []): Buffer {
   return zip([
+    ...more,
     {
       name: '[Content_Types].xml',
       data:
@@ -49,6 +52,22 @@ function docx(body: string, styles?: string): Buffer {
         ]
       : []),
   ]);
+}
+/** The words drawn on each page, in drawing order. */
+async function drawn(bytes: Uint8Array): Promise<string[]> {
+  const doc = await PDFDocument.load(await docxToPdf(bytes));
+  return doc.getPages().map((page) => {
+    const contents = page.node.normalizedEntries().Contents!;
+    let text = '';
+    for (let i = 0; i < contents.size(); i += 1) {
+      const stream = doc.context.lookup(contents.get(i));
+      if (!(stream instanceof PDFRawStream)) continue;
+      const code = Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1');
+      for (const m of code.matchAll(/<([0-9A-Fa-f]+)> Tj/g))
+        text += `${Buffer.from(m[1]!, 'hex').toString('latin1')} `;
+    }
+    return text.trim();
+  });
 }
 const pages = async (bytes: Uint8Array) =>
   (await PDFDocument.load(await docxToPdf(bytes))).getPageCount();
@@ -109,8 +128,122 @@ describe('docxToPdf keeps Word pages (FS-C04)', () => {
     expect(await pages(docx(pageBreak + para('Fake only page')))).toBe(1);
   });
 
-  it('a file that is not a Word document becomes one blank page, not an error', async () => {
-    expect(await pages(Buffer.from('not a zip'))).toBe(1);
+  it('a file that cannot be read, or has no text, is refused, never a blank page', async () => {
+    const refused = { code: 'WORD_UNREADABLE' };
+    await expect(docxToPdf(Buffer.from('not a zip'))).rejects.toMatchObject(refused);
+    await expect(docxToPdf(docx('<w:p/><w:p/>'))).rejects.toMatchObject(refused);
+    await expect(inspect({ contentType: DOCX, bytes: docx('') })).rejects.toMatchObject(refused);
+  });
+
+  it('a draft whose Word file now has another page count is refused with its own code', async () => {
+    const bytes = docx(para('Fake one') + pageBreak + para('Fake two'));
+    const file = { documentId: 'd', contentType: DOCX, bytes } as const;
+    const plan = [{ documentId: 'd', page: 0, rotation: 0 as const }];
+    await expect(compose([{ ...file, pageCount: 1 }], plan)).rejects.toMatchObject({
+      code: 'WORD_PAGES_CHANGED',
+    });
+    // The sender may leave a page out: only the file's own count matters.
+    await expect(compose([{ ...file, pageCount: 2 }], plan)).resolves.toBeTruthy();
+  });
+});
+
+describe('Word tables, lists and what is left out (FS-C04)', () => {
+  const cell = (...texts: string[]) => `<w:tc>${texts.map((t) => para(t)).join('')}</w:tc>`;
+  const table = (...rows: string[]) =>
+    `<w:tbl>${rows.map((r) => `<w:tr>${r}</w:tr>`).join('')}</w:tbl>`;
+  const lines = (n: number, word: string) => Array.from({ length: n }, (_, i) => `${word}${i + 1}`);
+
+  it('keeps every line of a 60-line cell, over two pages', async () => {
+    const all = await drawn(
+      docx(para('Fake intro') + table(cell(...lines(60, 'Line')) + cell('Beside'), cell('After'))),
+    );
+    expect(all.length).toBe(2);
+    const words = all.join(' ').split(' ');
+    expect(words.filter((w) => w.startsWith('Line'))).toEqual(lines(60, 'Line'));
+    expect(words).toContain('Beside');
+    expect(words.at(-1)).toBe('After');
+  });
+
+  it('keeps a row that fits a page whole, and a very narrow column ends', async () => {
+    const all = await drawn(docx(table(cell(...lines(40, 'A')), cell(...lines(30, 'B')))));
+    expect(all).toHaveLength(2);
+    expect(all[1]!.split(' ')).toEqual(lines(30, 'B'));
+    const narrow = table(Array.from({ length: 60 }, () => cell('xy')).join(''));
+    expect((await drawn(docx(narrow))).join(' ').match(/x/g)).toHaveLength(60);
+  });
+
+  const level = (i: number, fmt: string, text: string, more = '') =>
+    `<w:lvl w:ilvl="${i}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/>${more}<w:lvlText w:val="${text}"/></w:lvl>`;
+  const numbering = {
+    name: 'word/numbering.xml',
+    data:
+      `<w:numbering ${W}>` +
+      `<w:abstractNum w:abstractNumId="0">${level(0, 'decimal', '%1.')}${level(1, 'lowerLetter', '(%2)')}${level(2, 'lowerRoman', '%1.%2.%3', '<w:isLgl/>')}</w:abstractNum>` +
+      `<w:abstractNum w:abstractNumId="1">${level(0, 'bullet', '-')}</w:abstractNum>` +
+      `<w:abstractNum w:abstractNumId="2">${level(0, 'upperRoman', 'Article %1', '<w:pStyle w:val="Clause"/>')}</w:abstractNum>` +
+      '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
+      '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>' +
+      '<w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride></w:num>' +
+      '<w:num w:numId="4"><w:abstractNumId w:val="2"/></w:num></w:numbering>',
+  };
+  const li = (text: string, num: number, lvl = 0) =>
+    para(text, `<w:numPr><w:ilvl w:val="${lvl}"/><w:numId w:val="${num}"/></w:numPr>`);
+
+  it('draws the numbers Word shows: levels, restarts, a new start, a style, a table and bullets', async () => {
+    const styles =
+      '<w:style w:type="paragraph" w:styleId="Clause"><w:name w:val="Clause"/><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>' +
+      '<w:style w:type="paragraph" w:styleId="Sub"><w:name w:val="Sub"/><w:basedOn w:val="Clause"/></w:style>';
+    const body = [
+      li('one', 1),
+      li('a', 1, 1),
+      li('b', 1, 1),
+      li('deep', 1, 2),
+      para('plain'),
+      li('two', 1),
+      li('again', 1, 1),
+      li('dot', 2),
+      li('five', 3),
+      li('six', 3),
+      para('first', '<w:pStyle w:val="Clause"/>'),
+      para('second', '<w:pStyle w:val="Sub"/>'),
+      para('none', '<w:pStyle w:val="Clause"/><w:numPr><w:numId w:val="0"/></w:numPr>'),
+      `<w:tbl><w:tr><w:tc>${li('cell', 1)}</w:tc></w:tr></w:tbl>`,
+    ].join('');
+    const [page] = await drawn(docx(body, styles, [numbering]));
+    expect(page).toBe(
+      '1. one (a) a (b) b 1.2.1 deep plain 2. two (a) again \x95 dot 5. five 6. six ' +
+        'Article I first Article II second none 7. cell',
+    );
+  });
+
+  it('writes nothing without a numbering part, and reads each format', () => {
+    expect(markNumbers(li('x', 1), '', '')).toBe(li('x', 1));
+    expect(
+      [
+        numberText(28, 'lowerLetter'),
+        numberText(14, 'upperRoman'),
+        numberText(3, 'decimalZero'),
+        numberText(12, 'ordinal'),
+        numberText(22, 'ordinal'),
+        numberText(4, 'chicago'),
+      ].join(' '),
+    ).toBe('bb XIV 03 12th 22nd 4');
+  });
+
+  it('says when an image, header, footer or note is not drawn', async () => {
+    const part = (name: string, text: string) => ({
+      name: `word/${name}.xml`,
+      data: `<w:x ${W}>${text}</w:x>`,
+    });
+    const with_ = (...more: { name: string; data: string }[]) =>
+      docxLeavesOut(docx(para('Fake'), undefined, more));
+    expect(await with_()).toBe(false);
+    expect(await with_(part('header1', para('Fake firm')))).toBe(true);
+    expect(await with_(part('footer2', para(' ')))).toBe(false);
+    expect(await with_(part('footnotes', para('Fake note')))).toBe(true);
+    expect(await docxLeavesOut(docx(`${para('Fake')}<w:p><w:r><w:drawing/></w:r></w:p>`))).toBe(
+      true,
+    );
   });
 });
 
@@ -187,7 +320,7 @@ describe('Word page breaks and structure (FS-C04)', () => {
     expect(blocks[0]).toMatchObject({ kind: 'h1' });
     expect(blocks[1]).toMatchObject({
       align: 'center',
-      bullet: true,
+      label: '•',
       inlines: [{ text: 'Bold', bold: true }],
     });
     expect(blocks[3]).toMatchObject({ inlines: [{ text: 'Next', bold: false }] });

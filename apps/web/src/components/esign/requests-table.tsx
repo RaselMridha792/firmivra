@@ -120,6 +120,17 @@ export interface RequestsFilters {
   folder?: string;
 }
 
+/** Which list these filters give: the pages kept for one are not another's. */
+const listKeyOf = (f: RequestsFilters, quick: EsignQuickFilter | undefined) =>
+  JSON.stringify([
+    quick ?? '',
+    quick ? '' : f.status,
+    f.q.trim(),
+    f.clientId,
+    f.range === 'all' ? '' : firstOfLast(Number(f.range)),
+    quick ? '' : (f.folder ?? ''),
+  ]);
+
 /** FS-R35: the folder kind a status filter shows, if any. */
 const FOLDER_KIND = { DRAFT: 'DRAFT', COMPLETED: 'SIGNED' } as const;
 
@@ -190,12 +201,18 @@ export function RequestsTable({
   }, [filters, storageKey]);
   // The cursors of the pages before this one, for Previous. Any new filter starts at page 1.
   // FS-R34 (#71 item 7): the page is kept with the filters, so coming back from a request opens
-  // the same page (Previous still works: the earlier pages' cursors are kept too).
+  // the same page (Previous still works: the earlier pages' cursors are kept too). A cursor belongs
+  // to one list, so it is kept with that list's filters and used again only for the same ones.
   const pageKey = storageKey ? `${storageKey}-page` : null;
+  const listKey = listKeyOf(filters, quickFilter);
   const [cursors, setCursors] = useState<(string | undefined)[]>(() => {
     if (!pageKey || typeof window === 'undefined') return [undefined];
     try {
-      const raw = JSON.parse(sessionStorage.getItem(pageKey) ?? 'null') as unknown;
+      const kept = JSON.parse(sessionStorage.getItem(pageKey) ?? 'null') as {
+        list?: unknown;
+        cursors?: unknown;
+      } | null;
+      const raw = kept?.list === listKey ? kept.cursors : null;
       return Array.isArray(raw) && raw.length > 0 && raw[0] === null
         ? raw.map((c) => (typeof c === 'string' ? c : undefined))
         : [undefined];
@@ -206,11 +223,12 @@ export function RequestsTable({
   useEffect(() => {
     if (!pageKey) return;
     try {
-      sessionStorage.setItem(pageKey, JSON.stringify(cursors.map((c) => c ?? null)));
+      const kept = { list: listKey, cursors: cursors.map((c) => c ?? null) };
+      sessionStorage.setItem(pageKey, JSON.stringify(kept));
     } catch {
       // Storage can be disabled; the list still works for this visit.
     }
-  }, [cursors, pageKey]);
+  }, [cursors, listKey, pageKey]);
   const cursor = cursors.at(-1);
   const [shownQuick, setShownQuick] = useState(quickFilter);
   if (shownQuick !== quickFilter) {
@@ -461,7 +479,9 @@ export function RequestsTable({
           >
             <Table
               caption={caption}
-              tableClassName={compact ? 'lg:table-fixed [&_td]:break-words' : ''}
+              tableClassName={
+                compact ? 'lg:table-fixed [&_td]:break-words [&_th]:whitespace-normal' : ''
+              }
               rows={list.data?.items ?? []}
               columns={
                 compact

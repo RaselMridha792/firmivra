@@ -88,6 +88,7 @@ export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
                       {conversion(d)}
                     </span>
                   )}
+                  {isWord(d) && <WordNote requestId={r.id} documentId={d.id} />}
                   <Button
                     variant="ghost"
                     aria-label={`Remove ${d.fileName}`}
@@ -127,6 +128,28 @@ export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Says so when a Word file has something its PDF pages do not show: people sign those pages. */
+function WordNote({ requestId, documentId }: { requestId: string; documentId: string }) {
+  const check = useQuery({
+    queryKey: ['esign', 'word-check', requestId, documentId],
+    queryFn: () => api.esign.wordCheck(requestId, documentId),
+    // The file itself never changes.
+    staleTime: Infinity,
+  });
+  if (!check.data?.leavesOut && !check.isError) return null;
+  return (
+    <p
+      role="note"
+      data-testid="word-note"
+      className="order-last basis-full rounded-control bg-warning-soft p-3 text-sm text-heading"
+    >
+      {check.isError
+        ? 'We could not check this Word file for images, headers, footers and footnotes. They won’t appear. Check the preview, or upload a PDF.'
+        : 'Images, headers, footers and footnotes in this Word file won’t appear. Check the preview, or upload a PDF.'}
+    </p>
   );
 }
 

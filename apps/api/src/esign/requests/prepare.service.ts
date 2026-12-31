@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { z } from 'zod';
 import {
+  ESIGN_ERRORS,
   type EsignField,
+  type EsignFieldImage,
+  type EsignFieldImageBody,
   type EsignFieldType,
   EsignMergeKey,
   type EsignMergeValues,
@@ -11,7 +14,14 @@ import {
   type EsignRequestDetail,
 } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
-import { ESIGN_RULES, type EsignRules } from '../engine/engine.types.js';
+import {
+  ESIGN_RULES,
+  ESIGN_STORE,
+  type EsignRules,
+  type EsignStore,
+  SIGNATURE_IMAGE_CHECK,
+  type SignatureImageCheck,
+} from '../engine/engine.types.js';
 import { ESIGN_DIRECTORY, type EsignDirectory } from './esign-directory.js';
 import {
   ESIGN_REPOSITORY,
@@ -19,6 +29,7 @@ import {
   type EsignRequestParts,
   type EsignRequestRecord,
 } from './esign.repository.js';
+import { imageKey, imageOf, imagesOf, readImage } from './field-images.js';
 import {
   type EsignActor,
   EsignRequestsService,
@@ -66,7 +77,49 @@ export class EsignPrepareService {
     @Inject(ESIGN_DIRECTORY) private readonly directory: EsignDirectory,
     @Inject(ESIGN_RULES) private readonly rules: Pick<EsignRules, 'readiness'>,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
+    @Inject(ESIGN_STORE) private readonly store: Pick<EsignStore, 'keyFor' | 'read' | 'put'>,
+    @Inject(SIGNATURE_IMAGE_CHECK) private readonly images: SignatureImageCheck,
   ) {}
+
+  /**
+   * FS-N07: a Preparer image field's picture, stored in this request's own folder. It is checked
+   * as a signature image is (a real PNG, its size), whatever its name says; 400 IMAGE_INVALID.
+   */
+  async addImage(
+    businessId: string,
+    actor: EsignActor,
+    id: string,
+    body: z.output<typeof EsignFieldImageBody>,
+  ): Promise<EsignFieldImage> {
+    await this.requests.draft(businessId, actor, id);
+    const png = new Uint8Array(Buffer.from(body.png, 'base64'));
+    if (!this.images.check(png).ok) {
+      const code = 'IMAGE_INVALID';
+      throw new BadRequestException({ code, message: ESIGN_ERRORS[code] });
+    }
+    const sha256 = createHash('sha256').update(png).digest('hex');
+    await this.store.put(
+      businessId,
+      imageKey(this.store, businessId, id, sha256),
+      png,
+      'image/png',
+    );
+    await this.audit.log('esign.field_image_added', entity(id), { sizeBytes: png.byteLength });
+    return { value: `img:${sha256}` };
+  }
+
+  /** That picture, for the page the sender places it on. */
+  async image(
+    businessId: string,
+    actor: EsignActor,
+    id: string,
+    sha256: string,
+  ): Promise<Uint8Array> {
+    await this.requests.reach(businessId, actor, id, 'read');
+    const png = await readImage(this.store, businessId, id, sha256);
+    if (!png) throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
+    return png;
+  }
 
   /** The whole list. Kept ids stay; an unknown id, a non-signer or a page off the plan is 400. */
   async putFields(
@@ -111,6 +164,12 @@ export class EsignPrepareService {
         filled: false,
       };
     });
+    // A picture must be one added to this request: another request's or firm's is not in its folder.
+    for (const sha of imagesOf(fields)) {
+      if (await readImage(this.store, businessId, id, sha)) continue;
+      const at = fields.findIndex((f) => imageOf(f) === sha);
+      throw invalid(`fields.${at}.value`, 'Choose the image for this field again');
+    }
     const saved = savedOrRefused(
       await this.repo.saveFields(businessId, id, fields, record.lastActivityAt),
     );
@@ -165,7 +224,11 @@ export class EsignPrepareService {
       recipients: parts.recipients.map((r) => ({ ...r, hasAccessCode: r.accessCodeHash !== null })),
       // R18 follow-up: readiness() counts a required sender field (no recipient; it has a value
       // or a merge key) as SIGNATURE_UNASSIGNED. The sender fills those, so they go in as optional.
-      fields: parts.fields.map((f) => (f.recipientId ? f : { ...f, required: false })),
+      fields: parts.fields.map((f) => ({
+        ...f,
+        ...(!f.recipientId && { required: false }),
+        imageMissing: f.type === 'PREPARER_IMAGE' && imageOf(f) === null,
+      })),
       missingMergeKeys: merge.missing,
       expiryDays: record.expiryDays,
       reminders: record.reminders,

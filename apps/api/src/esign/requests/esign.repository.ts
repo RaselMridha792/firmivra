@@ -336,15 +336,14 @@ export interface EsignRepository {
    * the queued emails, under the request's FOR UPDATE lock. Approvals stand. Answers the request
    * as written and the queued emails' ids in `emails` order; null (nothing written) unless it is
    * still a DRAFT whose lastActivityAt is `readAt`, so a double-click sends once. Like the draft
-   * writes, lastActivityAt moves strictly forward. A firm with no consent version gets the default
-   * text as version 1 in the same transaction: `defaultConsentId` is its id when this send made it.
+   * writes, lastActivityAt moves strictly forward.
    */
   sendDraft(
     businessId: string,
     id: string,
     write: EsignSendWrite,
     readAt: Date,
-  ): Promise<{ request: EsignRequestRecord; emailIds: string[]; defaultConsentId?: string } | null>;
+  ): Promise<{ request: EsignRequestRecord; emailIds: string[] } | null>;
   /** Records a queued email's attempt: SENT, or FAILED with the error's class name only. */
   emailOutcome(
     businessId: string,

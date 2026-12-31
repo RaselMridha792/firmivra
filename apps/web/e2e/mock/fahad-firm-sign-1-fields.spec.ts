@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { shoot } from './firm-sign-shots';
 
 // FS-007 / FS-N07: the three approved field types in the palette and their rules (Title is the
 // signer's own entry, Timestamp is server-filled in the firm's zone, Preparer image is staff-only).
@@ -67,4 +68,65 @@ test('FS-N07: the sidebar Remove saves at once and stays removed after a reload'
 
   await page.reload();
   await expect(page.getByTestId('field-box')).toHaveCount(1);
+});
+
+/** A blue ring, see-through around it: a fake seal, 120 by 60. */
+const PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAHgAAAA8CAYAAACtrX6oAAABCklEQVR42u3cQQrCQBAEwJx9k0/0z/oGFTI73TXgNZCuNBFx57qMOW0ez9d76iP9EEjwxZjQi1GrsZtAq8CBBkLDC8VOCAn0UCjuN+hGvZaGswAanBHU0MygBucI9srNFOq52GNPGLLD8wYb3maw+6DhQoYbjQw3HBluDjLcNmS4ecja29JiuOEtBgwYMGCzGlikO5E1WIMBAzaAzQJgyEt/ydLi4Pb+9VSYHe2FXID77QUgn4vrbzutuJALcCEX4P5ycdBzsLcfXwF9L+zYITRkizJ2Pvisxh55CBz0khzt6CjIzJadkozsySrJwqY7Kw3tqrSU1LZZXzagggYLHChsqNBh5sFvy+oDYWkEZkG00ToAAAAASUVORK5CYII=';
+
+test('FS-N07: a Preparer image takes a picture, shows it on the page, and the send waits for it', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await draft(page);
+  const palette = page.getByRole('group', { name: 'Add a field' });
+  await palette.getByRole('button', { name: 'Signature' }).click();
+  await palette.getByRole('button', { name: 'Preparer image' }).click();
+  const panel = page.getByTestId('field-panel');
+  // No typed value and no merge field: a picture, or nothing yet.
+  await expect(panel.getByLabel('Fill with')).toHaveCount(0);
+  await expect(panel.getByLabel('Value', { exact: true })).toHaveCount(0);
+  await panel.getByLabel('Label (optional)').fill('Firm seal');
+  await page.getByRole('button', { name: 'Save fields' }).click();
+  await page.getByRole('link', { name: 'Next: Settings' }).click();
+  await page
+    .getByRole('link', { name: /Review/ })
+    .last()
+    .click();
+  const missing = page
+    .getByTestId('readiness')
+    .getByRole('listitem')
+    .filter({ hasText: 'picture' });
+  await expect(missing).toContainText(
+    'Choose the picture for a Preparer image field. (Firm seal, page 1)',
+  );
+  await missing.getByRole('link', { name: 'Fix it' }).click();
+
+  const box = page.getByTestId('field-box').nth(1);
+  await box.click();
+  const file = page.getByTestId('preparer-image').locator('input[type=file]');
+  await file.setInputFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Fake'),
+  });
+  await expect(page.getByTestId('preparer-image').getByRole('alert')).toHaveText(
+    'Choose a PNG or JPG image.',
+  );
+  await file.setInputFiles({
+    name: 'fake-seal.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(PNG, 'base64'),
+  });
+  await expect(page.getByTestId('preparer-image').getByRole('img')).toBeVisible();
+  await expect(box.locator('img')).toHaveAttribute('src', /^data:image\/png/);
+  await shoot(page, 'fs-preparer-image');
+  await page.getByRole('button', { name: 'Save fields' }).click();
+  await page.getByRole('link', { name: 'Next: Settings' }).click();
+  await page
+    .getByRole('link', { name: /Review/ })
+    .last()
+    .click();
+  await expect(page.getByRole('heading', { name: 'Review and send' })).toBeVisible();
+  await expect(page.getByText('Choose the picture')).toHaveCount(0);
 });

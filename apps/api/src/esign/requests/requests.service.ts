@@ -22,6 +22,7 @@ import {
   EsignField,
   type EsignPage,
   type EsignPutRecipientsBody,
+  type EsignReadiness,
   EsignRecipient,
   type EsignRequestDetail,
   type EsignRequestRow,
@@ -53,6 +54,7 @@ import {
   type EsignRequestParts,
   type EsignRequestRecord,
 } from './esign.repository.js';
+import { imageKey, imagesOf } from './field-images.js';
 
 /**
  * The signed-in member and their access (from TenantGuard; MANAGER and VIEWER once Firm Sign
@@ -66,6 +68,13 @@ export interface EsignActor {
 /** A Firm Sign refusal: 409 with the words users see (ESIGN_ERRORS). */
 export const esignRefusal = (code: EsignErrorCode) =>
   new ConflictException({ code, message: ESIGN_ERRORS[code] });
+/** 409 for a failed readiness check: its problems, and the consent text's own code (FS-008). */
+export const notReady = (problems: EsignReadiness['problems']) => {
+  const code = problems.some((p) => p.code === 'NO_CONSENT')
+    ? 'CONSENT_NOT_PUBLISHED'
+    : 'NOT_READY';
+  return new ConflictException({ code, message: ESIGN_ERRORS[code], details: problems });
+};
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 export const readOnly = (actor: EsignActor) => {
   if (actor.role === 'VIEWER') {
@@ -239,7 +248,9 @@ export class EsignRequestsService {
 
   /** Deletes a never-sent DRAFT, then its stored files. */
   async discard(businessId: string, actor: EsignActor, id: string): Promise<OkResponse> {
-    await this.draft(businessId, actor, id);
+    const record = await this.draft(businessId, actor, id);
+    if (record.replacesRequestId) throw esignRefusal('REPLACEMENT_KEPT');
+    const { fields } = await this.repo.parts(businessId, id);
     const documents = await this.repo.deleteDraft(businessId, id);
     if (!documents) throw esignRefusal('INVALID_STATE');
     // The draft is gone once deleteDraft commits: a failed audit write must not answer 500 and
@@ -252,12 +263,19 @@ export class EsignRequestsService {
       const name = error instanceof Error ? error.name : typeof error;
       this.logger.error(`Could not audit the discard of esign request ${id}: ${name}`);
     }
-    for (const doc of documents) {
+    const files = [
+      ...documents,
+      ...imagesOf(fields).map((x) => ({
+        id: `image ${x}`,
+        s3Key: imageKey(this.store, businessId, id, x),
+      })),
+    ];
+    for (const file of files) {
       try {
-        await this.store.remove(businessId, doc.s3Key);
+        await this.store.remove(businessId, file.s3Key);
       } catch (error) {
         const name = error instanceof Error ? error.name : typeof error;
-        this.logger.warn(`Could not delete esign document ${doc.id}: ${name}`); // ids only
+        this.logger.warn(`Could not delete esign document ${file.id}: ${name}`); // ids only
       }
     }
     return { ok: true };

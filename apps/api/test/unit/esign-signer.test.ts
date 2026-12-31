@@ -106,7 +106,15 @@ beforeEach(() => {
     w.audit,
     fakeHasher,
   );
-  const prepare = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+  const prepare = new EsignPrepareService(
+    requests,
+    w.repo,
+    w.directory,
+    esignRules,
+    w.audit,
+    w.store,
+    new PngSignatureCheck(),
+  );
   const sender = new EsignSendService(
     requests,
     prepare,

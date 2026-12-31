@@ -26,6 +26,7 @@ import {
 import { isOpen, TURN } from '../requests/actions.js';
 import { ESIGN_DIRECTORY, type EsignDirectory } from '../requests/esign-directory.js';
 import { filesBusy } from '../requests/esign-uploads.js';
+import { copyImages, imageKey, imagesOf } from '../requests/field-images.js';
 import {
   ESIGN_REPOSITORY,
   type EsignEventRecord,
@@ -296,6 +297,11 @@ export class EsignLifecycleService {
         copied.push(s3Key);
         documents.push({ ...d, id: docId, s3Key, createdAt: now });
       }
+      const pictures = imagesOf(parts.fields).map((x) =>
+        imageKey(this.store, businessId, newId, x),
+      );
+      copied.push(...pictures);
+      const oldFields = await copyImages(this.store, businessId, id, newId, parts.fields);
       const replacement = {
         record: {
           ...old,
@@ -337,7 +343,7 @@ export class EsignLifecycleService {
             reminderCount: 0,
             reSignRequired: correction && r.status === 'SIGNED',
           })),
-          fields: parts.fields.map((f) => ({
+          fields: oldFields.map((f) => ({
             ...f,
             id: randomUUID(),
             recipientId: f.recipientId && recipientIds.get(f.recipientId)!,

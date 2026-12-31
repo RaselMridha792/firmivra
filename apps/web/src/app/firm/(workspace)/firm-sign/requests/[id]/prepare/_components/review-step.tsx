@@ -14,6 +14,7 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { filedPath } from '../../../../../../../../components/esign/filed-to';
 import { phone } from '../../../../../../../../components/esign/format';
+import { PublishConsent } from '../../../../../../../../components/esign/consent-notice';
 import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../../../lib/query';
@@ -21,7 +22,7 @@ import { ClientPicker } from '../../../../new/_components/client-picker';
 import { requestKey, type StepId, stepHref } from './steps';
 
 /** Where each problem is fixed; the client and service are fixed on this step. */
-const FIX: Partial<Record<EsignReadinessCode, StepId | 'settings-page'>> = {
+const FIX: Partial<Record<EsignReadinessCode, StepId>> = {
   NO_DOCUMENTS: 'documents',
   SCAN_PENDING: 'documents',
   SCAN_BLOCKED: 'documents',
@@ -33,10 +34,10 @@ const FIX: Partial<Record<EsignReadinessCode, StepId | 'settings-page'>> = {
   SIGNER_NO_FIELDS: 'fields',
   MERGE_MISSING: 'fields',
   REMINDER_AFTER_EXPIRY: 'settings',
-  NO_CONSENT: 'settings-page',
   FIELD_OVERLAP: 'fields',
   FIELD_CLIPPED: 'fields',
   FIELD_OFF_PAGE: 'fields',
+  IMAGE_MISSING: 'fields',
 };
 
 const KIND = { SIGNER: 'Signs', APPROVER: 'Approves first', CC: 'Gets a copy' } as const;
@@ -109,6 +110,11 @@ export function ReviewStep({ r }: { r: EsignRequestDetail }) {
   const blocking = approval ? [] : problems;
   const busy = send.isPending || update.isPending || readiness.isFetching;
   const name = (id: string | null) => r.recipients.find((x) => x.id === id)?.name;
+  /** Which Preparer image still needs its picture. */
+  const imageName = (code: string, id: string | null) => {
+    const f = code === 'IMAGE_MISSING' ? r.fields.find((x) => x.id === id) : undefined;
+    return f && `${f.label ?? 'no label'}, page ${f.pageIndex + 1}`;
+  };
   const signers = r.recipients.filter((x) => x.kind === 'SIGNER');
   const approvers = r.recipients.filter((x) => x.kind === 'APPROVER');
 
@@ -229,9 +235,8 @@ export function ReviewStep({ r }: { r: EsignRequestDetail }) {
             <ul data-testid="readiness" className="flex flex-col gap-2">
               {blocking.map((p) => {
                 const fix = FIX[p.code];
-                const who = name(p.recipientId);
-                const href =
-                  fix === 'settings-page' ? '/firm-sign/settings' : fix && stepHref(r.id, fix);
+                const who = name(p.recipientId) ?? imageName(p.code, p.fieldId);
+                const href = fix && stepHref(r.id, fix);
                 return (
                   <li
                     key={`${p.code}-${p.recipientId ?? p.fieldId ?? p.documentId ?? p.mergeKey ?? ''}`}
@@ -241,6 +246,7 @@ export function ReviewStep({ r }: { r: EsignRequestDetail }) {
                       {ESIGN_READINESS_TEXT[p.code]}
                       {who && ` (${who})`}
                     </span>
+                    {p.code === 'NO_CONSENT' && <PublishConsent />}
                     {href && (
                       <Link href={href} className="text-link underline">
                         Fix it

@@ -27,9 +27,11 @@ test('the quick filter and the page survive opening a request and coming back', 
 
   // The page: the mock's cursor is the row offset, so page 2 starts at the second row here.
   await quick.getByRole('button', { name: 'All', exact: true }).click();
-  await page.evaluate(() =>
-    sessionStorage.setItem('firmivra-esign-request-filters-page', JSON.stringify([null, '1'])),
-  );
+  await page.evaluate(() => {
+    const key = 'firmivra-esign-request-filters-page';
+    const kept = JSON.parse(sessionStorage.getItem(key)!) as object;
+    sessionStorage.setItem(key, JSON.stringify({ ...kept, cursors: [null, '1'] }));
+  });
   await page.reload();
   await expect(page.getByText('Page 2', { exact: true })).toBeVisible();
   await table.getByRole('row').nth(1).getByRole('link').first().click();
@@ -44,7 +46,30 @@ test('the quick filter and the page survive opening a request and coming back', 
   await expect(page.getByText('Page 2', { exact: true })).toHaveCount(0);
   await expect
     .poll(() => page.evaluate(() => sessionStorage.getItem('firmivra-esign-request-filters-page')))
-    .toBe('[null]');
+    .toContain('"cursors":[null]');
+});
+
+test('a kept page is not used for another list: a dashboard counter opens page 1', async ({
+  page,
+}) => {
+  await page.goto(app('/firm-sign/requests'));
+  await expect(page.getByRole('table', { name: 'Signature requests' })).toBeVisible();
+  await page.evaluate(() => {
+    const key = 'firmivra-esign-request-filters-page';
+    const kept = JSON.parse(sessionStorage.getItem(key)!) as object;
+    sessionStorage.setItem(key, JSON.stringify({ ...kept, cursors: [null, '1'] }));
+  });
+  await page.reload();
+  await expect(page.getByText('Page 2', { exact: true })).toBeVisible();
+  await page.goto(app('/firm-sign'));
+  await page
+    .getByRole('link', { name: /Completed/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/status=COMPLETED/);
+  await expect(page.getByLabel('Status', { exact: true })).toHaveValue('COMPLETED');
+  await expect(page.getByText('Page 1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Previous' })).toBeDisabled();
 });
 
 test('each row shows its next valid action', async ({ page }) => {

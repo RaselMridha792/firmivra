@@ -13,7 +13,6 @@ import {
   addEvents,
   addLinks,
   documentColumns,
-  ensureDefaultConsent,
   EsignFieldValues,
   fresh,
   inFirm,
@@ -285,9 +284,13 @@ export class PrismaEsignRepository implements EsignRepository {
     return member.esignRole?.role ?? 'STAFF';
   }
 
-  /** Always true: a firm with no consent version gets the default text at its first send. */
-  consentPublished(_businessId: string): Promise<boolean> {
-    return Promise.resolve(true);
+  /** FS-008: nothing is sent before the firm has published its consent text. */
+  async consentPublished(businessId: string): Promise<boolean> {
+    const found = await this.db(businessId).esignConsentVersion.findFirst({
+      where: { businessId },
+      select: { id: true },
+    });
+    return found !== null;
   }
 
   async approvalNotes(businessId: string, id: string): Promise<EsignApprovalNote[]> {
@@ -446,8 +449,7 @@ export class PrismaEsignRepository implements EsignRepository {
         });
       }
       const emailIds = await queueEmails(tx, businessId, id, write.emails);
-      const defaultConsentId = await ensureDefaultConsent(tx, businessId);
-      return { request: toRequest(row), emailIds, ...(defaultConsentId && { defaultConsentId }) };
+      return { request: toRequest(row), emailIds };
     });
   }
 

@@ -322,6 +322,8 @@ export class EsignCompletionService {
     });
     const stamps: Stamp[] = [];
     for (const f of parts.fields) {
+      // Printed on the packet when it was sent (send.service): never stamped again.
+      if (f.type === 'PREPARER_IMAGE') continue;
       const box = { pageIndex: f.pageIndex, x: f.x, y: f.y, w: f.w, h: f.h };
       const who = f.recipientId ? people.get(f.recipientId) : undefined;
       if (signedOnly && f.recipientId && who?.status !== 'SIGNED') continue;
@@ -335,8 +337,6 @@ export class EsignCompletionService {
       } else if (f.type === 'TIMESTAMP' && who?.signedAt) {
         // Server-filled at signing in the firm's time zone; never a signer-typed value.
         stamps.push({ ...box, kind: 'TEXT', text: stampTime.format(who.signedAt) });
-      } else if (f.type === 'PREPARER_IMAGE' && value) {
-        stamps.push({ ...box, kind: 'TEXT', text: value });
       } else if (f.type === 'CHECKBOX' || f.type === 'RADIO') {
         stamps.push({ ...box, kind: 'CHECK', checked: value === 'true' });
       } else if (value && f.type !== 'ATTACHMENT')

@@ -19,6 +19,7 @@ export function FieldBox({
   colour,
   owner,
   text,
+  image,
   active,
   focus,
   frame,
@@ -34,6 +35,8 @@ export function FieldBox({
   owner: string;
   /** What a sender field shows instead of its name: its value or merge field. */
   text?: string;
+  /** A Preparer image's picture, shown as it will print. */
+  image?: string;
   active: boolean;
   /** Take the keyboard focus (a copy just made). */
   focus: boolean;
@@ -144,7 +147,16 @@ export function FieldBox({
         color: colour,
       }}
     >
-      <span className="truncate px-1 font-medium">
+      {image && (
+        // eslint-disable-next-line @next/next/no-img-element -- behind the session, never optimized
+        <img
+          src={image}
+          alt=""
+          draggable={false}
+          className="pointer-events-none absolute inset-0 size-full object-contain"
+        />
+      )}
+      <span className={image ? 'sr-only' : 'truncate px-1 font-medium'}>
         {title}
         {f.required && <span aria-hidden="true"> *</span>}
       </span>

@@ -166,6 +166,10 @@ const signerFields = (): SignerField[] => {
   ];
 };
 
+const noConsent = () =>
+  typeof sessionStorage !== 'undefined' && sessionStorage.getItem('mock-esign-consent') === 'none';
+/** Whether the firm has published a consent text (for the readiness check in mocks/esign.ts). */
+export const esignConsent = () => admin().consents.length > 0;
 /** The consent signers accept now: the newest version published in Signing Settings. */
 const currentConsent = (): EsignConsentVersion => admin().consents[0] ?? consentV1();
 
@@ -555,7 +559,8 @@ const admin = (): AdminState =>
       requireApproval: false,
       emailMessage: null,
     },
-    consents: [consentV1()],
+    // FS-008: a firm that never published its text (sessionStorage 'mock-esign-consent' = none).
+    consents: noConsent() ? [] : [consentV1()],
     jobTitles: new Map(),
   });
 let templates: EsignTemplateDetail[] | undefined;
