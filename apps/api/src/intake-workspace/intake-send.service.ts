@@ -68,6 +68,13 @@ export function maskEmail(email: string | null): string {
 }
 
 /**
+ * Whether a client's form goes by email too: always, but for one sent in the portal only. A form
+ * sent from the client's service keeps no channel and its first send is emailed, so its resends
+ * and reminders are too (Clients Review 3 R01; client-link.ts reads it the same way).
+ */
+export const goesByEmail = (channel: FormDeliveryChannel | null) => channel !== 'PORTAL';
+
+/**
  * What reached the client for one send, resend or reminder (19b). SKIPPED (Clients Review 3 R01):
  * no email went out on purpose (the client turned these emails off, email is written to the log
  * only, or the login has no address); the portal notice is there and `reason` says why.
