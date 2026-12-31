@@ -87,6 +87,20 @@ describe('clientFormIssues (Clients Review 3 R03: Add, Edit and its unsaved-chan
     ]);
   });
 
+  it('leaves an address this edit does not change alone, so a phone or name still saves', () => {
+    const saved = { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '10001' };
+    const edit = (address: typeof saved) =>
+      clientFormIssues({
+        accountType: 'INDIVIDUAL',
+        email: 'zip@example.test',
+        phone: '(404) 555-0100',
+        profile: { address: { ...address, unchanged: true } },
+      });
+    expect(edit(saved)).toEqual([]);
+    // What the record must hold is still asked for.
+    expect(edit({ ...saved, postalCode: '' }).map((i) => i.path.at(-1))).toEqual(['postalCode']);
+  });
+
   it('takes a matching ZIP with its leading zeros or ZIP+4', () => {
     expect(form('GA', '30301')).toEqual([]);
     expect(form('GA', '30301-1234')).toEqual([]);

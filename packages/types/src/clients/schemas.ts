@@ -761,6 +761,8 @@ export interface ClientFormFields {
       country?: string;
       /** R03: the user kept a city other than the ZIP's listed place. */
       confirmCity?: boolean;
+      /** R03: this edit leaves the address as saved, so its ZIP, state and city aren't checked. */
+      unchanged?: boolean;
     } | null;
     responsibleParty?: { name?: string; email?: string; phone?: string } | null;
   } | null;
@@ -793,7 +795,7 @@ export function clientFormIssues(body: ClientFormFields): { path: string[]; mess
     }
     if (address?.postalCode && !/^\d{5}(-\d{4})?$/.test(address.postalCode)) {
       out.push({ path: at('postalCode'), message: 'Enter a 5-digit ZIP code' });
-    } else if (address?.postalCode && address.state) {
+    } else if (address?.postalCode && address.state && !address.unchanged) {
       // Clients Review 3 R03: the ZIP must exist and belong to the state (kept as typed, so
       // leading zeros and ZIP+4 stay).
       const problem = zipStateCheck(address.postalCode, address.state);
