@@ -116,7 +116,14 @@ export class S3EsignStore implements EsignStore {
     const Key = checkKey(businessId, key);
     // Keys hold only URL-safe characters (NAME), so the copy source needs no encoding.
     await this.s3.send(
-      new CopyObjectCommand({ Bucket: this.bucket, Key, CopySource: `${this.bucket}/${source}` }),
+      new CopyObjectCommand({
+        Bucket: this.bucket,
+        Key,
+        CopySource: `${this.bucket}/${source}`,
+        // The virus scan tags each file it checks. Copying those tags needs a permission the API
+        // does not have (Clients Review 3 R14), so the copy starts with none.
+        TaggingDirective: 'REPLACE',
+      }),
     );
   }
 

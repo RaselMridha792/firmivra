@@ -547,6 +547,36 @@ describe('send a form', () => {
     expect(after).toEqual([{ status: 'FAILED', lastError: 'Error' }]);
   });
 
+  it('Clients Review 3 R01: a form sent from the client’s service (no channel kept) is resent by email', async () => {
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true },
+      }),
+    );
+    const channel = (deliveryChannel: 'EMAIL' | null) =>
+      inFirm('a', (tx) => tx.intake.update({ where: { id: form.id }, data: { deliveryChannel } }));
+    await channel(null);
+    try {
+      const sent = AssignedFormRecord.parse(
+        ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+      );
+      expect(sent.delivery).toMatchObject({
+        status: 'SENT',
+        channel: 'EMAIL',
+        to: 'm***@client.test',
+        providerRef: '0100019a',
+      });
+      expect(sent.history.at(-1)?.label).toBe('Form resent');
+    } finally {
+      await channel('EMAIL');
+    }
+  });
+
   it('Clients Review 3 R01: a Resend whose email is skipped says SKIPPED and why, never "Form resent"', async () => {
     // The form the test above sent by email to the client with a portal login.
     const form = await inFirm('a', (tx) =>
@@ -1377,7 +1407,9 @@ describe('one form', () => {
       ok(await call('post', `/intakes/${ids.sent}/remind`, ownerA)),
     );
     expect(sent.delivery).toMatchObject({ status: 'SENT', reason: null });
-    expect(sent.history.at(-1)?.label).toBe('Reminder sent');
+    expect(sent.history.at(-1)?.label).toBe(
+      'Reminder sent in the portal; this form is not emailed',
+    );
     // By email to a client with no portal login: nothing reached them, and both say why.
     for (const [path, label] of [
       ['remind', 'Reminder not delivered: the client has no portal sign-in'],

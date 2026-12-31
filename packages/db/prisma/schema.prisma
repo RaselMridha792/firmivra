@@ -1494,6 +1494,9 @@ model ClientAccount {
   businessEinStatus     EinStatus?          @map("business_ein_status")
   /// The account type the person chose may be wrong: the firm reviews it, Automatic Approval skips it.
   classificationReview  Boolean             @default(false) @map("classification_review")
+  /// Templates Review 3 R3-R05: the person chose no announcements at sign-up. Kept here until an
+  /// approval turns it into the client's opt-outs (communication_opt_outs).
+  announcementOptOut    Boolean             @default(false) @map("announcement_opt_out")
 
   business                 Business                     @relation(fields: [businessId], references: [id])
   user                     User                         @relation(fields: [userId], references: [id])
@@ -8844,6 +8847,9 @@ model ReportSchedule {
   formats             ReportFormat[]
   deliverEmail        Boolean             @default(true) @map("deliver_email")
   deliverInApp        Boolean             @default(false) @map("deliver_in_app")
+  /// Templates Review 3 M17: the firm's own message in the report's email, up to 2,000 characters.
+  /// Null means the standard email.
+  deliveryMessage     String?             @map("delivery_message")
   active              Boolean             @default(true)
   /// "Delete Schedule": stops future runs, keeps the schedule for the runs that point at it.
   deletedAt           DateTime?           @map("deleted_at") @db.Timestamptz(3)

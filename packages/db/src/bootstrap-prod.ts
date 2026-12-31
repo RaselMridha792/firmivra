@@ -21,7 +21,8 @@ import { bootstrapPlatformOrg } from './platform-org.js';
  *
  * Runs only with APP_ENV=prod and CONFIRM_PROD_BOOTSTRAP=yes. Once a Super Admin exists, a run with
  * another Super Admin's sub is refused unless ADD_SUPER_ADMIN=yes, which adds that one admin and
- * nothing else. A run with the same input again changes nothing (no new rows, no new audit rows),
+ * nothing else. SUPER_ADMIN_ONLY=yes makes the first Super Admin and no firm (Dec 31: LVP signs up
+ * itself, as any firm does). A run with the same input again changes nothing (no new rows, no new audit rows),
  * so a run stopped halfway can be run again to finish.
  */
 
@@ -34,7 +35,7 @@ export interface ProdBootstrapInput {
   superAdminSub: string;
   /** Adds this Super Admin when another one already exists; the firm is left alone. */
   addSuperAdmin: boolean;
-  /** The firm: only when not adding a Super Admin. */
+  /** The firm: left out when only the Super Admin is made or added. */
   firm?: {
     /** The firm's legal name (businesses.legal_name), given when the task runs. */
     legalName: string;
@@ -67,6 +68,7 @@ const KNOWN = [
   'APP_ENV',
   'CONFIRM_PROD_BOOTSTRAP',
   'ADD_SUPER_ADMIN',
+  'SUPER_ADMIN_ONLY',
   'SUPER_ADMIN_SUB',
   'OWNER_SUB',
   'FIRM_LEGAL_NAME',
@@ -104,10 +106,15 @@ export function parseProdBootstrapEnv(env: Record<string, string | undefined>): 
   );
   if (unknown.length > 0) throw new Error(`bootstrap-prod does not take ${unknown.join(', ')}`);
   const addSuperAdmin = env['ADD_SUPER_ADMIN'] === 'yes';
+  const only = env['SUPER_ADMIN_ONLY'] === 'yes';
+  if (addSuperAdmin && only) {
+    throw new Error('Set ADD_SUPER_ADMIN=yes or SUPER_ADMIN_ONLY=yes, not both');
+  }
   const superAdminSub = sub(env['SUPER_ADMIN_SUB'], 'SUPER_ADMIN_SUB');
-  if (addSuperAdmin) {
+  if (addSuperAdmin || only) {
     if (env['OWNER_SUB'] || env['FIRM_LEGAL_NAME'] || env['FIRM_NAME']) {
-      throw new Error('ADD_SUPER_ADMIN=yes adds one Super Admin only: leave the firm settings out');
+      const mode = only ? 'SUPER_ADMIN_ONLY=yes makes' : 'ADD_SUPER_ADMIN=yes adds';
+      throw new Error(`${mode} one Super Admin only: leave the firm settings out`);
     }
     return { superAdminSub, addSuperAdmin };
   }

@@ -143,7 +143,12 @@ describe('S3 store', () => {
       ContentType: 'application/pdf',
     });
     expect(copy).toBeInstanceOf(CopyObjectCommand);
-    expect(copy.input).toMatchObject({ Key: key, CopySource: `fake-bucket/${vault}` });
+    // Never the scan's tags: the API may not read them, so a copy with them is refused (R14).
+    expect(copy.input).toMatchObject({
+      Key: key,
+      CopySource: `fake-bucket/${vault}`,
+      TaggingDirective: 'REPLACE',
+    });
   });
 });
 

@@ -25,6 +25,7 @@ import { checkAssignee, conflict, memberNames, notFound, toDay } from '../worksp
 import { renderIntakePdf } from './intake-pdf.js';
 import {
   type DeliveryOutcome,
+  goesByEmail,
   IntakeSendService,
   LEAD_EMAIL_FAILED,
   maskEmail,
@@ -168,7 +169,12 @@ function secureLinkOf(row: {
  * (`event`); until then it says what the send said.
  */
 function nudgeLabel(action: string, metadata: unknown, event?: EmailEventResult): string {
-  const m = (metadata ?? {}) as { delivered?: boolean; status?: string; code?: string };
+  const m = (metadata ?? {}) as {
+    delivered?: boolean;
+    status?: string;
+    code?: string;
+    channel?: string;
+  };
   const what = action === 'intake.resent' ? 'Form resent' : 'Reminder sent';
   const which = action === 'intake.resent' ? 'Resend' : 'Reminder';
   if (event?.status === 'BOUNCED') return `${which} email bounced: ${bounceWords(event.code)}`;
@@ -183,6 +189,7 @@ function nudgeLabel(action: string, metadata: unknown, event?: EmailEventResult)
     const why = m.code ? UNDELIVERED[m.code] : undefined;
     return `${which} not delivered${why ? `: ${why}` : ''}`;
   }
+  if (m.channel === 'PORTAL') return `${what} in the portal; this form is not emailed`;
   return what;
 }
 
@@ -581,7 +588,7 @@ export class IntakeRecordService {
         where: { id: row.id },
         data: { lastActivityAt: new Date(), ...(link?.data ?? {}) },
       });
-      // 19b: a form sent by Email is resent or reminded by email too.
+      // 19b: a form that went by email is resent or reminded by email too.
       return { token: link?.token ?? null, channel: row.deliveryChannel };
     });
     // R01: this send's notices and their email rows, so History can find its delivered or
@@ -595,7 +602,7 @@ export class IntakeRecordService {
       ? (await this.sender.emailLink(businessId, id, token))
         ? { status: 'SENT', reason: null }
         : { status: 'FAILED', reason: LEAD_EMAIL_FAILED, code: 'LEAD_EMAIL_FAILED' }
-      : await this.sender.deliver(businessId, id, userId, eventKey, channel === 'EMAIL');
+      : await this.sender.deliver(businessId, id, userId, eventKey, goesByEmail(channel));
     await this.audit.log(
       action,
       { type: 'intake', id },
@@ -605,11 +612,13 @@ export class IntakeRecordService {
         ...(outcome.code ? { code: outcome.code } : {}),
         ...(outcome.providerRef ? { providerRef: outcome.providerRef } : {}),
         ...(token ? {} : { eventKey }),
+        // A form sent in the portal only: History says no email was part of it.
+        ...(token || goesByEmail(channel) ? {} : { channel: 'PORTAL' }),
       },
     );
     const record = await this.load(tenant, userId, id);
     // R01: the channel this went by, and to whom (masked), as a send's answer says it.
-    const byEmail = token !== null || channel === 'EMAIL';
+    const byEmail = token !== null || goesByEmail(channel);
     return {
       ...record,
       delivery: {
