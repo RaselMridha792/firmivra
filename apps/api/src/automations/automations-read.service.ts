@@ -245,14 +245,24 @@ export class AutomationsReadService {
       if (typeof templateId === 'string') {
         const t = await tx.messageTemplate.findFirst({
           where: { businessId, id: templateId },
-          select: { status: true, includeInAutomations: true },
+          select: { status: true, includeInAutomations: true, kind: true },
         });
         const path = `actions.${i}.config.templateId`;
+        // Templates M15: the action takes only its own kind of template (a portal message a
+        // Portal Message template, an email an Email one), as the catalog says.
+        const wanted = actionOf(a.type)?.fields.find((f) => f.key === 'templateId')?.templateKind;
         if (!t)
           out.push({
             code: 'MISSING_TEMPLATE',
             severity: 'BLOCK',
             message: 'The message template was not found',
+            path,
+          });
+        else if (wanted && t.kind !== wanted)
+          out.push({
+            code: 'MISSING_TEMPLATE',
+            severity: 'BLOCK',
+            message: `This action takes ${wanted === 'EMAIL' ? 'an Email' : 'a Portal Message'} template`,
             path,
           });
         else if (t.status !== 'ACTIVE' || !t.includeInAutomations)

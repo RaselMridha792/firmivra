@@ -1248,6 +1248,8 @@ export class AutomationEngine {
                   where: {
                     businessId,
                     id: cfg.templateId as string,
+                    // Templates M15: a portal message from a Portal Message template only.
+                    kind: 'PORTAL_MESSAGE',
                     status: 'ACTIVE',
                     includeInAutomations: true,
                   },
