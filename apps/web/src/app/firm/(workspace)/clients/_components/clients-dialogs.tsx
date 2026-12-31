@@ -8,6 +8,7 @@ import {
   type CreateClientRequest,
   type ExportClientsRequest,
   type DuplicatePhoneDetails,
+  ApiRequestError,
   NewClientForm,
   US_STATES,
   zipStateWarning,
@@ -19,8 +20,10 @@ import { type FormEvent, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { ArchiveBillingNote } from './archive-billing-note';
 import { ACCOUNT_TYPES, CLIENT_ERRORS, CLIENTS, clientKey } from './client-parts';
 import { DuplicatePhoneDialog, duplicateOf } from './duplicate-phone';
+import { useZipCity, ZipCityNotice } from './zip-city';
 import { bulkSummary, STAGE_ORDER, STAGES } from './list-parts';
 import { type Assignee, workloadWarning } from './workload';
 
@@ -68,6 +71,26 @@ const STATE_OPTIONS = [
   ...Object.entries(US_STATES).map(([value, label]) => ({ value, label })),
 ];
 
+/** Each issue on its form field (the first per field): a Business Name is the name field. */
+function fieldErrors(
+  issues: readonly { path: readonly PropertyKey[]; message: string }[],
+): Partial<Record<Field, string>> {
+  const found: Partial<Record<Field, string>> = {};
+  for (const issue of issues) {
+    const last = String(issue.path.at(-1) ?? 'displayName');
+    // The Business Name is the name typed in the name field; the responsible party's own.
+    const name = (
+      issue.path.includes('responsibleParty')
+        ? `rp${last.charAt(0).toUpperCase()}${last.slice(1)}`
+        : last === 'businessName'
+          ? 'displayName'
+          : last
+    ) as Field;
+    found[name] ??= issue.message;
+  }
+  return found;
+}
+
 /**
  * "Add New Client", the shared new-client form (the Clients list and the dashboard's + New and
  * quick action): a client with no portal login yet (POST /business/clients), then their record
@@ -106,8 +129,14 @@ export function AddClientDialog({
     invalidate: CLIENTS,
   });
   const business = values.accountType === 'BUSINESS';
-  // Clients Review 2 (G10): a ZIP that doesn't match the state warns, never blocks.
-  const zipWarning = zipStateWarning(values.postalCode, values.state);
+  // Clients Review 3 R03: a ZIP of another state, or one no US ZIP has, is said while typing and
+  // refused on Add Client (NewClientForm) and on the server.
+  const zipWarning = errors.postalCode
+    ? undefined
+    : zipStateWarning(values.postalCode, values.state);
+  // R03 (city, Dec 26): a city other than the ZIP's listed place asks to Use it or Keep the typed one.
+  const zipCity = useZipCity(values.postalCode, values.state, values.city);
+  const cityAsked = Boolean(zipCity.warning) && !zipCity.confirmed;
   const field = (name: Field) => ({
     value: values[name],
     error: errors[name],
@@ -150,6 +179,7 @@ export function AddClientDialog({
           city: values.city,
           state: values.state,
           postalCode: values.postalCode,
+          ...(zipCity.confirmed ? { confirmCity: true as const } : {}),
         },
         ...(values.fiscalYearEndMonth
           ? { fiscalYearEndMonth: Number(values.fiscalYearEndMonth) }
@@ -168,20 +198,7 @@ export function AddClientDialog({
     };
     const check = NewClientForm.safeParse(body);
     if (!check.success) {
-      const found: Partial<Record<Field, string>> = {};
-      for (const issue of check.error.issues) {
-        const last = String(issue.path.at(-1) ?? 'displayName');
-        // The Business Name is the name typed in the name field; the responsible party's own.
-        const name = (
-          issue.path.includes('responsibleParty')
-            ? `rp${last.charAt(0).toUpperCase()}${last.slice(1)}`
-            : last === 'businessName'
-              ? 'displayName'
-              : last
-        ) as Field;
-        found[name] ??= issue.message;
-      }
-      setErrors(found);
+      setErrors(fieldErrors(check.error.issues));
       return;
     }
     setErrors({});
@@ -190,6 +207,10 @@ export function AddClientDialog({
       onError: (error) => {
         const details = duplicateOf(error);
         if (details) setDuplicate({ details, body });
+        // R03: the server's own check (say the ZIP code list didn't load here) names the field.
+        else if (error instanceof ApiRequestError && error.details?.length) {
+          setErrors(fieldErrors(error.details.map((d) => ({ ...d, path: d.path.split('.') }))));
+        }
       },
     });
   };
@@ -235,7 +256,14 @@ export function AddClientDialog({
           </legend>
           <Input label="Street address *" autoComplete="off" required {...field('line1')} />
           <Input label="Apt, suite or unit" autoComplete="off" {...field('line2')} />
-          <Input label="City *" autoComplete="off" required {...field('city')} />
+          <Input
+            label="City *"
+            autoComplete="off"
+            required
+            {...field('city')}
+            // R03: the notice below asks about the city; one message, not two.
+            error={cityAsked ? undefined : errors.city}
+          />
           <Select label="State *" required options={STATE_OPTIONS} {...field('state')} />
           <Input
             label="ZIP code *"
@@ -248,11 +276,20 @@ export function AddClientDialog({
             <p
               role="status"
               data-testid="zip-warning"
-              className="text-sm text-warning sm:col-span-2"
+              className="text-sm text-danger sm:col-span-2"
             >
               {zipWarning}
             </p>
           ) : null}
+          <ZipCityNotice
+            check={zipCity}
+            city={values.city}
+            onUse={(listed) => {
+              setValues((was) => ({ ...was, city: listed }));
+              setErrors((was) => ({ ...was, city: undefined }));
+            }}
+            onKeep={() => setErrors((was) => ({ ...was, city: undefined }))}
+          />
         </fieldset>
         <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="tax-compliance-fields">
           <legend className="mb-2 text-sm font-semibold text-heading">Tax &amp; Compliance</legend>
@@ -577,11 +614,14 @@ export function BulkDialog({
             </p>
           </>
         ) : (
-          <p className="text-sm text-text">
-            {kind === 'ARCHIVE'
-              ? 'Archived clients leave the list and keep their history. You can restore them later.'
-              : 'Restored clients come back to the list as they were.'}
-          </p>
+          <>
+            <p className="text-sm text-text">
+              {kind === 'ARCHIVE'
+                ? 'Archived clients leave the list and keep their history. You can restore them later.'
+                : 'Restored clients come back to the list as they were. Recurring invoices paused when they were archived stay paused until someone resumes them.'}
+            </p>
+            {kind === 'ARCHIVE' ? <ArchiveBillingNote clientIds={clientIds} /> : null}
+          </>
         )}
         {preview.length ? (
           <p className="text-sm font-medium text-text" data-testid="bulk-preview">

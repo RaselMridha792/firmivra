@@ -59,7 +59,8 @@ test('D1: each format is checked, and a complete client is created with its addr
   await dialog.getByLabel('Business email').fill('not-an-email');
   await dialog.getByLabel('Business phone').fill('12');
   await dialog.getByLabel('Street address').fill('1 Fake Street');
-  await dialog.getByLabel('City').fill('Faketown');
+  // Clients Review 3 R03 (city): 30301 is listed for Atlanta; another city asks to confirm first.
+  await dialog.getByLabel('City').fill('Atlanta');
   await dialog.getByLabel('State').selectOption('GA');
   await dialog.getByLabel('ZIP code').fill('3030');
   await dialog.getByRole('button', { name: 'Add Client' }).click();
@@ -86,7 +87,7 @@ test('D1: each format is checked, and a complete client is created with its addr
   await expect(page.getByText('Fake Bakery LLC').first()).toBeVisible();
   await expect(page.getByText('owner@fake-bakery.test').first()).toBeVisible();
   await expect(page.getByText('1 Fake Street').first()).toBeVisible();
-  await expect(page.getByText(/Faketown,? GA 30301/).first()).toBeVisible();
+  await expect(page.getByText(/Atlanta,? GA 30301/).first()).toBeVisible();
 
   // Edit details reopens with fiscal year and prior year tax liability preserved
   await page.getByRole('button', { name: 'Edit details' }).click();

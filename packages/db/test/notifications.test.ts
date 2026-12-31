@@ -138,6 +138,63 @@ describe('deliveries', () => {
     await expect(update({ status: 'QUEUED', sentAt: null })).rejects.toThrow(/final/);
     await expect(update({ attempts: 1 })).rejects.toThrow(/only go up/);
   });
+
+  // Clients Review 3 R01: the provider's delivery and bounce events.
+  const sentEmail = async (channel: 'EMAIL' | 'SMS' = 'EMAIL') => {
+    const n = await notify(ids.clientA);
+    const d = await deliver(n.id, { channel });
+    const update = (data: object) =>
+      firmA().notificationDelivery.update({ where: { id: d.id }, data });
+    await update({ status: 'SENT', attempts: 1, sentAt: new Date(), providerMessageId: 'ses-r01' });
+    return update;
+  };
+
+  it('a sent email becomes DELIVERED with its time, then may bounce; BOUNCED is final', async () => {
+    const update = await sentEmail();
+    await expect(update({ status: 'DELIVERED' })).rejects.toThrow(/check constraint/i);
+    const at = new Date('2026-12-28T10:00:00Z');
+    await expect(update({ status: 'DELIVERED', deliveredAt: at })).resolves.toMatchObject({
+      status: 'DELIVERED',
+      deliveredAt: at,
+    });
+    await expect(update({ deliveredAt: new Date() })).rejects.toThrow(/never changes/);
+    await expect(update({ status: 'SENT' })).rejects.toThrow(/final/);
+    await expect(update({ status: 'BOUNCED' })).rejects.toThrow(/check constraint/i);
+    await expect(
+      update({ status: 'BOUNCED', bouncedAt: new Date(), lastError: 'BOUNCE_PERMANENT' }),
+    ).resolves.toMatchObject({ status: 'BOUNCED', deliveredAt: at, lastError: 'BOUNCE_PERMANENT' });
+    await expect(update({ status: 'DELIVERED', bouncedAt: null })).rejects.toThrow(/final/);
+    await expect(update({ bouncedAt: new Date() })).rejects.toThrow(/never changes/);
+  });
+
+  it('a sent email can bounce without a delivery; it keeps its sent_at', async () => {
+    const update = await sentEmail();
+    await expect(
+      update({ status: 'BOUNCED', bouncedAt: new Date(), lastError: 'SUPPRESSED' }),
+    ).resolves.toMatchObject({ status: 'BOUNCED', deliveredAt: null });
+    await expect(update({ sentAt: null })).rejects.toThrow(/check constraint/i);
+  });
+
+  it('only a sent email is delivered or bounced: never a queued one, never a text', async () => {
+    const n = await notify(ids.clientA);
+    const queued = await deliver(n.id);
+    await expect(
+      firmA().notificationDelivery.update({
+        where: { id: queued.id },
+        data: { status: 'DELIVERED', sentAt: new Date(), deliveredAt: new Date() },
+      }),
+    ).rejects.toThrow(/final|DELIVERED or BOUNCED/);
+    await expect(
+      firmA().notificationDelivery.update({
+        where: { id: queued.id },
+        data: { deliveredAt: new Date() },
+      }),
+    ).rejects.toThrow(/check constraint/i);
+    const text = await sentEmail('SMS');
+    await expect(text({ status: 'DELIVERED', deliveredAt: new Date() })).rejects.toThrow(
+      /check constraint/i,
+    );
+  });
 });
 
 describe('event keys', () => {

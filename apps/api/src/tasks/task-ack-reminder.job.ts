@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { assignerOf } from './task-collab.service.js';
@@ -80,7 +81,7 @@ export class TaskAckReminderJob implements OnApplicationBootstrap, OnModuleDestr
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${errorName(error)})`);
     } finally {

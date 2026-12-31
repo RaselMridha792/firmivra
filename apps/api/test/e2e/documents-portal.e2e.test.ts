@@ -15,6 +15,7 @@ import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
   ClientPortalDocumentsSummary,
+  DOCUMENT_ERRORS,
   DownloadLink,
   FirmDocument,
   FirmDocumentRequest,
@@ -903,6 +904,164 @@ describe('portal lists, views and downloads', () => {
     expect(issued.at(-1)?.metadata).toMatchObject({
       clientId: ids.c1,
       clientAccountId: accounts.spouse,
+    });
+  });
+
+  describe("Clients Review 3 R20: once a login has a grant on the firm's file, the grant decides", () => {
+    type Login = 'primary' | 'spouse' | 'authorized';
+    const grant = (documentId: string, to: Login, data: { canDownload?: boolean } = {}) =>
+      asOwner(firms.a.id, (tx) =>
+        tx.documentShare.create({
+          data: {
+            businessId: firms.a.id,
+            documentId,
+            recipientKind: 'CLIENT',
+            clientAccountId: accounts[to],
+            grantedByUserId: people.ownerA.id,
+            ...data,
+          },
+        }),
+      );
+    const revoke = (id: string) =>
+      asOwner(firms.a.id, (tx) =>
+        tx.documentShare.update({
+          where: { id },
+          data: { revokedAt: new Date(), revokedByUserId: people.ownerA.id },
+        }),
+      );
+    /** A grant whose end date has passed (it can only be granted with one ahead). */
+    const ended = async (documentId: string, to: Login) => {
+      const g = await asOwner(firms.a.id, (tx) =>
+        tx.documentShare.create({
+          data: {
+            businessId: firms.a.id,
+            documentId,
+            recipientKind: 'CLIENT',
+            clientAccountId: accounts[to],
+            grantedByUserId: people.ownerA.id,
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        }),
+      );
+      await asOwner(firms.a.id, (tx) =>
+        tx.documentShare.update({
+          where: { id: g.id },
+          data: { expiresAt: new Date(Date.now() - 60_000) },
+        }),
+      );
+    };
+    const listed = async (who: Person, id: string) =>
+      (await myList(who, '?source=FIRM')).items.find((d) => d.id === id);
+    /** The list, the view and the download all agree whether this login reaches the file. */
+    const reaches = async (who: Person, id: string) => {
+      const [inList, one, link] = await Promise.all([
+        listed(who, id),
+        call('get', `/me/documents/${id}`, who),
+        call('get', `/me/documents/${id}/download`, who),
+      ]);
+      expect(one.status === 200, 'view').toBe(!!inList);
+      expect(link.status === 200 || link.status === 403, 'download').toBe(!!inList);
+      if (!inList) {
+        expectError(one, 404, 'NOT_FOUND');
+        expectError(link, 404, 'NOT_FOUND');
+      }
+      return !!inList;
+    };
+
+    it('no grant: the household sees it as before, an AUTHORIZED login does not', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_none.pdf' });
+      expect(await reaches(people.primary, f.id)).toBe(true);
+      expect(await reaches(people.spouse, f.id)).toBe(true);
+      expect(await reaches(people.authorized, f.id)).toBe(false);
+      expect((await listed(people.primary, f.id))?.viewOnly).toBe(false);
+    });
+
+    it('a live grant: that login sees and downloads it, an AUTHORIZED one too', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_live.pdf' });
+      await grant(f.id, 'authorized');
+      expect(await reaches(people.authorized, f.id)).toBe(true);
+      const link = await call('get', `/me/documents/${f.id}/download`, people.authorized);
+      expect(link.status, JSON.stringify(link.body)).toBe(200);
+      exact(DownloadLink, link);
+      // The rest of the household has no grant on it and still sees it.
+      expect(await reaches(people.primary, f.id)).toBe(true);
+      // Rasel, Dec 29: the grant opens that file only. The same login still sees no other firm
+      // file: every firm file in its list is one it holds a live grant on.
+      const other = await firmFile({ shareWithClient: true, fileName: 'R20_other.pdf' });
+      expect(await reaches(people.authorized, other.id)).toBe(false);
+      const granted = new Set(
+        (
+          await asOwner(firms.a.id, (tx) =>
+            tx.documentShare.findMany({
+              where: {
+                clientAccountId: accounts.authorized,
+                revokedAt: null,
+                OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+              },
+              select: { documentId: true },
+            }),
+          )
+        ).map((g) => g.documentId),
+      );
+      const mine = (await myList(people.authorized, '?source=FIRM')).items.map((d) => d.id);
+      expect(mine).toContain(f.id);
+      expect(mine.filter((id) => !granted.has(id))).toEqual([]);
+    });
+
+    it('an ended grant hides it from that login only', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_ended.pdf' });
+      await ended(f.id, 'spouse');
+      expect(await reaches(people.spouse, f.id)).toBe(false);
+      expect(await reaches(people.primary, f.id)).toBe(true);
+    });
+
+    it('a revoked grant hides it from that login, in the list, the view and the download', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_revoked.pdf' });
+      const g = await grant(f.id, 'primary');
+      expect(await reaches(people.primary, f.id)).toBe(true);
+      await revoke(g.id);
+      expect(await reaches(people.primary, f.id)).toBe(false);
+      // A second login in the same household, with no grant of its own, still sees it.
+      expect(await reaches(people.spouse, f.id)).toBe(true);
+    });
+
+    it('view only: it opens to view, and a download is refused (403 VIEW_ONLY)', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_view_only.pdf' });
+      await grant(f.id, 'spouse', { canDownload: false });
+      expect((await listed(people.spouse, f.id))?.viewOnly).toBe(true);
+      expect(
+        exact(MyDocument, await call('get', `/me/documents/${f.id}`, people.spouse)).viewOnly,
+      ).toBe(true);
+      const view = await call('get', `/me/documents/${f.id}/download?view=1`, people.spouse);
+      expect(view.status, JSON.stringify(view.body)).toBe(200);
+      const refused = await call('get', `/me/documents/${f.id}/download`, people.spouse);
+      expectError(refused, 403, 'VIEW_ONLY');
+      expect(codeOf(refused)?.message).toBe(DOCUMENT_ERRORS.VIEW_ONLY);
+      // The other household login has no grant on it: it downloads as before.
+      expect((await listed(people.primary, f.id))?.viewOnly).toBe(false);
+      const link = await call('get', `/me/documents/${f.id}/download`, people.primary);
+      expect(link.status, JSON.stringify(link.body)).toBe(200);
+    });
+
+    it('several grants on one file (one live at a time): the live one decides', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_several.pdf' });
+      const old = await grant(f.id, 'spouse');
+      await revoke(old.id);
+      expect(await reaches(people.spouse, f.id)).toBe(false);
+      await grant(f.id, 'spouse', { canDownload: false });
+      expect(await reaches(people.spouse, f.id)).toBe(true);
+      expect((await listed(people.spouse, f.id))?.viewOnly).toBe(true);
+      // The view-only grant revoked and one with Download given: the live one decides.
+      const g = await asOwner(firms.a.id, (tx) =>
+        tx.documentShare.findFirstOrThrow({
+          where: { documentId: f.id, clientAccountId: accounts.spouse, revokedAt: null },
+        }),
+      );
+      await revoke(g.id);
+      await grant(f.id, 'spouse', { canDownload: true });
+      expect((await listed(people.spouse, f.id))?.viewOnly).toBe(false);
+      const link = await call('get', `/me/documents/${f.id}/download`, people.spouse);
+      expect(link.status, JSON.stringify(link.body)).toBe(200);
     });
   });
 

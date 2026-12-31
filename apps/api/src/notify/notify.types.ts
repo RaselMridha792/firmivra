@@ -312,6 +312,19 @@ export interface NotifyTemplates {
     link: string;
   };
 
+  // ----- Reports (Reports Review 3 row 02) -----
+  /** To a member: a scheduled report is ready. A link only, never the file or a figure. */
+  'report.scheduled': IgnoredFirmName & {
+    name: string;
+    /** The report's name: the firm's own words. */
+    title: string;
+    /** The dates it covers (YYYY-MM-DD). */
+    from: string;
+    to: string;
+    /** The run's page on the firm's app site. */
+    link: string;
+  };
+
   // ----- Tasks (R60, Tasks T-D12) -----
   /** To a member: a task assigned to them is coming due. */
   'task.reminder': IgnoredFirmName & {
@@ -341,8 +354,34 @@ export interface NotifyTemplates {
     link: string;
   };
 
+  // ----- Compliance (Review 3, Send Reminder Now) -----
+  /** To the deadline's assigned member: a reminder sent by hand or on its day. */
+  'compliance-deadline.reminder': IgnoredFirmName & {
+    name: string;
+    /** The deadline's name: the firm's own words. */
+    title: string;
+    /** The official due date (YYYY-MM-DD). */
+    dueOn: string;
+    /** The deadline on the firm's app site. */
+    link: string;
+  };
+  /** To the client's main login, for a deadline the firm shows them. */
+  'compliance-deadline.client-reminder': IgnoredFirmName & {
+    name: string;
+    title: string;
+    /** The official due date (YYYY-MM-DD). */
+    dueOn: string;
+    /** The client portal. */
+    link: string;
+  };
+
   // ----- Invoices (R7; no amounts in messages) -----
-  'invoice.sent': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
+  /** R10: `secureLink` is the email's own View or Pay link (one invoice, no sign-in). */
+  'invoice.sent': IgnoredFirmName & {
+    name: string;
+    invoiceNumber: string;
+    link: string;
+  } & ClientSecureLink;
   /** I-C02, I-N04: an open invoice is coming due; the portal link to see and pay it. */
   'invoice.reminder': IgnoredFirmName & {
     name: string;
@@ -350,7 +389,7 @@ export interface NotifyTemplates {
     /** YYYY-MM-DD. */
     dueOn: string;
     link: string;
-  };
+  } & ClientSecureLink;
   /** I-C02, I-N04: an unpaid invoice is overdue; the portal link to see and pay it. */
   'invoice.overdue': IgnoredFirmName & {
     name: string;
@@ -358,7 +397,7 @@ export interface NotifyTemplates {
     /** YYYY-MM-DD. */
     dueOn: string;
     link: string;
-  };
+  } & ClientSecureLink;
   'payment.received': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
   /** Q23 (IP-041): a bank payment did not go through; the portal link to pay again. */
   'payment.failed': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
@@ -526,7 +565,10 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'appointment.cancelled': 'email',
   'appointment.waitlist-offer': 'email',
   'project-deadline.reminder': 'email',
+  'report.scheduled': 'email',
   'task.reminder': 'email',
+  'compliance-deadline.reminder': 'email',
+  'compliance-deadline.client-reminder': 'email',
   'invoice.sent': 'email',
   'invoice.reminder': 'email',
   'invoice.overdue': 'email',
@@ -608,7 +650,10 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'appointment.cancelled': 'firm',
   'appointment.waitlist-offer': 'firm',
   'project-deadline.reminder': 'firm',
+  'report.scheduled': 'firm',
   'task.reminder': 'firm',
+  'compliance-deadline.reminder': 'firm',
+  'compliance-deadline.client-reminder': 'firm',
   'invoice.sent': 'firm',
   'invoice.reminder': 'firm',
   'invoice.overdue': 'firm',
@@ -735,7 +780,10 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'appointment.cancelled': 'APPOINTMENTS',
   'appointment.waitlist-offer': 'APPOINTMENTS',
   'project-deadline.reminder': 'SERVICES',
+  'report.scheduled': 'SERVICES',
   'task.reminder': 'SERVICES',
+  'compliance-deadline.reminder': 'SERVICES',
+  'compliance-deadline.client-reminder': 'SERVICES',
   'invoice.sent': 'BILLING',
   'invoice.reminder': 'BILLING',
   'invoice.overdue': 'BILLING',
@@ -795,6 +843,12 @@ export interface NotifyMessage<T extends NotifyTemplate = NotifyTemplate> {
    * (scanned CLEAN, within the size limit); an SMS template refuses any.
    */
   attachments?: readonly NotifyAttachment[];
+  /**
+   * Clients Review 3 R01: the outbox row (notification_deliveries) this email is for. An email of
+   * a firm (businessId set) then carries the firm's and the row's ids as provider tags, so the
+   * provider's delivered and bounced events find their row (email-events/). Ids only.
+   */
+  deliveryId?: string;
 }
 
 /** One email attachment: its bytes, with the name and type the recipient sees. */
@@ -807,7 +861,16 @@ export interface NotifyAttachment {
 /** What a send that reached a provider can tell: the provider's own message id (email only). */
 export interface SendResult {
   providerMessageId: string | null;
+  /**
+   * Clients Review 3 R01: nothing went out, and why: the recipient turned this category off on
+   * this channel (PREFERENCE_OFF), or the email was only written to the log (LOG_ONLY,
+   * EMAIL_MODE=log). Absent when the provider took the message.
+   */
+  skipped?: SendSkip;
 }
+
+/** Why a send sent nothing (R01): a code only, never an address. */
+export type SendSkip = 'PREFERENCE_OFF' | 'LOG_ONLY';
 
 export interface NotifyService {
   /** False when the firm has no SMS provider (a log-only stand-in). */

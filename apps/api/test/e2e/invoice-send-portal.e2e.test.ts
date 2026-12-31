@@ -199,7 +199,7 @@ describe('invoice.sent', () => {
     }
   }
 
-  it("goes once to the client's primary login, with the name, the number and a link only", async () => {
+  it("goes once to the client's primary login, with the name, the number and its links only", async () => {
     const { id, emails, bell } = await sentWith(async () => {
       const draft = await create(t.ids.one);
       expectOk(await send(draft.id));
@@ -210,6 +210,9 @@ describe('invoice.sent', () => {
       'invoiceNumber',
       'link',
       'name',
+      // Client Portal Review 3 R10: this email's own View or Pay link (invoice-pay-link e2e).
+      'secureLink',
+      'secureLinkExpiresAt',
     ]);
     expect(String((emails[0]!.data as { link: string }).link)).toContain(`/${t.ids.slugA}/`);
     expect(bell).toEqual([{ recipientUserId: t.people.primary.id }]);

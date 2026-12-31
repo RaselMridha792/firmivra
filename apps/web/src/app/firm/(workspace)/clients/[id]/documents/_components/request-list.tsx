@@ -9,6 +9,7 @@ import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { dateText } from '../../../_components/client-parts';
+import { FirmDay } from './firm-day';
 import { MarkMissingForm } from './mark-missing-form';
 const labels = {
   REQUESTED: 'Requested',
@@ -169,21 +170,19 @@ export function RequestList({ clientId }: { clientId: string }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-lg font-semibold text-heading">Document requests</h3>
         {/* Bookkeeping Review 3 (Flow-N13): the Missing Documents count Bookkeeping and the
-            client summary show, opening the same open requests. */}
+            client summary show, opening the same open requests; of one service while the list is
+            that service's. */}
         {requests.data ? (
           <button
             type="button"
             data-testid="missing-documents-count"
             aria-pressed={openOnly}
-            onClick={() => {
-              setOpenOnly(true);
-              setServiceOnly(null);
-            }}
+            onClick={() => setOpenOnly(true)}
             className="inline-flex min-h-9 items-center gap-2 rounded-control border border-divider bg-surface px-3 text-sm font-medium text-heading hover:bg-canvas"
           >
             Missing Documents
             <span className="rounded-full bg-warning-soft px-2 text-warning">
-              {requests.data.filter(isOpen).length}
+              {narrowed.length}
             </span>
           </button>
         ) : null}
@@ -197,7 +196,7 @@ export function RequestList({ clientId }: { clientId: string }) {
         <p className="flex flex-wrap items-center gap-2 text-sm" data-testid="requests-open-only">
           <span className="text-muted">
             {narrowed.length
-              ? `Showing ${narrowed.length} open ${narrowed.length === 1 ? 'request' : 'requests'} (requested or sent back)${serviceTitle ? ` for ${serviceTitle}` : ''}, the ones Bookkeeping counts as missing.`
+              ? `Showing ${narrowed.length} open ${narrowed.length === 1 ? 'request' : 'requests'} (requested or sent back)${serviceTitle ? ` for ${serviceTitle}` : ''}, still missing from the client.`
               : 'No open requests: nothing is waiting on the client right now.'}
           </span>
           <Button
@@ -303,10 +302,14 @@ function RequestDetails({ row, onClose }: { row: FirmDocumentRequest; onClose: (
             )}
           </Detail>
           <Detail label="Requested">
-            {dateText(row.createdAt)}
+            <FirmDay iso={row.createdAt} />
             {row.requestedBy ? ` by ${row.requestedBy.name}` : ''}
           </Detail>
-          {row.resolvedAt ? <Detail label="Resolved">{dateText(row.resolvedAt)}</Detail> : null}
+          {row.resolvedAt ? (
+            <Detail label="Resolved">
+              <FirmDay iso={row.resolvedAt} />
+            </Detail>
+          ) : null}
           <Detail label="Files received">
             {row.documents.length ? (
               <ul className="flex flex-col gap-1" aria-label="Files received">
@@ -318,7 +321,9 @@ function RequestDetails({ row, onClose }: { row: FirmDocumentRequest; onClose: (
                     >
                       {d.fileName}
                     </OriginLink>{' '}
-                    <span className="text-muted">· {dateText(d.createdAt)}</span>
+                    <span className="text-muted">
+                      · <FirmDay iso={d.createdAt} />
+                    </span>
                   </li>
                 ))}
               </ul>

@@ -364,7 +364,7 @@ describe('appointment types', () => {
       durationMinutes: 30,
       locationKind: 'VIDEO',
       clientBookable: false,
-      cancelCutoffHours: 0,
+      rescheduleCutoffHours: 0,
       archivedAt: null,
     });
     const byAdmin = await createType(
@@ -417,14 +417,110 @@ describe('appointment types', () => {
     expect(other.name).toBe(consult.name);
   });
 
-  it('updates only what is sent; a cutoff other than the start is refused for now (R17); bad input is 400', async () => {
+  it('R17: Owner and Admin set the reschedule cutoff and notice (0 to 720 hours); Staff cannot', async () => {
+    const t = await createType({
+      name: `Reschedule rule ${run}`,
+      durationMinutes: 30,
+      rescheduleCutoffHours: 24,
+    });
+    expect(t).toMatchObject({
+      rescheduleCutoffHours: 24,
+      rescheduleNoticeHours: 0,
+    });
+    const path = `/appointment-types/${t.id}`;
+    const updated = exact(
+      AppointmentType,
+      await call('patch', path, people.adminA, { rescheduleNoticeHours: 720 }),
+    );
+    expect(updated).toMatchObject({ rescheduleCutoffHours: 24, rescheduleNoticeHours: 720 });
+    expectError(
+      await call('patch', path, people.staffA, { rescheduleCutoffHours: 0 }),
+      403,
+      'FORBIDDEN',
+    );
+    // Another firm's Owner never reaches it.
+    expectError(
+      await call('patch', path, people.ownerB, { rescheduleCutoffHours: 0 }, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    for (const bad of [-1, 721, 1.5]) {
+      for (const key of ['rescheduleCutoffHours', 'rescheduleNoticeHours']) {
+        const res = await call('patch', path, people.ownerA, { [key]: bad });
+        expectError(res, 400, 'VALIDATION_FAILED');
+      }
+    }
+    const listed = exact(
+      AppointmentTypeList,
+      await call('get', '/appointment-types', people.staffA),
+    ).items.find((x) => x.id === t.id);
+    expect(listed).toEqual(updated);
+  });
+
+  it('R16: Owner and Admin choose a type’s staff among the firm’s active members', async () => {
+    const [a, a2] = [people.staffA.id, people.staffA2.id];
+    const member = (key: 'staffA' | 'staffA2', active = true) => ({
+      userId: people[key].id,
+      name: names[key],
+      active,
+    });
+    const t = await createType({
+      name: `Staffed ${run}`,
+      durationMinutes: 30,
+      staffUserIds: [a2, a, a2.toUpperCase()],
+    });
+    expect(t.staff).toEqual([member('staffA'), member('staffA2')]);
+    const path = `/appointment-types/${t.id}`;
+    const set = (staffUserIds: string[], who: Who = people.adminA) =>
+      call('patch', path, who, { staffUserIds });
+    const audits = () =>
+      asOwner(ids.firmA, (tx) =>
+        tx.auditLog.findMany({
+          where: { action: 'appointment_type.updated', entityId: t.id },
+          select: { metadata: true },
+        }),
+      );
+    expect(exact(AppointmentType, await set([a])).staff).toEqual([member('staffA')]);
+    // The same again changes and records nothing; the audit names the field only.
+    exact(AppointmentType, await set([a]));
+    expect((await audits()).map((r) => r.metadata)).toEqual([{ fields: ['staffUserIds'] }]);
+
+    // Staff cannot, and another firm's Owner never reaches it.
+    expectError(await set([], people.staffA), 403, 'FORBIDDEN');
+    expectError(
+      await call('patch', path, people.ownerB, { staffUserIds: [] }, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    // A former member, another firm's member, or no one at all: 400, and nothing is kept.
+    for (const id of [people.formerA.id, people.ownerB.id, randomUUID()]) {
+      expectError(await set([a, a2, id]), 400, 'VALIDATION_FAILED');
+      expectError(
+        await call('post', '/appointment-types', people.ownerA, {
+          name: `Refused ${run}`,
+          durationMinutes: 30,
+          staffUserIds: [id],
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    const all = exact(
+      AppointmentTypeList,
+      await call('get', '/appointment-types?status=all', people.staffA),
+    ).items;
+    expect(all.find((x) => x.id === t.id)?.staff).toEqual([member('staffA')]);
+    expect(all.some((x) => x.name === `Refused ${run}`)).toBe(false);
+    await call('post', `${path}/archive`, people.ownerA, {});
+  });
+
+  it('updates only what is sent; a type has no cancel cutoff (R17); bad input is 400', async () => {
     const t = await createType({ name: `Editable ${run}`, durationMinutes: 30 });
     const updated = exact(
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.adminA, {
         durationMinutes: 90,
         clientBookable: true,
-        cancelCutoffHours: 0,
       }),
     );
     expect(updated).toMatchObject({ name: t.name, durationMinutes: 90, clientBookable: true });
@@ -437,24 +533,19 @@ describe('appointment types', () => {
         }),
       ).name,
     ).toBe(t.name.toUpperCase());
-    // Until R0 adds appointment_types.cancel_cutoff_hours, every type changes until the start
-    // (Client Portal Review 3 R17), on the firm's side as on the portal.
+    // R17: the old cancelCutoffHours is gone (clients cancel until the start): 400, even 0.
     for (const [method, path, body] of [
       [
         'post',
         '/appointment-types',
-        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 48 },
+        { name: `Cutoff ${run}`, durationMinutes: 30, rescheduleCutoffHours: 721 },
       ],
-      ['patch', `/appointment-types/${t.id}`, { cancelCutoffHours: 24 }],
-    ] as const) {
-      expectError(await call(method, path, people.ownerA, body), 409, 'CUTOFF_NOT_SUPPORTED');
-    }
-    for (const [method, path, body] of [
       [
         'post',
         '/appointment-types',
-        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 721 },
+        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 0 },
       ],
+      ['patch', `/appointment-types/${t.id}`, { cancelCutoffHours: 0 }],
       ['patch', `/appointment-types/${t.id}`, {}],
       ['patch', `/appointment-types/${t.id}`, { durationMinutes: 20 }],
       ['patch', `/appointment-types/${t.id}`, { businessId: ids.firmB }],
@@ -510,7 +601,7 @@ describe('appointment type audit (#102 review)', () => {
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.ownerA, {
         durationMinutes: 30,
-        cancelCutoffHours: 0,
+        rescheduleCutoffHours: 0,
       }),
     );
     exact(

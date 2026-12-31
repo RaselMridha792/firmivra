@@ -11,6 +11,7 @@ import type {
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { lockClient } from '../workspaces/common.js';
+import { customDefinitionOf } from './report-custom.js';
 import { day, errors, providerLabel, REPORT_NAMES, syncStatusOf } from './bookkeeping.shared.js';
 
 export type BookkeepingActor = ClientsActor;
@@ -195,6 +196,7 @@ export const reportSelect = {
   periodId: true,
   reportType: true,
   customName: true,
+  customDefinition: true,
   periodLabel: true,
   basis: true,
   dueOn: true,
@@ -204,6 +206,7 @@ export const reportSelect = {
   reviewedAt: true,
   reviewedByUserId: true,
   reviewNote: true,
+  preparerNote: true,
   deliveredAt: true,
   deliveredByUserId: true,
   engagementReportId: true,
@@ -214,8 +217,46 @@ export const reportSelect = {
   },
 } satisfies Prisma.BookkeepingReportSelect;
 
+/** Review 3 (Flow-N4): the end of a report's "sent back" activity summary. */
+export const SENT_BACK_SUMMARY = ' sent back for changes';
+
+/** Who sent a report back and when. */
+export type SentBack = { userId: string | null; at: Date };
+
+/**
+ * Review 3 (Flow-N4): who sent each report back and when, read from its latest "sent back"
+ * activity. The database clears the review columns when a report goes back, so they can't say it.
+ * Only a report in progress with a reason is looked up; one query for the whole list.
+ */
+export async function withSentBack<
+  T extends { id: string; status: string; reviewNote: string | null },
+>(tx: TxClient, businessId: string, rows: T[]): Promise<(T & { sent: SentBack | null })[]> {
+  const ids = rows.filter((r) => r.status === 'IN_PROGRESS' && r.reviewNote).map((r) => r.id);
+  const found = new Map<string, SentBack>();
+  if (ids.length) {
+    const acts = await tx.bookkeepingActivity.findMany({
+      where: {
+        businessId,
+        kind: 'REPORT',
+        summary: { endsWith: SENT_BACK_SUMMARY },
+        OR: ids.map((id) => ({ details: { path: ['reportId'], equals: id } })),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { details: true, actorUserId: true, createdAt: true },
+    });
+    for (const a of acts) {
+      const id = (a.details as { reportId?: unknown }).reportId;
+      if (typeof id === 'string' && !found.has(id))
+        found.set(id, { userId: a.actorUserId, at: a.createdAt });
+    }
+  }
+  return rows.map((r) => ({ ...r, sent: found.get(r.id) ?? null }));
+}
+
 export function toReport(
-  r: Prisma.BookkeepingReportGetPayload<{ select: typeof reportSelect }>,
+  r: Prisma.BookkeepingReportGetPayload<{ select: typeof reportSelect }> & {
+    sent?: SentBack | null;
+  },
   names: Map<string, string>,
   today: string,
 ): BookkeepingReportRow {
@@ -228,6 +269,7 @@ export function toReport(
     reportType: r.reportType,
     name: r.customName ?? REPORT_NAMES[r.reportType],
     customName: r.customName,
+    customDefinition: customDefinitionOf(r.customDefinition),
     periodLabel: r.periodLabel,
     basis: r.basis,
     dueOn: due,
@@ -238,6 +280,16 @@ export function toReport(
     reviewedAt: iso(r.reviewedAt),
     reviewedBy: memberRefOf(names, r.reviewedByUserId),
     reviewNote: r.reviewNote,
+    preparerNote: r.preparerNote,
+    // Flow-N4: a report back in progress after a review carries the reviewer's reason.
+    sentBack:
+      r.status === 'IN_PROGRESS' && r.reviewNote && r.sent
+        ? {
+            by: memberRefOf(names, r.sent.userId),
+            at: r.sent.at.toISOString(),
+            reason: r.reviewNote,
+          }
+        : null,
     deliveredAt: iso(r.deliveredAt),
     deliveredBy: memberRefOf(names, r.deliveredByUserId),
     engagementReportId: r.engagementReportId,
@@ -252,6 +304,7 @@ export const reportMemberIds = (
     reviewedByUserId: string | null;
     deliveredByUserId: string | null;
     reviewerUserId?: string | null;
+    sent?: SentBack | null;
   }[],
 ) =>
   rows.flatMap((r) => [
@@ -259,6 +312,7 @@ export const reportMemberIds = (
     r.reviewedByUserId,
     r.deliveredByUserId,
     r.reviewerUserId ?? null,
+    r.sent?.userId ?? null,
   ]);
 
 export const reconSelect = {

@@ -8,3 +8,4 @@ export {
 export * from './setup.js';
 export * from './preferences.js';
 export * from './recurring.js';
+export * from './pay-link.js';

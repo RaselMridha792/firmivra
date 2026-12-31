@@ -1117,6 +1117,13 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
     .object({ engagementId: z.uuid(), service: z.string(), stopsOn: CalendarDate })
     .nullable()
     .optional(),
+  /**
+   * Why it is paused, when nobody pressed Pause: its client was archived. Restoring the client does
+   * not resume it. Null when it is not paused, or when someone paused it.
+   */
+  pausedReason: z.enum(['CLIENT_ARCHIVED']).nullable().default(null),
+  /** R13: its tax rate was removed, so each invoice is made as a draft without tax to complete. */
+  taxRateRemoved: z.boolean().default(false),
   lines: z.array(
     z.object({
       description: z.string(),

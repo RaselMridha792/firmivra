@@ -27,6 +27,8 @@ const FROZEN: Partial<Record<string, string>> = {
   READY_FOR_REVIEW: 'Use Start Revision to change the plan',
 };
 export const CONTENT_FROZEN: readonly string[] = Object.keys(FROZEN);
+/** The statuses in which a plan's content can be changed. */
+export const OPEN_FOR_WORK = ['DRAFT', 'SCHEDULED', 'IN_PROGRESS', 'UNDER_REVIEW'] as const;
 /** Why the plan's content cannot be changed in this status; null when it can. */
 export const frozenReason = (status: string): string | null => FROZEN[status] ?? null;
 /**

@@ -228,5 +228,6 @@ async function markExpired(
     'payment.failed',
     { type: 'payment', id: paymentId },
     { invoiceId, failureCode: 'checkout_expired' },
+    { businessId },
   );
 }

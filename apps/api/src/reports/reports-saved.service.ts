@@ -1,15 +1,30 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import type { SavedReportDetail, SavedReportPage, SavedReportRow } from '@firmivra/types';
+import type {
+  ReportVersionDetail,
+  ReportVersionPage,
+  ReportVersionRow,
+  SavedReportDetail,
+  SavedReportPage,
+  SavedReportRow,
+} from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.js';
+import { recordVersion, rowOfVersion, sameDefinition } from './definition-versions.js';
 import { stripText } from './text.js';
 import { type Filters, checkDefinition } from './engine.js';
 import { isAdmin, reportErrors, requireWrite, toRow, toView } from './reports.common.js';
-import type { DuplicateBody, SaveBody, SavedQuery, UpdateSavedBody } from './reports-input.js';
+import type {
+  DuplicateBody,
+  RestoreVersionBody,
+  SaveBody,
+  SavedQuery,
+  UpdateSavedBody,
+  VersionsQuery,
+} from './reports-input.js';
 import { type Ctx, ReportsService } from './reports.service.js';
 import { sourceOf } from './sources.js';
 import { auditChanges } from '../audit/audit-changes.js';
@@ -67,9 +82,13 @@ export class ReportsSavedService {
     return this.inFirm(businessId, async (tx) => {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const and: Prisma.ReportDefinitionWhereInput[] = [{ businessId }, this.reports.visible(ctx)];
+      // Reports Review 3 R05: a shared report the caller may not open is not offered.
+      const unopenable = await this.reports.unopenable(ctx);
+      if (unopenable.length) and.push({ id: { notIn: unopenable } });
       if (!q.includeArchived) and.push({ archivedAt: null });
       if (q.category) and.push({ category: q.category });
       if (q.dataSource) and.push({ dataSource: q.dataSource });
+      if (q.visibility) and.push({ visibility: q.visibility });
       if (q.tab === 'mine') and.push({ ownerUserId: userId });
       if (q.tab === 'shared') and.push({ ownerUserId: { not: userId } });
       if (q.tab === 'favorites') and.push({ favorites: { some: { userId } } });
@@ -93,7 +112,7 @@ export class ReportsSavedService {
       ]);
       const last = await tx.reportRun.groupBy({
         by: ['definitionId'],
-        where: { businessId, definitionId: { in: rows.map((r) => r.id) } },
+        where: { businessId, definitionId: { in: rows.map((r) => r.id) }, status: 'SUCCEEDED' },
         _max: { createdAt: true },
       });
       const lastBy = new Map(last.map((l) => [l.definitionId, l._max.createdAt]));
@@ -165,7 +184,7 @@ export class ReportsSavedService {
       ...r.shares.map((s) => s.userId),
     ]);
     const last = await tx.reportRun.aggregate({
-      where: { businessId, definitionId: id },
+      where: { businessId, definitionId: id, status: 'SUCCEEDED' },
       _max: { createdAt: true },
     });
     return {
@@ -208,8 +227,8 @@ export class ReportsSavedService {
           sharedRoles: visibility.roles,
           ...toRow(body.definition as never),
         },
-        select: { id: true },
       });
+      await recordVersion(tx, { businessId, definitionId: row.id, userId }, null, row);
       if (visibility.userIds.length) {
         await tx.reportShare.createMany({
           data: visibility.userIds.map((u) => ({ businessId, definitionId: row.id, userId: u })),
@@ -280,7 +299,8 @@ export class ReportsSavedService {
             data: v.userIds.map((u) => ({ businessId, definitionId: id, userId: u })),
           });
       }
-      await tx.reportDefinition.update({ where: { id }, data });
+      const after = await tx.reportDefinition.update({ where: { id }, data });
+      await recordVersion(tx, { businessId, definitionId: id, userId }, cur, after);
       await this.audit.logIn(
         tx,
         'report.updated',
@@ -335,8 +355,8 @@ export class ReportsSavedService {
           visibility: 'PRIVATE',
           sharedRoles: [],
         },
-        select: { id: true },
       });
+      await recordVersion(tx, { businessId, definitionId: row.id, userId }, null, row);
       await this.audit.logIn(
         tx,
         'report.duplicated',
@@ -400,6 +420,155 @@ export class ReportsSavedService {
       else await tx.reportFavorite.deleteMany({ where: { businessId, definitionId: id, userId } });
     });
     return this.get(businessId, tenant, userId, id);
+  }
+
+  // ---------- Earlier versions (Reports Review 3 row 14) ----------
+
+  /** Newest first. For whoever may change the report: a version can name fields others may not see. */
+  versions(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    q: z.output<typeof VersionsQuery>,
+  ): Promise<ReportVersionPage> {
+    return this.inFirm(businessId, async (tx) => {
+      const cur = await this.changeable(tx, businessId, tenant, userId, id);
+      const where = { businessId, definitionId: id };
+      const [rows, total, newest] = await Promise.all([
+        tx.reportDefinitionVersion.findMany({
+          where,
+          orderBy: { version: 'desc' },
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+        }),
+        tx.reportDefinitionVersion.count({ where }),
+        tx.reportDefinitionVersion.aggregate({ where, _max: { version: true } }),
+      ]);
+      const names = await memberNames(
+        tx,
+        businessId,
+        rows.map((r) => r.savedByUserId),
+      );
+      return {
+        items: rows.map((r) =>
+          this.versionRow(
+            r,
+            names,
+            r.version === newest._max.version && sameDefinition(r.definition, cur),
+          ),
+        ),
+        total,
+        page: q.page,
+        pageSize: q.pageSize,
+      };
+    });
+  }
+
+  version(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    version: number,
+  ): Promise<ReportVersionDetail> {
+    return this.inFirm(businessId, async (tx) => {
+      const cur = await this.changeable(tx, businessId, tenant, userId, id);
+      const r = await this.versionIn(tx, businessId, id, version);
+      const newest = await tx.reportDefinitionVersion.aggregate({
+        where: { businessId, definitionId: id },
+        _max: { version: true },
+      });
+      const names = await memberNames(tx, businessId, [r.savedByUserId]);
+      return {
+        ...this.versionRow(
+          r,
+          names,
+          r.version === newest._max.version && sameDefinition(r.definition, cur),
+        ),
+        definition: toView(rowOfVersion(r.definition)),
+      };
+    });
+  }
+
+  /**
+   * Puts an earlier definition back on the same report, checked as a save is, and keeps it as a new
+   * version. The name, schedules, sharing and favourites are not touched.
+   */
+  async restoreVersion(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    version: number,
+    body: z.output<typeof RestoreVersionBody>,
+  ): Promise<SavedReportDetail> {
+    requireWrite(tenant);
+    await this.write(businessId, async (tx) => {
+      const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
+      const cur = await this.lock(tx, businessId, tenant, ctx, id);
+      if (cur.ownerUserId !== userId && !isAdmin(tenant)) throw reportErrors.notTheOwner();
+      if (cur.archivedAt) throw reportErrors.archived();
+      if (body.etag !== cur.updatedAt.toISOString()) throw reportErrors.saveConflict();
+      const from = await this.versionIn(tx, businessId, id, version);
+      // The report is already like this: nothing to change or to keep.
+      if (sameDefinition(from.definition, cur)) return;
+      const definition = toView(rowOfVersion(from.definition));
+      this.checkDefinition(ctx, definition as never);
+      const data = toRow(definition);
+      const after = await tx.reportDefinition.update({ where: { id }, data });
+      await recordVersion(tx, { businessId, definitionId: id, userId }, cur, after, version);
+      await this.audit.logIn(
+        tx,
+        'report.version_restored',
+        { type: ENTITY, id },
+        { version, ...auditChanges(cur, data, { fields: Object.keys(data) }) },
+        { businessId, actorUserId: userId },
+      );
+    });
+    return this.get(businessId, tenant, userId, id);
+  }
+
+  /** The report, for someone who may change it: 404 when they cannot see it, 403 when only that. */
+  private async changeable(
+    tx: TxClient,
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ) {
+    const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
+    const cur = await tx.reportDefinition.findFirst({
+      where: { AND: [{ businessId, id }, this.reports.visible(ctx)] },
+    });
+    if (!cur) throw notFound();
+    requireWrite(tenant);
+    if (cur.ownerUserId !== userId && !isAdmin(tenant)) throw reportErrors.notTheOwner();
+    return cur;
+  }
+
+  private async versionIn(tx: TxClient, businessId: string, definitionId: string, version: number) {
+    const r = await tx.reportDefinitionVersion.findFirst({
+      where: { businessId, definitionId, version },
+    });
+    if (!r) throw notFound();
+    return r;
+  }
+
+  private versionRow(
+    r: Prisma.ReportDefinitionVersionGetPayload<object>,
+    names: Map<string, string>,
+    current: boolean,
+  ): ReportVersionRow {
+    return {
+      version: r.version,
+      savedAt: r.createdAt.toISOString(),
+      savedBy: r.savedByUserId
+        ? { userId: r.savedByUserId, name: names.get(r.savedByUserId) ?? 'Former member' }
+        : null,
+      restoredFrom: r.restoredFromVersion,
+      current,
+    };
   }
 
   // ---------- Helpers ----------

@@ -35,7 +35,9 @@ import {
   clientRef,
   clientRefSelect,
   DISCLAIMER,
+  frozenReason,
   iso,
+  OPEN_FOR_WORK,
   OPEN_OPPORTUNITY_STATUSES,
   tpErrors,
 } from './tax-planning.common.js';
@@ -51,6 +53,12 @@ export const oppInclude = {
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
 } satisfies Prisma.TaxOpportunityInclude;
 export type OppShape = Prisma.TaxOpportunityGetPayload<{ include: typeof oppInclude }>;
+
+/** The plan strategy that is this opportunity's: from the library, or a custom one by its name. */
+const sameStrategy = (o: Pick<OppShape, 'strategyId' | 'name'>) =>
+  o.strategyId
+    ? { strategyId: o.strategyId }
+    : { customName: { equals: o.name, mode: 'insensitive' as const } };
 
 const isOpen = (s: string) => (OPEN_OPPORTUNITY_STATUSES as readonly string[]).includes(s);
 const QUEUE_LIMIT = 5_000;
@@ -210,7 +218,18 @@ export class TaxOpportunitiesService {
           })
         : null,
       tx.taxPlan.findMany({
-        where: { businessId, clientId: o.clientId, archivedAt: null, status: { not: 'CLOSED' } },
+        // A finalized plan takes no new strategy until it is revised; one that already has this
+        // strategy can still be linked.
+        where: {
+          businessId,
+          clientId: o.clientId,
+          archivedAt: null,
+          status: { not: 'CLOSED' },
+          OR: [
+            { status: { in: [...OPEN_FOR_WORK] } },
+            { strategies: { some: { businessId, ...sameStrategy(o) } } },
+          ],
+        },
         orderBy: [{ planYear: 'desc' }, { updatedAt: 'desc' }],
         select: { id: true, name: true, planYear: true },
         take: 50,
@@ -702,6 +721,25 @@ export class TaxOpportunitiesService {
     });
   }
 
+  /** "2026 Tax Plan", or with a number when the client has a plan of that name for the year. */
+  private async freeName(ctx: TaxCtx, clientId: string, year: number): Promise<string> {
+    const base = `${year} Tax Plan`;
+    const taken = await ctx.tx.taxPlan.findMany({
+      where: {
+        businessId: ctx.businessId,
+        clientId,
+        planYear: year,
+        archivedAt: null,
+        name: { startsWith: base, mode: 'insensitive' },
+      },
+      select: { name: true },
+    });
+    const names = new Set(taken.map((p) => p.name.toLowerCase()));
+    let name = base;
+    for (let n = 2; names.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+    return name;
+  }
+
   /** Links an opportunity to a plan of its client (or a new draft) and to a strategy in it, without a duplicate. */
   private async addToPlan(
     ctx: TaxCtx,
@@ -709,7 +747,7 @@ export class TaxOpportunitiesService {
     planId: string | undefined,
   ): Promise<{ planId: string; planStrategyId: string }> {
     const { tx, businessId } = ctx;
-    let plan: { id: string } | null;
+    let plan: { id: string; status: string } | null;
     if (planId) {
       plan = await tx.taxPlan.findFirst({
         where: {
@@ -719,7 +757,7 @@ export class TaxOpportunitiesService {
           archivedAt: null,
           status: { not: 'CLOSED' },
         },
-        select: { id: true },
+        select: { id: true, status: true },
       });
       if (!plan) throw notFound();
     } else {
@@ -729,10 +767,10 @@ export class TaxOpportunitiesService {
           clientId: o.clientId,
           planYear: o.taxYear,
           archivedAt: null,
-          status: { not: 'CLOSED' },
+          status: { in: [...OPEN_FOR_WORK] },
         },
         orderBy: { updatedAt: 'desc' },
-        select: { id: true },
+        select: { id: true, status: true },
       });
       if (!plan) {
         if (!ctx.perms.create) throw tpErrors.forbidden();
@@ -740,11 +778,11 @@ export class TaxOpportunitiesService {
           data: {
             businessId,
             clientId: o.clientId,
-            name: `${o.taxYear} Tax Plan`,
+            name: await this.freeName(ctx, o.clientId, o.taxYear),
             planYear: o.taxYear,
             createdByUserId: ctx.actor.userId,
           },
-          select: { id: true },
+          select: { id: true, status: true },
         });
         await this.audit.logIn(
           tx,
@@ -758,14 +796,15 @@ export class TaxOpportunitiesService {
       where: {
         businessId,
         planId: plan.id,
-        ...(o.strategyId
-          ? { strategyId: o.strategyId }
-          : { customName: { equals: o.name, mode: 'insensitive' as const } }),
+        ...sameStrategy(o),
       },
       select: { id: true },
     });
     let planStrategyId = existing?.id;
     if (!planStrategyId) {
+      // C27: a new strategy is a change of the plan's content.
+      const frozen = frozenReason(plan.status);
+      if (frozen) throw tpErrors.invalidStatus(frozen);
       const last = await tx.taxPlanStrategy.findFirst({
         where: { businessId, planId: plan.id },
         orderBy: { position: 'desc' },

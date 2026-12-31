@@ -38,6 +38,7 @@ import { useDeferredValue, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { BackToWorkflow } from '../../settings/workflow/_components/back-to-workflow';
 import { ConfirmEventDialog } from './confirm-event-dialog';
@@ -160,6 +161,8 @@ export function AutomationsScreen({
     (m) => counts.has(m.module) || m.module === category,
   );
   const canManage = o?.canManage ?? true;
+  // The API asks for Create here, then for Manage on the event's own module.
+  const canConfirm = useMyGrants()('AUTOMATIONS', 'CREATE');
   // Tasks A4: a task automation is the Owner's and Admins' to change; others see it.
   const managesRule = (r: { category: string }) =>
     canManage && (r.category !== 'TASKS' || (o?.canManageTasks ?? true));
@@ -275,6 +278,7 @@ export function AutomationsScreen({
         <ListActivateReview
           id={reviewing.id}
           name={reviewing.name}
+          resuming={reviewing.status === 'PAUSED'}
           onClose={() => setReviewing(undefined)}
           onActivate={() => {
             const r = reviewing;
@@ -856,11 +860,13 @@ export function AutomationsScreen({
                       <Gear aria-hidden weight="fill" className="size-4" /> Automation Settings
                     </button>
                   ) : null}
-                  {/* AU-F31: one known external outcome, confirmed by hand. */}
-                  <button type="button" className={outlined} onClick={() => setDialog('confirm')}>
-                    <CheckCircle aria-hidden weight="fill" className="size-4" /> Confirm an External
-                    Event
-                  </button>
+                  {/* AU-F31: one known external outcome, confirmed by hand (R33: not by a reader). */}
+                  {canConfirm ? (
+                    <button type="button" className={outlined} onClick={() => setDialog('confirm')}>
+                      <CheckCircle aria-hidden weight="fill" className="size-4" /> Confirm an
+                      External Event
+                    </button>
+                  ) : null}
                 </div>
               </section>
             </div>

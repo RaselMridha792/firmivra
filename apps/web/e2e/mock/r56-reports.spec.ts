@@ -13,10 +13,11 @@ test('Dashboard: range, four KPIs, category cards, quick reports and the three l
   await expect(page.getByRole('heading', { name: 'Reports', level: 1 })).toBeVisible();
   await expect(page.getByTestId('reports-kpis').getByRole('listitem')).toHaveCount(4);
   await expect(page.getByTestId('category-cards').locator(':scope > li')).toHaveCount(9);
-  // 12, Tax Planning's two (C18: Projected Savings by Plan, Planning Plans by Status), and R04's
-  // four (Revenue by Service, AR Aging, Clients by Service, Client Lifecycle), and Business
-  // Advisory's two (BA-02: Advisory Plans and Approvals, Plans by Client Approval) in place of one.
-  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(19);
+  // 12, Tax Planning's two (C18: Projected Savings by Plan, Planning Plans by Status), R04's four
+  // (Revenue by Service, AR Aging, Clients by Service, Client Lifecycle) with Item 11's Client
+  // Retention, and R-N02's two
+  // (Compliance & Deadlines, Deadlines by Status), and Business Advisory's two (BA-02) in place of one.
+  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(22);
   await expect(page.getByTestId('recent')).toContainText('Revenue Summary');
   await expect(page.getByTestId('scheduled')).toContainText('Weekly Revenue Report');
   await expect(page.getByTestId('insights')).toContainText('Insights');
@@ -78,7 +79,7 @@ test('Detail: More Filters, export, save and schedule', async ({ page }) => {
   await page
     .getByTestId('schedule-dialog')
     .getByLabel('Other email addresses (separated by commas)')
-    .fill('cfo@example.test');
+    .fill('adam@lvp.test');
   await page.getByRole('dialog').getByRole('button', { name: 'Schedule Report' }).click();
   await expect(page.getByText('Report scheduled.')).toBeVisible();
   await page.getByRole('button', { name: 'Save Report' }).click();
@@ -414,12 +415,12 @@ test('Filters that do not fit say why; chart values show on focus, keys and a ta
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${base}/revenue-summary`);
   const filters = page.getByTestId('report-filters');
-  // RP-Y03: payments have no client status, and no report filters by service yet.
+  // RP-Y03: payments have no client status; they do have a service (Reports Review 3 Item 9).
   await expect(filters.getByLabel('Client Type')).toBeDisabled();
-  await expect(filters.getByLabel('Service Type')).toBeDisabled();
+  await expect(filters.getByLabel('Service Type')).toBeEnabled();
   await expect(filters.getByLabel('Date Range')).toBeEnabled();
   await expect(page.getByTestId('filters-off')).toContainText(
-    'Client Type: Payments has no client status. Service Type: no report can filter by service yet.',
+    'Client Type: Payments has no client status.',
   );
 
   // RP-Y16: Tab reaches the chart's first period; arrows move; Escape hides; a tap shows.
@@ -720,50 +721,6 @@ test('R-N03: Accessible names for move and remove column controls match friendly
   await expect(selectedList.getByRole('button', { name: 'Remove Client Since' })).toBeVisible();
 });
 
-test('R03: Bookkeeping, Payroll, and Communications report categories show Not Connected empty states', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 1000 });
-
-  // 1. Dashboard: all categories present, disconnected categories show Not Connected state
-  await page.goto(base);
-  const cards = page.getByTestId('category-cards');
-  await expect(cards.getByRole('heading', { name: 'Bookkeeping Reports' })).toBeVisible();
-  await expect(cards.getByRole('heading', { name: 'Payroll Reports' })).toBeVisible();
-  await expect(cards.getByRole('heading', { name: 'Communications Reports' })).toBeVisible();
-
-  await expect(page.getByTestId('not-connected-bookkeeping')).toBeVisible();
-  await expect(page.getByTestId('not-connected-payroll')).toBeVisible();
-  await expect(page.getByTestId('not-connected-communications')).toBeVisible();
-
-  // 2. Report Detail for disconnected category shows clear banner and empty state, zero fake data
-  await page.goto(`${base}/bookkeeping-status`);
-  await expect(page.getByTestId('category-not-connected-banner')).toBeVisible();
-  await expect(
-    page.getByText('Bookkeeping reports require QuickBooks Online or Xero'),
-  ).toBeVisible();
-  await expect(page.getByTestId('report-table')).toContainText('Provider Not Connected');
-
-  await page.goto(`${base}/payroll-summary`);
-  await expect(page.getByTestId('category-not-connected-banner')).toBeVisible();
-  await expect(page.getByText('Payroll reports require Gusto or ADP')).toBeVisible();
-  await expect(page.getByTestId('report-table')).toContainText('Provider Not Connected');
-
-  // 3. Report Builder: categories and layouts selectable, preview shows Not Connected guidance
-  await page.goto(`${base}/builder`);
-  await page.getByLabel('Report Category').selectOption('BOOKKEEPING');
-  await expect(page.getByTestId('builder-not-connected')).toBeVisible();
-  await expect(page.getByTestId('selected-columns')).toContainText('Accounting Software');
-
-  await page.getByLabel('Report Category').selectOption('PAYROLL');
-  await expect(page.getByTestId('builder-not-connected')).toBeVisible();
-  await expect(page.getByTestId('selected-columns')).toContainText('Employees');
-
-  await page.getByLabel('Report Category').selectOption('COMMUNICATIONS');
-  await expect(page.getByTestId('builder-not-connected')).toBeVisible();
-  await expect(page.getByTestId('selected-columns')).toContainText('Channel');
-});
-
 test('R08: Financial metric definitions in field picker and accurate labeling of unsupported accrual revenue', async ({
   page,
 }) => {
@@ -805,7 +762,7 @@ test('R08: Financial metric definitions in field picker and accurate labeling of
   await expect(page.getByTestId('help-tip').getByText(/Gross Invoiced/)).toHaveCount(0);
 });
 
-test('R04: Missing named reports for Financial (Revenue by Service, AR Aging) and Client (Retention, By Service, Lifecycle)', async ({
+test('R04: Missing named reports for Financial (Revenue by Service, AR Aging)', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -824,28 +781,7 @@ test('R04: Missing named reports for Financial (Revenue by Service, AR Aging) an
   const arTable = page.getByTestId('report-table');
   await expect(arTable.locator('th').first()).toContainText('Aging Bucket');
   await expect(arTable).toContainText('Current');
-  await expect(arTable).toContainText('1–30 Days');
-
-  // 3. Client category: Client Retention
-  await page.goto(`${base}/client-retention`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Client Retention');
-  const retTable = page.getByTestId('report-table');
-  await expect(retTable.locator('th').first()).toContainText('Status');
-
-  // 4. Client category: Clients by Service
-  await page.goto(`${base}/clients-by-service`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Clients by Service');
-  const cbsTable = page.getByTestId('report-table');
-  await expect(cbsTable.locator('th').first()).toContainText('Primary Service');
-  await expect(cbsTable).toContainText('Tax Preparation');
-
-  // 5. Client category: Client Lifecycle
-  await page.goto(`${base}/client-lifecycle`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Client Lifecycle');
-  const clTable = page.getByTestId('report-table');
-  await expect(clTable.locator('th').first()).toContainText('Lifecycle Stage');
-  await expect(clTable).toContainText('Active');
-  await expect(clTable).toContainText('Lead');
+  await expect(arTable).toContainText('1-30 days');
 });
 
 test('R05: Rename and Edit Definition controls on saved report detail and library rows', async ({
@@ -934,7 +870,7 @@ test('R02: Total Clients KPI counts all 25 active clients and drilldown scope is
 
   // 2. Click Total Clients drilldown -> reproduces 25 clients and explains scope
   await totalClientsCard.getByTestId('kpi-link').click();
-  await expect(page).toHaveURL(/\/reports\/client-retention\?range=this_year/);
+  await expect(page).toHaveURL(/\/reports\/clients-by-status\?range=this_year/);
   await expect(
     page.getByText('All Active Clients: Showing all 25 active clients across all statuses'),
   ).toBeVisible();

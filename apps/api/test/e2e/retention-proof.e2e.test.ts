@@ -39,6 +39,7 @@ import { WaitlistJob } from '../../src/appointments/waitlist.job.js';
 import { AutomationJob } from '../../src/automations/automation.job.js';
 import { BeginOnlineSweep } from '../../src/begin-online/begin-online-sweep.js';
 import { CommunicationDelivery } from '../../src/communications/communications-delivery.service.js';
+import { ComplianceReminderJob } from '../../src/compliance/compliance-reminder.job.js';
 import { loadEnv } from '../../src/config/env.js';
 import { configureApp } from '../../src/configure-app.js';
 import { CrmNurtureSender } from '../../src/crm/crm-nurture.job.js';
@@ -54,6 +55,7 @@ import {
   IntakeScheduleJobs,
 } from '../../src/intake-workspace/intake-schedule.jobs.js';
 import { LocationActionsJob } from '../../src/locations/location-actions.job.js';
+import { ReportScheduleJob } from '../../src/reports/report-schedule.job.js';
 import { TaskAckReminderJob } from '../../src/tasks/task-ack-reminder.job.js';
 import { OutboundMessagesJob } from '../../src/messages/outbound.job.js';
 import {
@@ -650,6 +652,9 @@ function timedJobs(businessIds: string[]): [string, () => Promise<unknown>][] {
     // trail and sends the requester's notice; nothing is removed. Decisions it would still answer
     // are at most 7 days old, so at LATER it finds none of another test file's.
     ['integration request notices', () => job(IntegrationRequestNoticeJob).run({ now })],
+    // Reports Review 3 (rows 02, 03): it makes and sends due reports; nothing is removed.
+    ['compliance reminders', () => job(ComplianceReminderJob).run({ now, businessIds })],
+    ['scheduled reports', () => job(ReportScheduleJob).run({ now, businessIds })],
     // Q35: platform CRM steps only (no firm data); none of another test file's journeys.
     ['CRM nurture sender', () => job(CrmNurtureSender).run({ now, journeyIds: [] })],
   ];
@@ -662,6 +667,7 @@ const JOB_FILES = [
   'automations/automation.job.ts',
   'begin-online/begin-online-sweep.ts',
   'communications/communications-delivery.service.ts',
+  'compliance/compliance-reminder.job.ts',
   'crm/crm-nurture.job.ts',
   'esign/bulk/bulk.job.ts',
   'esign/completion/completion.job.ts',
@@ -675,6 +681,7 @@ const JOB_FILES = [
   'notifications/reminder-jobs.ts',
   'payments/invoices/invoice-jobs.ts',
   'platform-rollups/rollups.job.ts',
+  'reports/report-schedule.job.ts',
   'tasks/task-ack-reminder.job.ts',
   'tasks/task-series.job.ts',
 ];

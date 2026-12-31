@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { DATABASE } from '../database/database.module.js';
 import { IntegrationsService } from './integrations.service.js';
 import { ProviderRegistry } from './provider-registry.js';
@@ -85,7 +86,7 @@ export class IntegrationSyncJob implements OnApplicationBootstrap, OnModuleDestr
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {
@@ -141,6 +142,7 @@ export class IntegrationSyncJob implements OnApplicationBootstrap, OnModuleDestr
 
   /** One firm's due connections, each queued in its own transaction (one refusal skips only it). */
   private async queueFirm(businessId: string, now: Date, deadline: number) {
+    await this.inFirm(businessId, (tx) => this.integrations.closeLostRuns(tx, businessId));
     const due = await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.findMany({
         where: { businessId, status: 'CONNECTED', syncMode: 'AUTO', nextSyncAt: { lte: now } },

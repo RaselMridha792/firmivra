@@ -16,7 +16,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
-import { DEFAULT_CUTOFF_HOURS } from './calendar.js';
+import { openToClients, serviceInactive, TYPE_SERVICE_SELECT } from './calendar-data.js';
 import { retryWhenBusy, tryLock, typeNamesLockKey } from './calendar-locks.js';
 import { errors, isUniqueViolation } from './errors.js';
 import { legacyKind, legacyMethods, sameMethods, typeMethods } from './scheduling-map.js';
@@ -32,24 +32,40 @@ const typeSelect = {
   locationKind: true,
   meetingMethods: true,
   clientBookable: true,
+  rescheduleCutoffHours: true,
+  rescheduleNoticeHours: true,
   sortOrder: true,
   archivedAt: true,
+  service: TYPE_SERVICE_SELECT,
+  // R16: who clients can book; their status says who has left the firm.
+  staff: {
+    select: {
+      userId: true,
+      member: { select: { status: true, user: { select: { name: true } } } },
+    },
+  },
 } satisfies Prisma.AppointmentTypeSelect;
 
 type TypeRow = Prisma.AppointmentTypeGetPayload<{ select: typeof typeSelect }>;
 
-/** Whether a type's public booking link takes bookings: archived first, then client self-booking. */
-const publicState = (t: { archivedAt: Date | null; clientBookable: boolean }) =>
-  t.archivedAt ? 'ARCHIVED' : t.clientBookable ? 'LIVE' : 'HIDDEN';
+/** Whether a type's public booking link takes bookings: archived first, then `openToClients`. */
+const publicState = (t: Parameters<typeof openToClients>[0]) =>
+  t.archivedAt ? 'ARCHIVED' : openToClients(t) ? 'LIVE' : 'HIDDEN';
 
 export function toAppointmentType(stored: TypeRow): AppointmentType {
-  const { meetingMethods: _stored, ...row } = stored;
+  const { meetingMethods: _stored, service, staff, ...row } = stored;
   return {
     ...row,
+    serviceInactive: serviceInactive(service),
+    staff: staff
+      .map((s) => ({
+        userId: s.userId,
+        name: s.member.user.name,
+        active: s.member.status === 'ACTIVE',
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId)),
     methods: legacyMethods(typeMethods(stored)),
     locationKind: legacyKind(row.locationKind),
-    // appointment_types.cancel_cutoff_hours is requested from R0; until then, the start (R17).
-    cancelCutoffHours: DEFAULT_CUTOFF_HOURS,
     archivedAt: row.archivedAt?.toISOString() ?? null,
   };
 }
@@ -97,7 +113,13 @@ export class AppointmentTypesService {
     return this.database.withScope({ kind: 'business', businessId }, async (tx) => {
       const type = await tx.appointmentType.findFirst({
         where: { businessId, id },
-        select: { id: true, name: true, clientBookable: true, archivedAt: true },
+        select: {
+          id: true,
+          name: true,
+          clientBookable: true,
+          archivedAt: true,
+          service: TYPE_SERVICE_SELECT,
+        },
       });
       if (!type) throw errors.notFound();
       const firm = await tx.business.findUniqueOrThrow({
@@ -146,7 +168,6 @@ export class AppointmentTypesService {
 
   /** `sent`: the fields the request named (not the contract's defaults), for the audit row. */
   async create(businessId: string, body: CreateBody, sent: string[]): Promise<AppointmentType> {
-    if (body.cancelCutoffHours !== DEFAULT_CUTOFF_HOURS) throw errors.cutoffNotSupported();
     const row = await this.write(businessId, async (tx) => {
       await this.uniqueName(tx, businessId, body.name);
       const last = await tx.appointmentType.aggregate({
@@ -154,7 +175,7 @@ export class AppointmentTypesService {
         _max: { sortOrder: true },
       });
       const next = last._max.sortOrder === null ? 0 : Math.min(last._max.sortOrder + 1, 1000);
-      return tx.appointmentType.create({
+      const created = await tx.appointmentType.create({
         data: {
           businessId,
           name: body.name,
@@ -163,10 +184,15 @@ export class AppointmentTypesService {
           locationKind: body.locationKind,
           meetingMethods: body.methods,
           clientBookable: body.clientBookable,
+          rescheduleCutoffHours: body.rescheduleCutoffHours,
+          rescheduleNoticeHours: body.rescheduleNoticeHours,
           sortOrder: body.sortOrder ?? next,
         },
         select: typeSelect,
       });
+      if (body.staffUserIds.length === 0) return created;
+      await this.setStaff(tx, businessId, created, body.staffUserIds);
+      return this.find(tx, businessId, created.id);
     });
     await this.audit.log(
       'appointment_type.created',
@@ -177,10 +203,7 @@ export class AppointmentTypesService {
   }
 
   async update(businessId: string, id: string, body: UpdateBody): Promise<AppointmentType> {
-    if (body.cancelCutoffHours !== undefined && body.cancelCutoffHours !== DEFAULT_CUTOFF_HOURS) {
-      throw errors.cutoffNotSupported();
-    }
-    const { cancelCutoffHours: _cutoff, methods, ...changes } = body;
+    const { methods, staffUserIds, ...changes } = body;
     const data = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
     const { row, changed } = await this.write(businessId, async (tx) => {
       const current = await this.find(tx, businessId, id, true);
@@ -200,6 +223,9 @@ export class AppointmentTypesService {
         changes.meetingMethods = methods;
         changes.locationKind = first;
         fields.push('methods');
+      }
+      if (staffUserIds && (await this.setStaff(tx, businessId, current, staffUserIds))) {
+        fields.push('staffUserIds');
       }
       fields.sort();
       if (fields.length === 0) return { row: current, changed: fields };
@@ -242,6 +268,36 @@ export class AppointmentTypesService {
       });
     }
     return toAppointmentType(row);
+  }
+
+  /**
+   * R16: makes `userIds` the type's staff; true when that changed anything. Someone new must be an
+   * active member (400 naming the field); someone already there may stay after leaving the firm.
+   */
+  private async setStaff(
+    tx: TxClient,
+    businessId: string,
+    type: TypeRow,
+    userIds: string[],
+  ): Promise<boolean> {
+    const had = new Set(type.staff.map((s) => s.userId));
+    const added = userIds.filter((id) => !had.has(id));
+    const removed = [...had].filter((id) => !userIds.includes(id));
+    if (added.length > 0) {
+      const active = await tx.membership.count({
+        where: { businessId, status: 'ACTIVE', userId: { in: added } },
+      });
+      if (active !== added.length) throw errors.typeStaffNotActive();
+      await tx.appointmentTypeStaff.createMany({
+        data: added.map((userId) => ({ businessId, appointmentTypeId: type.id, userId })),
+      });
+    }
+    if (removed.length > 0) {
+      await tx.appointmentTypeStaff.deleteMany({
+        where: { businessId, appointmentTypeId: type.id, userId: { in: removed } },
+      });
+    }
+    return added.length + removed.length > 0;
   }
 
   /**

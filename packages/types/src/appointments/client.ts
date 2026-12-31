@@ -210,9 +210,9 @@ export function createAppointmentsClient(request: ApiRequest) {
 export type AppointmentsClient = ReturnType<typeof createAppointmentsClient>;
 
 /**
- * `api.myAppointments(slug)`: the signed-in client's appointments at this firm (portal). After a
- * type's cutoff, reschedule and cancel are 409 CHANGE_WINDOW_CLOSED: ask the client to contact
- * the firm.
+ * `api.myAppointments(slug)`: the signed-in client's appointments at this firm (portal). A
+ * reschedule after the type's cutoff, and any change after the start, is 409
+ * CHANGE_WINDOW_CLOSED (`reschedulableUntil`, `cancellableUntil`).
  */
 export function createMyAppointmentsClient(request: ApiRequest, firmSlug: string) {
   const base = () => `${portalMe(firmSlug)}/appointments`;

@@ -85,6 +85,7 @@ import { CommunicationsModule } from './communications/communications.module.js'
 import { WorkspacesModule } from './workspaces/workspaces.module.js';
 import { DocumentsModule } from './storage/documents.controller.js';
 import { ScanQueueModule } from './storage/scan-queue/scan-queue.module.js';
+import { EmailEventsModule } from './notifications/email-events/email-events.module.js';
 import { ScanRouterModule } from './storage/scan-queue/scan-router.js';
 import { BeginOnlineModule } from './begin-online/begin-online.controller.js';
 import { IntakeLinkModule } from './intake-link/intake-link.controller.js';
@@ -92,6 +93,7 @@ import { LeadSequencesModule } from './leads/lead-sequences.service.js';
 import { LeadRoutingModule } from './leads/lead-routing.service.js';
 import { DashboardModule } from './dashboard/dashboard.controller.js';
 import { CheckoutModule } from './payments/checkout/checkout.controller.js';
+import { PayLinkModule } from './payments/pay-link/pay-link.controller.js';
 import { InvoicesModule } from './payments/invoices/invoices.module.js';
 import { RefundsModule } from './payments/refunds/refunds.controller.js';
 import { OfflinePaymentsModule } from './payments/offline/offline-payments.controller.js';
@@ -134,6 +136,7 @@ export class AppModule {
                 'req.headers.authorization',
                 'req.headers["x-download-link"]',
                 'req.headers.cookie',
+                'req.headers["x-origin-verify"]',
                 'res.headers["set-cookie"]',
               ],
               remove: true,
@@ -199,8 +202,10 @@ export class AppModule {
         DocumentsModule,
         ScanRouterModule,
         ScanQueueModule,
+        EmailEventsModule,
         InvoicesModule,
         CheckoutModule,
+        PayLinkModule,
         StripeWebhookModule,
         RefundsModule,
         EsignModule,

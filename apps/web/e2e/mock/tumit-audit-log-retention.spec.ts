@@ -91,6 +91,38 @@ test('AL-R12: one read covers at most 366 days, and says so', async ({ page }) =
   await expect(rowsOf(page)).toHaveCount(9);
 });
 
+test('AL-R12: the interval names the dates shown, never typed ones not applied or refused', async ({
+  page,
+}) => {
+  await page.goto(app('/audit-log'));
+  await expect(rowsOf(page)).toHaveCount(9);
+  const interval = page.getByTestId('audit-interval');
+  await page.getByRole('button', { name: 'Custom date range' }).click();
+  await page.getByLabel('From', { exact: true }).fill('2023-01-01');
+  await page.getByLabel('To', { exact: true }).fill('2026-11-16');
+  await expect(interval).toContainText('Showing the last 30 days');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page.getByText('Use a range of at most 366 days')).toBeVisible();
+  await expect(interval).toContainText('Showing the last 30 days');
+  await expect(rowsOf(page)).toHaveCount(9);
+});
+
+test('a page kept from another sign-in in this tab opens the first page, not an error', async ({
+  page,
+}) => {
+  // Page cursors are signed for one reader: the API refuses another's (400).
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    sessionStorage.setItem(
+      'fv-audit-log-pages',
+      JSON.stringify({ address: '', cursors: ['another-readers-cursor'] }),
+    );
+  });
+  await page.goto(app('/audit-log'));
+  await expect(rowsOf(page)).toHaveCount(9);
+});
+
 test('AL-R12 at 390px: an older entry by custom date range, without sideways scrolling', async ({
   page,
 }) => {

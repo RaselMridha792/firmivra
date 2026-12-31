@@ -22,25 +22,29 @@ import {
   type BookingRules,
   bookingSpan,
   buffersOf,
+  CANCEL_CUTOFF_HOURS,
   changeableUntil,
-  CLIENT_CHANGE_CUTOFF_HOURS,
   freeStarts,
   gridStarts,
   type Interval,
   MINUTE,
   overlaps,
   pickStaff,
+  rulesForMove,
   zonedDate,
 } from './calendar.js';
 import {
-  activeMembers,
+  bookableMembers,
   appointmentSelect,
   type AppointmentRow,
   busyTimes,
+  CLIENT_BOOKABLE,
   clientBusy,
   dateSpan,
   firmTimeZone,
   memberBusyBuffered,
+  openToClients,
+  TYPE_SERVICE_SELECT,
   workingHours,
 } from './calendar-data.js';
 import { lockAppointment, lockForBooking, retryWhenBusy } from './calendar-locks.js';
@@ -94,7 +98,7 @@ async function blocksSameDay(tx: TxClient, businessId: string): Promise<boolean>
 /**
  * What the client sees: never internal reasons, other clients or the staff member's id. A1: an
  * appointment the client attends (another client's group appointment) shows the same, never who
- * else attends, and only its own client changes it (`changeableUntil` null for the attendee).
+ * else attends, and only its own client changes it (both dates null for the attendee).
  */
 export function toMine(row: AppointmentRow, now: number, clientId: string): MyAppointment {
   const attending = withClient(row).clientId.toLowerCase() !== clientId.toLowerCase();
@@ -107,15 +111,20 @@ export function toMine(row: AppointmentRow, now: number, clientId: string): MyAp
     status: row.status,
     locationKind: legacyKind(row.locationKind),
     locationDetails: row.locationDetails,
-    changeableUntil: attending
+    cancellableUntil: attending
       ? null
-      : (changeableUntil(row, CLIENT_CHANGE_CUTOFF_HOURS, now)?.toISOString() ?? null),
+      : (changeableUntil(row, CANCEL_CUTOFF_HOURS, now)?.toISOString() ?? null),
+    reschedulableUntil: attending ? null : (reschedulableUntil(row, now)?.toISOString() ?? null),
     // Review 2 (B9): the firm's instructions, when it shows them in the portal.
     instructions: row.instructionsInPortal ? row.clientInstructions : null,
     attending,
     needsConfirmation: !attending && needsConfirmation(row, now),
   };
 }
+
+/** R17: the client's last moment to move it: its type's cutoff (without a type, the start). */
+const reschedulableUntil = (row: AppointmentRow, now: number) =>
+  changeableUntil(row, row.type?.rescheduleCutoffHours ?? 0, now);
 
 /** A1: the people an appointment books, its client and each attendee. */
 // P4-1: the portal reads only its clients' appointments, so each one here has a client.
@@ -143,8 +152,9 @@ export const needsConfirmation = (
  * account), never from the URL. Clients book client-bookable types at free times; the staff
  * member is their assigned one when free, else the free member with the fewest appointments
  * that day. They meet in one of the type's meeting methods (A1; its first unless they choose
- * another). They reschedule or cancel until the start (Client Portal Review 3 R17; the type's cutoff waits for R0 to add
- * appointment_types.cancel_cutoff_hours), then 409 CHANGE_WINDOW_CLOSED. While the firm blocks
+ * another). They cancel until the start, and reschedule until the type's reschedule
+ * cutoff, to a time at least its reschedule notice away (Client Portal Review 3 R17); after that,
+ * 409 CHANGE_WINDOW_CLOSED. While the firm blocks
  * same-day reschedules (R13), a new time on the appointment's own day (the firm's calendar day) is
  * 409 SAME_DAY_RESCHEDULE_BLOCKED and is not listed among the free starts; cancelling is unchanged.
  */
@@ -223,18 +233,22 @@ export class MyAppointmentsService {
 
   /**
    * The client's own appointment, row locked for a change: final statuses are 409
-   * APPOINTMENT_CLOSED; past the cutoff, 409 CHANGE_WINDOW_CLOSED.
+   * APPOINTMENT_CLOSED; once it has started, or for a reschedule past the type's cutoff (R17),
+   * 409 CHANGE_WINDOW_CLOSED.
    */
   private async changeable(
     tx: TxClient,
     businessId: string,
     me: Me | null,
     id: string,
+    kind: 'cancel' | 'reschedule',
   ): Promise<AppointmentRow> {
     if (me) await lockAppointment(tx, businessId, id, me.clientId);
     const row = await this.mine(tx, businessId, me, id);
     if (row.status !== 'SCHEDULED') throw errors.closed();
-    if (!changeableUntil(row, CLIENT_CHANGE_CUTOFF_HOURS, Date.now())) throw errors.windowClosed();
+    const now = Date.now();
+    if (!changeableUntil(row, CANCEL_CUTOFF_HOURS, now)) throw errors.windowClosed();
+    if (kind === 'reschedule' && !reschedulableUntil(row, now)) throw errors.rescheduleClosed();
     return row;
   }
 
@@ -272,10 +286,13 @@ export class MyAppointmentsService {
     return me ? rows.map((r) => toMine(r, now.getTime(), me.clientId)) : [];
   }
 
-  /** The firm's client-bookable types that are not archived, with their meeting methods. */
+  /**
+   * The types clients can book (R16: `CLIENT_BOOKABLE`), with their meeting methods, and the
+   * service's name only when the firm shows that service to clients.
+   */
   async types(businessId: string): Promise<BookableType[]> {
     const rows = await this.database.forBusiness(businessId).appointmentType.findMany({
-      where: { businessId, clientBookable: true, archivedAt: null },
+      where: { businessId, ...CLIENT_BOOKABLE },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
@@ -283,15 +300,18 @@ export class MyAppointmentsService {
         durationMinutes: true,
         locationKind: true,
         meetingMethods: true,
+        rescheduleCutoffHours: true,
+        service: { select: { name: true, clientVisible: true } },
       },
     });
     return rows.map((r) => ({
       id: r.id,
       name: r.name,
+      serviceName: r.service?.clientVisible ? r.service.name : null,
       durationMinutes: r.durationMinutes,
       locationKind: legacyKind(r.locationKind),
       methods: legacyMethods(typeMethods(r)),
-      cancelCutoffHours: CLIENT_CHANGE_CUTOFF_HOURS,
+      rescheduleCutoffHours: r.rescheduleCutoffHours,
     }));
   }
 
@@ -314,18 +334,18 @@ export class MyAppointmentsService {
           durationMinutes: true,
           clientBookable: true,
           archivedAt: true,
+          service: TYPE_SERVICE_SELECT,
+          rescheduleNoticeHours: true,
           ...BOOKING_RULES_SELECT,
         },
       });
       const ownType =
         moving !== null &&
         moving.typeId === q.typeId &&
-        changeableUntil(moving, CLIENT_CHANGE_CUTOFF_HOURS, Date.now()) !== null;
-      if (!type || (!ownType && (!type.clientBookable || type.archivedAt))) {
-        throw errors.notFound();
-      }
+        reschedulableUntil(moving, Date.now()) !== null;
+      if (!type || (!ownType && !openToClients(type))) throw errors.notFound();
       const minutes = moving && ownType ? lengthOf(moving) / MINUTE : type.durationMinutes;
-      const members = await activeMembers(tx, businessId);
+      const members = await bookableMembers(tx, businessId, q.typeId);
       const timeZone = await firmTimeZone(tx, businessId);
       const hours = await workingHours(
         tx,
@@ -338,8 +358,10 @@ export class MyAppointmentsService {
           ? zonedDate(timeZone, moving.startsAt.getTime())
           : null;
       const busy = await busyTimes(tx, businessId, dateSpan(timeZone, q.from, q.to));
-      // Review 2 row 2: only starts inside the type's Minimum Notice and Booking Window.
-      const query = { timeZone, from: q.from, to: q.to, minutes, ...bookingSpan(type, Date.now()) };
+      // Review 2 row 2: only starts inside the type's Minimum Notice and Booking Window (R17: and
+      // its reschedule notice, for a new time).
+      const span = bookingSpan(moving ? rulesForMove(type) : type, Date.now());
+      const query = { timeZone, from: q.from, to: q.to, minutes, ...span };
       // A1: a new time for a group appointment suits each attendee too.
       const people = moving ? peopleOf(moving) : me ? [me.clientId] : [];
       const mineBusy = people.flatMap((c) => clientBusy(busy, c, moving?.id));
@@ -368,7 +390,7 @@ export class MyAppointmentsService {
       if (!me) throw errors.notFound();
       // Only types the client can book (as `types()`); anything else is 404.
       const type = await tx.appointmentType.findFirst({
-        where: { businessId, id: body.typeId, clientBookable: true, archivedAt: null },
+        where: { businessId, id: body.typeId, ...CLIENT_BOOKABLE },
         select: {
           id: true,
           durationMinutes: true,
@@ -413,7 +435,7 @@ export class MyAppointmentsService {
       const start = Date.parse(body.startsAt);
       const slot = { start, end: start + type.durationMinutes * MINUTE };
       endsInCalendar(slot.end);
-      const staff = await this.choose(tx, businessId, me, slot, retry, undefined, type);
+      const staff = await this.choose(tx, businessId, me, slot, retry, type.id, undefined, type);
       // A VIDEO meeting gets the chosen staff member's link (R14).
       const locationDetails =
         locationKind === 'VIDEO' ? await linkOf(this.links, tx, businessId, staff.userId) : null;
@@ -452,7 +474,7 @@ export class MyAppointmentsService {
     return toMine(row, Date.now(), withClient(row).clientId);
   }
 
-  /** A new start from the slots, same length, before the cutoff. Same staff member when free. */
+  /** A new start from the slots, same length, before the type's cutoff (R17). Same staff member when free. */
   async reschedule(
     businessId: string,
     clientAccountId: string,
@@ -461,7 +483,7 @@ export class MyAppointmentsService {
   ): Promise<MyAppointment> {
     const { before, after } = await this.change(businessId, async (tx, retry) => {
       const me = await this.me(tx, businessId, clientAccountId);
-      const current = await this.changeable(tx, businessId, me, id);
+      const current = await this.changeable(tx, businessId, me, id, 'reschedule');
       const start = Date.parse(body.startsAt);
       if (!me || start === current.startsAt.getTime()) return { before: current, after: null };
       // R13: the firm may block a move to another time on the same day (its calendar day).
@@ -473,14 +495,25 @@ export class MyAppointmentsService {
       }
       const slot = { start, end: start + lengthOf(current) };
       endsInCalendar(slot.end);
-      // The type's Minimum Notice and Booking Window apply to the new time too.
-      const rules = current.typeId
+      // The type's Minimum Notice and Booking Window apply to the new time too, and its
+      // reschedule notice (R17).
+      const type = current.typeId
         ? await tx.appointmentType.findFirst({
             where: { businessId, id: current.typeId },
-            select: BOOKING_RULES_SELECT,
+            select: { ...BOOKING_RULES_SELECT, rescheduleNoticeHours: true },
           })
         : null;
-      const staff = await this.choose(tx, businessId, me, slot, retry, current, rules);
+      const rules = type ? rulesForMove(type) : null;
+      const staff = await this.choose(
+        tx,
+        businessId,
+        me,
+        slot,
+        retry,
+        current.typeId,
+        current,
+        rules,
+      );
       const locationDetails = await detailsAfterStaffChange(
         this.links,
         tx,
@@ -566,7 +599,7 @@ export class MyAppointmentsService {
   ): Promise<MyAppointment> {
     const after = await this.change(businessId, async (tx) => {
       const me = await this.me(tx, businessId, clientAccountId);
-      const current = await this.changeable(tx, businessId, me, id);
+      const current = await this.changeable(tx, businessId, me, id, 'cancel');
       const updated = await tx.appointment.update({
         where: { id: current.id },
         data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: reason ?? null },
@@ -585,6 +618,7 @@ export class MyAppointmentsService {
 
   /**
    * Who takes `slot` (R12 Decisions):
+   * Only the type's own staff, when it has any (Client Portal Review 3 R16: `bookableMembers`).
    * - not a start on the 15-minute grid of anyone's working hours that day, past, or outside
    *   the type's Minimum Notice and Booking Window (`rules`, Review 2 row 2): 409
    *   SLOT_UNAVAILABLE;
@@ -601,12 +635,13 @@ export class MyAppointmentsService {
     me: Me,
     slot: Interval,
     retry: boolean,
+    typeId: string | null,
     moving?: AppointmentRow,
     rules: BookingRules | null = null,
   ): Promise<MemberRef> {
     const timeZone = await firmTimeZone(tx, businessId);
     const date = zonedDate(timeZone, slot.start);
-    const members = await activeMembers(tx, businessId);
+    const members = await bookableMembers(tx, businessId, typeId);
     const hours = await workingHours(
       tx,
       businessId,

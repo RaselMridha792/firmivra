@@ -115,6 +115,12 @@ export function rangeOf(spec: DateSpec, timezone: string, now = new Date()): Rep
   return { from: spec.from, to: spec.to, timezone, label: `${fmt(spec.from)} – ${fmt(spec.to)}` };
 }
 
+/** The range of a list with no date to range by (the team, unpaid invoices): it is as of today. */
+export function asOfToday(timezone: string, now = new Date()): ReportRange {
+  const today = todayIn(timezone, now);
+  return { from: today, to: today, timezone, label: `As of ${fmt(today)}` };
+}
+
 /** The comparison range, or null when none applies (NONE, or an unbounded or unsuitable range). */
 export function comparisonOf(
   range: ReportRange,
@@ -501,7 +507,7 @@ export interface ComputeInput {
   comparisonRange: ReportRange | null;
   /** All must match: the definition's, then the "More Filters" panel's and the quick filters'. */
   filters: Filters[];
-  /** The caller's search (name-ish text columns) and sort override. */
+  /** The caller's search (text fields and the statuses shown) and sort override. */
   search: string | undefined;
   sort: { field: string; descending: boolean } | undefined;
   /** The breakdown's Group By, this run only (checked by the caller). */
@@ -567,6 +573,12 @@ const sum = (rows: Row[], key: string) =>
 const pct = (n: number, d: number) =>
   d === 0 ? null : Math.round(((n - d) / Math.abs(d)) * 1000) / 10;
 
+/** A percent field that is a share of the rows (SourceDef.rates), to one decimal; none of no rows. */
+const rateOf = (source: SourceDef, key: string, rows: Row[]) => {
+  const of = source.rates?.[key];
+  return !of || rows.length === 0 ? null : Math.round((sum(rows, of) / rows.length) * 1000) / 10;
+};
+
 function buckets(range: ReportRange): {
   keys: string[];
   of: (day: string) => string;
@@ -596,6 +608,17 @@ function buckets(range: ReportRange): {
   };
 }
 
+/**
+ * Item 20: whether a status answers a search, by what the page shows or by its label ("OPEN",
+ * "open", "in progress"). From the start of a word, so "paid" does not find "unpaid".
+ */
+export function statusMatches(f: ReportField, cell: Cell, needle: string): boolean {
+  if (isEmpty(cell)) return false;
+  const words = (v: string) => ` ${v.replace(/_/g, ' ').toLowerCase()}`;
+  const label = f.options.find((o) => o.value === cell)?.label ?? '';
+  return [String(cell), label].some((v) => words(v).includes(words(needle.trim())));
+}
+
 export function compute(input: ComputeInput): Computed {
   const { source, def } = input;
   const fields = new Map(source.fields.map((f) => [f.key, f]));
@@ -606,14 +629,20 @@ export function compute(input: ComputeInput): Computed {
   const searchable = source.fields
     .filter((f) => f.type === 'TEXT' && !f.sensitive)
     .map((f) => f.key);
+  // Item 20: and the statuses the report shows (a column or its grouping), never one it does not.
+  const statuses = source.fields.filter(
+    (f) =>
+      f.type === 'STATUS' && !f.sensitive && (def.columns.includes(f.key) || def.groupBy === f.key),
+  );
   const searchIn = (list: Row[]) =>
     needle
-      ? list.filter((r) =>
-          searchable.some((k) =>
-            String(r.cells[k] ?? '')
-              .toLowerCase()
-              .includes(needle),
-          ),
+      ? list.filter(
+          (r) =>
+            searchable.some((k) =>
+              String(r.cells[k] ?? '')
+                .toLowerCase()
+                .includes(needle),
+            ) || statuses.some((f) => statusMatches(f, r.cells[f.key] ?? null, needle)),
         )
       : list;
   const rows = searchIn(
@@ -632,13 +661,17 @@ export function compute(input: ComputeInput): Computed {
           ),
         )
       : null;
-  const notices: string[] = [];
+  const notices: string[] = source.basis ? [source.basis] : [];
+  // A grouped table shows sums, never the field itself.
+  if (!def.groupBy)
+    for (const k of def.columns) if (source.fieldBasis?.[k]) notices.push(source.fieldBasis[k]);
   if (source.supportsTaxToggle && !input.includeTax) notices.push('Amounts exclude tax.');
   if (def.compareTo !== 'NONE' && !previous)
     notices.push('Comparison is not available for this report.');
 
-  // The measure: the first number or money column chosen (or the source's first), else the count.
-  const measureField = [...def.columns, ...source.defaultColumns]
+  // The measure: the source's own when shown, else the first number or money column chosen (or the source's first), else the count.
+  const lead = source.measure && def.columns.includes(source.measure) ? [source.measure] : [];
+  const measureField = [...lead, ...def.columns, ...source.defaultColumns]
     .map((k) => fields.get(k))
     .find((f) => f?.aggregatable);
   const measure = (list: Row[]) => (measureField ? sum(list, measureField.key) : list.length);
@@ -664,14 +697,14 @@ export function compute(input: ComputeInput): Computed {
   kpis.push(
     kpi(
       'count',
-      `Total ${source.label}`,
+      `Total ${source.rowsLabel ?? source.label}`,
       'NUMBER',
       rows.length,
       previous ? previous.length : null,
       `Rows of ${source.label} in the range that match the filters.`,
     ),
   );
-  for (const f of def.columns
+  for (const f of [...new Set([...lead, ...def.columns])]
     .map((k) => fields.get(k))
     .filter((x): x is ReportField => !!x && x.aggregatable)
     .slice(0, 3)) {
@@ -686,6 +719,16 @@ export function compute(input: ComputeInput): Computed {
         MONEY_BASIS[`${source.key}.${f.key}`] ?? null,
       ),
     );
+  }
+
+  // A share is worked out from the rows, never added up; a change between two shares is not a percent.
+  for (const f of def.columns.map((k) => fields.get(k))) {
+    const value = f && rateOf(source, f.key, rows);
+    if (f && typeof value === 'number')
+      kpis.push({
+        ...kpi(f.key, f.label, f.type, value, null, null),
+        previous: previous ? rateOf(source, f.key, previous) : null,
+      });
   }
 
   // The time chart over the range, the main series and the comparison aligned by position.
@@ -730,12 +773,15 @@ export function compute(input: ComputeInput): Computed {
       values: [...comp.values, ...Array<number>(length - comp.values.length).fill(0)],
     });
   }
-  const chart: ReportChart = {
+  // A list as it stands has no periods to draw: no chart, rather than one of zeros.
+  const timeChart: ReportChart = {
     type: def.chartType === 'AUTO' ? 'LINE' : def.chartType,
     labels: b.keys.map(b.label),
     series: chartSeries.map((s) => ({ ...s, values: s.values })),
     money: measureField?.type === 'MONEY',
   };
+
+  const chart = source.dateField === null ? null : timeChart;
 
   // The breakdown: by the run's Group By, the grouping, the source's own, else the first status.
   const breakdownKey = input.breakdownBy ?? def.groupBy ?? source.breakdownBy ?? null;
@@ -760,7 +806,10 @@ export function compute(input: ComputeInput): Computed {
             : 1),
       );
     }
-    const entries = [...counts.entries()].sort((a, c) => c[1] - a[1]).slice(0, 12);
+    const order = orderOf(source, breakdownField.key);
+    const entries = [...counts.entries()]
+      .sort((a, c) => (order ? order(a[0]) - order(c[0]) : c[1] - a[1]))
+      .slice(0, 12);
     breakdown = {
       type: 'DONUT',
       labels: entries.map(([k]) => k),
@@ -791,6 +840,9 @@ export function compute(input: ComputeInput): Computed {
     const sums = def.columns
       .map((k) => fields.get(k))
       .filter((f): f is ReportField => !!f && f.aggregatable && f.key !== def.groupBy);
+    const rates = def.columns
+      .map((k) => fields.get(k))
+      .filter((f): f is ReportField => !!f && !!source.rates?.[f.key]);
     const groups = new Map<string, Row[]>();
     for (const r of searched) {
       const v = r.cells[def.groupBy];
@@ -800,11 +852,14 @@ export function compute(input: ComputeInput): Computed {
     const grand = {
       count: searched.length,
       ...Object.fromEntries(sums.map((f) => [f.key, sum(searched, f.key)])),
+      ...Object.fromEntries(
+        searched.length ? rates.map((f) => [f.key, rateOf(source, f.key, searched)]) : [],
+      ),
     } as Record<string, number>;
     columns = [
       { key: def.groupBy, label: gf.label, type: gf.type, locked: true, sortable: true },
       { key: 'count', label: 'Count', type: 'NUMBER', locked: false, sortable: true },
-      ...sums.map((f) => ({
+      ...[...sums, ...rates].map((f) => ({
         key: f.key,
         label: f.label,
         type: f.type,
@@ -833,6 +888,7 @@ export function compute(input: ComputeInput): Computed {
     all = [...groups.entries()].map(([key, list]) => {
       const cells: Record<string, Cell> = { [def.groupBy!]: key, count: list.length };
       for (const f of sums) cells[f.key] = sum(list, f.key);
+      for (const f of rates) cells[f.key] = rateOf(source, f.key, list);
       if (def.showPercentage) {
         cells.countPct = grand.count ? Math.round((list.length / grand.count) * 1000) / 10 : null;
         for (const f of sums)
@@ -846,7 +902,7 @@ export function compute(input: ComputeInput): Computed {
     const dir = sortField && columns.some((c) => c.key === sortField) ? descending : true;
     all.sort(
       (a, c) =>
-        cmp(a.cells[sortKey] ?? null, c.cells[sortKey] ?? null, dir) ||
+        compareIn(source, sortKey)(a.cells[sortKey] ?? null, c.cells[sortKey] ?? null, dir) ||
         cmp(a.cells[def.groupBy!] ?? null, c.cells[def.groupBy!] ?? null, false),
     );
     if (def.showTotals) totals = grand;
@@ -859,7 +915,11 @@ export function compute(input: ComputeInput): Computed {
     const sorted = [...searched];
     if (sortField && fields.get(sortField)?.sortable)
       sorted.sort((a, c) =>
-        cmp(a.cells[sortField] ?? null, c.cells[sortField] ?? null, descending),
+        compareIn(source, sortField)(
+          a.cells[sortField] ?? null,
+          c.cells[sortField] ?? null,
+          descending,
+        ),
       );
     all = sorted.map((r) => ({
       cells: Object.fromEntries(shown.map((k) => [k, r.cells[k] ?? null])),
@@ -917,6 +977,21 @@ export function compute(input: ComputeInput): Computed {
     notices,
     all,
   };
+}
+
+/** An ordered status field's place for a value (its options' order), or null for any other field. */
+function orderOf(source: SourceDef, key: string): ((v: Cell) => number) | null {
+  if (!source.ordered?.includes(key)) return null;
+  const at = new Map(
+    source.fields.find((f) => f.key === key)?.options.map((o, i) => [o.value, i] as const),
+  );
+  return (v) => at.get(String(v)) ?? at.size;
+}
+
+/** The comparison for a field: its own order when it has one, else by number or letter. */
+function compareIn(source: SourceDef, key: string): typeof cmp {
+  const order = orderOf(source, key);
+  return order ? (a, b, descending) => cmp(order(a), order(b), descending) : cmp;
 }
 
 function cmp(a: Cell, b: Cell, descending: boolean): number {

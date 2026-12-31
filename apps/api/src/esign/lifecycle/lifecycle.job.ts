@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { inJobSlot } from '../../common/job-slots.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
 import type { Env } from '../../config/env.js';
@@ -97,7 +98,7 @@ export class EsignLifecycleJob implements OnApplicationBootstrap, OnModuleDestro
     this.timer = setInterval(() => {
       if (this.running) return; // a run still going in this task is not started again
       this.running = true;
-      void this.run().finally(() => (this.running = false));
+      void inJobSlot(() => this.run()).finally(() => (this.running = false));
     }, LIFECYCLE_JOB_INTERVAL_MS);
     this.timer.unref();
   }

@@ -87,6 +87,13 @@ export const NotificationTargetKind = z.enum([
    * id is the request's (IntegrationRequestRow.id).
    */
   'integration_request',
+  /** Reports Review 3 row 02: a scheduled report's run, firm site only (its page). */
+  'report_run',
+  /**
+   * Compliance Review 3 (Send Reminder Now): a deadline of Compliance & Deadlines. The firm site
+   * opens it; the portal, which has no deadline page, opens the client's home.
+   */
+  'compliance_deadline',
 ]);
 export type NotificationTargetKind = z.infer<typeof NotificationTargetKind>;
 
@@ -258,6 +265,14 @@ export const NOTIFICATION_EVENTS = {
    */
   'project-deadline.reminder': { category: 'SERVICES', kind: 'project_deadline', to: 'staff' },
 
+  // ----- Reports (Reports Review 3 row 02) -----
+  /**
+   * A scheduled report is ready: a bell item to one recipient the schedule names, checked again
+   * just before. Its email is the Reports job's own, never this event's. It names the report and
+   * its dates, never a figure, and opens the run's page, which checks access again.
+   */
+  'report.scheduled': { category: 'SERVICES', kind: 'report_run', to: 'staff' },
+
   // ----- Tasks (R60, Tasks T-D12) -----
   /**
    * A task's reminder (its own rules: days before at a time, or minutes, hours or days before the
@@ -326,6 +341,22 @@ export const NOTIFICATION_EVENTS = {
     category: 'SERVICES',
     kind: 'integration_request',
     to: 'staff',
+  },
+  // ----- Compliance (Review 3, Send Reminder Now) -----
+  /**
+   * A reminder of a deadline, sent by hand: a bell item and an email to the assigned member (the
+   * caller names them) and, only when the sender chose it and the client can see the deadline, the
+   * same to the client. The client's names the deadline and its official due date, nothing else.
+   */
+  'compliance-deadline.reminder': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'staff',
+  },
+  'compliance-deadline.client-reminder': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'client',
   },
 } as const satisfies Record<
   string,

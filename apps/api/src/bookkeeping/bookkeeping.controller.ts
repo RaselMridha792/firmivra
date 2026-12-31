@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpCode,
@@ -14,6 +15,12 @@ import {
 import { z } from 'zod';
 import {
   AddBookkeepingAccountRequest,
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  SaveBookkeepingCustomDefinitionRequest,
+  BookkeepingAdjustmentId,
+  BookkeepingEvidenceId,
+  type BookkeepingReportDraft,
   AddBookkeepingClientRequest,
   AddBookkeepingReportRequest,
   type BookkeepingAccount,
@@ -46,6 +53,7 @@ import {
   type BookkeepingReconciliationList,
   ClearBookkeepingReconciliationItemsRequest,
   BookkeepingReopenRequest,
+  SendBookkeepingPeriodBackRequest,
   BookkeepingReportId,
   type BookkeepingReportPage,
   type BookkeepingReportRow,
@@ -660,8 +668,10 @@ export class BookkeepingController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', periodId) id: string,
+    @Body(pipe(SendBookkeepingPeriodBackRequest))
+    body: z.output<typeof SendBookkeepingPeriodBackRequest>,
   ): Promise<BookkeepingPeriod> {
-    return this.periods.sendBack(tenant.businessId, actorOf(auth, tenant), id);
+    return this.periods.sendBack(tenant.businessId, actorOf(auth, tenant), id, body.reason);
   }
 
   @Post('periods/:id/approve')
@@ -914,6 +924,73 @@ export class BookkeepingController {
     @Param('id', reportId) id: string,
   ): Promise<BookkeepingReportPreview> {
     return this.versions.preview(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  // Review 3 (Flow-N1/N10): the report's draft: source and revised figures, adjustments, evidence.
+  @Get('reports/:id/draft')
+  reportDraft(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.draft(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  @Post('reports/:id/adjustments')
+  @HttpCode(200)
+  addReportAdjustment(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(AddBookkeepingAdjustmentRequest))
+    body: z.output<typeof AddBookkeepingAdjustmentRequest>,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.addAdjustment(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  @Post('reports/:id/adjustments/:adjustmentId/void')
+  @HttpCode(200)
+  voidReportAdjustment(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('adjustmentId', pipe(BookkeepingAdjustmentId)) adjustmentId: string,
+    @Body(pipe(NoBody)) _body: z.output<typeof NoBody>,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.voidAdjustment(tenant.businessId, actorOf(auth, tenant), id, adjustmentId);
+  }
+
+  @Post('reports/:id/evidence')
+  @HttpCode(200)
+  addReportEvidence(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(AddBookkeepingEvidenceRequest)) body: z.output<typeof AddBookkeepingEvidenceRequest>,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.addEvidence(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  @Delete('reports/:id/evidence/:evidenceId')
+  removeReportEvidence(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('evidenceId', pipe(BookkeepingEvidenceId)) evidenceId: string,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.removeEvidence(tenant.businessId, actorOf(auth, tenant), id, evidenceId);
+  }
+
+  // Review 3 (Flow-N11): a Custom report's title, sections, filters and notes.
+  @Put('reports/:id/definition')
+  saveReportDefinition(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(SaveBookkeepingCustomDefinitionRequest))
+    body: z.output<typeof SaveBookkeepingCustomDefinitionRequest>,
+  ): Promise<BookkeepingReportPreview> {
+    return this.versions.saveDefinition(tenant.businessId, actorOf(auth, tenant), id, body);
   }
 
   @Post('reports/:id/generate')

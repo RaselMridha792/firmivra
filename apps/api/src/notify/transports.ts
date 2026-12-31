@@ -16,7 +16,26 @@ export interface OutgoingEmail {
   html: string;
   /** Files sent as attachments (SA-COM-R1/R3); none when absent. */
   attachments?: readonly OutgoingAttachment[];
+  /**
+   * Clients Review 3 R01: tags the provider copies into the email's delivered and bounced events
+   * (SES email tags). Ids only: never an address or any text of the email.
+   */
+  tags?: readonly EmailTag[];
 }
+
+export interface EmailTag {
+  name: string;
+  value: string;
+}
+
+/**
+ * Clients Review 3 R01: the tags that tie a firm's email to its outbox row. SES allows letters,
+ * digits, "_", "-", "." and "@" in a tag; a UUID fits.
+ */
+export const EMAIL_TAG = {
+  business: 'firmivra-business',
+  delivery: 'firmivra-delivery',
+} as const;
 
 export interface OutgoingAttachment {
   fileName: string;
@@ -119,6 +138,9 @@ export class SesEmailTransport implements EmailTransport {
               : {}),
           },
         },
+        ...(mail.tags?.length
+          ? { EmailTags: mail.tags.map((t) => ({ Name: t.name, Value: t.value })) }
+          : {}),
       }),
     );
     return (res as { MessageId?: string } | undefined)?.MessageId;

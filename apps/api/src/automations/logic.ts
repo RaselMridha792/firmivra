@@ -22,6 +22,8 @@ export const invalidDefinition = (details: Detail[]) =>
     details,
   });
 
+const USD = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
 const TOKEN = /\{\{\s*([a-zA-Z.]+)\s*\}\}/g;
 /** A real calendar day, YYYY-MM-DD (never the 13th month or February 30th). */
 const isDate = (v: unknown) =>
@@ -339,8 +341,9 @@ export function appliesTo(
   const e = eventOf(event);
   const parts = conditions.map((c) => {
     const f = e?.conditionFields.find((x) => x.field === c.field);
-    // AU-F01: a choice reads as its label ("Business"), not its code.
+    // AU-F01: a choice reads as its label ("Business"), not its code; money reads as dollars.
     const word = (v: unknown) =>
+      (f?.type === 'MONEY' && typeof v === 'number' ? USD.format(v / 100) : undefined) ??
       f?.options.find((o) => o.value === v)?.label ??
       (typeof v === 'string' && labels.has(v) ? labels.get(v)! : undefined) ??
       (typeof v === 'string' && UUID_ONLY.test(v) ? 'a removed choice' : String(v));
@@ -745,12 +748,17 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** A value that is a record id and nothing else. */
 const UUID_ONLY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const namesNoRecord = (c: { value?: unknown }) =>
+  !(Array.isArray(c.value) ? c.value : [c.value]).some(
+    (v) => typeof v === 'string' && UUID.test(v),
+  );
+
 /**
  * A definition for a template: the choices of a firm's own records (a template, a person) are left
  * out, and so is a value that looks like a secret or token; a record id typed into an action's
  * text is refused. Automations Review Two R04: a condition that names one of the firm's records (a
  * tag, a person, an appointment type) is left out, never refused, so a rule that passed review
- * saves as a template; whoever uses the template chooses their own.
+ * saves as a template; whoever uses the template chooses their own. An action's Only if too (R34).
  */
 export function forTemplate(def: Def): Def {
   const problems: Detail[] = [];
@@ -781,12 +789,11 @@ export function forTemplate(def: Def): Def {
         });
       config[key] = value;
     }
-    return { ...a, config };
+    const { onlyIf, ...rest } = a;
+    const kept = (onlyIf ?? []).filter(namesNoRecord);
+    return { ...rest, config, ...(kept.length ? { onlyIf: kept } : {}) };
   });
-  const conditions = def.conditions.filter((c) => {
-    const values = Array.isArray(c.value) ? c.value : [c.value];
-    return !values.some((v) => typeof v === 'string' && UUID.test(v));
-  });
+  const conditions = def.conditions.filter(namesNoRecord);
   if (problems.length > 0) throw invalidDefinition(problems);
   return {
     ...def,

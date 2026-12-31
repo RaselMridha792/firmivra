@@ -1558,6 +1558,7 @@ function Builder({
           loading={preview.isLoading}
           failed={preview.isError}
           pending={save.isPending}
+          resuming={saved?.status === 'PAUSED'}
           onClose={() => setReview(undefined)}
           onActivate={() => {
             setReview(undefined);

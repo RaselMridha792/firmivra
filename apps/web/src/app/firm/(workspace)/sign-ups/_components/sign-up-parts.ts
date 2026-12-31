@@ -111,3 +111,77 @@ const MATCHED_ON: Record<SignUpCandidate['matchedOn'][number], string> = {
  */
 export const matchedOnText = (fields: SignUpCandidate['matchedOn']) =>
   fields.map((f) => MATCHED_ON[f]).join(' and ');
+
+/** Clients Review 3 R23: one row of the side-by-side comparison of a request and a record. */
+export interface CompareRow {
+  label: string;
+  request: string;
+  /** The record's value as the server gave it; null when it has none or it is not shown. */
+  record: string | null;
+  /** This field is what matched. A name alone never counts. */
+  same: boolean;
+}
+
+/**
+ * The fields to compare, side by side: the name, the email and phone, and a Business client's
+ * contact person's email or phone when that is what matched. The record's values are what the
+ * server gave this person (null for a record they may not open; partly hidden for Staff).
+ */
+export function comparisonRows(
+  request: { name: string; email: string; phone: string },
+  c: SignUpCandidate,
+): CompareRow[] {
+  const e = c.existing;
+  const on = (f: SignUpCandidate['matchedOn'][number]) => c.matchedOn.includes(f);
+  return [
+    { label: 'Name', request: request.name, record: c.displayName, same: false },
+    { label: 'Email', request: request.email, record: e?.email ?? null, same: on('email') },
+    { label: 'Phone', request: request.phone, record: e?.phone ?? null, same: on('phone') },
+    ...(on('contact_email')
+      ? [
+          {
+            label: 'Business contact email',
+            request: request.email,
+            record: e?.contactEmail ?? null,
+            same: true,
+          },
+        ]
+      : []),
+    ...(on('contact_phone')
+      ? [
+          {
+            label: 'Business contact phone',
+            request: request.phone,
+            record: e?.contactPhone ?? null,
+            same: true,
+          },
+        ]
+      : []),
+  ];
+}
+
+/**
+ * R23: what to do next with a possible match, in plain words. An email match can only be the
+ * same person's record (one email, one client); a phone or business contact match may be someone
+ * else.
+ */
+export function nextStepText(
+  candidates: readonly SignUpCandidate[],
+  allowed: readonly string[],
+): string {
+  const open = candidates.filter(stillOpen);
+  if (open.some((c) => c.matchedOn.includes('email'))) {
+    return 'Next step: this email is already on a client record, so it cannot become a second client. Call the contact already on file, record the checks, then Restore Access or Link Existing Record.';
+  }
+  return allowed.includes('APPROVE_SEPARATE')
+    ? 'Next step: compare the details. If this is the same person, record the checks and link the record. If it is someone else, choose Approve as Separate Account or Not a Match.'
+    : 'Next step: compare the details. If this is the same person, record the checks and link the record.';
+}
+
+/** R23: a record's resolution, in words, once it no longer holds the request back. */
+export const RESOLUTION_TEXT: Record<SignUpCandidate['resolution'], string> = {
+  OPEN: 'Waiting for your review',
+  VERIFIED: 'Checked as the same person',
+  NOT_A_MATCH: 'Marked not this person',
+  OVERRIDDEN: 'Match overridden: may be approved as a new client',
+};

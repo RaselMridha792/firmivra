@@ -17,7 +17,9 @@ import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { ACCOUNT_TYPES, formatPhone } from '../../clients/_components/client-parts';
 import { ApproveDialog } from './approve-dialog';
 import { DeclineDialog } from './decline-dialog';
+import { MatchComparison } from './match-compare';
 import {
+  ApproveSeparateDialog,
   ChecksDialog,
   KeepPendingDialog,
   NotAMatchDialog,
@@ -30,6 +32,8 @@ import {
   EVENT_TEXT,
   matchedOnText,
   momentText,
+  nextStepText,
+  RESOLUTION_TEXT,
   SIGN_UP_ERRORS,
   SIGN_UPS,
   stillOpen,
@@ -186,6 +190,16 @@ export function RequestPanel({
                 ? 'Your firm reviewed the possible matches. None holds this request back.'
                 : 'No client of your firm has this email or phone number.'}
             </p>
+            {/* R23: what became of each possible match stays in view. */}
+            {r.candidates.length ? (
+              <ul className="mt-2 flex flex-col gap-1" data-testid="resolved-matches">
+                {r.candidates.map((c) => (
+                  <li key={c.clientId} className="text-text">
+                    {c.clientNumber} · {c.displayName}: {RESOLUTION_TEXT[c.resolution]}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -294,6 +308,7 @@ function MatchReview({
     candidate: SignUpCandidate;
   } | null>(null);
   const [notMatch, setNotMatch] = useState(false);
+  const [separate, setSeparate] = useState(false);
   const [overriding, setOverriding] = useState(false);
   const [keeping, setKeeping] = useState(false);
   const open = request.candidates.filter(stillOpen);
@@ -342,9 +357,13 @@ function MatchReview({
                       <Badge tone="info">Invited to the portal as Client ID {c.clientNumber}</Badge>
                     </span>
                   ) : null}
+                  <MatchComparison request={request} candidate={c} />
                 </li>
               ))}
             </ul>
+            <p className="mt-3 font-medium text-heading" data-testid="match-next-step">
+              {nextStepText(request.candidates, request.allowedActions)}
+            </p>
           </div>
         </div>
       </div>
@@ -419,6 +438,10 @@ function MatchReview({
             Override Match
           </Button>
         ) : null}
+        {/* Clients Review 3 R02: a different person with the same phone or business contact. */}
+        {request.allowedActions.includes('APPROVE_SEPARATE') ? (
+          <Button onClick={() => setSeparate(true)}>Approve as Separate Account</Button>
+        ) : null}
       </div>
 
       <ChecksDialog request={request} candidate={checking} onClose={() => setChecking(null)} />
@@ -444,6 +467,15 @@ function MatchReview({
         onDone={(text) => {
           setOverriding(false);
           onNotice({ ok: true, text });
+        }}
+      />
+      <ApproveSeparateDialog
+        request={request}
+        open={separate}
+        onClose={() => setSeparate(false)}
+        onDone={(text, clientId) => {
+          setSeparate(false);
+          onNotice({ ok: true, text, clientId });
         }}
       />
       <KeepPendingDialog

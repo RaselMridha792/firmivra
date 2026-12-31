@@ -39,6 +39,7 @@ import {
   isManager,
   loadSettings,
   reachWhere,
+  reminderRows,
   firmToday,
   toDetail,
   toTime,
@@ -163,15 +164,6 @@ export function changesOf(
   return out;
 }
 
-const reminderRows = (businessId: string, deadlineId: string, reminders: Reminders) =>
-  reminders.map((r) => ({
-    businessId,
-    deadlineId,
-    daysBefore: r.daysBefore,
-    inApp: r.inApp,
-    channels: r.channels,
-  }));
-
 /**
  * The writes of Compliance & Deadlines on one deadline: create and edit, the status actions,
  * reminders, linked tasks, documents and related deadlines, and bulk actions. A deadline is the
@@ -288,6 +280,8 @@ export class ComplianceDeadlineActionsService {
             clientVisible: body.clientVisible,
             createTask: body.createTask,
             taskTemplateId: body.createTask ? (body.taskTemplateId ?? null) : null,
+            // D04: without reminders of its own, it follows the firm's default.
+            remindersInherited: body.reminders === undefined,
             createdByUserId: actor.userId,
           },
           select: { id: true },
@@ -437,6 +431,7 @@ export class ComplianceDeadlineActionsService {
         filedOn: true,
         confirmationNumber: true,
         notApplicableReason: true,
+        remindersInherited: true,
       },
     });
     if (!current) throw errors.notFound();
@@ -531,8 +526,8 @@ export class ComplianceDeadlineActionsService {
   }
 
   reopen(businessId: string, actor: ComplianceActor, id: string) {
-    return this.run(businessId, actor, id, (tx) =>
-      this.transition(
+    return this.run(businessId, actor, id, async (tx) => {
+      const { remindersInherited } = await this.transition(
         tx,
         businessId,
         actor,
@@ -540,8 +535,13 @@ export class ComplianceDeadlineActionsService {
         CLOSED,
         { status: 'UPCOMING', completedAt: null, completedByUserId: null },
         'compliance.deadline.reopened',
-      ),
-    );
+      );
+      // D04: open again, it follows the firm's default as it is now.
+      if (remindersInherited) {
+        const { defaultReminders } = await loadSettings(tx, businessId);
+        await this.replaceReminders(tx, businessId, id, defaultReminders);
+      }
+    });
   }
 
   notApplicable(
@@ -647,16 +647,55 @@ export class ComplianceDeadlineActionsService {
       });
       if (!current) throw errors.notFound();
       if (current.archivedAt) throw errors.deadlineState('This deadline is archived');
-      await tx.complianceDeadlineReminder.deleteMany({ where: { businessId, deadlineId: id } });
-      await tx.complianceDeadlineReminder.createMany({
-        data: reminderRows(businessId, id, body.reminders),
+      await tx.complianceDeadline.update({
+        where: { businessId_id: { businessId, id } },
+        data: { remindersInherited: false },
       });
+      await this.replaceReminders(tx, businessId, id, body.reminders);
       await this.audit.logIn(
         tx,
         'compliance.deadline.reminders-saved',
         { type: 'compliance_deadline', id },
         { clientId: current.clientId, count: body.reminders.length },
       );
+    });
+  }
+
+  /** D04: drops the deadline's own reminders, so it follows the firm's default again. */
+  useDefaultReminders(businessId: string, actor: ComplianceActor, id: string) {
+    return this.run(businessId, actor, id, async (tx) => {
+      const current = await tx.complianceDeadline.findFirst({
+        where: { AND: [{ businessId, id }, reachWhere(actor)] },
+        select: { clientId: true, archivedAt: true, status: true, remindersInherited: true },
+      });
+      if (!current) throw errors.notFound();
+      if (current.archivedAt) throw errors.deadlineState('This deadline is archived');
+      if (!OPEN.includes(current.status)) throw errors.deadlineState('This deadline is closed');
+      if (current.remindersInherited) return;
+      await tx.complianceDeadline.update({
+        where: { businessId_id: { businessId, id } },
+        data: { remindersInherited: true },
+      });
+      const { defaultReminders } = await loadSettings(tx, businessId);
+      await this.replaceReminders(tx, businessId, id, defaultReminders);
+      await this.audit.logIn(
+        tx,
+        'compliance.deadline.reminders-default-restored',
+        { type: 'compliance_deadline', id },
+        { clientId: current.clientId, count: defaultReminders.length },
+      );
+    });
+  }
+
+  private async replaceReminders(
+    tx: TxClient,
+    businessId: string,
+    deadlineId: string,
+    reminders: Reminders,
+  ) {
+    await tx.complianceDeadlineReminder.deleteMany({ where: { businessId, deadlineId } });
+    await tx.complianceDeadlineReminder.createMany({
+      data: reminderRows(businessId, deadlineId, reminders),
     });
   }
 
@@ -1263,6 +1302,8 @@ export class ComplianceDeadlineActionsService {
       assignedUserId?: string | null;
       clientVisible?: boolean;
       reminders: Reminders;
+      /** D04: the firm's default reminders, which it then follows; not a definition's own. */
+      remindersInherited: boolean;
       createTask: boolean;
       taskTemplateId: string | null;
     },
@@ -1298,6 +1339,7 @@ export class ComplianceDeadlineActionsService {
         calendarEntryId: input.calendarEntryId,
         recurrenceId: input.recurrenceId,
         applicabilityReason: input.applicabilityReason.slice(0, 500),
+        remindersInherited: input.remindersInherited,
         createdByUserId: actor.userId,
       },
       select: { id: true },

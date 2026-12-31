@@ -1,8 +1,17 @@
 import {
   ApiRequestError,
+  BookkeepingStatus,
+  BookkeepingSyncStatus,
+  ClientStatus,
+  CommunicationChannel,
+  ComplianceDisplayStatus,
+  CancelReportRunRequest,
   CreateReportScheduleRequest,
+  DeadlineType,
   DuplicateSavedReportRequest,
+  EngagementStatus,
   ExportReportRequest,
+  PayrollRunStatus,
   RecentReportsQuery,
   ReportLookupQuery,
   ReportsDashboardQuery,
@@ -10,9 +19,17 @@ import {
   SaveReportRequest,
   SaveReportSettingsRequest,
   SavedReportsQuery,
+  ReportRecipientsQuery,
+  ReportRunHistoryQuery,
   ReportSchedulesQuery,
+  ReportVersionsQuery,
+  RestoreReportVersionRequest,
   UpdateReportScheduleRequest,
   UpdateSavedReportRequest,
+  describeSchedule,
+  reportRunOutcome,
+  reportRunReason,
+  nextRun,
   parseInput,
   type RecentReportRow,
   type ReportCatalogItem,
@@ -23,9 +40,12 @@ import {
   type ReportInsight,
   type ReportKpi,
   type ReportRange,
+  type ReportRecipient,
   type ReportResult,
   type ReportRowLink,
+  type ReportRunHistoryRow,
   type ReportRunStatusView,
+  type ReportVersionDetail,
   type ReportScheduleDetail,
   type ReportSettingsView,
   type ReportsClient,
@@ -33,6 +53,8 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { displayStatusOf, seedDeadlines } from './compliance-base';
+import { teamFixtures } from './team';
 
 /**
  * Mock data for `api.reports` (R55 contract, Reports). Synthetic firms only, dated around today.
@@ -139,18 +161,71 @@ const NAMES = [
 ];
 const STAFF = ['Alex Rivera', 'Sam Staff', 'Mock User', 'Dana Cole'];
 
+/** As the API's receivables source (sources.ts): aged from the due date, never the invoice date. */
+const AGING_BUCKETS = ['Current', '1-30 days', '31-60 days', '61-90 days', '91+ days'];
+const daysPastDue = (dueOn: string, today: string) =>
+  dueOn < today ? Math.round((Date.parse(today) - Date.parse(dueOn)) / DAY) : 0;
+const agingBucketOf = (days: number) =>
+  AGING_BUCKETS[days === 0 ? 0 : days <= 30 ? 1 : days <= 60 ? 2 : days <= 90 ? 3 : 4]!;
+const AGING_BASIS =
+  'All unpaid balances as of today, aged from each invoice’s due date. Not yet due, or with no due date, is Current.';
+
+const TASK_AGE_BASIS =
+  'Task Age is whole days from the day a task is created: to today while it is open, or to the day it is completed. A reopened task counts from its creation again; a canceled task has no age.';
+
+const STAGES: string[] = [...ClientStatus.options, 'ARCHIVED'];
+const CLIENT_BASIS: Record<string, string> = {
+  client_retention:
+    'Clients who joined in the range, by the month they joined: Client Since, or the day they were added when it is blank. Retained means still a client today: not archived and not Inactive. Archived clients are counted as left.',
+  client_lifecycle:
+    'Every client as of today, archived ones too. The stage is the client’s own status today, or Archived. It is not limited to a date range.',
+  client_services:
+    'Clients who have each service as of today. A client with two services counts once in each, so the total can be more than your number of clients. Archived clients are left out.',
+};
+const PAYROLL_BASIS =
+  'Pay runs by pay date. Amounts are the confirmed figures of submitted runs only: a run not confirmed yet has none.';
+const CAMPAIGN_BASIS: Record<string, string> = {
+  delivered: 'Delivered counts only the deliveries the channel confirmed.',
+  opened: 'Opened is blank when the channel reported none.',
+  clicked: 'Clicked is blank when the channel reported none.',
+};
+/** R03: as the API's connections.ts, by the firm's own connections. */
+const CONNECTIONS: Partial<Record<Category, { connected: boolean; message: string }>> = {
+  BOOKKEEPING: {
+    connected: false,
+    message:
+      'No client’s accounting software is connected yet, so there is no sync to report. Statuses and report dates are the firm’s own. Connect it on the client’s Bookkeeping page.',
+  },
+  PAYROLL: {
+    connected: false,
+    message:
+      'No payroll provider is connected yet. Pay runs your firm prepares still show here. Connect a provider in Integrations.',
+  },
+  COMMUNICATIONS: { connected: true, message: 'An email or text channel is connected.' },
+};
+
+const DEADLINE_BASIS =
+  'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date (an official date on a weekend or holiday moves to the next business day).';
+const OPEN_DEADLINES = ['OVERDUE', 'DUE_SOON', 'UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
+
 function buildRows(empty: boolean) {
   const rows: Record<string, Row[]> = {
     invoices_payments: [],
+    receivables: [],
     payments_received: [],
     clients: [],
+    client_retention: [],
+    client_lifecycle: [],
+    client_services: [],
     returns: [],
-    bookkeeping: [],
-    payroll: [],
+    bookkeeping_clients: [],
+    payroll_runs: [],
     leads: [],
-    communications: [],
+    campaigns: [],
     team: [],
     team_members: [],
+    tasks: [],
+    compliance_deadlines: [],
     advisory: [],
     tax_plans: [],
   };
@@ -161,32 +236,39 @@ function buildRows(empty: boolean) {
     const amount = (300 + ((i * 137) % 1800)) * 100;
     const state = i % 7;
     const paid = state === 5 ? Math.round(amount / 2) : state === 6 || state === 4 ? 0 : amount;
-    const overdueDays = Math.max(0, Math.round(i * 1.5) - 10);
-    const agingBucket =
-      paid >= amount
-        ? 'Current'
-        : overdueDays <= 0
-          ? 'Current'
-          : overdueDays <= 30
-            ? '1–30 Days'
-            : overdueDays <= 60
-              ? '31–60 Days'
-              : overdueDays <= 90
-                ? '61–90 Days'
-                : '90+ Days';
+    // Net 14 and Net 30 in turn, so some unpaid invoices are not due yet.
+    const dueDate = at(Math.round(i * 4.1) - (i % 2 ? 14 : 30));
     rows.invoices_payments!.push({
       invoiceNumber: `INV-${1001 + i}`,
       clientName: NAMES[i % NAMES.length]!,
       serviceCategory: SERVICES[i % SERVICES.length]!,
       invoiceDate: at(Math.round(i * 4.1)),
-      dueDate: at(Math.round(i * 4.1) - 14),
+      dueDate,
       amount,
       amountPaid: paid,
       balanceDue: amount - paid,
       paymentStatus:
         paid === amount ? 'Paid' : paid === 0 ? (state === 6 ? 'Unpaid' : 'Overdue') : 'Partial',
-      agingBucket,
     });
+    if (paid < amount) {
+      const days = daysPastDue(dueDate, iso(new Date(today)));
+      const discount = i % 5 === 0 ? 5_000 : 0;
+      rows.receivables!.push({
+        number: `INV-${1001 + i}`,
+        client: NAMES[i % NAMES.length]!,
+        agingBucket: agingBucketOf(days),
+        // As billed, before the discount; `total` already has it off, so it counts once.
+        originalTotal: amount + discount,
+        discount,
+        balanceDue: amount - paid,
+        total: amount,
+        paid,
+        dueOn: dueDate,
+        daysOverdue: days || null,
+        issuedOn: at(Math.round(i * 4.1)),
+        assignedTo: STAFF[i % STAFF.length]!,
+      });
+    }
     // IP-F22: the payment of that invoice, Stripe's (card, ACH) or recorded by hand (cash, check).
     if (paid > 0) {
       const method = (['Card', 'ACH', 'Cash', 'Check'] as const)[i % 4]!;
@@ -204,9 +286,6 @@ function buildRows(empty: boolean) {
     }
   }
   for (let i = 0; i < 25; i += 1) {
-    const lifecycleStage =
-      i % 9 === 0 ? 'Inactive' : i < 5 ? 'Lead' : i < 10 ? 'Onboarding' : 'Active';
-    const primaryService = SERVICES[i % SERVICES.length]!;
     rows.clients!.push({
       clientName: `${NAMES[i % NAMES.length]} ${i < 12 ? '' : i}`.trim(),
       clientType: i % 3 === 0 ? 'Individual' : 'Business',
@@ -214,9 +293,43 @@ function buildRows(empty: boolean) {
       createdAt: at(i * 7),
       assignedTo: STAFF[i % STAFF.length]!,
       services: 1 + (i % 3),
-      primaryService,
-      lifecycleStage,
     });
+    // R04, Item 11: the same clients by when they joined, their stage and their services.
+    const client = `${NAMES[i % NAMES.length]} ${i < 12 ? '' : i}`.trim();
+    const joinedOn = at(i * 11);
+    const stage =
+      i % 9 === 4
+        ? 'ARCHIVED'
+        : i % 9 === 0
+          ? 'INACTIVE'
+          : i < 4
+            ? 'NEW'
+            : i % 5
+              ? 'ACTIVE'
+              : 'ON_HOLD';
+    const kept = stage !== 'ARCHIVED' && stage !== 'INACTIVE';
+    const life = {
+      client,
+      cohort: joinedOn.slice(0, 7),
+      joinedOn,
+      stage,
+      stageSince: at(i * 5),
+      assignedTo: STAFF[i % STAFF.length]!,
+      retained: kept ? 1 : 0,
+      left: kept ? 0 : 1,
+      retentionRate: null,
+    };
+    rows.client_retention!.push(life);
+    rows.client_lifecycle!.push(life);
+    if (stage !== 'ARCHIVED')
+      for (let s = 0; s <= i % 3; s += 1)
+        rows.client_services!.push({
+          client,
+          service: SERVICES[(i + s) % SERVICES.length]!,
+          serviceStatus: i % 6 === 5 ? 'COMPLETED' : 'ACTIVE',
+          addedOn: joinedOn,
+          assignedTo: STAFF[i % STAFF.length]!,
+        });
   }
   const ST = ['Filed', 'Accepted', 'Pending', 'Rejected'];
   for (let i = 0; i < 40; i += 1) {
@@ -229,10 +342,29 @@ function buildRows(empty: boolean) {
       refund: ((i * 211) % 4000) * 100,
     });
   }
-  // R03: Bookkeeping, Payroll and Communications have no connected live provider yet (zero fake data).
-  rows.bookkeeping = [];
-  rows.payroll = [];
-  rows.communications = [];
+  // R03: no accounting software is connected, but the firm's own bookkeeping clients still show;
+  // no payroll provider and no runs; an email channel, whose campaigns show what it reported.
+  for (let i = 0; i < 4; i += 1)
+    rows.bookkeeping_clients!.push({
+      client: NAMES[i]!,
+      status: (['ON_TRACK', 'NEEDS_ATTENTION', 'MISSING_DOCUMENTS', 'ON_TRACK'] as const)[i]!,
+      software: 'Not connected',
+      syncStatus: 'NOT_CONNECTED',
+      lastSyncOn: null,
+      nextReportDueOn: at(-7 * (i + 1)),
+      assignedTo: STAFF[i]!,
+    });
+  for (let i = 0; i < 4; i += 1)
+    rows.campaigns!.push({
+      campaign: ['Year-end checklist', 'Office hours', 'Document reminder', 'Welcome'][i]!,
+      channel: i === 1 ? 'ANNOUNCEMENT' : 'EMAIL',
+      sentOn: at(i * 9),
+      sent: 40 - i * 6,
+      delivered: 38 - i * 6,
+      failed: 2,
+      opened: i === 1 ? 17 : null,
+      clicked: null,
+    });
   const SRC = ['Website', 'Referral', 'Social Media', 'Event', 'Google Ads'];
   for (let i = 0; i < 60; i += 1) {
     rows.leads!.push({
@@ -266,6 +398,47 @@ function buildRows(empty: boolean) {
       date: at(i * 10),
     }),
   );
+  // The Compliance mock's own deadlines, as the API's compliance_deadlines source.
+  for (const d of seedDeadlines().filter((x) => !x.archived)) {
+    const status = displayStatusOf(d, 14);
+    const due = d.effectiveDueOn;
+    rows.compliance_deadlines!.push({
+      id: d.id,
+      deadline: d.name,
+      client: d.client.displayName,
+      type: d.type,
+      status,
+      effectiveDue: due,
+      daysLeft: OPEN_DEADLINES.includes(status)
+        ? Math.round((Date.parse(due) - Date.parse(at(0))) / DAY)
+        : null,
+      dueOn: d.dueOn,
+      extendedDueOn: d.extendedDueOn,
+      completedOn: d.completedAt?.slice(0, 10) ?? null,
+      agency: d.agency,
+      priority: d.priority,
+      assignedTo: d.assignedTo?.name ?? null,
+    });
+  }
+  // As the API's tasks source: open, completed and canceled ones, with their age.
+  for (let i = 0; i < 16; i += 1) {
+    const status = (['OPEN', 'DONE', 'OPEN', 'CANCELLED'] as const)[i % 4]!;
+    const created = i * 3;
+    const took = Math.min(created, 2 + (i % 5));
+    const dueIn = 10 - created;
+    rows.tasks!.push({
+      title: `${['Collect documents', 'Review return', 'Call client', 'Send reminder'][i % 4]} ${i + 1}`,
+      client: NAMES[i % NAMES.length]!,
+      status,
+      priority: ['HIGH', 'MEDIUM', 'LOW'][i % 3]!,
+      assignedTo: STAFF[i % STAFF.length]!,
+      createdOn: at(created),
+      dueOn: at(-dueIn),
+      completedOn: status === 'DONE' ? at(created - took) : null,
+      overdue: status === 'OPEN' && dueIn < 0,
+      taskAge: status === 'OPEN' ? created : status === 'DONE' ? took : null,
+    });
+  }
   // Business Advisory Review 3 BA-02: the firm's business plans, as the API's advisory source,
   // with the client approval apart from finalizing.
   for (let i = 0; i < 12; i += 1) {
@@ -307,8 +480,8 @@ function buildRows(empty: boolean) {
 
 const sum = (rows: Row[], key: string) =>
   rows.reduce((n, r) => n + (typeof r[key] === 'number' ? (r[key] as number) : 0), 0);
-const distinct = (rows: Row[], key: string) => new Set(rows.map((r) => r[key])).size;
 const pctOf = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 10 : null);
+const distinct = (rows: Row[], key: string) => new Set(rows.map((r) => r[key])).size;
 
 function sources(): Record<string, SourceDef> {
   const def = (
@@ -335,6 +508,8 @@ function sources(): Record<string, SourceDef> {
       dateField,
       supportsComparison: true,
       supportsTaxToggle: false,
+      // As the API's sources: money and team data.
+      restricted: category === 'FINANCIAL' || category === 'TEAM_PRODUCTIVITY',
       ...extra,
     },
     metric,
@@ -349,6 +524,19 @@ function sources(): Record<string, SourceDef> {
     type: ReportField['type'] = 'NUMBER',
     definition = '',
   ): SourceDef['kpis'][number] => ({ key, label, type, of, definition });
+  const lifeFields = () => [
+    fld('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+    fld('cohort', 'Joined Month', 'TEXT'),
+    fld('joinedOn', 'Joined', 'DATE', { groupable: false }),
+    fld('stage', 'Lifecycle Stage', 'STATUS', {
+      options: opts(...STAGES),
+    }),
+    fld('stageSince', 'In Stage Since', 'DATE', { groupable: false }),
+    fld('assignedTo', 'Assigned To', 'TEXT'),
+    fld('retained', 'Retained', 'NUMBER'),
+    fld('left', 'Left', 'NUMBER'),
+    fld('retentionRate', 'Retention Rate', 'PERCENT', { sortable: false, filterable: false }),
+  ];
   return {
     // IP-F22: as the API's payments_received source (sources.ts).
     payments_received: def(
@@ -397,6 +585,47 @@ function sources(): Record<string, SourceDef> {
         ),
       ],
     ),
+    // R04: as the API's receivables source, the unpaid balances as of today.
+    receivables: def(
+      'receivables',
+      'FINANCIAL',
+      'Unpaid Invoices',
+      'Open invoices with a balance due today, aged from their due date.',
+      [
+        fld('number', 'Invoice Number', 'TEXT', { locked: true, groupable: false }),
+        fld('client', 'Client', 'TEXT'),
+        fld('agingBucket', 'Aging Bucket', 'STATUS', { options: opts(...AGING_BUCKETS) }),
+        fld('originalTotal', 'Original Invoice Total', 'MONEY'),
+        fld('discount', 'Discount', 'MONEY'),
+        fld('balanceDue', 'Balance Due', 'MONEY'),
+        fld('total', 'Invoice Total', 'MONEY'),
+        fld('paid', 'Amount Paid', 'MONEY'),
+        fld('dueOn', 'Due Date', 'DATE', { groupable: false }),
+        fld('daysOverdue', 'Days Overdue', 'NUMBER', { aggregatable: false }),
+        fld('issuedOn', 'Invoice Date', 'DATE', { groupable: false }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+      ],
+      ['number', 'client', 'dueOn', 'agingBucket', 'total', 'paid', 'balanceDue'],
+      'issuedOn',
+      'balanceDue',
+      'agingBucket',
+      '# of Invoices',
+      [
+        m('count', 'Total Unpaid Invoices', (r) => r.length, 'NUMBER'),
+        m(
+          'balanceDue',
+          'Total Balance Due',
+          (r) => sum(r, 'balanceDue'),
+          'MONEY',
+          'Still owed today: the invoice total, tax included, less the payments received on it.',
+        ),
+        m('originalTotal', 'Original Invoice Total', (r) => sum(r, 'originalTotal'), 'MONEY'),
+        m('discount', 'Total Discount', (r) => sum(r, 'discount'), 'MONEY'),
+        m('total', 'Invoice Total', (r) => sum(r, 'total'), 'MONEY'),
+        m('paid', 'Total Amount Paid', (r) => sum(r, 'paid'), 'MONEY'),
+      ],
+      { dateField: null, supportsComparison: false },
+    ),
     invoices_payments: def(
       'invoices_payments',
       'FINANCIAL',
@@ -413,9 +642,6 @@ function sources(): Record<string, SourceDef> {
         fld('balanceDue', 'Balance Due', 'MONEY'),
         fld('paymentStatus', 'Payment Status', 'STATUS', {
           options: opts('Paid', 'Partial', 'Unpaid', 'Overdue'),
-        }),
-        fld('agingBucket', 'Aging Bucket', 'STATUS', {
-          options: opts('Current', '1–30 Days', '31–60 Days', '61–90 Days', '90+ Days'),
         }),
         fld('refunds', 'Refunds', 'MONEY'),
         fld('fees', 'Processing Fees', 'MONEY'),
@@ -481,10 +707,6 @@ function sources(): Record<string, SourceDef> {
         fld('createdAt', 'Client Since', 'DATE'),
         fld('assignedTo', 'Assigned To', 'STATUS', { options: opts(...STAFF) }),
         fld('services', 'Services', 'NUMBER'),
-        fld('primaryService', 'Primary Service', 'STATUS', { options: opts(...SERVICES) }),
-        fld('lifecycleStage', 'Lifecycle Stage', 'STATUS', {
-          options: opts('Lead', 'Onboarding', 'Active', 'Inactive'),
-        }),
       ],
       ['clientName', 'clientType', 'status', 'createdAt', 'assignedTo'],
       'createdAt',
@@ -514,6 +736,61 @@ function sources(): Record<string, SourceDef> {
           'Clients with an active service.',
         ),
       ],
+    ),
+    // R04, Item 11: as the API's client_retention, client_lifecycle and client_services sources.
+    client_retention: def(
+      'client_retention',
+      'CLIENT',
+      'Client Retention',
+      'Clients by the month they joined, and how many are still clients today.',
+      lifeFields(),
+      ['client', 'joinedOn', 'stage', 'retained', 'left'],
+      'joinedOn',
+      null,
+      'stage',
+      '# of Clients',
+      [
+        m('count', 'Total Clients Joined', (r) => r.length, 'NUMBER'),
+        m('retained', 'Total Retained', (r) => sum(r, 'retained'), 'NUMBER'),
+        m('left', 'Total Left', (r) => sum(r, 'left'), 'NUMBER'),
+        m('retentionRate', 'Retention Rate', (r) => pctOf(sum(r, 'retained'), r.length), 'PERCENT'),
+      ],
+    ),
+    client_lifecycle: def(
+      'client_lifecycle',
+      'CLIENT',
+      'Client Lifecycle',
+      'Every client at the stage they are in today, and since when.',
+      lifeFields(),
+      ['client', 'stage', 'stageSince', 'joinedOn', 'assignedTo'],
+      'joinedOn',
+      null,
+      'stage',
+      '# of Clients',
+      [m('count', 'Total Clients', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
+    ),
+    client_services: def(
+      'client_services',
+      'CLIENT',
+      'Client Services',
+      'Each client’s services, with their status and when they were added.',
+      [
+        fld('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+        fld('service', 'Service', 'TEXT'),
+        fld('serviceStatus', 'Service Status', 'STATUS', {
+          options: opts(...EngagementStatus.options),
+        }),
+        fld('addedOn', 'Service Added', 'DATE', { groupable: false }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+      ],
+      ['client', 'service', 'serviceStatus', 'addedOn', 'assignedTo'],
+      'addedOn',
+      null,
+      'service',
+      '# of Clients',
+      [m('count', 'Total Client Services', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
     ),
     returns: def(
       'returns',
@@ -559,53 +836,52 @@ function sources(): Record<string, SourceDef> {
         ),
       ],
     ),
-    bookkeeping: def(
-      'bookkeeping',
+    // R03: as the API's bookkeeping_clients, payroll_runs and campaigns sources.
+    bookkeeping_clients: def(
+      'bookkeeping_clients',
       'BOOKKEEPING',
-      'Bookkeeping',
-      'Bookkeeping clients and their sync status.',
+      'Bookkeeping Clients',
+      'Bookkeeping clients with their status, accounting software, sync and next report.',
       [
-        fld('clientName', 'Client Name', 'TEXT', { locked: true }),
-        fld('software', 'Accounting Software', 'STATUS', {
-          options: opts('QuickBooks Online', 'Xero', 'FreshBooks'),
+        fld('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+        fld('status', 'Status', 'STATUS', { options: opts(...BookkeepingStatus.options) }),
+        fld('software', 'Accounting Software', 'TEXT'),
+        fld('syncStatus', 'Sync Status', 'STATUS', {
+          options: opts(...BookkeepingSyncStatus.options),
         }),
-        fld('status', 'Status', 'STATUS', {
-          options: opts('On Track', 'Needs Attention', 'Overdue'),
-        }),
-        fld('updatedAt', 'Last Synced', 'DATE'),
-        fld('transactions', 'Transactions', 'NUMBER'),
+        fld('lastSyncOn', 'Last Synced', 'DATE'),
+        fld('nextReportDueOn', 'Next Report Due', 'DATE'),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
       ],
-      ['clientName', 'software', 'status', 'updatedAt', 'transactions'],
-      'updatedAt',
-      'transactions',
+      ['client', 'status', 'software', 'syncStatus', 'lastSyncOn', 'nextReportDueOn'],
+      'nextReportDueOn',
+      null,
       'status',
       '# of Clients',
-      [
-        m('bk-clients', 'Active Clients', (r) => r.length, 'NUMBER'),
-        m('bk-transactions', 'Transactions', (r) => sum(r, 'transactions'), 'NUMBER'),
-      ],
+      [m('count', 'Total Bookkeeping Clients', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
     ),
-    payroll: def(
-      'payroll',
+    payroll_runs: def(
+      'payroll_runs',
       'PAYROLL',
-      'Payroll',
-      'Payroll clients and their runs.',
+      'Payroll Runs',
+      'Pay runs by pay date, with their status and confirmed amounts.',
       [
-        fld('clientName', 'Client Name', 'TEXT', { locked: true }),
-        fld('employees', 'Employees', 'NUMBER'),
-        fld('payrollTotal', 'Payroll Total', 'MONEY'),
-        fld('status', 'Status', 'STATUS', { options: opts('On Track', 'Processing') }),
-        fld('runDate', 'Run Date', 'DATE'),
+        fld('client', 'Client', 'TEXT', { locked: true }),
+        fld('payDate', 'Pay Date', 'DATE'),
+        fld('status', 'Status', 'STATUS', { options: opts(...PayrollRunStatus.options) }),
+        fld('employees', 'Employees', 'NUMBER', { aggregatable: false }),
+        fld('grossPay', 'Gross Pay', 'MONEY'),
+        fld('netPay', 'Net Pay', 'MONEY'),
+        fld('totalCost', 'Total Cost', 'MONEY'),
       ],
-      ['clientName', 'employees', 'payrollTotal', 'status', 'runDate'],
-      'runDate',
-      'payrollTotal',
+      ['client', 'payDate', 'status', 'employees', 'grossPay', 'netPay', 'totalCost'],
+      'payDate',
+      'grossPay',
       'status',
       '# of Runs',
-      [
-        m('pay-total', 'Total Payroll', (r) => sum(r, 'payrollTotal'), 'MONEY'),
-        m('pay-clients', 'Payroll Clients', (r) => distinct(r, 'clientName'), 'NUMBER'),
-      ],
+      [m('count', 'Total Payroll Runs', (r) => r.length, 'NUMBER')],
+      { restricted: true },
     ),
     leads: def(
       'leads',
@@ -638,27 +914,31 @@ function sources(): Record<string, SourceDef> {
         ),
       ],
     ),
-    communications: def(
-      'communications',
+    campaigns: def(
+      'campaigns',
       'COMMUNICATIONS',
-      'Communications',
-      'Email and text campaigns.',
+      'Campaigns',
+      'Emails, texts and announcements sent, with their delivery results.',
       [
         fld('campaign', 'Campaign', 'TEXT', { locked: true, groupable: false }),
-        fld('channel', 'Channel', 'STATUS', { options: opts('Email', 'Text') }),
+        fld('channel', 'Channel', 'STATUS', { options: opts(...CommunicationChannel.options) }),
+        fld('sentOn', 'Sent On', 'DATE'),
         fld('sent', 'Sent', 'NUMBER'),
-        fld('opened', 'Opened', 'NUMBER'),
-        fld('clicked', 'Clicked', 'NUMBER'),
-        fld('sentAt', 'Sent On', 'DATE'),
+        fld('delivered', 'Delivered', 'NUMBER'),
+        fld('failed', 'Failed', 'NUMBER'),
+        fld('opened', 'Opened', 'NUMBER', { aggregatable: false }),
+        fld('clicked', 'Clicked', 'NUMBER', { aggregatable: false }),
       ],
-      ['campaign', 'channel', 'sent', 'opened', 'clicked', 'sentAt'],
-      'sentAt',
+      ['campaign', 'channel', 'sentOn', 'sent', 'delivered', 'failed', 'opened'],
+      'sentOn',
       'sent',
       'channel',
       '# of Campaigns',
       [
-        m('sent', 'Messages Sent', (r) => sum(r, 'sent'), 'NUMBER'),
-        m('open-rate', 'Open Rate', (r) => pctOf(sum(r, 'opened'), sum(r, 'sent')), 'PERCENT'),
+        m('count', 'Total Campaigns', (r) => r.length, 'NUMBER'),
+        m('sent', 'Total Sent', (r) => sum(r, 'sent'), 'NUMBER'),
+        m('delivered', 'Total Delivered', (r) => sum(r, 'delivered'), 'NUMBER'),
+        m('failed', 'Total Failed', (r) => sum(r, 'failed'), 'NUMBER'),
       ],
     ),
     team: def(
@@ -711,6 +991,31 @@ function sources(): Record<string, SourceDef> {
       // A roster, not a period: no date to range by (as the API).
       { dateField: null, supportsComparison: false },
     ),
+    // R-N02: as the API's tasks source.
+    tasks: def(
+      'tasks',
+      'TEAM_PRODUCTIVITY',
+      'Tasks',
+      'Task workload by person, status and priority.',
+      [
+        fld('title', 'Task', 'TEXT', { locked: true, groupable: false }),
+        fld('client', 'Client', 'TEXT'),
+        fld('status', 'Status', 'STATUS', { options: opts('OPEN', 'DONE', 'CANCELLED') }),
+        fld('priority', 'Priority', 'STATUS', { options: opts('LOW', 'MEDIUM', 'HIGH') }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+        fld('createdOn', 'Created', 'DATE', { groupable: false }),
+        fld('dueOn', 'Due Date', 'DATE', { groupable: false }),
+        fld('completedOn', 'Completed', 'DATE', { groupable: false }),
+        fld('overdue', 'Overdue', 'BOOLEAN', { groupable: true }),
+        fld('taskAge', 'Task Age (days)', 'NUMBER', { aggregatable: false }),
+      ],
+      ['title', 'client', 'status', 'priority', 'assignedTo', 'dueOn'],
+      'createdOn',
+      null,
+      'status',
+      '# of Tasks',
+      [m('count', 'Total Tasks', (r) => r.length, 'NUMBER')],
+    ),
     tax_plans: def(
       'tax_plans',
       'TAX',
@@ -734,6 +1039,34 @@ function sources(): Record<string, SourceDef> {
       '# of Plans',
       [m('tp-savings', 'Projected Savings', (r) => sum(r, 'projectedSavings'), 'MONEY')],
       { supportsComparison: false },
+    ),
+    // R-N02: as the API's compliance_deadlines source.
+    compliance_deadlines: def(
+      'compliance_deadlines',
+      'TAX',
+      'Compliance & Deadlines',
+      'Every deadline with its status and effective due date.',
+      [
+        fld('deadline', 'Deadline', 'TEXT', { locked: true, groupable: false }),
+        fld('client', 'Client', 'TEXT'),
+        fld('type', 'Type', 'STATUS', { options: opts(...DeadlineType.options) }),
+        fld('status', 'Status', 'STATUS', { options: opts(...ComplianceDisplayStatus.options) }),
+        fld('effectiveDue', 'Effective Due Date', 'DATE', { groupable: false }),
+        fld('daysLeft', 'Days Left', 'NUMBER', { aggregatable: false }),
+        fld('dueOn', 'Due Date', 'DATE', { groupable: false }),
+        fld('extendedDueOn', 'Extended Due Date', 'DATE', { groupable: false }),
+        fld('completedOn', 'Completed', 'DATE', { groupable: false }),
+        fld('agency', 'Agency', 'TEXT'),
+        fld('priority', 'Priority', 'STATUS', { options: opts('LOW', 'MEDIUM', 'HIGH') }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+      ],
+      ['deadline', 'client', 'type', 'status', 'effectiveDue', 'assignedTo'],
+      'effectiveDue',
+      null,
+      'status',
+      '# of Deadlines',
+      [m('count', 'Total Deadlines', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
     ),
     // BA-02: as the API's advisory source (a list of plans, no date to range by).
     advisory: def(
@@ -782,6 +1115,8 @@ const SYSTEM: {
   columns?: string[];
   /** A totals row without a grouping (the API's showTotals). */
   showTotals?: boolean;
+  /** Only these statuses, by the effective due date (the API's own filter and sort). */
+  statuses?: string[];
 }[] = [
   {
     key: 'revenue-summary',
@@ -794,12 +1129,24 @@ const SYSTEM: {
     showTotals: true,
   },
   {
-    key: 'unpaid-invoices',
-    name: 'Unpaid Invoices',
-    description: 'Invoices with a balance due.',
+    key: 'outstanding-invoices',
+    name: 'Outstanding Invoices',
+    description:
+      'What is left to pay on each open invoice: the original total, discount, payments and balance due.',
     category: 'FINANCIAL',
-    source: 'invoices_payments',
+    source: 'receivables',
     groupBy: null,
+    columns: [
+      'number',
+      'client',
+      'originalTotal',
+      'discount',
+      'paid',
+      'balanceDue',
+      'dueOn',
+      'daysOverdue',
+    ],
+    showTotals: true,
   },
   {
     key: 'revenue-by-service',
@@ -815,11 +1162,11 @@ const SYSTEM: {
     key: 'ar-aging',
     name: 'AR Aging',
     description:
-      'Unpaid invoices bucketed by days overdue (Current, 1–30, 31–60, 61–90, 90+ days).',
+      'What clients still owe, by days past the due date: Current, 1-30, 31-60, 61-90 and 91+ days.',
     category: 'FINANCIAL',
-    source: 'invoices_payments',
+    source: 'receivables',
     groupBy: 'agingBucket',
-    columns: ['agingBucket', 'balanceDue', 'amount'],
+    columns: ['balanceDue', 'total', 'paid'],
     showTotals: true,
   },
   {
@@ -831,32 +1178,42 @@ const SYSTEM: {
     groupBy: null,
   },
   {
-    key: 'client-retention',
-    name: 'Client Retention',
-    description: 'Clients by status.',
+    key: 'clients-by-status',
+    name: 'Clients by Status',
+    description: 'How many clients are in each status.',
     category: 'CLIENT',
     source: 'clients',
     groupBy: 'status',
     columns: ['status', 'services'],
   },
   {
+    key: 'client-retention',
+    name: 'Client Retention',
+    description: 'Of the clients who joined each month, how many are still clients today.',
+    category: 'CLIENT',
+    source: 'client_retention',
+    groupBy: 'cohort',
+    columns: ['retained', 'left', 'retentionRate'],
+    showTotals: true,
+  },
+  {
     key: 'clients-by-service',
     name: 'Clients by Service',
-    description: 'Clients grouped by primary service.',
+    description: 'How many clients have each service today.',
     category: 'CLIENT',
-    source: 'clients',
-    groupBy: 'primaryService',
-    columns: ['primaryService', 'services'],
+    source: 'client_services',
+    groupBy: 'service',
+    columns: [],
     showTotals: true,
   },
   {
     key: 'client-lifecycle',
     name: 'Client Lifecycle',
-    description: 'Clients grouped by lifecycle stage (Lead, Onboarding, Active, Inactive).',
+    description: 'How many clients are at each stage today, from new to archived.',
     category: 'CLIENT',
-    source: 'clients',
-    groupBy: 'lifecycleStage',
-    columns: ['lifecycleStage', 'services'],
+    source: 'client_lifecycle',
+    groupBy: 'stage',
+    columns: [],
     showTotals: true,
   },
   {
@@ -888,22 +1245,51 @@ const SYSTEM: {
     groupBy: 'status',
   },
   {
+    key: 'compliance_deadlines',
+    name: 'Compliance & Deadlines',
+    description: 'Open deadlines by effective due date, with their status and days left.',
+    category: 'TAX',
+    source: 'compliance_deadlines',
+    groupBy: null,
+    columns: [
+      'deadline',
+      'client',
+      'type',
+      'status',
+      'effectiveDue',
+      'daysLeft',
+      'extendedDueOn',
+      'assignedTo',
+    ],
+    statuses: OPEN_DEADLINES,
+  },
+  {
+    key: 'deadlines_by_status',
+    name: 'Deadlines by Status',
+    description: 'Every deadline by status: overdue, due soon, upcoming, completed and the rest.',
+    category: 'TAX',
+    source: 'compliance_deadlines',
+    groupBy: 'status',
+    columns: [],
+  },
+  {
     key: 'bookkeeping-status',
     name: 'Bookkeeping Status',
-    description: 'Bookkeeping clients by status.',
+    description: 'Each bookkeeping client with its status, accounting software and last sync.',
     category: 'BOOKKEEPING',
-    source: 'bookkeeping',
-    groupBy: 'status',
-    columns: ['status', 'transactions'],
+    source: 'bookkeeping_clients',
+    groupBy: null,
+    columns: ['client', 'status', 'software', 'syncStatus', 'lastSyncOn', 'nextReportDueOn'],
   },
   {
     key: 'payroll-summary',
     name: 'Payroll Summary',
-    description: 'Payroll totals by status.',
+    description: 'Pay runs in the period, with their status and confirmed amounts.',
     category: 'PAYROLL',
-    source: 'payroll',
-    groupBy: 'status',
-    columns: ['status', 'payrollTotal', 'employees'],
+    source: 'payroll_runs',
+    groupBy: null,
+    columns: ['client', 'payDate', 'status', 'employees', 'grossPay', 'netPay', 'totalCost'],
+    showTotals: true,
   },
   {
     key: 'top-lead-sources',
@@ -917,11 +1303,12 @@ const SYSTEM: {
   {
     key: 'communication-performance',
     name: 'Communication Performance',
-    description: 'Sent, opened and clicked by channel.',
+    description: 'Campaigns sent in the period, with their delivery results.',
     category: 'COMMUNICATIONS',
-    source: 'communications',
-    groupBy: 'channel',
-    columns: ['channel', 'sent', 'opened', 'clicked'],
+    source: 'campaigns',
+    groupBy: null,
+    columns: ['campaign', 'channel', 'sentOn', 'sent', 'delivered', 'failed', 'opened', 'clicked'],
+    showTotals: true,
   },
   {
     key: 'staff-activity',
@@ -1078,10 +1465,29 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
   };
   if (empty) persistSavedReports([]);
   const savedReports: SavedReportDetail[] = empty ? [] : loadSavedReports();
+  // Reports kept over a reload keep their ids: a new one never takes one of them.
+  for (const r of savedReports) next = Math.max(next, Number(r.id.slice(-12)) + 1 || 0);
   const schedules: ReportScheduleDetail[] = [];
   const recent: RecentReportRow[] = [];
   const runs = new Map<string, ReportRunStatusView>();
+  /** Run history (Reports Review 3 rows 02 and 03), newest first, by schedule. */
+  const history = new Map<string, ReportRunHistoryRow[]>();
+  const targetIds = (t: { kind: string; id?: string; key?: string }) => ({
+    savedReportId: t.kind === 'SAVED' ? t.id! : null,
+    systemKey: t.kind === 'SYSTEM' ? t.key! : null,
+  });
   const person = { userId: mockMe.userId, name: mockMe.name };
+
+  /** Staff see their own and the shared reports, as the API's visibility rule. */
+  const visible = (r: SavedReportDetail) =>
+    role !== 'STAFF' ||
+    r.owner.userId === person.userId ||
+    r.visibility === 'COMPANY' ||
+    (r.visibility === 'SELECTED' &&
+      (r.sharedRoles.includes('STAFF') || r.sharedWith.some((p) => p.userId === person.userId)));
+  /** R05: a shared report of money or team data is refused to Staff, and not listed for them. */
+  const refused = (r: SavedReportDetail) =>
+    role === 'STAFF' && !!srcs[r.definition.dataSource]?.meta.restricted;
 
   const defOf = (key: string): ReportDefinitionView => {
     const s = SYSTEM.find((x) => x.key === key);
@@ -1093,15 +1499,23 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       columns: s.columns ?? src.meta.defaultColumns,
       filters: {
         logic: 'AND',
-        conditions:
-          key === 'unpaid-invoices' ? [{ field: 'balanceDue', op: 'GREATER_THAN', value: 0 }] : [],
+        conditions: s.statuses
+          ? [{ field: 'status', op: 'IS_ANY_OF' as const, value: s.statuses }]
+          : [],
         groups: [],
       },
       groupBy: s.groupBy,
-      sortBy: null,
+      sortBy:
+        s.groupBy && ['agingBucket', 'cohort', 'stage'].includes(s.groupBy)
+          ? s.groupBy
+          : key === 'outstanding-invoices'
+            ? 'dueOn'
+            : s.statuses
+              ? 'effectiveDue'
+              : null,
       sortDescending: false,
       showTotals: !!s.groupBy || !!s.showTotals,
-      showPercentage: !!s.groupBy,
+      showPercentage: !!s.groupBy && key !== 'ar-aging',
       compareTo: 'NONE',
       date: { rule: 'ROLLING', preset: settings.defaultDatePreset },
       chartType: 'AUTO',
@@ -1304,6 +1718,13 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         String(r[key]),
         (groups.get(String(r[key])) ?? 0) + (src.metric ? Number(r[src.metric] ?? 0) : 1),
       );
+    if (key === 'agingBucket') {
+      const inOrder = [...groups].sort(
+        ([a], [b]) => AGING_BUCKETS.indexOf(a) - AGING_BUCKETS.indexOf(b),
+      );
+      groups.clear();
+      for (const [k, v] of inOrder) groups.set(k, v);
+    }
     return {
       type: 'DONUT',
       labels: [...groups.keys()],
@@ -1378,7 +1799,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     const src = srcs[d.dataSource]!;
     checkConditions(src, [...d.filters.conditions, ...(q.extra?.conditions ?? [])]);
     const dateSpec = q.date ?? d.date;
-    const range = resolveRange(dateSpec as never);
+    // As the API: a list with no date to range by is as of today.
+    const ranged = resolveRange(dateSpec as never);
+    const now = iso(new Date());
+    const range = src.meta.dateField
+      ? ranged
+      : { ...ranged, from: now, to: now, label: `As of ${now}` };
     const compare = q.compareTo ?? d.compareTo;
     // C18: as the API (engine.ts), a source that cannot be compared refuses a comparison.
     if (compare !== 'NONE' && !src.meta.supportsComparison)
@@ -1395,14 +1821,26 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     const needle = q.search?.toLowerCase();
     const searched = (rs: Row[]) =>
       needle
-        ? rs.filter((r) => Object.values(r).some((v) => String(v).toLowerCase().includes(needle)))
+        ? rs.filter((r) =>
+            // As the API (engine.ts): any text field, and the statuses the report shows, these
+            // from the start of a word ("paid" does not find "Unpaid").
+            src.meta.fields.some((f) => {
+              const v = String(r[f.key] ?? '').toLowerCase();
+              if (f.type === 'TEXT') return !f.sensitive && v.includes(needle);
+              return (
+                f.type === 'STATUS' &&
+                (d.columns.includes(f.key) || d.groupBy === f.key) &&
+                ` ${v.replace(/_/g, ' ')}`.includes(` ${needle.trim().replace(/_/g, ' ')}`)
+              );
+            }),
+          )
         : rs;
     const cur = searched(apply(src, d, range, q.extra));
     const prev = cmpRange ? searched(apply(src, d, cmpRange, q.extra)) : null;
     const labels = monthLabels(range);
     const money = src.meta.fields.find((f) => f.key === src.metric)?.type === 'MONEY';
     const chart: ReportChart | null =
-      cur.length === 0
+      cur.length === 0 || !src.meta.dateField
         ? null
         : {
             type: d.chartType === 'AUTO' ? 'BAR' : d.chartType,
@@ -1427,7 +1865,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
             ],
             money,
           };
-    const kpis = kpisOf(src, cur, prev);
+    // As the API: the cards are the count and the first three money columns the report shows.
+    const kpis = kpisOf(src, cur, prev)
+      .filter(
+        (k) => d.dataSource !== 'receivables' || k.key === 'count' || d.columns.includes(k.key),
+      )
+      .slice(0, d.dataSource === 'receivables' ? 4 : undefined);
     let list = cur;
     const fieldsOf = (keys: string[]) =>
       keys.map((k) => src.meta.fields.find((f) => f.key === k)!).filter(Boolean);
@@ -1435,18 +1878,26 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     let tableRows: { cells: Row; links: ReportRowLink[] }[];
     // RP-F17: a row with an invoice opens it (the mock's invoice ids follow its numbers).
     const linksOf = (r: Row): ReportRowLink[] => {
-      const n = /^INV-(\d+)$/.exec(String(r['invoice'] ?? r['invoiceNumber'] ?? ''))?.[1];
+      if (d.dataSource === 'compliance_deadlines')
+        return [{ kind: 'DEADLINE', id: String(r['id']) }];
+      const n = /^INV-(\d+)$/.exec(
+        String(r['invoice'] ?? r['invoiceNumber'] ?? r['number'] ?? ''),
+      )?.[1];
       return n ? [{ kind: 'INVOICE', id: `0199c3a0-0000-7000-8000-${n.padStart(12, '0')}` }] : [];
     };
     let totals: Record<string, number> | null = null;
     if (d.groupBy) {
       const g = d.groupBy;
       const numeric = fieldsOf(d.columns).filter((f) => f.aggregatable && f.key !== g);
+      const rates = d.columns.includes('retentionRate')
+        ? fieldsOf(d.columns).filter((f) => f.key === 'retentionRate')
+        : [];
       const groups = new Map<string, Row[]>();
       for (const r of list) groups.set(String(r[g]), [...(groups.get(String(r[g])) ?? []), r]);
       const base = [...groups].map(([k, rs]) => {
         const cells: Row = { [g]: k };
         for (const f of numeric) cells[f.key] = sum(rs, f.key);
+        for (const f of rates) cells[f.key] = pctOf(sum(rs, 'retained'), rs.length);
         cells['_count'] = rs.length;
         return cells;
       });
@@ -1458,7 +1909,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           locked: true,
           sortable: true,
         },
-        ...numeric.map((f) => ({
+        ...[...numeric, ...rates].map((f) => ({
           key: f.key,
           label: f.label,
           type: f.type,
@@ -1488,6 +1939,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       if (d.showTotals)
         totals = Object.fromEntries([
           ...numeric.map((f) => [f.key, base.reduce((n, c) => n + Number(c[f.key]), 0)]),
+          ...rates.map((f) => [f.key, pctOf(sum(list, 'retained'), list.length)]),
           ['_count', totalCount],
         ]);
       tableRows = base.map((cells) => ({ cells, links: [] }));
@@ -1514,9 +1966,14 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     if (sortKey)
       tableRows.sort(
         (a, b) =>
-          String(a.cells[sortKey] ?? '').localeCompare(String(b.cells[sortKey] ?? ''), undefined, {
-            numeric: true,
-          }) * (desc ? -1 : 1),
+          (sortKey === 'agingBucket' || sortKey === 'stage'
+            ? (sortKey === 'stage' ? STAGES : AGING_BUCKETS).indexOf(String(a.cells[sortKey])) -
+              (sortKey === 'stage' ? STAGES : AGING_BUCKETS).indexOf(String(b.cells[sortKey]))
+            : String(a.cells[sortKey] ?? '').localeCompare(
+                String(b.cells[sortKey] ?? ''),
+                undefined,
+                { numeric: true },
+              )) * (desc ? -1 : 1),
       );
     list = [];
     const total = tableRows.length;
@@ -1561,16 +2018,16 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         owner: person,
         at: nowIso(),
       });
-    const notices: string[] = [];
-    if (['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(d.category)) {
-      notices.push(
-        d.category === 'BOOKKEEPING'
-          ? 'Not Connected: Accounting software is not connected yet. Connect QuickBooks Online or Xero in Integrations.'
-          : d.category === 'PAYROLL'
-            ? 'Not Connected: Payroll provider is not connected yet. Connect Gusto or ADP in Integrations.'
-            : 'Not Connected: Messaging provider is not connected yet. Connect Twilio or SendGrid in Integrations.',
-      );
-    }
+    const notices: string[] = d.dataSource === 'receivables' ? [AGING_BASIS] : [];
+    if (d.dataSource === 'compliance_deadlines') notices.push(DEADLINE_BASIS);
+    if (d.dataSource === 'tasks' && !d.groupBy && d.columns.includes('taskAge'))
+      notices.push(TASK_AGE_BASIS);
+    if (CLIENT_BASIS[d.dataSource]) notices.push(CLIENT_BASIS[d.dataSource]!);
+    if (d.dataSource === 'bookkeeping_clients')
+      notices.push('Bookkeeping clients as of today, as the Bookkeeping page lists them.');
+    if (d.dataSource === 'payroll_runs') notices.push(PAYROLL_BASIS);
+    if (d.dataSource === 'campaigns' && !d.groupBy)
+      for (const k of d.columns) if (CAMPAIGN_BASIS[k]) notices.push(CAMPAIGN_BASIS[k]);
     if (d.dataSource === 'clients' && d.groupBy === 'status') {
       const allClients = rows['clients'] ?? [];
       if (cur.length < allClients.length) {
@@ -1591,6 +2048,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       range,
       comparisonRange: cmpRange,
       notices,
+      connection: CONNECTIONS[d.category] ?? null,
       kpis,
       chart,
       breakdown: breakdownChart(src, cur, q.breakdownBy ?? d.groupBy ?? undefined),
@@ -1612,7 +2070,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     }
     if (t.kind === 'SAVED') {
       const r = savedReports.find((x) => x.id === t.id);
-      if (!r) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+      if (!r || !visible(r)) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+      if (refused(r))
+        throw fail(403, 'FIELD_NOT_ALLOWED', 'You do not have access to some of these fields');
       return { d: r.definition, title: r.name, target: { kind: 'SAVED' as const, id: t.id } };
     }
     return {
@@ -1624,9 +2084,13 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
   const scheduleRow = (s: ReportScheduleDetail) => {
     const {
       target: _t,
+      dataSource: _ds,
       weekday: _w,
       dayOfMonth: _d,
       monthOfYear: _m,
+      intervalCount: _ic,
+      intervalUnit: _iu,
+      startsOn: _so,
       runTime: _r,
       timezone: _z,
       datePreset: _p,
@@ -1638,7 +2102,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       createdAt: _ca,
       ...row
     } = s;
-    void [_t, _w, _d, _m, _r, _z, _p, _u, _e, _de, _di, _c, _ca];
+    void [_t, _ds, _w, _d, _m, _ic, _iu, _so, _r, _z, _p, _u, _e, _de, _di, _c, _ca];
     return row;
   };
   const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1646,8 +2110,22 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     frequency: string;
     weekday?: number | null;
     dayOfMonth?: number | null;
+    intervalCount?: number | null;
+    intervalUnit?: ReportScheduleDetail['intervalUnit'];
+    startsOn?: string | null;
     runTime: string;
   }) => {
+    if (s.frequency === 'CUSTOM')
+      return describeSchedule({
+        frequency: 'CUSTOM',
+        weekday: null,
+        dayOfMonth: null,
+        monthOfYear: null,
+        intervalCount: s.intervalCount,
+        intervalUnit: s.intervalUnit,
+        startsOn: s.startsOn,
+        runTime: s.runTime,
+      });
     const [h, m] = s.runTime.split(':').map(Number);
     const time = `${((h! + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h! >= 12 ? 'PM' : 'AM'}`;
     if (s.frequency === 'DAILY') return `Every day at ${time}`;
@@ -1687,9 +2165,13 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         owner: person,
         active: n !== 3,
         target: { kind: 'SYSTEM', key },
+        dataSource: s.source,
         weekday: wd,
         dayOfMonth: dom,
         monthOfYear: null,
+        intervalCount: null,
+        intervalUnit: null,
+        startsOn: null,
         runTime: '08:00',
         timezone: 'America/New_York',
         datePreset: 'this_month',
@@ -1700,6 +2182,43 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         consecutiveFailures: 0,
         createdAt: nowIso(),
       });
+      // The first has a past: one run sent (an email, not confirmed, and a delivered notice), one
+      // with a recipient who lost access, and one skipped while reports were not running.
+      if (n !== 0) continue;
+      const adam = { userId: 'c1000000-0000-4000-8000-0000000000ad', name: 'Adam Admin' };
+      const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+      const made = (days: number, deliveries: ReportRunHistoryRow['deliveries']) =>
+        ranRow({
+          runId: id('c600'),
+          scheduledFor: ago(days),
+          createdAt: ago(days),
+          finishedAt: ago(days),
+          deliveries,
+        });
+      history.set(schedules[0]!.id, [
+        made(5, [
+          { recipient: person, channel: 'IN_APP', status: 'DELIVERED', at: ago(5), reason: null },
+          { recipient: adam, channel: 'EMAIL', status: 'SENT', at: ago(5), reason: null },
+        ]),
+        made(12, [
+          { recipient: person, channel: 'IN_APP', status: 'DELIVERED', at: ago(12), reason: null },
+          {
+            recipient: adam,
+            channel: 'EMAIL',
+            status: 'FAILED',
+            at: ago(12),
+            reason: reportRunReason('recipient_not_allowed'),
+          },
+        ]),
+        ranRow({
+          runId: id('c600'),
+          scheduledFor: ago(19),
+          status: 'FAILED',
+          createdAt: ago(18),
+          finishedAt: ago(18),
+          reason: reportRunReason('missed'),
+        }),
+      ]);
     }
     for (const [i, key] of (
       [
@@ -1756,11 +2275,138 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     persistSavedReports(savedReports);
     return r;
   };
+  /** Row 14: each saved report's definitions, newest first; a report's first is made when asked. */
+  const versionsOf = new Map<string, ReportVersionDetail[]>();
+  const keptOf = (r: SavedReportDetail) => {
+    if (!versionsOf.has(r.id))
+      versionsOf.set(r.id, [
+        {
+          version: 1,
+          savedAt: r.updatedAt,
+          savedBy: r.owner,
+          restoredFrom: null,
+          current: true,
+          definition: copy(r.definition),
+        },
+      ]);
+    return versionsOf.get(r.id)!;
+  };
+  /** Changes a report's definition, keeping what it was; the same one again keeps nothing new. */
+  const redefine = (r: SavedReportDetail, d: ReportDefinitionView, restoredFrom: number | null) => {
+    const kept = keptOf(r);
+    if (JSON.stringify(d) === JSON.stringify(r.definition)) return;
+    r.definition = copy(d);
+    versionsOf.set(r.id, [
+      {
+        version: kept[0]!.version + 1,
+        savedAt: nowIso(),
+        savedBy: person,
+        restoredFrom,
+        current: true,
+        definition: copy(d),
+      },
+      ...kept.map((v) => ({ ...v, current: false })),
+    ]);
+  };
+  const versionOf = (r: SavedReportDetail, version: number) => {
+    const v = keptOf(r).find((x) => x.version === version);
+    if (!v) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+    return v;
+  };
   const findSaved = (sid: string) => {
     const r = savedReports.find((x) => x.id === sid);
     if (!r) throw fail(404, 'NOT_FOUND', 'That report was not found.');
     return r;
   };
+  /** Row 05: the API's rule: active members, and money or team data to Owners and Admins only. */
+  const recipientsOf = (sourceKey: string) => {
+    const restricted = srcs[sourceKey]?.meta.restricted ?? false;
+    const items: ReportRecipient[] = teamFixtures()
+      .filter((m) => m.status !== 'INVITED')
+      .map((m) => ({
+        userId: m.role === 'OWNER' ? person.userId : m.user.id,
+        name: m.role === 'OWNER' ? person.name : m.user.name,
+        reason:
+          m.status !== 'ACTIVE'
+            ? 'NOT_ACTIVE'
+            : restricted && m.role === 'STAFF'
+              ? 'DATA_NOT_ALLOWED'
+              : null,
+      }));
+    return {
+      restricted,
+      items: items.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)),
+    };
+  };
+  /** The chosen members, by id or sign-in email; anyone else is refused, as on the server. */
+  const recipientsOk = (sourceKey: string, userIds: string[], emails: string[]) => {
+    const { items } = recipientsOf(sourceKey);
+    const ids = new Set(userIds);
+    for (const e of emails) {
+      const m = teamFixtures().find(
+        (x) => x.status !== 'INVITED' && x.user.email === e.toLowerCase(),
+      );
+      if (!m) throw fail(409, 'RECIPIENT_NOT_ALLOWED', 'Reports go only to people in your firm.');
+      ids.add(m.role === 'OWNER' ? person.userId : m.user.id);
+    }
+    return [...ids].map((userId) => {
+      const m = items.find((x) => x.userId === userId);
+      if (!m) throw fail(409, 'NOT_A_MEMBER', 'That person is not a member of the firm');
+      if (m.reason) throw fail(409, 'RECIPIENT_NOT_ALLOWED', 'That person may not receive it.');
+      return { userId, name: m.name };
+    });
+  };
+  /** The API's next run, in the firm's zone. */
+  const nextOf = (
+    s: {
+      frequency: ReportScheduleDetail['frequency'];
+      weekday?: number | null;
+      dayOfMonth?: number | null;
+      monthOfYear?: number | null;
+      intervalCount?: number | null;
+      intervalUnit?: ReportScheduleDetail['intervalUnit'];
+      startsOn?: string | null;
+      runTime: string;
+    },
+    after = new Date(),
+  ) =>
+    nextRun(
+      {
+        frequency: s.frequency,
+        weekday: s.weekday ?? null,
+        dayOfMonth: s.dayOfMonth ?? null,
+        monthOfYear: s.monthOfYear ?? null,
+        intervalCount: s.intervalCount ?? null,
+        intervalUnit: s.intervalUnit ?? null,
+        startsOn: s.startsOn ?? null,
+        runTime: s.runTime,
+      },
+      'America/New_York',
+      after,
+    ).toISOString();
+  /** One history row; what is left out is empty. */
+  function ranRow(over: Partial<ReportRunHistoryRow>): ReportRunHistoryRow {
+    const r = {
+      runId: null,
+      scheduledFor: null,
+      status: 'SUCCEEDED' as const,
+      createdAt: null,
+      finishedAt: null,
+      reason: null,
+      canceledBy: null,
+      formats: [],
+      deliveries: [],
+      canCancel: false,
+      ...over,
+    };
+    return {
+      ...r,
+      outcome: reportRunOutcome(
+        r.status,
+        r.deliveries.map((d) => d.status),
+      ),
+    };
+  }
   const findSchedule = (sid: string) => {
     const r = schedules.find((x) => x.id === sid);
     if (!r) throw fail(404, 'NOT_FOUND', 'That schedule was not found.');
@@ -1800,7 +2446,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           };
         };
         const kpis = [
-          card('client-retention', 'clients', 'total-clients', 'Total Clients'),
+          card('clients-by-status', 'clients', 'total-clients', 'Total Clients'),
           card('new-clients-month', 'clients', 'new-clients', 'New Clients'),
           card('revenue-summary', 'invoices_payments', 'total-revenue', 'Total Revenue'),
           card('returns-by-filing-status', 'returns', 'returns-filed', 'Returns Filed'),
@@ -1808,18 +2454,17 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         const categories = (Object.keys(CATEGORY_LABEL) as Category[]).map((category) => {
           const s = SYSTEM.find((x) => x.category === category)!;
           const src = srcs[s.source]!;
-          const isDisconnected = ['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(category);
-          const cur = isDisconnected ? [] : apply(src, defOf(s.key), range);
-          const hk = isDisconnected ? null : (kpisOf(src, cur, null)[0] ?? null);
+          const cur = apply(src, defOf(s.key), range);
+          const hk = kpisOf(src, cur, null)[0] ?? null;
           return {
             category,
             label: CATEGORY_LABEL[category],
             headline: hk,
-            chart: isDisconnected ? null : breakdownChart(src, cur),
+            chart: breakdownChart(src, cur),
             reportKey: s.key,
+            connection: CONNECTIONS[category] ?? null,
             allowed: !(
-              role === 'STAFF' &&
-              (category === 'TEAM_PRODUCTIVITY' || category === 'FINANCIAL')
+              role === 'STAFF' && ['TEAM_PRODUCTIVITY', 'FINANCIAL', 'PAYROLL'].includes(category)
             ),
           };
         });
@@ -1865,7 +2510,13 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           })),
         })),
       })),
-    sources: () => run(() => Object.values(srcs).map((s) => s.meta)),
+    sources: () =>
+      run(() =>
+        Object.values(srcs).map((s) => ({
+          ...s.meta,
+          connection: CONNECTIONS[s.meta.category] ?? null,
+        })),
+      ),
     lookups: (q) =>
       run(() => {
         const query = parseInput(ReportLookupQuery, q);
@@ -1957,6 +2608,11 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         const list = savedReports
           .filter(
             (r) =>
+              visible(r) &&
+              !refused(r) &&
+              (!query.visibility || r.visibility === query.visibility) &&
+              (query.tab !== 'mine' || r.owner.userId === person.userId) &&
+              (query.tab !== 'shared' || r.owner.userId !== person.userId) &&
               (query.includeArchived ? true : !r.archived) &&
               (!query.category || r.category === query.category) &&
               (!query.dataSource || r.dataSource === query.dataSource) &&
@@ -2011,7 +2667,34 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         }
         if (input.description !== undefined) r.description = input.description;
         if (input.visibility) r.visibility = input.visibility;
-        if (input.definition) r.definition = viewOf(input.definition as never);
+        if (input.definition) redefine(r, viewOf(input.definition as never), null);
+        r.etag = `e${next++}`;
+        r.updatedAt = nowIso();
+        persistSavedReports(savedReports);
+        return r;
+      }),
+    versions: (sid, q = {}) =>
+      run(() => {
+        manage();
+        const query = parseInput(ReportVersionsQuery, q);
+        const rows = keptOf(findSaved(sid)).map(({ definition: _definition, ...v }) => v);
+        return page(rows, query.page, query.pageSize);
+      }),
+    version: (sid, version) =>
+      run(() => {
+        manage();
+        return versionOf(findSaved(sid), version);
+      }),
+    restoreVersion: (sid, version, body) =>
+      run(() => {
+        manage();
+        const { etag } = parseInput(RestoreReportVersionRequest, body);
+        const r = findSaved(sid);
+        if (etag !== r.etag)
+          throw fail(409, 'SAVE_CONFLICT', 'Someone saved this report after you opened it.');
+        if (r.archived)
+          throw fail(409, 'REPORT_ARCHIVED', 'Restore the report before changing it.');
+        redefine(r, versionOf(r, version).definition, version);
         r.etag = `e${next++}`;
         r.updatedAt = nowIso();
         persistSavedReports(savedReports);
@@ -2079,6 +2762,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           runId: rid,
           kind: 'EXPORT',
           status: 'SUCCEEDED',
+          title: t.title,
+          ...targetIds(input.run.target as never),
+          rangeFrom: null,
+          rangeTo: null,
+          formats: [input.format],
+          canDownload: true,
           format: input.format,
           rowCount: 25,
           errorCode: null,
@@ -2107,6 +2796,11 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         };
       }),
 
+    recipients: (q) =>
+      run(() => {
+        manage();
+        return recipientsOf(parseInput(ReportRecipientsQuery, q).dataSource);
+      }),
     schedules: (q = {}) =>
       run(() => {
         const query = parseInput(ReportSchedulesQuery, q);
@@ -2127,6 +2821,18 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       run(() => {
         manage();
         const input = parseInput(CreateReportScheduleRequest, body);
+        const t = input.target;
+        const sourceKey =
+          t.kind === 'NEW'
+            ? t.report.definition.dataSource
+            : t.kind === 'SAVED'
+              ? findSaved(t.id).dataSource
+              : (SYSTEM.find((x) => x.key === t.key)?.source ?? '');
+        const recipientUsers = recipientsOk(
+          sourceKey,
+          input.recipientUserIds,
+          input.recipientEmails,
+        );
         let target: ReportScheduleDetail['target'];
         let reportName: string;
         let category: Category;
@@ -2156,22 +2862,26 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           category,
           frequency: input.frequency,
           description: describe(input),
-          nextRunAt: new Date(Date.now() + DAY).toISOString(),
+          nextRunAt: input.active ? nextOf(input) : null,
           lastRunAt: null,
           lastStatus: null,
-          recipientCount: input.recipientUserIds.length + input.recipientEmails.length,
+          recipientCount: recipientUsers.length,
           formats: input.formats,
           owner: person,
           active: input.active,
           target,
+          dataSource: sourceKey,
           weekday: input.weekday ?? null,
           dayOfMonth: input.dayOfMonth ?? null,
           monthOfYear: input.monthOfYear ?? null,
+          intervalCount: input.intervalCount ?? null,
+          intervalUnit: input.intervalUnit ?? null,
+          startsOn: input.startsOn ?? null,
           runTime: input.runTime,
           timezone: 'America/New_York',
           datePreset: input.datePreset,
-          recipientUsers: input.recipientUserIds.length ? [person] : [],
-          recipientEmails: input.recipientEmails,
+          recipientUsers,
+          recipientEmails: [],
           deliverEmail: input.deliverEmail,
           deliverInApp: input.deliverInApp,
           consecutiveFailures: 0,
@@ -2186,11 +2896,22 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         manage();
         const input = parseInput(UpdateReportScheduleRequest, body);
         const s = findSchedule(sid);
+        const { recipientUserIds, recipientEmails, ...fields } = input;
+        if (recipientUserIds || recipientEmails) {
+          s.recipientUsers = recipientsOk(
+            s.dataSource,
+            recipientUserIds ?? s.recipientUsers.map((u) => u.userId),
+            recipientEmails ?? [],
+          );
+          s.recipientEmails = [];
+          s.recipientCount = s.recipientUsers.length;
+        }
         Object.assign(
           s,
-          Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
+          Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
         );
         s.description = describe(s);
+        s.nextRunAt = s.active ? nextOf(s) : null;
         return s;
       }),
     pauseSchedule: (sid) =>
@@ -2226,6 +2947,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           runId: rid,
           kind: 'SCHEDULED',
           status: 'SUCCEEDED',
+          title: s.reportName,
+          ...targetIds(s.target as never),
+          rangeFrom: null,
+          rangeTo: null,
+          formats: s.formats,
+          canDownload: true,
           format: s.formats[0] ?? 'PDF',
           rowCount: 12,
           errorCode: null,
@@ -2235,7 +2962,53 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           finishedAt: nowIso(),
         };
         runs.set(rid, v);
+        history.set(sid, [
+          ranRow({ runId: rid, createdAt: nowIso(), finishedAt: nowIso(), formats: s.formats }),
+          ...(history.get(sid) ?? []),
+        ]);
         return v;
+      }),
+    scheduleRuns: (sid, q = {}) =>
+      run(() => {
+        const s = findSchedule(sid);
+        const query = parseInput(ReportRunHistoryQuery, q);
+        const rows = page(history.get(sid) ?? [], query.page, query.pageSize);
+        if (query.page === 1 && s.active && s.nextRunAt)
+          rows.items = [
+            ranRow({
+              runId: null,
+              scheduledFor: s.nextRunAt,
+              status: 'QUEUED',
+              createdAt: null,
+              finishedAt: null,
+              formats: [],
+              canCancel: role !== 'STAFF',
+            }),
+            ...rows.items,
+          ];
+        return rows;
+      }),
+    cancelScheduleRun: (sid, body) =>
+      run(() => {
+        manage();
+        const { scheduledFor } = parseInput(CancelReportRunRequest, body);
+        const s = findSchedule(sid);
+        if (!s.active || !s.nextRunAt || Date.parse(s.nextRunAt) !== Date.parse(scheduledFor))
+          throw fail(409, 'RUN_NOT_PENDING', 'That run already started.');
+        history.set(sid, [
+          ranRow({
+            runId: id('c600'),
+            scheduledFor,
+            status: 'CANCELED',
+            createdAt: nowIso(),
+            finishedAt: nowIso(),
+            canceledBy: person,
+            formats: [],
+          }),
+          ...(history.get(sid) ?? []),
+        ]);
+        s.nextRunAt = nextOf(s, new Date(scheduledFor));
+        return s;
       }),
     deleteSchedule: (sid) =>
       run(() => {

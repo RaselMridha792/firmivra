@@ -63,6 +63,11 @@ test('the owner edits contact details and replaces the SSN', async ({ page }) =>
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Phone').fill('404 555 0199');
   await dialog.getByLabel('City').fill('Decatur');
+  // Clients Review 3 R03 (city): 30301 is listed for Atlanta, so another city is confirmed first.
+  await dialog
+    .getByTestId('zip-city-check')
+    .getByRole('button', { name: 'Keep Decatur' })
+    .click({ timeout: 30_000 });
   await dialog.getByLabel(/New SSN/).fill('123');
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await expect(dialog.getByText('Enter the 9-digit SSN')).toBeVisible();

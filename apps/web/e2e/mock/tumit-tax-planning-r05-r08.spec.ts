@@ -170,6 +170,16 @@ test('R08 (C15): the plan task dialog offers the owners Central Tasks offers, an
   await expect(dialog.getByTestId('plan-task-error')).toContainText('The task was not added.');
   await expect(dialog).toBeVisible();
 
+  // Refused input names the field with the API's own message: nothing here is highlighted.
+  await page.evaluate(() =>
+    window.sessionStorage.setItem('fv-mock-fail', 'taskWork.create@invalid'),
+  );
+  await dialog.getByRole('button', { name: 'Add Task' }).click();
+  await expect(dialog.getByTestId('plan-task-error')).toHaveText(
+    'Task: Remove the special characters. The task was not added.',
+  );
+  await expect(dialog.getByLabel('Task *')).toHaveValue('Fund the SEP-IRA (fake)');
+
   // Fixed, the same Add Task goes through.
   await page.evaluate(() => window.sessionStorage.removeItem('fv-mock-fail'));
   await dialog.getByRole('button', { name: 'Add Task' }).click();

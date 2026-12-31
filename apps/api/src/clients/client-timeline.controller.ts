@@ -22,6 +22,7 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
 import { activityText } from '../bookkeeping/bookkeeping.mappers.js';
 import { memberNames } from '../workspaces/common.js';
+import { SERVICE_ACTIVITY } from './client-activity.js';
 
 // MSG-F16 and the client's Activity tab: the client's own timeline (R1's insert-only
 // client_timeline_entries). Read here; the features that make entries write them (New Message's
@@ -74,6 +75,10 @@ function hrefOf(r: EventRow, clientId: string): string | null {
       return `/clients/${clientId}/notes`;
     case 'bookkeeping':
       return r.ref ? `/bookkeeping/clients/${r.ref}` : null;
+    case 'service':
+      return `/clients/${clientId}/services`;
+    case 'intake':
+      return r.ref ? `/intake-forms/${r.ref}` : null;
     default:
       return null;
   }
@@ -144,7 +149,9 @@ export class ClientTimelineService {
       // N8-05: every recorded client event: the timeline's entries (messages the firm added to
       // it), the client's own portal replies, documents, requests, completed tasks, held
       // appointments, invoices issued and paid, signed e-sign requests, notes and the client's
-      // own recorded changes (never a view, list or export). Last Activity counts these and also
+      // own recorded changes (never a view, list or export), (Clients Review 3 R16) each
+      // change to one of the client's services, and (R22) the client's intake forms sent,
+      // submitted and completed. Last Activity counts these and also
       // every firm message (the owner's rule); the feed shows a firm message only when it was
       // added to the timeline (her N8-05 opt-in). Newest first, paged by time and id.
       const b = businessId;
@@ -213,10 +220,55 @@ export class ClientTimelineService {
               ON bp.business_id = ba.business_id AND bp.engagement_id = ba.engagement_id
             WHERE ba.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
               AND ba.details->>'noteId' IS NULL AND ba.details->>'documentId' IS NULL
-          UNION ALL SELECT l.id, l.created_at, 'OTHER', l.action, NULL,
-                 'audit', NULL, NULL, l.actor_user_id::text
+          -- R16: a change of the stage alone, or of the assignee alone, says so, not "Profile
+          -- updated" (Change Status and bulk Assign write client.updated with that one field).
+          UNION ALL SELECT l.id, l.created_at, 'OTHER',
+                 CASE WHEN l.action = 'client.updated' AND l.metadata->'fields' = '["status"]'::jsonb
+                        THEN 'client.status_changed'
+                      WHEN l.action = 'client.updated'
+                        AND l.metadata->'fields' = '["assignedUserId"]'::jsonb
+                        THEN 'client.assignment_changed'
+                      ELSE l.action END,
+                 NULL, 'audit', NULL, NULL, l.actor_user_id::text
             FROM audit_logs l WHERE l.business_id = ${b}::uuid AND l.entity_type = 'client'
               AND l.entity_id = ${c} AND l.action !~ '(viewed|listed|exported)$'
+          -- R16: a service added, requested, paused, resumed, completed, cancelled or changed,
+          -- with the service's name; it opens the client's Services.
+          UNION ALL SELECT l.id, l.created_at, 'OTHER', l.action, sv.name,
+                 'service', NULL, NULL, l.actor_user_id::text
+            FROM audit_logs l
+            JOIN engagements en ON en.business_id = l.business_id AND en.id::text = l.entity_id
+            JOIN services sv ON sv.business_id = en.business_id AND sv.id = en.service_id
+            WHERE l.business_id = ${b}::uuid AND l.entity_type = 'engagement'
+              AND l.entity_id IN (SELECT x.id::text FROM engagements x
+                WHERE x.business_id = ${b}::uuid AND x.client_id = ${c}::uuid)
+              AND l.action = ANY(${Object.keys(SERVICE_ACTIVITY)}::text[])
+          -- R22: the client's intake forms: sent, each version the client submitted, and
+          -- completed, with the form's title only (never an answer); each opens the form record.
+          UNION ALL SELECT i.id, i.sent_at, 'OTHER', f.title, 'Intake form sent',
+                 'intake', NULL, i.id::text, i.created_by_user_id::text
+            FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE i.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND i.sent_at IS NOT NULL
+          UNION ALL SELECT s.id, s.submitted_at, 'OTHER', f.title, 'Intake form submitted',
+                 'intake', NULL, i.id::text, NULL
+            FROM intake_submissions s
+            JOIN intakes i ON i.business_id = s.business_id AND i.id = s.intake_id
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE s.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND s.submitted_at IS NOT NULL
+          UNION ALL SELECT overlay(overlay(md5('intake-done:' || i.id::text) placing '5' from 13
+                             for 1) placing '8' from 17 for 1)::uuid, i.completed_at, 'OTHER',
+                 f.title, 'Intake form completed', 'intake', NULL, i.id::text,
+                 i.completed_by_user_id::text
+            FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE i.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND i.completed_at IS NOT NULL
         ) e
         ${page}
         ORDER BY e.at DESC, e.id DESC
@@ -260,7 +312,9 @@ export class ClientTimelineService {
             ? auditTitle(r.title)
             : r.src === 'bookkeeping'
               ? activityText(r.title)
-              : r.title
+              : r.src === 'service'
+                ? (SERVICE_ACTIVITY[r.title] ?? 'Service changed')
+                : r.title
           ).slice(0, 200),
           summary: r.summary
             ? (r.src === 'note' ? noteTypeText(r.summary) : r.summary).slice(0, 500)

@@ -11,6 +11,8 @@ import {
   UpdateClientLinkRequest,
 } from './links.js';
 import {
+  ArchivePreview,
+  ArchivePreviewRequest,
   BulkClientsRequest,
   BulkClientsResponse,
   ClientExportLink,
@@ -72,6 +74,12 @@ export function createClientsClient(request: ApiRequest) {
       request(BulkClientsResponse, `${BASE}/bulk`, {
         method: 'POST',
         body: parseInput(BulkClientsRequest, body),
+      }),
+    /** Owner and Admin: what archiving these clients would also pause. Changes nothing. */
+    archivePreview: async (body: ArchivePreviewRequest): Promise<ArchivePreview> =>
+      request(ArchivePreview, `${BASE}/archive-preview`, {
+        method: 'POST',
+        body: parseInput(ArchivePreviewRequest, body),
       }),
     get: async (id: string): Promise<ClientRecord> => request(ClientRecord, clientPath(id)),
     /** N8-12: the client's Overview summaries, each from the source its click-through lists. */

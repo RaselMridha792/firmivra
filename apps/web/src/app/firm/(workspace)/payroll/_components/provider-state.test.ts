@@ -29,6 +29,15 @@ describe('providerStateOf (Payroll Review 3 Flow-N7)', () => {
     expect(providerStateOf({ status: 'NEEDS_ATTENTION' })).toBeNull();
   });
 
+  it('a run imported from the provider is never a Draft (F09/B02/B03)', () => {
+    const imported = { status: 'READY_FOR_REVIEW', source: 'provider' } as const;
+    expect(providerStateOf({ ...imported, providerConfirmed: true })).toBe('CONFIRMED');
+    expect(providerStateOf({ ...imported, status: 'IN_PROGRESS', providerConfirmed: false })).toBe(
+      'UNCONFIRMED',
+    );
+    expect(providerStateOf({ status: 'READY_FOR_REVIEW', source: 'manual' })).toBe('DRAFT');
+  });
+
   it('labels the three states Octavia named', () => {
     expect([
       PROVIDER_STATE_LABEL.DRAFT,

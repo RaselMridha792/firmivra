@@ -17,6 +17,9 @@ const STATUS: Record<
   QUEUED: { label: 'Queued', tone: 'warning' },
   FAILED: { label: 'Failed', tone: 'danger' },
   SKIPPED: { label: 'Skipped', tone: 'neutral' },
+  // Clients Review 3 R01: only from the email provider's own event.
+  DELIVERED: { label: 'Delivered', tone: 'success' },
+  BOUNCED: { label: 'Bounced', tone: 'danger' },
 };
 
 /**

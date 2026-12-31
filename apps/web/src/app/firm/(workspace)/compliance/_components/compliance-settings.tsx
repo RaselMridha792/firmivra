@@ -26,6 +26,7 @@ import {
   policyValue,
 } from './firm-policies';
 import { FirmPolicyFields, SETTING_POLICIES } from './firm-policy-fields';
+import { FirmSchedulesDialog } from './target-date-card';
 
 const SETTINGS_ERRORS = {
   ...COMPLIANCE_ERRORS,
@@ -107,6 +108,8 @@ function SettingsForm({
   onDone: (text: string) => void;
 }) {
   const [form, setForm] = useState<Draft>(initial);
+  // Compliance Review 3, D01: opened over the settings, so an edit in progress here is kept.
+  const [schedules, setSchedules] = useState(false);
   const [policies, setPolicies] = useState<PolicyEdits>({});
   const client = useQueryClient();
   const save = useApiMutation(
@@ -221,6 +224,10 @@ function SettingsForm({
             value={form.reminders}
             onChange={(reminders) => setForm({ ...form, reminders })}
           />
+          <p className="mt-2 text-xs text-muted" data-testid="default-reminders-hint">
+            Open deadlines that use the firm default follow this change. Closed deadlines, and those
+            with reminders of their own, do not.
+          </p>
         </div>
         <RequireRole roles={['OWNER', 'ADMIN']}>
           <FirmPolicyFields edits={policies} onEdit={setPolicies} />
@@ -243,6 +250,16 @@ function SettingsForm({
               </Link>
             </li>
             <li>
+              When your team does the work on each service (target dates):{' '}
+              <button
+                type="button"
+                className="text-link underline"
+                onClick={() => setSchedules(true)}
+              >
+                Firm Default Schedules
+              </button>
+            </li>
+            <li>
               Which clients a deadline applies to:{' '}
               <Link href="/compliance/recurring/new?tab=rules" className="text-link underline">
                 Applicability Rules
@@ -261,6 +278,7 @@ function SettingsForm({
             {errorMessage(save.error, SETTINGS_ERRORS)}
           </p>
         ) : null}
+        {schedules ? <FirmSchedulesDialog onClose={() => setSchedules(false)} /> : null}
       </div>
     </Modal>
   );

@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { REMINDER_EARLY_MINUTES } from '../appointments/notice-words.js';
 import {
@@ -135,7 +136,7 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
     this.running = true;
     try {
       for (const job of Object.keys(JOB_LOCK_KEYS) as ReminderJob[]) {
-        await this.run(job, options);
+        await inJobSlot(() => this.run(job, options));
       }
     } finally {
       this.running = false;

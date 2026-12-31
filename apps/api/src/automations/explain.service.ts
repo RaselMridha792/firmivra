@@ -7,6 +7,7 @@ import { AutomationsReadService } from './automations-read.service.js';
 import { eventOf } from './catalog.js';
 import { appliesTo, conditionHolds, defOf, matches, triggerSummary, viewOf } from './logic.js';
 import { loadCandidates } from './matching.js';
+import { dateChecked, dayOver, duringPause, pausesOf } from './rule-activity.js';
 import { businessCalendarLookbackStart } from './business-days.js';
 
 /** A record id (a tag, a person, an appointment type) as a condition value. */
@@ -119,7 +120,7 @@ export class AutomationExplainService {
               'SKIPPED',
               last.errorCode === 'DUPLICATE_WINDOW'
                 ? `It was skipped on ${at}: the rule already acted on this record inside its duplicate window, so it doesn't act twice.`
-                : `It was skipped on ${at}${last.message ? `: ${last.message}` : ''}.`,
+                : `It was skipped on ${at}${last.message ? `: ${last.message.replace(/\.$/, '')}` : ''}.`,
               { runId: last.id },
             );
           default:
@@ -161,6 +162,12 @@ export class AutomationExplainService {
       // 3. The record's events since the live version began, as the engine's scan reads them.
       const event = view.trigger.event;
       const def = defOf(view);
+      const dayEnd = dayOver(view.trigger.onDate, ctx.today, ctx.timezone);
+      if (dayEnd !== null && (await dateChecked(tx, businessId, rule.id, v.id)))
+        return out(
+          'CONDITIONS_NOT_MET',
+          `The rule acted on ${view.trigger.onDate} on the clients who matched that day. This one did not, and a later match does not start it.`,
+        );
       const clientEvent = eventOf(event)?.recordKind === 'client';
       const found = (
         await loadCandidates(
@@ -195,10 +202,25 @@ export class AutomationExplainService {
           `Waiting for the event: there has been no "${trigger}" for this record since the rule was last saved on ${when(v.createdAt)}. Changes before that never start it.`,
         );
 
+      const pauses = (await pausesOf(tx, businessId, [rule.id])).get(rule.id);
+      const timing = {
+        timing: view.trigger.timing,
+        offsetValue: view.trigger.offsetValue ?? null,
+        offsetUnit: view.trigger.offsetUnit ?? null,
+      };
+      const live = found.filter(
+        (c) => !duringPause(pauses, event, timing, c, ctx.timezone, calendar),
+      );
+      if (live.length === 0)
+        return out(
+          'SKIPPED',
+          'It happened while the rule was paused. A resumed rule acts only on what happens after it is resumed.',
+        );
+
       // 4. The conditions, on the latest occurrence.
-      const hit = found.find((c) => matches(c.fields, def.matchMode, def.conditions, ctx.today));
+      const hit = live.find((c) => matches(c.fields, def.matchMode, def.conditions, ctx.today));
       if (!hit) {
-        const latest = found[found.length - 1]!;
+        const latest = live[live.length - 1]!;
         const failing = def.conditions.filter((c) => !conditionHolds(latest.fields, c, ctx.today));
         const labels = await this.labels(tx, businessId, failing);
         return out(
