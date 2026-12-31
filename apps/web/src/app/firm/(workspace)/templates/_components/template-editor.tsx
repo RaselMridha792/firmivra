@@ -35,6 +35,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type MouseEvent, useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
+import { OriginLink } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { markReturn, ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
@@ -54,6 +55,7 @@ import { ArchiveDialog } from './template-actions';
 import { IMAGE_SIZING, useButtonDialog, useContentImages } from './content-tools';
 import { PreviewDialog } from './template-dialogs';
 import { TemplateHelp } from './template-help';
+import { TEMPLATE_HOME, usedInHref, usedInName } from './template-homes';
 import {
   AUTOMATION_KINDS,
   HAS_SUBJECT,
@@ -148,15 +150,6 @@ const USE_PURPOSE = {
   MESSAGE: 'Message',
   AUTOMATION: 'Automation',
 } as const;
-
-/** Recent Uses: a readable module name, never a raw entity type or record id. */
-const USED_IN_MODULE: Record<string, string> = {
-  communication: 'Communications',
-  outbound_message: 'Messages',
-  message_thread: 'Messages',
-};
-const usedInName = (module: string) =>
-  USED_IN_MODULE[module] ?? module.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
 /** /templates/new and /templates/[id]/edit. */
 export function TemplateEditorScreen({ id, kindSlug }: { id?: string; kindSlug?: string }) {
@@ -923,6 +916,21 @@ function Editor({
         </section>
       ) : null}
 
+      {saved && TEMPLATE_HOME[kind] ? (
+        // Templates M01: where staff choose this kind of template, with a way there.
+        <section className={card} aria-label="Where it is used" data-testid="template-home">
+          <h2 className="mb-1 font-display text-lg font-bold text-heading">Where It Is Used</h2>
+          <p className="mb-2 text-sm text-muted">{TEMPLATE_HOME[kind].where}</p>
+          <OriginLink
+            href={TEMPLATE_HOME[kind].href}
+            className="text-sm font-medium text-link"
+            onClick={guard(TEMPLATE_HOME[kind].href)}
+          >
+            Open in {TEMPLATE_HOME[kind].module}
+          </OriginLink>
+        </section>
+      ) : null}
+
       {saved && saved.recentUses.length > 0 ? (
         <section className={card} aria-label="Recent uses" data-testid="recent-uses">
           <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
@@ -944,6 +952,16 @@ function Editor({
                   {u.usedIn ? `Used in ${usedInName(u.usedIn.module)} · ` : ''}
                   {dayText(u.usedAt)} · {u.usedBy?.name ?? 'Automation'}
                 </span>
+                {/* Templates M01: open the record it was used on, where it has a page. */}
+                {usedInHref(u.usedIn) ? (
+                  <OriginLink
+                    href={usedInHref(u.usedIn)!}
+                    className="text-sm font-medium text-link"
+                    onClick={guard(usedInHref(u.usedIn)!)}
+                  >
+                    Open<span className="sr-only"> where version {u.version} was used</span>
+                  </OriginLink>
+                ) : null}
               </li>
             ))}
           </ul>

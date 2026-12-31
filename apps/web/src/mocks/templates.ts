@@ -335,6 +335,11 @@ export function createTemplatesMock({
         purpose: (['COMMUNICATION', 'MESSAGE', 'AUTOMATION'] as const)[i % 3]!,
         usedBy: i % 3 === 2 ? null : owner,
         usedAt: at,
+        // Templates M01: as the API, the record it was used on (a message: the mock's first thread).
+        usedIn:
+          i % 3 === 1
+            ? { module: 'message_thread', id: '0199b6e1-0000-7000-8000-000000000001' }
+            : null,
       })),
       createdAt: at,
       etag: `e${next++}`,

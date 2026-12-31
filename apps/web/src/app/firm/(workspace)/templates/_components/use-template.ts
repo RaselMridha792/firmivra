@@ -1,4 +1,5 @@
 import type { MessageTemplateRow, MessageTemplateStatus } from '@firmivra/types';
+import { TEMPLATE_HOME } from './template-homes';
 
 /** What a template's Use does: opens `href`, or is switched off for `reason`. */
 export type TemplateUse = { href: string; label?: string } | { reason: string };
@@ -44,6 +45,8 @@ const NOT_YET: Partial<Record<MessageTemplateRow['kind'], string>> = {
  * - Task, Document Request and Intake: their module's own start, from the template they stand for
  *   (TP-F08): a task, a document request, a form to send.
  * - Tax Workflow and Bookkeeping: off, with the reason.
+ * - Appointment, Invoice & Payment and Portal Message (Templates M01): Open in the module where
+ *   staff choose it with Use a Template.
  * Only an active template can be used (TP-F13, TP-F14); the API refuses the others too.
  */
 export function templateUse(
@@ -53,10 +56,12 @@ export function templateUse(
   const linked = LINKED[row.kind];
   const notYet = NOT_YET[row.kind];
   const message = row.kind in CHANNEL;
-  if (!message && !linked && !notYet) return null;
+  const home = TEMPLATE_HOME[row.kind];
+  if (!message && !linked && !notYet && !home) return null;
   const blocked = blockedUseReason(row.status, canActivate);
   if (blocked) return { reason: blocked };
   if (notYet) return { reason: notYet };
+  if (home) return { href: home.href, label: `Open in ${home.module}` };
   if (linked) {
     return row.linkedTemplateId
       ? { href: linked.href(row.linkedTemplateId) }

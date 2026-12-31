@@ -3012,3 +3012,41 @@ describe('M08: New Message from a shared template', () => {
     expectError(await thread(people.ownerB, team.id, clients.cB, 'b'), 404, 'NOT_FOUND');
   });
 });
+
+describe('M01: Used in, for the record a template was used on', () => {
+  const thread = (who: Who, templateId: string, clientId: string, firm: 'a' | 'b') =>
+    call(
+      'post',
+      `/clients/${clientId}/message-threads`,
+      who,
+      { subject: 'Used in (fake)', body: `Hello (${run})`, templateId },
+      firm,
+    );
+
+  it('each use names its module and its own record, newest first', async () => {
+    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    const first = ok(await thread(people.staffA, t.id, clients.c1, 'a'), 201) as { id: string };
+    const second = ok(await thread(people.ownerA, t.id, clients.c1, 'a'), 201) as { id: string };
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(2);
+    expect(after.recentUses.map((u) => u.usedIn)).toEqual([
+      { module: 'message_thread', id: second.id },
+      { module: 'message_thread', id: first.id },
+    ]);
+  });
+
+  it('another firm sees neither the template nor where it was used; its own uses stay its own', async () => {
+    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    ok(await thread(people.staffA, t.id, clients.c1, 'a'), 201);
+    expectError(
+      await call('get', `/templates/${t.id}`, people.ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    const theirs = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE' }, people.ownerB, 'b');
+    const made = ok(await thread(people.ownerB, theirs.id, clients.cB, 'b'), 201) as { id: string };
+    const mine = await getT(t.id);
+    expect(mine.recentUses.map((u) => u.usedIn?.id)).not.toContain(made.id);
+    expectError(await call('get', `/templates/${theirs.id}`, people.ownerA), 404, 'NOT_FOUND');
+  });
+});
