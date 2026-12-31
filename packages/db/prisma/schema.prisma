@@ -1494,6 +1494,9 @@ model ClientAccount {
   businessEinStatus     EinStatus?          @map("business_ein_status")
   /// The account type the person chose may be wrong: the firm reviews it, Automatic Approval skips it.
   classificationReview  Boolean             @default(false) @map("classification_review")
+  /// Templates Review 3 R3-R05: the person chose no announcements at sign-up. Kept here until an
+  /// approval turns it into the client's opt-outs (communication_opt_outs).
+  announcementOptOut    Boolean             @default(false) @map("announcement_opt_out")
 
   business                 Business                     @relation(fields: [businessId], references: [id])
   user                     User                         @relation(fields: [userId], references: [id])
@@ -3620,7 +3623,7 @@ model Service {
   // R55's D4 (Oct 25): Dashboard cards that count this service.
   dashboardCards DashboardCardTemplate[]
 
-  bookkeepingTerms BookkeepingTerms[]    @relation("BookkeepingTermsCatalogService")
+  bookkeepingTerms BookkeepingTerms[]          @relation("BookkeepingTermsCatalogService")
   templateLinks    ServiceTemplateLink[]
   /// Compliance Review 3 (D01): the clients' schedules for this service, and the firm's default.
   clientSchedules  ClientServiceSchedule[]
@@ -8801,6 +8804,9 @@ model ReportSchedule {
   formats             ReportFormat[]
   deliverEmail        Boolean             @default(true) @map("deliver_email")
   deliverInApp        Boolean             @default(false) @map("deliver_in_app")
+  /// Templates Review 3 M17: the firm's own message in the report's email, up to 2,000 characters.
+  /// Null means the standard email.
+  deliveryMessage     String?             @map("delivery_message")
   active              Boolean             @default(true)
   /// "Delete Schedule": stops future runs, keeps the schedule for the runs that point at it.
   deletedAt           DateTime?           @map("deleted_at") @db.Timestamptz(3)
@@ -11138,7 +11144,7 @@ model ComplianceDeadlineReminder {
   lastFiredFor DateTime?         @map("last_fired_for") @db.Date
   createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  deadline ComplianceDeadline @relation(fields: [businessId, deadlineId], references: [businessId, id], onDelete: Cascade)
+  deadline ComplianceDeadline       @relation(fields: [businessId, deadlineId], references: [businessId, id], onDelete: Cascade)
   sends    ComplianceReminderSend[]
 
   @@unique([businessId, deadlineId, daysBefore])
