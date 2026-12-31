@@ -329,6 +329,24 @@ test('Send Reminder Now: shows who and how, adds the client only when chosen, se
   expect(await page.getByTestId('detail-reminders').locator('li').allInnerTexts()).toEqual(before);
 });
 
+test('Send Reminder Now: the reminders sent on schedule are in the history too', async ({
+  page,
+}) => {
+  await add(page, 'RN Scheduled');
+  await assign(page);
+  await page.evaluate(() =>
+    window.sessionStorage.setItem('firmivra-mock:compliance-schedule-ran', 'on'),
+  );
+  await page.getByRole('button', { name: 'Send Reminder Now' }).click();
+  const history = page.getByRole('dialog').getByTestId('reminder-history');
+  await expect(history).toContainText('Sent before');
+  await expect(history.locator('li')).toHaveCount(2);
+  await expect(history.locator('li').first()).toContainText('scheduled reminder');
+  await expect(history.locator('li').first()).toContainText('Sent');
+  await shot(page, 'now-scheduled-history');
+  await fits(page);
+});
+
 test('Send Reminder Now: a deadline hidden from the client cannot reach them', async ({ page }) => {
   await add(page, 'RN Hidden');
   await assign(page);
