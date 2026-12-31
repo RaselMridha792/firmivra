@@ -265,6 +265,17 @@ const FINDERS: Record<string, { words: string; find: Finder }> = {
         })
       ).map((r) => ({ id: r.id, name: r.title })),
   },
+  // Templates M20: a template's changes and each use of it (`message_template.used`).
+  message_template: {
+    words: 'template',
+    find: async (tx, businessId, ids) =>
+      (
+        await tx.messageTemplate.findMany({
+          where: { businessId, id: { in: ids } },
+          select: { id: true, name: true },
+        })
+      ).map((r) => ({ id: r.id, name: r.name })),
+  },
   message_thread: {
     words: 'message thread',
     find: async (tx, businessId, ids) =>
@@ -380,4 +391,5 @@ export const LINKED_TYPES: ReadonlySet<string> = new Set([
   'automation_rule',
   'communication',
   'esign_request',
+  'message_template',
 ]);

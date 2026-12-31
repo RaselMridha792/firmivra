@@ -140,6 +140,29 @@ export function auditFixtures(): readonly AuditEntry[] {
       },
       metadata: { changes: { active: { from: false, to: true } } },
     }),
+    // Templates M20: a template's use, only when a spec asks for it (sessionStorage
+    // 'firmivra-mock:audit-template-use'), so the other specs keep their nine entries.
+    ...(typeof window !== 'undefined' &&
+    window.sessionStorage.getItem('firmivra-mock:audit-template-use') === '1'
+      ? [
+          entry(10, {
+            action: 'message_template.used',
+            entity: {
+              type: 'message_template',
+              id: '0199b6f2-0000-7000-8000-0000000000e1',
+              name: 'Appointment Reminder Text',
+              linked: true,
+            },
+            actor: { ...mockStaff, kind: 'STAFF' },
+            metadata: {
+              version: 2,
+              purpose: 'MESSAGE',
+              usedFor: 'outbound_message',
+              usedForId: '0199b6f2-0000-7000-8000-0000000000e2',
+            },
+          }),
+        ]
+      : []),
   ];
   return fixtures;
 }

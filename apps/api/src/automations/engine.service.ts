@@ -1276,15 +1276,19 @@ export class AutomationEngine {
             if (used) {
               const template = used;
               await this.inFirm(businessId, (tx) =>
-                recordTemplateUse(tx, {
-                  businessId,
-                  templateId: template.id,
-                  version: template.version,
-                  purpose: 'AUTOMATION',
-                  entityType: 'message_thread',
-                  entityId: thread.id,
-                  usedByUserId: actor.userId,
-                }),
+                recordTemplateUse(
+                  tx,
+                  {
+                    businessId,
+                    templateId: template.id,
+                    version: template.version,
+                    purpose: 'AUTOMATION',
+                    entityType: 'message_thread',
+                    entityId: thread.id,
+                    usedByUserId: actor.userId,
+                  },
+                  this.audit,
+                ),
               );
             }
             return { ok: true, kind: 'message_thread', id: thread.id, detail: 'Message sent' };

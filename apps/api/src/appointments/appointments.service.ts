@@ -541,7 +541,7 @@ export class AppointmentsService {
       }
       // Templates M03: the template's words went out as the reason (none given: nothing used).
       if (templateId && reason) {
-        await recordAppointmentTemplate(tx, businessId, actor, templateId, current.id);
+        await recordAppointmentTemplate(tx, businessId, actor, templateId, current.id, this.audit);
       }
       return out;
     });
@@ -604,7 +604,14 @@ export class AppointmentsService {
       await this.history.record(tx, status, updated, { by: 'STAFF', from: current, to: null });
       // Templates M03: the words go out in the client's notice (a lead's own appointment has none).
       if (noShow.templateId && message && updated.clientId) {
-        await recordAppointmentTemplate(tx, businessId, actor, noShow.templateId, current.id);
+        await recordAppointmentTemplate(
+          tx,
+          businessId,
+          actor,
+          noShow.templateId,
+          current.id,
+          this.audit,
+        );
       }
       if (leadId && body.outcome) {
         await this.leadOutcome(tx, businessId, actor, current.id, leadId, {

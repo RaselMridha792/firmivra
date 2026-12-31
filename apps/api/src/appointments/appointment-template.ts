@@ -1,4 +1,5 @@
 import type { TxClient } from '@firmivra/db';
+import type { AuditService } from '../audit/audit.service.js';
 import { recordTemplateUse } from '../templates/template-use.js';
 import { visibleTo } from '../templates/templates.common.js';
 import type { FirmActor } from './calendar-data.js';
@@ -34,13 +35,18 @@ export function recordAppointmentTemplate(
   actor: FirmActor,
   templateId: string,
   appointmentId: string,
+  audit: Pick<AuditService, 'logIn'>,
 ): Promise<void> {
-  return recordTemplateUse(tx, {
-    businessId,
-    templateId,
-    purpose: 'MESSAGE',
-    entityType: 'appointment',
-    entityId: appointmentId,
-    usedByUserId: actor.userId,
-  });
+  return recordTemplateUse(
+    tx,
+    {
+      businessId,
+      templateId,
+      purpose: 'MESSAGE',
+      entityType: 'appointment',
+      entityId: appointmentId,
+      usedByUserId: actor.userId,
+    },
+    audit,
+  );
 }

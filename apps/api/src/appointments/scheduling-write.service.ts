@@ -1045,7 +1045,14 @@ export class SchedulingWriteService {
         );
         // Templates M03: the template's words go out only in a notice the client gets.
         if (body.changeTemplateId && changeMessage && notify && kept.length > 0) {
-          await recordAppointmentTemplate(tx, businessId, actor, body.changeTemplateId, current.id);
+          await recordAppointmentTemplate(
+            tx,
+            businessId,
+            actor,
+            body.changeTemplateId,
+            current.id,
+            this.audit,
+          );
         }
         return {
           record: await this.recordIn(tx, businessId, actor, id),

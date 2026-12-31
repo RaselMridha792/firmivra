@@ -612,14 +612,18 @@ export class MessagesService {
         },
       );
       if (body.templateId)
-        await recordTemplateUse(tx, {
-          businessId,
-          templateId: body.templateId,
-          purpose: 'MESSAGE',
-          entityType: 'message_thread',
-          entityId: thread.id,
-          usedByUserId: actor.userId,
-        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'message_thread',
+            entityId: thread.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
       const made = await this.firmDetail(
         tx,
         businessId,

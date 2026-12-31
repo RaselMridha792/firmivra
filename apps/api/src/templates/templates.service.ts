@@ -164,15 +164,19 @@ export class TemplatesService {
     use: { templateId: string; version: number; requestId: string; userId: string },
   ): Promise<void> {
     await this.inFirm(businessId, (tx) =>
-      recordTemplateUse(tx, {
-        businessId,
-        templateId: use.templateId,
-        version: use.version,
-        purpose: 'MESSAGE',
-        entityType: 'esign_request',
-        entityId: use.requestId,
-        usedByUserId: use.userId,
-      }),
+      recordTemplateUse(
+        tx,
+        {
+          businessId,
+          templateId: use.templateId,
+          version: use.version,
+          purpose: 'MESSAGE',
+          entityType: 'esign_request',
+          entityId: use.requestId,
+          usedByUserId: use.userId,
+        },
+        this.audit,
+      ),
     );
   }
 
