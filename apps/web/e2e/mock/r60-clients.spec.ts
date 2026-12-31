@@ -119,6 +119,11 @@ test('E6: closing Edit Details after a change asks Save, Discard or Keep Editing
 
   // Save Changes saves.
   await city.fill('Faketown');
+  // Clients Review 3 R03 (city): a city other than the ZIP's listed place is confirmed first.
+  await dialog
+    .getByTestId('zip-city-check')
+    .getByRole('button', { name: 'Keep Faketown' })
+    .click({ timeout: 30_000 });
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await ask.getByRole('button', { name: 'Save Changes' }).click();
   await expect(dialog).toBeHidden();

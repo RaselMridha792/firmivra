@@ -9,9 +9,13 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
+import { ZIP_DATA } from '@firmivra/types/zip-data';
 import {
   clearedFieldIssues,
+  parseZipBook,
   serviceIdsOf,
+  setZipBook,
+  zipCityCheck,
   zipStateCheck,
   type BulkClientsRequest,
   type ArchivePreview,
@@ -21,7 +25,6 @@ import {
   type ClientListRow,
   type ClientOverviewSummary,
   type ClientProfile,
-  type ClientProfileWarning,
   type ClientRecord,
   type ClientServiceRef,
   type ClientsSummary,
@@ -45,6 +48,7 @@ import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
 import { addressChanged } from '../communications/communications.common.js';
 import { reassignClientTasks } from '../workspaces/tasks.service.js';
 import { uuidv7 } from './client-ids.js';
+import { SERVICE_ACTIVITY } from './client-activity.js';
 import {
   changedFields,
   type DateOfBirthView,
@@ -517,17 +521,43 @@ async function syncComplianceFacts(
   });
 }
 
+// Clients Review 3 R03 (city, Dec 26): the ZIP, city and state list bundled in packages/types
+// (GeoNames, CC BY 4.0), loaded once; the checks below and the forms' share it.
+setZipBook(parseZipBook(ZIP_DATA));
+
 /**
- * Clients Review 2 §5 (ZIP validity on the server, P4-6): the saved US address's ZIP against its
- * state, by the forms' own prefix table (zipStateCheck in packages/types): a mismatch or an
- * unknown prefix is a warning on the ZIP's field, never a refusal. Null when there is nothing to
- * say, or no ZIP and state to compare. The city is not checked.
+ * Clients Review 3 R03 (ZIP validity on the server; P4-6 warned only): the US address as saved
+ * (the parts sent over what is stored) against the ZIP code list (zipStateCheck in
+ * packages/types). A ZIP of another state, one not in the list or a prefix no US ZIP code has
+ * (00000 among them), is 400 VALIDATION_FAILED on the ZIP's field, in the transaction, so nothing
+ * is saved. A city other than the ZIP's listed place is refused the same way on the city's field
+ * unless the request confirms it (`confirmCity`: one ZIP can have several accepted names). Kept
+ * as typed: leading zeros and ZIP+4 stay.
  */
-function addressWarnings(profile: ClientProfile, prefix: string): ClientProfileWarning[] | null {
-  const { country, postalCode, state } = profile.address;
-  if (country !== 'US' || !postalCode || !state) return null;
-  const warning = zipStateCheck(postalCode, state);
-  return warning ? [{ path: `${prefix}address.postalCode`, ...warning }] : null;
+async function refuseZip(
+  tx: TxClient,
+  businessId: string,
+  clientId: string,
+  prefix: string,
+  confirmCity: boolean,
+): Promise<void> {
+  const saved = await tx.clientProfile.findFirst({
+    where: { businessId, clientId },
+    select: { country: true, state: true, postalCode: true, city: true },
+  });
+  if (!saved?.postalCode || !saved.state || (saved.country ?? 'US') !== 'US') return;
+  const problem = zipStateCheck(saved.postalCode, saved.state);
+  const city = confirmCity
+    ? undefined
+    : zipCityCheck(saved.postalCode, saved.state, saved.city ?? '');
+  if (!problem && !city) return;
+  throw new BadRequestException({
+    code: 'VALIDATION_FAILED',
+    message: 'The request is not valid',
+    details: problem
+      ? [{ path: `${prefix}address.postalCode`, message: problem.message }]
+      : [{ path: `${prefix}address.city`, message: city?.message ?? '' }],
+  });
 }
 
 /**
@@ -891,8 +921,9 @@ export class ClientsService {
    * added, an entry on the client's Activity timeline (N8-05: an email or text sent with Add to
    * Client Timeline), and `clients.last_activity_at` (set on e-sign completion). Clients Review 2 (the owner:
    * every recorded client action counts): also the client's own audit rows (profile and contact
-   * edits, assignment, tags, status, archive and restore), never a view, list or export. In the
-   * firm's scope. With
+   * edits, assignment, tags, status, archive and restore), never a view, list or export. Clients
+   * Review 3 R16, so the directory never shows an older date than the client's Activity: the
+   * client's Bookkeeping Activity and each change to one of its services. In the firm's scope. With
    * `ids`, those clients only; with `between`, only the clients whose latest event is in it.
    */
   private async activity(
@@ -938,6 +969,24 @@ export class ClientsService {
             WHERE a.business_id = ${b}::uuid AND a.entity_type = 'client'
               AND a.entity_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
               AND a.action !~ '(viewed|listed|exported)$'
+          UNION ALL SELECT en.client_id, ba.created_at FROM bookkeeping_activity ba
+            JOIN engagements en ON en.business_id = ba.business_id AND en.id = ba.engagement_id
+            WHERE ba.business_id = ${b}::uuid
+              AND ba.details->>'noteId' IS NULL AND ba.details->>'documentId' IS NULL
+          UNION ALL SELECT en.client_id, a.created_at FROM audit_logs a
+            JOIN engagements en ON en.business_id = a.business_id AND en.id::text = a.entity_id
+            WHERE a.business_id = ${b}::uuid AND a.entity_type = 'engagement'
+              AND a.action = ANY(${Object.keys(SERVICE_ACTIVITY)}::text[])
+          UNION ALL SELECT en.client_id, i.sent_at FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            WHERE i.business_id = ${b}::uuid AND i.sent_at IS NOT NULL
+          UNION ALL SELECT en.client_id, s.submitted_at FROM intake_submissions s
+            JOIN intakes i ON i.business_id = s.business_id AND i.id = s.intake_id
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            WHERE s.business_id = ${b}::uuid AND s.submitted_at IS NOT NULL
+          UNION ALL SELECT en.client_id, i.completed_at FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            WHERE i.business_id = ${b}::uuid AND i.completed_at IS NOT NULL
         ) e
         ${only}
         GROUP BY e.client_id
@@ -1452,6 +1501,10 @@ export class ClientsService {
           ...secrets,
         } as Prisma.ClientProfileUncheckedCreateInput,
       });
+      if (body.profile?.address) {
+        const confirmed = body.profile.address.confirmCity === true;
+        await refuseZip(tx, businessId, client.id, 'profile.', confirmed);
+      }
       if (body.profile) {
         await syncComplianceFacts(tx, businessId, client.id, body.profile, actor.userId);
       }
@@ -1467,11 +1520,9 @@ export class ClientsService {
         ...(anyway ? { createdAnyway: anyway } : {}),
       },
     );
-    const record = await this.record(businessId, actor, created.row, {
+    return this.record(businessId, actor, created.row, {
       dateOfBirth: body.profile?.dateOfBirth ?? null,
     });
-    const warnings = body.profile?.address ? addressWarnings(record.profile, 'profile.') : null;
-    return warnings ? { ...record, profile: { ...record.profile, warnings } } : record;
   }
 
   async update(
@@ -1633,6 +1684,9 @@ export class ClientsService {
         } as Prisma.ClientProfileUncheckedCreateInput,
         update: data,
       });
+      if (body.address) {
+        await refuseZip(tx, businessId, current.id, '', body.address.confirmCity === true);
+      }
       await syncComplianceFacts(tx, businessId, current.id, body, actor.userId);
       for (const fieldKey of changedCustomFieldKeys) {
         await this.audit.logIn(
@@ -1652,12 +1706,8 @@ export class ClientsService {
     if (fields.length > 0) {
       await this.audit.log('client.profile_updated', { type: 'client', id }, { fields });
     }
-    const profile = (
-      await this.record(businessId, actor, updated.row, { dateOfBirth: body.dateOfBirth })
-    ).profile;
-    // P4-6: the address just saved, checked as the forms check it; a warning never blocks.
-    const warnings = body.address ? addressWarnings(profile, '') : null;
-    return warnings ? { ...profile, warnings } : profile;
+    return (await this.record(businessId, actor, updated.row, { dateOfBirth: body.dateOfBirth }))
+      .profile;
   }
 
   /**

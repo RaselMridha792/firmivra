@@ -108,7 +108,13 @@ export async function reminderAudience(
   };
 }
 
-/** One send's bell item for one login, with its email in the outbox. */
+/**
+ * The outbox statuses of an email the mail service took (Clients Review 3 R01): SENT becomes
+ * DELIVERED or BOUNCED when the provider's event arrives, often before it is read here.
+ */
+const TAKEN: readonly string[] = ['SENT', 'DELIVERED', 'BOUNCED'];
+
+/** One send's bell item for one login, with its email in the outbox (`taken`: it went out). */
 export async function reminderItem(
   database: Database,
   businessId: string,
@@ -125,5 +131,11 @@ export async function reminderItem(
       },
     },
   });
-  return row && { id: row.id, delivery: row.deliveries[0] ?? null };
+  const delivery = row?.deliveries[0];
+  return (
+    row && {
+      id: row.id,
+      delivery: delivery ? { ...delivery, taken: TAKEN.includes(delivery.status) } : null,
+    }
+  );
 }

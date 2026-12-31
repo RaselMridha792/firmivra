@@ -885,7 +885,7 @@ export function createClientSignUpsMock(
               ...(open.length ? [] : ['APPROVE']),
               'DECLINE',
               'KEEP_PENDING',
-              ...(resolvable ? ['NOT_A_MATCH', 'OVERRIDE_MATCH'] : []),
+              ...(resolvable ? ['NOT_A_MATCH', 'OVERRIDE_MATCH', 'APPROVE_SEPARATE'] : []),
             ]
           : delivery?.status === 'FAILED' && delivery.email === 'APPROVAL'
             ? ['RETRY_EMAIL']
@@ -914,6 +914,14 @@ export function createClientSignUpsMock(
                   ...(login && allows(checks, 'RESTORE_ACCESS') ? ['RESTORE_ACCESS'] : []),
                   ...(!login && !c.record.archived && allows(checks, 'LINK') ? ['LINK'] : []),
                 ],
+                // Clients Review 3 R23: Owner and Admin (the only roles here) see them in full.
+                existing: {
+                  email: c.record.email,
+                  phone: c.record.phone ?? null,
+                  contactEmail: null,
+                  contactPhone: null,
+                  masked: false,
+                },
               };
             })
           : [],
@@ -940,7 +948,7 @@ export function createClientSignUpsMock(
     approve: async (clientAccountId, body) => {
       await pause();
       allowed();
-      const { clientId, accountType, version, idempotencyKey } = parseInput(
+      const { clientId, accountType, separateReason, version, idempotencyKey } = parseInput(
         ApproveSignUpRequest,
         body,
       );
@@ -950,6 +958,16 @@ export function createClientSignUpsMock(
       current(row, version);
       if (row.classificationReview && !clientId && !accountType) {
         throw fail(409, error('CLASSIFICATION_REQUIRED', 'Confirm the account type to approve'));
+      }
+      // Clients Review 3 R02, as the API: the open phone matches become Not a Match, then approve.
+      if (separateReason) {
+        const open = holding(row);
+        if (open.some((c) => c.matchedOn.includes('email'))) throw fail(409, errors.duplicateEmail);
+        const phone = open.filter((c) => c.resolution === 'OPEN');
+        if (!phone.length) throw fail(409, error('NOT_A_CANDIDATE', 'Nothing to resolve'));
+        for (const c of phone)
+          resolutions.set(pair(row.clientAccountId, c.record.clientId), 'NOT_A_MATCH');
+        step(row.clientAccountId, 'NOT_A_MATCH', separateReason);
       }
       if (clientId) {
         const record = records.find((r) => r.clientId === clientId);

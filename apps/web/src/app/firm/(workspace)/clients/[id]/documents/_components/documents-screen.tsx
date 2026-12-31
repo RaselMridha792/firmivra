@@ -24,6 +24,13 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const cursor = cursors[cursors.length - 1];
   const categories = useApiQuery(['document-categories'], () => api.documents.categories());
+  const canUpload = !!role && roleCan(role, 'DOCUMENTS', 'CREATE');
+  // Clients Review 3 R09: every document belongs to a service, so Upload is checked first: with
+  // no open service it says so here, with the way to start one, before the upload page.
+  const openServices = useApiQuery(['engagements', clientId, 'ACTIVE'], () =>
+    api.engagements.listForClient(clientId, { status: 'ACTIVE' }),
+  );
+  const noService = canUpload && openServices.isSuccess && openServices.data.length === 0;
   // Keep all years available even when a filter returns no documents.
   const allDocuments = useApiQuery(['client-documents', clientId, '', '', undefined], () =>
     api.documents.list(clientId),
@@ -50,7 +57,17 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
             </Button>
             {/* Tax Returns Review 3 F10: Upload next to Request, for a role that may upload
                 (DOCUMENTS CREATE); a view-only role sees no Upload. */}
-            {role && roleCan(role, 'DOCUMENTS', 'CREATE') ? (
+            {noService ? (
+              <Button
+                variant="secondary"
+                disabled
+                aria-describedby="upload-needs-service"
+                data-testid="client-upload-document"
+              >
+                <UploadSimple aria-hidden className="size-4 shrink-0" />
+                Upload Document
+              </Button>
+            ) : canUpload ? (
               <OriginLink
                 href={`/documents/upload?clientId=${encodeURIComponent(clientId)}`}
                 className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border border-border bg-surface px-4 py-2 text-sm font-medium text-text transition-colors hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
@@ -63,6 +80,23 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
           </div>
         }
       />
+      {noService ? (
+        <p
+          id="upload-needs-service"
+          role="status"
+          data-testid="upload-needs-service"
+          className="rounded-control bg-warning-soft px-4 py-3 text-sm text-heading"
+        >
+          No open service, so nothing can be uploaded yet: every document belongs to a service.{' '}
+          <Link
+            href={`/clients/${encodeURIComponent(clientId)}/services`}
+            className="font-medium text-action underline"
+          >
+            Enroll in a service
+          </Link>{' '}
+          first, then upload.
+        </p>
+      ) : null}
       {/* N8-37: the open requests come first. */}
       <RequestList clientId={clientId} />
       <PageState query={categories}>

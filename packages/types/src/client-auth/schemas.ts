@@ -538,6 +538,22 @@ export const SignUpChecks = z.object({
 });
 export type SignUpChecks = z.infer<typeof SignUpChecks>;
 
+/**
+ * Clients Review 3 R23: the existing record's values beside the request's, for the side-by-side
+ * comparison. Owner and Admin see them in full; Staff only for a client assigned to them, with the
+ * email and phone partly hidden by the server. Never an SSN, EIN or date of birth.
+ */
+export const SignUpExistingValues = z.object({
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  /** A Business client's contact person's email or phone, only when that is what matched. */
+  contactEmail: z.string().nullable(),
+  contactPhone: z.string().nullable(),
+  /** The email and phone are partly hidden for the signed-in person's role. */
+  masked: z.boolean(),
+});
+export type SignUpExistingValues = z.infer<typeof SignUpExistingValues>;
+
 /** One of the firm's records a waiting request may belong to, and what may be done with it. */
 export const SignUpCandidate = SignUpClientRef.extend({
   /** Client Portal Review 3 R04: contact_* is a Business client's contact person (responsible party). */
@@ -550,13 +566,18 @@ export const SignUpCandidate = SignUpClientRef.extend({
   checks: SignUpChecks.nullable(),
   /** Checked on the server: what the newest checks allow with this record now. */
   actions: z.array(z.enum(['RESTORE_ACCESS', 'LINK'])),
+  /**
+   * R23: the record's own values, or null for a record the signed-in person may not open (then
+   * only the name, Client ID and which fields matched).
+   */
+  existing: SignUpExistingValues.nullable().default(null),
 });
 export type SignUpCandidate = z.infer<typeof SignUpCandidate>;
 
 /**
  * GET /client-sign-ups/{clientAccountId}: the request, its history (oldest first) and, while it
- * waits, the firm's client records it may belong to: the least needed to compare (name, Client
- * ID, which fields matched; never their values). Audited.
+ * waits, the firm's client records it may belong to: name, Client ID, which fields matched and
+ * (R23) the record's email and phone for a person who may open that record. Audited.
  */
 /**
  * Q44 D2.13: the newest delivery of the email a decision sends, when one was recorded
@@ -595,11 +616,20 @@ export const ClientSignUpDetail = ClientSignUp.extend({
   /**
    * What may be done now, checked on the server: a waiting request may be declined or kept
    * pending; approved as a new client only once no candidate holds it back; Not a Match and (R04)
-   * Override Match only for phone and business contact matches (an email match never). Empty once
-   * decided.
+   * Override Match only for phone and business contact matches (an email match never). Clients
+   * Review 3 R02: Approve as Separate Account (Not a Match and Approve in one step) whenever Not a
+   * Match is allowed. Empty once decided.
    */
   allowedActions: z.array(
-    z.enum(['APPROVE', 'DECLINE', 'KEEP_PENDING', 'NOT_A_MATCH', 'OVERRIDE_MATCH', 'RETRY_EMAIL']),
+    z.enum([
+      'APPROVE',
+      'APPROVE_SEPARATE',
+      'DECLINE',
+      'KEEP_PENDING',
+      'NOT_A_MATCH',
+      'OVERRIDE_MATCH',
+      'RETRY_EMAIL',
+    ]),
   ),
 });
 export type ClientSignUpDetail = z.infer<typeof ClientSignUpDetail>;
@@ -658,11 +688,23 @@ export type UpdateClientSignUpSettingsRequest = z.input<typeof UpdateClientSignU
  * sign-up's own type is used. A sign-up in `classificationReview` needs it: 409
  * CLASSIFICATION_REQUIRED. An existing record keeps its own type, so `clientId` never needs it.
  */
-export const ApproveSignUpRequest = z.strictObject({
-  clientId: z.uuid().optional(),
-  accountType: AccountType.optional(),
-  ...SignUpWrite,
-});
+export const ApproveSignUpRequest = z
+  .strictObject({
+    clientId: z.uuid().optional(),
+    accountType: AccountType.optional(),
+    /**
+     * Clients Review 3 R02, Approve as Separate Account: why the open phone or business-contact
+     * matches are not this person. In one step they are marked Not a Match (who, when, this reason)
+     * and a new client is created; nothing is merged. An email match still refuses (409
+     * DUPLICATE_EMAIL), and with no open match it is 409 NOT_A_CANDIDATE. Not with `clientId`.
+     */
+    separateReason: text(300, 'many', 'Say why this is a different person').optional(),
+    ...SignUpWrite,
+  })
+  .refine((b) => !(b.clientId && b.separateReason), {
+    message: 'Link a record or approve as a separate account, not both',
+    path: ['separateReason'],
+  });
 export type ApproveSignUpRequest = z.input<typeof ApproveSignUpRequest>;
 
 /** The client can use the portal. */

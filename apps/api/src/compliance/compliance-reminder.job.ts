@@ -262,7 +262,7 @@ export class ComplianceReminderJob implements OnApplicationBootstrap, OnModuleDe
     }
     const outcomes: Outcome[] = [{ channel: 'IN_APP', status: 'SENT', errorCode: null }];
     const delivery = item.delivery?.status;
-    if (delivery === 'SENT') {
+    if (item.delivery?.taken) {
       outcomes.push({ channel: 'EMAIL', status: 'SENT', errorCode: null });
     } else if (delivery === 'FAILED' || delivery === 'SKIPPED') {
       const errorCode = delivery === 'SKIPPED' ? 'SKIPPED' : 'NOT_DELIVERED';

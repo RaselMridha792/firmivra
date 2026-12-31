@@ -403,6 +403,43 @@ describe('the scheduled compliance reminders', () => {
     ]);
   });
 
+  it('record the retried email as sent when the provider already confirmed or returned it', async () => {
+    // Clients Review 3 R01: SES's event can move the email past SENT before the next run reads it.
+    for (const event of [
+      { status: 'DELIVERED' as const, deliveredAt: new Date() },
+      { status: 'BOUNCED' as const, bouncedAt: new Date(), lastError: 'BOUNCE_PERMANENT' },
+    ]) {
+      const d = await mk();
+      delivery.failing = true;
+      await runAt('2031-05-13');
+      delivery.failing = false;
+      await app.get(ReminderJobs).run('email-retries', {
+        now: new Date(Date.now() + 60 * 60_000),
+        businessIds: [ids.firmA],
+      });
+      const { count } = await app
+        .get<Database>(DATABASE)
+        .forBusiness(ids.firmA)
+        .notificationDelivery.updateMany({
+          where: {
+            businessId: ids.firmA,
+            channel: 'EMAIL',
+            status: 'SENT',
+            notification: { entityId: d.id },
+          },
+          data: event,
+        });
+      expect(count).toBe(1);
+      await runAt('2031-05-13');
+      expect((await sends(d.id)).map((r) => [r.channel, r.status])).toEqual([
+        ['IN_APP', 'SENT'],
+        ['EMAIL', 'FAILED'],
+        ['EMAIL', 'SENT'],
+      ]);
+      expect(mailed(d)).toHaveLength(1);
+    }
+  });
+
   it('say that a text was not sent, and still write the bell item', async () => {
     const d = await mk({ reminders: [{ daysBefore: 7, inApp: false, channels: ['SMS'] }] });
     await runAt('2031-05-13');

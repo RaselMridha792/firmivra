@@ -843,6 +843,12 @@ export interface NotifyMessage<T extends NotifyTemplate = NotifyTemplate> {
    * (scanned CLEAN, within the size limit); an SMS template refuses any.
    */
   attachments?: readonly NotifyAttachment[];
+  /**
+   * Clients Review 3 R01: the outbox row (notification_deliveries) this email is for. An email of
+   * a firm (businessId set) then carries the firm's and the row's ids as provider tags, so the
+   * provider's delivered and bounced events find their row (email-events/). Ids only.
+   */
+  deliveryId?: string;
 }
 
 /** One email attachment: its bytes, with the name and type the recipient sees. */
@@ -855,7 +861,16 @@ export interface NotifyAttachment {
 /** What a send that reached a provider can tell: the provider's own message id (email only). */
 export interface SendResult {
   providerMessageId: string | null;
+  /**
+   * Clients Review 3 R01: nothing went out, and why: the recipient turned this category off on
+   * this channel (PREFERENCE_OFF), or the email was only written to the log (LOG_ONLY,
+   * EMAIL_MODE=log). Absent when the provider took the message.
+   */
+  skipped?: SendSkip;
 }
+
+/** Why a send sent nothing (R01): a code only, never an address. */
+export type SendSkip = 'PREFERENCE_OFF' | 'LOG_ONLY';
 
 export interface NotifyService {
   /** False when the firm has no SMS provider (a log-only stand-in). */
