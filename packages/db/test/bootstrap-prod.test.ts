@@ -105,6 +105,48 @@ describe('the task settings', () => {
 });
 
 describe('bootstrapProd', () => {
+  it('SUPER_ADMIN_ONLY=yes makes the first Super Admin and no firm; a second person is refused', async () => {
+    const alone = { OWNER_SUB: undefined, FIRM_LEGAL_NAME: undefined, SUPER_ADMIN_ONLY: 'yes' };
+    expect(() => parseProdBootstrapEnv(env({ SUPER_ADMIN_ONLY: 'yes' }))).toThrow(
+      /leave the firm settings out/,
+    );
+    expect(() => parseProdBootstrapEnv(env({ ...alone, ADD_SUPER_ADMIN: 'yes' }))).toThrow(
+      /not both/,
+    );
+    const quiet: LookupProdUser = async (_pool, sub) => cognito[sub] ?? {};
+    const only = createPrismaClient(
+      (await prepareTestDatabase('prod_bootstrap_only')).owner,
+      TEST_CLIENT_OPTIONS,
+    );
+    try {
+      const input = parseProdBootstrapEnv(env(alone));
+      const made = await bootstrapProd(only, input, quiet);
+      expect(made).toEqual({ superAdmin: { userId: made.superAdmin.userId, created: true } });
+      const now = () =>
+        runInScope(only, { kind: 'platform' }, async (tx) => ({
+          users: await tx.user.count(),
+          admins: await tx.platformAdmin.count(),
+          members: await tx.platformMember.count(),
+          businesses: await tx.business.count(),
+          audit: await tx.auditLog.count(),
+        }));
+      const first = await now();
+      expect(first).toMatchObject({ users: 1, admins: 1, members: 1, businesses: 0 });
+      // The same input again changes nothing; another person is refused.
+      expect((await bootstrapProd(only, input, quiet)).superAdmin.created).toBe(false);
+      await expect(
+        bootstrapProd(
+          only,
+          parseProdBootstrapEnv(env({ ...alone, SUPER_ADMIN_SUB: secondAdminSub })),
+          quiet,
+        ),
+      ).rejects.toThrow(/A Super Admin already exists/);
+      expect(await now()).toEqual(first);
+    } finally {
+      await only.$disconnect();
+    }
+  }, 300_000);
+
   it('makes the Super Admin (CEO-mapped) and LVP with its Owner, with audit rows', async () => {
     const result = await bootstrapProd(owner, parseProdBootstrapEnv(env()), lookup);
     expect(result.superAdmin.created).toBe(true);
