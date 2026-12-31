@@ -144,8 +144,14 @@ export function StructurePanel({
       <h2 className="mb-1 flex items-center gap-2 font-display text-lg font-bold text-heading">
         Structure <TemplateHelp area="structure" />
       </h2>
-      {kind === 'ENGAGEMENT_AGREEMENT' && templateId ? (
-        <EsignLinkPanel templateId={templateId} disabled={disabled} />
+      {kind === 'ENGAGEMENT_AGREEMENT' ? (
+        templateId ? (
+          <EsignLinkPanel templateId={templateId} disabled={disabled} />
+        ) : (
+          <p className="text-sm text-muted" data-testid="esign-link-save-first">
+            Save this agreement first, then choose the Firm Sign template it opens.
+          </p>
+        )
       ) : value.type === 'link' && LINKED[kind] ? (
         <LinkedPicker
           kind={LINKED[kind]}

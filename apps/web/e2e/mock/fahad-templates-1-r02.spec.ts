@@ -41,3 +41,12 @@ test('R3-R02: the editor Structure panel edits the Firm Sign link and field mapp
   await panel.getByRole('button', { name: 'Save Firm Sign link' }).click();
   await expect(panel.getByLabel('Mapping source 2')).toHaveValue('Client Email');
 });
+
+test('R3-R02: a new agreement says to save it before choosing its Firm Sign template', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new?kind=ENGAGEMENT_AGREEMENT`);
+  await expect(page.getByTestId('esign-link-save-first')).toContainText(
+    'Save this agreement first',
+  );
+});

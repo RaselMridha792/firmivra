@@ -134,6 +134,9 @@ export class TemplateLinksService {
         const b = body as z.output<typeof CreateEsignLinkBody>;
         await this.exists(tx, businessId, 'messageTemplate', b.templateId);
         await this.exists(tx, businessId, 'esignTemplate', b.esignTemplateId);
+        // R3-R02: an agreement opens one Firm Sign template, so saving replaces its link: a new
+        // choice or mapping takes effect, and removing it brings no older one back.
+        await tx.esignTemplateLink.deleteMany({ where: { businessId, templateId: b.templateId } });
         return tx.esignTemplateLink.create({
           data: { businessId, ...b },
           select: { id: true },
