@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { DATABASE } from '../database/database.module.js';
 import { BeginOnlineService } from './begin-online.service.js';
 
@@ -76,7 +77,7 @@ export class BeginOnlineSweep implements OnApplicationBootstrap, OnModuleDestroy
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {

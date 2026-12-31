@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
 import { CrmJourneySteps } from '@firmivra/types';
+import { inJobSlot } from '../common/job-slots.js';
 import { contactValues, errorCodeOf, fillMergeFields } from '../admin-communications/comm.rules.js';
 import { DATABASE } from '../database/database.module.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
@@ -89,7 +90,7 @@ export class CrmNurtureSender implements OnApplicationBootstrap, OnModuleDestroy
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {
