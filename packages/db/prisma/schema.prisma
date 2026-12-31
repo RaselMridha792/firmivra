@@ -1510,6 +1510,7 @@ model ClientAccount {
   authorizedPaymentMethods ClientPaymentMethod[]
   portalActivity           ClientPortalActivity[]
   complianceReminders      ComplianceReminderSend[]
+  agreementAcknowledgments AgreementAcknowledgment[]
 
   documentShares DocumentShare[]
 
@@ -3366,21 +3367,22 @@ model Client {
   messagePreference              ClientMessagePreference?
 
   // R39
-  segmentMembers        CommunicationSegmentMember[]
-  commConsents          CommunicationConsent[]
-  commAudience          CommunicationAudienceEntry[]
-  commRecipients        CommunicationRecipient[]
-  payrollClients        PayrollClient[]
-  advisoryRecords       AdvisoryClient[]
-  updatedBy             Membership?                  @relation("ClientUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
-  tags                  ClientTag[]
+  segmentMembers           CommunicationSegmentMember[]
+  commConsents             CommunicationConsent[]
+  commAudience             CommunicationAudienceEntry[]
+  commRecipients           CommunicationRecipient[]
+  payrollClients           PayrollClient[]
+  advisoryRecords          AdvisoryClient[]
+  updatedBy                Membership?                  @relation("ClientUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
+  tags                     ClientTag[]
+  agreementAcknowledgments AgreementAcknowledgment[]
   /// Clients Review 2 (G9): the profiles linked to this one, from either side.
-  linksFrom             ClientLink[]                 @relation("ClientLinkFrom")
-  linksTo               ClientLink[]                 @relation("ClientLinkTo")
-  statusHistory         ClientStatusHistory[]
+  linksFrom                ClientLink[]                 @relation("ClientLinkFrom")
+  linksTo                  ClientLink[]                 @relation("ClientLinkTo")
+  statusHistory            ClientStatusHistory[]
   /// R0 stage C2: compliance facts and sales tax registrations.
-  complianceFacts       ClientComplianceFacts?       @relation("ClientComplianceFacts")
-  salesTaxRegistrations ClientSalesTaxRegistration[] @relation("ClientSalesTaxRegistrations")
+  complianceFacts          ClientComplianceFacts?       @relation("ClientComplianceFacts")
+  salesTaxRegistrations    ClientSalesTaxRegistration[] @relation("ClientSalesTaxRegistrations")
 
   // R1 (Oct 21): secure links sent to this client.
   documentLinks         DocumentLink[]
@@ -3620,7 +3622,7 @@ model Service {
   // R55's D4 (Oct 25): Dashboard cards that count this service.
   dashboardCards DashboardCardTemplate[]
 
-  bookkeepingTerms BookkeepingTerms[]    @relation("BookkeepingTermsCatalogService")
+  bookkeepingTerms BookkeepingTerms[]          @relation("BookkeepingTermsCatalogService")
   templateLinks    ServiceTemplateLink[]
   /// Compliance Review 3 (D01): the clients' schedules for this service, and the firm's default.
   clientSchedules  ClientServiceSchedule[]
@@ -5620,14 +5622,50 @@ model FirmAgreementVersion {
   publishedByUserId String    @map("published_by_user_id") @db.Uuid
   publishedAt       DateTime  @default(now()) @map("published_at") @db.Timestamptz(3)
 
-  agreement   FirmAgreement              @relation(fields: [businessId, agreementId], references: [businessId, id], onDelete: Restrict)
-  pdfFile     FirmAgreementFile?         @relation(fields: [businessId, pdfFileId, pdfSha256], references: [businessId, id, sha256], onDelete: Restrict)
-  publishedBy Membership                 @relation(fields: [businessId, publishedByUserId], references: [businessId, userId], onDelete: Restrict)
-  signatures  IntakeSignatureAgreement[]
+  agreement             FirmAgreement              @relation(fields: [businessId, agreementId], references: [businessId, id], onDelete: Restrict)
+  pdfFile               FirmAgreementFile?         @relation(fields: [businessId, pdfFileId, pdfSha256], references: [businessId, id, sha256], onDelete: Restrict)
+  publishedBy           Membership                 @relation(fields: [businessId, publishedByUserId], references: [businessId, userId], onDelete: Restrict)
+  signatures            IntakeSignatureAgreement[]
+  /// Bookkeeping Review 3 (Flow-N6): the client logins that acknowledged this exact version.
+  clientAcknowledgments AgreementAcknowledgment[]
+  /// Bookkeeping Review 3 (Flow-N6): announcements that ask the client to acknowledge it.
+  communications        Communication[]
 
   @@unique([businessId, agreementId, version])
   @@unique([businessId, id])
   @@map("firm_agreement_versions")
+}
+
+/// Bookkeeping Review 3 (Flow-N6): a client login's acknowledgment of one agreement version, made
+/// in the portal. Insert-only, RLS by firm. The database sets acknowledged_at, and refuses hashes
+/// that differ from the version's, an archived agreement, a login of another client, or a
+/// required acknowledgment left unticked. One per login and version.
+model AgreementAcknowledgment {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  businessId         String   @map("business_id") @db.Uuid
+  agreementVersionId String   @map("agreement_version_id") @db.Uuid
+  clientId           String   @map("client_id") @db.Uuid
+  clientAccountId    String   @map("client_account_id") @db.Uuid
+  /// The announcement it was opened from, if any.
+  communicationId    String?  @map("communication_id") @db.Uuid
+  printedName        String   @map("printed_name")
+  /// Each acknowledgment shown: [{ key, label, text, required, checked }]; every required one checked.
+  acknowledgments    Json     @default("[]")
+  bodySha256         String   @map("body_sha256")
+  pdfSha256          String?  @map("pdf_sha256")
+  acknowledgedAt     DateTime @default(now()) @map("acknowledged_at") @db.Timestamptz(3)
+  ip                 String?  @db.Inet
+  userAgent          String?  @map("user_agent")
+
+  agreementVersion FirmAgreementVersion @relation(fields: [businessId, agreementVersionId], references: [businessId, id], onDelete: Restrict)
+  client           Client               @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  clientAccount    ClientAccount        @relation(fields: [businessId, clientAccountId], references: [businessId, id], onDelete: Restrict)
+  communication    Communication?       @relation(fields: [businessId, communicationId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, agreementVersionId, clientAccountId])
+  @@unique([businessId, id])
+  @@index([businessId, clientId])
+  @@map("agreement_acknowledgments")
 }
 
 /// The signature evidence for one submitted intake version (Begin Online lead or portal client).
@@ -8452,18 +8490,23 @@ model Communication {
   publishStartsAt       DateTime?                @map("publish_starts_at") @db.Timestamptz(3)
   publishEndsAt         DateTime?                @map("publish_ends_at") @db.Timestamptz(3)
   visibility            String?
+  /// Bookkeeping Review 3 (Flow-N6): an announcement can point to one agreement version for the
+  /// client to review and acknowledge in the portal (that exact version, never a newer one).
+  agreementVersionId    String?                  @map("agreement_version_id") @db.Uuid
   createdByUserId       String                   @map("created_by_user_id") @db.Uuid
   updatedByUserId       String?                  @map("updated_by_user_id") @db.Uuid
   createdAt             DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  template   MessageTemplate?             @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
-  connection IntegrationConnection?       @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
-  source     Communication?               @relation("CommunicationSource", fields: [businessId, sourceCommunicationId], references: [businessId, id], onDelete: Restrict)
-  derived    Communication[]              @relation("CommunicationSource")
-  audience   CommunicationAudienceEntry[]
-  recipients CommunicationRecipient[]
-  events     CommunicationEvent[]
+  template                 MessageTemplate?             @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+  connection               IntegrationConnection?       @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  source                   Communication?               @relation("CommunicationSource", fields: [businessId, sourceCommunicationId], references: [businessId, id], onDelete: Restrict)
+  derived                  Communication[]              @relation("CommunicationSource")
+  audience                 CommunicationAudienceEntry[]
+  recipients               CommunicationRecipient[]
+  events                   CommunicationEvent[]
+  agreementVersion         FirmAgreementVersion?        @relation(fields: [businessId, agreementVersionId], references: [businessId, id], onDelete: Restrict)
+  agreementAcknowledgments AgreementAcknowledgment[]
 
   @@unique([businessId, id])
   @@unique([businessId, idempotencyKey])
@@ -11138,7 +11181,7 @@ model ComplianceDeadlineReminder {
   lastFiredFor DateTime?         @map("last_fired_for") @db.Date
   createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  deadline ComplianceDeadline @relation(fields: [businessId, deadlineId], references: [businessId, id], onDelete: Cascade)
+  deadline ComplianceDeadline       @relation(fields: [businessId, deadlineId], references: [businessId, id], onDelete: Cascade)
   sends    ComplianceReminderSend[]
 
   @@unique([businessId, deadlineId, daysBefore])
