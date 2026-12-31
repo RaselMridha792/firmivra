@@ -120,7 +120,7 @@ export class AutomationExplainService {
               'SKIPPED',
               last.errorCode === 'DUPLICATE_WINDOW'
                 ? `It was skipped on ${at}: the rule already acted on this record inside its duplicate window, so it doesn't act twice.`
-                : `It was skipped on ${at}${last.message ? `: ${last.message}` : ''}.`,
+                : `It was skipped on ${at}${last.message ? `: ${last.message.replace(/\.$/, '')}` : ''}.`,
               { runId: last.id },
             );
           default:

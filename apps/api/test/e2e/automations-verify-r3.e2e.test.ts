@@ -646,6 +646,7 @@ describe('R11 missed-run recovery', () => {
       expect((await runDetail(missed.id)).error?.message).toContain('before the rule was resumed');
       const why = ok(await call('get', `/rules/${live.id}/explain?clientId=${during}`, ownerA));
       expect(why).toMatchObject({ outcome: 'SKIPPED' });
+      expect((why as { message: string }).message).toMatch(/did not act on it\.$/);
     } finally {
       ok(await pause(live.id));
     }
