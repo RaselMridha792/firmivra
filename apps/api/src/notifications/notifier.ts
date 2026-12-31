@@ -937,7 +937,12 @@ const packageOrderCopy = (
 });
 
 /** The provider id of the attempt being made, handed from the send back to its outbox row. */
-const attemptSink = new AsyncLocalStorage<{ providerMessageId?: string }>();
+const attemptSink = new AsyncLocalStorage<{
+  /** R01: the outbox row being sent, so its email carries the row's id as a provider tag. */
+  deliveryId?: string;
+  providerMessageId?: string;
+  skipped?: string;
+}>();
 
 /**
  * The helper other features call (R6 step 7): `notifier.notify({ businessId, event, recordId })`
@@ -1358,7 +1363,9 @@ export class Notifier {
         data: { attempts: attempts + 1 },
       });
       if (claimed.count !== 1) return 'busy';
-      const sink: { providerMessageId?: string } = {};
+      const sink: { deliveryId?: string; providerMessageId?: string; skipped?: string } = {
+        deliveryId,
+      };
       const error = await attemptSink.run(sink, send);
       const status = error === null ? 'SENT' : error === 'skip' ? 'SKIPPED' : 'FAILED';
       // Only while this claim is the latest: a later claim's outcome is never overwritten.
@@ -1371,7 +1378,9 @@ export class Notifier {
           ...(status === 'SENT' && sink.providerMessageId
             ? { providerMessageId: sink.providerMessageId }
             : {}),
-          lastError: status === 'FAILED' ? error : null,
+          // R01: a skip keeps its code (PREFERENCE_OFF, LOG_ONLY), so the result can say why.
+          lastError:
+            status === 'FAILED' ? error : status === 'SKIPPED' ? (sink.skipped ?? null) : null,
         },
       });
       return status === 'SENT' ? 'sent' : status === 'SKIPPED' ? 'skipped' : 'failed';
@@ -1620,14 +1629,22 @@ export class Notifier {
                                       // A1: only the appointment's own client confirms it.
                                       ...(recipient.attendee ? { confirmAsk: false } : {}),
                                     };
+      const store = attemptSink.getStore();
       const sent = await this.sender.send({
         template,
         to: recipient.email!,
         businessId,
         recipient: { userId: recipient.userId },
         data,
+        // R01: the outbox row this attempt is for (none for the actor's own copy).
+        ...(notificationId && store?.deliveryId ? { deliveryId: store.deliveryId } : {}),
       } as NotifyMessage);
-      const store = attemptSink.getStore();
+      // R01: nothing went out (turned off, or log only): SKIPPED with its code, never SENT, and
+      // a secure link made for this email is not kept, so the older one still opens the form.
+      if (sent?.skipped) {
+        if (store) store.skipped = sent.skipped;
+        return 'skip';
+      }
       if (store && sent && sent.providerMessageId) store.providerMessageId = sent.providerMessageId;
       // The email went: its link replaces the older one (a failed send left that one working).
       if (secure) {

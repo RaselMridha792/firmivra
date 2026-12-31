@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import type { DocumentAccess, DocumentShare } from '@firmivra/types';
+import type { DocumentAccess, DocumentShare, ShareEmailResult } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
@@ -31,6 +32,20 @@ type ShareRow = Prisma.DocumentShareGetPayload<{ select: typeof shareSelect }>;
 
 const exists = () => conflict('SHARE_EXISTS', 'This person already has access: change it instead');
 
+// Clients Review 3 R13: why a share email went nowhere, in the member's words (as Intake's Resend).
+const NO_MAIN_LOGIN =
+  'No email was sent: this client has no active main portal login. Invite them to the portal first.';
+const NOT_WRITTEN =
+  'No email was sent: the portal notice could not be written (a problem on our side). Try again in a moment.';
+const RETRYING =
+  'The mail service has not accepted the email yet. It is tried again automatically for about 25 minutes; the portal notice is already there.';
+const EMAIL_OFF =
+  'No email was sent: the client turned off these emails in their portal settings. The portal notice is there.';
+const EMAIL_LOG_ONLY =
+  'No email was sent: email is not switched on for this site yet (it is only written to the log). The portal notice is there.';
+const NO_EMAIL_ADDRESS =
+  'No email was sent: the client portal login has no email address. The portal notice is there.';
+
 /**
  * Frame 5, Share Document / Manage Access (R55): grants to the document's own client's portal
  * logins (never for an INTERNAL document) or to members, with download, upload (a new version,
@@ -60,6 +75,9 @@ export class DocumentSharesService {
         versionNo: true,
         direction: true,
         trashedAt: true,
+        archivedAt: true,
+        supersededAt: true,
+        scanStatus: true,
         uploadedByUserId: true,
       },
     });
@@ -99,7 +117,7 @@ export class DocumentSharesService {
     const businessId = tenant.businessId;
     return this.inFirm(tenant, async (tx) => {
       const doc = await this.document(tx, tenant, userId, id);
-      const [shares, logins, client] = await Promise.all([
+      const [shares, logins, client, granted] = await Promise.all([
         tx.documentShare.findMany({
           where: { businessId, documentId: id, revokedAt: null },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -122,7 +140,14 @@ export class DocumentSharesService {
             assignedMember: { select: { status: true, user: { select: { name: true } } } },
           },
         }),
+        // R20: a login with any grant on the firm's file (live, revoked or ended): the grant
+        // decides its access, so it is not listed as seeing the file without one.
+        tx.documentShare.findMany({
+          where: { businessId, documentId: id, clientAccountId: { not: null } },
+          select: { clientAccountId: true },
+        }),
       ]);
+      const hasGrant = new Set(granted.map((g) => g.clientAccountId));
       // R08: access that needs no grant, as the portal and the firm's own rules give it.
       const inherited: DocumentAccess['inherited'] = [
         { name: 'Owners and Admins', reason: 'Their role sees every client file' },
@@ -132,6 +157,7 @@ export class DocumentSharesService {
         inherited.push({ name: assigned.user.name, reason: 'Assigned to this client' });
       if (doc.direction !== 'INTERNAL') {
         for (const l of logins) {
+          if (doc.direction === 'FIRM_TO_CLIENT' && hasGrant.has(l.id)) continue;
           if (l.portalRole === 'PRIMARY' || l.portalRole === 'SPOUSE') {
             inherited.push({
               name: l.user.name,
@@ -301,6 +327,131 @@ export class DocumentSharesService {
       );
       return this.toShare(row, await memberNames(tx, businessId, [row.grantedByUserId]));
     });
+  }
+
+  /**
+   * POST .../shares/{shareId}/resend (Clients Review 3 R13): the share email again for a client's
+   * live grant, without changing the grant or the file. It goes as the first one did (the
+   * `document.shared` notice: a portal notice and its email, to the client's ACTIVE PRIMARY
+   * login), and the answer says what became of it, read back from that notice's outbox row.
+   * Audited with the status and its code only (no address).
+   */
+  async resend(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    shareId: string,
+  ): Promise<ShareEmailResult> {
+    const businessId = tenant.businessId;
+    const to = await this.inFirm(tenant, async (tx) => {
+      const doc = await this.document(tx, tenant, userId, id);
+      const s = await tx.documentShare.findFirst({
+        where: { businessId, id: shareId, documentId: id },
+        select: { recipientKind: true, revokedAt: true, expiresAt: true },
+      });
+      if (!s) throw notFound();
+      if (s.revokedAt) {
+        throw conflict('INVALID_STATUS', 'This access was revoked: share again instead');
+      }
+      if (s.expiresAt && s.expiresAt.getTime() <= Date.now()) {
+        throw conflict('INVALID_STATUS', 'This access has expired: change its expiry first');
+      }
+      if (s.recipientKind !== 'CLIENT') {
+        throw conflict('INVALID_STATUS', "Only a client's access has a share email");
+      }
+      if (doc.trashedAt || doc.archivedAt || doc.supersededAt) {
+        throw conflict('INVALID_STATUS', 'This file is no longer shown to the client');
+      }
+      if (doc.direction === 'INTERNAL') {
+        throw conflict('INTERNAL_DOCUMENT', 'An internal document is never shared with the client');
+      }
+      if (doc.scanStatus !== 'CLEAN') {
+        throw conflict(
+          'FILE_NOT_READY',
+          'The file is still being checked or was blocked: send the email once it is ready',
+        );
+      }
+      return tx.clientAccount.findFirst({
+        where: { businessId, clientId: doc.clientId, status: 'ACTIVE', portalRole: 'PRIMARY' },
+        select: { email: true },
+      });
+    });
+    const eventKey = `share-resend:${shareId}:${randomUUID()}`;
+    let outcome: Omit<ShareEmailResult, 'shareId' | 'to' | 'at'> & { code: string };
+    if (!to) {
+      outcome = { status: 'FAILED', code: 'NO_PORTAL_LOGIN', reason: NO_MAIN_LOGIN };
+    } else {
+      let failed: boolean;
+      try {
+        failed = Boolean(
+          (
+            await this.notifier.notify({
+              businessId,
+              event: 'document.shared',
+              recordId: id,
+              actorUserId: userId,
+              eventKey,
+              channels: { inApp: true, email: true, sms: false },
+            })
+          ).failed,
+        );
+      } catch (error) {
+        this.logger.warn(`document.shared resend for document ${id} failed (${errorName(error)})`);
+        failed = true;
+      }
+      outcome = await this.resendOutcome(businessId, id, eventKey, failed);
+    }
+    await this.audit.log(
+      'document.share_resent',
+      { type: 'document', id },
+      // R01: the key finds this email's delivered or bounced event for the access history.
+      { shareId, status: outcome.status, code: outcome.code, ...(to ? { eventKey } : {}) },
+    );
+    return {
+      shareId,
+      status: outcome.status,
+      to: to?.email ?? null,
+      reason: outcome.reason,
+      at: new Date().toISOString(),
+    };
+  }
+
+  /** What became of one resend (`eventKey`): its portal notice and that notice's email row. */
+  private async resendOutcome(
+    businessId: string,
+    id: string,
+    eventKey: string,
+    failed: boolean,
+  ): Promise<Omit<ShareEmailResult, 'shareId' | 'to' | 'at'> & { code: string }> {
+    const db = this.database.forBusiness(businessId);
+    const notices = await db.notification.findMany({
+      where: { businessId, entityId: id, eventKey },
+      select: { id: true },
+    });
+    if (notices.length === 0) {
+      return failed
+        ? { status: 'FAILED', code: 'WRITE_FAILED', reason: NOT_WRITTEN }
+        : { status: 'FAILED', code: 'NO_PORTAL_LOGIN', reason: NO_MAIN_LOGIN };
+    }
+    const email = await db.notificationDelivery.findFirst({
+      where: { businessId, channel: 'EMAIL', notificationId: { in: notices.map((n) => n.id) } },
+      orderBy: { createdAt: 'desc' },
+      select: { status: true, lastError: true },
+    });
+    // R01: DELIVERED and BOUNCED come later from the provider's events; the email was accepted.
+    if (email?.status === 'SENT' || email?.status === 'DELIVERED' || email?.status === 'BOUNCED') {
+      return { status: 'SENT', code: 'SENT', reason: null };
+    }
+    if (email?.status === 'QUEUED' || email?.status === 'FAILED') {
+      return { status: 'RETRYING', code: 'EMAIL_RETRYING', reason: RETRYING };
+    }
+    if (email?.status === 'SKIPPED' && email.lastError === 'PREFERENCE_OFF') {
+      return { status: 'SKIPPED', code: 'EMAIL_OFF', reason: EMAIL_OFF };
+    }
+    if (email?.status === 'SKIPPED' && email.lastError === 'LOG_ONLY') {
+      return { status: 'SKIPPED', code: 'EMAIL_LOG_ONLY', reason: EMAIL_LOG_ONLY };
+    }
+    return { status: 'SKIPPED', code: 'NO_EMAIL_ADDRESS', reason: NO_EMAIL_ADDRESS };
   }
 
   /** POST .../shares/{shareId}/revoke. Repeating is harmless. */

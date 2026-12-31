@@ -53,6 +53,14 @@ const servicesOf = (clientId: string) => {
 };
 
 /**
+ * A spec's switch (sessionStorage 'firmivra-mock:compliance-schedule-ran' = 'on'): the scheduled
+ * reminder of the deadline went out before.
+ */
+const scheduleRan = () =>
+  typeof window !== 'undefined' &&
+  window.sessionStorage.getItem('firmivra-mock:compliance-schedule-ran') === 'on';
+
+/**
  * A spec's switch (sessionStorage 'firmivra-mock:compliance-other-person' = 'on'): someone else
  * reassigned the deadline and saved a Payroll default while this page was open.
  */
@@ -145,6 +153,19 @@ export function createSchedulesMock({
     d.assignedTo && otherPerson()
       ? { userId: uuid('5e00', 1), name: 'Nora Newowner (fake)' }
       : d.assignedTo;
+  const sentOnSchedule = (d: ComplianceDeadline): ReminderSend[] =>
+    d.assignedTo && scheduleRan()
+      ? (['IN_APP', 'EMAIL'] as const).map((channel, i) => ({
+          id: uuid('5d01', i + 1),
+          sentAt: '2026-12-29T14:00:00.000Z',
+          sentBy: null,
+          to: 'STAFF',
+          recipient: d.assignedTo!.name,
+          channel,
+          status: 'SENT',
+          deliveredLaterAt: null,
+        }))
+      : [];
   const preview = (d: ComplianceDeadline): ReminderNowPreview => ({
     deadlineId: d.id,
     blocked: d.archived
@@ -164,7 +185,7 @@ export function createSchedulesMock({
         }
       : null,
     clientBlocked: d.clientVisible ? null : 'NOT_VISIBLE',
-    history: history.get(d.id) ?? [],
+    history: [...(history.get(d.id) ?? []), ...sentOnSchedule(d)],
   });
   const restoreDefaultReminders = (deadlineId: string) =>
     run(() => {
@@ -266,7 +287,7 @@ export function createSchedulesMock({
             status: r.status,
             deliveredLaterAt: null,
           })),
-          ...p.history,
+          ...(history.get(deadlineId) ?? []),
         ]);
         return result;
       }),

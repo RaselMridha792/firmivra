@@ -652,7 +652,8 @@ export async function dispatchTimes(
     where: {
       businessId,
       channel: 'EMAIL',
-      status: 'SENT',
+      // Clients Review 3 R01: a sent email later becomes DELIVERED or BOUNCED; it was dispatched.
+      status: { in: ['SENT', 'DELIVERED', 'BOUNCED'] },
       sentAt: { not: null },
       notification: { type: 'invoice.sent', entityType: 'invoice', entityId: { in: invoiceIds } },
     },

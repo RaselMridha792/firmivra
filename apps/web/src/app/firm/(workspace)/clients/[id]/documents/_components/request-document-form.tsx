@@ -7,6 +7,39 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { useClientRecord } from '../../_components/use-client-record';
+
+/**
+ * Clients Review 3 R22: before sending, where the request shows and who gets its email notice,
+ * apart. As the API: the client's ACTIVE PRIMARY portal login gets the bell item and the email
+ * (`document.requested`: the title, the due date and a link; never the instructions).
+ */
+function RequestReach({ clientId }: { clientId: string }) {
+  const record = useClientRecord(clientId);
+  const main = record.data?.portalLogins.find(
+    (l) => l.portalRole === 'PRIMARY' && l.status === 'ACTIVE',
+  );
+  return (
+    <dl className="space-y-2 rounded-card bg-subtle p-3 text-sm" data-testid="request-reach">
+      <div>
+        <dt className="font-medium text-text">Visible in portal</dt>
+        <dd className="text-muted" data-testid="request-reach-portal">
+          On the client&apos;s Documents page, under Your Next Steps, where they upload the file.
+        </dd>
+      </div>
+      <div>
+        <dt className="font-medium text-text">Email notification</dt>
+        <dd className="text-muted wrap-anywhere" data-testid="request-reach-email">
+          {record.isPending
+            ? 'Checking…'
+            : main
+              ? `Sent to ${main.email}, the client's main portal login, with the title and due date (not the instructions).`
+              : 'None: this client has no active main portal login, so no email is sent. The request waits in the portal.'}
+        </dd>
+      </div>
+    </dl>
+  );
+}
 
 export function RequestDocumentForm({
   clientId,
@@ -82,6 +115,7 @@ export function RequestDocumentForm({
                   error={form.formState.errors.dueOn?.message}
                   {...form.register('dueOn')}
                 />
+                <RequestReach clientId={clientId} />
                 {create.error ? (
                   <p
                     role="alert"

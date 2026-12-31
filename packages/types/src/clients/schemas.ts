@@ -15,6 +15,7 @@ import {
 import { US_STATES } from '../intake/options.js';
 import { ClientAccountStatus } from '../schemas.js';
 import { clearable, clearableInt, SearchText, text } from './text.js';
+import { zipCityCheck, zipStateCheck } from './zip-state.js';
 
 // Database enums, also exported from here as before db-enums.ts (other modules import them).
 export { ClientAccountType, ClientPortalRole, ContactMethod };
@@ -474,6 +475,20 @@ export const BulkClientsResponse = z.object({
 });
 export type BulkClientsResponse = z.infer<typeof BulkClientsResponse>;
 
+/**
+ * POST /business/clients/archive-preview (Owner and Admin): what archiving these clients would also
+ * do, before they are archived. Nothing changes. Another firm's client refuses the request (404).
+ */
+export const ArchivePreviewRequest = z.strictObject({
+  clientIds: z.array(z.uuid()).min(1).max(100),
+});
+export type ArchivePreviewRequest = z.input<typeof ArchivePreviewRequest>;
+export const ArchivePreview = z.object({
+  /** Active recurring invoices archiving pauses. Restoring the client does not resume them. */
+  recurringInvoices: z.number().int().nonnegative(),
+});
+export type ArchivePreview = z.infer<typeof ArchivePreview>;
+
 /** P4-6: one soft warning about a saved field (ClientProfile.warnings). */
 export const ClientProfileWarning = z.object({
   path: z.string(),
@@ -541,8 +556,9 @@ export const ClientProfile = z.object({
    * with `address`); never on a read. The ZIP's first three digits against the state, by the same
    * table as the forms (zipStateCheck): ZIP_STATE_MISMATCH or ZIP_UNVERIFIED (a prefix the table
    * doesn't know), each naming its field (`profile.address.postalCode` on create,
-   * `address.postalCode` on the profile route). A warning never blocks the save; the city is not
-   * checked.
+   * `address.postalCode` on the profile route). Clients Review 3 R03: both are now refused (400
+   * VALIDATION_FAILED on the ZIP's field), so a saved address carries none, and so is a city other
+   * than the ZIP's listed place unless the request confirms it (`address.confirmCity`).
    */
   warnings: z.array(ClientProfileWarning).optional(),
 });
@@ -582,28 +598,40 @@ export type ClientRecord = z.infer<typeof ClientRecord>;
 export const SetClientStatusRequest = z.strictObject({ status: ClientStatus });
 export type SetClientStatusRequest = z.infer<typeof SetClientStatusRequest>;
 
-const AddressInput = z
-  .strictObject({
-    line1: clearable(text(200)),
-    line2: clearable(text(200)),
-    city: clearable(text(100)),
-    state: clearable(text(50)),
-    postalCode: clearable(z.string().regex(/^[A-Za-z0-9 -]{3,10}$/, 'Enter a valid ZIP code')),
-    country: z
-      .string()
-      .trim()
-      .toUpperCase()
-      .regex(/^[A-Z]{2}$/, 'Use a two-letter country code')
-      .optional(),
-  })
-  .superRefine((address, ctx) => {
-    // Clients Review 2 (Edit validation): a US address takes a 5-digit ZIP or ZIP+4 on the API as
-    // on Add and Edit; kept as typed, so leading zeros stay.
-    const zip = address.postalCode?.trim();
-    if (zip && (address.country ?? 'US') === 'US' && !/^\d{5}(-\d{4})?$/.test(zip)) {
-      ctx.addIssue({ code: 'custom', path: ['postalCode'], message: 'Enter a 5-digit ZIP code' });
-    }
-  });
+const addressShape = {
+  line1: clearable(text(200)),
+  line2: clearable(text(200)),
+  city: clearable(text(100)),
+  state: clearable(text(50)),
+  postalCode: clearable(z.string().regex(/^[A-Za-z0-9 -]{3,10}$/, 'Enter a valid ZIP code')),
+  country: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{2}$/, 'Use a two-letter country code')
+    .optional(),
+};
+// Clients Review 2 (Edit validation): a US address takes a 5-digit ZIP or ZIP+4 on the API as on
+// Add and Edit; kept as typed, so leading zeros stay.
+const usZip = (
+  address: { postalCode?: string | null; country?: string },
+  ctx: z.RefinementCtx,
+): void => {
+  const zip = address.postalCode?.trim();
+  if (zip && (address.country ?? 'US') === 'US' && !/^\d{5}(-\d{4})?$/.test(zip)) {
+    ctx.addIssue({ code: 'custom', path: ['postalCode'], message: 'Enter a 5-digit ZIP code' });
+  }
+};
+const AddressInput = z.strictObject(addressShape).superRefine(usZip);
+/**
+ * A firm's client address (Add New Client, Edit). Clients Review 3 R03: `confirmCity` says the
+ * user kept a city that differs from the place the ZIP code list gives for the ZIP (one ZIP can
+ * have several accepted city names); without it the server refuses that city (400
+ * VALIDATION_FAILED on the city's field). It is not stored.
+ */
+const ClientAddressInput = z
+  .strictObject({ ...addressShape, confirmCity: z.literal(true).optional() })
+  .superRefine(usZip);
 
 const digits = (count: number, message: string) =>
   z
@@ -635,7 +663,7 @@ const ProfileFields = z.strictObject({
    * none; a number sent without a status is Has EIN.
    */
   einStatus: clearable(EinStatus),
-  address: AddressInput.optional(),
+  address: ClientAddressInput.optional(),
   preferredContactMethod: clearable(ContactMethod),
   referralSource: clearable(text(200)),
   additionalInfo: clearable(text(2000, 'many')),
@@ -731,6 +759,10 @@ export interface ClientFormFields {
       state?: string | null;
       postalCode?: string | null;
       country?: string;
+      /** R03: the user kept a city other than the ZIP's listed place. */
+      confirmCity?: boolean;
+      /** R03: this edit leaves the address as saved, so its ZIP, state and city aren't checked. */
+      unchanged?: boolean;
     } | null;
     responsibleParty?: { name?: string; email?: string; phone?: string } | null;
   } | null;
@@ -763,6 +795,16 @@ export function clientFormIssues(body: ClientFormFields): { path: string[]; mess
     }
     if (address?.postalCode && !/^\d{5}(-\d{4})?$/.test(address.postalCode)) {
       out.push({ path: at('postalCode'), message: 'Enter a 5-digit ZIP code' });
+    } else if (address?.postalCode && address.state && !address.unchanged) {
+      // Clients Review 3 R03: the ZIP must exist and belong to the state (kept as typed, so
+      // leading zeros and ZIP+4 stay).
+      const problem = zipStateCheck(address.postalCode, address.state);
+      if (problem) out.push({ path: at('postalCode'), message: problem.message });
+      // R03 (Dec 26): a city other than the ZIP's listed place waits for the user's confirmation.
+      const city = address.confirmCity
+        ? undefined
+        : zipCityCheck(address.postalCode, address.state, address.city ?? '');
+      if (city) out.push({ path: at('city'), message: city.message });
     }
   }
   if (body.accountType === 'BUSINESS') {

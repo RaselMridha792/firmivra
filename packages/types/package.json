@@ -21,6 +21,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./zip-data": {
+      "types": "./dist/clients/zip-data.d.ts",
+      "default": "./dist/clients/zip-data.js"
     }
   },
   "files": [

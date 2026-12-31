@@ -880,6 +880,10 @@ enum DeliveryStatus {
   FAILED
   /// Not sent: the preference is off, or there is no address or number.
   SKIPPED
+  /// Clients Review 3 R01: an email the provider's event says reached the recipient's server.
+  DELIVERED
+  /// Clients Review 3 R01: an email the provider's event says bounced (also after DELIVERED).
+  BOUNCED
 }
 
 enum AppointmentStatus {
@@ -1265,6 +1269,7 @@ model Membership {
 
   // Firm Sign.
   esignConsentPublished        EsignConsentVersion[]         @relation("EsignConsentPublishedBy")
+  esignCorrections             EsignCorrection[]             @relation("EsignCorrectionActor")
   esignRole                    EsignMemberRole?              @relation("EsignMemberRole")
   esignTemplates               EsignTemplate[]               @relation("EsignTemplateOwner")
   esignTemplateVersions        EsignTemplateVersion[]        @relation("EsignTemplateVersionSavedBy")
@@ -4485,8 +4490,9 @@ model Notification {
 
 /// The email or SMS copy of a notification: an outbox for the sender (R6). One row per
 /// notification and channel. No address and no content are stored: the sender looks them up
-/// when it sends. QUEUED -> SENT, FAILED (retried back to QUEUED) or SKIPPED; SENT and SKIPPED
-/// are final.
+/// when it sends. QUEUED -> SENT, FAILED (retried back to QUEUED) or SKIPPED; SKIPPED is final.
+/// Clients Review 3 R01: a sent email then becomes DELIVERED or BOUNCED only from the provider's
+/// event, and DELIVERED can still become BOUNCED; BOUNCED is final.
 model NotificationDelivery {
   id                String          @id @default(uuid(7)) @db.Uuid
   businessId        String          @map("business_id") @db.Uuid
@@ -4496,9 +4502,14 @@ model NotificationDelivery {
   attempts          Int             @default(0)
   /// The provider's message id (SES or SNS), for support and bounce handling.
   providerMessageId String?         @map("provider_message_id")
-  /// A short error code from the provider, never message content.
+  /// A short error code from the provider, never message content. For BOUNCED, the bounce kind:
+  /// BOUNCE_PERMANENT, BOUNCE_TRANSIENT or SUPPRESSED (never the address or the provider's text).
   lastError         String?         @map("last_error")
   sentAt            DateTime?       @map("sent_at") @db.Timestamptz(3)
+  /// R01: the time in the provider's delivery event; set with DELIVERED and kept after a bounce.
+  deliveredAt       DateTime?       @map("delivered_at") @db.Timestamptz(3)
+  /// R01: the time in the provider's bounce event; set exactly while BOUNCED.
+  bouncedAt         DateTime?       @map("bounced_at") @db.Timestamptz(3)
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -6059,6 +6070,8 @@ model EsignRequest {
   templateId             String?            @map("template_id") @db.Uuid
   templateVersion        Int?               @map("template_version")
   folderId               String?            @map("folder_id") @db.Uuid
+  /// 0 for a first send; N for the Nth correction (FS-N12). Changes only while a DRAFT.
+  correctionVersion      Int                @default(0) @map("correction_version")
 
   client              Client?                  @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   engagement          Engagement?              @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
@@ -6080,6 +6093,8 @@ model EsignRequest {
   events              EsignEvent[]
   approvalNotes       EsignApprovalNote[]
   emails              EsignEmail[]
+  correction          EsignCorrection?         @relation("EsignCorrectionRevision")
+  corrections         EsignCorrection[]        @relation("EsignCorrectionOriginal")
   links               EsignSigningLink[]
   uploads             EsignPendingUpload[]
   attachments         EsignAttachment[]
@@ -6162,6 +6177,8 @@ model EsignRecipient {
   lastRemindedAt   DateTime?              @map("last_reminded_at") @db.Timestamptz(3)
   reminderCount    Int                    @default(0) @map("reminder_count")
   tokenVersion     Int                    @default(0) @map("token_version")
+  /// On a correction's revision: this signer had signed the original and signs again (FS-N12).
+  reSignRequired   Boolean                @default(false) @map("re_sign_required")
   /// The consent version the signer accepted (pinned).
   consentVersionId String?                @map("consent_version_id") @db.Uuid
   consentedAt      DateTime?              @map("consented_at") @db.Timestamptz(3)
@@ -6279,6 +6296,31 @@ model EsignEvent {
 }
 
 /// An approver's decision and note (staff only). Insert-only.
+/// A correction of a sent request (FS-N12): the new revision `requestId` replaced `originalRequestId`,
+/// which stays as it was (files, signatures, audit). Insert-only. `scope` names what changed (ids
+/// only, never values); the hashes are hex SHA-256 of the packet before and after.
+model EsignCorrection {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  requestId         String   @map("request_id") @db.Uuid
+  originalRequestId String   @map("original_request_id") @db.Uuid
+  version           Int
+  reason            String
+  scope             Json
+  beforeSha256      String   @map("before_sha256")
+  afterSha256       String   @map("after_sha256")
+  actorUserId       String   @map("actor_user_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  request  EsignRequest @relation("EsignCorrectionRevision", fields: [businessId, requestId], references: [businessId, id], onDelete: Restrict)
+  original EsignRequest @relation("EsignCorrectionOriginal", fields: [businessId, originalRequestId], references: [businessId, id], onDelete: Restrict)
+  actor    Membership   @relation("EsignCorrectionActor", fields: [businessId, actorUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([businessId, requestId])
+  @@index([businessId, originalRequestId])
+  @@map("esign_corrections")
+}
+
 model EsignApprovalNote {
   id          String                @id @default(uuid(7)) @db.Uuid
   businessId  String                @map("business_id") @db.Uuid

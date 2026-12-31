@@ -392,6 +392,27 @@ function seed(empty: boolean): Store {
                 },
               ]
             : []),
+          // Clients Review 3 R01: the mail service's events, as the API's History words them:
+          // Selma's Resend was delivered; the later reminder bounced.
+          ...(name === 'Selma Shields'
+            ? [
+                {
+                  id: uuid('0e00', i * 10 + 5),
+                  at: ago(30),
+                  kind: 'RESENT' as const,
+                  label: 'Form resent: the email was delivered',
+                  by: people[who]?.name ?? null,
+                },
+                {
+                  id: uuid('0e00', i * 10 + 6),
+                  at: ago(6),
+                  kind: 'REMINDER' as const,
+                  label:
+                    'Reminder email bounced: the mailbox did not take it (it may be full or unavailable)',
+                  by: people[who]?.name ?? null,
+                },
+              ]
+            : []),
         ];
         return {
           id: uuid('0a00', i + 1),
@@ -464,7 +485,7 @@ function seed(empty: boolean): Store {
               ]
             : [],
           history,
-          communications: history.filter((h) => h.kind === 'SENT'),
+          communications: history.filter((h) => ['SENT', 'RESENT', 'REMINDER'].includes(h.kind)),
           revisionNote: null,
           // Intake Review 2 23-g: the mock firm numbers its forms (Auto-generate submission ID on).
           submissionId: submissionIdOf(i + 1),
@@ -1540,6 +1561,42 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
  * forms, as the portal info reads it for the forms outside the portal.
  */
 export const mockFormBranding = (): boolean => storeFor({}).settings.branding.useFirmBranding;
+
+/**
+ * Clients Review 3 R22: the client's intake forms as the client's Activity lists them (sent,
+ * submitted, completed), the same forms its Intake Forms tab lists (`createIntakesMock`).
+ */
+export function mockClientIntakeActivity(clientId: string): readonly {
+  id: string;
+  title: string;
+  sentAt: string | null;
+  submittedAt: string | null;
+  completedAt: string | null;
+}[] {
+  const s = storeFor({});
+  const linked = s.assigned
+    .filter((r) => returnLinks().get(r.id)?.clientId === clientId)
+    .map((r) => ({
+      id: r.id,
+      title: r.form.name,
+      sentAt: r.sentAt,
+      submittedAt: r.submittedAt,
+      completedAt: r.status === 'COMPLETED' ? (r.lastActivityAt ?? r.sentAt) : null,
+    }));
+  const fixed = [3, 6].map((n) => {
+    const record = s.assigned.find((r) => r.id === uuid('0a00', n));
+    const status = record?.status ?? (n === 6 ? 'COMPLETED' : 'SUBMITTED');
+    return {
+      id: uuid('0a00', n),
+      title: record?.form.name ?? 'Intake form',
+      // Two forms with one name: sent and submitted on different days, so they read apart.
+      sentAt: ago(n === 6 ? 150 : 120),
+      submittedAt: ago(n === 6 ? 90 : 60),
+      completedAt: status === 'COMPLETED' ? ago(40) : null,
+    };
+  });
+  return [...linked, ...fixed];
+}
 
 export function createIntakesMock(): IntakesClient {
   const season = new Date().getFullYear() - 1;
