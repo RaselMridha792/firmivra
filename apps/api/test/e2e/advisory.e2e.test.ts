@@ -2607,6 +2607,11 @@ describe('the overview, meetings, resources, settings and activity', () => {
       [clients.c1, 'CANCELLED'],
       [clients.c2, 'SCHEDULED'],
     ]);
+    // The client's next meeting (the Overview card) skips it.
+    const next = AdvisoryMeetingPage.parse(
+      ok(await call('get', '/meetings?when=upcoming&scheduledOnly=true', ownerA)),
+    );
+    expect(next.items.map((m) => m.status)).toEqual(['SCHEDULED', 'SCHEDULED']);
     expect(upcoming.items[0]).toMatchObject({
       joinUrl: 'https://meet.example.test/fake',
       location: null,
@@ -3082,6 +3087,10 @@ describe('BA-09: service coverage through Services & Pricing', () => {
           status: 'INACTIVE',
         },
       });
+      // A service of another kind already has an offering's name (names are unique in a firm).
+      await tx.service.create({
+        data: { businessId, kind: 'OTHER', name: 'Financial Analysis', status: 'ACTIVE' },
+      });
       return { ops: ops.id, staffing: staffing.id, growth: growth.id };
     });
 
@@ -3104,7 +3113,7 @@ describe('BA-09: service coverage through Services & Pricing', () => {
     expect(read.offerings.find((o) => o.name === 'Marketing and Sales Strategy')?.state).toBe(
       'INACTIVE',
     );
-    expect(read.missing).toBe(23 - 2 - 2);
+    expect(read.missing).toBe(23 - 2 - 3);
 
     // Staff read only; no one outside the firm reaches it.
     expectError(await call('post', '/coverage', staffA, {}), 403, 'FORBIDDEN');
@@ -3119,7 +3128,8 @@ describe('BA-09: service coverage through Services & Pricing', () => {
     expect(added.addedCategories).toHaveLength(7);
     expect(added.addedCategories).not.toContain('Operations');
     expect(added.addedCategories).not.toContain('Staffing');
-    expect(added.addedServices).toHaveLength(12);
+    expect(added.addedServices).toHaveLength(11);
+    expect(added.addedServices).not.toContain('Financial Analysis');
     expect(added.addedServices).not.toContain('Growth Strategy');
     expect(added.coverage.missing).toBe(0);
     // An inactive one is the firm's choice: left as it is.
@@ -3141,7 +3151,7 @@ describe('BA-09: service coverage through Services & Pricing', () => {
         },
       }),
     );
-    expect(made).toHaveLength(12);
+    expect(made).toHaveLength(11);
     for (const s of made)
       expect(s).toMatchObject({
         kind: 'BUSINESS_DEVELOPMENT',
@@ -3169,7 +3179,7 @@ describe('BA-09: service coverage through Services & Pricing', () => {
         select: { action: true },
       }),
     );
-    expect(audits.filter((a) => a.action === 'catalog.service.created')).toHaveLength(12);
+    expect(audits.filter((a) => a.action === 'catalog.service.created')).toHaveLength(11);
     expect(audits.filter((a) => a.action === 'catalog.category.created')).toHaveLength(7);
 
     // The advisory forms offer them, under their focus category.

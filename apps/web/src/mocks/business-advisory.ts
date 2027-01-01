@@ -2923,7 +2923,8 @@ export function createAdvisoryMock({
               (!query.advisoryClientId || m.advisoryClientId === query.advisoryClientId) &&
               (query.when === 'all' ||
                 (query.when === 'upcoming'
-                  ? m.startsAt >= now && (m.status === 'SCHEDULED' || m.status === 'CANCELLED')
+                  ? m.startsAt >= now &&
+                    (m.status === 'SCHEDULED' || (m.status === 'CANCELLED' && !query.scheduledOnly))
                   : m.startsAt < now)),
           )
           .sort((a, b) =>

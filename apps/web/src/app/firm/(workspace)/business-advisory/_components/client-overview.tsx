@@ -215,7 +215,7 @@ export function ClientOverview({ advisoryClientId }: { advisoryClientId: string 
     api.advisory.goals({ advisoryClientId, pageSize: 5 }),
   );
   const meeting = useApiQuery([...BA_KEY, 'client-next-meeting', advisoryClientId], () =>
-    api.advisory.meetings({ advisoryClientId, when: 'upcoming', pageSize: 1 }),
+    api.advisory.meetings({ advisoryClientId, when: 'upcoming', scheduledOnly: true, pageSize: 1 }),
   );
   const figures = useApiQuery(
     [...BA_KEY, 'client-figures', advisoryClientId, c?.canViewFinancials],
