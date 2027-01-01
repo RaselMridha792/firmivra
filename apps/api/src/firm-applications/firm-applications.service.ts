@@ -1128,6 +1128,11 @@ export class FirmApplicationsService {
       );
     }
     try {
+      await this.turnOnModules(firmId);
+    } catch (e) {
+      this.logger.warn(`Firm ${firmId}: modules not turned on (${failureOf(e)})`);
+    }
+    try {
       await this.copyStarterStrategies(firmId);
     } catch (e) {
       this.logger.warn(`Firm ${firmId}: starter strategies not added (${failureOf(e)})`);
@@ -1183,6 +1188,19 @@ export class FirmApplicationsService {
         { applicationId: id, fields: Object.keys(details) },
         { businessId: firmId },
       );
+    });
+  }
+
+  /**
+   * Firm Sign and Calculators, on for every new firm. The database writes the firm's audit row
+   * with each change; a module that is already on stays as it is.
+   */
+  private async turnOnModules(firmId: string): Promise<void> {
+    await this.database.withScope({ kind: 'platform' }, async (tx) => {
+      for (const name of ['esign', 'calculators']) {
+        await tx.$queryRaw`
+          SELECT app_platform_set_business_module(${firmId}::uuid, ${name}, true, 'New firm')`;
+      }
     });
   }
 
