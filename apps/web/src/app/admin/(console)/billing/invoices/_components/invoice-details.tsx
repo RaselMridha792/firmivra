@@ -784,7 +784,7 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
       {actions.dialogs}
       <BillingNotice
         notice={
-          notice?.message === SAVED.sent && sentTo
+          notice && notice.message === SAVED.sent && sentTo
             ? { ...notice, message: `Invoice saved and sent to ${sentTo}.` }
             : notice
         }
