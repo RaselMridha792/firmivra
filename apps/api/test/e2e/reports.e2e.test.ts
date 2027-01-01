@@ -156,6 +156,9 @@ const result = async (body: object, who: Who = people.ownerA) =>
   ReportResult.parse(ok(await runReport(body, who)));
 const quick = (key: string, extra: object = {}, who: Who = people.ownerA) =>
   result({ target: { kind: 'SYSTEM', key }, ...extra }, who);
+/** Last year and this one: holds what the fixtures made weeks ago, also in January. */
+const YEAR = new Date().getUTCFullYear();
+const TWO_YEARS = { from: `${YEAR - 1}-01-01`, to: `${YEAR}-12-31` };
 const def = (over: object = {}) => ({
   category: 'CLIENT',
   dataSource: 'clients',
@@ -390,14 +393,17 @@ afterAll(async () => {
 describe('the dashboard', () => {
   it('shows the firm’s numbers, with money and team data only for those who may see them', async () => {
     const d = ReportsDashboard.parse(
-      ok(await call('get', '/reports?preset=this_year', people.ownerA)),
+      ok(await call('get', `/reports?from=${TWO_YEARS.from}&to=${TWO_YEARS.to}`, people.ownerA)),
     );
     const kpi = (key: string) => d.kpis.find((k) => k.key === key);
     expect(kpi('total_clients')?.value).toBe(3);
     expect(kpi('new_clients')?.value).toBe(3);
     expect(kpi('total_revenue')?.value).toBe(5_000);
     expect(kpi('returns_filed')?.value).toBe(2);
-    expect(d.range.label).toBe('This Year');
+    const year = ReportsDashboard.parse(
+      ok(await call('get', '/reports?preset=this_year', people.ownerA)),
+    );
+    expect(year.range.label).toBe('This Year');
     expect(d.categories.map((c) => c.category)).toEqual([
       'FINANCIAL',
       'CLIENT',
@@ -625,7 +631,7 @@ describe('quick reports and the run path', () => {
     expect(fixed.table.total).toBe(0);
     expect(fixed.range.label).toMatch(/2020/);
     const all = await quick('new_clients', {
-      date: { rule: 'ROLLING', preset: 'this_year' },
+      date: { rule: 'FIXED', ...TWO_YEARS },
       pageSize: 2,
       page: 2,
       sort: { field: 'name', descending: false },
@@ -711,6 +717,7 @@ describe('quick reports and the run path', () => {
       target: {
         kind: 'DEFINITION',
         definition: def({
+          date: { rule: 'FIXED', ...TWO_YEARS },
           columns: ['status'],
           groupBy: 'status',
           showTotals: true,
@@ -1389,7 +1396,7 @@ describe('exports', () => {
     const exp = await call('post', '/reports/exports', people.ownerA, {
       run: {
         target: { kind: 'SAVED', id: saved.id },
-        date: { rule: 'ROLLING', preset: 'this_year' },
+        date: { rule: 'FIXED', ...TWO_YEARS },
       },
       format: 'CSV',
       hiddenColumns: ['email', 'name'],

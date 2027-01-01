@@ -42,6 +42,10 @@ const sendBack = async (page: Page, row: Locator, reason: string) => {
   await expect(page.getByText('Sent back.')).toBeVisible();
 };
 
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
+
 test('a P&L sent back shows who and why, and the preparer note stays its own', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const tab = await reportsTab(page);

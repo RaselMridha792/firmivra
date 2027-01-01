@@ -9,6 +9,10 @@ const base = `http://app.localhost:${port}/reports`;
 
 test.beforeEach(({ page }) => page.setViewportSize({ width: 1440, height: 1000 }));
 
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
+
 test('the dashboard says Not Connected only where there is nothing to show (R03)', async ({
   page,
 }) => {
