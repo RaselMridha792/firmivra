@@ -7,6 +7,7 @@ import {
   type EsignStaffEvent,
   type NotifyTemplate,
   type NotifyTemplates,
+  TEMPLATE_CATEGORY,
   TEMPLATE_SENDER,
 } from './notify.types.js';
 
@@ -1607,6 +1608,22 @@ function logo(url: string | null): string | null {
  * Who sent it, and on a message the person can switch off (`canOptOut`, never ALWAYS_SENT) where
  * to do that: NotifyService reads the preferences since R6 step 5.
  */
+/**
+ * CC-5: the firm's own words for this message: its sender name, reply address, header and footer.
+ * None on Firmivra's own messages, nor on sign-in, security and code emails, which stay as they are.
+ */
+export function firmWords(template: NotifyTemplate, branding: Branding) {
+  const own =
+    branding.isFirm && TEMPLATE_CATEGORY[template] !== 'ACCOUNT' && !template.endsWith('-code');
+  const w = own ? branding.words : undefined;
+  return {
+    fromName: senderName(w?.fromName ?? '') || null,
+    replyTo: oneLine(w?.replyTo ?? '') || null,
+    header: multiLine(w?.header ?? '') || null,
+    foot: [w?.footer, w?.disclaimer].flatMap((t) => multiLine(t ?? '') || []),
+  };
+}
+
 function footer(branding: Branding, template: NotifyTemplate, canOptOut: boolean): string[] {
   return [
     branding.isFirm ? `Sent by ${branding.name} through Firmivra.` : 'Sent by Firmivra.',
@@ -1646,7 +1663,7 @@ function htmlBody(blocks: Block[], b: Branding): string {
     .map((block) => {
       switch (block.kind) {
         case 'text':
-          return `<p style="${p}">${escapeHtml(block.text)}</p>`;
+          return `<p style="${p}">${escapeHtml(block.text).replace(/\n/g, '<br>')}</p>`;
         case 'small':
           return `<p style="${p}font-size:14px;color:${INK.muted};">${escapeHtml(block.text)}</p>`;
         case 'code':
@@ -1714,7 +1731,7 @@ function html(subject: string, blocks: Block[], b: Branding, foot: string[]): st
 <tr><td style="padding:24px;color:${INK.text};font:16px/1.5 ${INK.font};">
 ${htmlBody(blocks, b)}
 </td></tr>
-<tr><td style="padding:16px 24px;border-top:1px solid ${INK.border};color:${INK.muted};font:12px/1.5 ${INK.font};">${foot.map(escapeHtml).join('<br>')}</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid ${INK.border};color:${INK.muted};font:12px/1.5 ${INK.font};">${foot.map((t) => escapeHtml(t).replace(/\n/g, '<br>')).join('<br>')}</td></tr>
 </table>
 </td></tr>
 </table>
@@ -1760,12 +1777,16 @@ export function render<T extends NotifyTemplate>(
     return { channel: 'sms', text: oneLine(content.text + optOut) };
   }
   const subject = oneLine(content.subject);
-  const foot = footer(b, template, options.canOptOut === true);
+  const own = firmWords(template, b);
+  const foot = [...own.foot, ...footer(b, template, options.canOptOut === true)];
+  const blocks: Block[] = own.header
+    ? [{ kind: 'text', text: own.header }, ...content.blocks]
+    : content.blocks;
   return {
     channel: 'email',
-    fromName: b.name,
+    fromName: own.fromName ?? b.name,
     subject,
-    text: plainText(content.blocks, b.name, foot),
-    html: html(subject, content.blocks, b, foot),
+    text: plainText(blocks, b.name, foot),
+    html: html(subject, blocks, b, foot),
   };
 }

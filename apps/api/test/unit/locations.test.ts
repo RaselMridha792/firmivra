@@ -255,6 +255,7 @@ describe('mapLocationDbError', () => {
 describe('activity rows', () => {
   const row = (action: string, metadata: object = {}, entityType = 'firm_office') => ({
     id: '0190a0a0-0000-7000-8000-0000000000aa',
+    actorUserId: null as string | null,
     createdAt: new Date('2026-10-21T10:00:00.000Z'),
     action,
     entityType,
@@ -270,6 +271,7 @@ describe('activity rows', () => {
       action: 'firm_office.created',
       label: 'Location added - Fake Auburn Office',
       tone: 'success',
+      actor: null,
     });
     expect(activityItem(row('firm_office.manager_reassigned', { acting: true }), names).label).toBe(
       'Main location manager acting - Fake Auburn Office',
@@ -286,6 +288,17 @@ describe('activity rows', () => {
       label: 'Location deactivation scheduled - Fake Auburn Office',
       tone: 'info',
     });
+  });
+
+  it('says who made the change (OV-17): a member, Firmivra support, or nobody for a job', () => {
+    const people = new Map([['fake-user', 'Fake Owner']]);
+    const by = (actorUserId: string | null) =>
+      activityItem({ ...row('firm_office.created'), actorUserId }, names, people).actor;
+    expect([by('fake-user'), by('someone-else'), by(null)]).toEqual([
+      'Fake Owner',
+      'Firmivra support',
+      null,
+    ]);
   });
 
   it('names an action it does not know plainly, with a tone from its verb', () => {

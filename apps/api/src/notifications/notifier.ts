@@ -140,6 +140,8 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   'tax-plan.review-requested',
   // B10: a business plan's advisor and sender, when the client approves it in the portal.
   'advisory-plan.client-approved',
+  // Settings AV-12: the member whose time was blocked, everyone, or the Owners and Admins.
+  'blocked-time.created',
   // Compliance Review 3 (Send Reminder Now): the deadline's assigned member.
   'compliance-deadline.reminder',
 ]);
@@ -536,6 +538,27 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
   },
   // B10: a business plan the client approved in the portal; the text names the plan (the firm's
   // own words) and the client.
+  blocked_time: async (tx, businessId, id) => {
+    const b = await tx.blockedTime.findFirst({
+      where: { businessId, id },
+      select: {
+        startsAt: true,
+        endsAt: true,
+        member: { select: { user: { select: { name: true } } } },
+      },
+    });
+    return (
+      b && {
+        clientId: null,
+        values: {
+          member: b.member ? short(b.member.user.name) : null,
+          startsAt: b.startsAt.toISOString(),
+          endsAt: b.endsAt.toISOString(),
+          timeZone: await firmTimeZone(tx, businessId),
+        },
+      }
+    );
+  },
   advisory_plan: async (tx, businessId, id) => {
     const p = await tx.advisoryPlan.findFirst({
       where: { businessId, id },

@@ -363,6 +363,15 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Tax plan sent for your review',
     body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} is waiting for your internal review.`),
   }),
+  // Settings AV-12: whose time and when, in the firm's zone; the reason stays on the page.
+  'blocked-time.created': (p) => {
+    const from = dateTime(text(p, 'startsAt'), text(p, 'timeZone'));
+    const to = dateTime(text(p, 'endsAt'), text(p, 'timeZone'));
+    return {
+      title: 'Time blocked',
+      body: `${text(p, 'member') ?? 'The whole firm'}: ${[from, to].filter(Boolean).join(' to ')}.`,
+    };
+  },
   // B10: the business plan's name and its client.
   'advisory-plan.client-approved': (p) => ({
     title: 'Business plan approved',

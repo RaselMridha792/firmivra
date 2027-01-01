@@ -76,6 +76,7 @@ export const NotificationTargetKind = z.enum([
   'tax_plan',
   /** A business plan (Business Advisory B10): the firm site only, the plan's review step. */
   'advisory_plan',
+  'blocked_time',
   /** CP-3d: a general announcement the firm published (Communications): the portal only. */
   'announcement',
   /** Firm Sign Review 3 (FS-R31): a completed signature request, firm site only. */
@@ -310,6 +311,11 @@ export const NOTIFICATION_EVENTS = {
    * it (the caller names them).
    */
   'advisory-plan.client-approved': { category: 'SERVICES', kind: 'advisory_plan', to: 'staff' },
+  /**
+   * Settings AV-12: time was blocked. To the member whose time it is (or everyone, for the whole
+   * firm), and to the Owners and Admins when a member blocks their own. Bell only, never the reason.
+   */
+  'blocked-time.created': { category: 'APPOINTMENTS', kind: 'blocked_time', to: 'staff' },
   /**
    * Tasks Review Two T-D15: an occurrence of a recurring series could not be made after its
    * retries (FAILED). Owners and Admins only (the series is the record, not the client's). It

@@ -27,6 +27,7 @@ import { hexColor } from '../notify/branding.js';
 
 /** A theme colour as the page's CSS takes it: `#RRGGBB`, or null to derive it from the primary. */
 const themeColor = (value: string | null | undefined): string | null => hexColor(value, '') || null;
+import { brandAssetUrl } from '../settings/brand-assets.service.js';
 import { logoUrl } from '../settings/logo-checks.js';
 
 /** Until the firm sets its own: the navy and gold of the portal mockups. */
@@ -159,6 +160,9 @@ export class PortalInfoService {
         select: {
           logoKey: true,
           logoLightKey: true,
+          faviconKey: true,
+          loginBackgroundKey: true,
+          loginMessage: true,
           sidebarSlogan: true,
           sidebarMotto: true,
           brandColor: true,
@@ -229,6 +233,19 @@ export class PortalInfoService {
         signInLabel: settings?.portalSignInLabel ?? null,
         signUpLabel: settings?.portalSignUpLabel ?? null,
         formBranding: intake?.useFirmBranding ?? true,
+        faviconUrl: brandAssetUrl(
+          this.env.PORTAL_BASE_URL,
+          firm.slug,
+          'FAVICON',
+          settings?.faviconKey,
+        ),
+        loginBackgroundUrl: brandAssetUrl(
+          this.env.PORTAL_BASE_URL,
+          firm.slug,
+          'LOGIN_BACKGROUND',
+          settings?.loginBackgroundKey,
+        ),
+        loginMessage: settings?.loginMessage ?? null,
       },
       // Sign-up needs both documents to accept, and the firm's say-so.
       signUpOpen: (settings?.clientSignUpEnabled ?? true) && terms !== null && privacy !== null,

@@ -19,6 +19,17 @@ export interface Branding {
   timeZone: string;
   /** False for Firmivra's own messages. */
   isFirm: boolean;
+  /** CC-5: the firm's own words on its emails (Settings > Communications); none on account emails. */
+  words?: FirmWords;
+}
+
+/** The sender's address is always Firmivra's; its name and the reply address may be the firm's. */
+export interface FirmWords {
+  fromName: string | null;
+  replyTo: string | null;
+  header: string | null;
+  footer: string | null;
+  disclaimer: string | null;
 }
 
 /**
@@ -82,7 +93,7 @@ export class BrandingSource {
       throw new UnknownFirmError();
     }
     const scope = this.db.forBusiness(businessId);
-    const [firm, settings] = await Promise.all([
+    const [firm, settings, profile] = await Promise.all([
       scope.business.findUnique({ where: { id: businessId }, select: { name: true, slug: true } }),
       scope.businessSettings.findUnique({
         where: { businessId },
@@ -92,6 +103,16 @@ export class BrandingSource {
           timezone: true,
           logoLightKey: true,
           logoKey: true,
+        },
+      }),
+      scope.businessBrandProfile.findUnique({
+        where: { businessId },
+        select: {
+          emailFromName: true,
+          replyToEmail: true,
+          emailHeader: true,
+          emailFooter: true,
+          emailDisclaimer: true,
         },
       }),
     ]);
@@ -110,6 +131,17 @@ export class BrandingSource {
         : null,
       timeZone: timeZone(settings?.timezone),
       isFirm: true,
+      ...(profile
+        ? {
+            words: {
+              fromName: profile.emailFromName,
+              replyTo: profile.replyToEmail,
+              header: profile.emailHeader,
+              footer: profile.emailFooter,
+              disclaimer: profile.emailDisclaimer,
+            },
+          }
+        : {}),
     };
   }
 }

@@ -15,5 +15,7 @@ export const AdminActivityItem = z.object({
   /** The screen's words: "Branding settings updated", "New staff user added - T. Williams". */
   label: z.string(),
   tone: AdminActivityTone,
+  /** OV-17: who made the change; null when Firmivra's own job did it. */
+  actor: z.string().nullable(),
 });
 export type AdminActivityItem = z.infer<typeof AdminActivityItem>;

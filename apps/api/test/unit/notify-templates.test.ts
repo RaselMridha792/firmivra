@@ -3,6 +3,7 @@ import { type Branding, FIRMIVRA_BRANDING } from '../../src/notify/branding.js';
 import {
   ALWAYS_SENT,
   type NotifyTemplate,
+  TEMPLATE_CATEGORY,
   TEMPLATE_CHANNEL,
   TEMPLATE_SENDER,
 } from '../../src/notify/notify.types.js';
@@ -11,6 +12,7 @@ import {
   type RenderOptions,
   type RenderedEmail,
   escapeHtml,
+  firmWords,
   render as renderWithout,
 } from '../../src/notify/templates.js';
 import { FIRM_NAME, LINK_ORIGINS, SAMPLE_DATA } from './notify-fixtures.js';
@@ -512,5 +514,45 @@ describe('message.received', () => {
       notAttached: 2,
     });
     expect(none.text).not.toContain('attached');
+  });
+});
+
+describe('the firm’s own words on its emails (CC-5)', () => {
+  const branded: Branding = {
+    ...firm,
+    words: {
+      fromName: 'Fake Office\r\nBcc: someone@example.test',
+      replyTo: 'front@example.test\r\nX-Fake: 1',
+      header: 'A note from <b>our</b> office',
+      footer: 'Fake Office\n1 Fake Street',
+      disclaimer: 'Fake disclaimer.',
+    },
+  };
+  const show = (template: NotifyTemplate, branding: Branding) => {
+    const out = render(template, SAMPLE_DATA[template] as never, branding, {
+      linkOrigins: LINK_ORIGINS,
+    });
+    if (out.channel !== 'email') throw new Error('an email template');
+    return out;
+  };
+
+  it('carries the sender name, header and footer, each on safe lines', () => {
+    const out = show('invoice.sent', branded);
+    expect(out.fromName).toBe('Fake Office Bcc: someone@example.test');
+    expect(firmWords('invoice.sent', branded).replyTo).toBe('front@example.test X-Fake: 1');
+    expect(out.html).toContain('A note from &lt;b&gt;our&lt;/b&gt; office');
+    expect(out.html).toContain('Fake Office<br>1 Fake Street<br>Fake disclaimer.');
+    expect(out.text).toContain('Fake Office\n1 Fake Street\nFake disclaimer.');
+    // Still named as sent through Firmivra, and the firm's name stays at the top.
+    expect(out.text).toContain(`Sent by ${FIRM_NAME} through Firmivra.`);
+  });
+
+  it('leaves sign-in, security and code emails, and a firm without words, as they were', () => {
+    const emails = templates.filter(
+      (t) => TEMPLATE_CHANNEL[t] === 'email' && TEMPLATE_SENDER[t] === 'firm',
+    );
+    const kept = emails.filter((t) => TEMPLATE_CATEGORY[t] === 'ACCOUNT' || t.endsWith('-code'));
+    expect(kept.length).toBeGreaterThan(3);
+    for (const t of kept) expect(show(t, branded)).toEqual(show(t, firm));
   });
 });

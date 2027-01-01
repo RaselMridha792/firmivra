@@ -17,7 +17,7 @@ import { timeOfDayFromDb } from '../appointments/calendar.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
-import { activityItem, officeNamesOf } from '../settings/admin-activity.js';
+import { activityItem, actorNamesOf, officeNamesOf } from '../settings/admin-activity.js';
 import { DOCUMENT_STORAGE, type DocumentStorage, statusOf } from '../storage/document-storage.js';
 import { notFound } from '../workspaces/common.js';
 import {
@@ -485,6 +485,7 @@ export class LocationsReadService {
         take: q.limit,
         select: {
           id: true,
+          actorUserId: true,
           createdAt: true,
           action: true,
           entityType: true,
@@ -493,7 +494,8 @@ export class LocationsReadService {
         },
       });
       const names = await officeNamesOf(tx, businessId, rows);
-      return { items: rows.map((r) => activityItem(r, names)) };
+      const actors = await actorNamesOf(tx, businessId, rows);
+      return { items: rows.map((r) => activityItem(r, names, actors)) };
     });
   }
 }

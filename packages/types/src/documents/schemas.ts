@@ -36,8 +36,9 @@ const DateTime = z.iso.datetime({ offset: true });
  * Rasel, Oct 21). Office files only without macros: .xls, .xlsm, .doc, .docm and .csv stay refused
  * (their types are not here, and a name's ending must fit its declared type). Files chosen
  * together go up as one batch of at most 20 files and 500 MB in all (Settings > Forms & Documents
- * review, Oct 19): the API has no batch (each file is its own `createUpload`), so the browser
- * checks it (`uploadBatchProblem`). The database holds the document paths' files to 100 MB
+ * review, Oct 19): each file is its own `createUpload`, which names the batch it is part of
+ * (`UploadBatch`, FD-P2-2), so the browser (`uploadBatchProblem`) and the API both refuse one over
+ * the limits. The database holds the document paths' files to 100 MB
  * (CHECKs), so `maxBytes` rises only with them. Support attachments, communications media and
  * message-template attachments keep their own 10 MB limits.
  */
@@ -111,6 +112,24 @@ export function uploadBatchProblem(
   const total = files.reduce((sum, file) => sum + file.size, 0);
   return total > UPLOAD_LIMITS.maxBatchBytes ? 'BATCH_TOO_LARGE' : null;
 }
+
+/** FD-P2-2: the files chosen together that this one is part of: how many, and their bytes in all. */
+export const UploadBatch = z.strictObject({
+  files: z
+    .number()
+    .int()
+    .min(1)
+    .max(
+      UPLOAD_LIMITS.maxBatchFiles,
+      `Choose at most ${UPLOAD_LIMITS.maxBatchFiles} files at once`,
+    ),
+  bytes: z
+    .number()
+    .int()
+    .min(1)
+    .max(UPLOAD_LIMITS.maxBatchBytes, 'The files come to more than 500 MB together'),
+});
+export type UploadBatch = z.infer<typeof UploadBatch>;
 
 /**
  * Tax services take tax documents ("Upload more tax documents for my tax preparer"); every other

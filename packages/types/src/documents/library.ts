@@ -11,7 +11,12 @@ import {
   FolderColor,
   ScanStatus,
 } from '../db-enums.js';
-import { UPLOAD_FILE_FACTS, UploadContentType, uploadNameFitsType } from './schemas.js';
+import {
+  UPLOAD_FILE_FACTS,
+  UploadBatch,
+  UploadContentType,
+  uploadNameFitsType,
+} from './schemas.js';
 
 // The firm-wide Documents module (R55 contract, for R56's screens): the library (main page,
 // Frames 1 Upload, 2 Details and Review, 5 Share), the requests dashboard and Create Request
@@ -162,9 +167,15 @@ export const CreateLibraryUploadRequest = z
     notifyClient: z.boolean().optional().default(false),
     replacesId: z.uuid().nullable().optional(),
     requestId: z.uuid().nullable().optional(),
+    /** The files chosen with this one (Upload Documents); none for a file on its own. */
+    batch: UploadBatch.optional(),
     ...UPLOAD_FILE_FACTS,
   })
   .superRefine(uploadNameFitsType)
+  .refine((b) => !b.batch || b.sizeBytes <= b.batch.bytes, {
+    path: ['batch'],
+    message: 'This file is larger than its batch',
+  })
   .refine((b) => !b.notifyClient || b.shareWithClient, {
     path: ['notifyClient'],
     message: 'Share the document with the client to notify them',

@@ -167,6 +167,7 @@ export class StaffReadService {
       if (q.customRoleId) and.push({ customRoleId: q.customRoleId });
       if (ids) and.push({ id: { in: [...ids] } });
       if (q.departmentId) and.push({ departments: { some: { departmentId: q.departmentId } } });
+      if (q.locationId) and.push({ officesAssigned: { some: { officeId: q.locationId } } });
       if (q.search)
         and.push({
           OR: [

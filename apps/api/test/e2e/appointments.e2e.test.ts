@@ -35,6 +35,7 @@ import { AuditService } from '../../src/audit/audit.service.js';
 import { addDays, minutesOf, zonedDate, zonedInstant } from '../../src/appointments/calendar.js';
 import { BLOCK_LIMITS } from '../../src/appointments/availability.service.js';
 import { calendarLockKey } from '../../src/appointments/calendar-locks.js';
+import { PermissionGrantsService } from '../../src/roles/permission-grants.service.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
@@ -623,8 +624,13 @@ describe('appointment type audit (#102 review)', () => {
 });
 
 describe('working hours', () => {
-  it("everyone reads every active member's week, in the firm's time zone", async () => {
-    const res = exact(Availability, await call('get', '/availability', people.staffA2));
+  it("Owner and Admin read every active member's week, in the firm's time zone; Staff their own (AV-19)", async () => {
+    const own = exact(Availability, await call('get', '/availability', people.staffA2));
+    expect([own.timezone, own.members.map((m) => m.member.userId)]).toEqual([
+      TZ,
+      [people.staffA2.id],
+    ]);
+    const res = exact(Availability, await call('get', '/availability', people.adminA));
     expect(res.timezone).toBe(TZ);
     const byId = new Map(res.members.map((m) => [m.member.userId, m]));
     expect([...byId.keys()].sort()).toEqual(
@@ -779,6 +785,64 @@ describe('blocked time', () => {
     );
   });
 
+  it('AV-12: tells whose time was blocked, or the Owners and Admins, never with the reason', async () => {
+    const block = async (
+      who: (typeof people)[keyof typeof people],
+      userId: string | null,
+      d: number,
+    ) =>
+      exact(
+        BlockedTime,
+        await call('post', '/blocked-times', who, {
+          userId,
+          startsAt: at(d, '10:00'),
+          endsAt: at(d, '11:00'),
+          reason: 'Fake hidden reason',
+        }),
+        201,
+      ).id;
+    const told = async (id: string) => {
+      const rows = await asOwner(ids.firmA, (tx) =>
+        tx.notification.findMany({
+          where: { entityId: id, type: 'blocked_time.created' },
+          select: { recipientUserId: true, payload: true },
+        }),
+      );
+      expect(JSON.stringify(rows)).not.toContain('Fake hidden reason');
+      return rows.map((r) => r.recipientUserId).sort();
+    };
+    const theirs = await block(people.ownerA, people.staffA2.id, 40);
+    expect(await told(theirs)).toEqual([people.staffA2.id]);
+    const own = await block(people.staffA2, people.staffA2.id, 41);
+    expect(await told(own)).toEqual([people.ownerA.id, people.adminA.id].sort());
+    const firm = await block(people.adminA, null, 42);
+    expect(await told(firm)).toEqual(
+      [people.ownerA.id, people.staffA.id, people.staffA2.id].sort(),
+    );
+    for (const id of [theirs, own, firm])
+      await call('delete', `/blocked-times/${id}`, people.ownerA);
+  });
+
+  it('AV-19: a member given Manage on Appointments reads everyone’s', async () => {
+    const seen = async () =>
+      exact(Availability, await call('get', '/availability', people.staffA2)).members.length;
+    expect(await seen()).toBe(1);
+    const cell = await asOwner(ids.firmA, async (tx) => {
+      const m = await tx.membership.findFirstOrThrow({ where: { userId: people.staffA2.id } });
+      return { businessId: m.businessId, membershipId: m.id, module: 'APPOINTMENTS' as const };
+    });
+    await asOwner(ids.firmA, (tx) =>
+      tx.memberPermission.create({ data: { ...cell, capability: 'MANAGE', granted: true } }),
+    );
+    // Staff Management forgets the kept copy when it saves one; this row was written by hand.
+    const forget = () => app.get(PermissionGrantsService).invalidateMember(ids.firmA);
+    forget();
+    expect(await seen()).toBe(4);
+    await asOwner(ids.firmA, (tx) => tx.memberPermission.deleteMany({ where: cell }));
+    forget();
+    expect(await seen()).toBe(1);
+  });
+
   it("lists blocks touching the range; one member's include the firm's", async () => {
     const forA2 = exact(
       BlockedTime,
@@ -786,12 +850,13 @@ describe('blocked time', () => {
         userId: people.staffA2.id,
         startsAt: at(4, '09:00'),
         endsAt: at(4, '10:00'),
+        reason: 'Fake private reason',
       }),
       201,
     );
     const all = exact(
       BlockedTimeList,
-      await call('get', `/blocked-times?${range(3, 5)}`, people.staffA),
+      await call('get', `/blocked-times?${range(3, 5)}`, people.ownerA),
     ).items;
     expect(all.map((b) => b.id)).toContain(forA2.id);
     expect(all.length).toBeGreaterThanOrEqual(3);
@@ -800,6 +865,12 @@ describe('blocked time', () => {
       await call('get', `/blocked-times?${range(3, 5)}&userId=${people.staffA.id}`, people.staffA),
     ).items;
     expect(onlyA).toHaveLength(2);
+    // AV-19: Staff get their own and the firm's, whoever they ask for, never a colleague's reason.
+    for (const q of ['', `&userId=${people.staffA2.id}`]) {
+      const seen = await call('get', `/blocked-times?${range(3, 5)}${q}`, people.staffA);
+      expect(exact(BlockedTimeList, seen).items.map((b) => b.id)).toEqual(onlyA.map((b) => b.id));
+      expect(JSON.stringify(seen.body)).not.toContain('Fake private reason');
+    }
     expect(onlyA.map((b) => b.member?.userId ?? null)).toEqual(
       expect.arrayContaining([null, people.staffA.id]),
     );

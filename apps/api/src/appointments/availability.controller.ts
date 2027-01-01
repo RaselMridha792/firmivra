@@ -25,8 +25,9 @@ import { DayQuery, RulesBody } from './scheduling.input.js';
 import { firmActor } from './request-actors.js';
 
 /**
- * Working hours (R12 step 2) and default meeting links (R14): everyone reads every active
- * member's week and link; Owner and Admin set anyone's, Staff their own (403 otherwise).
+ * Working hours (R12 step 2) and default meeting links (R14): Owner and Admin read and set every
+ * active member's week and link, Staff read and set their own (AV-19; 403 otherwise). A member given
+ * Manage on Appointments reads everyone's.
  */
 @Controller('business/availability')
 @Access('APPOINTMENTS')
@@ -38,8 +39,13 @@ export class AvailabilityController {
   ) {}
 
   @Get()
-  get(@CurrentTenant() tenant: TenantContext): Promise<Availability> {
-    return this.availability.get(tenant.businessId);
+  async get(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<Availability> {
+    const actor = firmActor(auth, tenant);
+    const all = await this.availability.readsAll(tenant, actor);
+    return this.availability.get(tenant.businessId, actor, all);
   }
 
   // R58: the Staff Availability panel and Edit My Availability's rules.
@@ -105,8 +111,8 @@ export class AvailabilityController {
 }
 
 /**
- * Blocked time (R12 step 2): everyone reads; Owner and Admin block anyone or the whole firm,
- * Staff only themselves (403 otherwise). A block over a scheduled appointment is 409; the
+ * Blocked time (R12 step 2): Owner and Admin read and block anyone or the whole firm; Staff read
+ * their own and the whole firm's, and block only themselves (AV-19; 403 otherwise). A block over a scheduled appointment is 409; the
  * conflicts list names them, and free-slots blocks only the time around them.
  */
 @Controller('business/blocked-times')
@@ -117,10 +123,13 @@ export class BlockedTimesController {
 
   @Get()
   async list(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Query(new ZodValidationPipe(BlocksQuery)) q: z.output<typeof BlocksQuery>,
   ): Promise<BlockedTimeList> {
-    return { items: await this.availability.blockedTimes(tenant.businessId, q) };
+    const actor = firmActor(auth, tenant);
+    const all = await this.availability.readsAll(tenant, actor);
+    return { items: await this.availability.blockedTimes(tenant.businessId, actor, all, q) };
   }
 
   /** The scheduled appointments a block would cover (who may ask is who may block). */

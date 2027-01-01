@@ -176,7 +176,11 @@ describe('SendingNotifyService', () => {
     });
     const forBusiness = vi.fn(() => {
       const fail = () => Promise.reject(outage);
-      return { business: { findUnique: fail }, businessSettings: { findUnique: fail } };
+      return {
+        business: { findUnique: fail },
+        businessSettings: { findUnique: fail },
+        businessBrandProfile: { findUnique: fail },
+      };
     });
     const notify = new SendingNotifyService({
       preferences: { allows: () => Promise.resolve(true) },
@@ -532,6 +536,7 @@ describe('BrandingSource', () => {
     const forBusiness = vi.fn(() => ({
       business: { findUnique: () => Promise.resolve(business) },
       businessSettings: { findUnique: () => Promise.resolve(settings) },
+      businessBrandProfile: { findUnique: () => Promise.resolve(null) },
     }));
     return { forBusiness, source: new BrandingSource({ forBusiness } as never) };
   };

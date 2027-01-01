@@ -109,6 +109,8 @@ const PageSize = z.coerce
 export const StaffListQuery = z.strictObject({
   search: SearchText.optional(),
   departmentId: z.uuid().optional(),
+  /** LOC-OV-24: who works at this office (its Assigned Staff). */
+  locationId: z.uuid().optional(),
   status: StaffStatusFilter.optional().default('all'),
   role: MembershipRole.optional(),
   page: Page,

@@ -199,6 +199,7 @@ describe('NotifyService and preferences (step 5)', () => {
       forBusiness: () => ({
         business: { findUnique: () => Promise.resolve(null) },
         businessSettings: { findUnique: () => Promise.resolve(null) },
+        businessBrandProfile: { findUnique: () => Promise.resolve(null) },
       }),
     } as never);
     for (const businessId of ["x' OR 1=1 --", FIRM_ID]) {

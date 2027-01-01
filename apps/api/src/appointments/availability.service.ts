@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   type Availability,
@@ -17,7 +17,10 @@ import {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
+import { errorName, Notifier } from '../notifications/notifier.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { timeOfDayToDb } from './calendar.js';
 import {
   activeMember,
@@ -81,6 +84,9 @@ function needsReason(actor: FirmActor, body: BlockBody): void {
   if (actor.role === 'STAFF' && !body.reason) throw errors.reasonRequired();
 }
 
+/** The most members one notice names (the notifier's limit). */
+const TOLD_AT_ONCE = 20;
+
 /** Scheduled appointments overlapping [startsAt, endsAt): one member's, or anyone's (null). */
 const scheduledIn = (userId: string | null, startsAt: Date, endsAt: Date) => ({
   status: 'SCHEDULED' as const,
@@ -138,27 +144,45 @@ async function insertBlock(
 }
 
 /**
- * Working hours and blocked time (contract in packages/types/src/appointments). Everyone at the
- * firm reads; Owner and Admin change anyone's and whole-firm blocks, Staff their own. A block
+ * Working hours and blocked time (contract in packages/types/src/appointments). Owner and Admin
+ * read and change anyone's and whole-firm blocks, Staff their own (AV-19; a member given Manage on
+ * Appointments reads everyone's). A block
  * may not cover a scheduled appointment (409 BLOCKS_APPOINTMENT). Changes are audited with ids
  * and times only, never the reason's text.
  */
 @Injectable()
 export class AvailabilityService {
+  private readonly logger = new Logger('Availability');
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     @Inject(MEETING_LINKS) private readonly links: MeetingLinkStore,
+    private readonly grants: PermissionGrantsService,
+    private readonly notifier: Notifier,
   ) {}
+
+  /** AV-19: whose availability this person reads: everyone's, or their own. */
+  async readsAll(tenant: TenantContext, actor: FirmActor): Promise<boolean> {
+    if (actor.role !== 'STAFF') return true;
+    if (tenant.kind !== 'staff') return false;
+    return (
+      (await this.grants.memberCell(tenant.businessId, actor.userId, 'APPOINTMENTS', 'MANAGE')) ??
+      (await this.grants.canTenant(tenant, 'APPOINTMENTS', 'MANAGE'))
+    );
+  }
 
   /** One transaction in the firm's scope, tried again while a lock it needs is busy. */
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return retryWhenBusy(() => this.database.withScope({ kind: 'business', businessId }, fn));
   }
 
-  async get(businessId: string): Promise<Availability> {
+  /** Every member's week and link, or only the actor's own (`readsAll`). */
+  async get(businessId: string, actor: FirmActor, all: boolean): Promise<Availability> {
     return this.inFirm(businessId, async (tx) => {
-      const members = await activeMembers(tx, businessId);
+      const members = (await activeMembers(tx, businessId)).filter(
+        (m) => all || m.userId === actor.userId,
+      );
       const userIds = members.map((m) => m.userId);
       const hours = await workingHours(tx, businessId, userIds);
       const links = await this.links.get(tx, businessId, userIds);
@@ -245,15 +269,25 @@ export class AvailabilityService {
     };
   }
 
-  /** Blocks touching [from, to); with `userId`, that member's and the whole firm's. */
-  async blockedTimes(businessId: string, q: BlocksQuery): Promise<BlockedTime[]> {
+  /**
+   * Blocks touching [from, to); with `userId`, that member's and the whole firm's. AV-19: without
+   * `readsAll`, the actor's own and the whole firm's, whoever they ask for: a colleague's reason is
+   * not theirs to read.
+   */
+  async blockedTimes(
+    businessId: string,
+    actor: FirmActor,
+    all: boolean,
+    q: BlocksQuery,
+  ): Promise<BlockedTime[]> {
+    const userId = all ? q.userId : actor.userId;
     return this.inFirm(businessId, async (tx) => {
       const rows = await tx.blockedTime.findMany({
         where: {
           businessId,
           startsAt: { lt: new Date(q.to) },
           endsAt: { gt: new Date(q.from) },
-          ...(q.userId ? { OR: [{ userId: q.userId }, { userId: null }] } : {}),
+          ...(userId ? { OR: [{ userId }, { userId: null }] } : {}),
         },
         orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
         select: blockSelect,
@@ -292,6 +326,7 @@ export class AvailabilityService {
       return toBlockedTime(created, await memberNames(tx, businessId, ids));
     });
     await this.auditCreated(row, false);
+    await this.tellBlocked(businessId, actor, [row]);
     return row;
   }
 
@@ -369,7 +404,51 @@ export class AvailabilityService {
       return { items: rows.map((r) => toBlockedTime(r, names)), kept };
     });
     for (const row of result.items) await this.auditCreated(row, true);
+    await this.tellBlocked(businessId, actor, result.items);
     return result;
+  }
+
+  /**
+   * AV-12: a bell item for whoever a new block touches, once each and never the one who made it:
+   * the member whose time it is, or every active member for the whole firm. A member blocking their
+   * own time tells the Owners and Admins. The block is saved already, so a failed notice is logged.
+   */
+  private async tellBlocked(
+    businessId: string,
+    actor: FirmActor,
+    rows: readonly BlockedTime[],
+  ): Promise<void> {
+    try {
+      const members = await this.inFirm(businessId, (tx) =>
+        tx.membership.findMany({
+          where: { businessId, status: 'ACTIVE' },
+          select: { userId: true, role: true },
+        }),
+      );
+      const managers = members.filter((m) => m.role === 'OWNER' || m.role === 'ADMIN');
+      const told = new Set<string>([actor.userId]);
+      for (const row of rows) {
+        const whose = row.member?.userId;
+        const to = (
+          whose === undefined
+            ? members.map((m) => m.userId)
+            : whose === actor.userId
+              ? managers.map((m) => m.userId)
+              : [whose]
+        ).filter((id) => !told.has(id) && told.add(id));
+        for (let i = 0; i < to.length; i += TOLD_AT_ONCE)
+          await this.notifier.notify({
+            businessId,
+            event: 'blocked-time.created',
+            recordId: row.id,
+            actorUserId: actor.userId,
+            toUserIds: to.slice(i, i + TOLD_AT_ONCE),
+            eventKey: `blocked-time.created:${row.id}`,
+          });
+      }
+    } catch (error) {
+      this.logger.warn(`blocked-time.created not sent (${errorName(error)})`);
+    }
   }
 
   private async auditCreated(row: BlockedTime, freeSlots: boolean): Promise<void> {
