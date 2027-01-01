@@ -328,6 +328,8 @@ export interface NotifyTemplates {
     /** The dates it covers (YYYY-MM-DD). */
     from: string;
     to: string;
+    /** M17: the firm's own message above the link; left out, the standard email. */
+    message?: string;
     /** The run's page on the firm's app site. */
     link: string;
   };

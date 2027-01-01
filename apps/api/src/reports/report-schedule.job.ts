@@ -399,7 +399,7 @@ export class ReportScheduleJob implements OnApplicationBootstrap, OnModuleDestro
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: BATCH,
         include: {
-          run: true,
+          run: { include: { schedule: { select: { deliveryMessage: true } } } },
           recipient: { select: { user: { select: { name: true, email: true } } } },
         },
       }),
@@ -484,6 +484,8 @@ export class ReportScheduleJob implements OnApplicationBootstrap, OnModuleDestro
           title,
           from: day(d.run.rangeFrom),
           to: day(d.run.rangeTo),
+          // Templates Review 3 M17: the firm's own message, as the schedule has it now.
+          ...(d.run.schedule?.deliveryMessage ? { message: d.run.schedule.deliveryMessage } : {}),
           link: `${this.env.APP_BASE_URL.replace(/\/+$/, '')}${page}`,
         },
       });
@@ -500,7 +502,7 @@ export class ReportScheduleJob implements OnApplicationBootstrap, OnModuleDestro
 
 type Waiting = Prisma.ReportDeliveryGetPayload<{
   include: {
-    run: true;
+    run: { include: { schedule: { select: { deliveryMessage: true } } } };
     recipient: { select: { user: { select: { name: true; email: true } } } };
   };
 }>;

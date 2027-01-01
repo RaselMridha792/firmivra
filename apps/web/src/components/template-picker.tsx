@@ -64,6 +64,11 @@ interface TemplatePickerProps {
   onChoose?: (template: { id: string; name: string }) => void;
   /** With `onChoose`: what choosing one does, under the title. */
   subtitle?: string;
+  /**
+   * M17: who the words go to when that is the firm's own team, not a client. Only the firm's and
+   * the member's own fields are then filled, never a made-up client.
+   */
+  team?: string;
 }
 
 /**
@@ -82,6 +87,7 @@ export function TemplatePicker({
   maxLength,
   onChoose,
   subtitle,
+  team,
 }: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -102,6 +108,7 @@ export function TemplatePicker({
           maxLength={maxLength}
           onClose={() => setOpen(false)}
           subtitle={subtitle}
+          team={team}
           onChoose={
             onChoose &&
             ((t) => {
@@ -128,6 +135,7 @@ function PickerDialog({
   onPick,
   onChoose,
   subtitle,
+  team,
 }: {
   kind: TemplatePickerProps['kind'];
   context: TemplatePickerProps['context'];
@@ -137,6 +145,7 @@ function PickerDialog({
   onPick: (picked: PickedTemplate) => void;
   onChoose: TemplatePickerProps['onChoose'];
   subtitle: string | undefined;
+  team: string | undefined;
 }) {
   // R3-R03: the chosen template, filled, shown for review before it is used.
   const [review, setReview] = useState<{ id: string; name: string; rendered: RenderedTemplate }>();
@@ -167,7 +176,11 @@ function PickerDialog({
     ({ id }: { id: string; name: string }) =>
       api.templates.preview(
         id,
-        Object.fromEntries(Object.entries(context).filter(([, v]) => typeof v === 'string' && v)),
+        team
+          ? { firmOnly: true }
+          : Object.fromEntries(
+              Object.entries(context).filter(([, v]) => typeof v === 'string' && v),
+            ),
       ),
     {
       onSuccess: (rendered, { id, name }) => setReview({ id, name, rendered }),
@@ -177,6 +190,7 @@ function PickerDialog({
     return (
       <ReviewStep
         {...review}
+        team={team}
         channel={channel}
         maxLength={maxLength}
         onBack={() => setReview(undefined)}
@@ -281,6 +295,7 @@ function ReviewStep({
   name,
   rendered,
   channel,
+  team,
   maxLength,
   onBack,
   onClose,
@@ -289,6 +304,7 @@ function ReviewStep({
   name: string;
   rendered: RenderedTemplate;
   channel: string;
+  team: string | undefined;
   maxLength: number;
   onBack: () => void;
   onClose: () => void;
@@ -301,7 +317,7 @@ function ReviewStep({
     <Modal
       open
       title="Review before you use it"
-      subtitle="Edit the words for this client if you need to. The template itself is not changed."
+      subtitle={`Edit the words${team ? '' : ' for this client'} if you need to. The template itself is not changed.`}
       onClose={onClose}
       footer={
         <>
@@ -320,9 +336,10 @@ function ReviewStep({
           <dd className="text-heading">{name}</dd>
           <dt className="text-muted">Goes to</dt>
           <dd className="text-heading" data-testid="review-recipient">
-            {to
-              ? `${to.name}${to.email ? ` · ${to.email}` : ''}`
-              : 'No client chosen yet: sample values are shown'}
+            {team ??
+              (to
+                ? `${to.name}${to.email ? ` · ${to.email}` : ''}`
+                : 'No client chosen yet: sample values are shown')}
           </dd>
           <dt className="text-muted">Sent as</dt>
           <dd className="text-heading" data-testid="review-channel">

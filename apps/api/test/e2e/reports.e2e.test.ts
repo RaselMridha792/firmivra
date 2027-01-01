@@ -1817,6 +1817,133 @@ describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', (
     expectError(await link('XLSX'), 409, 'RUN_NOT_READY');
   });
 
+  it('Templates Review 3 M17: the email carries the firm’s own message, from a template or typed', async () => {
+    const template = (firm: 'a' | 'b', who: Who, body: string) =>
+      inFirm(firm, (tx) =>
+        tx.messageTemplate.create({
+          data: {
+            businessId: firms[firm],
+            kind: 'EMAIL',
+            name: mark('Report note'),
+            subject: 'Your report',
+            body,
+            status: 'ACTIVE',
+            ownerUserId: who.id,
+          },
+          select: { id: true },
+        }),
+      );
+    const own = await template(
+      'a',
+      people.ownerA,
+      '<p>Hello team, [Business Name] here.</p><p>[Client Full Name]</p>',
+    );
+    const theirs = await template('b', people.ownerB, '<p>Another firm</p>');
+
+    // With no client, only the firm's own fields are filled: nothing is made up, nothing audited.
+    const preview = ok(
+      await call('post', `/templates/${own.id}/preview`, people.ownerA, {
+        firmOnly: true,
+      }),
+    ) as { body: string; unresolved: string[]; sample: boolean };
+    expect(preview).toMatchObject({ unresolved: ['Client Full Name'], sample: false });
+    expect(preview.body).toContain('[Client Full Name]');
+    expect(preview.body).not.toContain('[Business Name]');
+    expect(
+      await inFirm('a', (tx) =>
+        tx.auditLog.count({
+          where: { entityId: own.id, action: 'message_template.previewed' },
+        }),
+      ),
+    ).toBe(0);
+
+    const base = {
+      target: { kind: 'SYSTEM', key: 'new_clients' },
+      name: mark('With words'),
+      frequency: 'DAILY',
+      runTime: '08:00',
+      datePreset: 'last_30_days',
+      formats: ['CSV'],
+      recipientUserIds: [people.adminA.id],
+    };
+    // A field nobody filled never goes out as written; another firm's template is unknown here.
+    expectError(
+      await call('post', '/reports/schedules', people.ownerA, {
+        ...base,
+        deliveryMessage: 'Hello [Client Full Name]',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', '/reports/schedules', people.ownerA, {
+        ...base,
+        deliveryMessage: 'Hello',
+        deliveryTemplateId: theirs.id,
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', '/reports/schedules', people.ownerA, {
+        ...base,
+        deliveryMessage: 'x'.repeat(2001),
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+
+    const words = 'Hello team,\n\nPlease read this before Monday.';
+    const s = await create({ deliveryMessage: `  ${words}  `, deliveryTemplateId: own.id });
+    expect(s.deliveryMessage).toBe(words);
+    const uses = () =>
+      inFirm('a', (tx) =>
+        tx.messageTemplateUse.findMany({
+          where: { templateId: own.id },
+          select: { entityType: true, entityId: true, purpose: true, usedByUserId: true },
+        }),
+      );
+    expect(await uses()).toEqual([
+      {
+        entityType: 'report_schedule',
+        entityId: s.id,
+        purpose: 'message',
+        usedByUserId: people.ownerA.id,
+      },
+    ]);
+    await dueAgo(s.id, 2);
+    await runJob();
+    expect(mailTo(people.adminA).map((m) => (m.data as { message?: string }).message)).toEqual([
+      words,
+    ]);
+
+    // A copy keeps it; emptied, the standard email goes out again. The log never has the text.
+    const copy = ReportScheduleDetail.parse(
+      ok(await call('post', `/reports/schedules/${s.id}/duplicate`, people.ownerA), 201),
+    );
+    expect(copy.deliveryMessage).toBe(words);
+    const patch = async (body: object) =>
+      ReportScheduleDetail.parse(
+        ok(await call('patch', `/reports/schedules/${s.id}`, people.ownerA, body)),
+      );
+    expect((await patch({ name: mark('Renamed') })).deliveryMessage).toBe(words);
+    expect((await patch({ deliveryMessage: '' })).deliveryMessage).toBeNull();
+    expect(await uses()).toHaveLength(1);
+    const rows = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({ where: { entityId: s.id }, select: { action: true, metadata: true } }),
+    );
+    expect(rows.find((r) => r.action === 'report_schedule.created')?.metadata).toMatchObject({
+      ownMessage: true,
+      templateId: own.id,
+    });
+    expect(JSON.stringify(rows)).not.toContain('before Monday');
+
+    mails.length = 0;
+    await dueAgo(s.id, 1);
+    await runJob();
+    expect(mailTo(people.adminA).map((m) => 'message' in m.data)).toEqual([false]);
+  });
+
   it('skips a time missed while the job was off: recorded, never sent, and only once', async () => {
     const s = await create();
     // Off for ten days: ten daily reports would have been due.

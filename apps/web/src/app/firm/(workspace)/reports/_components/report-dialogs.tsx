@@ -17,6 +17,7 @@ import { useFirm } from '../../../../../components/firm-context';
 import { PRESETS, RP_ERRORS, RP_KEY } from './reports-shared';
 import { ReportHelp } from './report-help';
 import { schedulePreview } from './schedule-preview';
+import { type DeliveryMessage, openIn, ScheduleMessage } from './schedule-message';
 import { ScheduleRecipients, useRecipients } from './schedule-recipients';
 
 export type Notice = (text: string, tone: 'success' | 'error') => void;
@@ -185,6 +186,11 @@ export function ScheduleReportDialog({
   const [emails, setEmails] = useState(schedule?.recipientEmails.join(', ') ?? '');
   const [deliverEmail, setDeliverEmail] = useState(schedule?.deliverEmail ?? true);
   const [deliverInApp, setDeliverInApp] = useState(schedule?.deliverInApp ?? false);
+  // Templates Review 3 M17: the firm's own message in the email.
+  const [message, setMessage] = useState<DeliveryMessage>({
+    text: schedule?.deliveryMessage ?? '',
+    unresolved: [],
+  });
   const qc = useQueryClient();
   // A recipient who may no longer receive the report leaves the schedule on Save, and is named.
   const allowed = useRecipients(dataSource);
@@ -240,6 +246,7 @@ export function ScheduleReportDialog({
               busy ||
               !name.trim() ||
               'problem' in preview ||
+              openIn(message).length > 0 ||
               formats.length === 0 ||
               sendTo.length + mails.length === 0 ||
               // Edit needs the rule loaded, so it never sends someone who would be refused.
@@ -264,6 +271,10 @@ export function ScheduleReportDialog({
                   recipientEmails: mails,
                   deliverEmail,
                   deliverInApp,
+                  deliveryMessage: message.text.trim() || null,
+                  ...(message.templateId && message.text.trim()
+                    ? { deliveryTemplateId: message.templateId }
+                    : {}),
                 };
                 if (schedule) await api.reports.updateSchedule(schedule.id, rule);
                 else {
@@ -441,6 +452,9 @@ export function ScheduleReportDialog({
             onChange={(e) => setDeliverInApp(e.target.checked)}
           />
         </div>
+        {deliverEmail || message.text ? (
+          <ScheduleMessage value={message} onChange={setMessage} />
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}

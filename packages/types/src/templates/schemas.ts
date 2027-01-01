@@ -429,6 +429,11 @@ export const PreviewTemplateRequest = z.strictObject({
    * with `appointmentId` or else its next one, its own appointment.
    */
   leadId: z.uuid().optional(),
+  /**
+   * M17: for words that go to the firm's own team, with no client. Only the firm's and the
+   * member's own fields are filled; the others stay open, never a made-up value.
+   */
+  firmOnly: z.literal(true).optional(),
   /** Values for the preview only, by field name without brackets. */
   sample: z.record(z.string().max(60), z.string().max(500)).optional(),
   /**

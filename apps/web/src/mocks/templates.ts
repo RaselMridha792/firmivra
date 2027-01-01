@@ -685,13 +685,21 @@ export function createTemplatesMock({
       });
     }
   };
-  const render = (text: string, sample: Record<string, string> = {}, omit?: readonly string[]) => {
+  const render = (
+    text: string,
+    sample: Record<string, string> = {},
+    omit?: readonly string[],
+    /** M17, as the API: only the firm's and the member's own fields, nothing made up. */
+    firmOnly = false,
+  ) => {
     const unresolved: string[] = [];
     const byKey = new Map<string, string>();
-    for (const [, key, , example] of FIELD_DEFS) {
+    for (const [group, key, , example] of FIELD_DEFS) {
+      if (firmOnly && group !== 'COMPANY' && group !== 'STAFF') continue;
       if (!omit?.includes(key.toLowerCase())) byKey.set(key.toLowerCase(), example);
     }
-    for (const c of customs) byKey.set(c.key.toLowerCase(), c.fallback ?? c.example);
+    for (const c of customs)
+      byKey.set(c.key.toLowerCase(), c.fallback ?? (firmOnly ? '' : c.example));
     for (const [k, v] of Object.entries(sample)) {
       if (!omit?.includes(k.toLowerCase())) byKey.set(k.toLowerCase(), v);
     }
@@ -1091,13 +1099,16 @@ export function createTemplatesMock({
             : {}),
           ...input.sample,
         };
-        const subject = render(shownSubject ?? '', values);
+        const subject = render(shownSubject ?? '', values, undefined, input.firmOnly);
         const text = render(
           input.draft?.body ?? r.d.body,
           values,
           r.d.kind === 'SMS' ? SENSITIVE : undefined,
+          input.firmOnly,
         );
-        const pv = r.d.previewText ? render(r.d.previewText, values) : null;
+        const pv = r.d.previewText
+          ? render(r.d.previewText, values, undefined, input.firmOnly)
+          : null;
         const plainText = text.out.replace(/<[^>]+>/g, '');
         // R3-R03, as the API: an SMS never carries a sensitive field's value; the selected client
         // is who a real send goes to.

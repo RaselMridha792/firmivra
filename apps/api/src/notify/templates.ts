@@ -226,11 +226,16 @@ function wordsOr(
   const line = oneLine(data.words?.subject ?? '');
   const body = multiLine(data.words?.text ?? '');
   if (!line || !body) return { subject, blocks: standard() };
+  return { subject: line, blocks: [ownWords(body)] };
+}
+
+/** The firm's own plain text as paragraphs, escaped. */
+function ownWords(body: string): Block {
   const html = body
     .split('\n\n')
     .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
     .join('');
-  return { subject: line, blocks: [{ kind: 'html', html, text: body }] };
+  return { kind: 'html', html, text: body };
 }
 
 /** The task-specific words of a client request's secure link button (R2-19b/21). */
@@ -894,6 +899,8 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     blocks: [
       hello(d),
       text(`A scheduled report is ready at ${b.name}.`),
+      // Templates Review 3 M17: the firm's own message, when the schedule has one.
+      ...(multiLine(d.message ?? '') ? [ownWords(multiLine(d.message ?? ''))] : []),
       {
         kind: 'facts',
         rows: [

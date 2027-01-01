@@ -538,3 +538,20 @@ describe("Templates Review 3 M02: an action's email in the firm's own words", ()
     );
   });
 });
+
+describe("Templates Review 3 M17: a scheduled report's email with the firm's own message", () => {
+  const data = SAMPLE_DATA['report.scheduled'];
+
+  it('shows it above the link, as plain text; without one the email is the standard one', () => {
+    const standard = email('report.scheduled', data);
+    const own = email('report.scheduled', {
+      ...data,
+      message: 'Hello team,\n\nRead <b>this</b> first.',
+    });
+    expect(own.subject).toBe(standard.subject);
+    expect(own.html).toContain('Read &lt;b&gt;this&lt;/b&gt; first.');
+    expect(own.html.indexOf('first.')).toBeLessThan(own.html.indexOf(data.link));
+    expect(own.text).toContain('Hello team,');
+    expect(email('report.scheduled', { ...data, message: '  ' }).html).toBe(standard.html);
+  });
+});

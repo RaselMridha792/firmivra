@@ -698,7 +698,8 @@ export class TemplatesService {
       body.invoiceId ??
       body.taskId ??
       body.signUpId ??
-      body.leadId,
+      body.leadId ??
+      body.firmOnly,
     );
     const rendered = await this.inFirm(businessId, async (tx) => {
       const t = await this.find(tx, businessId, actor, id);
@@ -726,7 +727,8 @@ export class TemplatesService {
               : null,
       };
     });
-    if (live) {
+    // M17: with only the firm's own fields nobody's data was read.
+    if (live && !body.firmOnly) {
       await this.audit.log(
         'message_template.previewed',
         { type: ENTITY, id },

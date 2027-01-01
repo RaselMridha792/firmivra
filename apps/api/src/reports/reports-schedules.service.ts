@@ -43,6 +43,8 @@ import {
 import { asDate, describeSchedule, fieldsOf, nextRun, ruleOf } from './schedule-math.js';
 import { sourceOf } from './sources.js';
 import { auditChanges } from '../audit/audit-changes.js';
+import { builtIn, fieldsIn } from '../templates/merge-fields.js';
+import { recordTemplateUse, requireEmailTemplate } from '../templates/template-use.js';
 
 type Query = z.output<typeof SchedulesQuery>;
 type Create = z.output<typeof CreateScheduleBody>;
@@ -85,6 +87,54 @@ export class ReportsSchedulesService {
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
+  }
+
+  /**
+   * Templates Review 3 M17: the delivery message to keep (null: the standard email). It goes out
+   * as written on every run, so a merge field still in it is refused, as is a template that is not
+   * this firm's active Email template (404).
+   */
+  private async messageOk(
+    tx: TxClient,
+    businessId: string,
+    message: string,
+    templateId: string | undefined,
+  ): Promise<string | null> {
+    if (templateId) await requireEmailTemplate(tx, businessId, templateId);
+    const used = fieldsIn(message);
+    if (used.length > 0) {
+      const own = await tx.customMergeField.findMany({
+        where: { businessId },
+        select: { key: true },
+      });
+      const keys = new Set(own.map((c) => c.key.toLowerCase()));
+      const open = used.filter((f) => builtIn(f) || keys.has(f.toLowerCase()));
+      if (open.length > 0)
+        throw reportErrors.invalid(
+          'deliveryMessage',
+          `Replace ${open.map((f) => `[${f}]`).join(', ')} in the email message`,
+        );
+    }
+    return message || null;
+  }
+
+  /** M17: the template whose words the schedule's message took. */
+  private messageFrom(
+    tx: TxClient,
+    businessId: string,
+    userId: string,
+    id: string,
+    templateId: string | undefined,
+  ): Promise<void> | undefined {
+    if (!templateId) return undefined;
+    return recordTemplateUse(tx, {
+      businessId,
+      templateId,
+      purpose: 'MESSAGE',
+      entityType: ENTITY,
+      entityId: id,
+      usedByUserId: userId,
+    });
   }
 
   // ---------- Reads ----------
@@ -192,6 +242,7 @@ export class ReportsSchedulesService {
       recipientEmails: r.recipients.flatMap((x) => (x.email ? [x.email] : [])),
       deliverEmail: r.deliverEmail,
       deliverInApp: r.deliverInApp,
+      deliveryMessage: r.deliveryMessage,
       consecutiveFailures: r.consecutiveFailures,
       createdAt: r.createdAt.toISOString(),
     };
@@ -266,6 +317,12 @@ export class ReportsSchedulesService {
         { ...fields, frequency: body.frequency, runTime: body.runTime },
         ctx.timezone,
       );
+      const deliveryMessage = await this.messageOk(
+        tx,
+        businessId,
+        body.deliveryMessage ?? '',
+        body.deliveryTemplateId,
+      );
       const row = await tx.reportSchedule.create({
         data: {
           businessId,
@@ -280,6 +337,7 @@ export class ReportsSchedulesService {
           formats: body.formats,
           deliverEmail: body.deliverEmail,
           deliverInApp: body.deliverInApp,
+          deliveryMessage,
           active: body.active,
           nextRunAt: body.active ? next : null,
           ownerUserId: userId,
@@ -287,11 +345,20 @@ export class ReportsSchedulesService {
         select: { id: true },
       });
       await this.setRecipients(tx, businessId, row.id, recipientIds, []);
+      if (deliveryMessage)
+        await this.messageFrom(tx, businessId, userId, row.id, body.deliveryTemplateId);
       await this.audit.logIn(
         tx,
         'report_schedule.created',
         { type: ENTITY, id: row.id },
-        { frequency: body.frequency },
+        {
+          frequency: body.frequency,
+          // M17: that it has its own message, never the text.
+          ...(deliveryMessage ? { ownMessage: true } : {}),
+          ...(deliveryMessage && body.deliveryTemplateId
+            ? { templateId: body.deliveryTemplateId }
+            : {}),
+        },
         { businessId, actorUserId: userId },
       );
       return row.id;
@@ -360,6 +427,15 @@ export class ReportsSchedulesService {
         await tx.reportScheduleRecipient.deleteMany({ where: { businessId, scheduleId: id } });
         await this.setRecipients(tx, businessId, id, recipientIds, []);
       }
+      const message =
+        body.deliveryMessage === undefined
+          ? undefined
+          : await this.messageOk(
+              tx,
+              businessId,
+              body.deliveryMessage ?? '',
+              body.deliveryTemplateId,
+            );
       const data = {
         ...(body.name ? { name: body.name.replace(/<[^>]*>/g, '').trim() } : {}),
         frequency,
@@ -370,9 +446,12 @@ export class ReportsSchedulesService {
         ...(body.formats ? { formats: body.formats } : {}),
         deliverEmail,
         deliverInApp,
+        ...(message !== undefined ? { deliveryMessage: message } : {}),
         nextRunAt: cur.active ? await nextFree(tx, cur, { ...rule, ...clean }) : null,
       };
       await tx.reportSchedule.update({ where: { id }, data });
+      const fromTemplate = message ? body.deliveryTemplateId : undefined;
+      await this.messageFrom(tx, businessId, userId, id, fromTemplate);
       // Audit Log Review 2, R03: each changed field's old and new value; recipients by name only.
       const recipients = body.recipientUserIds !== undefined || body.recipientEmails !== undefined;
       await this.audit.logIn(
@@ -380,7 +459,12 @@ export class ReportsSchedulesService {
         'report_schedule.updated',
         { type: ENTITY, id },
         {
-          ...auditChanges(cur, data, { fields: Object.keys(data), skip: ['nextRunAt'] }),
+          ...auditChanges(cur, data, {
+            fields: Object.keys(data),
+            skip: ['nextRunAt'],
+            text: ['deliveryMessage'],
+          }),
+          ...(fromTemplate ? { templateId: fromTemplate } : {}),
           ...(recipients ? { listsChanged: ['recipients'] } : {}),
         },
         { businessId, actorUserId: userId },
@@ -449,6 +533,7 @@ export class ReportsSchedulesService {
           formats: cur.formats,
           deliverEmail: cur.deliverEmail,
           deliverInApp: cur.deliverInApp,
+          deliveryMessage: cur.deliveryMessage,
           // A copy is paused until its owner turns it on.
           active: false,
           ownerUserId: userId,
