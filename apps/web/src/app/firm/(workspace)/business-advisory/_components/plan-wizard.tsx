@@ -1,6 +1,13 @@
 'use client';
 
-import { type AdvisoryPlanDetail, US_STATES } from '@firmivra/types';
+import {
+  ADVISORY_PLAN_KINDS,
+  ADVISORY_PLAN_KIND_LABELS,
+  ADVISORY_PLAN_KIND_TEXT,
+  type AdvisoryPlanDetail,
+  US_STATES,
+  planKindOf,
+} from '@firmivra/types';
 import { Avatar, Input, Select, Textarea } from '@firmivra/ui';
 import { Buildings, FileText, Info, MapPin, Phone, UsersThree } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -14,13 +21,15 @@ import {
   BASE,
   BA_KEY,
   BUSINESS_STAGES,
-  PLAN_TYPES,
+  PLAN_FOCUS,
   SectionHead,
   card,
   errorText,
   quiet,
 } from './ba-shared';
 import { type WizardStep, WizardFrame, stepHref, useStepSave } from './plan-frame';
+import { SectionsCard, usePlanSections } from './plan-sections';
+import { RegistrationCard, registrationBody, registrationForm } from './plan-registration';
 import { AssessmentStep, ActionStep, ReviewStep, StrategyStep } from './plan-steps';
 import { industryNames, useIndustries } from './industries';
 import { SearchExistingClientDialog } from './search-existing-client';
@@ -121,6 +130,7 @@ interface ProfileForm {
   name: string;
   targetYear: string;
   planType: string;
+  focus: string;
   businessName: string;
   entityType: string;
   /** B6: the entity type when Other. */
@@ -146,12 +156,15 @@ interface ProfileForm {
   notes: string;
 }
 
+const isKind = (t: string) => (ADVISORY_PLAN_KINDS as readonly string[]).includes(t);
 const formOf = (plan: AdvisoryPlanDetail | undefined, industries: string[]): ProfileForm => {
   const p = plan?.profile ?? {};
   return {
     name: plan?.name ?? '',
     targetYear: String(plan?.targetYear ?? new Date().getFullYear()),
-    planType: plan?.planType ?? '',
+    // An older plan's own type is a Regular plan, and says what it is for.
+    planType: plan?.planType ? planKindOf(plan.planType) : '',
+    focus: p.focus ?? (plan?.planType && !isKind(plan.planType) ? plan.planType : ''),
     businessName: p.businessName ?? '',
     entityType: splitOther(ENTITY_TYPES, p.entityType).choice,
     entityOther: splitOther(ENTITY_TYPES, p.entityType).other,
@@ -179,6 +192,7 @@ const formOf = (plan: AdvisoryPlanDetail | undefined, industries: string[]): Pro
 const orNull = (v: string) => v.trim() || null;
 const intOrNull = (v: string) => (v.trim() === '' ? null : Math.max(0, Math.round(Number(v))));
 const profileOf = (f: ProfileForm) => ({
+  focus: orNull(f.focus),
   businessName: orNull(f.businessName),
   entityType: orNull(joinOther(f.entityType, f.entityOther)),
   industry: orNull(joinOther(f.industry, f.industryOther)),
@@ -259,7 +273,15 @@ function ProfileStepForm({
     clientId ? api.advisory.client(clientId) : Promise.resolve(null),
   );
   const set = (k: keyof ProfileForm) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
-  const dirty = JSON.stringify(form) !== initial || (!plan && clientId !== '');
+  const [registration, setRegistration] = useState(() => registrationForm(plan?.profile));
+  const [firstRegistration] = useState(() => JSON.stringify(registration));
+  const drafts = usePlanSections(plan, form.planType);
+  const dirty =
+    JSON.stringify(form) !== initial ||
+    JSON.stringify(registration) !== firstRegistration ||
+    drafts.dirty ||
+    (!plan && clientId !== '');
+  const profile = () => ({ ...profileOf(form), registration: registrationBody(registration) });
 
   // A new plan starts from what the client's record already says; nothing typed is overwritten.
   const d = detail.data;
@@ -341,7 +363,8 @@ function ProfileStepForm({
         targetYear: Number(form.targetYear),
         planType: orNull(form.planType),
         step: Math.max(plan.step, toStep),
-        profile: profileOf(form),
+        profile: profile(),
+        ...drafts.body,
       });
       return ok ? plan.id : undefined;
     }
@@ -358,10 +381,14 @@ function ProfileStepForm({
         name: form.name.trim(),
         targetYear: Number(form.targetYear),
         ...(form.planType ? { planType: form.planType } : {}),
-        profile: profileOf(form),
+        profile: profile(),
       });
-      if (toStep > 1) {
-        await api.advisory.updatePlan(created.id, { etag: created.etag, step: toStep });
+      if (toStep > 1 || drafts.body.document) {
+        await api.advisory.updatePlan(created.id, {
+          etag: created.etag,
+          step: toStep,
+          ...drafts.body,
+        });
       }
       await qc.invalidateQueries({ queryKey: [...BA_KEY] });
       return created.id;
@@ -472,13 +499,18 @@ function ProfileStepForm({
             )}
           </div>
         </section>
-        <section className={card} aria-label="Plan details" data-testid="step-plan">
+        <section
+          id="plan-details"
+          className={card}
+          aria-label="Plan details"
+          data-testid="step-plan"
+        >
           <SectionHead
             icon={FileText}
             title="Plan Details"
             subtitle="Enter basic details for this business plan."
           />
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.1fr)]">
+          <div className="grid gap-3 sm:grid-cols-2">
             <Input
               label="Plan Name *"
               required
@@ -503,14 +535,41 @@ function ProfileStepForm({
               {...errOf('planType')}
               value={form.planType}
               onChange={(e) => set('planType')(e.target.value)}
-              options={options(PLAN_TYPES, form.planType, 'Not set')}
+              options={[
+                { value: '', label: 'Choose a type…' },
+                ...ADVISORY_PLAN_KINDS.map((k) => ({
+                  value: k,
+                  label: ADVISORY_PLAN_KIND_LABELS[k],
+                })),
+              ]}
+            />
+            <Select
+              label="Purpose (optional)"
+              value={form.focus}
+              onChange={(e) => set('focus')(e.target.value)}
+              options={options(PLAN_FOCUS, form.focus, 'Not set')}
             />
           </div>
+          <dl className="mt-3 flex flex-col gap-1 text-sm" data-testid="plan-kinds">
+            {ADVISORY_PLAN_KINDS.map((k) => (
+              <div key={k}>
+                <dt className="inline font-semibold text-heading">
+                  {ADVISORY_PLAN_KIND_LABELS[k]}:
+                </dt>{' '}
+                <dd className="inline text-text">{ADVISORY_PLAN_KIND_TEXT[k]}</dd>
+              </div>
+            ))}
+          </dl>
         </section>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-        <section className={card} aria-label="Business information" data-testid="step-business">
+        <section
+          id="plan-business"
+          className={card}
+          aria-label="Business information"
+          data-testid="step-business"
+        >
           <SectionHead
             icon={Buildings}
             title="Business Information"
@@ -681,13 +740,20 @@ function ProfileStepForm({
         </div>
       </div>
 
+      <RegistrationCard
+        value={registration}
+        onChange={setRegistration}
+        entityType={joinOther(form.entityType, form.entityOther)}
+      />
+      <SectionsCard drafts={drafts} step={1} />
+
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className={card} aria-label="Business structure and team" data-testid="step-team">
-          <SectionHead
-            icon={UsersThree}
-            title="Business Structure & Team"
-            subtitle="Tell us about the business structure and team."
-          />
+        <details className={card} aria-label="Business structure and team" data-testid="step-team">
+          <summary className="cursor-pointer font-display text-lg font-bold text-heading">
+            Business Structure &amp; Team{' '}
+            <span className="font-body text-sm font-normal text-muted">(optional)</span>
+          </summary>
+          <div className="h-3" />
           <div className="grid gap-3 sm:grid-cols-2">
             <Input
               label="Number of Employees (optional)"
@@ -711,7 +777,7 @@ function ProfileStepForm({
               />
             </div>
           </div>
-        </section>
+        </details>
         <section className={card} aria-label="Additional information" data-testid="step-additional">
           <SectionHead
             icon={Info}

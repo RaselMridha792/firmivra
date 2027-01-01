@@ -4,6 +4,7 @@ import type {
   ApproveMyAdvisoryPlanRequest,
   DownloadLink,
   MyAdvisory,
+  RequestMyAdvisoryPlanChangesRequest,
   MyAdvisoryPlan,
   MyAdvisoryPlanRow,
   MyAdvisoryResource,
@@ -119,11 +120,13 @@ export class MyAdvisoryService {
       state:
         status === 'AWAITING_CLIENT_APPROVAL'
           ? 'AWAITING_APPROVAL'
-          : clientApprovedVersion
-            ? 'APPROVED'
-            : PREPARING.includes(status)
-              ? 'IN_PREPARATION'
-              : 'DELIVERED',
+          : status === 'CHANGES_REQUESTED'
+            ? 'CHANGES_REQUESTED'
+            : clientApprovedVersion
+              ? 'APPROVED'
+              : PREPARING.includes(status)
+                ? 'IN_PREPARATION'
+                : 'DELIVERED',
       approval:
         clientApprovedAt && clientApprovedVersion
           ? { version: clientApprovedVersion, approvedAt: clientApprovedAt.toISOString() }
@@ -307,15 +310,30 @@ export class MyAdvisoryService {
         (v) => v.planId === id,
       );
       if (!version) throw notFound();
-      return { advisoryClientId: found.advisory.id, version };
+      // BA-13: what they asked for on the version they read, until a revision answers it.
+      const asked = await tx.advisoryPlanChangeRequest.findFirst({
+        where: {
+          businessId: caller.businessId,
+          planId: id,
+          versionNo: version.versionNo,
+          status: 'OPEN',
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { comment: true, createdAt: true },
+      });
+      return { advisoryClientId: found.advisory.id, version, asked };
     });
-    const { version } = out;
+    const { version, asked } = out;
+    const waiting = version.plan.status === 'AWAITING_CLIENT_APPROVAL';
     const view: MyAdvisoryPlan = {
       ...this.planRow(version),
       ...clientContent(version.content as Kept),
       // B10: while the plan waits, the version delivered is the one sent for approval (the firm
       // can neither finalize nor send another until the client answers or it is withdrawn).
-      can: { approve: version.plan.status === 'AWAITING_CLIENT_APPROVAL' },
+      can: { approve: waiting, requestChanges: waiting },
+      changeRequest: asked
+        ? { comment: asked.comment, requestedAt: asked.createdAt.toISOString() }
+        : null,
     };
     if (audited) {
       await this.audit.log(
@@ -393,34 +411,7 @@ export class MyAdvisoryService {
   ): Promise<MyAdvisoryPlan> {
     const { businessId } = caller;
     const told = await this.inFirm(businessId, async (tx) => {
-      const found = await this.mine(tx, caller);
-      if (!found) throw notFound();
-      await tx.$queryRaw`
-        SELECT 1 FROM advisory_plans
-        WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid
-          AND advisory_client_id = ${found.advisory.id}::uuid
-        FOR UPDATE`;
-      const shown = (await this.delivered(tx, businessId, found.advisory.id)).some(
-        (v) => v.planId === id,
-      );
-      const plan = shown
-        ? await tx.advisoryPlan.findFirst({
-            where: { businessId, id, advisoryClientId: found.advisory.id, archivedAt: null },
-            select: { status: true, sentByUserId: true },
-          })
-        : null;
-      if (!plan) throw notFound();
-      if (plan.status !== 'AWAITING_CLIENT_APPROVAL')
-        throw advErrors.invalidStatus('This plan is not waiting for your approval');
-      const newest = await tx.advisoryPlanVersion.findFirstOrThrow({
-        where: { businessId, planId: id },
-        orderBy: { versionNo: 'desc' },
-        select: { versionNo: true },
-      });
-      if (newest.versionNo !== body.version)
-        throw advErrors.invalidStatus(
-          `Version ${body.version} is not the one awaiting your approval: reload the plan`,
-        );
+      const { found, plan, newest } = await this.awaiting(tx, caller, id, body.version);
       const now = new Date();
       await tx.advisoryPlan.update({
         where: { businessId_id: { businessId, id } },
@@ -449,7 +440,87 @@ export class MyAdvisoryService {
         (u): u is string => u !== null,
       );
     });
-    await this.tellFirm(businessId, id, body.version, [...new Set(told)]);
+    await this.tellFirm('client-approved', businessId, id, body.version, [...new Set(told)]);
+    return this.plan(caller, id, false);
+  }
+
+  /** The plan, locked, only while exactly `version` waits for this client's answer (409, 404). */
+  private async awaiting(tx: TxClient, caller: PortalCaller, id: string, version: number) {
+    const { businessId } = caller;
+    const found = await this.mine(tx, caller);
+    if (!found) throw notFound();
+    await tx.$queryRaw`
+      SELECT 1 FROM advisory_plans
+      WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid
+        AND advisory_client_id = ${found.advisory.id}::uuid
+      FOR UPDATE`;
+    const shown = (await this.delivered(tx, businessId, found.advisory.id)).some(
+      (v) => v.planId === id,
+    );
+    const plan = shown
+      ? await tx.advisoryPlan.findFirst({
+          where: { businessId, id, advisoryClientId: found.advisory.id, archivedAt: null },
+          select: { status: true, sentByUserId: true },
+        })
+      : null;
+    if (!plan) throw notFound();
+    if (plan.status !== 'AWAITING_CLIENT_APPROVAL')
+      throw advErrors.invalidStatus('This plan is not waiting for your approval');
+    const newest = await tx.advisoryPlanVersion.findFirstOrThrow({
+      where: { businessId, planId: id },
+      orderBy: { versionNo: 'desc' },
+      select: { versionNo: true },
+    });
+    if (newest.versionNo !== version)
+      throw advErrors.invalidStatus(
+        `Version ${version} is not the one awaiting your approval: reload the plan`,
+      );
+    return { found, plan, newest };
+  }
+
+  /**
+   * BA-13: the client asks for changes to exactly the version they read, in place of approving it.
+   * Their comment is kept on that version, the plan goes back to the firm, and its advisor and
+   * sender get a bell item (never the comment). Audited without the comment.
+   */
+  async requestChanges(
+    caller: PortalCaller,
+    id: string,
+    body: RequestMyAdvisoryPlanChangesRequest,
+  ): Promise<MyAdvisoryPlan> {
+    const { businessId } = caller;
+    const told = await this.inFirm(businessId, async (tx) => {
+      const { found, plan, newest } = await this.awaiting(tx, caller, id, body.version);
+      await tx.advisoryPlanChangeRequest.create({
+        data: {
+          businessId,
+          planId: id,
+          versionNo: newest.versionNo,
+          requestedByUserId: caller.userId,
+          comment: body.comment,
+        },
+      });
+      await tx.advisoryPlan.update({
+        where: { businessId_id: { businessId, id } },
+        data: { status: 'CHANGES_REQUESTED' },
+      });
+      await this.audit.logIn(
+        tx,
+        'advisory_plan.changes_requested',
+        { type: 'advisory_plan', id },
+        {
+          advisoryClientId: found.advisory.id,
+          version: newest.versionNo,
+          from: 'AWAITING_CLIENT_APPROVAL',
+          to: 'CHANGES_REQUESTED',
+          by: 'CLIENT',
+        },
+      );
+      return [found.advisory.advisorUserId, plan.sentByUserId].filter(
+        (u): u is string => u !== null,
+      );
+    });
+    await this.tellFirm('changes-requested', businessId, id, body.version, [...new Set(told)]);
     return this.plan(caller, id, false);
   }
 
@@ -517,6 +588,7 @@ export class MyAdvisoryService {
 
   /** The plan's advisor and sender get a bell item; a failure is logged, never the client's error. */
   private async tellFirm(
+    what: 'client-approved' | 'changes-requested',
     businessId: string,
     id: string,
     version: number,
@@ -526,14 +598,14 @@ export class MyAdvisoryService {
     try {
       await this.notifier.notify({
         businessId,
-        event: 'advisory-plan.client-approved',
+        event: `advisory-plan.${what}`,
         recordId: id,
         toUserIds,
-        eventKey: `advisory-plan.client-approved:${id}:${version}`,
+        eventKey: `advisory-plan.${what}:${id}:${version}`,
       });
     } catch (error) {
       this.logger.warn(
-        `advisory-plan.client-approved for plan ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
+        `advisory-plan.${what} for plan ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
       );
     }
   }

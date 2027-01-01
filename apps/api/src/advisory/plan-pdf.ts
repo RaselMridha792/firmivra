@@ -1,6 +1,13 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { AdvisoryArea, DownloadLink, MyAdvisoryPlan } from '@firmivra/types';
+import {
+  type AdvisoryArea,
+  type DownloadLink,
+  type MyAdvisoryPlanContent,
+  planKindOf,
+  planSections,
+  planTypeLabel,
+} from '@firmivra/types';
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
 import type { ReportFiles } from '../reports/report-files.js';
 import { DISCLAIMER } from './advisory.common.js';
@@ -14,8 +21,11 @@ import { lines, winAnsi } from './resource-pdf.js';
 export interface KeptPlan {
   planName?: string;
   targetYear?: number;
-  profile?: { businessName?: unknown };
-  strategy?: { summary?: unknown; areas?: unknown };
+  planType?: string | null;
+  profile?: { businessName?: unknown; entityType?: unknown; registration?: unknown };
+  strategy?: { summary?: unknown; areas?: unknown; website?: unknown };
+  document?: { sections?: unknown };
+  revisionSummary?: string | null;
   goals?: { title: string; area: string | null; targetDate: string | null; status: string }[];
   recommendations?: {
     title: string;
@@ -28,20 +38,44 @@ export interface KeptPlan {
   disclaimer?: string;
 }
 
-type ClientContent = Pick<
-  MyAdvisoryPlan,
-  | 'name'
-  | 'targetYear'
-  | 'businessName'
-  | 'summary'
-  | 'focusAreas'
-  | 'goals'
-  | 'recommendations'
-  | 'services'
-  | 'disclaimer'
->;
+type ClientContent = MyAdvisoryPlanContent;
 
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
+
+const part = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+
+/** BP-07: null when the plan says nothing about it. */
+function registrationOf(profile: KeptPlan['profile']): ClientContent['registration'] {
+  const r = part(profile?.registration);
+  const steps = (Array.isArray(r['steps']) ? r['steps'] : []).flatMap((x) => {
+    const title = text(part(x)['title']);
+    return title ? [{ title, done: part(x)['done'] === true }] : [];
+  });
+  const status = text(r['status']);
+  const jurisdiction = text(r['jurisdiction']);
+  return status || jurisdiction || steps.length
+    ? { status, entityType: text(profile?.entityType), jurisdiction, steps }
+    : null;
+}
+/** BP-06: null when the tab is empty. */
+function websiteOf(strategy: KeptPlan['strategy']): ClientContent['website'] {
+  const w = part(strategy?.website);
+  const site = {
+    brandIdentity: text(w['brandIdentity']),
+    status: text(w['status']),
+    objectives: text(w['objectives']),
+    plannedWork: text(w['plannedWork']),
+  };
+  return Object.values(site).some(Boolean) ? site : null;
+}
+/** BP-03: a Comprehensive plan's sections that have words, in order; Milestones lists the goals. */
+const sectionsOf = (kept: KeptPlan): ClientContent['sections'] =>
+  planKindOf(kept.planType) === 'COMPREHENSIVE'
+    ? planSections(kept.planType, kept.document)
+        .filter((x) => x.included && (x.text || (x.key === 'MILESTONES' && kept.goals?.length)))
+        .map(({ key, title, text: words }) => ({ key, title, text: words }))
+    : [];
 
 /** A kept version in the client's words: the portal's plan view and the PDF both use it. */
 export function clientContent(kept: KeptPlan): ClientContent {
@@ -80,6 +114,11 @@ export function clientContent(kept: KeptPlan): ClientContent {
         name: w.serviceName,
         status: w.status as ClientContent['services'][number]['status'],
       })),
+    planType: planTypeLabel(kept.planType),
+    revisionSummary: text(kept.revisionSummary),
+    registration: registrationOf(kept.profile),
+    website: websiteOf(kept.strategy),
+    sections: sectionsOf(kept),
     disclaimer: kept.disclaimer ?? DISCLAIMER,
   };
 }
@@ -94,6 +133,18 @@ const AREA: Record<AdvisoryArea, string> = {
   MARKETING_SALES: 'Marketing / Sales',
   BUSINESS_SETUP: 'Business Setup',
   FINANCIAL_MANAGEMENT: 'Financial Management',
+};
+const WEBSITE: Record<string, string> = {
+  NONE: 'No website yet',
+  PLANNED: 'Planned',
+  LIVE: 'Live',
+  REDESIGN: 'Being redesigned',
+};
+const REGISTRATION: Record<string, string> = {
+  REGISTERED: 'Registered',
+  IN_PROGRESS: 'Registration in progress',
+  NOT_REGISTERED: 'Not registered yet',
+  NOT_APPLICABLE: 'Registration not needed',
 };
 /** IN_PROGRESS → In Progress. */
 export const statusText = (s: string) =>
@@ -152,7 +203,12 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
   write(input.firmName, 11, bold, GREY, 18);
   write(c.name, 22, bold, NAVY, 8);
   write(
-    [c.businessName, `Target year ${c.targetYear}`, `Version ${input.version}`]
+    [
+      c.businessName,
+      c.planType ? `${c.planType} plan`.replace(/ plan plan$/i, ' plan') : null,
+      `Target year ${c.targetYear}`,
+      `Version ${input.version}`,
+    ]
       .filter(Boolean)
       .join(' · '),
     11,
@@ -171,16 +227,12 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
     GREY,
     14,
   );
-  if (c.summary) {
-    heading('Summary');
-    write(c.summary, 11, regular);
+  if (c.revisionSummary) {
+    heading('What changed in this version');
+    write(c.revisionSummary, 11, regular);
   }
-  if (c.focusAreas.length) {
-    heading('Focus areas');
-    for (const a of c.focusAreas) item(AREA[a.area] ?? statusText(a.area), a.objective);
-  }
-  if (c.goals.length) {
-    heading('Goals');
+  // BP-03: the written plan first, in the order staff set; Milestones carries the goals.
+  const goals = () => {
     for (const g of c.goals)
       item(
         g.title,
@@ -189,6 +241,40 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
           .filter(Boolean)
           .join(' · '),
       );
+  };
+  for (const x of c.sections) {
+    heading(x.title);
+    if (x.text) write(x.text, 11, regular);
+    if (x.key === 'MILESTONES') goals();
+  }
+  if (c.summary) {
+    heading(c.sections.length ? 'Strategy' : 'Summary');
+    write(c.summary, 11, regular);
+  }
+  if (c.focusAreas.length) {
+    heading('Focus areas');
+    for (const a of c.focusAreas) item(AREA[a.area] ?? statusText(a.area), a.objective);
+  }
+  if (c.goals.length && !c.sections.some((x) => x.key === 'MILESTONES')) {
+    heading('Goals');
+    goals();
+  }
+  if (c.website) {
+    heading('Website & Branding');
+    if (c.website.brandIdentity) item('Brand identity', c.website.brandIdentity);
+    if (c.website.status) item('Website', WEBSITE[c.website.status] ?? null);
+    if (c.website.objectives) item('Objectives', c.website.objectives);
+    if (c.website.plannedWork) item('Planned work', c.website.plannedWork);
+  }
+  if (c.registration) {
+    heading('Business registration');
+    const { status, entityType, jurisdiction, steps } = c.registration;
+    item(
+      status ? (REGISTRATION[status] ?? statusText(status)) : 'Registration',
+      null,
+      [entityType, jurisdiction].filter(Boolean).join(' · ') || undefined,
+    );
+    for (const x of steps) item(x.title, null, x.done ? 'Done' : 'To do');
   }
   if (c.recommendations.length) {
     heading('Recommendations');

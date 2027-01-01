@@ -256,7 +256,11 @@ test('Plan wizard: a new plan starts from the client record and moves to step 2'
   await expect(page.getByTestId('client-card')).toContainText('SL Beauty Studio');
   await expect(page.getByLabel('Business Name')).toHaveValue('SL Beauty Studio');
   await expect(page.getByTestId('quick-tips')).toBeVisible();
-  await expect(page.getByTestId('whats-next').getByRole('listitem')).toHaveCount(5);
+  // Review 3 BP-04: one numbered step guide, and no second list of the steps.
+  await expect(
+    page.getByRole('list', { name: 'Business plan steps' }).getByRole('listitem'),
+  ).toHaveCount(5);
+  await expect(page.getByText('What’s Next?')).toHaveCount(0);
   // Next needs the required fields (Advisory B13); a draft could save without the rest.
   await page.getByTestId('wizard-next').click();
   await expect(page.getByText(/Fill in the required fields to continue/)).toBeVisible();
@@ -285,7 +289,11 @@ test('Plan wizard: the review says what is still needed, then the plan finalizes
   await expect(page.getByTestId('still-needed')).toContainText(
     'Add the strategy summary (stage 3)',
   );
-  await expect(page.getByTestId('wizard-next')).toBeDisabled();
+  // Review 3 BP-09: each missing item opens its field; the one next step is the staff review.
+  await expect(
+    page.getByTestId('readiness-list').getByRole('link', { name: /Strategy summary/ }),
+  ).toHaveAttribute('href', /\/edit\/goals#plan-strategy$/);
+  await expect(page.getByTestId('wizard-next')).toHaveText('Submit for Staff Review');
   // The Goals & Strategy summary's Edit link (profile, assessment, strategy, action plan).
   await page.getByRole('link', { name: 'Edit', exact: true }).nth(2).click();
   await expect(page.getByTestId('step-areas')).toBeVisible({ timeout: 60_000 });
@@ -298,6 +306,9 @@ test('Plan wizard: the review says what is still needed, then the plan finalizes
   await expect(page.getByTestId('step-readiness')).toContainText('Ready to finalize', {
     timeout: 60_000,
   });
+  await page.getByTestId('wizard-next').click();
+  await expect(page.getByText('Plan submitted for review.')).toBeVisible();
+  await expect(page.getByTestId('wizard-next')).toHaveText('Finalize Plan');
   await page.getByTestId('wizard-next').click();
   await expect(page.getByText(`${YEAR} Startup Launch Plan finalized.`)).toBeVisible();
   await expect(page.getByTestId('step-delivery')).toContainText('Version 1');

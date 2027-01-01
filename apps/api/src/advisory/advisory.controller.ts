@@ -24,6 +24,7 @@ import {
   type AdvisoryMilestone,
   AdvisoryMilestoneId,
   type AdvisoryOverview,
+  type AdvisoryPlanApprovalPreview,
   type AdvisoryPlanDetail,
   type AdvisoryPlanSendPreview,
   AdvisoryPlanId,
@@ -423,6 +424,17 @@ export class AdvisoryController {
   ): Promise<AdvisoryPlanSendPreview> {
     const w = who(auth, tenant);
     return this.plans.sendPreview(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** BP-14: what the client would read, before it is sent for approval. */
+  @Get('plans/:id/approval-preview')
+  approvalPreview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<AdvisoryPlanApprovalPreview> {
+    const w = who(auth, tenant);
+    return this.plans.approvalPreview(w.businessId, w.tenant, w.userId, id);
   }
 
   /** B10: a plan in staff review goes to the client's portal for approval before finalization. */

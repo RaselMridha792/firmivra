@@ -71,6 +71,7 @@ const ACTIVITY: Record<string, string> = {
   'advisory_plan.restored': 'Plan restored',
   'advisory_plan.approval_requested': 'Plan sent to the client for approval',
   'advisory_plan.client_approved': 'Plan approved by the client',
+  'advisory_plan.changes_requested': 'Client asked for changes to the plan',
   'advisory_financial.added': 'Financial figures added',
   'advisory_financial.corrected': 'Financial figures corrected',
   'advisory_goal.created': 'Goal added',

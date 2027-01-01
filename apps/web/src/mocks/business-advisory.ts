@@ -52,6 +52,11 @@ import {
   UpdateAdvisoryPlanRequest,
   UpdateAdvisoryRecommendationRequest,
   UpdateAdvisoryWorkstreamRequest,
+  missingSections,
+  planKindOf,
+  planSections,
+  planTypeLabel,
+  sectionTodo,
   parseInput,
   type AdvisoryActionItemRow,
   type AdvisoryActivity,
@@ -543,6 +548,12 @@ interface PlanState {
   profile: AdvisoryPlanProfile;
   assessment: AdvisoryPlanAssessment;
   strategy: AdvisoryPlanStrategy;
+  /** BP-03. */
+  document: AdvisoryPlanDetail['document'];
+  /** BP-10: the newest version the client approved; kept by a revision. */
+  approvedVersion: number | null;
+  /** BA-13. */
+  changeRequests: AdvisoryPlanDetail['changeRequests'];
   versions: AdvisoryVersionDetail[];
   version: number;
 }
@@ -779,7 +790,7 @@ export function createAdvisoryMock({
         id: uid('a400', n),
         advisoryClientId: cl.id,
         targetYear: YEAR,
-        planType: 'Growth Plan',
+        planType: 'REGULAR',
         statusBeforeArchive: null,
         advisor: cl.advisor,
         finalizedAt: null,
@@ -829,6 +840,9 @@ export function createAdvisoryMock({
             { area: 'FUNDING', objective: 'Secure $250,000 for expansion.' },
           ],
         },
+        document: {},
+        approvedVersion: null,
+        changeRequests: [],
         versions: [],
         version: 1,
         ...data,
@@ -847,7 +861,6 @@ export function createAdvisoryMock({
       name: `${YEAR} Startup Launch Plan`,
       status: 'DRAFT',
       step: 2,
-      planType: 'Startup Plan',
       assessment: {},
       strategy: {},
     });
@@ -862,14 +875,12 @@ export function createAdvisoryMock({
       name: 'Operations Efficiency Plan',
       status: 'FINALIZED',
       step: 5,
-      planType: 'Operations Plan',
       finalizedAt: at(-6),
     });
     plan(5, 5, {
       name: 'Second Location Funding Plan',
       status: 'DRAFT',
       step: 1,
-      planType: 'Funding Plan',
       assessment: {},
       strategy: {},
     });
@@ -1479,6 +1490,8 @@ export function createAdvisoryMock({
       etag: String(c.version),
     };
   };
+  const withClient = (p: PlanState) =>
+    p.status === 'AWAITING_CLIENT_APPROVAL' || p.status === 'CHANGES_REQUESTED';
   const planRow = (p: PlanState): AdvisoryPlanRow => ({
     id: p.id,
     advisoryClientId: p.advisoryClientId,
@@ -1489,7 +1502,11 @@ export function createAdvisoryMock({
     status: p.status,
     advisor: p.advisor,
     step: p.step,
-    currentVersion: p.versions.length,
+    // As the API: a version that is with the client is not the current one until they approve it.
+    currentVersion: p.versions.length - (withClient(p) ? 1 : 0),
+    approvedVersion: p.clientApproval?.version ?? p.approvedVersion,
+    pendingVersion: withClient(p) ? p.versions.length : null,
+    openChangeRequests: p.changeRequests.filter((r) => r.status === 'OPEN').length,
     finalizedAt: p.finalizedAt,
     sentAt: p.sentAt,
     clientApproval: p.clientApproval,
@@ -1502,6 +1519,8 @@ export function createAdvisoryMock({
     const f = liveFinancials(p.advisoryClientId);
     return {
       ...planRow(p),
+      document: p.document,
+      changeRequests: p.changeRequests,
       profile: p.profile,
       assessment: p.assessment,
       strategy: p.strategy,
@@ -1563,6 +1582,9 @@ export function createAdvisoryMock({
         }),
       ),
       financials: f.map(strip),
+      planType: p.planType,
+      document: copy(p.document),
+      revisionSummary: null,
       disclaimer: ADVISORY_DISCLAIMER,
     };
   }
@@ -1689,6 +1711,9 @@ export function createAdvisoryMock({
       'INVALID_STATUS',
       "The plan is waiting for the client's approval in their portal. Modify Plan to change it first",
     );
+  /** The newest version the client was given, or null. */
+  const lastDelivered = (p: PlanState) =>
+    p.versions.filter((v) => v.deliveredAt !== null).at(-1)?.versionNo ?? null;
   /** What finalizing (and B10's request for approval) still needs, in the API's words. */
   const readinessOf = (p: PlanState) => {
     const f = liveFinancials(p.advisoryClientId);
@@ -1703,6 +1728,7 @@ export function createAdvisoryMock({
       !goals.some((g) => g.planId === p.id && !g.archived) && 'Add at least one goal to the plan',
       !f.length && 'Add the financial figures',
       f[0]?.stale && 'The financial figures are out of date; add current ones',
+      ...missingSections(p.planType, p.document).map(sectionTodo),
     ].filter((m): m is string => typeof m === 'string');
   };
   /** The plan, goal and workstream must be the client's own. */
@@ -2075,7 +2101,7 @@ export function createAdvisoryMock({
               (!query.advisoryClientId || p.advisoryClientId === query.advisoryClientId) &&
               (!query.status || p.status === query.status) &&
               (!query.targetYear || p.targetYear === query.targetYear) &&
-              (!query.planType || p.planType === query.planType) &&
+              (!query.planType || planKindOf(p.planType) === query.planType) &&
               (!query.advisorUserId || p.advisor?.userId === query.advisorUserId) &&
               (!t ||
                 // B26: the plan, the client and the business, as the API.
@@ -2110,6 +2136,9 @@ export function createAdvisoryMock({
           profile: req.profile ?? {},
           assessment: {},
           strategy: {},
+          document: {},
+          approvedVersion: null,
+          changeRequests: [],
           versions: [],
           clientApproval: null,
           version: 1,
@@ -2128,9 +2157,7 @@ export function createAdvisoryMock({
         // B9, as the API: a finalized or sent plan is locked, and one awaiting the client's
         // approval (B10); only the wizard's place moves.
         if (
-          (p.status === 'FINALIZED' ||
-            p.status === 'SENT' ||
-            p.status === 'AWAITING_CLIENT_APPROVAL') &&
+          (p.status === 'FINALIZED' || p.status === 'SENT' || withClient(p)) &&
           Object.entries(req).some(([k, v]) => v !== undefined && k !== 'etag' && k !== 'step')
         )
           throw fail(
@@ -2150,6 +2177,7 @@ export function createAdvisoryMock({
           if (req.strategy.noFocusArea === true) p.strategy.areas = [];
           else if (req.strategy.areas?.length) p.strategy.noFocusArea = false;
         }
+        if (req.document) p.document = { ...p.document, ...req.document };
         p.version++;
         p.updatedAt = nowIso();
         return planDetail(p);
@@ -2167,6 +2195,8 @@ export function createAdvisoryMock({
           SENT: ['IN_PROGRESS', 'DRAFT'],
           // B10: Modify Plan withdraws the request for the client's approval.
           AWAITING_CLIENT_APPROVAL: ['DRAFT'],
+          // BA-13: the revision that answers what the client asked for.
+          CHANGES_REQUESTED: ['DRAFT'],
           IN_PROGRESS: ['COMPLETED'],
           COMPLETED: ['IN_PROGRESS'],
         };
@@ -2178,6 +2208,7 @@ export function createAdvisoryMock({
           );
         // B10: a revision (Modify Plan) starts with no client approval: it needs approving again.
         if (req.status === 'DRAFT' && p.status !== 'IN_REVIEW') {
+          p.approvedVersion = p.clientApproval?.version ?? p.approvedVersion;
           p.clientApproval = null;
           p.finalizedAt = null;
         }
@@ -2308,7 +2339,15 @@ export function createAdvisoryMock({
             'NO_PORTAL_LOGIN',
             `${c.client.name} has no active portal login, so they cannot approve the plan in the portal. Send them a portal invitation first.`,
           );
+        // BP-14, as the API: a revision says what changed.
+        const previous = lastDelivered(p);
+        if (previous !== null && !req.revisionSummary)
+          throw notReady([`Say what changed since version ${previous}`]);
         const v = snapshot(p, p.versions.length + 1, signedIn, nowIso());
+        v.revisionSummary = previous === null ? null : (req.revisionSummary ?? null);
+        for (const r of p.changeRequests)
+          if (r.status === 'OPEN')
+            Object.assign(r, { status: 'RESOLVED', resolvedBy: signedIn, resolvedAt: nowIso() });
         v.deliveredAt = nowIso();
         v.deliveredChannel = 'portal';
         v.deliveredBy = signedIn;
@@ -2324,6 +2363,69 @@ export function createAdvisoryMock({
           'Plan sent for client approval',
         );
         return planDetail(p);
+      }),
+    // BP-14, as the API: the client's view of the plan, and what still stops the send.
+    approvalPreview: (planId) =>
+      run(() => {
+        const p = findPlan(planId);
+        if (!canSend) throw forbidden();
+        const v = snapshot(p, p.versions.length + 1, signedIn, nowIso());
+        const name = clientOf(p.advisoryClientId).name;
+        const visible = new Set(
+          recommendations.filter((r) => r.planId === p.id && r.clientVisible).map((r) => r.title),
+        );
+        const { website } = p.strategy;
+        const { registration } = p.profile;
+        return {
+          version: v.versionNo,
+          previousVersion: lastDelivered(p),
+          plan: {
+            name: v.planName,
+            targetYear: v.targetYear,
+            planType: planTypeLabel(p.planType),
+            revisionSummary: null,
+            businessName: p.profile.businessName ?? null,
+            summary: p.strategy.summary ?? null,
+            focusAreas: (p.strategy.areas ?? []).map(({ area, objective }) => ({
+              area,
+              objective,
+            })),
+            goals: v.goals,
+            recommendations: v.recommendations.filter((r) => visible.has(r.title)),
+            services: v.workstreams.map((w) => ({ name: w.serviceName, status: w.status })),
+            registration: registration?.status
+              ? {
+                  status: registration.status,
+                  entityType: p.profile.entityType ?? null,
+                  jurisdiction: registration.jurisdiction ?? null,
+                  steps: registration.steps ?? [],
+                }
+              : null,
+            website:
+              website && Object.values(website).some(Boolean)
+                ? {
+                    brandIdentity: website.brandIdentity ?? null,
+                    status: website.status ?? null,
+                    objectives: website.objectives ?? null,
+                    plannedWork: website.plannedWork ?? null,
+                  }
+                : null,
+            sections:
+              planKindOf(p.planType) === 'COMPREHENSIVE'
+                ? planSections(p.planType, p.document)
+                    .filter((x) => x.included && (x.text || x.key === 'MILESTONES'))
+                    .map(({ key, title, text }) => ({ key, title, text }))
+                : [],
+            disclaimer: ADVISORY_DISCLAIMER,
+          },
+          problems: [
+            ...readinessOf(p),
+            ...(p.status === 'IN_REVIEW' ? [] : ['Submit the plan for staff review first']),
+            ...(NO_PORTAL_LOGIN.includes(name)
+              ? [`${name} has no active portal login. Send them a portal invitation first`]
+              : []),
+          ],
+        };
       }),
     archivePlan: (planId) =>
       run(() => {

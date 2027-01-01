@@ -310,10 +310,14 @@ describe('BA-07: one client workflow, invitation to closeout', () => {
       status,
       etag: (await detail()).etag,
     });
-  const askApproval = async () =>
-    call('post', `/advisory/plans/${s.planId}/request-approval`, people.ownerA, {
-      etag: (await detail()).etag,
+  /** BP-14: a revision says what changed since the version the client has. */
+  const askApproval = async () => {
+    const d = await detail();
+    return call('post', `/advisory/plans/${s.planId}/request-approval`, people.ownerA, {
+      etag: d.etag,
+      ...(d.sentAt ? { revisionSummary: 'What changed (fake)' } : {}),
     });
+  };
 
   it('1. invites the client to the portal; the client opens it and signs in', async () => {
     ok(

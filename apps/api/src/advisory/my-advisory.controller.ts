@@ -3,6 +3,7 @@ import {
   AdvisoryPlanId,
   AdvisoryResourceKey,
   ApproveMyAdvisoryPlanRequest,
+  RequestMyAdvisoryPlanChangesRequest,
   type MyAdvisory,
   type MyAdvisoryPlan,
   type DownloadLink,
@@ -69,6 +70,19 @@ export class MyAdvisoryController {
     body: z.output<typeof ApproveMyAdvisoryPlanRequest>,
   ): Promise<MyAdvisoryPlan> {
     return this.mine.approve(caller(auth, tenant), id, body);
+  }
+
+  /** BA-13: ask for changes to the exact version awaiting the client's approval instead. */
+  @Post('plans/:id/request-changes')
+  @HttpCode(200)
+  requestChanges(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(AdvisoryPlanId)) id: string,
+    @Body(new ZodValidationPipe(RequestMyAdvisoryPlanChangesRequest))
+    body: z.output<typeof RequestMyAdvisoryPlanChangesRequest>,
+  ): Promise<MyAdvisoryPlan> {
+    return this.mine.requestChanges(caller(auth, tenant), id, body);
   }
 
   /** B28: the PDF of a resource the firm sent as a PDF, behind a 5-minute link. */
