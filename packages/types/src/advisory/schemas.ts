@@ -900,7 +900,7 @@ export type AdvisoryPlanChangeRequest = z.infer<typeof AdvisoryPlanChangeRequest
 
 export const AdvisoryPlanDetail = AdvisoryPlanRow.extend({
   /** BP-03: the plan's sections and, later, its page layout. */
-  document: AdvisoryPlanDocument,
+  document: AdvisoryPlanDocumentView,
   /** BA-13: newest first. */
   changeRequests: z.array(AdvisoryPlanChangeRequest),
   profile: AdvisoryPlanProfile,
@@ -1094,7 +1094,7 @@ export const AdvisoryVersionDetail = AdvisoryVersionRow.extend({
   financials: z.array(AdvisoryFinancialRow).nullable(),
   /** BP-03: its type and written sections (both missing on a version kept before them). */
   planType: z.string().nullable(),
-  document: AdvisoryPlanDocument,
+  document: AdvisoryPlanDocumentView,
   /** BP-14: what the firm told the client changed in this version. */
   revisionSummary: z.string().nullable(),
   disclaimer: z.string(),

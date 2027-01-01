@@ -155,6 +155,8 @@ export const AdvisoryPlanDocument = z.strictObject({
     .optional(),
 });
 export type AdvisoryPlanDocument = z.input<typeof AdvisoryPlanDocument>;
+/** The same as it is read: the page layout stored beside the sections has its own route, so it is left out. */
+export const AdvisoryPlanDocumentView = z.object(AdvisoryPlanDocument.shape);
 
 export type AdvisoryPlanSectionView = AdvisoryPlanOutlineItem & {
   included: boolean;

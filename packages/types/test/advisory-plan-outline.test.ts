@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AdvisoryPlanDocument,
+  AdvisoryPlanDocumentView,
   missingSections,
   planKindOf,
   planSections,
@@ -62,5 +63,11 @@ describe('BP-03: the sections', () => {
     const risks = { key: 'RISKS', included: true, text: '  ' } as const;
     expect(AdvisoryPlanDocument.safeParse({ sections: [risks, risks] }).success).toBe(false);
     expect(AdvisoryPlanDocument.parse({ sections: [risks] }).sections![0]!.text).toBeNull();
+  });
+
+  it('a plan that also has a page layout is read with its sections; a save may not send one', () => {
+    const stored = { sections: [{ key: 'RISKS', included: true, text: 'One' }], layout: { a: 1 } };
+    expect(AdvisoryPlanDocumentView.parse(stored)).toEqual({ sections: stored.sections });
+    expect(AdvisoryPlanDocument.safeParse(stored).success).toBe(false);
   });
 });
