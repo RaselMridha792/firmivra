@@ -166,6 +166,10 @@ export function FormsDocumentsScreen() {
           <div className="flex flex-wrap gap-3">
             <CardLink href="/intake-forms/settings">Intake Form Settings</CardLink>
             <CardLink href="/templates">Templates</CardLink>
+            {/* Templates Review 3 M20: what templates take from Settings. */}
+            <CardLink href="/settings/branding">Branding</CardLink>
+            <CardLink href="/settings/communications">Email Sender &amp; Footer</CardLink>
+            <CardLink href="/settings/users">Staff Access</CardLink>
             <CardLink href="/settings/legal">Terms &amp; Privacy</CardLink>
             <CardLink href="/firm-sign">Firm Sign</CardLink>
           </div>
