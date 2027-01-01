@@ -19,6 +19,10 @@ const menuOf = async (page: Page, row: Locator, item: string) => {
   await page.getByRole('menuitem', { name: item }).click();
 };
 
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
+
 test('a report: choose its reviewer, and with no review sending it approves it', async ({
   page,
 }) => {

@@ -16,6 +16,10 @@ const usDay = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.sli
 const kpi = (page: Page, label: string) =>
   page.getByTestId('invoice-kpis').locator('div', { hasText: label }).last();
 
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
+
 test('a part payment counts in Paid This Month and Invoice Activity, as All Payments shows', async ({
   page,
 }) => {
