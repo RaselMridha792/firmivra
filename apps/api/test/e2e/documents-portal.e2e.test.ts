@@ -1202,7 +1202,7 @@ describe('portal lists, views and downloads', () => {
     ]);
     expect(
       exact(UploadTargets, await call('get', '/me/documents/upload-targets', people.stop)),
-    ).toEqual({ tax: [], business: [], maxFileSizeMb: 100, taxReturns: [] });
+    ).toEqual({ tax: [], business: [], advisory: [], maxFileSizeMb: 100, taxReturns: [] });
     expectError(
       await call('post', '/me/documents/uploads', people.authorized, {
         ...facts(pdf()),
@@ -2059,5 +2059,49 @@ describe('CP-5d: a custom document tab (Client Portal Review One)', () => {
         tx.client.update({ where: { id: ids.c1 }, data: { accountType: 'INDIVIDUAL' } }),
       );
     }
+  });
+});
+
+// Business Advisory Review 3 BA-04: a client's open Business Development (advisory) service is its
+// own upload reason. Last in the file: it adds a service to client 1.
+describe('BA-04: Business Development uploads', () => {
+  it("lists the client's open Business Development services as advisory, and a file goes to one", async () => {
+    const bd = await asOwner(firms.a.id, async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.a.id, kind: 'BUSINESS_DEVELOPMENT', name: 'Growth Plan (fake)' },
+      });
+      const e = await tx.engagement.create({
+        data: {
+          businessId: firms.a.id,
+          clientId: ids.c1,
+          serviceId: service.id,
+          title: 'Growth Plan (fake)',
+          status: 'ACTIVE',
+        },
+      });
+      return e.id;
+    });
+    const targets = exact(
+      UploadTargets,
+      await call('get', '/me/documents/upload-targets', people.primary),
+    );
+    expect(targets.advisory?.map((t) => t.serviceId)).toEqual([bd]);
+    // Still a business service for older readers; tax services never are advisory.
+    expect(targets.business.map((t) => t.serviceId)).toContain(bd);
+    expect(targets.tax.map((t) => t.serviceId)).not.toContain(bd);
+    // The file goes to that service.
+    const doc = await mine(people.primary, { serviceId: bd });
+    expect(doc.service.id).toBe(bd);
+    // Another client of the firm, and a client of another firm, never see it.
+    const other = exact(
+      UploadTargets,
+      await call('get', '/me/documents/upload-targets', people.other),
+    );
+    expect(other.advisory).toEqual([]);
+    const otherFirm = exact(
+      UploadTargets,
+      await call('get', '/me/documents/upload-targets', people.clientB, undefined, 'b'),
+    );
+    expect(otherFirm.advisory).toEqual([]);
   });
 });

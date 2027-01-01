@@ -2670,6 +2670,46 @@ describe('conflicts', () => {
     expect(r).toEqual({ ok: true, conflicts: [], alternatives: [], canOverride: false });
   });
 
+  it('BA-10: a repeating time comes back with its series, and every date is checked', async () => {
+    const n = freshDay();
+    nextDay += 14; // n to n + 14 are this test's.
+    await scheduled({ startsAt: at(n + 7, '10:00'), endsAt: at(n + 7, '11:00') });
+    const r = await check({
+      staffUserIds: [people.staffA.id],
+      startsAt: at(n, '10:00'),
+      endsAt: at(n, '10:30'),
+      recurrence: { frequency: 'WEEKLY', interval: 1, count: 3 },
+    });
+    expect(r.occurrences).toEqual([
+      { startsAt: at(n, '10:00'), endsAt: at(n, '10:30') },
+      { startsAt: at(n + 7, '10:00'), endsAt: at(n + 7, '10:30') },
+      { startsAt: at(n + 14, '10:00'), endsAt: at(n + 14, '10:30') },
+    ]);
+    expect(r.ok).toBe(false);
+    expect(r.conflicts).toHaveLength(1);
+    // A later date of the series: named in its message, timed as the booking it meets.
+    expect(r.conflicts[0]).toMatchObject({
+      kind: 'RECURRING_OCCURRENCE',
+      startsAt: at(n + 7, '10:00'),
+      message: expect.stringContaining(`Repeat on ${day(n + 7)}`),
+    });
+    // One that does not repeat has no series.
+    const once = await check({
+      staffUserIds: [people.staffA.id],
+      startsAt: at(n + 14, '10:00'),
+      endsAt: at(n + 14, '10:30'),
+    });
+    expect(once.occurrences).toBeUndefined();
+    // Too long a series is refused before booking, in words.
+    const long = await call('post', '/appointments/conflicts', people.ownerA, {
+      staffUserIds: [people.staffA.id],
+      startsAt: at(n, '10:00'),
+      endsAt: at(n, '10:30'),
+      recurrence: { frequency: 'DAILY', interval: 1, until: day(n + 120) },
+    });
+    expect(long.status).toBe(400);
+  });
+
   it('finds every kind of conflict with alternatives, for all staff, a client and a room', async () => {
     const n = freshDay();
     await scheduled({

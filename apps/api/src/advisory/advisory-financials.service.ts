@@ -63,16 +63,16 @@ export class AdvisoryFinancialsService {
         ],
         take: 5_000,
       });
-      let rows = all;
-      if (!q.includeSuperseded) {
-        const seen = new Set<string>();
-        rows = all.filter((r) => {
-          const key = `${r.advisoryClientId}|${r.periodStart.toISOString()}|${r.periodEnd.toISOString()}`;
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
+      // The newest figures of a client's period are current; any earlier ones are superseded
+      // (BA-03: shown only with "Show corrections", and never corrected).
+      const seen = new Set<string>();
+      const superseded = new Set<string>();
+      for (const r of all) {
+        const key = `${r.advisoryClientId}|${r.periodStart.toISOString()}|${r.periodEnd.toISOString()}`;
+        if (seen.has(key)) superseded.add(r.id);
+        else seen.add(key);
       }
+      const rows = q.includeSuperseded ? all : all.filter((r) => !superseded.has(r.id));
       const names = await memberNames(
         ctx.tx,
         businessId,
@@ -86,7 +86,7 @@ export class AdvisoryFinancialsService {
       const page = rows.slice((q.page - 1) * q.pageSize, q.page * q.pageSize);
       return {
         items: page.map((r) => ({
-          ...this.read.financialRow(ctx, r, names),
+          ...this.read.financialRow(ctx, r, names, superseded.has(r.id)),
           client: clientRef(r.advisoryClient.client),
         })),
         summary: {
@@ -157,6 +157,19 @@ export class AdvisoryFinancialsService {
           corrected.periodEnd.getTime() !== periodEnd.getTime())
       )
         throw advErrors.invalid('corrects.snapshotId', 'A correction keeps the period it corrects');
+      // BA-03: only the current figures of a period are corrected, never ones already replaced.
+      if (corrected) {
+        const newest = await tx.advisoryFinancialSnapshot.findFirst({
+          where: { businessId, advisoryClientId: c.id, periodStart, periodEnd },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { id: true },
+        });
+        if (newest?.id !== corrected.id)
+          throw advErrors.invalid(
+            'corrects.snapshotId',
+            'These figures were already replaced. Correct the current figures for this period.',
+          );
+      }
       const reason = body.override?.reason ?? body.corrects?.reason;
       if (replaces && !ctx.perms.override) throw advErrors.overrideNotAllowed();
       if (replaces && !reason)

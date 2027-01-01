@@ -455,6 +455,8 @@ describe('the queue', () => {
         displayName: 'Record jane',
         matchedOn: ['email'],
         resolution: 'OPEN',
+        // BA-06: no portal invitation was sent to this record.
+        invited: false,
         hasPortalLogin: false,
         checks: null,
         actions: [],

@@ -354,15 +354,24 @@ function UpcomingMeeting({ m, onCancel }: { m: AdvisoryMeetingRow; onCancel: () 
   const timeZone = useFirmZone();
   const date = zonedDateParts(m.startsAt, timeZone);
   const title = m.meetingType ?? 'Advisory meeting';
+  // BA-01: a canceled meeting stays here, marked Canceled; it can only be opened.
+  const canceled = m.status === 'CANCELLED';
   return (
-    <li className="flex flex-col gap-3 rounded-lg border border-divider p-3 md:flex-row md:items-center">
+    <li
+      className="flex flex-col gap-3 rounded-lg border border-divider p-3 md:flex-row md:items-center"
+      data-testid="upcoming-meeting"
+      data-status={m.status}
+    >
       <span className="flex w-20 shrink-0 flex-col items-center rounded-lg border border-divider py-2 text-heading">
         <span className="text-xs font-semibold uppercase">{monthOf(m.startsAt, timeZone)}</span>
         <span className="text-3xl leading-none font-bold">{date.day}</span>
         <span className="text-xs">{date.year}</span>
       </span>
       <span className="flex min-w-0 flex-1 flex-col text-sm">
-        <span className="font-semibold text-heading">{title}</span>
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-heading">{title}</span>
+          <MeetingStatus m={m} />
+        </span>
         <span>{longDay(m.startsAt, timeZone)}</span>
         <span>
           {timeOf(m.startsAt, timeZone)} – {timeOf(m.endsAt, timeZone)}
@@ -370,43 +379,75 @@ function UpcomingMeeting({ m, onCancel }: { m: AdvisoryMeetingRow; onCancel: () 
         <Place m={m} />
         {m.advisor ? <span className="text-muted">With {m.advisor.name}</span> : null}
       </span>
-      <span className="grid shrink-0 grid-cols-2 gap-2">
-        {m.joinUrl ? (
-          <a
-            href={m.joinUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={primary}
-            aria-label={`Join the meeting: ${title}`}
-          >
-            Join Meeting
-          </a>
-        ) : (
+      {canceled ? (
+        <span className="grid shrink-0 gap-2">
           <Link
             href={`/calendar/${m.appointmentId}`}
-            className={primary}
-            aria-label={`Open the meeting: ${title}`}
+            className={outlined}
+            aria-label={`Open the canceled meeting: ${title}`}
           >
             Open Meeting
           </Link>
-        )}
-        <Link
-          href={`/calendar/${m.appointmentId}/edit`}
-          className={outlined}
-          aria-label={`Reschedule: ${title}`}
-        >
-          Reschedule
-        </Link>
-        <button
-          type="button"
-          className={`${outlined} col-span-2`}
-          aria-label={`Cancel the meeting: ${title}`}
-          onClick={onCancel}
-        >
-          Cancel Meeting
-        </button>
-      </span>
+        </span>
+      ) : (
+        <span className="grid shrink-0 grid-cols-2 gap-2">
+          {m.joinUrl ? (
+            <a
+              href={m.joinUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={primary}
+              aria-label={`Join the meeting: ${title}`}
+            >
+              Join Meeting
+            </a>
+          ) : (
+            <Link
+              href={`/calendar/${m.appointmentId}`}
+              className={primary}
+              aria-label={`Open the meeting: ${title}`}
+            >
+              Open Meeting
+            </Link>
+          )}
+          <Link
+            href={`/calendar/${m.appointmentId}/edit`}
+            className={outlined}
+            aria-label={`Reschedule: ${title}`}
+          >
+            Reschedule
+          </Link>
+          <button
+            type="button"
+            className={`${outlined} col-span-2`}
+            aria-label={`Cancel the meeting: ${title}`}
+            onClick={onCancel}
+          >
+            Cancel Meeting
+          </button>
+        </span>
+      )}
     </li>
+  );
+}
+
+/** BA-01: the appointment's status on an Advisory meeting row (Canceled stands out). */
+const MEETING_STATUS: Record<
+  AdvisoryMeetingRow['status'],
+  { label: string; tone: 'info' | 'success' | 'warning' | 'navy' }
+> = {
+  SCHEDULED: { label: 'Scheduled', tone: 'info' },
+  COMPLETED: { label: 'Completed', tone: 'success' },
+  NO_SHOW: { label: 'No-show', tone: 'warning' },
+  CANCELLED: { label: 'Canceled', tone: 'navy' },
+};
+
+function MeetingStatus({ m }: { m: AdvisoryMeetingRow }) {
+  const s = MEETING_STATUS[m.status];
+  return (
+    <span data-testid="meeting-status">
+      <Badge tone={s.tone}>{s.label}</Badge>
+    </span>
   );
 }
 
@@ -533,6 +574,7 @@ export function ClientMeetingsTab({ advisoryClientId }: { advisoryClientId: stri
     },
     { id: 'advisor', label: 'Advisor', cell: (m) => m.advisor?.name ?? '—' },
     { id: 'place', label: 'Where', cell: (m) => <Place m={m} /> },
+    { id: 'status', label: 'Status', cell: (m) => <MeetingStatus m={m} /> },
   ];
   return (
     <ClientShell advisoryClientId={advisoryClientId}>

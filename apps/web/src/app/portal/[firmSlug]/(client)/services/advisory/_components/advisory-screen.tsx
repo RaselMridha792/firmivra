@@ -5,7 +5,7 @@ import {
   MY_ADVISORY_PLAN_STATE_LABELS,
   type MyAdvisory,
 } from '@firmivra/types';
-import { Badge, Button, Card } from '@firmivra/ui';
+import { Badge, Card } from '@firmivra/ui';
 import {
   BookOpen,
   BriefcaseBusiness,
@@ -17,10 +17,10 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { type ReactNode, useState } from 'react';
+import type { ReactNode } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
-import { errorMessage } from '../../../../../../../lib/errors';
+import { LinkDownload } from '../../../../../../../components/link-download';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import { PortalPageHeader } from '../../../_components/portal-page-header';
@@ -269,7 +269,7 @@ function AdvisoryView({ advisory: a, slug }: { advisory: MyAdvisory; slug: strin
                   </a>
                 ) : null}
                 {r.file ? (
-                  <Download
+                  <LinkDownload
                     label="Download file"
                     name={`${r.title}: ${r.file.fileName}`}
                     fileName={r.file.fileName}
@@ -277,7 +277,7 @@ function AdvisoryView({ advisory: a, slug }: { advisory: MyAdvisory; slug: strin
                   />
                 ) : null}
                 {r.format === 'PDF' ? (
-                  <Download
+                  <LinkDownload
                     label="Download PDF"
                     name={`${r.title} (PDF)`}
                     fileName={`${r.key}.pdf`}
@@ -300,7 +300,15 @@ function AdvisoryView({ advisory: a, slug }: { advisory: MyAdvisory; slug: strin
             {a.files.map((f) => (
               <li key={f.id} className={`flex flex-wrap items-center gap-2 ${row}`}>
                 <FileText aria-hidden className="size-4 shrink-0 text-firm-text" />
-                <span className="min-w-0 flex-1 truncate text-heading">{f.fileName}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-heading">{f.fileName}</span>
+                  {/* BA-11: the service it was shared under. */}
+                  {f.service ? (
+                    <span className="text-xs text-muted" data-testid="advisory-file-service">
+                      {f.service}
+                    </span>
+                  ) : null}
+                </span>
                 <span className="text-xs text-muted">{dayText(f.sharedAt)}</span>
               </li>
             ))}
@@ -318,57 +326,5 @@ function AdvisoryView({ advisory: a, slug }: { advisory: MyAdvisory; slug: strin
         {a.disclaimer}
       </p>
     </>
-  );
-}
-
-/**
- * B28: a resource the firm sent as a PDF, and A-X10: the file the firm uploaded for one, download
- * behind a short-lived link.
- */
-function Download({
-  label,
-  name,
-  fileName,
-  fetchLink,
-}: {
-  label: string;
-  /** What the button downloads, for screen readers. */
-  name: string;
-  fileName: string;
-  fetchLink: () => Promise<{ url: string }>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  return (
-    <div className="mt-2 flex flex-col items-start gap-1">
-      <Button
-        variant="secondary"
-        disabled={busy}
-        aria-label={`Download ${name}`}
-        onClick={async () => {
-          setBusy(true);
-          setError('');
-          try {
-            const link = await fetchLink();
-            const save = document.createElement('a');
-            save.href = link.url;
-            save.download = fileName;
-            save.rel = 'noopener';
-            save.click();
-          } catch (e) {
-            setError(errorMessage(e));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        {busy ? 'Preparing…' : label}
-      </Button>
-      {error ? (
-        <p role="alert" className="text-sm text-danger">
-          {error}
-        </p>
-      ) : null}
-    </div>
   );
 }

@@ -20,8 +20,8 @@ test('Dashboard: range, four KPIs, category cards, quick reports and the three l
   // 12, Tax Planning's two (C18: Projected Savings by Plan, Planning Plans by Status), R04's four
   // (Revenue by Service, AR Aging, Clients by Service, Client Lifecycle) with Item 11's Client
   // Retention, and R-N02's two
-  // (Compliance & Deadlines, Deadlines by Status).
-  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(21);
+  // (Compliance & Deadlines, Deadlines by Status), and Business Advisory's two (BA-02) in place of one.
+  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(22);
   await expect(page.getByTestId('recent')).toContainText('Revenue Summary');
   await expect(page.getByTestId('scheduled')).toContainText('Weekly Revenue Report');
   await expect(page.getByTestId('insights')).toContainText('Insights');

@@ -22,6 +22,8 @@ export interface FileChoice {
 /**
  * The engagements on advisory services: all of them (the files' filter), and where files and
  * requests can go: each ACTIVE one, plus each service under way that has none yet.
+ * Business Advisory Review 3 BA-04: a service whose engagement waits for staff review (PENDING) is
+ * not offered: a request for it was refused every time (409). It is named in `waiting` instead.
  */
 export function advisoryEngagements(
   engagements: readonly Engagement[],
@@ -33,8 +35,16 @@ export function advisoryEngagements(
   const pick = (list: typeof all): FileChoice[] =>
     list.map((e) => ({ serviceId: e.id, serviceName: engagementLabel(e) }));
   const started = new Set(active.map((e) => e.service.id));
-  const toStart: FileChoice[] = workstreams
-    .filter((w) => ADVISORY_ENGAGED_STATUSES.includes(w.status) && !started.has(w.serviceId))
+  const pending = new Set(
+    all
+      .filter((e) => e.status === 'PENDING' && !started.has(e.service.id))
+      .map((e) => e.service.id),
+  );
+  const engaged = workstreams.filter(
+    (w) => ADVISORY_ENGAGED_STATUSES.includes(w.status) && !started.has(w.serviceId),
+  );
+  const toStart: FileChoice[] = engaged
+    .filter((w) => !pending.has(w.serviceId))
     .map((w) => ({
       serviceId: `workstream:${w.id}`,
       serviceName: w.serviceName,
@@ -44,5 +54,6 @@ export function advisoryEngagements(
     ids: new Set(all.map((e) => e.id)),
     all: pick(all),
     open: [...pick(active), ...toStart],
+    waiting: engaged.filter((w) => pending.has(w.serviceId)).map((w) => w.serviceName),
   };
 }

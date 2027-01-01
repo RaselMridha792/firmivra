@@ -1,6 +1,6 @@
 'use client';
 
-import type { AdvisoryClientDetail, AdvisoryGoalRow } from '@firmivra/types';
+import type { AdvisoryClientDetail, AdvisoryGoalRow, AdvisoryMetric } from '@firmivra/types';
 import { Badge, Button, Callout, Modal, Table, type Column } from '@firmivra/ui';
 import {
   ArrowDown,
@@ -36,6 +36,7 @@ import {
   GoalStatusPill,
   ProgressBar,
   RecStatusPill,
+  SOURCE,
   SectionHead,
   card,
   dayText,
@@ -58,6 +59,23 @@ const TONES = {
   amber: 'bg-warning-soft text-gold',
   red: 'bg-danger-soft text-danger',
 } as const;
+
+/** BA-12: where a figure came from and how old it is, under the KPI. */
+function FigureSource({
+  metric,
+  stale,
+}: {
+  metric: AdvisoryMetric | null | undefined;
+  stale: boolean;
+}) {
+  if (!metric?.source || !metric.asOf) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-1 text-xs text-muted" data-testid="kpi-source">
+      {SOURCE[metric.source] ?? metric.source} · as of {dayText(metric.asOf)}
+      {stale ? <Badge tone="danger">Out of date</Badge> : null}
+    </span>
+  );
+}
 
 /** One number of the client's row: icon tile, label, value, how it moved or what it means. */
 function Kpi({
@@ -197,7 +215,7 @@ export function ClientOverview({ advisoryClientId }: { advisoryClientId: string 
     api.advisory.goals({ advisoryClientId, pageSize: 5 }),
   );
   const meeting = useApiQuery([...BA_KEY, 'client-next-meeting', advisoryClientId], () =>
-    api.advisory.meetings({ advisoryClientId, when: 'upcoming', pageSize: 1 }),
+    api.advisory.meetings({ advisoryClientId, when: 'upcoming', scheduledOnly: true, pageSize: 1 }),
   );
   const figures = useApiQuery(
     [...BA_KEY, 'client-figures', advisoryClientId, c?.canViewFinancials],
@@ -318,7 +336,9 @@ export function ClientOverview({ advisoryClientId }: { advisoryClientId: string 
                 ? `${k.annualRevenueCents.periodLabel}, vs. last year`
                 : undefined
             }
-          />
+          >
+            <FigureSource metric={k?.annualRevenueCents} stale={!!c?.health.stale} />
+          </Kpi>
         </li>
         <li>
           <Kpi
@@ -329,7 +349,9 @@ export function ClientOverview({ advisoryClientId }: { advisoryClientId: string 
             value={c && !c.canViewFinancials ? 'Restricted' : money(k?.netProfitCents?.value)}
             delta={k?.netProfitCents?.deltaPercent}
             note={k?.netProfitCents?.periodLabel ? 'vs. last year' : undefined}
-          />
+          >
+            <FigureSource metric={k?.netProfitCents} stale={!!c?.health.stale} />
+          </Kpi>
         </li>
         <li>
           <Kpi

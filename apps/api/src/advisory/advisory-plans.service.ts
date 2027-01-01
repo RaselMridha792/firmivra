@@ -1,12 +1,15 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import type {
+  AdvisoryPlanApprovalPreview,
   AdvisoryPlanDetail,
   AdvisoryPlanSendPreview,
   AdvisoryPlanPage,
   AdvisoryVersionDetail,
   AdvisoryVersionRow,
+  DownloadLink,
 } from '@firmivra/types';
+import { missingSections, sectionTodo } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { likeEscape } from '../clients/clients.service.js';
@@ -15,6 +18,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
 import { day, memberNames, memberRef, notFound, sentFields } from '../workspaces/common.js';
 import { type AdvisoryCtx, AdvisoryReadService, clientInclude } from './advisory-read.service.js';
 import type {
@@ -32,8 +36,13 @@ import {
   DISCLAIMER,
   effectiveGoalStatus,
   iso,
+  LOCKED_PLAN as LOCKED,
   mergeDocument,
+  todayIn,
 } from './advisory.common.js';
+import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
+import { keptPlanDoc } from './plan-document.js';
+import { PlanDocumentService } from './plan-document.service.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -52,6 +61,8 @@ const NEXT_STATUS: Record<string, string[]> = {
   SENT: ['IN_PROGRESS', 'DRAFT'],
   // B10: waiting for the client's approval; Modify Plan withdraws it as the next revision.
   AWAITING_CLIENT_APPROVAL: ['DRAFT'],
+  // BA-13: the client asked for changes; Modify Plan starts the revision that answers them.
+  CHANGES_REQUESTED: ['DRAFT'],
   IN_PROGRESS: ['COMPLETED'],
   COMPLETED: ['IN_PROGRESS'],
 };
@@ -72,6 +83,12 @@ interface Content {
   }[];
   workstreams: { serviceName: string; status: string; role: string }[];
   financials: unknown[];
+  /** BP-02, BP-03; missing on a version kept before them. */
+  planType?: string | null;
+  /** The written sections, and Review 3 BP-05's pages when something is on them (`keptPlanDoc`). */
+  document?: Record<string, unknown>;
+  /** BP-14: what the firm told the client changed. */
+  revisionSummary?: string | null;
   disclaimer: string;
 }
 
@@ -96,9 +113,6 @@ const awaitingClient = () =>
     "The plan is waiting for the client's approval in their portal. Modify Plan to change it first",
   );
 
-/** Locked for edits: finalized, sent, or waiting for the client's approval (B9, B10). */
-const LOCKED: readonly string[] = ['FINALIZED', 'SENT', 'AWAITING_CLIENT_APPROVAL'];
-
 /** B10: no approval, as a Modify Plan revision starts (all three or none, in SQL). */
 const NO_CLIENT_APPROVAL = {
   clientApprovedAt: null,
@@ -107,13 +121,25 @@ const NO_CLIENT_APPROVAL = {
 } as const;
 
 /** The plan's own content differs from what a version kept (what a person can edit in stages 1 to 3). */
-const changedSince = (p: PlanShape, c: Content) =>
+export const changedSince = (
+  p: Pick<
+    PlanShape,
+    'name' | 'targetYear' | 'profile' | 'assessment' | 'strategy' | 'document' | 'planType'
+  >,
+  c: Pick<
+    Content,
+    'planName' | 'targetYear' | 'profile' | 'assessment' | 'strategy' | 'document' | 'planType'
+  >,
+) =>
   canon({
     planName: p.name,
     targetYear: p.targetYear,
     profile: p.profile,
     assessment: p.assessment,
     strategy: p.strategy,
+    // A version kept before the sections has neither: words written since then still count.
+    document: keptPlanDoc(p.document),
+    ...(c.planType !== undefined ? { planType: p.planType } : {}),
   }) !==
   canon({
     planName: c.planName,
@@ -121,6 +147,8 @@ const changedSince = (p: PlanShape, c: Content) =>
     profile: c.profile,
     assessment: c.assessment,
     strategy: c.strategy,
+    document: keptPlanDoc(c.document),
+    ...(c.planType !== undefined ? { planType: c.planType } : {}),
   });
 
 /**
@@ -150,6 +178,8 @@ export class AdvisoryPlansService {
     private readonly audit: AuditService,
     private readonly messages: MessagesService,
     @Inject(ENV) private readonly env: Env,
+    @Inject(REPORT_FILES) private readonly files: ReportFiles,
+    private readonly documents: PlanDocumentService,
   ) {}
 
   private run<T>(
@@ -205,6 +235,15 @@ export class AdvisoryPlansService {
 
   async detail(ctx: AdvisoryCtx, p: PlanShape): Promise<AdvisoryPlanDetail> {
     const { tx, businessId } = ctx;
+    const [standing, requests] = await Promise.all([
+      this.read.planStanding(ctx, [p]),
+      tx.advisoryPlanChangeRequest.findMany({
+        where: { businessId, planId: p.id },
+        include: { requestedBy: { select: { name: true } } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 50,
+      }),
+    ]);
     const [snapshots, goals, recs, actions] = await Promise.all([
       this.read.latestSnapshots(ctx, p.advisoryClientId, 12),
       tx.advisoryGoal.findMany({
@@ -227,6 +266,7 @@ export class AdvisoryPlansService {
     ]);
     const names = await memberNames(tx, businessId, [
       ...snapshots.map((s) => s.overriddenByUserId),
+      ...requests.map((r) => r.resolvedByUserId),
       p.advisoryClient.advisorUserId,
     ]);
     const asOf = snapshots.reduce<Date | null>((m, s) => (!m || s.asOf > m ? s.asOf : m), null);
@@ -240,7 +280,19 @@ export class AdvisoryPlansService {
         (await this.withPortalLogin(ctx, [p.advisoryClient.clientId])).has(
           p.advisoryClient.clientId,
         ),
+        standing.get(p.id),
       ),
+      document: p.document as AdvisoryPlanDetail['document'],
+      changeRequests: requests.map((r) => ({
+        id: r.id,
+        versionNo: r.versionNo,
+        comment: r.comment,
+        requestedBy: r.requestedBy.name,
+        requestedAt: r.createdAt.toISOString(),
+        status: r.status,
+        resolvedBy: memberRef(names, r.resolvedByUserId),
+        resolvedAt: iso(r.resolvedAt),
+      })),
       profile: p.profile as AdvisoryPlanDetail['profile'],
       assessment: p.assessment as AdvisoryPlanDetail['assessment'],
       strategy: p.strategy as AdvisoryPlanDetail['strategy'],
@@ -285,7 +337,12 @@ export class AdvisoryPlansService {
         ...(q.advisoryClientId ? { advisoryClientId: q.advisoryClientId } : {}),
         ...(q.status ? { status: q.status } : {}),
         ...(q.targetYear ? { targetYear: q.targetYear } : {}),
-        ...(q.planType ? { planType: { equals: q.planType, mode: 'insensitive' } } : {}),
+        // BP-02: an older plan's own type is a Regular plan.
+        ...(q.planType === 'REGULAR'
+          ? { AND: [{ OR: [{ planType: null }, { planType: { not: 'COMPREHENSIVE' } }] }] }
+          : q.planType
+            ? { planType: { equals: q.planType, mode: 'insensitive' } }
+            : {}),
         ...(q.includeArchived ? {} : { archivedAt: null }),
         ...(search
           ? {
@@ -318,7 +375,7 @@ export class AdvisoryPlansService {
           take: q.pageSize,
         }),
       ]);
-      const [names, logins] = await Promise.all([
+      const [names, logins, standing] = await Promise.all([
         memberNames(
           ctx.tx,
           businessId,
@@ -328,9 +385,12 @@ export class AdvisoryPlansService {
           ctx,
           rows.map((r) => r.advisoryClient.clientId),
         ),
+        this.read.planStanding(ctx, rows),
       ]);
       return {
-        items: rows.map((r) => this.read.planRow(r, names, logins.has(r.advisoryClient.clientId))),
+        items: rows.map((r) =>
+          this.read.planRow(r, names, logins.has(r.advisoryClient.clientId), standing.get(r.id)),
+        ),
         total,
         page: q.page,
         pageSize: q.pageSize,
@@ -422,6 +482,10 @@ export class AdvisoryPlansService {
           ...(body.strategy !== undefined
             ? { strategy: focusChoice(mergeDocument(p.strategy, body.strategy), body.strategy) }
             : {}),
+          // The page editor's top keys stay when only the sections are sent, and the reverse.
+          ...(body.document !== undefined
+            ? { document: mergeDocument(p.document, body.document) as Prisma.InputJsonObject }
+            : {}),
         },
       });
       await this.audit.logIn(
@@ -438,6 +502,7 @@ export class AdvisoryPlansService {
             'profile',
             'assessment',
             'strategy',
+            'document',
           ]),
         },
       );
@@ -551,6 +616,7 @@ export class AdvisoryPlansService {
         profile: p.profile as Record<string, unknown>,
         assessment: p.assessment as Record<string, unknown>,
         strategy: p.strategy as Record<string, unknown>,
+        planType: p.planType,
         goals: goals.map((g) => ({
           title: g.title,
           area: g.area,
@@ -571,6 +637,7 @@ export class AdvisoryPlansService {
         })),
         financials: snapshots.map((s) => this.read.financialRow(ctx, s, names)),
         disclaimer: DISCLAIMER,
+        document: keptPlanDoc(p.document),
       },
     };
   }
@@ -589,6 +656,13 @@ export class AdvisoryPlansService {
     ctx: AdvisoryCtx,
     p: PlanShape,
   ): Promise<{ content: Content; asOf: Date | null }> {
+    const { content, asOf, missing } = await this.checked(ctx, p);
+    if (missing.length > 0) throw advErrors.planNotReady(missing);
+    return { content, asOf };
+  }
+
+  /** The same with what is missing listed, for the preview. */
+  private async checked(ctx: AdvisoryCtx, p: PlanShape) {
     const { content, asOf } = await this.contentOf(ctx, p);
     const missing: string[] = [];
     if (typeof content.profile.businessName !== 'string')
@@ -606,8 +680,19 @@ export class AdvisoryPlansService {
       ctx.settings.staleFinancialsDays
     )
       missing.push('The financial figures are out of date; add current ones');
-    if (missing.length > 0) throw advErrors.planNotReady(missing);
-    return { content, asOf };
+    // BP-03: a Comprehensive plan's written sections.
+    missing.push(...missingSections(p.planType, p.document as object).map(sectionTodo));
+    return { content, asOf, missing };
+  }
+
+  /** The newest version the client was given, or null: a plan sent again is a revision of it. */
+  private async lastDelivered(ctx: AdvisoryCtx, planId: string): Promise<number | null> {
+    const last = await ctx.tx.advisoryPlanVersion.findFirst({
+      where: { businessId: ctx.businessId, planId, deliveredAt: { not: null } },
+      orderBy: { versionNo: 'desc' },
+      select: { versionNo: true },
+    });
+    return last?.versionNo ?? null;
   }
 
   finalize(
@@ -694,21 +779,17 @@ export class AdvisoryPlansService {
     const subject = `Your business plan: ${p.name}`.slice(0, 200);
     if (!version) return { version: null, subject, text: '', missing };
     const content = version.content as unknown as Content;
-    const [recs, actions] = await Promise.all([
-      tx.advisoryRecommendation.findMany({
-        where: { businessId, planId: id, clientVisible: true },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      }),
-      tx.advisoryActionItem.findMany({
-        where: {
-          businessId,
-          planId: id,
-          clientVisible: true,
-          status: { in: ['NOT_STARTED', 'IN_PROGRESS'] },
-        },
-        orderBy: [{ dueOn: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
-      }),
-    ]);
+    // What the client opens: the version's own recommendations, not the plan's newer ones.
+    const recs = content.recommendations.filter((r) => r.clientVisible);
+    const actions = await tx.advisoryActionItem.findMany({
+      where: {
+        businessId,
+        planId: id,
+        clientVisible: true,
+        status: { in: ['NOT_STARTED', 'IN_PROGRESS'] },
+      },
+      orderBy: [{ dueOn: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
+    });
     const summary = typeof content.strategy.summary === 'string' ? content.strategy.summary : null;
     const text = [
       `Your business plan, ${content.planName} (${content.targetYear}), is ready.`,
@@ -918,6 +999,11 @@ export class AdvisoryPlansService {
             : `A plan that is ${p.status.toLowerCase().replace(/_/g, ' ')} cannot be sent for approval`,
         );
       const { content, asOf } = await this.ready(ctx, p);
+      // BP-14: a revision says what changed; a first version has nothing to compare with.
+      const previous = await this.lastDelivered(ctx, id);
+      if (previous !== null && !body.revisionSummary)
+        throw advErrors.planNotReady([`Say what changed since version ${previous}`]);
+      content.revisionSummary = previous === null ? null : (body.revisionSummary ?? null);
       const clientId = p.advisoryClient.clientId;
       if (!(await this.withPortalLogin(ctx, [clientId])).has(clientId))
         throw advErrors.noPortalLogin(
@@ -948,11 +1034,20 @@ export class AdvisoryPlansService {
           ...NO_CLIENT_APPROVAL,
         },
       });
+      // BA-13: this revision answers what the client asked for.
+      const answered = await tx.advisoryPlanChangeRequest.updateMany({
+        where: { businessId, planId: id, status: 'OPEN' },
+        data: { status: 'RESOLVED', resolvedAt: now, resolvedByUserId: userId },
+      });
       await this.audit.logIn(
         tx,
         'advisory_plan.approval_requested',
         { type: 'advisory_plan', id },
-        { advisoryClientId: p.advisoryClientId, version: versionNo },
+        {
+          advisoryClientId: p.advisoryClientId,
+          version: versionNo,
+          ...(answered.count ? { changeRequestsAnswered: answered.count } : {}),
+        },
       );
       const firm = await tx.business.findFirst({
         where: { id: businessId },
@@ -962,6 +1057,9 @@ export class AdvisoryPlansService {
       const link = `${base}/${firm?.slug ?? ''}/services/advisory/plans/${id}`;
       const text = [
         `Your business plan, ${content.planName} (${content.targetYear}), is ready for your review.`,
+        ...(content.revisionSummary
+          ? ['', `What changed since version ${previous}:`, content.revisionSummary]
+          : []),
         '',
         `Please read it and approve it in your portal: ${link}`,
         ...(body.message ? ['', body.message] : []),
@@ -988,6 +1086,37 @@ export class AdvisoryPlansService {
       );
     }
     return done.detail;
+  }
+
+  /**
+   * BP-14: the plan as the client would read it in the portal, were it sent for approval now, with
+   * everything that would refuse the send. Nothing is kept, sent or audited.
+   */
+  approvalPreview(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<AdvisoryPlanApprovalPreview> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      if (!ctx.perms.send) throw advErrors.forbidden();
+      const p = await this.load(ctx, id);
+      const { content, missing } = await this.checked(ctx, p);
+      const problems = [...missing];
+      if (p.archivedAt) problems.push('Restore the plan before sending it');
+      if (p.status !== 'IN_REVIEW') problems.push('Submit the plan for staff review first');
+      const { clientId, client } = p.advisoryClient;
+      if (!(await this.withPortalLogin(ctx, [clientId])).has(clientId))
+        problems.push(
+          `${client.displayName} has no active portal login. Send them a portal invitation first`,
+        );
+      return {
+        version: await this.nextVersionNo(ctx, id),
+        previousVersion: await this.lastDelivered(ctx, id),
+        plan: clientContent(content as KeptPlan),
+        problems,
+      };
+    });
   }
 
   // ---------- Versions ----------
@@ -1060,6 +1189,9 @@ export class AdvisoryPlansService {
           financials: ctx.perms.viewFinancials
             ? (c.financials as AdvisoryVersionDetail['financials'])
             : null,
+          planType: c.planType ?? null,
+          document: (c.document ?? {}) as AdvisoryVersionDetail['document'],
+          revisionSummary: c.revisionSummary ?? null,
           disclaimer: c.disclaimer,
         } satisfies AdvisoryVersionDetail,
       };
@@ -1070,5 +1202,61 @@ export class AdvisoryPlansService {
       { advisoryClientId: out.advisoryClientId, version: versionNo },
     );
     return out.detail;
+  }
+
+  /**
+   * BA-07: a version as the PDF the client gets (the portal's words of it: no area notes, figures
+   * or staff-only recommendations), behind a 5-minute link. Whoever reads the plan downloads it.
+   * Audited.
+   */
+  async versionPdf(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    versionNo: number,
+  ): Promise<DownloadLink> {
+    const out = await this.run(businessId, tenant, userId, async (ctx) => {
+      const p = await this.load(ctx, id);
+      const r = await ctx.tx.advisoryPlanVersion.findFirst({
+        where: { businessId, planId: id, versionNo },
+        select: { content: true, deliveredAt: true },
+      });
+      if (!r) throw notFound();
+      const plan = await ctx.tx.advisoryPlan.findFirstOrThrow({
+        where: { businessId, id },
+        select: { clientApprovedAt: true, clientApprovedVersion: true },
+      });
+      const firm = await ctx.tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { name: true },
+      });
+      const content = clientContent(r.content as KeptPlan);
+      const status = {
+        version: versionNo,
+        deliveredOn: r.deliveredAt ? todayIn(ctx.timezone, r.deliveredAt) : null,
+        approvedOn:
+          plan.clientApprovedAt && plan.clientApprovedVersion === versionNo
+            ? todayIn(ctx.timezone, plan.clientApprovedAt)
+            : null,
+      };
+      // Review 3 BP-05: the paged document, when the version has one.
+      const bytes =
+        (await this.documents.versionPdf(businessId, id, r.content as KeptPlan, status)) ??
+        (await renderPlanPdf({ firmName: firm.name, content, ...status }));
+      return { advisoryClientId: p.advisoryClientId, bytes, name: content.name };
+    });
+    const link = await pdfLink(
+      this.files,
+      businessId,
+      out.bytes,
+      `${planFileName(out.name, versionNo)}.pdf`,
+    );
+    await this.audit.log(
+      'advisory_plan.downloaded',
+      { type: 'advisory_plan', id },
+      { advisoryClientId: out.advisoryClientId, version: versionNo, format: 'PDF', by: 'STAFF' },
+    );
+    return link;
   }
 }

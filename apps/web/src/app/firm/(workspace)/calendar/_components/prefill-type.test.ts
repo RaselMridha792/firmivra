@@ -58,6 +58,47 @@ describe('pickPrefill', () => {
     });
   });
 
+  it('BA-01: an Advisory service preselects the type named for that very service', () => {
+    const advisory: PrefillOptions = {
+      types: [
+        { id: 't-general', name: 'Business Advisory Meeting', serviceId: null },
+        { id: 't-cash', name: 'Cash Flow Review Session', serviceId: null },
+      ],
+      services: [
+        { id: 's-cash', kind: 'BUSINESS_DEVELOPMENT', name: 'Cash Flow Review' },
+        { id: 's-growth', kind: 'BUSINESS_DEVELOPMENT', name: 'Growth Strategy' },
+      ],
+    };
+    // Its own type wins over the general advisory one.
+    expect(pickPrefill(advisory, { serviceId: 's-cash' })).toEqual({
+      serviceId: 's-cash',
+      typeId: 't-cash',
+    });
+    // A service with no type of its own still gets the advisory type, never a blank field.
+    expect(pickPrefill(advisory, { serviceId: 's-growth' })).toEqual({
+      serviceId: 's-growth',
+      typeId: 't-general',
+    });
+  });
+
+  it('BA-01: every kind of service has a type name it matches', () => {
+    const kinds = [
+      ['ANNUAL_TAX', 'Annual Tax Review'],
+      ['QUARTERLY_TAX', 'Quarterly Estimate Call'],
+      ['BOOKKEEPING', 'Bookkeeping Check-In'],
+      ['PAYROLL', 'Payroll Setup'],
+      ['TAX_PLANNING', 'Tax Planning Consultation'],
+      ['BUSINESS_DEVELOPMENT', 'Business Advisory Meeting'],
+    ] as const;
+    for (const [kind, name] of kinds) {
+      const one: PrefillOptions = {
+        types: [{ id: 't', name, serviceId: null }],
+        services: [{ id: 's', kind }],
+      };
+      expect(pickPrefill(one, { serviceId: 's' }).typeId, kind).toBe('t');
+    }
+  });
+
   it('nothing fits: the chosen service is kept and the type stays unchosen', () => {
     const bare: PrefillOptions = {
       types: [{ id: 't-consult', name: 'Consultation', serviceId: null }],

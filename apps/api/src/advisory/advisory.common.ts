@@ -81,6 +81,14 @@ export const advErrors = {
     }),
 };
 
+/** Locked for edits: finalized, sent, or with the client (B9, B10, BA-13). */
+export const LOCKED_PLAN: readonly string[] = [
+  'FINALIZED',
+  'SENT',
+  'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
+];
+
 // ---------- What the caller may do ----------
 
 export interface Perms {
@@ -226,6 +234,31 @@ export function settleProgress(
     progressPercent: progress,
     completedAt: status === 'COMPLETED' ? (current.completedAt ?? now) : null,
   };
+}
+
+/**
+ * Business Advisory Review 3 BA-03: a goal's progress rolled up from its milestones, the average
+ * of their progress (a completed milestone counts 100%, a canceled one not at all). One of two
+ * milestones complete is 50%. Null when nothing changes: the goal has no milestones that count, or
+ * it is completed or canceled (a person decided that). A goal not started that now has progress
+ * is In Progress; the rollup never completes a goal by itself.
+ */
+export function rollupGoalProgress(
+  goal: { status: AdvisoryGoalStatus; progressPercent: number },
+  milestones: { status: AdvisoryGoalStatus; progressPercent: number }[],
+): { status: AdvisoryGoalStatus; progressPercent: number } | null {
+  if (goal.status === 'COMPLETED' || goal.status === 'CANCELLED') return null;
+  const counted = milestones.filter((m) => m.status !== 'CANCELLED');
+  if (!counted.length) return null;
+  const total = counted.reduce(
+    (n, m) => n + (m.status === 'COMPLETED' ? 100 : m.progressPercent),
+    0,
+  );
+  const progressPercent = Math.round(total / counted.length);
+  const status = goal.status === 'NOT_STARTED' && progressPercent > 0 ? 'IN_PROGRESS' : goal.status;
+  if (progressPercent === goal.progressPercent && status === goal.status) return null;
+  // A goal still marked Not Started holds at 0% (the column's rule) until a milestone moves.
+  return { status, progressPercent: status === 'NOT_STARTED' ? 0 : progressPercent };
 }
 
 /** A grouping word (an area, a category) as the columns keep it: lower case with underscores. */

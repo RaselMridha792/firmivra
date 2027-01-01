@@ -351,6 +351,12 @@ function MatchReview({
                     {c.resolution === 'NOT_A_MATCH' ? ' · marked not a match' : ''}
                     {c.resolution === 'OVERRIDDEN' ? ' · overridden' : ''}
                   </span>
+                  {/* BA-06: the record the firm's portal invitation was sent to. */}
+                  {c.invited ? (
+                    <span className="w-fit" data-testid={`invited-${c.clientNumber}`}>
+                      <Badge tone="info">Invited to the portal as Client ID {c.clientNumber}</Badge>
+                    </span>
+                  ) : null}
                   <MatchComparison request={request} candidate={c} />
                 </li>
               ))}

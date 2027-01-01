@@ -1,4 +1,4 @@
-import { ApiRequestError } from '@firmivra/types';
+import { ApiRequestError, type AdvisoryPlanRow } from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import {
   ArrowRight,
@@ -16,6 +16,7 @@ import {
   type Icon,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { versionApproval } from './version-approval';
 import type { ReactNode } from 'react';
 import { useFirmZone, zonedDay, zonedTime } from '../../../../../lib/firm-zone';
 import { errorCode, errorMessage } from '../../../../../lib/errors';
@@ -89,6 +90,8 @@ export const PLAN_STATUS: Record<string, string> = {
   FINALIZED: 'Finalized',
   // B10: sent to the client for approval in the portal.
   AWAITING_CLIENT_APPROVAL: 'Awaiting Client Approval',
+  // BA-13: the client asked for changes to the version they read.
+  CHANGES_REQUESTED: 'Changes Requested',
   SENT: 'Sent',
   IN_PROGRESS: 'In Progress',
   COMPLETED: 'Completed',
@@ -99,11 +102,70 @@ export const PlanStatusPill = pill(PLAN_STATUS, {
   IN_REVIEW: 'warning',
   FINALIZED: 'info',
   AWAITING_CLIENT_APPROVAL: 'warning',
+  CHANGES_REQUESTED: 'danger',
   SENT: 'purple',
   IN_PROGRESS: 'success',
   COMPLETED: 'success',
   ARCHIVED: 'neutral',
 });
+
+export { versionApproval };
+
+type VersionStanding = Parameters<typeof versionApproval>[0];
+
+/** BA-02: how a version stands with the client, or nothing. */
+export function VersionApprovalBadge({
+  plan,
+  versionNo,
+}: {
+  plan: VersionStanding;
+  versionNo: number;
+}) {
+  const a = versionApproval(plan, versionNo);
+  if (!a) return null;
+  return (
+    <span data-testid="version-approval" data-approval={a}>
+      {a === 'APPROVED' ? (
+        <Badge tone="success">Approved by client</Badge>
+      ) : a === 'CHANGES' ? (
+        <Badge tone="danger">Changes requested</Badge>
+      ) : (
+        <Badge tone="warning">Pending client approval</Badge>
+      )}
+    </span>
+  );
+}
+
+/**
+ * BP-10: a plan's versions on the lists, each with its standing: the newest finalized one, the one
+ * the client approved when that is older, and apart from them the one that is with the client.
+ */
+export function PlanVersionText({ plan, onOpen }: { plan: AdvisoryPlanRow; onOpen?: () => void }) {
+  const shown = [
+    ...new Set(
+      [plan.pendingVersion, plan.currentVersion || null, plan.approvedVersion].filter(
+        (n): n is number => n !== null,
+      ),
+    ),
+  ].sort((a, b) => b - a);
+  if (shown.length === 0) return <span className="text-muted">Not finalized</span>;
+  return (
+    <span className="inline-flex flex-col gap-1" data-testid="plan-version-list">
+      {shown.map((n) => (
+        <span key={n} className="inline-flex flex-wrap items-center gap-2">
+          {onOpen ? (
+            <button type="button" className="text-link hover:underline" onClick={onOpen}>
+              v{n}
+            </button>
+          ) : (
+            <span>v{n}</span>
+          )}
+          <VersionApprovalBadge plan={plan} versionNo={n} />
+        </span>
+      ))}
+    </span>
+  );
+}
 
 export const GOAL_STATUS: Record<string, string> = {
   NOT_STARTED: 'Not Started',
@@ -239,7 +301,8 @@ export const AREA_LABEL: Record<string, string> = {
 };
 
 /** Free text in the API (max 60); these are the plan types the screens offer. */
-export const PLAN_TYPES = [
+/** BP-02: what a plan is for; its type is Regular or Comprehensive. */
+export const PLAN_FOCUS = [
   'Growth Plan',
   'Startup Plan',
   'Expansion Plan',

@@ -343,10 +343,20 @@ export const records: CaseModule['records'] = {
 export const cases: CaseModule['cases'] = {
   // ---------- BA-CP: the portal's Business Advisory, client X's own delivered plan ----------
   'GET /api/v1/portal/:firmSlug/me/advisory/plans/:id': { params: { id: 'advisoryPlanDelivered' } },
+  // BA-07: the same plan as its PDF. No file store in tests: found, then 503.
+  'GET /api/v1/portal/:firmSlug/me/advisory/plans/:id/pdf': {
+    params: { id: 'advisoryPlanDelivered' },
+    expect: 503,
+  },
   // B10: client X approves the version awaiting their approval.
   'POST /api/v1/portal/:firmSlug/me/advisory/plans/:id/approve': {
     params: { id: 'advisoryPlanAwaiting' },
     body: { version: 1 },
+  },
+  // BA-13: or asks for changes to it.
+  'POST /api/v1/portal/:firmSlug/me/advisory/plans/:id/request-changes': {
+    params: { id: 'advisoryPlanAwaiting' },
+    body: { version: 1, comment: 'Fake change' },
   },
 
   [`POST ${BASE}/clients`]: {
@@ -435,6 +445,7 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'advisoryPlan' },
     body: { channel: 'PORTAL' },
   },
+  [`GET ${BASE}/plans/:id/approval-preview`]: { params: { id: 'advisoryPlanInReview' } },
   // B10: a plan in staff review goes to the client for approval.
   [`POST ${BASE}/plans/:id/request-approval`]: {
     params: { id: 'advisoryPlanInReview' },
@@ -444,6 +455,38 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/plans/:id/restore`]: { params: { id: 'advisoryPlan' } },
   [`GET ${BASE}/plans/:id/versions`]: { params: { id: 'advisoryPlan' } },
   [`GET ${BASE}/plans/:id/versions/:version`]: { params: { id: 'advisoryPlan' } },
+  // BA-07: a version as its PDF. No file store in tests: found, then 503.
+  [`GET ${BASE}/plans/:id/versions/:version/pdf`]: {
+    params: { id: 'advisoryPlan' },
+    expect: 503,
+  },
+  // Review 3 BP-05: the plan's paged document and its pictures. No file store in tests: the PDF and
+  // a picture's file are found, then 503; the confirm's token is not one (410).
+  [`GET ${BASE}/plans/:id/document`]: { params: { id: 'advisoryPlan' } },
+  [`PUT ${BASE}/plans/:id/document`]: {
+    params: { id: 'advisoryPlanInReview' },
+    body: { revision: 0, document: { sections: [] } },
+  },
+  // Found, then refused: the fixture's plan is Regular, which has no executive summary.
+  [`PUT ${BASE}/plans/:id/document/summary`]: {
+    params: { id: 'advisoryPlanInReview' },
+    body: { before: null, text: null },
+    expect: 400,
+  },
+  [`GET ${BASE}/plans/:id/document/pdf`]: { params: { id: 'advisoryPlan' }, expect: 503 },
+  [`POST ${BASE}/plans/:id/document/pictures/upload`]: {
+    params: { id: 'advisoryPlanInReview' },
+    body: { contentType: 'image/png', sizeBytes: 1, sha256: '0'.repeat(64) },
+  },
+  [`POST ${BASE}/plans/:id/document/pictures`]: {
+    params: { id: 'advisoryPlanInReview' },
+    body: { uploadToken: 'not-a-ticket' },
+    expect: 410,
+  },
+  [`GET ${BASE}/plans/:id/document/pictures/:pictureId`]: {
+    params: { id: 'advisoryPlan' },
+    expect: 503,
+  },
 
   [`POST ${BASE}/goals`]: {
     params: {},

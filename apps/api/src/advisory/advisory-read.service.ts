@@ -80,6 +80,15 @@ export const advisoryAppointment = {
 
 const OPEN_ACTION = ['NOT_STARTED', 'IN_PROGRESS'] as const;
 
+/** The client has the newest version: to approve, or sent back with a request for changes. */
+const WITH_CLIENT: readonly string[] = ['AWAITING_CLIENT_APPROVAL', 'CHANGES_REQUESTED'];
+
+export interface PlanStanding {
+  approvedVersion: number | null;
+  pendingVersion: number | null;
+  openChangeRequests: number;
+}
+
 /** Reads for the Business Advisory module: one shape for every list, detail and answer to a change. */
 @Injectable()
 export class AdvisoryReadService {
@@ -212,6 +221,7 @@ export class AdvisoryReadService {
     ctx: AdvisoryCtx,
     f: Prisma.AdvisoryFinancialSnapshotGetPayload<object>,
     names: Map<string, string>,
+    superseded = false,
   ): AdvisoryFinancialRow {
     const margin =
       f.revenueCents !== null && f.revenueCents > 0 && f.netProfitCents !== null
@@ -239,6 +249,7 @@ export class AdvisoryReadService {
       overrideReason: f.overrideReason,
       overriddenBy: memberRef(names, f.overriddenByUserId),
       stale: ageDays > ctx.settings.staleFinancialsDays,
+      superseded,
       createdAt: f.createdAt.toISOString(),
     };
   }
@@ -267,6 +278,62 @@ export class AdvisoryReadService {
     return out;
   }
 
+  /**
+   * BP-10, BA-13: where each plan's versions stand with the client: the newest one they approved
+   * (the plan's own approval is cleared by a revision; the audit keeps each), the one that is with
+   * them now, and their open requests for changes.
+   */
+  async planStanding(
+    ctx: AdvisoryCtx,
+    plans: { id: string; status: string; clientApprovedVersion: number | null }[],
+  ): Promise<Map<string, PlanStanding>> {
+    if (plans.length === 0) return new Map();
+    const { tx, businessId } = ctx;
+    const ids = plans.map((p) => p.id);
+    const withClient = plans.filter((p) => WITH_CLIENT.includes(p.status)).map((p) => p.id);
+    const [approvals, newest, requests] = await Promise.all([
+      tx.auditLog.findMany({
+        where: {
+          businessId,
+          entityType: 'advisory_plan',
+          entityId: { in: ids },
+          action: 'advisory_plan.client_approved',
+        },
+        select: { entityId: true, metadata: true },
+      }),
+      withClient.length
+        ? tx.advisoryPlanVersion.groupBy({
+            by: ['planId'],
+            where: { businessId, planId: { in: withClient } },
+            _max: { versionNo: true },
+          })
+        : [],
+      tx.advisoryPlanChangeRequest.groupBy({
+        by: ['planId'],
+        where: { businessId, planId: { in: ids }, status: 'OPEN' },
+        _count: { _all: true },
+      }),
+    ]);
+    const approved = new Map<string, number>();
+    for (const a of approvals) {
+      const version = (a.metadata as { version?: unknown } | null)?.version;
+      if (a.entityId && typeof version === 'number')
+        approved.set(a.entityId, Math.max(version, approved.get(a.entityId) ?? 0));
+    }
+    const pending = new Map(newest.map((n) => [n.planId, n._max.versionNo]));
+    const open = new Map(requests.map((r) => [r.planId, r._count._all]));
+    return new Map(
+      plans.map((p) => [
+        p.id,
+        {
+          approvedVersion: p.clientApprovedVersion ?? approved.get(p.id) ?? null,
+          pendingVersion: pending.get(p.id) ?? null,
+          openChangeRequests: open.get(p.id) ?? 0,
+        },
+      ]),
+    );
+  }
+
   planRow(
     p: Prisma.AdvisoryPlanGetPayload<{
       include: { advisoryClient: { include: typeof clientInclude } };
@@ -274,6 +341,7 @@ export class AdvisoryReadService {
     names: Map<string, string>,
     /** B10: the client has an active portal login (Finalize waits for their approval). */
     clientApprovalRequired: boolean,
+    standing: PlanStanding | undefined,
   ): AdvisoryPlanRow {
     return {
       id: p.id,
@@ -298,6 +366,9 @@ export class AdvisoryReadService {
             }
           : null,
       clientApprovalRequired,
+      approvedVersion: standing?.approvedVersion ?? null,
+      pendingVersion: standing?.pendingVersion ?? null,
+      openChangeRequests: standing?.openChangeRequests ?? 0,
       archived: p.archivedAt !== null,
       updatedAt: p.updatedAt.toISOString(),
     };

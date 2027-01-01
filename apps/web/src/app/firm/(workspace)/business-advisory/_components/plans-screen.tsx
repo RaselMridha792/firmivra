@@ -1,6 +1,11 @@
 'use client';
 
-import type { AdvisoryPlanRow } from '@firmivra/types';
+import {
+  ADVISORY_PLAN_KINDS,
+  ADVISORY_PLAN_KIND_LABELS,
+  type AdvisoryPlanRow,
+  planTypeLabel,
+} from '@firmivra/types';
 import {
   ActionMenu,
   Badge,
@@ -31,18 +36,23 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDeferredValue, useState } from 'react';
+import { AdvisoryPlanContent } from '../../../../../components/advisory-plan-content';
+import { LinkDownload, planPdfName } from '../../../../../components/link-download';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { ErrorLine, useMembers } from './ba-dialogs';
 import { FilterSelect, SearchBox, serverPaging, useAct } from './ba-list-kit';
 import { BaShell } from './ba-shell';
+import { stepHref } from './plan-frame';
+import { planNext } from './plan-next';
 import { PlanSnapshot } from './plan-snapshot';
 import {
   BASE,
   BA_KEY,
   PLAN_STATUS,
-  PLAN_TYPES,
   PlanStatusPill,
+  PlanVersionText,
+  VersionApprovalBadge,
   card,
   dayText,
   primary,
@@ -136,6 +146,66 @@ export function BusinessPlans() {
       `${p.name} finalized.`,
     );
 
+  const modify = (p: AdvisoryPlanRow) =>
+    ask(
+      {
+        title: 'Modify this plan?',
+        message:
+          p.status === 'AWAITING_CLIENT_APPROVAL'
+            ? `${p.name} goes back to a draft revision and the client's approval request is withdrawn. A revision needs their approval again.`
+            : p.status === 'CHANGES_REQUESTED'
+              ? `${p.name} becomes a draft revision. The version the client read stays as it was, with what they asked for; the revision needs their approval.`
+              : `${p.name} becomes a new draft revision; version ${p.currentVersion} stays as it was.${p.clientApproval ? " The client's approval is cleared: a revision needs approving again." : ''}`,
+        confirm: 'Modify Plan',
+      },
+      async () => {
+        const d = await api.advisory.plan(p.id);
+        await api.advisory.setPlanStatus(p.id, { status: 'DRAFT', etag: d.etag });
+        router.push(`${BASE}/plans/${p.id}/edit`);
+      },
+      p.currentVersion
+        ? `${p.name} is a new draft revision; version ${p.currentVersion} stays as it was.`
+        : `${p.name} is a draft revision again.`,
+    );
+
+  /** BP-01: the one next step of each plan, done or opened right from its row. */
+  const nextCell = (p: AdvisoryPlanRow) => {
+    if (p.status === 'ARCHIVED') return <span className="text-muted">—</span>;
+    const next = planNext(p, { canSend });
+    const link =
+      'inline-flex min-h-11 items-center text-left font-medium text-link hover:underline';
+    if (next.kind === 'WAIT') return <span className="text-muted">{next.label}</span>;
+    if (next.kind === 'CONTINUE')
+      return (
+        <Link href={stepHref(p.id, Math.min(Math.max(p.step, 1), 5))} className={link}>
+          {next.label}
+        </Link>
+      );
+    if (next.kind === 'PDF')
+      return (
+        <LinkDownload
+          label={next.label}
+          name={`${p.name}, version ${p.currentVersion}, as a PDF`}
+          fileName={planPdfName(p.name, p.currentVersion)}
+          fetchLink={() => api.advisory.versionPdf(p.id, p.currentVersion)}
+        />
+      );
+    return (
+      <button
+        type="button"
+        className={link}
+        aria-label={`${next.label}: ${p.name}`}
+        onClick={() => {
+          if (next.kind === 'APPROVAL') setDialog({ kind: 'approval', plan: p });
+          else if (next.kind === 'REVISE') modify(p);
+          else if (next.kind === 'FINALIZE') finalize(p);
+        }}
+      >
+        {next.label}
+      </button>
+    );
+  };
+
   const actions = (p: AdvisoryPlanRow): ActionMenuItem[] => {
     const item = (label: string, icon: ActionMenuItem['icon'], onSelect: () => void) => ({
       label,
@@ -161,26 +231,12 @@ export function BusinessPlans() {
     // approval is locked too; Modify Plan withdraws the request, and the revision needs approving
     // again.
     const awaiting = p.status === 'AWAITING_CLIENT_APPROVAL';
-    const locked = p.status === 'FINALIZED' || p.status === 'SENT' || awaiting;
+    // BA-13: the client asked for changes; the revision that answers them starts the same way.
+    const asked = p.status === 'CHANGES_REQUESTED';
+    const locked = p.status === 'FINALIZED' || p.status === 'SENT' || awaiting || asked;
     const list: ActionMenuItem[] = [
       locked
-        ? item('Modify Plan', PencilSimple, () =>
-            ask(
-              {
-                title: 'Modify this plan?',
-                message: awaiting
-                  ? `${p.name} goes back to a draft revision and the client's approval request is withdrawn. A revision needs their approval again.`
-                  : `${p.name} becomes a new draft revision; version ${p.currentVersion} stays as it was.${p.clientApproval ? " The client's approval is cleared: a revision needs approving again." : ''}`,
-                confirm: 'Modify Plan',
-              },
-              async () => {
-                const d = await api.advisory.plan(p.id);
-                await api.advisory.setPlanStatus(p.id, { status: 'DRAFT', etag: d.etag });
-                router.push(`${BASE}/plans/${p.id}/edit`);
-              },
-              `${p.name} is a new draft revision; version ${p.currentVersion} stays as it was.`,
-            ),
-          )
+        ? item('Modify Plan', PencilSimple, () => modify(p))
         : item('Edit Plan', PencilSimple, () => router.push(`${BASE}/plans/${p.id}/edit`)),
     ];
     if (p.status === 'DRAFT')
@@ -241,7 +297,7 @@ export function BusinessPlans() {
         </Link>
       ),
     },
-    { id: 'type', label: 'Type', cell: (r) => r.planType ?? '—' },
+    { id: 'type', label: 'Type', cell: (r) => planTypeLabel(r.planType) ?? '—' },
     { id: 'year', label: 'Year', cell: (r) => r.targetYear },
     { id: 'advisor', label: 'Advisor', cell: (r) => r.advisor?.name ?? '—' },
     {
@@ -252,19 +308,16 @@ export function BusinessPlans() {
     },
     {
       id: 'version',
-      label: 'Version',
-      cell: (r) =>
-        r.currentVersion ? (
-          <button
-            type="button"
-            className="text-link hover:underline"
-            onClick={() => setDialog({ kind: 'versions', plan: r })}
-          >
-            v{r.currentVersion}
-          </button>
-        ) : (
-          <span className="text-muted">Not finalized</span>
-        ),
+      label: 'Versions',
+      // BA-02, BP-10: the approved version apart from the one that is with the client.
+      cell: (r) => (
+        <PlanVersionText plan={r} onOpen={() => setDialog({ kind: 'versions', plan: r })} />
+      ),
+    },
+    {
+      id: 'next',
+      label: 'Next Step',
+      cell: (r) => <span data-testid="plan-next">{nextCell(r)}</span>,
     },
     {
       id: 'updated',
@@ -347,7 +400,10 @@ export function BusinessPlans() {
             all="All Types"
             value={type}
             onChange={filter(setType)}
-            options={PLAN_TYPES.map((t) => ({ value: t, label: t }))}
+            options={ADVISORY_PLAN_KINDS.map((t) => ({
+              value: t,
+              label: ADVISORY_PLAN_KIND_LABELS[t],
+            }))}
           />
           {members.length ? (
             <FilterSelect
@@ -503,6 +559,7 @@ export function VersionsDialog({ plan, onClose }: { plan: AdvisoryPlanRow; onClo
             {(q.data ?? []).map((v) => (
               <li key={v.versionNo} className="flex flex-wrap items-center gap-3 py-2 text-sm">
                 <span className="font-semibold text-heading">Version {v.versionNo}</span>
+                <VersionApprovalBadge plan={plan} versionNo={v.versionNo} />
                 <span className="text-muted">
                   Finalized {dayText(v.createdAt)}
                   {v.createdBy ? ` by ${v.createdBy.name}` : ''}
@@ -518,6 +575,13 @@ export function VersionsDialog({ plan, onClose }: { plan: AdvisoryPlanRow; onClo
                 >
                   {open === v.versionNo ? 'Hide Snapshot' : 'View Snapshot'}
                 </Button>
+                {/* BA-07: the version as the PDF the client gets. */}
+                <LinkDownload
+                  label="Download PDF"
+                  name={`Version ${v.versionNo} as a PDF`}
+                  fileName={planPdfName(plan.name, v.versionNo)}
+                  fetchLink={() => api.advisory.versionPdf(plan.id, v.versionNo)}
+                />
                 {v.deliveredAt ? (
                   <Badge tone="purple">
                     Sent {dayText(v.deliveredAt)} ·{' '}
@@ -578,8 +642,17 @@ export function RequestApprovalDialog({
 }) {
   const qc = useQueryClient();
   const [message, setMessage] = useState('');
+  const [changed, setChanged] = useState('');
+  const [tried, setTried] = useState(false);
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
+  // BP-14: the plan as the client will read it, and what still stops it.
+  const preview = useApiQuery([...BA_KEY, 'approval-preview', plan.id], () =>
+    api.advisory.approvalPreview(plan.id),
+  );
+  const previous = preview.data?.previousVersion ?? null;
+  const problems = preview.data?.problems ?? [];
+  const needsSummary = previous !== null && !changed.trim();
   return (
     <Modal
       open
@@ -592,15 +665,18 @@ export function RequestApprovalDialog({
             Cancel
           </Button>
           <Button
-            disabled={saving}
+            disabled={saving || !preview.data || problems.length > 0}
             data-testid="send-for-approval"
             onClick={async () => {
+              setTried(true);
+              if (needsSummary) return;
               setSaving(true);
               setError(undefined);
               try {
                 const d = await api.advisory.plan(plan.id);
                 await api.advisory.requestPlanApproval(plan.id, {
                   etag: d.etag,
+                  ...(previous !== null ? { revisionSummary: changed.trim() } : {}),
                   ...(message.trim() ? { message: message.trim() } : {}),
                 });
                 await qc.invalidateQueries({ queryKey: [...BA_KEY] });
@@ -621,9 +697,31 @@ export function RequestApprovalDialog({
         <ErrorLine text={error} />
         <p className="text-sm text-text">
           The client reads this version in their portal (My Services, Business Advisory) and
-          approves it there. Their approval finalizes the plan. Until then the plan is locked;
-          Modify Plan withdraws the request, and a revision needs their approval again.
+          approves it there, or asks for changes. Their approval finalizes the plan. Until then the
+          plan is locked; Modify Plan withdraws the request, and a revision needs their approval
+          again.
         </p>
+        {preview.isError ? (
+          <ErrorLine text="The preview could not be loaded. Close this and try again." />
+        ) : null}
+        {problems.length ? (
+          <ul role="alert" className="list-disc pl-5 text-sm text-danger">
+            {problems.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        ) : null}
+        {previous !== null ? (
+          <Textarea
+            label={`What changed since version ${previous} *`}
+            hint="The client reads this above the plan."
+            rows={3}
+            maxLength={1000}
+            value={changed}
+            onChange={(e) => setChanged(e.target.value)}
+            {...(tried && needsSummary ? { error: 'Say what changed in this revision.' } : {})}
+          />
+        ) : null}
         <Textarea
           label="Message to the client (optional)"
           rows={3}
@@ -631,6 +729,28 @@ export function RequestApprovalDialog({
           value={message}
           onChange={(e) => setMessage(e.target.value)}
         />
+        <details
+          className="rounded-lg border border-divider p-3"
+          open
+          data-testid="client-view-preview"
+        >
+          <summary className="cursor-pointer text-sm font-semibold text-heading">
+            What the client will see
+            {preview.data ? ` (version ${preview.data.version})` : ''}
+          </summary>
+          <div className="mt-3 flex max-h-96 flex-col gap-4 overflow-y-auto">
+            {preview.data ? (
+              <AdvisoryPlanContent
+                plan={{
+                  ...preview.data.plan,
+                  revisionSummary: previous === null ? null : changed.trim() || null,
+                }}
+              />
+            ) : (
+              <p className="text-sm text-muted">Loading the preview…</p>
+            )}
+          </div>
+        </details>
       </div>
     </Modal>
   );

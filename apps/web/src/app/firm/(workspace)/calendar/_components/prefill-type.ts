@@ -8,12 +8,19 @@ import type { ServiceKind } from '@firmivra/types';
 /** The parts of SchedulingOptions this choice reads (structural, so the full options fit). */
 export interface PrefillOptions {
   types: readonly { id: string; name: string; serviceId: string | null }[];
-  services: readonly { id: string; kind: ServiceKind }[];
+  /** BA-01: the service's name, so a type named for that very service fits it. */
+  services: readonly { id: string; kind: ServiceKind; name?: string }[];
 }
 
 /** A type named for a kind of service, when none is linked to one. */
+// Business Advisory Review 3 BA-01: every kind of service has its name, so a Schedule link for any
+// service preselects the required Appointment Type when the firm has one named for it.
 export const KIND_NAMES: Partial<Record<ServiceKind, RegExp>> = {
-  BUSINESS_DEVELOPMENT: /advisory|business development/i,
+  ANNUAL_TAX: /annual tax|tax prep|tax return/i,
+  QUARTERLY_TAX: /quarterly|estimated tax/i,
+  BOOKKEEPING: /bookkeeping|books review|monthly close/i,
+  PAYROLL: /payroll/i,
+  BUSINESS_DEVELOPMENT: /advisory|business development|business plan/i,
   // R07: the firm's planning types in dev are not linked to the service, only named for it.
   TAX_PLANNING: /tax[ -]?plan|planning consultation|plan discussion/i,
 };
@@ -33,8 +40,18 @@ export function pickPrefill(
   const kindOf = (id: string | null) => o.services.find((x) => x.id === id)?.kind;
   const kind = p.kind ?? (chosen ? kindOf(chosen) : undefined);
   const named = kind ? KIND_NAMES[kind] : undefined;
+  // BA-01: a type named for the chosen service itself ("Cash Flow Review" for Cash Flow Review).
+  const ownName = chosen
+    ? o.services
+        .find((x) => x.id === chosen)
+        ?.name?.trim()
+        .toLowerCase()
+    : '';
   const type =
     (chosen ? o.types.find((t) => t.serviceId === chosen) : undefined) ??
+    (ownName
+      ? o.types.find((t) => !t.serviceId && t.name.toLowerCase().includes(ownName))
+      : undefined) ??
     (kind ? o.types.find((t) => t.serviceId && kindOf(t.serviceId) === kind) : undefined) ??
     (named ? o.types.find((t) => named.test(t.name)) : undefined);
   const serviceId =

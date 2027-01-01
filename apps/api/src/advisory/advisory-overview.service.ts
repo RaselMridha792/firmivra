@@ -1,7 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import {
+  ADVISORY_FOCUS_CATEGORIES,
   ADVISORY_INDUSTRY_DEFAULTS,
+  ADVISORY_OFFERINGS,
+  type AdvisoryCoverage,
+  type AdvisoryCoverageAdded,
+  coverageOf,
   ADVISORY_RESOURCE_FORMAT_LABELS,
   type AdvisoryIndustryList,
   type AdvisoryKpi,
@@ -59,6 +64,7 @@ const ACTIVE_PLAN_STATUSES = [
   'IN_REVIEW',
   'FINALIZED',
   'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
   'SENT',
   'IN_PROGRESS',
 ] as const;
@@ -133,6 +139,119 @@ export class AdvisoryOverviewService {
     return this.run(businessId, tenant, userId, (ctx) => this.serviceOptions(ctx));
   }
 
+  // ---------- Service coverage (BA-09) ----------
+
+  private async coverageView(ctx: AdvisoryCtx): Promise<AdvisoryCoverage> {
+    const { tx, businessId } = ctx;
+    const [categories, services] = await Promise.all([
+      tx.serviceCategory.findMany({
+        where: { businessId },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, archivedAt: true },
+      }),
+      tx.service.findMany({
+        // Every kind: a firm's service names are unique across kinds, so an offering it already has
+        // under another kind is there, and adding it again would fail.
+        where: { businessId },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, status: true, archivedAt: true, categoryId: true },
+      }),
+    ]);
+    return coverageOf(
+      categories.map((c) => ({ id: c.id, name: c.name, archived: c.archivedAt !== null })),
+      services.map((s) => ({
+        id: s.id,
+        name: s.name,
+        active: s.status === 'ACTIVE' && s.archivedAt === null,
+        categoryId: s.categoryId,
+      })),
+      ctx.perms.admin,
+    );
+  }
+
+  /**
+   * BA-09: which of the nine primary focus categories and fourteen advisory offerings are in the
+   * firm's Services & Pricing. Anyone in Business Advisory reads it.
+   */
+  coverage(businessId: string, tenant: TenantContext, userId: string): Promise<AdvisoryCoverage> {
+    return this.run(businessId, tenant, userId, (ctx) => this.coverageView(ctx));
+  }
+
+  /**
+   * BA-09 (Owner, Admin, as Services & Pricing changes): adds the MISSING categories and offerings
+   * to the firm's Services & Pricing, each offering as a Business Development service under the
+   * category it maps to (none when that category is inactive), active, a custom quote and not shown
+   * to clients until the firm says so.
+   * An archived or inactive one is the firm's choice and is left as it is. Nothing else changes.
+   */
+  addCoverage(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+  ): Promise<AdvisoryCoverageAdded> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      if (!ctx.perms.admin) throw advErrors.forbidden();
+      const { tx } = ctx;
+      // One add at a time per firm, so two clicks never make the same service twice.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`advisory-coverage:${businessId}`}, 0))`;
+      const before = await this.coverageView(ctx);
+      const focusIds = new Map<string, string>();
+      ADVISORY_FOCUS_CATEGORIES.forEach((name, i) => {
+        const cat = before.categories[i];
+        // An inactive category cannot be chosen: its offerings go under none (General Advisory).
+        if (cat?.categoryId && cat.state === 'ACTIVE') focusIds.set(name, cat.categoryId);
+      });
+      const addedCategories: string[] = [];
+      let catOrder =
+        (await tx.serviceCategory.aggregate({ where: { businessId }, _max: { sortOrder: true } }))
+          ._max.sortOrder ?? -1;
+      for (const [i, name] of ADVISORY_FOCUS_CATEGORIES.entries()) {
+        if (before.categories[i]?.state !== 'MISSING') continue;
+        const created = await tx.serviceCategory.create({
+          data: { businessId, name, sortOrder: (catOrder += 1) },
+          select: { id: true },
+        });
+        focusIds.set(name, created.id);
+        addedCategories.push(name);
+        await this.audit.logIn(
+          tx,
+          'catalog.category.created',
+          { type: 'service_category', id: created.id },
+          { source: 'advisory_coverage' },
+        );
+      }
+      const addedServices: string[] = [];
+      let svcOrder =
+        (await tx.service.aggregate({ where: { businessId }, _max: { sortOrder: true } }))._max
+          .sortOrder ?? -1;
+      for (const [i, offering] of ADVISORY_OFFERINGS.entries()) {
+        if (before.offerings[i]?.state !== 'MISSING') continue;
+        const created = await tx.service.create({
+          data: {
+            businessId,
+            kind: 'BUSINESS_DEVELOPMENT',
+            name: offering.name,
+            status: 'ACTIVE',
+            pricingType: 'CUSTOM_QUOTE',
+            clientVisible: false,
+            categoryId: focusIds.get(offering.focus) ?? null,
+            sortOrder: (svcOrder += 1),
+            updatedByUserId: userId,
+          },
+          select: { id: true },
+        });
+        addedServices.push(offering.name);
+        await this.audit.logIn(
+          tx,
+          'catalog.service.created',
+          { type: 'catalog_service', id: created.id },
+          { status: 'ACTIVE', pricingType: 'CUSTOM_QUOTE', source: 'advisory_coverage' },
+        );
+      }
+      return { addedCategories, addedServices, coverage: await this.coverageView(ctx) };
+    });
+  }
+
   // ---------- Meetings ----------
 
   private meetingWhere(ctx: AdvisoryCtx, clientId?: string): Prisma.AppointmentWhereInput {
@@ -168,6 +287,7 @@ export class AdvisoryOverviewService {
           staffUserId: true,
           locationKind: true,
           locationDetails: true,
+          status: true,
           type: { select: { name: true } },
           client: { select: { ...clientRefSelect, profile: { select: { businessName: true } } } },
         },
@@ -195,6 +315,7 @@ export class AdvisoryOverviewService {
         joinUrl: a.locationKind === 'VIDEO' && isUrl ? details : null,
         location: isUrl ? null : details,
         advisor: memberRef(names, a.staffUserId),
+        status: a.status,
       };
     });
     return { rows, total };
@@ -214,13 +335,18 @@ export class AdvisoryOverviewService {
       }
       const now = new Date();
       const base = this.meetingWhere(ctx, clientId);
+      // BA-01: a canceled meeting stays on the list with its Canceled status (upcoming: only
+      // scheduled or canceled ones; a completed or no-show meeting belongs to Past).
       const where: Prisma.AppointmentWhereInput = {
         ...base,
         ...(q.when === 'upcoming'
-          ? { status: 'SCHEDULED', startsAt: { gte: now } }
+          ? {
+              status: q.scheduledOnly ? 'SCHEDULED' : { in: ['SCHEDULED', 'CANCELLED'] },
+              startsAt: { gte: now },
+            }
           : q.when === 'past'
-            ? { status: { not: 'CANCELLED' }, startsAt: { lt: now } }
-            : { status: { not: 'CANCELLED' } }),
+            ? { startsAt: { lt: now } }
+            : {}),
       };
       const { rows, total } = await this.meetingRows(
         ctx,

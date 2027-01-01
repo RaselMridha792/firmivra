@@ -1,11 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
-  AdvisoryArea,
   ApproveMyAdvisoryPlanRequest,
   DownloadLink,
   MyAdvisory,
+  RequestMyAdvisoryPlanChangesRequest,
   MyAdvisoryPlan,
   MyAdvisoryPlanRow,
   MyAdvisoryResource,
@@ -21,30 +20,15 @@ import { visible } from '../storage/my-documents.service.js';
 import { day, memberNames, notFound } from '../workspaces/common.js';
 import { advErrors, DISCLAIMER, todayIn } from './advisory.common.js';
 import { AdvisoryResourcesService } from './advisory-resources.service.js';
+import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
+import { PlanDocumentService } from './plan-document.service.js';
 import { renderResourcePdf } from './resource-pdf.js';
 
-/** What a version keeps (advisory-plans.service.ts `Content`), as the client may read it. */
-interface Kept {
-  planName?: string;
-  targetYear?: number;
-  profile?: { businessName?: unknown };
-  strategy?: { summary?: unknown; areas?: unknown };
-  goals?: { title: string; area: string | null; targetDate: string | null; status: string }[];
-  recommendations?: {
-    title: string;
-    rationale: string | null;
-    impactLabel: string | null;
-    status: string;
-    clientVisible?: boolean;
-  }[];
-  workstreams?: { serviceName: string; status: string }[];
-  disclaimer?: string;
-}
+type Kept = KeptPlan;
 
 /** A plan in staff hands (a revision being prepared), as the client's view words it. */
 const PREPARING: readonly string[] = ['DRAFT', 'IN_REVIEW'];
 const OPEN_ACTION: readonly string[] = ['NOT_STARTED', 'IN_PROGRESS'];
-const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
 
 const advisorySelect = {
   id: true,
@@ -79,6 +63,7 @@ export class MyAdvisoryService {
     private readonly notifier: Notifier,
     @Inject(REPORT_FILES) private readonly files: ReportFiles,
     private readonly library: AdvisoryResourcesService,
+    private readonly documents: PlanDocumentService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -137,11 +122,13 @@ export class MyAdvisoryService {
       state:
         status === 'AWAITING_CLIENT_APPROVAL'
           ? 'AWAITING_APPROVAL'
-          : clientApprovedVersion
-            ? 'APPROVED'
-            : PREPARING.includes(status)
-              ? 'IN_PREPARATION'
-              : 'DELIVERED',
+          : status === 'CHANGES_REQUESTED'
+            ? 'CHANGES_REQUESTED'
+            : clientApprovedVersion
+              ? 'APPROVED'
+              : PREPARING.includes(status)
+                ? 'IN_PREPARATION'
+                : 'DELIVERED',
       approval:
         clientApprovedAt && clientApprovedVersion
           ? { version: clientApprovedVersion, approvedAt: clientApprovedAt.toISOString() }
@@ -202,7 +189,12 @@ export class MyAdvisoryService {
               },
               orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
               take: 50,
-              select: { id: true, fileName: true, createdAt: true },
+              select: {
+                id: true,
+                fileName: true,
+                createdAt: true,
+                engagement: { select: { service: { select: { name: true } } } },
+              },
             })
           : Promise.resolve([]),
         memberNames(tx, businessId, [a.advisorUserId]),
@@ -241,6 +233,7 @@ export class MyAdvisoryService {
           id: d.id,
           fileName: d.fileName,
           sharedAt: d.createdAt.toISOString(),
+          service: d.engagement?.service?.name ?? null,
         })),
         disclaimer: DISCLAIMER,
       };
@@ -319,48 +312,30 @@ export class MyAdvisoryService {
         (v) => v.planId === id,
       );
       if (!version) throw notFound();
-      return { advisoryClientId: found.advisory.id, version };
+      // BA-13: what they asked for on the version they read, until a revision answers it.
+      const asked = await tx.advisoryPlanChangeRequest.findFirst({
+        where: {
+          businessId: caller.businessId,
+          planId: id,
+          versionNo: version.versionNo,
+          status: 'OPEN',
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { comment: true, createdAt: true },
+      });
+      return { advisoryClientId: found.advisory.id, version, asked };
     });
-    const { version } = out;
-    const kept = version.content as Kept;
-    const areas = Array.isArray(kept.strategy?.areas)
-      ? (kept.strategy.areas as { area?: unknown; objective?: unknown }[])
-      : [];
+    const { version, asked } = out;
+    const waiting = version.plan.status === 'AWAITING_CLIENT_APPROVAL';
     const view: MyAdvisoryPlan = {
       ...this.planRow(version),
-      businessName: text(kept.profile?.businessName),
-      summary: text(kept.strategy?.summary),
-      // An area's own notes are the firm's: only the area and its objective.
-      focusAreas: areas.flatMap((a) =>
-        typeof a.area === 'string' && typeof a.objective === 'string'
-          ? [{ area: a.area as AdvisoryArea, objective: a.objective }]
-          : [],
-      ),
-      goals: (kept.goals ?? []).map((g) => ({
-        title: g.title,
-        area: g.area,
-        targetDate: g.targetDate,
-        status: g.status as MyAdvisoryPlan['goals'][number]['status'],
-      })),
-      // Only the recommendations the version kept as shown to the client.
-      recommendations: (kept.recommendations ?? [])
-        .filter((r) => r.clientVisible === true)
-        .map((r) => ({
-          title: r.title,
-          rationale: r.rationale,
-          impactLabel: r.impactLabel,
-          status: r.status as MyAdvisoryPlan['recommendations'][number]['status'],
-        })),
-      services: (kept.workstreams ?? [])
-        .filter((w) => w.status !== 'DECLINED')
-        .map((w) => ({
-          name: w.serviceName,
-          status: w.status as MyAdvisoryPlan['services'][number]['status'],
-        })),
-      disclaimer: kept.disclaimer ?? DISCLAIMER,
+      ...clientContent(version.content as Kept),
       // B10: while the plan waits, the version delivered is the one sent for approval (the firm
       // can neither finalize nor send another until the client answers or it is withdrawn).
-      can: { approve: version.plan.status === 'AWAITING_CLIENT_APPROVAL' },
+      can: { approve: waiting, requestChanges: waiting },
+      changeRequest: asked
+        ? { comment: asked.comment, requestedAt: asked.createdAt.toISOString() }
+        : null,
     };
     if (audited) {
       await this.audit.log(
@@ -370,6 +345,61 @@ export class MyAdvisoryService {
       );
     }
     return view;
+  }
+
+  /**
+   * BA-07: the version of the plan the client can read (the newest delivered) as a PDF, behind a
+   * 5-minute link: the same words as the portal's view. A plan the client can't see is 404.
+   * Audited.
+   */
+  async planPdf(caller: PortalCaller, id: string): Promise<DownloadLink> {
+    const { businessId } = caller;
+    const found = await this.inFirm(businessId, async (tx) => {
+      const mine = await this.mine(tx, caller);
+      if (!mine) throw notFound();
+      const version = (await this.delivered(tx, businessId, mine.advisory.id)).find(
+        (v) => v.planId === id,
+      );
+      if (!version) throw notFound();
+      const firm = await tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { name: true },
+      });
+      const zone = await firmTimeZone(tx, businessId);
+      return { advisoryClientId: mine.advisory.id, version, firm: firm.name, zone };
+    });
+    const { version, zone } = found;
+    const { clientApprovedAt, clientApprovedVersion } = version.plan;
+    const content = clientContent(version.content as Kept);
+    const status = {
+      version: version.versionNo,
+      deliveredOn: todayIn(zone, version.deliveredAt!),
+      approvedOn:
+        clientApprovedAt && clientApprovedVersion === version.versionNo
+          ? todayIn(zone, clientApprovedAt)
+          : null,
+    };
+    // Review 3 BP-05: the paged document, when the version has one.
+    const bytes =
+      (await this.documents.versionPdf(businessId, id, version.content as KeptPlan, status)) ??
+      (await renderPlanPdf({ firmName: found.firm, content, ...status }));
+    const link = await pdfLink(
+      this.files,
+      businessId,
+      bytes,
+      `${planFileName(content.name, version.versionNo)}.pdf`,
+    );
+    await this.audit.log(
+      'advisory_plan.downloaded',
+      { type: 'advisory_plan', id },
+      {
+        advisoryClientId: found.advisoryClientId,
+        version: version.versionNo,
+        format: 'PDF',
+        by: 'CLIENT',
+      },
+    );
+    return link;
   }
 
   /**
@@ -385,34 +415,7 @@ export class MyAdvisoryService {
   ): Promise<MyAdvisoryPlan> {
     const { businessId } = caller;
     const told = await this.inFirm(businessId, async (tx) => {
-      const found = await this.mine(tx, caller);
-      if (!found) throw notFound();
-      await tx.$queryRaw`
-        SELECT 1 FROM advisory_plans
-        WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid
-          AND advisory_client_id = ${found.advisory.id}::uuid
-        FOR UPDATE`;
-      const shown = (await this.delivered(tx, businessId, found.advisory.id)).some(
-        (v) => v.planId === id,
-      );
-      const plan = shown
-        ? await tx.advisoryPlan.findFirst({
-            where: { businessId, id, advisoryClientId: found.advisory.id, archivedAt: null },
-            select: { status: true, sentByUserId: true },
-          })
-        : null;
-      if (!plan) throw notFound();
-      if (plan.status !== 'AWAITING_CLIENT_APPROVAL')
-        throw advErrors.invalidStatus('This plan is not waiting for your approval');
-      const newest = await tx.advisoryPlanVersion.findFirstOrThrow({
-        where: { businessId, planId: id },
-        orderBy: { versionNo: 'desc' },
-        select: { versionNo: true },
-      });
-      if (newest.versionNo !== body.version)
-        throw advErrors.invalidStatus(
-          `Version ${body.version} is not the one awaiting your approval: reload the plan`,
-        );
+      const { found, plan, newest } = await this.awaiting(tx, caller, id, body.version);
       const now = new Date();
       await tx.advisoryPlan.update({
         where: { businessId_id: { businessId, id } },
@@ -441,7 +444,87 @@ export class MyAdvisoryService {
         (u): u is string => u !== null,
       );
     });
-    await this.tellFirm(businessId, id, body.version, [...new Set(told)]);
+    await this.tellFirm('client-approved', businessId, id, body.version, [...new Set(told)]);
+    return this.plan(caller, id, false);
+  }
+
+  /** The plan, locked, only while exactly `version` waits for this client's answer (409, 404). */
+  private async awaiting(tx: TxClient, caller: PortalCaller, id: string, version: number) {
+    const { businessId } = caller;
+    const found = await this.mine(tx, caller);
+    if (!found) throw notFound();
+    await tx.$queryRaw`
+      SELECT 1 FROM advisory_plans
+      WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid
+        AND advisory_client_id = ${found.advisory.id}::uuid
+      FOR UPDATE`;
+    const shown = (await this.delivered(tx, businessId, found.advisory.id)).some(
+      (v) => v.planId === id,
+    );
+    const plan = shown
+      ? await tx.advisoryPlan.findFirst({
+          where: { businessId, id, advisoryClientId: found.advisory.id, archivedAt: null },
+          select: { status: true, sentByUserId: true },
+        })
+      : null;
+    if (!plan) throw notFound();
+    if (plan.status !== 'AWAITING_CLIENT_APPROVAL')
+      throw advErrors.invalidStatus('This plan is not waiting for your approval');
+    const newest = await tx.advisoryPlanVersion.findFirstOrThrow({
+      where: { businessId, planId: id },
+      orderBy: { versionNo: 'desc' },
+      select: { versionNo: true },
+    });
+    if (newest.versionNo !== version)
+      throw advErrors.invalidStatus(
+        `Version ${version} is not the one awaiting your approval: reload the plan`,
+      );
+    return { found, plan, newest };
+  }
+
+  /**
+   * BA-13: the client asks for changes to exactly the version they read, in place of approving it.
+   * Their comment is kept on that version, the plan goes back to the firm, and its advisor and
+   * sender get a bell item (never the comment). Audited without the comment.
+   */
+  async requestChanges(
+    caller: PortalCaller,
+    id: string,
+    body: RequestMyAdvisoryPlanChangesRequest,
+  ): Promise<MyAdvisoryPlan> {
+    const { businessId } = caller;
+    const told = await this.inFirm(businessId, async (tx) => {
+      const { found, plan, newest } = await this.awaiting(tx, caller, id, body.version);
+      await tx.advisoryPlanChangeRequest.create({
+        data: {
+          businessId,
+          planId: id,
+          versionNo: newest.versionNo,
+          requestedByUserId: caller.userId,
+          comment: body.comment,
+        },
+      });
+      await tx.advisoryPlan.update({
+        where: { businessId_id: { businessId, id } },
+        data: { status: 'CHANGES_REQUESTED' },
+      });
+      await this.audit.logIn(
+        tx,
+        'advisory_plan.changes_requested',
+        { type: 'advisory_plan', id },
+        {
+          advisoryClientId: found.advisory.id,
+          version: newest.versionNo,
+          from: 'AWAITING_CLIENT_APPROVAL',
+          to: 'CHANGES_REQUESTED',
+          by: 'CLIENT',
+        },
+      );
+      return [found.advisory.advisorUserId, plan.sentByUserId].filter(
+        (u): u is string => u !== null,
+      );
+    });
+    await this.tellFirm('changes-requested', businessId, id, body.version, [...new Set(told)]);
     return this.plan(caller, id, false);
   }
 
@@ -473,30 +556,13 @@ export class MyAdvisoryService {
       sentOn: found.sentOn,
       disclaimer: DISCLAIMER,
     });
-    const file = `tenant/${businessId}/reports/advisory-resource-${randomUUID()}.pdf`;
-    let url: string;
-    try {
-      await this.files.put(file, bytes, 'application/pdf');
-      url = await this.files.presignDownload({
-        key: file,
-        fileName: `${key}.pdf`,
-        contentType: 'application/pdf',
-      });
-    } catch {
-      throw new HttpException(
-        {
-          code: 'FILE_STORE_UNAVAILABLE',
-          message: 'The file could not be saved. Try again shortly.',
-        },
-        HttpStatus.SERVICE_UNAVAILABLE,
-      );
-    }
+    const link = await pdfLink(this.files, businessId, bytes, `${key}.pdf`, 'advisory-resource');
     await this.audit.log(
       'advisory_resource.downloaded',
       { type: 'advisory_client', id: found.advisoryClientId },
       { advisoryClientId: found.advisoryClientId, resourceKey: key, format: 'PDF', by: 'CLIENT' },
     );
-    return { url, expiresAt: new Date(Date.now() + 300_000).toISOString() };
+    return link;
   }
 
   /**
@@ -526,6 +592,7 @@ export class MyAdvisoryService {
 
   /** The plan's advisor and sender get a bell item; a failure is logged, never the client's error. */
   private async tellFirm(
+    what: 'client-approved' | 'changes-requested',
     businessId: string,
     id: string,
     version: number,
@@ -535,14 +602,14 @@ export class MyAdvisoryService {
     try {
       await this.notifier.notify({
         businessId,
-        event: 'advisory-plan.client-approved',
+        event: `advisory-plan.${what}`,
         recordId: id,
         toUserIds,
-        eventKey: `advisory-plan.client-approved:${id}:${version}`,
+        eventKey: `advisory-plan.${what}:${id}:${version}`,
       });
     } catch (error) {
       this.logger.warn(
-        `advisory-plan.client-approved for plan ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
+        `advisory-plan.${what} for plan ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
       );
     }
   }

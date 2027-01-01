@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import { createContext, type ReactNode, use, useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { dropMessageDrafts } from '../lib/message-drafts';
+import { dropPlanDrafts } from '../lib/plan-document-drafts';
 import { adminAuth, AUTH_MODE, portalAuth, signOut as devSignOut, staffAuth } from '../lib/auth';
 import { signInWithReturn } from '../lib/booking-intent';
 import { takeEarly } from '../lib/early';
@@ -133,6 +134,7 @@ export function SignedIn({
     setSession(null);
     releaseCache(queryClient);
     dropMessageDrafts();
+    dropPlanDrafts();
     router.replace(signInPath);
   }, [site, signInPath, firmSlug, router, queryClient]);
 

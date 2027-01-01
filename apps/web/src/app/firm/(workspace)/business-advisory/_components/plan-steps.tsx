@@ -1,15 +1,22 @@
 'use client';
 
-import type { AdvisoryPlanDetail } from '@firmivra/types';
+import {
+  type AdvisoryPlanDetail,
+  planKindOf,
+  planSections,
+  planTypeLabel,
+  sectionTodo,
+} from '@firmivra/types';
 import {
   Badge,
   Button,
   Callout,
   Checkbox,
-  ChecklistCard,
   Input,
+  Modal,
   Select,
   Table,
+  Tabs,
   Textarea,
   Toast,
   type Column,
@@ -18,6 +25,8 @@ import {
   ArrowRight,
   Briefcase,
   ChartLineUp,
+  CheckCircle,
+  Circle,
   ClockCounterClockwise,
   Coins,
   FileText,
@@ -38,6 +47,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useId, useState } from 'react';
+import { LinkDownload, planPdfName } from '../../../../../components/link-download';
 import { api } from '../../../../../lib/api';
 import { AddActionItemDialog, AddRecommendationDialog } from './action-plans-screen';
 import { AddGoalDialog } from './ba-dialogs';
@@ -62,9 +72,15 @@ import {
   errorText,
   money,
   outlined,
+  primary,
   quiet,
 } from './ba-shared';
 import { AddFiguresDialog } from './financials-screen';
+import { type PlanNext, planNext } from './plan-next';
+import { ChangeRequests } from './plan-change-requests';
+import { SectionOrder, SectionsCard, sectionId, usePlanSections } from './plan-sections';
+import { REGISTRATION_STATUS } from './plan-registration';
+import { WEBSITE_STATUS, WebsiteTab, websiteBody, websiteForm } from './plan-website';
 import { EditGoalDialog } from './goals-screen';
 import { WizardFrame, stepHref, useStepSave } from './plan-frame';
 import { RequestApprovalDialog, SendPlanDialog, VersionsDialog } from './plans-screen';
@@ -73,11 +89,14 @@ type Plan = AdvisoryPlanDetail;
 const orNull = (v: string) => v.trim() || null;
 
 /** Steps without fields of their own still record where the author is. */
-function useMove(plan: Plan) {
+function useMove(
+  plan: Plan,
+  more: Pick<Parameters<typeof api.advisory.updatePlan>[1], 'document'>,
+) {
   const router = useRouter();
   const s = useStepSave(plan);
   const to = async (n: number) => {
-    if (await s.save({ step: Math.max(plan.step, n) })) router.push(stepHref(plan.id, n));
+    if (await s.save({ step: Math.max(plan.step, n), ...more })) router.push(stepHref(plan.id, n));
   };
   return { ...s, to };
 }
@@ -187,6 +206,7 @@ export function AssessmentStep({ plan }: { plan: Plan }) {
   const [form, setForm] = useState(start);
   const [initial] = useState(() => JSON.stringify(start()));
   const [adding, setAdding] = useState(false);
+  const drafts = usePlanSections(plan, plan.planType ?? '');
   const set = (k: keyof ReturnType<typeof start>) => (v: string) =>
     setForm((f) => ({ ...f, [k]: v }));
   const persist = async (n: number) => {
@@ -197,6 +217,7 @@ export function AssessmentStep({ plan }: { plan: Plan }) {
     }
     return save({
       step: Math.max(plan.step, n),
+      ...drafts.body,
       assessment: {
         funding: {
           amountNeededCents: amount ?? null,
@@ -262,13 +283,18 @@ export function AssessmentStep({ plan }: { plan: Plan }) {
       step={2}
       planId={plan.id}
       saving={saving}
-      dirty={JSON.stringify(form) !== initial}
+      dirty={JSON.stringify(form) !== initial || drafts.dirty}
       error={error}
       onReload={reload}
       onSaveDraft={() => persist(2)}
       onNext={() => void persist(3).then((ok) => ok && router.push(stepHref(plan.id, 3)))}
     >
-      <section className={card} aria-label="Financial snapshot" data-testid="step-financials">
+      <section
+        id="plan-figures"
+        className={card}
+        aria-label="Financial snapshot"
+        data-testid="step-financials"
+      >
         <SectionHead
           icon={ChartLineUp}
           title="Financial Snapshot"
@@ -506,6 +532,7 @@ export function AssessmentStep({ plan }: { plan: Plan }) {
           onAdded={() => setAdding(false)}
         />
       ) : null}
+      <SectionsCard drafts={drafts} step={2} />
     </WizardFrame>
   );
 }
@@ -528,6 +555,12 @@ export function StrategyStep({ plan }: { plan: Plan }) {
   });
   const [form, setForm] = useState(start);
   const [initial] = useState(() => JSON.stringify(start()));
+  // BP-06: Website & Branding, a tab of this step.
+  const [site, setSite] = useState(() => websiteForm(plan.strategy));
+  const [firstSite] = useState(() => JSON.stringify(site));
+  const [tab, setTab] = useState<'strategy' | 'website'>(() =>
+    typeof window !== 'undefined' && window.location.hash === '#website' ? 'website' : 'strategy',
+  );
   const [tried, setTried] = useState(false);
   const [dialog, setDialog] = useState<
     { kind: 'goal' | 'rec' } | { kind: 'edit'; goalId: string }
@@ -554,6 +587,7 @@ export function StrategyStep({ plan }: { plan: Plan }) {
       return false;
     }
     if (next && (!form.summary.trim() || (!form.none && !Object.keys(form.areas).length))) {
+      setTab('strategy');
       setError(
         !form.summary.trim()
           ? 'Write the strategy summary to continue, or save as a draft.'
@@ -566,6 +600,7 @@ export function StrategyStep({ plan }: { plan: Plan }) {
       strategy: {
         summary: orNull(form.summary),
         noFocusArea: form.none,
+        website: websiteBody(site),
         areas: Object.entries(form.areas).map(([area, x]) => ({
           area: area as never,
           objective: x.objective.trim(),
@@ -579,167 +614,198 @@ export function StrategyStep({ plan }: { plan: Plan }) {
       step={3}
       planId={plan.id}
       saving={saving}
-      dirty={JSON.stringify(form) !== initial}
+      dirty={JSON.stringify(form) !== initial || JSON.stringify(site) !== firstSite}
       error={error}
       onReload={reload}
       onSaveDraft={() => persist(3)}
       onNext={() => void persist(4, true).then((ok) => ok && router.push(stepHref(plan.id, 4)))}
     >
-      <section className={card} aria-label="Strategy" data-testid="step-strategy">
-        <SectionHead
-          icon={Target}
-          title="Strategy"
-          subtitle="The desired outcomes, in a few sentences the client will read."
-        />
-        <Textarea
-          label="Strategy summary *"
-          required
-          rows={4}
-          maxLength={3000}
-          {...(summaryMissing ? { error: 'Write the strategy summary.' } : {})}
-          value={form.summary}
-          onChange={(e) => setForm((f) => ({ ...f, summary: e.target.value }))}
-        />
-      </section>
-      <section className={card} aria-label="Focus areas" data-testid="step-areas">
-        <SectionHead
-          icon={Flag}
-          title="Focus Areas"
-          subtitle="Choose the areas the plan works on, each with its objective, or None / Not Applicable. *"
-        />
-        {focusMissing ? (
-          <p
-            role="alert"
-            className="mb-2 text-sm font-medium text-danger"
-            data-testid="focus-missing"
+      <Tabs
+        label="Goals and strategy"
+        variant="underline"
+        value={tab}
+        onChange={(id) => setTab(id as typeof tab)}
+        items={[
+          { id: 'strategy', label: 'Goals & Strategy' },
+          { id: 'website', label: 'Website & Branding' },
+        ]}
+      />
+      {tab === 'website' ? (
+        <WebsiteTab value={site} onChange={setSite} />
+      ) : (
+        <>
+          <section
+            id="plan-strategy"
+            className={card}
+            aria-label="Strategy"
+            data-testid="step-strategy"
           >
-            Choose at least one focus area, or None / Not Applicable.
-          </p>
-        ) : null}
-        <ul className="grid items-start gap-3 md:grid-cols-2">
-          <li
-            className={`rounded-lg border p-3 ${form.none ? 'border-action bg-accent-soft' : 'border-divider'}`}
-          >
-            <Checkbox
-              label="None / Not Applicable"
-              checked={form.none}
-              onChange={(e) => chooseNone(e.target.checked)}
+            <SectionHead
+              icon={Target}
+              title="Strategy"
+              subtitle="The desired outcomes, in a few sentences the client will read."
             />
-            <p className="mt-1 text-xs text-muted">
-              The plan works on no focus area. Choosing an area clears this.
-            </p>
-          </li>
-          {Object.entries(AREA_LABEL).map(([area, label]) => {
-            const on = area in form.areas;
-            return (
+            <Textarea
+              label="Strategy summary *"
+              required
+              rows={4}
+              maxLength={3000}
+              {...(summaryMissing ? { error: 'Write the strategy summary.' } : {})}
+              value={form.summary}
+              onChange={(e) => setForm((f) => ({ ...f, summary: e.target.value }))}
+            />
+          </section>
+          <section
+            id="plan-areas"
+            className={card}
+            aria-label="Focus areas"
+            data-testid="step-areas"
+          >
+            <SectionHead
+              icon={Flag}
+              title="Focus Areas"
+              subtitle="Choose the areas the plan works on, each with its objective, or None / Not Applicable. *"
+            />
+            {focusMissing ? (
+              <p
+                role="alert"
+                className="mb-2 text-sm font-medium text-danger"
+                data-testid="focus-missing"
+              >
+                Choose at least one focus area, or None / Not Applicable.
+              </p>
+            ) : null}
+            <ul className="grid items-start gap-3 md:grid-cols-2">
               <li
-                key={area}
-                className={`rounded-lg border p-3 ${on ? 'border-action bg-accent-soft' : 'border-divider'}`}
+                className={`rounded-lg border p-3 ${form.none ? 'border-action bg-accent-soft' : 'border-divider'}`}
               >
                 <Checkbox
-                  label={label}
-                  checked={on}
-                  onChange={(e) => toggle(area, e.target.checked)}
+                  label="None / Not Applicable"
+                  checked={form.none}
+                  onChange={(e) => chooseNone(e.target.checked)}
                 />
-                {on ? (
-                  <div className="mt-2 grid gap-2">
-                    <Input
-                      label={`${label} objective`}
-                      required
-                      maxLength={500}
-                      value={form.areas[area]!.objective}
-                      onChange={(e) => setArea(area, 'objective', e.target.value)}
-                      {...(tried && !form.areas[area]!.objective.trim()
-                        ? { error: 'Required' }
-                        : {})}
-                    />
-                    <Textarea
-                      label={`${label} notes`}
-                      rows={2}
-                      maxLength={2000}
-                      value={form.areas[area]!.notes}
-                      onChange={(e) => setArea(area, 'notes', e.target.value)}
-                    />
-                  </div>
-                ) : null}
+                <p className="mt-1 text-xs text-muted">
+                  The plan works on no focus area. Choosing an area clears this.
+                </p>
               </li>
-            );
-          })}
-        </ul>
-      </section>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className={card} aria-label="Goals in this plan" data-testid="step-goals">
-          <SectionHead
-            icon={Target}
-            title="Goals"
-            subtitle="What the plan aims for, with target dates and progress."
-          />
-          {plan.goals.length ? (
-            <ul className="divide-y divide-divider">
-              {plan.goals.map((g) => (
-                <li key={g.id} className="flex flex-wrap items-center gap-3 py-2">
-                  <button
-                    type="button"
-                    className="min-w-40 flex-1 text-left text-sm font-semibold text-link hover:underline"
-                    onClick={() => setDialog({ kind: 'edit', goalId: g.id })}
+              {Object.entries(AREA_LABEL).map(([area, label]) => {
+                const on = area in form.areas;
+                return (
+                  <li
+                    key={area}
+                    className={`rounded-lg border p-3 ${on ? 'border-action bg-accent-soft' : 'border-divider'}`}
                   >
-                    {g.title}
-                  </button>
-                  <span className="text-xs text-muted">{dayText(g.targetDate)}</span>
-                  <GoalStatusPill status={g.status} />
-                  <ProgressBar value={g.progressPercent} label={`Progress of ${g.title}`} />
-                </li>
-              ))}
+                    <Checkbox
+                      label={label}
+                      checked={on}
+                      onChange={(e) => toggle(area, e.target.checked)}
+                    />
+                    {on ? (
+                      <div className="mt-2 grid gap-2">
+                        <Input
+                          label={`${label} objective`}
+                          required
+                          maxLength={500}
+                          value={form.areas[area]!.objective}
+                          onChange={(e) => setArea(area, 'objective', e.target.value)}
+                          {...(tried && !form.areas[area]!.objective.trim()
+                            ? { error: 'Required' }
+                            : {})}
+                        />
+                        <Textarea
+                          label={`${label} notes`}
+                          rows={2}
+                          maxLength={2000}
+                          value={form.areas[area]!.notes}
+                          onChange={(e) => setArea(area, 'notes', e.target.value)}
+                        />
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
-          ) : (
-            <p className={quiet}>
-              No goals in this plan yet. A plan needs at least one to be finalized.
-            </p>
-          )}
-          <button
-            type="button"
-            className={`${outlined} mt-3`}
-            onClick={() => setDialog({ kind: 'goal' })}
-          >
-            <Plus aria-hidden weight="bold" className="size-4 text-action" /> Add Goal
-          </button>
-        </section>
-        <section
-          className={card}
-          aria-label="Recommendations in this plan"
-          data-testid="step-recommendations"
-        >
-          <SectionHead
-            icon={Briefcase}
-            title="Recommendations"
-            subtitle="Rationale, potential impact and status."
-          />
-          {plan.recommendations.length ? (
-            <ul className="divide-y divide-divider">
-              {plan.recommendations.map((r) => (
-                <li key={r.id} className="flex flex-wrap items-center gap-3 py-2">
-                  <span className="min-w-40 flex-1 text-sm font-semibold text-heading">
-                    {r.title}
-                  </span>
-                  <span className="text-xs text-muted">
-                    {r.impactLabel ?? (r.impactCents === null ? '' : money(r.impactCents))}
-                  </span>
-                  <RecStatusPill status={r.status} />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className={quiet}>No recommendations in this plan yet.</p>
-          )}
-          <button
-            type="button"
-            className={`${outlined} mt-3`}
-            onClick={() => setDialog({ kind: 'rec' })}
-          >
-            <Plus aria-hidden weight="bold" className="size-4 text-action" /> Add Recommendation
-          </button>
-        </section>
-      </div>
+          </section>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <section
+              id="plan-goals"
+              className={card}
+              aria-label="Goals in this plan"
+              data-testid="step-goals"
+            >
+              <SectionHead
+                icon={Target}
+                title="Goals"
+                subtitle="What the plan aims for, with target dates and progress."
+              />
+              {plan.goals.length ? (
+                <ul className="divide-y divide-divider">
+                  {plan.goals.map((g) => (
+                    <li key={g.id} className="flex flex-wrap items-center gap-3 py-2">
+                      <button
+                        type="button"
+                        className="min-w-40 flex-1 text-left text-sm font-semibold text-link hover:underline"
+                        onClick={() => setDialog({ kind: 'edit', goalId: g.id })}
+                      >
+                        {g.title}
+                      </button>
+                      <span className="text-xs text-muted">{dayText(g.targetDate)}</span>
+                      <GoalStatusPill status={g.status} />
+                      <ProgressBar value={g.progressPercent} label={`Progress of ${g.title}`} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className={quiet}>
+                  No goals in this plan yet. A plan needs at least one to be finalized.
+                </p>
+              )}
+              <button
+                type="button"
+                className={`${outlined} mt-3`}
+                onClick={() => setDialog({ kind: 'goal' })}
+              >
+                <Plus aria-hidden weight="bold" className="size-4 text-action" /> Add Goal
+              </button>
+            </section>
+            <section
+              className={card}
+              aria-label="Recommendations in this plan"
+              data-testid="step-recommendations"
+            >
+              <SectionHead
+                icon={Briefcase}
+                title="Recommendations"
+                subtitle="Rationale, potential impact and status."
+              />
+              {plan.recommendations.length ? (
+                <ul className="divide-y divide-divider">
+                  {plan.recommendations.map((r) => (
+                    <li key={r.id} className="flex flex-wrap items-center gap-3 py-2">
+                      <span className="min-w-40 flex-1 text-sm font-semibold text-heading">
+                        {r.title}
+                      </span>
+                      <span className="text-xs text-muted">
+                        {r.impactLabel ?? (r.impactCents === null ? '' : money(r.impactCents))}
+                      </span>
+                      <RecStatusPill status={r.status} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className={quiet}>No recommendations in this plan yet.</p>
+              )}
+              <button
+                type="button"
+                className={`${outlined} mt-3`}
+                onClick={() => setDialog({ kind: 'rec' })}
+              >
+                <Plus aria-hidden weight="bold" className="size-4 text-action" /> Add Recommendation
+              </button>
+            </section>
+          </div>
+        </>
+      )}
       {dialog?.kind === 'goal' ? (
         <AddGoalDialog
           advisoryClientId={plan.advisoryClientId}
@@ -770,7 +836,8 @@ export function StrategyStep({ plan }: { plan: Plan }) {
 // ---------- Step 4: Action Plan ----------
 
 export function ActionStep({ plan }: { plan: Plan }) {
-  const { to, saving, error, reload } = useMove(plan);
+  const drafts = usePlanSections(plan, plan.planType ?? '');
+  const { to, saving, error, reload } = useMove(plan, drafts.body);
   const [dialog, setDialog] = useState<{ kind: 'task' } | { kind: 'goal'; goalId: string }>();
   type Task = Plan['actionItems'][number];
   const cols: Column<Task>[] = [
@@ -808,7 +875,7 @@ export function ActionStep({ plan }: { plan: Plan }) {
       step={4}
       planId={plan.id}
       saving={saving}
-      dirty={false}
+      dirty={drafts.dirty}
       error={error}
       onReload={reload}
       onSaveDraft={async () => {
@@ -963,6 +1030,7 @@ export function ActionStep({ plan }: { plan: Plan }) {
           onSaved={() => setDialog(undefined)}
         />
       ) : null}
+      <SectionsCard drafts={drafts} step={4} />
     </WizardFrame>
   );
 }
@@ -971,49 +1039,69 @@ export function ActionStep({ plan }: { plan: Plan }) {
 
 /** The rules the API checks before finalizing (advisory-plans.service.ts), checked here first. */
 export function readiness(plan: Plan) {
+  const at = (step: number, id: string) => `${stepHref(plan.id, step)}#${id}`;
   return [
     {
       id: 'name',
-      label: 'Business name (stage 1)',
+      label: 'Business name',
       todo: 'Add the business name (stage 1)',
       done: Boolean(plan.profile.businessName),
+      href: at(1, 'plan-business'),
     },
     {
       id: 'planType',
-      label: 'Plan type (stage 1)',
+      label: 'Plan type',
       todo: 'Choose the plan type (stage 1)',
       done: Boolean(plan.planType),
+      href: at(1, 'plan-details'),
     },
     {
       id: 'strategy',
-      label: 'Strategy summary (stage 3)',
+      label: 'Strategy summary',
       todo: 'Add the strategy summary (stage 3)',
       done: Boolean(plan.strategy.summary),
+      href: at(3, 'plan-strategy'),
     },
     {
       id: 'focus',
-      label: 'A focus area, or None / Not Applicable (stage 3)',
+      label: 'A focus area, or None / Not Applicable',
       todo: 'Choose a focus area, or None / Not Applicable (stage 3)',
       done: Boolean(plan.strategy.areas?.length) || plan.strategy.noFocusArea === true,
+      href: at(3, 'plan-areas'),
     },
     {
       id: 'goal',
       label: 'At least one goal in the plan',
       todo: 'Add at least one goal to the plan',
       done: plan.goals.length > 0,
+      href: at(3, 'plan-goals'),
     },
     {
       id: 'figures',
       label: 'Financial figures',
       todo: 'Add the financial figures',
       done: plan.sourceDataAsOf !== null,
+      href: at(2, 'plan-figures'),
     },
     {
       id: 'current',
       label: 'Current financial figures',
       todo: 'The financial figures are out of date; add current ones',
       done: plan.sourceDataAsOf !== null && !plan.staleFinancials,
+      href: at(2, 'plan-figures'),
     },
+    // BP-03: a Comprehensive plan's written sections, in the order it prints them.
+    ...(planKindOf(plan.planType) === 'COMPREHENSIVE'
+      ? planSections(plan.planType, plan.document)
+          .filter((x) => x.included && !x.optional)
+          .map((x) => ({
+            id: x.key,
+            label: x.title,
+            todo: sectionTodo(x),
+            done: Boolean(x.text),
+            href: at(x.step, sectionId(x.key)),
+          }))
+      : []),
   ];
 }
 
@@ -1021,11 +1109,14 @@ export function ReviewStep({ plan }: { plan: Plan }) {
   const qc = useQueryClient();
   const { save, saving, setSaving, error, setError, reload } = useStepSave(plan);
   const [msg, setMsg] = useState<string>();
-  const [dialog, setDialog] = useState<'versions' | 'send' | 'approval'>();
+  const [dialog, setDialog] = useState<'versions' | 'send' | 'approval' | 'revise'>();
+  const drafts = usePlanSections(plan, plan.planType ?? '');
   // B10: waiting for the client's approval in the portal: their Approve finalizes it.
   const awaiting = plan.status === 'AWAITING_CLIENT_APPROVAL';
   // B10 (the lead's decision B): with a portal login, the client's approval finalizes the plan.
   const approvalFirst = plan.clientApprovalRequired && !plan.clientApproval;
+  // BP-09: the one next step; everything else here is secondary.
+  const next = planNext(plan, { canSend: plan.canSend, atReview: true });
   const checks = readiness(plan);
   const missing = checks.filter((c) => !c.done);
   const p = plan.profile;
@@ -1065,27 +1156,37 @@ export function ReviewStep({ plan }: { plan: Plan }) {
       step={5}
       planId={plan.id}
       saving={saving}
-      dirty={false}
+      dirty={drafts.dirty}
       error={error}
       onReload={reload}
-      onSaveDraft={() => save({ step: 5 })}
-      nextLabel="Finalize Plan"
-      nextDisabled={missing.length > 0 || !plan.canEdit || awaiting || approvalFirst}
-      onNext={() =>
-        void run(
-          () => api.advisory.finalizePlan(plan.id, { etag: plan.etag }),
-          `${plan.name} finalized.`,
-        )
-      }
+      onSaveDraft={() => save({ step: 5, ...drafts.body })}
+      hideNext
+      onNext={() => undefined}
     >
       {msg ? <Toast message={msg} tone="success" onDismiss={() => setMsg(undefined)} /> : null}
       <section className={card} aria-label="Readiness" data-testid="step-readiness">
-        <ChecklistCard
-          title={missing.length ? 'Before you finalize' : 'Ready to finalize'}
-          items={checks.map(({ id, label, done }) => ({ id, label, done }))}
-          marker="check"
-          surface={missing.length ? 'plain' : 'success'}
-        />
+        <h2 className="font-display text-lg font-bold text-heading">
+          {missing.length ? 'Before you finalize' : 'Ready to finalize'}
+        </h2>
+        {/* Each one opens the field it is about. */}
+        <ul className="mt-2 grid gap-1 sm:grid-cols-2" data-testid="readiness-list">
+          {checks.map((c) => (
+            <li key={c.id} className="flex items-center gap-2 text-sm" data-done={c.done}>
+              {c.done ? (
+                <CheckCircle aria-hidden weight="fill" className="size-5 shrink-0 text-success" />
+              ) : (
+                <Circle aria-hidden className="size-5 shrink-0 text-danger" />
+              )}
+              <Link
+                href={c.href}
+                className="inline-flex min-h-11 items-center text-link hover:underline"
+              >
+                {c.label}
+                <span className="sr-only">{c.done ? ', done' : ', still needed'}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
         {missing.length ? (
           <p className="mt-2 text-sm text-danger" data-testid="still-needed">
             Still needed: {missing.map((m) => m.todo).join('; ')}.
@@ -1100,10 +1201,67 @@ export function ReviewStep({ plan }: { plan: Plan }) {
           </p>
         ) : null}
       </section>
+      <NextStep
+        plan={plan}
+        next={next}
+        blocked={
+          saving ||
+          drafts.dirty ||
+          !plan.canEdit ||
+          (missing.length > 0 && NEEDS_READY.includes(next.kind))
+        }
+        unsaved={drafts.dirty}
+        onRun={() => {
+          if (next.kind === 'SUBMIT')
+            void run(
+              () => api.advisory.setPlanStatus(plan.id, { status: 'IN_REVIEW', etag: plan.etag }),
+              'Plan submitted for review.',
+            );
+          else if (next.kind === 'APPROVAL') setDialog('approval');
+          else if (next.kind === 'REVISE') setDialog('revise');
+          else if (next.kind === 'FINALIZE')
+            void run(
+              () => api.advisory.finalizePlan(plan.id, { etag: plan.etag }),
+              `${plan.name} finalized.`,
+            );
+        }}
+      />
+      <ChangeRequests plan={plan} />
+      <section className={card} aria-label="Plan document" data-testid="plan-document-link">
+        <h2 className="font-display text-lg font-bold text-heading">Plan Document</h2>
+        <p className="mt-1 text-sm text-text">
+          Lay the plan out on pages, with tables, charts, pictures and your logo. Once something is
+          written there, the PDF is made from those pages instead of the sections here; the
+          Executive Summary still comes first.
+        </p>
+        <Link
+          href={`/business-advisory/plans/${plan.id}/document`}
+          className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline"
+        >
+          Open the document editor
+        </Link>
+      </section>
+      <SectionsCard drafts={drafts} step={5} />
+      <SectionOrder
+        plan={plan}
+        disabled={saving || drafts.dirty || !plan.canEdit || LOCKED.includes(plan.status)}
+        hrefOf={(x) => `${stepHref(plan.id, x.step)}#${sectionId(x.key)}`}
+        onOrder={(sections) => void save({ document: { sections } })}
+      />
       <div className="grid gap-4 lg:grid-cols-2">
         {summary('Business Profile', 1, [
           ['Plan', `${plan.name} (${plan.targetYear})`],
-          ['Plan type', plan.planType ?? ''],
+          ['Plan type', planTypeLabel(plan.planType) ?? ''],
+          ['Purpose', p.focus ?? ''],
+          [
+            'Registration',
+            [
+              p.registration?.status ? REGISTRATION_STATUS[p.registration.status] : '',
+              p.registration?.jurisdiction,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          ],
           ['Business', p.businessName ?? ''],
           ['Entity / industry', [p.entityType, p.industry].filter(Boolean).join(' · ')],
           [
@@ -1143,6 +1301,10 @@ export function ReviewStep({ plan }: { plan: Plan }) {
             'Focus areas',
             (plan.strategy.areas ?? []).map((a) => AREA_LABEL[a.area] ?? a.area).join(', '),
           ],
+          [
+            'Website',
+            plan.strategy.website?.status ? WEBSITE_STATUS[plan.strategy.website.status] : '',
+          ],
           ['Goals', String(plan.goals.length)],
           ['Recommendations', String(plan.recommendations.length)],
         ])}
@@ -1173,33 +1335,6 @@ export function ReviewStep({ plan }: { plan: Plan }) {
             {plan.finalizedAt ? ` · finalized ${dayText(plan.finalizedAt)}` : ''}
             {plan.sentAt ? ` · sent ${dayText(plan.sentAt)}` : ''}
           </span>
-          {plan.canSend && plan.status === 'IN_REVIEW' && plan.clientApprovalRequired ? (
-            <button
-              type="button"
-              className={`${outlined} min-h-9 px-3`}
-              disabled={saving || missing.length > 0}
-              onClick={() => setDialog('approval')}
-            >
-              <UserCheck aria-hidden weight="fill" className="size-4 text-action" /> Send for Client
-              Approval
-            </button>
-          ) : null}
-          {plan.status === 'DRAFT' ? (
-            <button
-              type="button"
-              className={`${outlined} min-h-9 px-3`}
-              disabled={saving}
-              onClick={() =>
-                void run(
-                  () =>
-                    api.advisory.setPlanStatus(plan.id, { status: 'IN_REVIEW', etag: plan.etag }),
-                  'Plan submitted for review.',
-                )
-              }
-            >
-              Submit for Review
-            </button>
-          ) : null}
           <button
             type="button"
             className={`${outlined} min-h-9 px-3`}
@@ -1253,6 +1388,38 @@ export function ReviewStep({ plan }: { plan: Plan }) {
           }}
         />
       ) : null}
+      {dialog === 'revise' ? (
+        <Modal
+          open
+          title="Revise this plan?"
+          subtitle={`${plan.name} for ${plan.client.name}`}
+          onClose={() => setDialog(undefined)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setDialog(undefined)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={saving}
+                onClick={() => {
+                  setDialog(undefined);
+                  void run(
+                    () => api.advisory.setPlanStatus(plan.id, { status: 'DRAFT', etag: plan.etag }),
+                    `${plan.name} is a draft revision again.`,
+                  );
+                }}
+              >
+                Revise the Plan
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-text">
+            The plan becomes a draft revision you can change. The version the client read stays as
+            it was, with what they asked for, and the revision needs their approval again.
+          </p>
+        </Modal>
+      ) : null}
       {dialog === 'versions' ? (
         <VersionsDialog plan={plan} onClose={() => setDialog(undefined)} />
       ) : null}
@@ -1270,3 +1437,75 @@ export function ReviewStep({ plan }: { plan: Plan }) {
     </WizardFrame>
   );
 }
+
+/** What cannot start until the readiness list is done. */
+const NEEDS_READY: readonly PlanNext['kind'][] = ['APPROVAL', 'FINALIZE'];
+/** With the client, finalized or done: nothing about it changes here. */
+const LOCKED: readonly string[] = [
+  'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
+  'FINALIZED',
+  'SENT',
+  'ARCHIVED',
+];
+
+/** BP-09: one primary next step, for where the plan stands. */
+function NextStep({
+  plan,
+  next,
+  blocked,
+  unsaved,
+  onRun,
+}: {
+  plan: Plan;
+  next: PlanNext;
+  blocked: boolean;
+  unsaved: boolean;
+  onRun: () => void;
+}) {
+  return (
+    <section
+      className={`${card} flex flex-wrap items-center justify-between gap-3`}
+      aria-label="Next step"
+      data-testid="plan-next-step"
+      data-next={next.kind}
+    >
+      <div className="min-w-0">
+        <h2 className="font-display text-lg font-bold text-heading">Next step</h2>
+        <p className="text-sm text-text">{NEXT_TEXT[next.kind]}</p>
+        {unsaved ? (
+          <p className="text-sm text-danger">Save as Draft first: this step has unsaved words.</p>
+        ) : null}
+      </div>
+      {next.kind === 'WAIT' ? (
+        <span className="text-sm font-semibold text-heading">{next.label}</span>
+      ) : next.kind === 'PDF' ? (
+        <LinkDownload
+          label={next.label}
+          name={`Version ${plan.currentVersion} as a PDF`}
+          fileName={planPdfName(plan.name, plan.currentVersion)}
+          fetchLink={() => api.advisory.versionPdf(plan.id, plan.currentVersion)}
+        />
+      ) : (
+        <button
+          type="button"
+          className={`${primary} px-8`}
+          disabled={blocked}
+          onClick={onRun}
+          data-testid="wizard-next"
+        >
+          {next.label} <ArrowRight aria-hidden weight="bold" className="size-4" />
+        </button>
+      )}
+    </section>
+  );
+}
+const NEXT_TEXT: Record<PlanNext['kind'], string> = {
+  CONTINUE: 'Go on with the draft.',
+  SUBMIT: 'A colleague reviews the draft before it goes further.',
+  APPROVAL: 'The client reads the plan in their portal. Their approval finalizes it.',
+  FINALIZE: 'Keeps this plan as a version that never changes.',
+  REVISE: 'The client asked for changes. Start the revision that answers them.',
+  PDF: 'The plan is finalized. Download it, or send it below.',
+  WAIT: 'Nothing for you to do right now.',
+};

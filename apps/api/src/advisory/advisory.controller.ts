@@ -1,4 +1,16 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
 import { z } from 'zod';
 import {
   AdvisoryActionItemId,
@@ -11,6 +23,8 @@ import {
   type AdvisoryClientDetail,
   AdvisoryClientId,
   type AdvisoryClientPage,
+  type AdvisoryCoverage,
+  type AdvisoryCoverageAdded,
   type AdvisoryClientRow,
   type AdvisoryFinancialPage,
   type AdvisoryFinancialRow,
@@ -22,6 +36,7 @@ import {
   type AdvisoryMilestone,
   AdvisoryMilestoneId,
   type AdvisoryOverview,
+  type AdvisoryPlanApprovalPreview,
   type AdvisoryPlanDetail,
   type AdvisoryPlanSendPreview,
   AdvisoryPlanId,
@@ -45,8 +60,19 @@ import {
   type AdvisoryWorkstreamEngagement,
   AdvisoryWorkstreamId,
   type OkResponse,
+  type PlanDocPictureFile,
+  PlanDocPictureId,
+  type PlanDocView,
+  type UploadPutTicket,
 } from '@firmivra/types';
-import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
+import {
+  Access,
+  CurrentAuth,
+  CurrentTenant,
+  FIRM_MANAGERS,
+  FIRM_STAFF,
+  Roles,
+} from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { AdvisoryActionsService } from './advisory-actions.service.js';
@@ -91,11 +117,16 @@ import {
   UpdateGoalBody,
   UpdateMilestoneBody,
   UpdatePlanBody,
+  SaveDocumentBody,
+  SaveDocumentSummaryBody,
+  DocPictureUploadBody,
+  ConfirmDocPictureBody,
   UpdateRecommendationBody,
   UpdateWorkstreamBody,
 } from './advisory-input.js';
 import { AdvisoryOverviewService } from './advisory-overview.service.js';
 import { AdvisoryPlansService } from './advisory-plans.service.js';
+import { PlanDocumentService } from './plan-document.service.js';
 import { AdvisoryReportsService } from './advisory-reports.service.js';
 import { AdvisoryResourcesService } from './advisory-resources.service.js';
 
@@ -104,6 +135,7 @@ type Out<S extends z.ZodType> = z.output<S>;
 const clientPipe = new ZodValidationPipe(AdvisoryClientId);
 const workstreamPipe = new ZodValidationPipe(AdvisoryWorkstreamId);
 const planPipe = new ZodValidationPipe(AdvisoryPlanId);
+const docPicturePipe = new ZodValidationPipe(PlanDocPictureId);
 const goalPipe = new ZodValidationPipe(AdvisoryGoalId);
 const milestonePipe = new ZodValidationPipe(AdvisoryMilestoneId);
 const recommendationPipe = new ZodValidationPipe(AdvisoryRecommendationId);
@@ -135,6 +167,7 @@ export class AdvisoryController {
     private readonly actions: AdvisoryActionsService,
     private readonly reportsService: AdvisoryReportsService,
     private readonly library: AdvisoryResourcesService,
+    private readonly documents: PlanDocumentService,
   ) {}
 
   // ----- Overview and services -----
@@ -155,6 +188,28 @@ export class AdvisoryController {
   ): Promise<AdvisoryServiceOptionList> {
     const w = who(auth, tenant);
     return { items: await this.overview.services(w.businessId, w.tenant, w.userId) };
+  }
+
+  /** BA-09: the nine focus categories and fourteen offerings in Services & Pricing. */
+  @Get('coverage')
+  coverage(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<AdvisoryCoverage> {
+    const w = who(auth, tenant);
+    return this.overview.coverage(w.businessId, w.tenant, w.userId);
+  }
+
+  /** BA-09 (Owner, Admin): adds the missing ones to Services & Pricing. */
+  @Post('coverage')
+  @HttpCode(200)
+  @Roles(...FIRM_MANAGERS)
+  addCoverage(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<AdvisoryCoverageAdded> {
+    const w = who(auth, tenant);
+    return this.overview.addCoverage(w.businessId, w.tenant, w.userId);
   }
 
   // ----- Advisory clients -----
@@ -394,6 +449,17 @@ export class AdvisoryController {
     return this.plans.sendPreview(w.businessId, w.tenant, w.userId, id, body);
   }
 
+  /** BP-14: what the client would read, before it is sent for approval. */
+  @Get('plans/:id/approval-preview')
+  approvalPreview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<AdvisoryPlanApprovalPreview> {
+    const w = who(auth, tenant);
+    return this.plans.approvalPreview(w.businessId, w.tenant, w.userId, id);
+  }
+
   /** B10: a plan in staff review goes to the client's portal for approval before finalization. */
   @Post('plans/:id/request-approval')
   @HttpCode(200)
@@ -429,6 +495,93 @@ export class AdvisoryController {
     return this.plans.setArchived(w.businessId, w.tenant, w.userId, id, false);
   }
 
+  // ----- Review 3 BP-05: the plan's paged document -----
+
+  @Get('plans/:id/document')
+  planDocument(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<PlanDocView> {
+    const w = who(auth, tenant);
+    return this.documents.view(w.businessId, w.tenant, w.userId, id);
+  }
+
+  @Put('plans/:id/document')
+  savePlanDocument(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(SaveDocumentBody)) body: Out<typeof SaveDocumentBody>,
+  ): Promise<PlanDocView> {
+    const w = who(auth, tenant);
+    return this.documents.save(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** BP-12: the executive summary's words. */
+  @Put('plans/:id/document/summary')
+  savePlanDocSummary(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(SaveDocumentSummaryBody)) body: Out<typeof SaveDocumentSummaryBody>,
+  ): Promise<PlanDocView> {
+    const w = who(auth, tenant);
+    return this.documents.saveSummary(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** The working copy as a PDF, as it is saved now. */
+  @Get('plans/:id/document/pdf')
+  planDocumentPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<DownloadLink> {
+    const w = who(auth, tenant);
+    return this.documents.pdf(w.businessId, w.tenant, w.userId, id);
+  }
+
+  @Post('plans/:id/document/pictures/upload')
+  @HttpCode(200)
+  planDocPictureUpload(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(DocPictureUploadBody)) body: Out<typeof DocPictureUploadBody>,
+  ): Promise<UploadPutTicket> {
+    const w = who(auth, tenant);
+    return this.documents.ticket(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  @Post('plans/:id/document/pictures')
+  @HttpCode(200)
+  confirmPlanDocPicture(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(ConfirmDocPictureBody)) body: Out<typeof ConfirmDocPictureBody>,
+  ): Promise<PlanDocPictureFile> {
+    const w = who(auth, tenant);
+    return this.documents.confirm(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  @Get('plans/:id/document/pictures/:pictureId')
+  @Header('Cache-Control', 'private, no-store')
+  async planDocPicture(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('pictureId', docPicturePipe) pictureId: string,
+  ): Promise<StreamableFile> {
+    const w = who(auth, tenant);
+    const file = await this.documents.picture(w.businessId, w.tenant, w.userId, id, pictureId);
+    return new StreamableFile(file.bytes, {
+      type: file.type,
+      length: file.bytes.byteLength,
+      disposition: 'inline',
+    });
+  }
+
   @Get('plans/:id/versions')
   async versions(
     @CurrentAuth() auth: AuthContext,
@@ -448,6 +601,18 @@ export class AdvisoryController {
   ): Promise<AdvisoryVersionDetail> {
     const w = who(auth, tenant);
     return this.plans.version(w.businessId, w.tenant, w.userId, id, version);
+  }
+
+  /** BA-07: the version as the PDF the client gets, behind a 5-minute link. */
+  @Get('plans/:id/versions/:version/pdf')
+  versionPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('version', versionPipe) version: number,
+  ): Promise<DownloadLink> {
+    const w = who(auth, tenant);
+    return this.plans.versionPdf(w.businessId, w.tenant, w.userId, id, version);
   }
 
   // ----- Financial analysis -----

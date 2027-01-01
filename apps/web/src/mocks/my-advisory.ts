@@ -6,6 +6,7 @@ import {
   type MyAdvisory,
   type MyAdvisoryClient,
   type MyAdvisoryPlan,
+  RequestMyAdvisoryPlanChangesRequest,
   parseInput,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
@@ -32,6 +33,16 @@ export const MY_ADVISORY_PLAN_IDS = {
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const dayFrom = (days: number) =>
   new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+/** What a Regular plan of a first version has none of. */
+const PLAIN = {
+  planType: 'Regular',
+  revisionSummary: null,
+  registration: null,
+  website: null,
+  sections: [],
+  changeRequest: null,
+} satisfies Partial<MyAdvisoryPlan>;
 
 function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
   const plans: MyAdvisoryPlan[] = [
@@ -64,7 +75,8 @@ function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
       ],
       services: [{ name: 'Business Planning', status: 'IN_PROGRESS' }],
       disclaimer: ADVISORY_DISCLAIMER,
-      can: { approve: true },
+      ...PLAIN,
+      can: { approve: true, requestChanges: true },
     },
     {
       id: MY_ADVISORY_PLAN_IDS.growth,
@@ -107,7 +119,8 @@ function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
         { name: 'Funding Readiness', status: 'ACCEPTED' },
       ],
       disclaimer: ADVISORY_DISCLAIMER,
-      can: { approve: false },
+      ...PLAIN,
+      can: { approve: false, requestChanges: false },
     },
     {
       id: MY_ADVISORY_PLAN_IDS.launch,
@@ -131,7 +144,8 @@ function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
       recommendations: [],
       services: [{ name: 'Business Formation', status: 'COMPLETED' }],
       disclaimer: ADVISORY_DISCLAIMER,
-      can: { approve: false },
+      ...PLAIN,
+      can: { approve: false, requestChanges: false },
     },
   ];
   const row = ({
@@ -258,6 +272,7 @@ function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
           id: '0199d603-0000-7000-8000-000000000001',
           fileName: 'Second shop budget (sample).pdf',
           sharedAt: ago(4),
+          service: 'Business Planning',
         },
       ],
       disclaimer: ADVISORY_DISCLAIMER,
@@ -294,6 +309,17 @@ export function createMyAdvisoryMock(options: { enrolled?: boolean } = {}): MyAd
       if (!p) throw notFound();
       return copy(p);
     },
+    // BA-07, as the API: the plan version the client reads, as a PDF (another plan is 404).
+    planPdf: async (id) => {
+      await mockDelay();
+      const planId = parseInput(AdvisoryPlanId, id);
+      const p = options.enrolled === false ? undefined : all().plans.find((x) => x.id === planId);
+      if (!p) throw notFound();
+      return {
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock PDF: ${p.name}, version ${p.version}`)}`,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+    },
     // B28, as the API: only a resource sent as a PDF downloads (404 otherwise).
     resourcePdf: async (key) => {
       await mockDelay();
@@ -316,6 +342,25 @@ export function createMyAdvisoryMock(options: { enrolled?: boolean } = {}): MyAd
         expiresAt: new Date(Date.now() + 300_000).toISOString(),
       };
     },
+    // BA-13, as the API: only exactly the version awaiting the client's approval.
+    requestChanges: async (id, body) => {
+      await mockDelay();
+      const planId = parseInput(AdvisoryPlanId, id);
+      const { version, comment } = parseInput(RequestMyAdvisoryPlanChangesRequest, body);
+      const { plans, view } = all();
+      const p = options.enrolled === false ? undefined : plans.find((x) => x.id === planId);
+      if (!p) throw notFound();
+      if (p.state !== 'AWAITING_APPROVAL')
+        throw invalid('This plan is not waiting for your approval');
+      if (p.version !== version)
+        throw invalid(`Version ${version} is not the one awaiting your approval: reload the plan`);
+      p.state = 'CHANGES_REQUESTED';
+      p.changeRequest = { comment, requestedAt: new Date().toISOString() };
+      p.can = { approve: false, requestChanges: false };
+      const row = view.plans.find((x) => x.id === planId);
+      if (row) row.state = p.state;
+      return copy(p);
+    },
     approve: async (id, body) => {
       await mockDelay();
       const planId = parseInput(AdvisoryPlanId, id);
@@ -330,7 +375,7 @@ export function createMyAdvisoryMock(options: { enrolled?: boolean } = {}): MyAd
         throw invalid(`Version ${version} is not the one awaiting your approval: reload the plan`);
       p.state = 'APPROVED';
       p.approval = { version, approvedAt: new Date().toISOString() };
-      p.can = { approve: false };
+      p.can = { approve: false, requestChanges: false };
       const listed = state.view.plans.find((x) => x.id === planId);
       if (listed) Object.assign(listed, { state: p.state, approval: p.approval });
       return copy(p);

@@ -32,6 +32,7 @@ import { IDENTITY_PROVIDER, type IdentityProvider } from '../auth/identity/ident
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
+import { invitedBefore } from '../client-invitations/portal-invitations.service.js';
 import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { type CandidateRecord, existingValues } from './sign-up-compare.js';
@@ -289,12 +290,18 @@ export class ClientSignUpsService {
     });
     if (!row) throw notFound();
     const waiting = row.status === 'PENDING_APPROVAL';
-    const { candidates, reviews, steps, deliveries, records } = await this.inFirm(
+    const { candidates, invited, reviews, steps, deliveries, records } = await this.inFirm(
       actor.businessId,
       async (tx) => {
         const found = waiting ? await signUpCandidates(tx, row.id) : [];
         return {
           candidates: found,
+          // BA-06: the record the firm's portal invitation went to (its email is this sign-up's).
+          invited: await invitedBefore(
+            tx,
+            found.filter((c) => c.byEmail).map((c) => c.clientId),
+            row.createdAt,
+          ),
           // R23: what the comparison shows of each record (never SSN, EIN or date of birth).
           records: new Map<string, CandidateRecord>(
             (found.length
@@ -438,6 +445,7 @@ export class ClientSignUpsService {
           }),
           matchedOn: matchedOn(c),
           resolution: c.resolution,
+          invited: invited.has(c.clientId),
           hasPortalLogin: login,
           checks: checks && {
             id: checks.id,

@@ -20,6 +20,7 @@ import { api } from '../../../../../lib/api';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useApiQuery } from '../../../../../lib/query';
 import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
+import { pack } from '../../reports/_components/report-drafts';
 import { useMembers } from './ba-dialogs';
 import { useAdvisoryClient } from './client-shell';
 import { FilterSelect } from './ba-list-kit';
@@ -121,7 +122,14 @@ function OpenLink({ href, label }: { href: string; label: string }) {
  * Advisory A-09: opened from a client (Generate Report), the page says so, with the way back to
  * that client and their plan summary: the counts themselves cover every advisory client.
  */
-function ClientContext({ advisoryClientId }: { advisoryClientId: string }) {
+function ClientContext({
+  advisoryClientId,
+  filtered,
+}: {
+  advisoryClientId: string;
+  /** BA-02: the counts are this client's only (the Client filter is on them). */
+  filtered: boolean;
+}) {
   const q = useAdvisoryClient(advisoryClientId);
   const c = q.data;
   if (!c) return null;
@@ -129,7 +137,9 @@ function ClientContext({ advisoryClientId }: { advisoryClientId: string }) {
   return (
     <Callout icon={UsersThree} title={`Opened from ${name}`} surface="plain">
       <p data-testid="report-client-context">
-        The counts below cover every advisory client.{' '}
+        {filtered
+          ? `The counts below are for ${c.client.name} only. Choose All Clients to see every advisory client.`
+          : 'The counts below cover every advisory client.'}{' '}
         <Link href={`${BASE}/clients/${advisoryClientId}`} className="text-link hover:underline">
           Back to {c.client.name}
         </Link>
@@ -169,9 +179,37 @@ export function AdvisoryReportsView({ advisoryClientId }: { advisoryClientId?: s
   const timeZone = useFirmZone();
   const members = useMembers();
   const [advisor, setAdvisor] = useState('');
-  const q = useApiQuery([...BA_KEY, 'reports', advisor], () =>
-    api.advisory.reports(advisor ? { advisorUserId: advisor } : {}),
+  // BA-02: the client a report was opened from is the Client filter, and it narrows the counts.
+  const [client, setClient] = useState(advisoryClientId ?? '');
+  const clients = useApiQuery([...BA_KEY, 'pick-clients'], () =>
+    api.advisory.clients({ pageSize: 100 }),
   );
+  const q = useApiQuery([...BA_KEY, 'reports', advisor, client], () =>
+    api.advisory.reports({
+      ...(advisor ? { advisorUserId: advisor } : {}),
+      ...(client ? { advisoryClientId: client } : {}),
+    }),
+  );
+  const clientName = clients.data?.items.find((c) => c.id === client)?.client.name;
+  // BA-02: the chosen client's plans in central Reports (the Advisory source, filtered on the
+  // client), where they can be exported, saved and scheduled.
+  const inReports = clientName
+    ? pack({
+        name: `Advisory Plans: ${clientName}`.slice(0, 120),
+        category: 'ADVISORY',
+        sourceKey: 'advisory',
+        columns: ['client', 'plan', 'status', 'version', 'clientApproval', 'approvedVersion'],
+        preset: 'this_year',
+        conds: [{ field: 'client', op: 'EQUALS', value: clientName, to: '', values: [] }],
+        groupBy: '',
+        sortBy: '',
+        desc: true,
+        totals: false,
+        pct: false,
+        compare: false,
+        chart: 'AUTO',
+      })
+    : null;
   const r = q.data;
   const n = (v: number | undefined) => (v === undefined ? '—' : String(v));
 
@@ -223,6 +261,14 @@ export function AdvisoryReportsView({ advisoryClientId }: { advisoryClientId?: s
   return (
     <BaShell>
       <div className="flex flex-wrap items-center gap-3" data-testid="ba-reports">
+        <FilterSelect
+          label="Client"
+          all="All Clients"
+          value={client}
+          onChange={setClient}
+          options={(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.client.name }))}
+          width="w-56"
+        />
         {members.length ? (
           <FilterSelect
             label="Advisor"
@@ -236,6 +282,16 @@ export function AdvisoryReportsView({ advisoryClientId }: { advisoryClientId?: s
         <span className="text-sm text-muted">
           {r ? `Live counts as of ${zonedWhen(r.generatedAt, timeZone)}.` : null}
         </span>
+        {inReports ? (
+          <OriginLink
+            href={`/reports/builder?d=${inReports}`}
+            className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline"
+            data-testid="advisory-client-in-reports"
+          >
+            Open {clientName}&apos;s plans in Reports{' '}
+            <ArrowRight aria-hidden weight="bold" className="size-4" />
+          </OriginLink>
+        ) : null}
         <OriginLink
           href="/reports/library?category=ADVISORY"
           className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-link hover:underline"
@@ -245,7 +301,9 @@ export function AdvisoryReportsView({ advisoryClientId }: { advisoryClientId?: s
           <ArrowRight aria-hidden weight="bold" className="size-4" />
         </OriginLink>
       </div>
-      {advisoryClientId ? <ClientContext advisoryClientId={advisoryClientId} /> : null}
+      {advisoryClientId ? (
+        <ClientContext advisoryClientId={advisoryClientId} filtered={client === advisoryClientId} />
+      ) : null}
       {q.isError ? (
         <p role="alert" className={quiet} data-testid="ba-error">
           Advisory reports are not available right now. We could not load them. Try again in a
