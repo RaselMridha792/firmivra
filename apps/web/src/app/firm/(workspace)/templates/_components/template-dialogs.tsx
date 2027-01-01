@@ -1,8 +1,8 @@
 'use client';
 
 import {
-  TEMPLATE_ATTACHMENT_MAX_BYTES,
   TEMPLATE_IMPORT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_CHARS,
   TEMPLATE_DOCX_TYPE,
   type MergeField,
   type MessageTemplateKind,
@@ -141,6 +141,26 @@ export function PreviewDialog({
                 this to a client until they are fixed.
               </p>
             ) : null}
+            {p.withheld?.length ? (
+              <p
+                className="flex items-start gap-2 rounded-lg bg-info-soft p-3 text-sm text-info"
+                data-testid="withheld"
+              >
+                <Warning aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0" />
+                Kept out of texts: {p.withheld.map((u) => `[${u}]`).join(', ')}. A text message is
+                not secure, so these are never filled in an SMS. Share them through the client
+                portal.
+              </p>
+            ) : null}
+            {p.recipient ? (
+              <p className="text-sm text-heading" data-testid="preview-recipient">
+                <span className="font-semibold">To: </span>
+                {p.recipient.name}
+                {template.kind === 'SMS'
+                  ? ` · ${p.recipient.phone ?? 'no mobile number on file'}`
+                  : ` · ${p.recipient.email ?? 'no email on file'}`}
+              </p>
+            ) : null}
             {p.subject !== null ? (
               <p className="text-sm text-heading">
                 <span className="font-semibold">Subject: </span>
@@ -163,6 +183,13 @@ export function PreviewDialog({
                 title={`Content of ${template.name}`}
               />
             )}
+            {template.kind === 'INVOICE_PAYMENT' &&
+            (p.branding?.footer || p.branding?.disclaimer) ? (
+              // R3-R12: these words also go out in the portal or on an invoice, without a footer.
+              <p className="text-xs text-muted" data-testid="footer-email-only">
+                Shown as an email. Your footer and disclaimer are added only when it is emailed.
+              </p>
+            ) : null}
             {template.kind === 'LETTER_NOTICE' ? (
               <div>
                 <Button
@@ -349,7 +376,7 @@ export function ImportDialog({
             <FileDropzone
               label="Word document"
               accept={[TEMPLATE_DOCX_TYPE, '.docx']}
-              maxBytes={TEMPLATE_ATTACHMENT_MAX_BYTES}
+              maxBytes={TEMPLATE_IMPORT_MAX_BYTES}
               title="Drag & drop a Word document here or click to choose"
               hints={[
                 'A .docx file up to 10 MB. Its text and formatting are kept; images are left out.',
@@ -377,9 +404,16 @@ export function ImportDialog({
             label="Content"
             value={content}
             rows={8}
+            maxLength={TEMPLATE_IMPORT_MAX_CHARS}
             onChange={(e) => setContent(e.target.value)}
           />
         )}
+        {/* R3-R11: import's own limits, apart from an attachment's. */}
+        <p className="text-sm text-muted" data-testid="import-limits">
+          Import limits: a Word document up to 10 MB, or up to 200,000 characters of pasted HTML or
+          text. The template it makes holds up to 50,000 characters. Attachments are separate: up to
+          10 files of up to 10 MB each, added in the editor.
+        </p>
         {send.isError ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(send.error, IMPORT_ERRORS)}

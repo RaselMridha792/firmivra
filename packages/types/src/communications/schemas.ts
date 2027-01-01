@@ -251,6 +251,11 @@ export const AudienceSummary = z.object({
   chips: z.array(AudienceChip),
   /** When the count was calculated: it is recalculated again right before sending. */
   calculatedAt: DateTime,
+  /**
+   * R3-R05, announcements only (null otherwise): of `finalCount`, how many see it in the portal
+   * and how many get it by email (clients without a portal login). Optional for older readers.
+   */
+  reach: z.object({ portal: z.number().int(), email: z.number().int() }).nullable().optional(),
 });
 export type AudienceSummary = z.infer<typeof AudienceSummary>;
 

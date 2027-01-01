@@ -28,7 +28,7 @@ const reopen = async (page: Page) => {
   await page.waitForURL(/\/edit$/);
 };
 
-test('CM-F05: an announcement chooses its clients below the window; only portal users count', async ({
+test('CM-F05: an announcement chooses its clients below the window; leads never count', async ({
   page,
 }) => {
   await start(page, 'ANNOUNCEMENT');
@@ -44,11 +44,13 @@ test('CM-F05: an announcement chooses its clients below the window; only portal 
   await recipients.getByRole('button', { name: 'Choose Recipients' }).click();
   const modal = page.getByTestId('recipients-modal');
   await expect(modal).toBeVisible();
-  // Leads have no portal: no Leads group, and a client without a portal login cannot be chosen.
+  // Leads have no portal: no Leads group. R3-R05: a client without a portal login can be chosen
+  // and gets it by email, so no client is marked as having no portal access here.
   await expect(modal.getByRole('button', { name: 'Leads', exact: true })).toHaveCount(0);
   await modal.getByRole('button', { name: 'All Contacts' }).click();
   const list = modal.getByTestId('candidates');
-  await expect(list.getByText('No portal access').first()).toBeVisible();
+  await expect(list.getByRole('checkbox', { disabled: false }).first()).toBeVisible();
+  await expect(list.getByText('No portal access')).toHaveCount(0);
   const enabled = list.getByRole('checkbox', { disabled: false });
   await enabled.first().check();
   await enabled.nth(1).check();
@@ -76,11 +78,13 @@ test("C19: the review says who is included and why each one left out is, in the 
     .click();
   const review = page.getByTestId('review-dialog');
   await expect(review.getByTestId('review-included')).toHaveText(/^Included: \d+$/);
-  // An announcement's missing channel is a missing portal login, never a phone number.
-  const out = review.getByTestId('review-excluded');
-  await expect(out).toContainText(/Left out: \d+/);
-  await expect(out).toContainText(/No portal access: \d+/);
-  await expect(out).not.toContainText('phone');
+  // R3-R05: a client without the portal gets it by email, so nobody in this group is left out
+  // for lacking a portal login; the reasons are never a phone number.
+  await expect(review).not.toContainText('phone');
+  await expect(review).not.toContainText('No portal access');
+  await expect(review.getByTestId('review-reach')).toHaveText(
+    /^In the portal: \d+ · By email: \d+$/,
+  );
 });
 
 test('CM-F06, F07: Back with unsaved changes asks; Keep Editing, Discard and Save Draft', async ({

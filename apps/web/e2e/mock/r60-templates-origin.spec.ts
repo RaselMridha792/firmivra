@@ -133,14 +133,40 @@ test('C22: an active template has Deactivate, asked first, and goes back to draf
   await page.goto(base);
   await page.getByRole('tab', { name: /^My Templates/ }).click();
   const results = page.getByTestId('home-results');
-  const active = results.getByRole('row').filter({ hasText: 'Active' }).first();
-  const name = (await active.getByTestId('template-link').textContent({ timeout: 60_000 }))?.trim();
+  // One no automation uses.
+  const name = 'Document Signature Request';
+  const active = results.getByRole('row').filter({ hasText: name }).first();
   await active.getByRole('button', { name: /actions/i }).click();
   await page.getByRole('menuitem', { name: 'Deactivate' }).click();
   const ask = page.getByRole('dialog', { name: 'Deactivate this template?' });
   await expect(ask.getByTestId('deactivate-note')).toContainText('goes back to draft');
   await ask.getByRole('button', { name: 'Deactivate' }).click();
   await expect(page.getByText(`${name} is a draft again.`)).toBeVisible();
+});
+
+test('C22: an active template an automation uses says so first, and Deactivate Anyway confirms', async ({
+  page,
+}) => {
+  await page.goto(base);
+  await page.getByRole('tab', { name: /^My Templates/ }).click();
+  const name = 'Tax Season Reminder (2026)';
+  const row = page.getByTestId('home-results').getByRole('row').filter({ hasText: name }).first();
+  await row.getByRole('button', { name: /actions/i }).click();
+  await page.getByRole('menuitem', { name: 'Deactivate' }).click();
+  const ask = page.getByRole('dialog', { name: 'Deactivate this template?' });
+  await expect(ask.getByTestId('automation-warning')).toHaveCount(0);
+  await ask.getByRole('button', { name: 'Deactivate', exact: true }).click();
+  await expect(ask.getByTestId('automation-warning')).toContainText('stops them from sending it');
+
+  // Keep Active changes nothing, and the next time asks from the start.
+  await ask.getByRole('button', { name: 'Keep Active' }).click();
+  await expect(ask).toHaveCount(0);
+  await row.getByRole('button', { name: /actions/i }).click();
+  await page.getByRole('menuitem', { name: 'Deactivate' }).click();
+  await ask.getByRole('button', { name: 'Deactivate', exact: true }).click();
+  await ask.getByRole('button', { name: 'Deactivate Anyway' }).click();
+  await expect(page.getByText(`${name} is a draft again.`)).toBeVisible();
+  await expect(ask).toHaveCount(0);
 });
 
 test('R01: a search and the Draft status typed in the library survive Edit and Back, Cancel and the breadcrumb', async ({

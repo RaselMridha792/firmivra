@@ -45,6 +45,7 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { actorOf } from '../workspaces/common.js';
 import {
   ArchiveTemplateBody,
+  RestoreVersionBody,
   BulkBody,
   CreateTemplateBody,
   ImportBody,
@@ -349,8 +350,15 @@ export class TemplatesController {
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
     @Param('version', versionPipe) version: number,
+    @Body(new ZodValidationPipe(RestoreVersionBody)) body: Out<typeof RestoreVersionBody>,
   ): Promise<MessageTemplateDetail> {
-    return this.templates.restoreVersion(tenant.businessId, actorOf(auth, tenant), id, version);
+    return this.templates.restoreVersion(
+      tenant.businessId,
+      actorOf(auth, tenant),
+      id,
+      version,
+      body,
+    );
   }
 
   // ----- Preview and test send -----

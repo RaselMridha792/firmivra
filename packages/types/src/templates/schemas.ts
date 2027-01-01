@@ -302,6 +302,9 @@ export const TemplatesSummary = z.object({
 });
 export type TemplatesSummary = z.infer<typeof TemplatesSummary>;
 
+/** R3-R11: a template's saved content, imported or written, at most this many characters. */
+export const TEMPLATE_BODY_MAX_CHARS = 50_000;
+
 const templateFields = {
   categoryId: z.uuid().nullable().optional(),
   name: text(200),
@@ -309,7 +312,7 @@ const templateFields = {
   /** Required for an email, a letter and a notice, when it is made ACTIVE (400 VALIDATION_FAILED). */
   subject: clearable(text(300)),
   previewText: clearable(text(200)),
-  body: z.string().trim().min(1, 'Write the template').max(50_000),
+  body: z.string().trim().min(1, 'Write the template').max(TEMPLATE_BODY_MAX_CHARS),
   status: z.enum(['DRAFT', 'ACTIVE']).optional(),
   access: MessageTemplateAccess.optional(),
   /** With SELECTED: the people it is shared with (members of the firm). */
@@ -353,6 +356,15 @@ export const ArchiveMessageTemplateRequest = z.strictObject({
   confirmAutomationImpact: z.boolean().optional(),
 });
 export type ArchiveMessageTemplateRequest = z.input<typeof ArchiveMessageTemplateRequest>;
+
+/**
+ * POST .../{id}/versions/{version}/restore (R3-R10): bringing back an older text changes what an
+ * automation sends, so it confirms when automations use it (409 AUTOMATION_IN_USE), as an edit does.
+ */
+export const RestoreTemplateVersionRequest = z.strictObject({
+  confirmAutomationImpact: z.boolean().optional(),
+});
+export type RestoreTemplateVersionRequest = z.input<typeof RestoreTemplateVersionRequest>;
 
 /** PUT .../{id}/shares: who a SELECTED template is shared with (and makes it SELECTED). */
 export const SetTemplateSharesRequest = z.strictObject({
@@ -421,6 +433,11 @@ export const PreviewTemplateRequest = z.strictObject({
   appointmentId: z.uuid().optional(),
   invoiceId: z.uuid().optional(),
   taskId: z.uuid().optional(),
+  /**
+   * The words will be used for a real person, so never made-up values: with no client or record
+   * chosen yet, their fields stay as [Field] and are listed in `unresolved`.
+   */
+  live: z.boolean().optional(),
   /** Values for the preview only, by field name without brackets. */
   sample: z.record(z.string().max(60), z.string().max(500)).optional(),
   /**
@@ -440,7 +457,16 @@ export type PreviewTemplateRequest = z.input<typeof PreviewTemplateRequest>;
  * Campaign) gets the footer and disclaimer (never the firm signature: the sender's My Signature
  * stays as it is; no letterhead). A Letter or Notice gets the letterhead (when it is on), the firm
  * signature, the footer and the disclaimer in previews and when printed.
+ *
+ * R3-R12: Preview shows what the client receives, so every kind whose words staff email through
+ * Messages or Communications is here: those emails carry the footer and disclaimer. Notices with
+ * their own email (an appointment's, a lead's) carry neither, so their kinds are not.
  */
+export const FOOTER_EMAIL_KINDS: readonly MessageTemplateKind[] = [
+  'EMAIL',
+  'CAMPAIGN',
+  'INVOICE_PAYMENT',
+];
 export const TemplateBrandingView = z.object({
   /** The firm's logo, name and contact lines; null when the letterhead is off or not a letter. */
   letterhead: z
@@ -465,6 +491,16 @@ export const RenderedTemplate = z.object({
   sms: z.object({ characters: z.number().int(), parts: z.number().int() }).nullable(),
   /** Y10: the branding around the body (emails and letters); null for the other kinds. */
   branding: TemplateBrandingView.nullable().default(null),
+  /**
+   * R3-R03: sensitive fields an SMS never carries (a text is not secure). They stay as their
+   * [Field] placeholder; send that information through the portal instead.
+   */
+  withheld: z.array(z.string()).optional(),
+  /** R3-R03: who a real send goes to (the selected client); null with sample data. */
+  recipient: z
+    .object({ name: z.string(), email: z.string().nullable(), phone: z.string().nullable() })
+    .nullable()
+    .optional(),
 });
 export type RenderedTemplate = z.infer<typeof RenderedTemplate>;
 
@@ -495,6 +531,8 @@ export const TEMPLATE_ATTACHMENT_TYPES = [
 export const TEMPLATE_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 /** R3-R11: Word import has its own limit, separate from an attachment's. */
 export const TEMPLATE_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
+/** R3-R11: pasted HTML or plain text to import, at most this many characters. */
+export const TEMPLATE_IMPORT_MAX_CHARS = 200_000;
 /**
  * TP-F06: what an attachment picker takes (its `accept`): each type, and each type's name endings
  * for a file the browser gives no type (some do, for a file dragged in or from a cloud folder).
@@ -617,6 +655,8 @@ export type StartTemplateImportRequest = z.input<typeof StartTemplateImportReque
 /**
  * POST .../templates/import: HTML or plain text in `content`, or a Word document (DOCX, rich
  * kinds only) by its `uploadToken`. Always a private draft; the content is sanitized.
+ * R3-R11: what it becomes, once converted and cleaned, is a template's content, so it holds at
+ * most TEMPLATE_BODY_MAX_CHARS (400 VALIDATION_FAILED on `content` or `uploadToken`).
  */
 export const ImportTemplateRequest = z
   .strictObject({
@@ -624,7 +664,7 @@ export const ImportTemplateRequest = z
     name: text(200),
     categoryId: z.uuid().nullable().optional(),
     format: z.enum(['HTML', 'TEXT', 'DOCX']),
-    content: z.string().min(1).max(200_000).optional(),
+    content: z.string().min(1).max(TEMPLATE_IMPORT_MAX_CHARS).optional(),
     uploadToken: z.string().min(1).max(4_000).optional(),
   })
   .refine(
@@ -727,3 +767,27 @@ export const TemplateErrorCode = z.enum([
   'TEST_SEND_SMS_NOT_SET_UP',
 ]);
 export type TemplateErrorCode = z.infer<typeof TemplateErrorCode>;
+
+/** R3-R02: a persisted link from an Engagement Agreement message template to a Firm Sign template. */
+export const EsignTemplateLink = z.strictObject({
+  id: z.uuid(),
+  templateId: z.uuid(),
+  esignTemplateId: z.uuid(),
+  fieldMapping: z.array(z.strictObject({ source: z.string(), target: z.string() })),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export type EsignTemplateLink = z.infer<typeof EsignTemplateLink>;
+export const EsignTemplateLinkList = z.array(EsignTemplateLink);
+export type EsignTemplateLinkList = z.infer<typeof EsignTemplateLinkList>;
+
+export const CreateEsignTemplateLinkRequest = z.strictObject({
+  templateId: z.uuid(),
+  esignTemplateId: z.uuid(),
+  fieldMapping: z
+    .array(
+      z.strictObject({ source: z.string().min(1).max(120), target: z.string().min(1).max(120) }),
+    )
+    .default([]),
+});
+export type CreateEsignTemplateLinkRequest = z.input<typeof CreateEsignTemplateLinkRequest>;

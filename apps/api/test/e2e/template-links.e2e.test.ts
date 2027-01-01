@@ -14,6 +14,8 @@ import { loadEnv } from '../../src/config/env.js';
 import {
   hashUnsubscribeToken,
   makeUnsubscribeToken,
+  TemplateLinksService,
+  UNSUBSCRIBE_TOKEN_DAYS,
 } from '../../src/templates/template-links.service.js';
 
 const fx = inject('fixtures');
@@ -262,6 +264,48 @@ describe('Templates Review 3 DB items', () => {
     expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
   });
 
+  it('saving a Firm Sign link again replaces it, so an agreement opens one template (R3-R02)', async () => {
+    const other = await inFirm('a', (tx) =>
+      tx.esignTemplate.create({
+        data: {
+          businessId: firms.a,
+          name: mark('esign second'),
+          visibility: 'FIRM',
+          ownerUserId: people.ownerA.id,
+        },
+      }),
+    );
+    const mine = async () =>
+      (
+        (await call('get', '/esign', people.ownerA)).body as {
+          id: string;
+          templateId: string;
+          esignTemplateId: string;
+          fieldMapping: { source: string; target: string }[];
+        }[]
+      ).filter((l) => l.templateId === ids.tpla);
+    const save = async (esignTemplateId: string | undefined, target: string) => {
+      const res = await call('post', '/esign', people.ownerA, {
+        templateId: ids.tpla,
+        esignTemplateId,
+        fieldMapping: [{ source: 'Client Name', target }],
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      return (res.body as { id: string }).id;
+    };
+    await save(ids.esigna, 'Signer Name');
+    // The same template with another mapping, then another template: each is the only link.
+    await save(ids.esigna, 'Full Name');
+    expect(await mine()).toMatchObject([
+      { esignTemplateId: ids.esigna, fieldMapping: [{ target: 'Full Name' }] },
+    ]);
+    const last = await save(other.id, 'Signer Name');
+    expect(await mine()).toMatchObject([{ id: last, esignTemplateId: other.id }]);
+    // Removing it leaves none: an older choice does not come back.
+    expect((await call('delete', `/esign/${last}`, people.ownerA)).status).toBe(200);
+    expect(await mine()).toEqual([]);
+  });
+
   it('keeps audience groups, opt-outs, workflow and service/package links tenant-scoped', async () => {
     const group = await call('post', '/audience-groups', people.ownerA, {
       name: mark('audience'),
@@ -391,5 +435,142 @@ describe('Templates Review 3 DB items', () => {
       404,
       'NOT_FOUND',
     );
+  });
+
+  it('issues a hashed 30-day unsubscribe token for the firm’s own client only (R3-R05)', async () => {
+    const links = app.get(TemplateLinksService);
+    const issued = await links.issueUnsubscribeToken(firms.a, ids.clienta);
+    expect(issued.token.startsWith(`${firms.a}.`)).toBe(true);
+    const days = (Date.parse(issued.expiresAt) - Date.now()) / (24 * 60 * 60 * 1000);
+    expect(days).toBeGreaterThan(29.9);
+    expect(days).toBeLessThanOrEqual(UNSUBSCRIBE_TOKEN_DAYS);
+    const stored = await inFirm('a', (tx) =>
+      tx.announcementUnsubscribeToken.findFirstOrThrow({
+        where: { tokenHash: hashUnsubscribeToken(issued.token) },
+        select: { tokenHash: true, recipientId: true },
+      }),
+    );
+    expect(stored.recipientId).toBe(ids.clienta);
+    expect(stored.tokenHash).not.toContain(issued.token.slice(firms.a.length + 1));
+
+    const info = await request(app.getHttpServer())
+      .get(`/api/v1/announcement-unsubscribe/${issued.token}`)
+      .set('x-forwarded-for', viewer());
+    expect(info.status, JSON.stringify(info.body)).toBe(200);
+    expect(info.body.firmSlug).toEqual(expect.any(String));
+    expect(JSON.stringify(info.body)).not.toContain(ids.clienta);
+
+    // Another firm's client never gets a token from this firm.
+    await expect(links.issueUnsubscribeToken(firms.a, ids.clientb)).rejects.toMatchObject({
+      status: 404,
+    });
+    // A malformed firm prefix is a plain 404, not a database error.
+    for (const bad of ['not-a-uuid.abc', `${firms.a}.`, 'nodot']) {
+      expectError(
+        await request(app.getHttpServer())
+          .get(`/api/v1/announcement-unsubscribe/${bad}`)
+          .set('x-forwarded-for', viewer()),
+        404,
+        'NOT_FOUND',
+      );
+    }
+  });
+});
+
+describe('R3-R05: the portal client’s own announcement preference', () => {
+  const clients = {
+    a: { id: randomUUID(), email: `t75l-portal-a-${run}@t75.test` },
+    b: { id: randomUUID(), email: `t75l-portal-b-${run}@t75.test` },
+  };
+  const slugOf = (firm: 'a' | 'b') => `t75l-${firm}-${run}`;
+  const prefs = async (
+    who: { email: string },
+    firm: 'a' | 'b',
+    body?: { announcements: boolean },
+  ) => {
+    const path = `/api/v1/portal/${slugOf(firm)}/me/announcement-preferences`;
+    const req = body
+      ? request(app.getHttpServer()).put(path).send(body)
+      : request(app.getHttpServer()).get(path);
+    return req
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(who.email)}`);
+  };
+  const optOuts = (firm: 'a' | 'b') =>
+    inFirm(firm, (tx) =>
+      tx.communicationOptOut.findMany({
+        where: { clientId: ids[`client${firm}`], category: 'ANNOUNCEMENT' },
+        select: { channel: true, source: true },
+        orderBy: { channel: 'asc' },
+      }),
+    );
+
+  beforeAll(async () => {
+    await inScope({ kind: 'platform' }, async (tx) => {
+      for (const c of Object.values(clients))
+        await tx.user.create({
+          data: { id: c.id, cognitoSub: c.id, pool: 'CLIENT', email: c.email, name: 'Fake Client' },
+        });
+    });
+    for (const firm of ['a', 'b'] as const)
+      await inFirm(firm, (tx) =>
+        tx.clientAccount.create({
+          data: {
+            businessId: firms[firm],
+            userId: clients[firm].id,
+            clientId: ids[`client${firm}`],
+            email: clients[firm].email,
+            status: 'ACTIVE',
+          },
+        }),
+      );
+  });
+
+  it('turns announcements off and on again for the client’s own record only', async () => {
+    // The firm-side opt-out test above left rows for these clients: start from none.
+    for (const firm of ['a', 'b'] as const)
+      await inFirm(firm, (tx) =>
+        tx.communicationOptOut.deleteMany({ where: { clientId: ids[`client${firm}`] } }),
+      );
+    const start = await prefs(clients.a, 'a');
+    expect(start.status, JSON.stringify(start.body)).toBe(200);
+    expect(start.body).toEqual({ announcements: true });
+
+    const off = await prefs(clients.a, 'a', { announcements: false });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    expect(off.body).toEqual({ announcements: false });
+    expect(await optOuts('a')).toEqual([
+      { channel: 'EMAIL', source: 'SETTINGS' },
+      { channel: 'PORTAL', source: 'SETTINGS' },
+    ]);
+    expect((await prefs(clients.a, 'a')).body).toEqual({ announcements: false });
+    // The other firm's client is untouched.
+    expect(await optOuts('b')).toEqual([]);
+    expect((await prefs(clients.b, 'b')).body).toEqual({ announcements: true });
+    // The change is audited (the switch only).
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'client.announcement_preferences_updated', entityId: ids.clienta },
+      }),
+    );
+    expect(audit.length).toBeGreaterThan(0);
+
+    const on = await prefs(clients.a, 'a', { announcements: true });
+    expect(on.body).toEqual({ announcements: true });
+    expect(await optOuts('a')).toEqual([]);
+  });
+
+  it('refuses another firm’s portal, a staff login, and a bad body', async () => {
+    // A client of firm B on firm A's portal never reaches A's records.
+    const foreign = await prefs(clients.b, 'a');
+    expect([401, 403, 404]).toContain(foreign.status);
+    const staff = await prefs(people.ownerA, 'a');
+    expect([401, 403]).toContain(staff.status);
+    const bad = await request(app.getHttpServer())
+      .put(`/api/v1/portal/${slugOf('a')}/me/announcement-preferences`)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(clients.a.email)}`)
+      .send({ announcements: 'no', extra: 1 });
+    expect(bad.status).toBe(400);
   });
 });

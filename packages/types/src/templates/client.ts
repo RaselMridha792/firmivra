@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { ConfirmUploadRequest, DownloadLink, UploadPutTicket } from '../documents/schemas.js';
 import {
@@ -8,6 +9,7 @@ import {
 import { OkResponse } from '../schemas.js';
 import {
   ArchiveMessageTemplateRequest,
+  RestoreTemplateVersionRequest,
   BulkTemplatesRequest,
   BulkTemplatesResult,
   CreateMessageTemplateRequest,
@@ -51,6 +53,8 @@ import {
   TemplateStructureOptionsQuery,
   TemplateTagList,
   TemplateTagsQuery,
+  CreateEsignTemplateLinkRequest,
+  EsignTemplateLinkList,
 } from './schemas.js';
 
 const TEMPLATES = '/business/templates';
@@ -136,12 +140,16 @@ export function createTemplatesClient(request: ApiRequest) {
         TemplateVersion,
         `${template(id)}/versions/${parseInput(TemplateVersionNumber, version)}`,
       ),
-    /** Makes a new version from an old one; nothing is lost. */
-    restoreVersion: async (id: string, version: number): Promise<MessageTemplateDetail> =>
+    /** Makes a new version from an old one; nothing is lost. 409 AUTOMATION_IN_USE until confirmed. */
+    restoreVersion: async (
+      id: string,
+      version: number,
+      body: RestoreTemplateVersionRequest = {},
+    ): Promise<MessageTemplateDetail> =>
       request(
         MessageTemplateDetail,
         `${template(id)}/versions/${parseInput(TemplateVersionNumber, version)}/restore`,
-        post(),
+        post(parseInput(RestoreTemplateVersionRequest, body)),
       ),
 
     // ----- Preview and test send -----
@@ -327,3 +335,81 @@ export function createTemplatesClient(request: ApiRequest) {
   };
 }
 export type TemplatesClient = ReturnType<typeof createTemplatesClient>;
+
+/** R3-R02: `api.templateLinks` — the agreement-to-Firm-Sign handoff (T75 DB items). */
+export function createTemplateLinksClient(request: ApiRequest) {
+  const BASE = '/business/template-links';
+  return {
+    esign: async (): Promise<EsignTemplateLinkList> =>
+      request(EsignTemplateLinkList, `${BASE}/esign`),
+    createEsign: async (body: CreateEsignTemplateLinkRequest): Promise<{ id: string }> =>
+      request(z.object({ id: z.uuid() }), `${BASE}/esign`, {
+        method: 'POST',
+        body: parseInput(CreateEsignTemplateLinkRequest, body),
+      }),
+    removeEsign: async (id: string): Promise<void> => {
+      await request(
+        z.object({ ok: z.literal(true) }),
+        `${BASE}/esign/${parseInput(z.uuid(), id)}`,
+        {
+          method: 'DELETE',
+        },
+      );
+    },
+  };
+}
+export type TemplateLinksClient = ReturnType<typeof createTemplateLinksClient>;
+
+/** R3-R05: what an open no-login unsubscribe link says. It never names the client. */
+export const AnnouncementUnsubscribeInfo = z.object({
+  expiresAt: z.iso.datetime(),
+  firmSlug: z.string().min(1),
+});
+export type AnnouncementUnsubscribeInfo = z.infer<typeof AnnouncementUnsubscribeInfo>;
+
+/** The raw token from the email link: `{firm id}.{random}`; anything else is refused early. */
+export const AnnouncementUnsubscribeToken = z
+  .string()
+  .regex(/^[0-9a-f-]{36}\.[0-9a-f-]{8,200}$/i, 'Not an unsubscribe link');
+
+/**
+ * R3-R05: `api.announcementUnsubscribe`, the public page behind an announcement email's
+ * unsubscribe link. Opening it only checks the link; `confirm` is the one action that opts out.
+ */
+export function createAnnouncementUnsubscribeClient(request: ApiRequest) {
+  const path = (token: string) =>
+    `/announcement-unsubscribe/${encodeURIComponent(parseInput(AnnouncementUnsubscribeToken, token))}`;
+  return {
+    info: async (token: string): Promise<AnnouncementUnsubscribeInfo> =>
+      request(AnnouncementUnsubscribeInfo, path(token)),
+    confirm: async (token: string): Promise<void> => {
+      await request(OkResponse, `${path(token)}/confirm`, { method: 'POST' });
+    },
+  };
+}
+export type AnnouncementUnsubscribeClient = ReturnType<typeof createAnnouncementUnsubscribeClient>;
+
+/**
+ * R3-R05: the portal client's own announcement preference (My Profile). Off records opt-outs from
+ * announcements in the portal and by email; essential notices about the account are not affected.
+ */
+export const MyAnnouncementPreferences = z.object({ announcements: z.boolean() });
+export type MyAnnouncementPreferences = z.infer<typeof MyAnnouncementPreferences>;
+export const UpdateMyAnnouncementPreferences = z.strictObject({ announcements: z.boolean() });
+export type UpdateMyAnnouncementPreferences = z.input<typeof UpdateMyAnnouncementPreferences>;
+
+/** R3-R05: `api.portal(slug).announcementPreferences`, the client's own, at this firm. */
+export function createMyAnnouncementPreferencesClient(request: ApiRequest, firmSlug: string) {
+  const path = `/portal/${encodeURIComponent(firmSlug)}/me/announcement-preferences`;
+  return {
+    get: async (): Promise<MyAnnouncementPreferences> => request(MyAnnouncementPreferences, path),
+    update: async (body: UpdateMyAnnouncementPreferences): Promise<MyAnnouncementPreferences> =>
+      request(MyAnnouncementPreferences, path, {
+        method: 'PUT',
+        body: parseInput(UpdateMyAnnouncementPreferences, body),
+      }),
+  };
+}
+export type MyAnnouncementPreferencesClient = ReturnType<
+  typeof createMyAnnouncementPreferencesClient
+>;

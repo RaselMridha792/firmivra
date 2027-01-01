@@ -158,9 +158,16 @@ interface Contact {
 /** Why a contact cannot get the channel, as the API decides it; null when they can. */
 const reasonOf = (c: Contact, channel: 'EMAIL' | 'SMS' | 'ANNOUNCEMENT') =>
   channel === 'ANNOUNCEMENT'
-    ? c.noPortal
+    ? // R3-R05: a client without a portal login gets it by email instead; a lead never.
+      c.kind === 'LEAD'
       ? ('MISSING_CHANNEL' as const)
-      : null
+      : !c.noPortal
+        ? null
+        : c.unsubscribed
+          ? ('UNSUBSCRIBED' as const)
+          : c.invalid
+            ? ('INVALID' as const)
+            : null
     : c.unsubscribed
       ? ('UNSUBSCRIBED' as const)
       : c.invalid
@@ -548,6 +555,14 @@ export function createCommunicationsMock({
       finalCount: live.length - unsub - invalid - missing,
       chips,
       calculatedAt: nowIso(),
+      // R3-R05: of those included, who sees it in the portal and who gets it by email.
+      reach:
+        channel === 'ANNOUNCEMENT'
+          ? {
+              portal: live.filter((c, i) => why[i] === null && !c.noPortal).length,
+              email: live.filter((c, i) => why[i] === null && c.noPortal).length,
+            }
+          : null,
     };
   };
   const analyze = (text: string) => {

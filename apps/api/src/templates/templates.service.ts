@@ -9,6 +9,7 @@ import type {
   RenderedTemplate,
   TemplateStructureOptions,
 } from '@firmivra/types';
+import { TEMPLATE_BODY_MAX_CHARS } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
@@ -42,6 +43,7 @@ import {
   SUBJECT_KINDS,
   canEdit,
   canShare,
+  checkSensitiveFields,
   etagOf,
   isAdmin,
   templateErrors,
@@ -121,6 +123,8 @@ export class TemplatesService {
     actor: ClientsActor,
     body: Create,
   ): Promise<MessageTemplateDetail> {
+    // R3-R09: Staff may not add a sensitive field.
+    checkSensitiveFields(actor, [body.subject, body.previewText, body.body]);
     const detail = await this.write(businessId, async (tx) => {
       const id = await this.insert(tx, businessId, actor, body);
       return this.reader.detailIn(tx, businessId, actor, id);
@@ -279,6 +283,12 @@ export class TemplatesService {
         categoryId: body.categoryId === undefined ? cur.categoryId : body.categoryId,
       };
       if (next.body === '') throw templateErrors.invalid('body', 'Write the template');
+      // R3-R09: Staff may not add a sensitive field; one already there may stay.
+      checkSensitiveFields(
+        actor,
+        [next.subject, next.previewText, next.body],
+        [cur.subject, cur.previewText, cur.body],
+      );
       if (body.access !== undefined || body.sharedWithUserIds !== undefined) {
         if (!canShare(cur, actor)) throw templateErrors.notTheOwner();
       }
@@ -545,6 +555,7 @@ export class TemplatesService {
     actor: ClientsActor,
     id: string,
     version: number,
+    body: { confirmAutomationImpact?: boolean | undefined } = {},
   ): Promise<MessageTemplateDetail> {
     const { detail, saved } = await this.write(businessId, async (tx) => {
       const cur = await this.lock(tx, businessId, actor, id);
@@ -554,6 +565,16 @@ export class TemplatesService {
         where: { businessId, templateId: id, version },
       });
       if (!old) throw notFound();
+      // R3-R10: an older text changes what an automation sends; confirm first, as an edit does.
+      const textChanged =
+        old.name !== cur.name ||
+        old.subject !== cur.subject ||
+        old.body !== cur.body ||
+        JSON.stringify(old.structure ?? null) !== JSON.stringify(cur.structure ?? null);
+      if (textChanged && !body.confirmAutomationImpact) {
+        const used = await automationCount(tx, businessId, id);
+        if (used > 0) throw templateErrors.automationInUse(used);
+      }
       if (old.name !== cur.name) await this.uniqueName(tx, businessId, cur.kind, old.name, id);
       const next = cur.version + 1;
       // TP-F08: the structure the version had (a TAX_WORKFLOW or BOOKKEEPING one).
@@ -692,7 +713,8 @@ export class TemplatesService {
     id: string,
     body: Preview,
   ): Promise<RenderedTemplate> {
-    const live = Boolean(body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId);
+    const named = Boolean(body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId);
+    const live = named || body.live === true;
     const rendered = await this.inFirm(businessId, async (tx) => {
       const t = await this.find(tx, businessId, actor, id);
       const base = live
@@ -710,9 +732,10 @@ export class TemplatesService {
       return {
         ...this.renderer.render(shown, values, !live),
         branding: await this.renderer.branding(tx, businessId, t.kind),
+        recipient: await this.renderer.recipient(tx, businessId, actor, body),
       };
     });
-    if (live) {
+    if (named) {
       await this.audit.log(
         'message_template.previewed',
         { type: ENTITY, id },
@@ -831,6 +854,15 @@ export class TemplatesService {
             .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`)
             .join('');
     }
+    // R3-R11: the converted, cleaned content is a template's own, held to its limit (a clear 400,
+    // never the database's refusal).
+    if (text.length > TEMPLATE_BODY_MAX_CHARS) {
+      throw templateErrors.invalid(
+        body.format === 'DOCX' ? 'uploadToken' : 'content',
+        `Once converted, this is longer than a template holds (${TEMPLATE_BODY_MAX_CHARS.toLocaleString('en-US')} characters). Import a shorter part.`,
+      );
+    }
+    checkSensitiveFields(actor, [text]);
     const template = await this.write(businessId, async (tx) => {
       const id = await this.insert(tx, businessId, actor, {
         kind: body.kind,
