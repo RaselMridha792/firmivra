@@ -51,7 +51,8 @@ const errorName = (error: unknown) => {
  * POST /esign/requests/{id}/send (R13 step 7): a DRAFT the caller may change (an approver gets
  * 404) whose readiness check passes, else 409 NOT_READY with the problems in `details` (a DRAFT
  * waiting only on its approvers is NOT_READY too: it goes through submit-for-approval). Sending
- * composes and stores the packet and keeps its SHA-256, starts the expiry, moves the first turn's
+ * composes and stores the packet and keeps its SHA-256, writes each merge field's value (what the
+ * signers and the signed PDF show from then on), starts the expiry, moves the first turn's
  * signers to SENT with a one-time link token each (only the hash is stored), records the SENT
  * event, queues the invitations in the same write, then emails them. lastActivityAt is the
  * optimistic lock: a second click finds it changed (409 INVALID_STATE) and sends nothing.
@@ -62,7 +63,7 @@ export class EsignSendService {
 
   constructor(
     @Inject(EsignRequestsService) private readonly requests: EsignRequestsService,
-    @Inject(EsignPrepareService) private readonly prepare: Pick<EsignPrepareService, 'check'>,
+    @Inject(EsignPrepareService) private readonly prepare: Pick<EsignPrepareService, 'forSend'>,
     @Inject(ESIGN_REPOSITORY) private readonly repo: EsignRepository,
     @Inject(ESIGN_DIRECTORY) private readonly directory: EsignDirectory,
     @Inject(ESIGN_RULES) private readonly rules: Pick<EsignRules, 'currentTurn'>,
@@ -78,9 +79,10 @@ export class EsignSendService {
 
   async send(businessId: string, actor: EsignActor, id: string): Promise<EsignRequestDetail> {
     const record = await this.requests.draft(businessId, actor, id);
-    const parts = await this.repo.parts(businessId, id);
-    const readiness = await this.prepare.check(businessId, actor, record, parts);
+    const draft = await this.repo.parts(businessId, id);
+    const { readiness, fields } = await this.prepare.forSend(businessId, actor, record, draft);
     if (!readiness.ready) throw notReady(readiness.problems);
+    const parts = { ...draft, fields };
     const originalSha256 = await this.storePacket(businessId, id, parts);
     const correction = await this.correction(businessId, actor, record, parts, originalSha256);
     const [firm, caller, sender] = await Promise.all([
@@ -99,6 +101,9 @@ export class EsignSendService {
         sentAt: now,
         expiresAt: new Date(now.getTime() + record.expiryDays * DAY_MS),
         originalSha256,
+        mergeValues: fields.flatMap(({ id: fieldId, mergeKey, value }) =>
+          mergeKey && value ? [{ id: fieldId, value }] : [],
+        ),
         turn,
         emails: mailed.map((r) => ({ recipientId: r.id, template: 'esign.request' as const })),
         event: {

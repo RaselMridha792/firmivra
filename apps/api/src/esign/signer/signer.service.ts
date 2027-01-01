@@ -98,9 +98,11 @@ export function signerStep(s: SignerSession, r: SignerRecord, now: Date): Signer
 export const inPerson = (c: Pick<SignerCall, 'session' | 'signer'>) =>
   c.session.purpose === 'SIGN' && c.signer.recipient.delivery === 'IN_PERSON';
 
-/** The auth method the timeline records: IN_PERSON at the kiosk, else the recipient's own. */
-const authMethod = (c: SignerCall): EsignAuthMethod =>
-  inPerson(c) ? 'IN_PERSON' : c.signer.recipient.authMethod;
+/** The check that was used: IN_PERSON at the kiosk, the portal sign-in, else the recipient's own. */
+const authMethod = (c: SignerCall): EsignAuthMethod => {
+  if (inPerson(c)) return 'IN_PERSON';
+  return c.session.via === 'PORTAL' ? 'PORTAL_SESSION' : c.signer.recipient.authMethod;
+};
 
 /** A signer call: the firm from the slug, the recipient from the cookie, never from the body. */
 export interface SignerCall {
@@ -152,15 +154,18 @@ export class EsignSignerService {
     const firm = await this.firm(slug);
     const link = await this.repo.findLink(firm.id, this.tokens.hash(token));
     const signer = link && (await this.read(firm.id, link));
-    if (!link || !signer || signer.tokenVersion !== link.tokenVersion) throw linkInvalid();
+    if (!link || !signer) throw linkInvalid();
     const { requestId, recipientId, tokenVersion } = link;
-    // Only the kiosk's link opens an IN_PERSON signer, and it opens no one else.
+    const copy = link.purpose === 'COPY';
     const kiosk = link.purpose === 'IN_PERSON';
-    if (kiosk !== (signer.recipient.delivery === 'IN_PERSON')) throw linkInvalid();
+    if (!copy) {
+      if (signer.tokenVersion !== tokenVersion) throw linkInvalid();
+      // Only the kiosk's link signs for an IN_PERSON signer, and it signs for no one else.
+      if (kiosk !== (signer.recipient.delivery === 'IN_PERSON')) throw linkInvalid();
+    }
     const method = signer.recipient.authMethod;
     // A copy link always asks for the email code, never the access code or consent; the kiosk's
     // asks for neither code (the staff member vouches), only consent.
-    const copy = link.purpose === 'COPY';
     const purpose = copy ? 'COPY' : 'SIGN';
     const session: SignerSession = {
       ...{ slug: firm.slug, businessId: firm.id, requestId, recipientId, tokenVersion, purpose },
@@ -202,6 +207,7 @@ export class EsignSignerService {
       ...{ tokenVersion: signer.tokenVersion, purpose: 'SIGN' },
       ...{ emailCodePassed: true, accessCodePassed: true },
       consentVersionId: signer.consentVersionId,
+      via: 'PORTAL',
     };
     const call: SignerCall = {
       ...{ firm, session, signer },
@@ -222,7 +228,10 @@ export class EsignSignerService {
     const session = typeof raw === 'string' ? await this.cookie.open(firm.slug, raw) : undefined;
     if (!session || session.businessId !== firm.id) throw linkInvalid();
     const signer = await this.read(firm.id, session);
-    if (!signer || signer.tokenVersion !== session.tokenVersion) throw linkInvalid();
+    if (!signer) throw linkInvalid();
+    // Ending a kiosk raises the version; the signed copy's session goes on.
+    const signing = session.purpose === 'SIGN';
+    if (signing && signer.tokenVersion !== session.tokenVersion) throw linkInvalid();
     const step = signerStep(session, signer, new Date());
     const c = { firm, session, signer, step };
     // Every call of an in-person signer keeps the staff member's kiosk from timing out.
@@ -326,7 +335,8 @@ export class EsignSignerService {
   async acceptConsent(c: SignerCall, versionId: string, res: Response): Promise<SignerState> {
     const { request: q, recipient: me } = c.signer;
     const event = this.eventRecord(c, 'CONSENTED', authMethod(c));
-    const pinned = await this.repo.acceptConsent(c.firm.id, q.id, me.id, versionId, event);
+    const as = c.session.tokenVersion;
+    const pinned = await this.repo.acceptConsent(c.firm.id, q.id, me.id, as, versionId, event);
     if (!pinned) throw esignRefusal('CONSENT_OUTDATED');
     await this.log(c, 'esign.signer_consented', { consentVersionId: versionId });
     c.session.consentVersionId = versionId;
@@ -365,7 +375,8 @@ export class EsignSignerService {
       );
       const status = this.rules.statusAfter(all.map(rule), q.status);
       const event = this.eventRecord(c, 'VIEWED', authMethod(c));
-      if (await this.repo.markViewed(c.firm.id, q.id, me.id, { at, status, event })) {
+      const as = c.session.tokenVersion;
+      if (await this.repo.markViewed(c.firm.id, q.id, me.id, as, { at, status, event })) {
         await this.log(c, 'esign.signer_viewed');
         // FS-N10: one VIEWED notice, only on the first successful read.
         await this.staff?.viewed(c.firm.id, q, me.name);
@@ -416,7 +427,7 @@ export class EsignSignerService {
       signature: mark(sig, 'typedSignature' in sig ? sig.typedSignature : undefined),
       initials: ini ? mark(ini, 'text' in ini ? ini.text : undefined) : null,
     };
-    if (!(await this.repo.adopt(c.firm.id, q.id, me.id, adoption))) {
+    if (!(await this.repo.adopt(c.firm.id, q.id, me.id, c.session.tokenVersion, adoption))) {
       throw esignRefusal('REQUEST_CLOSED');
     }
     await this.log(c, 'esign.signer_adopted', { method: sig.method });
@@ -450,7 +461,8 @@ export class EsignSignerService {
       const emails = mailed.map((r) => ({ recipientId: r.id, template: 'esign.request' as const }));
       const event = this.eventRecord(c, 'SIGNED', authMethod(c));
       const write = { signedAt, values, status, allSigned, turn, emails, event };
-      const emailIds = await this.repo.finish(c.firm.id, q.id, me.id, write, q.lastActivityAt);
+      const as = c.session.tokenVersion;
+      const emailIds = await this.repo.finish(c.firm.id, q.id, me.id, as, write, q.lastActivityAt);
       if (emailIds) {
         await this.log(c, 'esign.signer_signed');
         const sender = await this.directory.member(c.firm.id, q.senderUserId);
@@ -471,6 +483,8 @@ export class EsignSignerService {
         return this.state({ ...c, step: 'DONE' });
       }
       const fresh = await this.repo.signer(c.firm.id, q.id, me.id);
+      // Corrected to someone else meanwhile: this session may not sign for them.
+      if (fresh && fresh.tokenVersion !== c.session.tokenVersion) throw linkInvalid();
       if (!fresh || signerStep(c.session, fresh, new Date()) !== 'SIGN') {
         throw esignRefusal('REQUEST_CLOSED');
       }
@@ -485,7 +499,8 @@ export class EsignSignerService {
     const { request: q, recipient: me } = c.signer;
     const at = new Date();
     const event = { ...this.eventRecord(c, 'DECLINED', authMethod(c)), reason };
-    if (!(await this.repo.decline(c.firm.id, q.id, me.id, { at, reason, event }))) {
+    const as = c.session.tokenVersion;
+    if (!(await this.repo.decline(c.firm.id, q.id, me.id, as, { at, reason, event }))) {
       throw esignRefusal('REQUEST_CLOSED');
     }
     await this.log(c, 'esign.signer_declined');

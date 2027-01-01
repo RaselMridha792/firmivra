@@ -207,7 +207,8 @@ export class EsignLifecycleService {
 
   /**
    * An EXTERNAL recipient who has not finished: their earlier links stop working, and when it is
-   * their turn by email a new invitation goes to the (corrected) address.
+   * their turn by email a new invitation goes to the (corrected) address. Another name or email
+   * is another person: what the former one did is removed and they start from the beginning.
    */
   async correct(
     businessId: string,
@@ -224,6 +225,7 @@ export class EsignLifecycleService {
     if (old.link.type !== 'EXTERNAL') throw esignRefusal('INVALID_STATE');
     const patch = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined));
     const r: EsignRecipientRecord = { ...old, ...patch };
+    const newPerson = r.name !== old.name || r.email !== old.email;
     const now = new Date();
     let link: IssuedLink | null = null;
     const outgoing: Outgoing[] = [];
@@ -237,7 +239,8 @@ export class EsignLifecycleService {
         link: `${await this.portal(businessId)}/sign#t=${token}`,
         senderName: sender?.name ?? '',
         message: record.emailMessage,
-        ...(r.reSignRequired && { signAgain: true }),
+        // Another person never signed the version before the correction.
+        ...(r.reSignRequired && !newPerson && { signAgain: true }),
       };
       const message = { template: 'esign.request' as const, to: r.email, businessId, data };
       outgoing.push({ email: { recipientId: r.id, template: 'esign.request' }, message });
@@ -246,6 +249,7 @@ export class EsignLifecycleService {
       at: now,
       recipientId,
       patch,
+      newPerson,
       link,
       events: [event('CORRECTED', now, await this.staff(businessId, actor), r)],
       emails: outgoing.map((o) => o.email),
@@ -256,8 +260,15 @@ export class EsignLifecycleService {
       clientId: record.clientId,
       recipientId,
       changed: Object.keys(patch),
+      startedOver: newPerson,
+      filesRemoved: written.removedKeys.length,
       emailIds: written.emailIds,
     });
+    for (const key of written.removedKeys) {
+      await this.store.remove(businessId, key).catch((error: unknown) => {
+        this.logger.warn(`Could not remove a signer file of ${id}: ${errorName(error)}`);
+      });
+    }
     await this.deliver(businessId, written.emailIds, outgoing);
     return this.requests.answer(businessId, written.request);
   }
@@ -347,6 +358,8 @@ export class EsignLifecycleService {
             ...f,
             id: randomUUID(),
             recipientId: f.recipientId && recipientIds.get(f.recipientId)!,
+            // A merge field's value is read again when the new draft is sent.
+            value: f.mergeKey ? null : f.value,
             filled: false,
           })),
         },

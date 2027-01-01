@@ -15,3 +15,4 @@ export {
 } from './client.js';
 export * from './folders.js';
 export * from './delivery.js';
+export * from './attachments.js';

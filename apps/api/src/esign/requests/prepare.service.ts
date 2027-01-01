@@ -195,13 +195,23 @@ export class EsignPrepareService {
     return this.check(businessId, actor, record, await this.repo.parts(businessId, id));
   }
 
-  /** The readiness of a request already reached and read (the send route's check too). */
+  /** The readiness of a request already reached and read. */
   async check(
     businessId: string,
     actor: EsignActor,
     record: EsignRequestRecord,
     parts: EsignRequestParts,
   ): Promise<EsignReadiness> {
+    return (await this.forSend(businessId, actor, record, parts)).readiness;
+  }
+
+  /** The send route's check, with the fields as they go out: each merge field has its value. */
+  async forSend(
+    businessId: string,
+    actor: EsignActor,
+    record: EsignRequestRecord,
+    parts: EsignRequestParts,
+  ): Promise<{ readiness: EsignReadiness; fields: EsignField[] }> {
     const [merge, defaults, consentPublished] = await Promise.all([
       this.merge(businessId, actor, record, parts.fields),
       this.repo.defaults(businessId),
@@ -216,7 +226,10 @@ export class EsignPrepareService {
         height: turned ? (size?.width ?? 0) : (size?.height ?? 0),
       };
     });
-    return this.rules.readiness({
+    const fields = parts.fields.map((f) =>
+      f.mergeKey ? { ...f, value: merge.values[f.mergeKey] } : f,
+    );
+    const readiness = this.rules.readiness({
       documents: parts.documents,
       pages,
       clientId: record.clientId,
@@ -228,6 +241,9 @@ export class EsignPrepareService {
         ...f,
         ...(!f.recipientId && { required: false }),
         imageMissing: f.type === 'PREPARER_IMAGE' && imageOf(f) === null,
+        // A template may leave the sender's typed value out: it is filled in before sending.
+        valueMissing:
+          f.type !== 'PREPARER_IMAGE' && !f.recipientId && !f.mergeKey && !f.value?.trim(),
       })),
       missingMergeKeys: merge.missing,
       expiryDays: record.expiryDays,
@@ -235,6 +251,7 @@ export class EsignPrepareService {
       consentPublished,
       approvalRequired: defaults.requireApproval,
     });
+    return { readiness, fields };
   }
 
   /**
@@ -277,7 +294,7 @@ export class EsignPrepareService {
       CURRENT_DATE: today(firm.timeZone),
     };
     const used = new Set(fields.map((f) => f.mergeKey));
-    const missing = EsignMergeKey.options.filter((k) => used.has(k) && !values[k]);
+    const missing = EsignMergeKey.options.filter((k) => used.has(k) && !values[k]?.trim());
     return { values, missing };
   }
 }

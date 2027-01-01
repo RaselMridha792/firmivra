@@ -152,7 +152,8 @@ export class EsignSignerFilesService {
       }
       const { tokenHash: _t, requestId: _q, recipientId: _r, ...file } = upload;
       const attachment: SignerAttachment = { ...file, scanStatus: 'PENDING' };
-      if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, fieldId, attachment))) {
+      const as = c.session.tokenVersion;
+      if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, as, fieldId, attachment))) {
         throw esignRefusal('REQUEST_CLOSED');
       }
     } catch (error) {
@@ -181,7 +182,8 @@ export class EsignSignerFilesService {
     const attached = await this.repo.attachments(c.firm.id, q.id, me.id);
     const file = attached.find((a) => a.fieldId === field.id);
     if (!file) throw notFound();
-    if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, fieldId, null))) {
+    const as = c.session.tokenVersion;
+    if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, as, fieldId, null))) {
       throw esignRefusal('REQUEST_CLOSED');
     }
     await this.removeObject(c.firm.id, file.key);

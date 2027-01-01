@@ -413,9 +413,17 @@ export class PrismaEsignRepository implements EsignRepository {
   }
 
   async sendDraft(businessId: string, id: string, write: EsignSendWrite, readAt: Date) {
+    const sealed = await this.values.seal(businessId, write.mergeValues);
     return inFirm(this.database, businessId, async (tx) => {
       const locked = await lockRequest(tx, id);
       if (locked?.status !== 'DRAFT' || !fresh(locked, readAt)) return null;
+      // Before SENT: the database then freezes the sender's values.
+      for (const [fieldId, valueEnc] of sealed) {
+        await tx.esignField.update({
+          where: { id: fieldId, requestId: id, recipientId: null },
+          data: { valueEnc },
+        });
+      }
       for (const t of write.turn) {
         await tx.esignRecipient.update({
           where: { id: t.recipientId },

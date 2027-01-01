@@ -144,6 +144,24 @@ test('adopt a signature, fill each required field with Next, then finish', async
   await expect(page.getByRole('heading', { name: "You're done" })).toBeVisible();
 });
 
+test('a choice shows its own words, and the time signed is never asked for', async ({ page }) => {
+  await openDocument(page, MOCK_SIGNING_TOKENS.choices);
+  const progress = page.getByTestId('sign-progress');
+  // The signature and the choice; the time is filled in when they finish.
+  await expect(progress).toHaveText('0 of 2 required done');
+  await page.getByRole('button', { name: 'Finish' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Adopt your signature' });
+  await dialog.getByLabel('Your full name').fill('Jamie Sample');
+  await dialog.getByRole('button', { name: 'Adopt and sign' }).click();
+  await expect(progress).toHaveText('1 of 2 required done');
+  await page.getByRole('button', { name: 'Finish' }).click();
+  await expect(page.getByRole('radio', { name: 'Single' })).toBeVisible();
+  await page.getByRole('radio', { name: 'Married' }).check();
+  await expect(progress).toHaveText('2 of 2 required done');
+  await page.getByRole('button', { name: 'Finish' }).click();
+  await expect(page.getByRole('heading', { name: "You're done" })).toBeVisible();
+});
+
 test('upload an optional attachment', async ({ page }) => {
   await openDocument(page, MOCK_SIGNING_TOKENS.emailCode);
   await page.getByLabel('Photo ID (optional), Jamie Sample').click();

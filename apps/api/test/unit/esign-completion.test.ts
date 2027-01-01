@@ -422,6 +422,25 @@ describe('completion from the last finish', () => {
       expect(said).not.toContain(secret);
   });
 
+  it('the certificate names the check that was used, not the one chosen', async () => {
+    const me = person({ authMethod: 'EMAIL_CODE' });
+    const id = await sent(w.a, [me], [field(me.id, 'SIGNATURE')]);
+    const firm = { id: w.a, slug: SLUGS.a, name: 'Fake Firm A' };
+    const b = new Browser();
+    await svc.openFromPortal(firm, (await signers.signer(w.a, id, me.id))!, b.res);
+    const at = (step: 'CONSENT' | 'SIGN') => svc.call(SLUGS.a, b.req, step);
+    await svc.acceptConsent(await at('CONSENT'), signers.consents.get(w.a)!.id, b.res);
+    const signature = { printedName: me.name, method: 'TYPED' as const, typedSignature: me.name };
+    await svc.adopt(await at('SIGN'), { signature });
+    await svc.finish(await at('SIGN'), []);
+    expect(await status(w.a, id)).toBe('COMPLETED');
+    const [certificate] = pdf.certificates;
+    expect(certificate!.signers.map((s) => s.authMethod)).toEqual(['PORTAL_SESSION']);
+    expect(certificate!.events.filter((e) => e.type === 'SIGNED').map((e) => e.authMethod)).toEqual(
+      ['PORTAL_SESSION'],
+    );
+  });
+
   it('a retry completes nothing twice', async () => {
     const me = person();
     const id = await sent(w.a, [me], [field(me.id, 'SIGNATURE')]);

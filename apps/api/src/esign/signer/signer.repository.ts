@@ -85,6 +85,8 @@ export interface SignerFinishWrite {
 }
 
 type Signer = [businessId: string, requestId: string, recipientId: string];
+/** A signer's own write: only while their token_version is still the session's (not corrected). */
+type SigningAs = [...Signer, tokenVersion: number];
 
 export interface EsignSignerRepository {
   /** The SIGNER recipient a link token's SHA-256 belongs to. */
@@ -125,29 +127,23 @@ export interface EsignSignerRepository {
     businessId: string,
   ): Promise<{ id: string; version: number; bodyMarkdown: string } | null>;
   /** Pins the version and records the event; false unless it is still the newest version. */
-  acceptConsent(
-    businessId: string,
-    requestId: string,
-    recipientId: string,
-    versionId: string,
-    event: EsignEventRecord,
-  ): Promise<boolean>;
+  acceptConsent(...a: [...SigningAs, versionId: string, event: EsignEventRecord]): Promise<boolean>;
   // The writes below apply (and set lastActivityAt) only while the request is open and the
   // recipient has not signed or declined; else false (null), writing nothing.
   /** The first envelope read: the recipient VIEWED, the request `status`, the event. */
   markViewed(
-    ...a: [...Signer, write: { at: Date; status: EsignRequestStatus; event: EsignEventRecord }]
+    ...a: [...SigningAs, write: { at: Date; status: EsignRequestStatus; event: EsignEventRecord }]
   ): Promise<boolean>;
-  adopt(...a: [...Signer, adoption: SignerAdoption]): Promise<boolean>;
+  adopt(...a: [...SigningAs, adoption: SignerAdoption]): Promise<boolean>;
   /** Sets the field's attachment, replacing any; null removes it. */
   setAttachment(
-    ...a: [...Signer, fieldId: string, attachment: SignerAttachment | null]
+    ...a: [...SigningAs, fieldId: string, attachment: SignerAttachment | null]
   ): Promise<boolean>;
   /** SIGNED and the rest of `write` (email ids answered); null unless lastActivityAt = `readAt`. */
-  finish(...a: [...Signer, write: SignerFinishWrite, readAt: Date]): Promise<string[] | null>;
+  finish(...a: [...SigningAs, write: SignerFinishWrite, readAt: Date]): Promise<string[] | null>;
   /** The recipient and the request DECLINED, with the reason (timeline only) and the event. */
   decline(
-    ...a: [...Signer, write: { at: Date; reason: string | null; event: EsignEventRecord }]
+    ...a: [...SigningAs, write: { at: Date; reason: string | null; event: EsignEventRecord }]
   ): Promise<boolean>;
 }
 

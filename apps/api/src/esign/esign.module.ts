@@ -64,6 +64,8 @@ import { EsignFoldersController } from './folders/folders.controller.js';
 import { EsignFoldersService } from './folders/folders.service.js';
 import { EsignDeliveryController } from './delivery/delivery.controller.js';
 import { EsignDeliveryService } from './delivery/delivery.service.js';
+import { EsignAttachmentsController } from './attachments/attachments.controller.js';
+import { EsignAttachmentsService } from './attachments/attachments.service.js';
 import { EsignOpenPixelsController } from './opens/open-pixels.controller.js';
 import { EsignOpenPixels } from './opens/open-pixels.service.js';
 import { TEMPLATE_REPOSITORY } from './templates/templates.repository.js';
@@ -110,6 +112,7 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignExtrasController,
     EsignFoldersController,
     EsignDeliveryController,
+    EsignAttachmentsController,
     EsignOpenPixelsController,
   ],
   providers: [
@@ -122,6 +125,7 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignTemplatesService,
     EsignFoldersService,
     EsignDeliveryService,
+    EsignAttachmentsService,
     EsignOpenPixels,
     EsignTemplateCopyService,
     EsignTemplateUseService,

@@ -7,7 +7,7 @@ import type {
   EsignFolderList,
   ListEsignFoldersQuery,
 } from '@firmivra/types';
-import type { Database, EsignFolder as FolderRow, Prisma } from '@firmivra/db';
+import type { Database, EsignFolder as FolderRow, EsignRequestStatus, Prisma } from '@firmivra/db';
 import { AuditService } from '../../audit/audit.service.js';
 import { InjectDatabase } from '../requests/esign-prisma.js';
 import { insensitive } from '../requests/prisma-esign.repository.js';
@@ -24,7 +24,11 @@ const folderEntity = (id: string) => ({ type: 'esign_folder', id });
 
 /** The folder kind a request's status goes in, or null when it goes in none. */
 const kindOfRequest = (status: string): EsignFolderKind | null =>
-  status === 'DRAFT' ? 'DRAFT' : status === 'COMPLETED' ? 'SIGNED' : null;
+  status === 'DRAFT' || status === 'NEEDS_APPROVAL'
+    ? 'DRAFT'
+    : status === 'COMPLETED'
+      ? 'SIGNED'
+      : null;
 
 /**
  * FS-R35 (owner's Dec 20 approval on #71): Firm Sign's named folders, one flat set per kind
@@ -101,20 +105,21 @@ export class EsignFoldersService {
 
   /**
    * 404, 409 FOLDER_NOT_EMPTY (archived templates and every draft or signed request count, seen or
-   * not). A request sent before sending took it out of its Drafts folder is taken out here.
+   * not, a draft waiting for approval too). A request sent before sending took it out of its
+   * Drafts folder is taken out here.
    */
   async remove(businessId: string, actor: EsignActor, id: string): Promise<{ ok: true }> {
     writer(actor);
     const { kind } = await this.find(businessId, id);
     const db = this.db(businessId);
-    const status = kind === 'DRAFT' ? 'DRAFT' : 'COMPLETED';
+    const held = statusesIn(kind);
     const [templates, requests] = await Promise.all([
       db.esignTemplate.count({ where: { folderId: id } }),
-      db.esignRequest.count({ where: { folderId: id, status } }),
+      db.esignRequest.count({ where: { folderId: id, status: { in: held } } }),
     ]);
     if (templates + requests > 0) throw esignRefusal('FOLDER_NOT_EMPTY');
     await db.esignRequest.updateMany({
-      where: { folderId: id, status: { not: status } },
+      where: { folderId: id, status: { notIn: held } },
       data: { folderId: null },
     });
     await db.esignFolder.delete({ where: { id } });
@@ -146,7 +151,7 @@ export class EsignFoldersService {
   }
 
   /**
-   * A DRAFT goes in a DRAFT folder and a COMPLETED request in a SIGNED one; any request can be
+   * A DRAFT (also one waiting for approval) goes in a DRAFT folder and a COMPLETED request in a SIGNED one; any request can be
    * taken out (null). 404 as writing the request; 409 FOLDER_KIND_MISMATCH.
    */
   async moveRequest(
@@ -230,7 +235,7 @@ export class EsignFoldersService {
             by: ['folderId'],
             where: {
               folderId: { in: ids },
-              status: kind === 'DRAFT' ? 'DRAFT' : 'COMPLETED',
+              status: { in: statusesIn(kind) },
               ...(!all && {
                 OR: [
                   { senderUserId: actor.userId },
@@ -243,6 +248,10 @@ export class EsignFoldersService {
     return new Map(grouped.map((g) => [g.folderId ?? '', g._count._all]));
   }
 }
+
+/** The requests a folder of this kind holds: a draft waiting for approval is still a draft. */
+const statusesIn = (kind: EsignFolderKind): EsignRequestStatus[] =>
+  kind === 'DRAFT' ? ['DRAFT', 'NEEDS_APPROVAL'] : ['COMPLETED'];
 
 /** A Viewer changes nothing in Firm Sign. */
 function writer(actor: EsignActor) {

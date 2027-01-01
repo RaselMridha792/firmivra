@@ -327,6 +327,13 @@ export class EsignRequestsService {
     const record = await this.draft(businessId, actor, id);
     const parts = await this.repo.parts(businessId, id);
     const current = new Map(parts.recipients.map((r) => [r.id, r]));
+    // FS-N12: a correction's signers sign again when they signed the original.
+    const signedBefore =
+      record.correctionVersion && record.replacesRequestId
+        ? (await this.repo.parts(businessId, record.replacesRequestId)).recipients.filter(
+            (r) => r.status === 'SIGNED',
+          )
+        : [];
     const kept = new Set(body.recipients.map((r) => r.id));
     const taken = new Set(parts.recipients.filter((r) => kept.has(r.id)).map((r) => r.colorIndex));
     let spill = 0;
@@ -354,8 +361,9 @@ export class EsignRequestsService {
       }
       // A kept id that is now someone else needs a new code: the old one was given to another.
       const samePerson = old && sameLink(old.link, who.link) && old.email === who.email;
-      // FS-N12: only the person who signed the original signs again, not someone put in their place.
-      const signsAgain = !!old?.reSignRequired && input.kind === 'SIGNER' && samePersonAs(old, who);
+      // Only the person who signed it, not someone put in their place; also when put back later.
+      const signsAgain =
+        input.kind === 'SIGNER' && signedBefore.some((before) => samePersonAs(before, who));
       let accessCodeHash: string | null = null;
       if (input.authMethod === 'ACCESS_CODE' && input.delivery !== 'IN_PERSON') {
         accessCodeHash = input.accessCode

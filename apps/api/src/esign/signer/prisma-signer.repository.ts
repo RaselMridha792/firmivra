@@ -82,13 +82,12 @@ export class PrismaSignerRepository implements EsignSignerRepository {
         links: {
           where: { purpose: 'COPY' },
           orderBy: { expiresAt: 'desc' },
-          select: { expiresAt: true, tokenVersion: true },
+          select: { expiresAt: true },
         },
       },
     });
     if (!row) return null;
     const { request, links, ...recipient } = row;
-    const copy = links.find((l) => l.tokenVersion === recipient.tokenVersion);
     return {
       request: toRequest(request),
       recipient: toRecipient(recipient),
@@ -97,7 +96,7 @@ export class PrismaSignerRepository implements EsignSignerRepository {
       adopted: recipient.signatureMethod
         ? { method: recipient.signatureMethod, hasInitials: recipient.initialsMethod !== null }
         : null,
-      copyExpiresAt: copy?.expiresAt ?? null,
+      copyExpiresAt: links[0]?.expiresAt ?? null,
     };
   }
 
@@ -244,6 +243,7 @@ export class PrismaSignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     versionId: string,
     event: EsignEventRecord,
   ): Promise<boolean> {
@@ -257,7 +257,7 @@ export class PrismaSignerRepository implements EsignSignerRepository {
       });
       if (newest?.id !== versionId) return false;
       const pinned = await tx.esignRecipient.updateMany({
-        where: { id: recipientId, requestId, signedAt: null },
+        where: { id: recipientId, requestId, tokenVersion, signedAt: null },
         data: { consentVersionId: versionId, consentedAt: new Date() },
       });
       if (pinned.count !== 1) return false;
@@ -267,13 +267,15 @@ export class PrismaSignerRepository implements EsignSignerRepository {
   }
 
   /**
-   * Applies `write` under the request's lock while it is open and the recipient has neither
-   * signed nor declined (and, with `readAt`, unchanged since); false otherwise.
+   * Applies `write` under the request's lock while it is open and the recipient, still at the
+   * session's `tokenVersion`, has neither signed nor declined (and, with `readAt`, unchanged
+   * since); false otherwise.
    */
   private change(
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     write: SignerWrite,
     readAt?: Date,
     extra?: (me: RecipientRow) => boolean,
@@ -283,7 +285,9 @@ export class PrismaSignerRepository implements EsignSignerRepository {
       if (!locked || !OPEN.includes(locked.status) || (readAt && !fresh(locked, readAt))) {
         return false;
       }
-      const me = await tx.esignRecipient.findFirst({ where: { id: recipientId, requestId } });
+      const me = await tx.esignRecipient.findFirst({
+        where: { id: recipientId, requestId, tokenVersion },
+      });
       if (!me || me.signedAt || me.declinedAt || (extra && !extra(me))) return false;
       const at = new Date();
       await write(tx, at);
@@ -299,12 +303,14 @@ export class PrismaSignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     write: { at: Date; status: EsignRequestStatusOf; event: EsignEventRecord },
   ) {
     return this.change(
       businessId,
       requestId,
       recipientId,
+      tokenVersion,
       async (tx) => {
         await tx.esignRecipient.update({
           where: { id: recipientId },
@@ -318,9 +324,15 @@ export class PrismaSignerRepository implements EsignSignerRepository {
     );
   }
 
-  adopt(businessId: string, requestId: string, recipientId: string, adoption: SignerAdoption) {
+  adopt(
+    businessId: string,
+    requestId: string,
+    recipientId: string,
+    tokenVersion: number,
+    adoption: SignerAdoption,
+  ) {
     const { signature: s, initials: i } = adoption;
-    return this.change(businessId, requestId, recipientId, async (tx, at) => {
+    return this.change(businessId, requestId, recipientId, tokenVersion, async (tx, at) => {
       await tx.esignRecipient.update({
         where: { id: recipientId },
         data: {
@@ -339,10 +351,11 @@ export class PrismaSignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     fieldId: string,
     attachment: SignerAttachment | null,
   ) {
-    return this.change(businessId, requestId, recipientId, async (tx) => {
+    return this.change(businessId, requestId, recipientId, tokenVersion, async (tx) => {
       await tx.esignAttachment.deleteMany({ where: { requestId, recipientId, fieldId } });
       if (!attachment) return;
       const { key, scanStatus, ...rest } = attachment;
@@ -361,6 +374,7 @@ export class PrismaSignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     write: SignerFinishWrite,
     readAt: Date,
   ): Promise<string[] | null> {
@@ -374,6 +388,7 @@ export class PrismaSignerRepository implements EsignSignerRepository {
       businessId,
       requestId,
       recipientId,
+      tokenVersion,
       async (tx) => {
         // Their values first: the database freezes a field once its signer has signed.
         for (const v of write.values) {
@@ -415,9 +430,10 @@ export class PrismaSignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     write: { at: Date; reason: string | null; event: EsignEventRecord },
   ) {
-    return this.change(businessId, requestId, recipientId, async (tx) => {
+    return this.change(businessId, requestId, recipientId, tokenVersion, async (tx) => {
       // The recipient first: a DECLINED request's recipients never change again.
       await tx.esignRecipient.update({
         where: { id: recipientId },

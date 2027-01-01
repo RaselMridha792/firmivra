@@ -176,7 +176,14 @@ describe('FS-N12 corrections on PostgreSQL', () => {
     // Saved as they are: the one who signed still signs again.
     expect(await put((who) => who)).toEqual([true, false]);
     const other = { type: 'EXTERNAL', name: 'Fake Newcomer', email: 'fake-newcomer@fir71.test' };
+    const first = draft.recipients[0]!;
     expect(await put((who, i) => (i === 0 ? other : who))).toEqual([false, false]);
+    // Put back, the one who signed does sign again.
+    const back =
+      first.link.type === 'EXTERNAL'
+        ? { type: 'EXTERNAL', name: first.name, email: first.email }
+        : first.link;
+    expect(await put((who, i) => (i === 0 ? back : who))).toEqual([true, false]);
   });
 
   it('refuses a closed or unsent request, a bad reason, and another firm', async () => {

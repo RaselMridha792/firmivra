@@ -38,6 +38,7 @@ const FIX: Partial<Record<EsignReadinessCode, StepId>> = {
   FIELD_CLIPPED: 'fields',
   FIELD_OFF_PAGE: 'fields',
   IMAGE_MISSING: 'fields',
+  VALUE_MISSING: 'fields',
 };
 
 const KIND = { SIGNER: 'Signs', APPROVER: 'Approves first', CC: 'Gets a copy' } as const;

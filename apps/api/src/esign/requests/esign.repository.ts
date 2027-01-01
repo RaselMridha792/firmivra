@@ -208,6 +208,8 @@ export interface EsignSendWrite {
   expiresAt: Date;
   /** Hex SHA-256 of the packet, stored at keyFor(businessId, id, `packet-<sha256>.pdf`). */
   originalSha256: string;
+  /** Each merge field's value (sealed by the repository), written before the request is SENT. */
+  mergeValues: { id: string; value: string }[];
   /**
    * The recipients whose turn it is: SENT with `sentAt`. `tokenHash` is the SHA-256 of their
    * one-time link token (esign_recipients.token_hash); null when no link goes out (PORTAL signs

@@ -50,9 +50,9 @@ const on = (xml: string, tag: string) => {
   return !!m && !/w:val="(?:0|false|off)"/.test(m);
 };
 const elements = (xml: string, tag: string) =>
-  [...xml.matchAll(new RegExp(`<w:${tag}\\b(?:[^>]*/>|[^>]*>[\\s\\S]*?</w:${tag}>)`, 'g'))].map(
-    (m) => m[0],
-  );
+  [
+    ...xml.matchAll(new RegExp(`<w:${tag}(?=[\\s/>])(?:[^>]*/>|[^>]*>[\\s\\S]*?</w:${tag}>)`, 'g')),
+  ].map((m) => m[0]);
 const unescaped = (s: string) =>
   s
     .replace(/&lt;/g, '<')
@@ -62,22 +62,28 @@ const unescaped = (s: string) =>
     .replace(/&amp;/g, '&');
 const escaped = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/** A Word list has nine levels, 0 to 8. */
+const LAST_LEVEL = 8;
+
 function levelsIn(xml: string): Levels {
   return new Map(
-    elements(xml, 'lvl').map((l) => {
+    elements(xml, 'lvl').flatMap((l) => {
       const index = whole(attr(l, 'ilvl'), 0);
+      if (index > LAST_LEVEL) return [];
       return [
-        index,
-        {
-          start: whole(val(l, 'start'), 1),
-          format: val(l, 'numFmt') ?? 'decimal',
-          text: unescaped(val(l, 'lvlText') ?? ''),
-          mark: bulletMark(l, unescaped(val(l, 'lvlText') ?? '')),
-          legal: on(l, 'isLgl'),
-          restarts: val(l, 'lvlRestart') !== '0',
-          style: val(l, 'pStyle'),
-        },
-      ] as const;
+        [
+          index,
+          {
+            start: whole(val(l, 'start'), 1),
+            format: val(l, 'numFmt') ?? 'decimal',
+            text: unescaped(val(l, 'lvlText') ?? ''),
+            mark: bulletMark(l, unescaped(val(l, 'lvlText') ?? '')),
+            legal: on(l, 'isLgl'),
+            restarts: val(l, 'lvlRestart') !== '0',
+            style: val(l, 'pStyle'),
+          },
+        ] as const,
+      ];
     }),
   );
 }
@@ -261,11 +267,13 @@ export function markNumbers(xml: string, numberingXml: string, stylesXml: string
   };
 
   const skip = skipped(xml);
+  let past = 0;
   // A paragraph with no properties can still be numbered by the firm's standard style.
   return xml.replace(
     /<w:p(?:\s[^>]*[^/>])?>(\s*<w:pPr(?:\s[^>/]*)?>([\s\S]*?)<\/w:pPr>)?/g,
     (whole_, _props: string | undefined, inner: string | undefined, at: number) => {
-      if (skip.some(([a, b]) => at > a && at < b)) return whole_;
+      while (past < skip.length && skip[past]![1] <= at) past += 1;
+      if (past < skip.length && at > skip[past]![0]) return whole_;
       const own = elements(inner ?? '', 'numPr')[0] ?? '';
       const style = fromStyle(val(inner ?? '', 'pStyle') ?? standard);
       const list = val(own, 'numId') ?? style.list;

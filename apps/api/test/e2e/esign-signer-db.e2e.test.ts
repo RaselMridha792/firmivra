@@ -5,11 +5,14 @@ import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { EsignCompletionJob } from '../../src/esign/completion/completion.job.js';
 import { SIGNED_CATEGORY } from '../../src/esign/completion/prisma-completion.repository.js';
+import { PDF_ENGINE, type PdfEngine } from '../../src/esign/engine/engine.types.js';
 import { pdf } from '../unit/esign-engine-fixtures.js';
 import {
+  attachFile,
   type EsignDbWorld,
   esignDbWorld,
   linkToken,
+  readyDraft,
   sentRequest,
   signerBrowser,
 } from './esign-db.js';
@@ -314,6 +317,120 @@ describe('Firm Sign signing on PostgreSQL', () => {
     expect(
       await w.inFirm(w.a.id, (tx) => tx.esignAttachment.count({ where: { fieldId: field.id } })),
     ).toBe(0);
+  });
+
+  it('a merge value is frozen at send: the same for the signer and on the signed PDF', async () => {
+    const owner = w.a.people.owner;
+    const finalize = vi.spyOn(w.app.get<PdfEngine>(PDF_ENGINE, { strict: false }), 'finalize');
+    // A value the client's record does not have: nothing is sent.
+    const short = await readyDraft(w, w.a, 'Fake letter, no spouse', {
+      mergeKeys: ['SPOUSE_NAME'],
+    });
+    const refused = await w.call('post', `${base}/${short.id}/send`, owner, { confirm: true });
+    expect([refused.status, code(refused)]).toEqual([409, 'NOT_READY']);
+
+    const d = await sentRequest(w, w.a, 'Fake letter with a name', {
+      mergeKeys: ['CLIENT_FULL_NAME'],
+    });
+    const name = 'Fake Client r13-sign-db-a';
+    const row = await w.inFirm(w.a.id, (tx) =>
+      tx.esignField.findFirstOrThrow({ where: { requestId: d.id, mergeKey: 'CLIENT_FULL_NAME' } }),
+    );
+    expect(row.valueEnc).not.toBeNull();
+    expect(Buffer.from(row.valueEnc!).toString('latin1')).not.toContain(name);
+
+    // The client's record changes before they sign.
+    const rename = (displayName: string) =>
+      w.inFirm(w.a.id, (tx) =>
+        tx.client.update({ where: { id: w.a.ids.client }, data: { displayName } }),
+      );
+    await rename('Fake Renamed Client');
+    const b = await atSign(d.id, d.signer);
+    expect((await b.call('get', '/packet')).status).toBe(200);
+    await b.call('post', '/adopt', SIGNATURE);
+    expect((await b.call('post', '/finish', { values: [] })).status).toBe(200);
+    await expect
+      .poll(
+        () =>
+          w.inFirm(w.a.id, async (tx) => {
+            const q = await tx.esignRequest.findUniqueOrThrow({ where: { id: d.id } });
+            return q.status;
+          }),
+        { timeout: 20_000 },
+      )
+      .toBe('COMPLETED');
+    await rename(name);
+    // The signer's page, then the signed PDF.
+    const printed = finalize.mock.calls.map(([, input]) =>
+      input.stamps.flatMap((s) =>
+        s.kind === 'TEXT' && s.text.startsWith('Fake ') ? [s.text] : [],
+      ),
+    );
+    finalize.mockRestore();
+    expect(printed).toEqual([
+      ['Fake sender note', name],
+      ['Fake Signer', 'Fake sender note', name],
+    ]);
+  });
+
+  it("staff list and download a finished signer's clean files; nobody else does", async () => {
+    type List = { items: { id: string; fileName: string }[]; checking: number; blocked: number };
+    const { owner, staff, client } = w.a.people;
+    const d = await sentRequest(w, w.a, 'Fake letter asking for an ID', {
+      signerFields: ['ATTACHMENT'],
+    });
+    const path = `${base}/${d.id}/attachments`;
+    const list = async () => (await w.call('get', path, staff)).body as List;
+    const b = await atSign(d.id, d.signer);
+    const { fields } = (await b.call('get', '/envelope')).body as {
+      fields: { id: string; type: string }[];
+    };
+    await attachFile(w, w.a, b, fields.find((f) => f.type === 'ATTACHMENT')!.id);
+    const file = await w.inFirm(w.a.id, (tx) =>
+      tx.esignAttachment.findFirstOrThrow({ where: { requestId: d.id } }),
+    );
+    const scan = (scanStatus: 'CLEAN') =>
+      w.inFirm(w.a.id, (tx) =>
+        tx.esignAttachment.update({
+          where: { id: file.id },
+          data: { scanStatus, scannedAt: new Date() },
+        }),
+      );
+    const download = (who = staff) => w.call('get', `${path}/${file.id}/download`, who);
+
+    // Not finished: the signer may still change it. Finished, but not scanned: only counted.
+    expect(await list()).toEqual({ items: [], checking: 0, blocked: 0 });
+    await b.call('post', '/adopt', SIGNATURE);
+    expect((await b.call('post', '/finish', { values: [] })).status).toBe(200);
+    expect(await list()).toEqual({ items: [], checking: 1, blocked: 0 });
+    expect((await download()).status).toBe(404);
+
+    await scan('CLEAN');
+    const listed = await list();
+    expect([listed.checking, listed.items.map((f) => [f.id, f.fileName])]).toEqual([
+      0,
+      [[file.id, 'fake-id.pdf']],
+    ]);
+    const ok = await download();
+    expect([ok.status, (ok.body as { url: string }).url]).toEqual([
+      200,
+      expect.stringContaining(file.s3Key),
+    ]);
+    const audit = await w.inFirm(w.a.id, (tx) =>
+      tx.auditLog.findFirst({
+        where: { action: 'esign.attachment_downloaded', entityId: d.id },
+      }),
+    );
+    expect(audit?.metadata).toEqual({ userId: staff.id, attachmentId: file.id });
+
+    // Another request of the firm, another firm, and the client: none of them.
+    const other = await sentRequest(w, w.a, 'Fake other letter');
+    const wrong = await w.call('get', `${base}/${other.id}/attachments/${file.id}/download`, owner);
+    expect(wrong.status).toBe(404);
+    expect((await w.call('get', path, w.b.people.owner)).status).toBe(404);
+    expect((await download(w.b.people.owner)).status).toBe(404);
+    expect((await w.call('get', path, client)).status).toBe(403);
+    expect((await download(client)).status).toBe(403);
   });
 
   it("another firm's link or slug opens nothing", async () => {

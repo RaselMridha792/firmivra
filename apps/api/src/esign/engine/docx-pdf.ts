@@ -1,7 +1,8 @@
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
-import { checkbox, cutAtMarks, drawMark, markOf, markWidth } from './docx-marks.js';
+import { checkbox, cutAtMarks, drawMark, markOf, markWidth, symbolText } from './docx-marks.js';
+import { MAX_XML_MEMORY, plainXml, xmlMemory } from './docx-limits.js';
 import { labelIn, markNumbers } from './docx-numbering.js';
 import { EsignEngineError } from './engine.types.js';
 import { printableWith } from './pdf-finalize.js';
@@ -13,7 +14,8 @@ import { printableWith } from './pdf-finalize.js';
 // tables with their merged cells are kept; all text of a table cell is drawn, over more pages when it
 // is long. Check boxes are drawn (docx-marks.ts).
 // Images, headers, footers and notes are not drawn: docxLeavesOut says so, for the sender to see.
-// Everything runs in memory on a file of at most 10 MB, and at most 50 MB once unzipped.
+// Everything runs in memory on a file of at most 10 MB, at most 50 MB once unzipped, and with no
+// more XML than the reader can hold (docx-limits.ts); one file at a time.
 
 const DOCUMENT = 'word/document.xml';
 const STYLES = 'word/styles.xml';
@@ -25,7 +27,7 @@ const isOn = (tag: string) => !/w:val="(?:0|false|off)"/.test(tag);
 /** The paragraph style ids whose definition says "page break before". */
 export function breakBeforeStyles(stylesXml: string): Set<string> {
   const ids = new Set<string>();
-  for (const m of stylesXml.matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
+  for (const m of stylesXml.matchAll(/<w:style(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:style>/g)) {
     const id = /w:styleId="([^"]+)"/.exec(m[0])?.[1];
     const flag = /<w:pageBreakBefore\b[^>]*>/.exec(m[0]);
     if (id && flag && isOn(flag[0])) ids.add(id);
@@ -41,10 +43,13 @@ export function breakBeforeStyles(stylesXml: string): Set<string> {
 export function markPageBreaks(xml: string, styles: Set<string> = new Set()): string {
   // Each section's start type, in order: a break before section n+1 follows section n's last
   // paragraph unless section n+1 is continuous.
-  const sections = [...xml.matchAll(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)].map((m) => {
-    const type = /<w:type\b[^>]*w:val="([^"]+)"/.exec(m[0])?.[1];
-    return type ?? 'nextPage';
-  });
+  const sections = [...xml.matchAll(/<w:sectPr(?=[\s/>])(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)].map(
+    (m) => {
+      const type = /<w:type\b[^>]*w:val="([^"]+)"/.exec(m[0])?.[1];
+      return type ?? 'nextPage';
+    },
+  );
+  const lastClose = xml.lastIndexOf('</w:p>');
   let section = 0;
   let out = '';
   let at = 0;
@@ -60,8 +65,9 @@ export function markPageBreaks(xml: string, styles: Set<string> = new Set()): st
     if (/<w:sectPr\b/.test(inner)) {
       section += 1;
       const next = sections[section];
+      if (next === undefined || next === 'continuous' || end > lastClose) continue;
       const close = xml.indexOf('</w:p>', end);
-      if (close >= 0 && next !== undefined && next !== 'continuous') {
+      if (close >= 0) {
         const after = close + '</w:p>'.length;
         out += xml.slice(at, after) + `<w:p>${PAGE_BREAK_RUN}</w:p>`;
         at = after;
@@ -119,6 +125,8 @@ interface DocElement {
   indent?: { start?: string | null };
   /** A check box. */
   checked?: boolean;
+  /** A run's. */
+  font?: string | null;
   /** A table cell's. */
   colSpan?: number;
   rowSpan?: number;
@@ -141,8 +149,15 @@ const twipsToPoints = (t: string | null | undefined) => {
   return Number.isFinite(n) && n > 0 ? Math.min(n / 20, 144) : 0;
 };
 
+/** Every box and check mark typed in a symbol font, as the mark it shows. */
+function readSymbols(el: DocElement, font?: string | null): void {
+  if (el.type === 'text') el.value = symbolText(font, el.value ?? '');
+  else el.children?.forEach((c) => readSymbols(c, el.type === 'run' ? el.font : font));
+}
+
 /** The document's blocks in order: paragraphs, tables and page breaks. */
 export function blocksOf(root: DocElement): Block[] {
+  readSymbols(root);
   const blocks: Block[] = [];
   const walk = (el: DocElement) => {
     if (el.type === 'paragraph') return paragraph(el);
@@ -244,7 +259,7 @@ function rowsOf(table: DocElement): Cell[][] {
         if (left > 1) below.set(at, { span, left: left - 1 });
         column = at + span;
       };
-      for (const c of r.children ?? []) {
+      for (const c of (r.children ?? []).filter((e) => e.type === 'tableCell')) {
         for (let m = open.get(column); m; m = open.get(column)) goOn(column, m);
         const span = Math.min(Math.max(1, c.colSpan ?? 1), MAX_COLUMNS);
         const down = c.rowSpan ?? 1;
@@ -501,7 +516,9 @@ const hasText = (blocks: Block[]) =>
 
 /** A Word file's parts together, unzipped. One over it is refused before anything is read. */
 const MAX_UNZIPPED = 50 * 1024 * 1024;
-/** The Word file's parts. Throws for one that is no ZIP or unzips to more than 50 MB. */
+/** The parts the Word reader reads as XML; the others (images, fonts) are never opened. */
+const isXml = (name: string) => /\.(?:xml|rels)$/i.test(name);
+/** The Word file's parts. Throws for one that is no ZIP, or is too large to read (see above). */
 async function openDocx(bytes: Uint8Array): Promise<JSZip> {
   const zip = await JSZip.loadAsync(bytes);
   const files = Object.values(zip.files).filter((f) => !f.dir);
@@ -513,12 +530,14 @@ async function openDocx(bytes: Uint8Array): Promise<JSZip> {
   );
   if (stated.reduce((a, b) => a + b, 0) > MAX_UNZIPPED) throw tooLarge();
   let size = 0;
+  const xml = xmlMemory();
   for (const file of files)
     await new Promise<void>((resolve, reject) => {
       const part = file.nodeStream();
       part.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size <= MAX_UNZIPPED) return;
+        if (isXml(file.name)) xml.add(chunk);
+        if (size <= MAX_UNZIPPED && xml.bytes <= MAX_XML_MEMORY) return;
         part.pause();
         reject(tooLarge());
       });
@@ -528,9 +547,25 @@ async function openDocx(bytes: Uint8Array): Promise<JSZip> {
   return zip;
 }
 
+/** A part's XML as the patterns here can read it, '' when the file has none. */
+async function xmlOf(zip: JSZip, name: string): Promise<string> {
+  const xml = plainXml((await zip.file(name)?.async('string')) ?? '');
+  if (xml === null) throw new EsignEngineError('WORD_UNREADABLE');
+  return xml;
+}
+
+/**
+ * document.xml without what its pages do not show: the old settings that a tracked change to a
+ * paragraph, row or section holds, and bookmarks, which Word may put between a row's cells.
+ */
+const shownOnly = (xml: string) =>
+  xml
+    .replace(/<w:(pPr|trPr|sectPr)Change(?=[\s/>])(?:[^>]*\/>|[\s\S]*?<\/w:\1Change>)/g, '')
+    .replace(/<\/?w:bookmark(?:Start|End)\b[^>]*>/g, '');
+
 /** A row that starts after empty columns, given an empty cell over them. */
 const fillGridBefore = (xml: string) =>
-  xml.replace(/<w:trPr\b[^>]*>(?:(?!<\/w:trPr>)[\s\S])*<\/w:trPr>/g, (props) => {
+  xml.replace(/<w:trPr(?:\s[^>]*)?(?<!\/)>(?:(?!<\/w:trPr>)[\s\S])*<\/w:trPr>/g, (props) => {
     const columns = Number(/<w:gridBefore\b[^>]*w:val="(\d{1,2})"/.exec(props)?.[1] ?? 0);
     return columns
       ? `${props}<w:tc><w:tcPr><w:gridSpan w:val="${columns}"/></w:tcPr><w:p></w:p></w:tc>`
@@ -540,21 +575,33 @@ const fillGridBefore = (xml: string) =>
 /** The Word file's blocks, page breaks and list numbers marked. */
 async function blocksIn(bytes: Uint8Array): Promise<Block[]> {
   const zip = await openDocx(bytes);
-  const part = async (name: string) => (await zip.file(name)?.async('string')) ?? '';
-  const styles = await part(STYLES);
-  // A tracked change to a paragraph's settings holds the old ones, which are not shown.
-  const main = fillGridBefore(
-    (await part(DOCUMENT)).replace(/<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, ''),
-  );
+  const styles = await xmlOf(zip, STYLES);
+  const main = fillGridBefore(shownOnly(await xmlOf(zip, DOCUMENT)));
   if (main) {
-    const numbered = markNumbers(main, await part(NUMBERING), styles);
+    const numbered = markNumbers(main, await xmlOf(zip, NUMBERING), styles);
     zip.file(DOCUMENT, markPageBreaks(numbered, breakBeforeStyles(styles)));
+  }
+  // The reader gets only XML, checked and counted as it reads it (the page breaks and numbers
+  // above add some), never an image or the parts about the file that it has no use for.
+  // (Not their folders: removing one removes what is in it.)
+  const counted = xmlMemory();
+  for (const part of Object.values(zip.files)) {
+    if (part.dir) continue;
+    if (!isXml(part.name) || /^(?:customXml|docProps)\//i.test(part.name)) {
+      zip.remove(part.name);
+      continue;
+    }
+    const xml = await xmlOf(zip, part.name);
+    counted.add(Buffer.from(xml));
+    if (counted.bytes > MAX_XML_MEMORY) throw new EsignEngineError('WORD_UNREADABLE');
+    zip.file(part.name, xml);
   }
   const buffer = await zip.generateAsync({ type: 'nodebuffer' });
   let root: DocElement | undefined;
   await mammoth.convertToHtml(
     { buffer },
     {
+      convertImage: mammoth.images.imgElement(() => Promise.resolve({ src: '' })),
       transformDocument: (el: DocElement) => {
         root = el;
         return el;
@@ -571,12 +618,12 @@ async function blocksIn(bytes: Uint8Array): Promise<Block[]> {
 export async function docxLeavesOut(bytes: Uint8Array): Promise<boolean> {
   try {
     const zip = await openDocx(bytes);
-    const drawn = /<w:(?:drawing|pict|object)\b/;
-    if (drawn.test((await zip.file(DOCUMENT)?.async('string')) ?? '')) return true;
-    const filled =
-      /<w:t\b[^>]*>[^<]*[^<\s][^<]*<\/w:t>|<w:(?:drawing|pict|object|fldSimple|instrText)\b/;
-    for (const file of zip.file(/^word\/(?:header|footer|footnotes|endnotes)\d*\.xml$/))
-      if (filled.test(await file.async('string'))) return true;
+    if (/<w:(?:drawing|pict|object)\b/.test(await xmlOf(zip, DOCUMENT))) return true;
+    for (const file of zip.file(/^word\/(?:header|footer|footnotes|endnotes)\d*\.xml$/)) {
+      const xml = await xmlOf(zip, file.name);
+      if (/<w:(?:drawing|pict|object|fldSimple|instrText)\b/.test(xml)) return true;
+      for (const t of xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]+)/g)) if (t[1]?.trim()) return true;
+    }
     return false;
   } catch {
     // Its pages say it can't be read.
@@ -584,11 +631,19 @@ export async function docxLeavesOut(bytes: Uint8Array): Promise<boolean> {
   }
 }
 
+/** The file before this one: each holds its XML in memory, so they take turns. */
+let last: Promise<unknown> = Promise.resolve();
 /**
  * Converts a DOCX Word document to Letter PDF pages, one or more per Word page. People sign these
  * pages: a file that can't be read, or has no text, is refused (WORD_UNREADABLE), never blank.
  */
-export async function docxToPdf(bytes: Uint8Array): Promise<Uint8Array> {
+export function docxToPdf(bytes: Uint8Array): Promise<Uint8Array> {
+  const pages = last.then(() => convert(bytes));
+  last = pages.catch(() => undefined);
+  return pages;
+}
+
+async function convert(bytes: Uint8Array): Promise<Uint8Array> {
   const blocks = await blocksIn(bytes).catch((): Block[] => []);
   if (!hasText(blocks)) throw new EsignEngineError('WORD_UNREADABLE');
   const doc = await PDFDocument.create({ updateMetadata: false });

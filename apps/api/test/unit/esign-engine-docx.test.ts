@@ -8,6 +8,7 @@ import {
   docxToPdf,
   markPageBreaks,
 } from '../../src/esign/engine/docx-pdf.js';
+import { MAX_XML_MEMORY, plainXml, xmlMemory } from '../../src/esign/engine/docx-limits.js';
 import { compose, inspect } from '../../src/esign/engine/pdf-compose.js';
 import { DOCX, zip, type ZipEntry } from '../office-files.js';
 
@@ -83,6 +84,9 @@ async function strokes(bytes: Uint8Array): Promise<{ lines: number; boxes: numbe
   const boxes = code.match(/^h$/gm)?.length ?? 0;
   return { lines: (code.match(/^S$/gm)?.length ?? 0) - boxes, boxes };
 }
+/** Where the first page's lines and words are. */
+const strokesAt = async (bytes: Uint8Array): Promise<string[]> =>
+  (await drawing(bytes))[0]!.match(/^.*(?: [ml]| Tm)$|^<.*Tj$/gm) ?? [];
 const pages = async (bytes: Uint8Array) =>
   (await PDFDocument.load(await docxToPdf(bytes))).getPageCount();
 
@@ -263,6 +267,127 @@ describe('Word tables, lists and what is left out (FS-C04)', () => {
       await expect(docxToPdf(big)).rejects.toMatchObject({ code: 'WORD_UNREADABLE' });
       expect(await docxLeavesOut(big)).toBe(false);
     }
+  });
+
+  it('refuses a small file whose XML would take more memory than the API has', async () => {
+    const many = docx(para('Fake') + '<w:p/>'.repeat(400_000));
+    expect(many.length).toBeLessThan(1024 * 1024);
+    await expect(docxToPdf(many)).rejects.toMatchObject({ code: 'WORD_UNREADABLE' });
+    // Also in a part the document is not in, and as attributes of one tag.
+    const part = {
+      name: 'word/footnotes.xml',
+      data: `<w:footnotes ${W}>${'<w:p/>'.repeat(400_000)}</w:footnotes>`,
+    };
+    await expect(docxToPdf(docx(para('Fake'), undefined, [part]))).rejects.toMatchObject({
+      code: 'WORD_UNREADABLE',
+    });
+    const counted = xmlMemory();
+    counted.add(Buffer.from('<w:p '));
+    counted.add(Buffer.from('a="1" '.repeat(2_000_000)));
+    expect(counted.bytes).toBeGreaterThan(MAX_XML_MEMORY);
+    // A long agreement is read: 150 pages of paragraphs with their own settings.
+    const long = xmlMemory();
+    long.add(
+      Buffer.from(
+        `<w:p w:rsidR="00A1"><w:pPr><w:jc w:val="both"/></w:pPr>${'<w:r><w:rPr><w:b/></w:rPr><w:t>Fake clause words that go on for a line.</w:t></w:r>'.repeat(3)}</w:p>`.repeat(
+          4_500,
+        ),
+      ),
+    );
+    expect(long.bytes).toBeLessThan(MAX_XML_MEMORY);
+  });
+
+  it('refuses tags that do not close in order, at once', async () => {
+    const started = Date.now();
+    await expect(docxToPdf(docx('<w:trPr>'.repeat(60_000)))).rejects.toMatchObject({
+      code: 'WORD_UNREADABLE',
+    });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    // The same pattern, started by tags that close themselves, by look-alike names, in a comment
+    // or by a ">" in a value: read at once.
+    const inText = (xml: string) => docx(para('Fake words') + xml);
+    for (const xml of [
+      '<w:trPr/>'.repeat(60_000),
+      '<w:trPr a="x>"/>'.repeat(50_000),
+      '<w:trPr-x></w:trPr-x>'.repeat(50_000),
+      `<!--${'<w:trPr>'.repeat(100_000)}-->`,
+      `<w:p><w:r><w:t><![CDATA[${'<w:trPr>'.repeat(200)}]]></w:t></w:r></w:p>`,
+      '<w:pPr><w:sectPr/></w:pPr>'.repeat(30_000),
+    ])
+      expect((await drawn(inText(xml))).join(' '), xml.slice(0, 40)).toContain('Fake words');
+    expect(breakBeforeStyles('<w:style/>'.repeat(60_000)).size).toBe(0);
+    expect(Date.now() - started).toBeLessThan(25_000);
+  }, 60_000);
+
+  it('reads only well-formed XML, with what hides a tag taken out', () => {
+    expect(
+      plainXml(
+        '<?xml version="1.0"?><!-- <b> --><a b="x>y"/><a c=\'"\' ><b/></a ><![CDATA[<c>&]]>',
+      ),
+    ).toBe('<a b="x&gt;y"/><a c=\'"\'><b/></a>&lt;c>&amp;');
+    for (const bad of [
+      ...['<a>', '</a>', '<a><b></a></b>', '<a b="', '<!-- ', '<a', '<a b="<"/>', '</a/>', '< a/>'],
+      // An attribute the reader would keep without its being counted.
+      ...['<a b/>', '<a b=1/>', '<a b="1"c="2"/>', '<!DOCTYPE a><a/>'],
+    ])
+      expect(plainXml(bad), bad).toBeNull();
+  });
+
+  it('refuses attributes with no value, which the reader would keep uncounted', async () => {
+    const names = Array.from({ length: 50_000 }, (_, i) => `a${i}`).join(' ');
+    for (const part of ['word/document.xml', 'word/footnotes.xml']) {
+      const file = docx(
+        part === 'word/document.xml' ? `<w:p ${names}/>${para('Fake')}` : para('Fake'),
+        undefined,
+        [
+          ...(part === 'word/document.xml'
+            ? []
+            : [{ name: part, data: `<w:footnotes ${W} ${names}/>` }]),
+        ],
+      );
+      await expect(docxToPdf(file), part).rejects.toMatchObject({ code: 'WORD_UNREADABLE' });
+    }
+    // A part about the file that the reader never opens does not stop it.
+    const odd = { name: 'customXml/item1.xml', data: '<a b=1>' };
+    expect(await drawn(docx(para('Fake'), undefined, [odd]))).toEqual(['Fake']);
+  });
+
+  it('keeps a row’s columns when a bookmark or a tracked row setting is in it', async () => {
+    const cell = (text: string) => `<w:tc>${para(text)}</w:tc>`;
+    const mark =
+      '<w:bookmarkStart w:id="1" w:name="OLE_LINK1" w:colFirst="0" w:colLast="0"/><w:bookmarkEnd w:id="1"/>';
+    const head = `<w:tr>${cell('Service')}${cell('Fee')}${cell('Due')}</w:tr>`;
+    const tableOf = async (row: string) =>
+      strokesAt(docx(`<w:tbl>${head}<w:tr>${row}</w:tr></w:tbl>`));
+    const plainRow = await tableOf(cell('Tax return') + cell('$500') + cell('Apr 15'));
+    expect(await tableOf(mark + cell('Tax return') + cell('$500') + cell('Apr 15'))).toEqual(
+      plainRow,
+    );
+    const before = '<w:gridBefore w:val="1"/>';
+    const after = cell('$500') + cell('Apr 15');
+    expect(
+      await tableOf(
+        `<w:trPr>${before}<w:trPrChange w:id="2" w:author="Fake"><w:trPr>${before}</w:trPr></w:trPrChange></w:trPr>${after}`,
+      ),
+    ).toEqual(await tableOf(`<w:trPr>${before}</w:trPr>${after}`));
+  });
+
+  it('draws a box typed in a symbol font as a box, and leaves its other letters', async () => {
+    const typed = (font: string, text: string) =>
+      `<w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}"/></w:rPr><w:t>${text}</w:t></w:r>`;
+    const line = (font: string, ...marks: string[]) =>
+      docx(
+        `<w:p>${typed(font, marks[0]!)}<w:r><w:t xml:space="preserve"> Joint </w:t></w:r>${typed(font, marks[1]!)}<w:r><w:t xml:space="preserve"> Single</w:t></w:r></w:p>`,
+      );
+    for (const marks of [
+      ['\u00FE', 'o'],
+      ['\uF0FE', '\uF06F'],
+    ]) {
+      expect(await drawn(line('Wingdings', ...marks))).toEqual(['Joint Single']);
+      // Two boxes, one with a tick of two lines.
+      expect(await strokes(line('Wingdings', ...marks))).toEqual({ lines: 2, boxes: 2 });
+    }
+    expect(await drawn(line('Arial', 'o', 'p'))).toEqual(['o Joint p Single']);
   });
 
   const level = (i: number, fmt: string, text: string, more = '') =>

@@ -60,6 +60,7 @@ import { mockUploadTicket } from './upload-ticket';
  * - emailCode: the email code step (the code is 123456; 5 wrong tries lock it), consent, then sign.
  * - accessCode: an access code (MOCK1234) instead of the email code.
  * - autoPage: no placed fields, so they sign on the added signature page.
+ * - choices: a signature, the time they sign and one choice of two (radio buttons).
  * - waiting: someone signs first (WAITING). DONE comes after `finish`.
  * - inPerson: the link `inPerson.start` gives (signing on the staff member's device): it starts
  *   at the consent step, with no email code.
@@ -79,6 +80,7 @@ export const MOCK_SIGNING_TOKENS = {
   emailCode: 'mock-email-code0000000000000000000000000000',
   accessCode: 'mock-access-code000000000000000000000000000',
   autoPage: 'mock-auto-page00000000000000000000000000000',
+  choices: 'mock-choices0000000000000000000000000000000',
   waiting: 'mock-waiting0000000000000000000000000000000',
   inPerson: 'mock-in-person00000000000000000000000000000',
   used: 'mock-used0000000000000000000000000000000000',
@@ -122,6 +124,7 @@ const FIRST_STEP: Record<Scenario, SignerStep> = {
   emailCode: 'VERIFY_EMAIL',
   accessCode: 'VERIFY_ACCESS_CODE',
   autoPage: 'VERIFY_EMAIL',
+  choices: 'VERIFY_EMAIL',
   waiting: 'WAITING',
   inPerson: 'CONSENT',
   used: 'DONE',
@@ -130,7 +133,7 @@ const FIRST_STEP: Record<Scenario, SignerStep> = {
   portal: 'CONSENT',
 };
 
-const signerFields = (): SignerField[] => {
+const signerFields = (scenario: Scenario): SignerField[] => {
   const f = (
     n: number,
     type: SignerField['type'],
@@ -153,6 +156,15 @@ const signerFields = (): SignerField[] => {
     attachmentName: null,
     ...extra,
   });
+  if (scenario === 'choices') {
+    const status = { groupKey: 'filing-status', w: 0.04, h: 0.03 };
+    return [
+      f(8, 'RADIO', 1, 0.3, { ...status, options: ['Single'] }),
+      f(9, 'RADIO', 1, 0.4, { ...status, options: ['Married'] }),
+      f(10, 'SIGNATURE', 1, 0.7),
+      f(11, 'TIMESTAMP', 1, 0.8),
+    ];
+  }
   return [
     // FS-N07: job title, the acknowledgment checkbox and initials have their own rows, far
     // enough apart that a neighbouring box never covers another on a phone or a desktop.
@@ -184,7 +196,7 @@ function newSession(scenario: Scenario): Session {
     tries: 0,
     codeSentAt: null,
     adopted: null,
-    fields: scenario === 'autoPage' ? [] : signerFields(),
+    fields: scenario === 'autoPage' ? [] : signerFields(scenario),
     attachments: new Map(),
   };
 }
@@ -335,7 +347,8 @@ export function createSigningMock(firmSlug: string): SigningClient {
     finish: async (body) => {
       const { values } = parseInput(SignerFinishBody, body);
       const s = await at('SIGN');
-      const mine = new Set(s.fields.map((f) => f.id));
+      const stamped = ['SIGNATURE', 'INITIALS', 'DATE_SIGNED', 'TIMESTAMP', 'ATTACHMENT'];
+      const mine = new Set(s.fields.filter((f) => !stamped.includes(f.type)).map((f) => f.id));
       if (values.some((v) => !mine.has(v.fieldId))) {
         throw fail(400, 'VALIDATION_FAILED', 'Unknown field');
       }
@@ -345,8 +358,13 @@ export function createSigningMock(firmSlug: string): SigningClient {
       }
       const given = new Map(values.map((v) => [v.fieldId, v.value.trim()]));
       const missing = s.fields.some((f) => {
-        if (!f.required || ['SIGNATURE', 'INITIALS', 'DATE_SIGNED'].includes(f.type)) return false;
+        if (!f.required) return false;
         if (f.type === 'ATTACHMENT') return !s.attachments.has(f.id);
+        if (stamped.includes(f.type)) return false;
+        if (f.type === 'RADIO') {
+          const group = s.fields.filter((o) => o.groupKey === f.groupKey);
+          return !group.some((o) => given.get(o.id) === 'true');
+        }
         const v = given.get(f.id) ?? f.value ?? '';
         return f.type === 'CHECKBOX' ? v !== 'true' : v === '';
       });

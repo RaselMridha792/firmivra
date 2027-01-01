@@ -80,6 +80,7 @@ export function readiness(input: ReadinessInput): EsignReadiness {
   }
   for (const field of input.fields) {
     if (field.imageMissing) problems.push(problem('IMAGE_MISSING', { fieldId: field.id }));
+    if (field.valueMissing) problems.push(problem('VALUE_MISSING', { fieldId: field.id }));
   }
   // FS-N07: flag fields that cannot be used before send: off the packet, past a page edge,
   // or covering another field. Fractions are of the page as the viewer sees it.

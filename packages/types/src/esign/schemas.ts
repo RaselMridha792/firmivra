@@ -324,7 +324,10 @@ export const EsignField = z.object({
   options: z.array(z.string()),
   /** The radio fields that form one group share this key. */
   groupKey: z.string().nullable(),
-  /** A sender-filled field's typed value; null for signer fields and merge fields. */
+  /**
+   * A sender-filled field's typed value, or a merge field's value as it was sent (null until
+   * then); null for signer fields.
+   */
   value: z.string().nullable(),
   /** True once the signer filled it in. */
   filled: z.boolean(),
@@ -806,6 +809,8 @@ export const EsignReadinessCode = z.enum([
   'FIELD_OFF_PAGE',
   /** FS-N07: a Preparer image field has no picture. */
   'IMAGE_MISSING',
+  /** A field the sender fills has no value (a template can leave the typed text out). */
+  'VALUE_MISSING',
 ]);
 export type EsignReadinessCode = z.infer<typeof EsignReadinessCode>;
 
@@ -830,6 +835,7 @@ export const ESIGN_READINESS_TEXT = {
   FIELD_CLIPPED: 'A field runs past the edge of the page. Move it inside the page.',
   FIELD_OFF_PAGE: 'A field is on a page that is no longer in the packet.',
   IMAGE_MISSING: 'Choose the picture for a Preparer image field.',
+  VALUE_MISSING: 'A field your firm fills in is empty.',
 } as const satisfies Record<EsignReadinessCode, string>;
 
 export const EsignReadiness = z.object({

@@ -12,10 +12,11 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
  * FS-014 / FS-N10 (lead's Dec 20 and Dec 27 answers on #71): each recipient's delivery from the
  * records Firm Sign already keeps: the email outbox (esign_emails: what each email was for,
  * QUEUED, SENT or FAILED, attempts) and the request's events: the first DELIVERED or AUTH_PASSED
- * (their link was opened and got them in), the first VIEWED (they saw the document) and the first
+ * (their link was opened and got them in), their viewed time (they saw the document) and the first
  * EMAIL_OPENED (an email's open pixel loaded; only while Read receipts is On, never counted as a
- * view). Firm Sign sends no text messages, so there is no SMS channel to show. Readable by
- * whoever may read the request; never an address, a link, a token or an error's text.
+ * view); after a correction only what came later counts. Firm Sign sends no text messages, so
+ * there is no SMS channel to show. Readable by whoever may read the request; never an address, a
+ * link, a token or an error's text.
  */
 @Injectable()
 export class EsignDeliveryService {
@@ -32,7 +33,10 @@ export class EsignDeliveryService {
       this.opens.enabled(businessId),
       db.esignRecipient.findMany({
         where: { requestId: id },
-        select: { id: true, name: true, delivery: true, status: true, kind: true },
+        select: {
+          ...{ id: true, name: true, delivery: true, status: true, kind: true },
+          viewedAt: true,
+        },
         orderBy: [{ routingOrder: 'asc' }, { id: 'asc' }],
       }),
       db.esignEmail.findMany({
@@ -42,15 +46,22 @@ export class EsignDeliveryService {
       db.esignEvent.findMany({
         where: {
           requestId: id,
-          type: { in: ['DELIVERED', 'AUTH_PASSED', 'VIEWED', 'EMAIL_OPENED'] },
+          type: { in: ['DELIVERED', 'AUTH_PASSED', 'EMAIL_OPENED', 'CORRECTED'] },
           recipientId: { not: null },
         },
         orderBy: { createdAt: 'asc' },
         select: { type: true, recipientId: true, createdAt: true },
       }),
     ]);
-    const first = (recipientId: string, ...types: string[]) =>
-      events.find((e) => e.recipientId === recipientId && types.includes(e.type))?.createdAt;
+    const first = (r: { id: string; viewedAt: Date | null }, ...types: string[]) => {
+      const mine = events.filter((e) => e.recipientId === r.id);
+      // Since the last correction that started them over, which clears when they viewed it: one
+      // that changed only the phone number keeps what they did.
+      const startedOver = mine.findLastIndex(
+        (e) => e.type === 'CORRECTED' && !(r.viewedAt && r.viewedAt <= e.createdAt),
+      );
+      return mine.slice(startedOver + 1).find((e) => types.includes(e.type))?.createdAt;
+    };
     // An approver reaching the request only to decide may look, never act.
     const mayAct = !reached.approverOnly && actor.role !== 'VIEWER';
     const open = isOpen(reached.record.status);
@@ -70,9 +81,9 @@ export class EsignDeliveryService {
             createdAt: e.createdAt.toISOString(),
             sentAt: iso(e.sentAt),
           })),
-          emailOpenedAt: iso(first(r.id, 'EMAIL_OPENED')),
-          openedAt: iso(first(r.id, 'DELIVERED', 'AUTH_PASSED')),
-          viewedAt: iso(first(r.id, 'VIEWED')),
+          emailOpenedAt: iso(first(r, 'EMAIL_OPENED')),
+          openedAt: iso(first(r, 'DELIVERED', 'AUTH_PASSED')),
+          viewedAt: iso(r.viewedAt),
           canRetry:
             mayAct &&
             open &&

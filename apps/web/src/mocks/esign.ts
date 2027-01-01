@@ -5,6 +5,8 @@ import {
   CreateEsignUploadBody,
   type EsignAction,
   type EsignAccessRole,
+  type EsignAttachment,
+  EsignAttachmentId,
   type EsignAuthMethod,
   type EsignClient,
   EsignContentType,
@@ -164,6 +166,8 @@ interface Seed {
   inPerson?: boolean;
   /** A member who approves the request (an APPROVER recipient), not yet decided. */
   approver?: MemberRef;
+  /** The first signer is asked for a file: the field's label. */
+  attachment?: string;
 }
 
 /** The SENT request whose first signer, Taylor Sample, signs in person (`inPerson.start`). */
@@ -227,6 +231,10 @@ function seeded(n: number, s: Seed): { detail: EsignRequestDetail; events: Esign
   ]);
   for (const f of fields)
     f.filled = recipients.find((r) => r.id === f.recipientId)?.status === 'SIGNED';
+  if (s.attachment) {
+    const at = field(id('4', n * 100 + 50), recipients[0]!.id, 'ATTACHMENT', 1, 0.12, 0.7);
+    fields.push({ ...at, label: s.attachment, filled: recipients[0]!.status === 'SIGNED' });
+  }
   if (s.approver) {
     const member = STAFF.find((m) => m.userId === s.approver!.userId);
     recipients.push({
@@ -468,6 +476,7 @@ function buildFixtures(): { details: EsignRequestDetail[]; events: Map<string, E
       sender: mockMe,
       signers: ['Alex Brown', 'Jordan Brown'],
       signed: 1,
+      attachment: 'Photo ID',
       createdAt: oct(4, 10),
       sentAt: oct(4),
       lastActivityAt: oct(6, 14),
@@ -629,6 +638,25 @@ const MERGE_ROW = (r: EsignRequestDetail): Record<EsignMergeKey, string | null> 
     CURRENT_DATE: new Date().toLocaleDateString('en-US', { dateStyle: 'long' }),
   };
 };
+
+/** The sample file of each ATTACHMENT field whose signer has finished (its id is the field's). */
+const signerFiles = (r: EsignRequestDetail): EsignAttachment[] =>
+  r.fields.flatMap((f) => {
+    const x = r.recipients.find((k) => k.id === f.recipientId);
+    if (f.type !== 'ATTACHMENT' || x?.status !== 'SIGNED') return [];
+    return [
+      {
+        id: f.id,
+        recipientId: x.id,
+        recipientName: x.name,
+        fieldLabel: f.label,
+        fileName: 'Sample photo ID.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 1209,
+        createdAt: x.signedAt ?? r.lastActivityAt,
+      },
+    ];
+  });
 
 /** An in-memory `api.esign`. `enabled: false` shows Firm Sign turned off (403 MODULE_OFF). */
 export function createEsignMock(
@@ -872,7 +900,7 @@ export function createEsignMock(
     }
     const values = MERGE_ROW(r);
     for (const f of r.fields) {
-      if (f.mergeKey && values[f.mergeKey] === null)
+      if (f.mergeKey && !values[f.mergeKey]?.trim())
         add('MERGE_MISSING', { fieldId: f.id, mergeKey: f.mergeKey });
     }
     if (r.reminders.max > 0 && r.reminders.firstAfterDays >= r.expiryDays)
@@ -881,6 +909,8 @@ export function createEsignMock(
       add('APPROVER_MISSING');
     for (const f of r.fields)
       if (f.type === 'PREPARER_IMAGE' && !f.value) add('IMAGE_MISSING', { fieldId: f.id });
+      else if (f.recipientId === null && !f.mergeKey && !f.value?.trim())
+        add('VALUE_MISSING', { fieldId: f.id });
     if (!esignConsent()) add('NO_CONSENT');
     return { ready: problems.length === 0, problems, autoSignaturePage: r.fields.length === 0 };
   };
@@ -920,6 +950,7 @@ export function createEsignMock(
         ...copy(f),
         id: newId('4'),
         recipientId: f.recipientId === null ? null : recipientIds.get(f.recipientId)!,
+        value: f.mergeKey ? null : f.value,
         filled: false,
       })),
       replacesRequestId: old.id,
@@ -1352,7 +1383,7 @@ export function createEsignMock(
       const r = find(requestId);
       const values = MERGE_ROW(r);
       const missing = [...new Set(r.fields.map((f) => f.mergeKey))].filter(
-        (k): k is EsignMergeKey => k !== null && values[k] === null,
+        (k): k is EsignMergeKey => k !== null && !values[k]?.trim(),
       );
       return { values, missing };
     },
@@ -1368,6 +1399,9 @@ export function createEsignMock(
         throw fail(409, 'CONSENT_NOT_PUBLISHED', 'Publish your consent text in Signing Settings.');
       if (!readiness(r).ready) throw fail(409, 'NOT_READY', 'The request is not ready to send');
       const now = Date.now();
+      // The request keeps the merge values it was sent with.
+      const values = MERGE_ROW(r);
+      for (const f of r.fields) if (f.mergeKey) f.value = values[f.mergeKey];
       const signers = r.recipients.filter((x) => x.kind === 'SIGNER');
       const first = Math.min(...signers.map((x) => x.routingOrder));
       for (const x of signers) {
@@ -1453,6 +1487,11 @@ export function createEsignMock(
       if (!x) throw notFound();
       if (DONE.includes(x.status)) throw fail(409, 'RECIPIENT_DONE', 'This recipient has finished');
       if (x.link.type !== 'EXTERNAL') throw invalidState();
+      if ((input.name ?? x.name) !== x.name || (input.email ?? x.email) !== x.email) {
+        // Another person: they start from the beginning.
+        x.viewedAt = null;
+        if (TURN.includes(x.status)) x.status = 'SENT';
+      }
       if (input.name !== undefined) x.name = input.name;
       if (input.email !== undefined) x.email = input.email;
       if (input.phone !== undefined) x.phone = input.phone;
@@ -1494,6 +1533,17 @@ export function createEsignMock(
       await on();
       const r = find(requestId);
       return { items: copy(esignStore().events.get(r.id) ?? []) };
+    },
+    attachments: async (requestId) => {
+      await on();
+      const r = find(requestId);
+      return { items: signerFiles(r), checking: 0, blocked: 0 };
+    },
+    downloadAttachment: async (requestId, attachmentId) => {
+      await on();
+      const file = parseInput(EsignAttachmentId, attachmentId);
+      if (!signerFiles(find(requestId)).some((f) => f.id === file)) throw notFound();
+      return { url: SAMPLE_PDF_URL, expiresAt: iso(Date.now() + 5 * 60 * 1000) };
     },
     // FS-014: each recipient's delivery. Reached only as its approver, or as a Viewer: look, never act.
     delivery: async (requestId) => {
@@ -1583,6 +1633,8 @@ const VIEWER_CALLS = [
   'wordCheck',
   'download',
   'events',
+  'attachments',
+  'downloadAttachment',
   'delivery',
   'settings.get',
   'settings.consentVersions',

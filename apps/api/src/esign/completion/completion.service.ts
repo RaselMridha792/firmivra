@@ -43,6 +43,10 @@ const quietly = (work: () => Promise<unknown>) =>
     .then(work)
     .catch(() => undefined);
 const failure = (name: string) => Object.assign(new Error(name), { name });
+/** How the signer was checked when they signed (their SIGNED event), else the method chosen. */
+const checkOf = (r: EsignRecipientRecord, events: readonly EsignEventRecord[]) =>
+  events.filter((e) => e.type === 'SIGNED' && e.recipient?.id === r.id).at(-1)?.authMethod ??
+  r.authMethod;
 const pdfName = (title: string, what: string) =>
   `${title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ').trim() || 'Signed document'} - ${what}.pdf`;
 type Notice = { r: EsignRecipientRecord; link: { copyLink: string } | { portalLink: string } };
@@ -143,7 +147,7 @@ export class EsignCompletionService {
           request: { id, title: q.title, firmName: firm.name, sentAt: q.sentAt!, completedAt },
           signers: signers.map((r) => ({
             ...{ name: r.name, email: r.email, role: r.roleLabel ?? r.role },
-            ...{ authMethod: r.authMethod, consentVersion: consent.get(r.id) ?? null },
+            ...{ authMethod: checkOf(r, events), consentVersion: consent.get(r.id) ?? null },
             ...{ viewedAt: r.viewedAt, signedAt: r.signedAt, ip: null, userAgent: null },
           })),
           events: [...events, event].map((e) => ({

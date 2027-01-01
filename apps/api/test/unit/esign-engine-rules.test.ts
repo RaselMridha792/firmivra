@@ -134,6 +134,17 @@ describe('readiness', () => {
     ]);
   });
 
+  it('flags a sender field left empty', () => {
+    const empty = {
+      ...{ id: randomUUID(), recipientId: null, type: 'TEXT' as const },
+      ...{ required: false, mergeKey: null, valueMissing: true },
+    };
+    const result = readiness(base({ fields: [empty, { ...empty, valueMissing: false }] }));
+    expect(result.problems.filter((p) => p.code === 'VALUE_MISSING').map((p) => p.fieldId)).toEqual(
+      [empty.id],
+    );
+  });
+
   it('flags reminders that run past expiry', () => {
     expect(codes(base({ expiryDays: 9 }))).toEqual(['REMINDER_AFTER_EXPIRY']);
     expect(codes(base({ expiryDays: 10 }))).toEqual([]);

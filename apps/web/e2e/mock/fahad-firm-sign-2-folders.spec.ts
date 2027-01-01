@@ -108,6 +108,9 @@ test('FS-R35: a draft goes into a Drafts folder, the list filters by it, and it 
   await expect(table.getByRole('row').nth(1)).toContainText(title);
 
   // Other statuses show no folders: only drafts and signed files are filed.
+  // A draft waiting for approval has the same folders.
+  await page.getByLabel('Status').selectOption({ value: 'NEEDS_APPROVAL' });
+  await expect(page.getByTestId('folder-bar-DRAFT')).toBeVisible();
   await page.getByLabel('Status').selectOption({ label: 'Completed' });
   await expect(page.getByTestId('folder-bar-SIGNED')).toBeVisible();
   await page.getByLabel('Status').selectOption({ value: '' });

@@ -132,7 +132,11 @@ const listKeyOf = (f: RequestsFilters, quick: EsignQuickFilter | undefined) =>
   ]);
 
 /** FS-R35: the folder kind a status filter shows, if any. */
-const FOLDER_KIND = { DRAFT: 'DRAFT', COMPLETED: 'SIGNED' } as const;
+const FOLDER_KIND: Partial<Record<EsignRequestStatus, 'DRAFT' | 'SIGNED'>> = {
+  DRAFT: 'DRAFT',
+  NEEDS_APPROVAL: 'DRAFT',
+  COMPLETED: 'SIGNED',
+};
 
 interface RequestsTableProps {
   /** Rows per page: 5 on the dashboard, more on All requests. */
@@ -251,11 +255,9 @@ export function RequestsTable({
     }, 300);
     return () => clearTimeout(timer);
   }, [q, appliedQ]);
-  // FS-R35: All requests filtered to Draft or Completed shows that kind's folders.
+  // FS-R35: All requests filtered to Draft, Needs approval or Completed shows that kind's folders.
   const folderKind =
-    detailed && !quickFilter && (filters.status === 'DRAFT' || filters.status === 'COMPLETED')
-      ? FOLDER_KIND[filters.status]
-      : null;
+    (detailed && !quickFilter && filters.status && FOLDER_KIND[filters.status]) || null;
   const folder = folderKind ? (filters.folder ?? '') : '';
   const query: ListEsignRequestsQuery = {
     limit,

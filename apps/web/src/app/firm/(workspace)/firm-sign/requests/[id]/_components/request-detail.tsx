@@ -2,6 +2,7 @@
 
 import {
   ESIGN_ERRORS,
+  ESIGN_OPEN_STATUSES,
   type EsignAccessRole,
   type EsignDownloadFile,
   type EsignRequestDetail,
@@ -28,12 +29,22 @@ import { RequestActions } from './request-actions';
 import { Delivery } from './delivery';
 import { Recipients } from './recipients';
 import { SaveAsTemplate } from './save-as-template';
+import { SignerFiles } from './signer-files';
 import { Timeline, useEvents } from './timeline';
 
 /** One signature request (/firm-sign/requests/{id}): where it is, who signed, and what happened. */
 export function RequestDetail({ id }: { id: string }) {
   return <EsignGate>{(role) => <Detail id={id} role={role} />}</EsignGate>;
 }
+
+/** Whether a signer who is asked for a file can still add one. */
+const mayAddFiles = (r: EsignRequestDetail) =>
+  ESIGN_OPEN_STATUSES.some((s) => s === r.status) &&
+  r.recipients.some(
+    (x) =>
+      x.status !== 'SIGNED' &&
+      r.fields.some((f) => f.type === 'ATTACHMENT' && f.recipientId === x.id),
+  );
 
 function Detail({ id, role }: { id: string; role: EsignAccessRole | null }) {
   const request = useApiQuery(['esign', 'requests', id], () => api.esign.get(id));
@@ -72,6 +83,9 @@ function Detail({ id, role }: { id: string; role: EsignAccessRole | null }) {
                 {/* FS-014: once it went out, how each recipient's emails went. */}
                 {r.sentAt && <Delivery id={id} />}
                 {r.allowedActions.includes('DOWNLOAD') && <Downloads r={r} />}
+                {r.sentAt && r.fields.some((f) => f.type === 'ATTACHMENT') && (
+                  <SignerFiles id={id} waiting={mayAddFiles(r)} save={save} />
+                )}
                 {r.internalNote && (
                   <Card>
                     <h2 className="mb-2 font-display text-2xl text-heading">Internal note</h2>

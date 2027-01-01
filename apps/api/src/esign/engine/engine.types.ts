@@ -229,6 +229,8 @@ export interface SignerSession {
   accessCodePassed: boolean;
   /** The consent version the signer accepted (pinned on the recipient); null until then. */
   consentVersionId: string | null;
+  /** Started from the Signature center: the portal sign-in was the check, not a code. */
+  via?: 'PORTAL' | undefined;
 }
 
 export interface SignerCookieOptions {
@@ -288,6 +290,8 @@ export interface ReadinessInput {
     Partial<Pick<EsignField, 'pageIndex' | 'x' | 'y' | 'w' | 'h'>> & {
       /** FS-N07: a Preparer image with no picture chosen. */
       imageMissing?: boolean;
+      /** A field the sender fills, with neither a value nor a merge field. */
+      valueMissing?: boolean;
     })[];
   /** FS-N07: each page of the packet in order, with its displayed width and height. Optional
    * for callers that only check recipients; without it geometry problems are skipped. */

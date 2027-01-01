@@ -13,6 +13,7 @@ import {
   RenameEsignFolderBody,
 } from './folders.js';
 import { EsignDeliveryReport } from './delivery.js';
+import { EsignAttachmentId, EsignAttachmentList } from './attachments.js';
 import {
   ConfirmEsignUploadBody,
   EsignCorrectRecipientBody,
@@ -264,6 +265,15 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
     /** FS-014: each recipient's delivery, from the email outbox and the request's events (staff). */
     delivery: async (id: string): Promise<EsignDeliveryReport> =>
       request(EsignDeliveryReport, `${one(id)}/delivery`),
+    /** The files signers added, once they finished and the files passed the virus scan (staff). */
+    attachments: async (id: string): Promise<EsignAttachmentList> =>
+      request(EsignAttachmentList, `${one(id)}/attachments`),
+    /** A 5-minute download link to one of them. */
+    downloadAttachment: async (id: string, attachmentId: string): Promise<DownloadLink> =>
+      request(
+        DownloadLink,
+        `${one(id)}/attachments/${parseInput(EsignAttachmentId, attachmentId)}/download`,
+      ),
 
     /** A new template, PRIVATE unless asked (see SaveEsignTemplateBody). 409 TEMPLATE_HAS_CLIENT_FILES. */
     saveAsTemplate: async (id: string, body: SaveEsignTemplateBody): Promise<EsignTemplateDetail> =>

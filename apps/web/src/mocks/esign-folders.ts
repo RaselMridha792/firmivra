@@ -62,6 +62,7 @@ export interface EsignFoldersContext {
 const notFound = () => fail(404, 'NOT_FOUND', 'Not found');
 const REQUEST_KIND: Partial<Record<EsignRequestDetail['status'], EsignFolderKind>> = {
   DRAFT: 'DRAFT',
+  NEEDS_APPROVAL: 'DRAFT',
   COMPLETED: 'SIGNED',
 };
 

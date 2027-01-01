@@ -54,12 +54,26 @@ const SYMBOLS: Record<string, string> = {
   'Wingdings 2:50': '✓',
   'Wingdings 2:4F': '✗',
 };
+const symbol = (font: string | undefined, code: number) =>
+  SYMBOLS[`${font}:${code.toString(16).toUpperCase().padStart(2, '0')}`];
+/** Text typed in a symbol font, its boxes and check marks as the marks they show in Word. */
+export const symbolText = (font: string | null | undefined, text: string): string =>
+  font?.startsWith('Wingdings')
+    ? [...text]
+        .map((c) => {
+          const code = c.charCodeAt(0);
+          // Word writes them as the font's own code, or 0xF000 above it.
+          const own = code >= 0xf000 && code <= 0xf0ff ? code - 0xf000 : code;
+          return symbol(font, own) ?? c;
+        })
+        .join('')
+    : text;
 /** The mark a list's bullet is (`level`: its w:lvl), or null for an ordinary bullet. */
 export function bulletMark(level: string, text: string): string | null {
   if (MARKS.has(text)) return text;
   const font = /<w:rFonts\b[^>]*\bw:(?:ascii|hAnsi)="([^"]+)"/.exec(level)?.[1];
   const code = text.length === 1 ? text.charCodeAt(0) & 0xff : 0;
-  return SYMBOLS[`${font}:${code.toString(16).toUpperCase().padStart(2, '0')}`] ?? null;
+  return symbol(font, code) ?? null;
 }
 
 const INK = rgb(0.1, 0.1, 0.1);

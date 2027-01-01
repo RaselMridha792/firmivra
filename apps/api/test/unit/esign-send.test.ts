@@ -298,6 +298,47 @@ describe('sending a request', () => {
   });
 });
 
+describe('merge values', () => {
+  const sender = (extra: Partial<EsignField>): EsignField => ({
+    ...sign(''),
+    ...{ recipientId: null, type: 'TEXT', required: false },
+    ...extra,
+  });
+  const seedFields = (id: string, ...fields: EsignField[]) =>
+    w.repo.seed(w.a, id, (row) => row.parts.fields.push(...fields));
+  const sentValue = async (id: string, fieldId: string) =>
+    (await w.repo.parts(w.a, id)).fields.find((f) => f.id === fieldId)?.value;
+
+  it('writes each one into its field when the request is sent, never before', async () => {
+    const { id } = await readyDraft();
+    const [firm, typed] = [sender({ mergeKey: 'FIRM_NAME' }), sender({ value: 'Fake note' })];
+    seedFields(id, firm, typed);
+    expect(await sentValue(id, firm.id)).toBeNull();
+    const detail = await svc.send(w.a, owner, id);
+    const name = (await w.directory.firm(w.a)).name;
+    expect(await sentValue(id, firm.id)).toBe(name);
+    expect(await sentValue(id, typed.id)).toBe('Fake note');
+    expect(detail.fields.find((f) => f.id === firm.id)?.value).toBe(name);
+  });
+
+  it('refuses a merge value or a typed value that is blank, and writes nothing', async () => {
+    for (const [extra, problem] of [
+      [{ mergeKey: 'SPOUSE_NAME' as const }, 'MERGE_MISSING'],
+      [{ value: null }, 'VALUE_MISSING'],
+      [{ value: '  ' }, 'VALUE_MISSING'],
+    ] as const) {
+      const { id } = await readyDraft();
+      const field = sender(extra);
+      seedFields(id, field);
+      const [status, code, details] = await refused(svc.send(w.a, owner, id));
+      expect([status, code]).toEqual([409, 'NOT_READY']);
+      expect((details as { code: string }[]).map((p) => p.code)).toEqual([problem]);
+      expect((await w.repo.findRequest(w.a, id))?.status).toBe('DRAFT');
+    }
+    expect(notify.sent).toEqual([]);
+  });
+});
+
 describe('refusing to send', () => {
   it('answers 409 NOT_READY with the problems, and writes nothing', async () => {
     const { id } = await readyDraft();

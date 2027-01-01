@@ -83,7 +83,11 @@ export function FieldPanel(props: FieldPanelProps) {
             <Radio
               key={o.id}
               name={`radio-${f.groupKey ?? f.id}`}
-              label={o.label || `Option ${i + 1}`}
+              // Options made with Duplicate share a label: the choice tells them apart.
+              label={
+                [...new Set([o.label, o.options[0]])].filter(Boolean).join(': ') ||
+                `Option ${i + 1}`
+              }
               checked={filled.values[o.id] === 'true'}
               onChange={() => props.onRadio(o.id)}
             />

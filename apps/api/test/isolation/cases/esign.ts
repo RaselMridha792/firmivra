@@ -190,6 +190,44 @@ export const records: CaseModule['records'] = {
   },
   esignSentRecipient: partOf('esignSent', 'esignSentRecipient', true),
   esignSentExternal: partOf('esignSent', 'esignSentExternal'),
+  /** A request client X signed, with the CLEAN file they added. */
+  esignSigned: {
+    clientPrivate: true,
+    async create(ctx) {
+      const { tx, businessId } = ctx;
+      const d = await draft(ctx, 'esignSigned');
+      const mine = { businessId, requestId: d.id, recipientId: d.signer };
+      const field = await tx.esignField.create({
+        data: {
+          ...{ ...mine, position: 1, type: 'ATTACHMENT', pageIndex: 0, ...BOX, required: true },
+        },
+      });
+      const sentAt = new Date();
+      await tx.esignRequest.update({
+        where: { id: d.id },
+        data: {
+          ...{ status: 'SENT', sentAt, originalSha256: sha256(d.file) },
+          expiresAt: new Date(+sentAt + SETTINGS.expiryDays * 86_400_000),
+        },
+      });
+      const id = randomUUID();
+      await tx.esignAttachment.create({
+        data: {
+          ...{ ...mine, id, fieldId: field.id, fileName: 'fake-id.pdf' },
+          ...{ contentType: 'application/pdf', sizeBytes: d.file.byteLength },
+          s3Key: esignStore.keyFor(businessId, d.id, `attachments/${id}`),
+          ...{ sha256: sha256(d.file), scanStatus: 'CLEAN', scannedAt: sentAt },
+        },
+      });
+      await tx.esignRecipient.update({
+        where: { id: d.signer },
+        data: { status: 'SIGNED', sentAt, signedAt: sentAt },
+      });
+      ctx.set('esignSignedFile', id);
+      return d.id;
+    },
+  },
+  esignSignedFile: partOf('esignSigned', 'esignSignedFile', true),
   /** A DRAFT a Staff member made with the Owner as its approver, not yet submitted. */
   esignToApprove: {
     async create(ctx) {
@@ -418,6 +456,11 @@ export const cases: CaseModule['cases'] = {
   },
   // FS-014: how each email of the request went.
   'GET /api/v1/esign/requests/:id/delivery': { params: { id: 'esignSent' } },
+  // The files its signers added.
+  'GET /api/v1/esign/requests/:id/attachments': { params: { id: 'esignSigned' } },
+  'GET /api/v1/esign/requests/:id/attachments/:attachmentId/download': {
+    params: { id: 'esignSigned', attachmentId: 'esignSignedFile' },
+  },
 
   // ---------- Folders (FS-R35) ----------
   'PATCH /api/v1/esign/folders/:folderId': {

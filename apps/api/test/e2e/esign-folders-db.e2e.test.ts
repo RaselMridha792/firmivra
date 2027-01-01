@@ -140,6 +140,40 @@ describe('FS-R35 Firm Sign folders on PostgreSQL', () => {
     );
   });
 
+  it('a draft waiting for approval still counts in its folder and keeps it', async () => {
+    const owner = w.a.people.owner;
+    const made = await w.call('post', `${esign}/folders`, owner, {
+      name: 'Fake Waiting Shelf',
+      kind: 'DRAFT',
+    });
+    const shelf = (made.body as Folder).id;
+    const d = await readyDraft(w, w.a, 'Fake waiting draft');
+    await w.call('put', `${esign}/requests/${d.id}/folder`, owner, { folderId: shelf });
+    await w.inFirm(w.a.id, (tx) =>
+      tx.esignRequest.update({ where: { id: d.id }, data: { status: 'NEEDS_APPROVAL' } }),
+    );
+    const counted = await w.call('get', `${esign}/folders?kind=DRAFT`, owner);
+    expect(items<Folder>(counted).find((f) => f.id === shelf)?.itemCount).toBe(1);
+    const kept = await w.call('delete', `${esign}/folders/${shelf}`, owner);
+    expect([kept.status, code(kept)]).toEqual([409, 'FOLDER_NOT_EMPTY']);
+    // It is listed in its folder, and can go to another Drafts folder or out of it.
+    const waiting = await w.call(
+      'get',
+      `${esign}/requests?status=NEEDS_APPROVAL&folderId=${shelf}`,
+      owner,
+    );
+    expect(items<{ id: string }>(waiting).map((r) => r.id)).toEqual([d.id]);
+    const second = await w.call('post', `${esign}/folders`, owner, {
+      name: 'Fake Second Shelf',
+      kind: 'DRAFT',
+    });
+    for (const folderId of [(second.body as Folder).id, null]) {
+      const moved = await w.call('put', `${esign}/requests/${d.id}/folder`, owner, { folderId });
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    }
+    expect((await w.call('delete', `${esign}/folders/${shelf}`, owner)).status).toBe(200);
+  });
+
   it('another firm neither sees nor changes a folder (tenant isolation)', async () => {
     const owner = w.a.people.owner;
     const other = w.b.people.owner;
