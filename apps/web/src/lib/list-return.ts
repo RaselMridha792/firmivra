@@ -71,6 +71,10 @@ export function listReturnHref(key: string, home: string): string {
   const last = typeof window === 'undefined' ? null : session.get(key);
   return last && last.startsWith(home) ? last : home;
 }
+/** A row action that opens a page without a link (a menu item) keeps the list's scroll too. */
+export function keepListScroll(key: string) {
+  session.set(`${key}:scroll`, String(Math.round(window.scrollY)));
+}
 export function markReturning(key: string) {
   session.set(`${key}:returning`, '1');
 }

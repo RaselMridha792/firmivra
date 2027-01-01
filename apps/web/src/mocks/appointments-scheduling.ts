@@ -1,5 +1,8 @@
 import {
   AgendaQuery,
+  type Appointment,
+  CompleteAppointmentRequest,
+  LEAD_APPOINTMENT_OUTCOME_LABELS,
   type AgendaItem,
   type AppointmentDraft,
   type AppointmentNotice,
@@ -34,6 +37,12 @@ import {
 import { mockDelay } from '../lib/mock';
 import { appointmentIntakes } from './appointment-intakes';
 import { liveEquipment, liveRooms, resourceStore } from './appointment-resources';
+import {
+  addMockLeadAppointment,
+  mockLeadAppointmentOutcome,
+  mockLeadReach,
+  mockLeadToBook,
+} from './leads-pipeline';
 
 /**
  * Mock data for `api.scheduling` (R42 contract, the Appointments workspace). Synthetic people
@@ -105,6 +114,8 @@ function seed(empty: boolean): Store {
     email: `${name.split(' ')[0]?.toLowerCase() ?? 'client'}@example.test`,
     phone: `(555) 020-${String(1000 + n)}`,
     clientType: n % 4 === 0 ? 'BUSINESS' : 'INDIVIDUAL',
+    // A-X07 (B21): Grace Pruitt replied STOP to a text, so she gets no text reminder.
+    ...(name === 'Grace Pruitt' ? { textsStopped: 'OPTED_OUT' as const } : {}),
   });
   // day offset from Sunday, start, end, contact, type index, service index, staff, status, method
   const rows: [
@@ -142,14 +153,39 @@ function seed(empty: boolean): Store {
       4,
       '14:30',
       '15:30',
-      contact(2, 'Amber Kessler', 'LEAD'),
+      // P4-2: a lead the leads mock holds (Ravi Greenwood, Qualified): completing it reaches the
+      // lead's activity and follow-up, and Convert to New client opens the lead's Convert page.
+      {
+        ...contact(2, 'Ravi Greenwood', 'LEAD'),
+        id: '0199c0c0-0a00-7000-8000-000000000005',
+        email: 'ravi.greenwood@example.test',
+        phone: '(555) 030-1005',
+      },
       0,
       null,
       daniel,
       'CONFIRMED',
       'VIDEO',
     ],
-    [5, '10:00', '11:00', contact(9, 'Jack Banfield'), 1, 0, daniel, 'CONFIRMED', 'IN_PERSON'],
+    [
+      5,
+      '10:00',
+      '11:00',
+      // P4-2: a lead the leads mock assigns to Theo Grant (Owen Hartley, Contacted), with Daniel
+      // Okafor as the appointment's staff member: Daniel (Staff) records Keep as Lead and Follow
+      // Up through the appointment and is not offered Convert to New client.
+      {
+        ...contact(10, 'Owen Hartley', 'LEAD'),
+        id: '0199c0c0-0a00-7000-8000-000000000010',
+        email: 'owen.hartley@example.test',
+        phone: '(555) 030-1010',
+      },
+      1,
+      null,
+      daniel,
+      'CONFIRMED',
+      'IN_PERSON',
+    ],
     [5, '13:00', '14:00', contact(10, 'Clara Voss'), 3, 1, hana, 'CONFIRMED', 'PHONE'],
     [6, '09:00', '11:00', contact(11, 'Workshop Group'), 7, 3, owner, 'CONFIRMED', 'IN_PERSON'],
     [-6, '10:00', '11:00', contact(12, 'Elena Brooks'), 1, 0, daniel, 'COMPLETED', 'IN_PERSON'],
@@ -171,6 +207,7 @@ function seed(empty: boolean): Store {
           id: uuid('0a10', i + 1),
           startsAt,
           endsAt: at(date, end),
+          clientTimezone: i === 0 ? 'America/Los_Angeles' : null,
           allDay: false,
           contact: c ?? {
             kind: 'CONTACT',
@@ -197,6 +234,8 @@ function seed(empty: boolean): Store {
           color: type?.color ?? null,
           internal,
           timezone: TZ,
+          firmTimezone: TZ,
+          intakeWarning: i === 1 ? 'FORM_ALREADY_OPEN' : null,
           internalNotes: i === 0 ? "Bring last year's return and the new 1099s." : null,
           clientInstructions:
             method === 'VIDEO' ? 'Join from a quiet place; the link works in any browser.' : null,
@@ -279,6 +318,8 @@ function seed(empty: boolean): Store {
       copyMasterOnChanges: true,
       copyMasterOnReminders: false,
       defaultReminders: [{ channel: 'EMAIL', amount: 1, unit: 'DAYS' }],
+      // Appointments Review 4 R13: off by default, as the API.
+      blockSameDayReschedule: false,
     },
     idempotent: new Map(),
     next: 100,
@@ -336,6 +377,9 @@ function TYPES() {
     ['Client Workshop', 120, '#7c3aed'],
     // Advisory A-04/A-10: the firm's advisory meeting type, on its Business Advisory service.
     ['Business Advisory Meeting', 60, '#0d9488', uuid('0e20', 6)],
+    // Tax Planning Review 3 R07 (C02, C12): the planning type exists but, as on dev, is not
+    // linked to the Tax Planning service; Schedule a Planning Consultation must still pick it.
+    ['Tax Planning Consultation', 60, '#0ea5e9'],
   ].map(([name, durationMinutes, color, serviceId], i) => ({
     id: uuid('0e10', i + 1),
     name: String(name),
@@ -345,17 +389,45 @@ function TYPES() {
   }));
 }
 
-function SERVICES() {
+/**
+ * Review 2 (row 9): the firm's published intake forms, each its service's default (synthetic). Send
+ * Intake Form Before Appointment picks the Related Service's, else the type's required form.
+ */
+function INTAKE_FORMS() {
   return (
     [
-      ['Tax Preparation', 'ANNUAL_TAX'],
-      ['Bookkeeping', 'BOOKKEEPING'],
-      ['Payroll Setup', 'PAYROLL'],
-      ['Business Tax', 'ANNUAL_TAX'],
-      ['Business Formation', 'OTHER'],
-      ['Business Advisory', 'BUSINESS_DEVELOPMENT'],
+      ['Individual Tax Organizer', 1],
+      ['Bookkeeping Onboarding', 2],
+      ['Payroll Setup Questionnaire', 3],
     ] as const
-  ).map(([name, kind], i) => ({ id: uuid('0e20', i + 1), name, kind }));
+  ).map(([name, service], i) => ({
+    id: uuid('0e30', i + 1),
+    name,
+    serviceId: uuid('0e20', service),
+    serviceDefault: true,
+  }));
+}
+
+function SERVICES() {
+  return [
+    ...(
+      [
+        ['Tax Preparation', 'ANNUAL_TAX'],
+        ['Bookkeeping', 'BOOKKEEPING'],
+        ['Payroll Setup', 'PAYROLL'],
+        ['Business Tax', 'ANNUAL_TAX'],
+        ['Business Formation', 'OTHER'],
+        ['Business Advisory', 'BUSINESS_DEVELOPMENT'],
+      ] as const
+    ).map(([name, kind], i) => ({ id: uuid('0e20', i + 1), name, kind })),
+    // Tax Planning Review 3 R07 (C02): the tax-planning mock's planningServiceId, so Schedule a
+    // Planning Consultation finds its Related Service here, as the API's options do.
+    {
+      id: '0199c0f0-d950-7000-8000-000000000001',
+      name: 'Tax Planning',
+      kind: 'TAX_PLANNING' as const,
+    },
+  ];
 }
 
 let stores: Map<string, Store> | undefined;
@@ -368,6 +440,112 @@ function storeFor(options: Options): Store {
     stores.set(key, s);
   }
   return s;
+}
+
+/**
+ * Mark Completed on an Appointments-workspace record (`api.appointments.complete` in mock mode;
+ * the detail page's records live here), as the API: Staff only on their own, only while open (409
+ * APPOINTMENT_CLOSED) and once started (409 APPOINTMENT_NOT_STARTED). P4-2: a lead's own
+ * appointment needs its outcome and notes (400 at `outcome`) and a client's takes none; the outcome
+ * goes on the notes and, through the leads mock, on the lead (a Meeting, and Keep as Lead and
+ * Follow Up's next follow-up that day at 10:00). Nothing converts. Null when no store holds `id`.
+ */
+export function completeMockRecord(
+  id: string,
+  body: CompleteAppointmentRequest,
+  role: MockRole,
+): Appointment | null {
+  const r = [...(stores?.values() ?? [])].flatMap((s) => s.records).find((x) => x.id === id);
+  if (!r) return null;
+  const me =
+    role === 'STAFF'
+      ? staffRef(3, 'Daniel Okafor')
+      : role === 'ADMIN'
+        ? staffRef(2, 'Priya Ramos')
+        : staffRef(1, 'Morgan Avery');
+  if (role === 'STAFF' && !r.staff.some((x) => x.userId === me.userId))
+    throw fail(404, 'NOT_FOUND', 'Not found');
+  if (!['PENDING', 'CONFIRMED', 'RESCHEDULED'].includes(r.status))
+    throw fail(409, 'APPOINTMENT_CLOSED', 'This appointment is no longer scheduled');
+  if (Date.now() < Date.parse(r.startsAt))
+    throw fail(409, 'APPOINTMENT_NOT_STARTED', 'This appointment has not started yet');
+  const input = parseInput(CompleteAppointmentRequest, body);
+  const leadId = r.contact.kind === 'LEAD' ? r.contact.id : null;
+  const invalid = (path: string, message: string) =>
+    new ApiRequestError(400, 'VALIDATION_FAILED', message, undefined, undefined, [
+      { path, message },
+    ]);
+  if (leadId && !input.outcome)
+    throw invalid('outcome', 'Choose what came of the appointment with this lead');
+  if (!leadId && input.outcome)
+    throw invalid('outcome', 'Only an appointment with a lead has an outcome');
+  if (leadId && input.outcome === 'CONVERT_NEW' && !mockLeadReach(leadId, role))
+    throw fail(403, 'FORBIDDEN', "The lead's owner can convert this lead.");
+  if (leadId && input.outcome) {
+    const label = LEAD_APPOINTMENT_OUTCOME_LABELS[input.outcome];
+    const day = input.followUpOn ?? null;
+    if (day && day < localDate(Date.now()))
+      throw invalid('followUpOn', 'Choose today or a later date');
+    mockLeadAppointmentOutcome(leadId, {
+      label,
+      followUpAt: day ? at(day, '10:00') : null,
+      by: me,
+    });
+    const title = `Outcome: ${label}${day ? ` (follow up on ${day})` : ''}`;
+    r.internalNotes = [r.internalNotes, `${me.name}: ${title}. ${input.notes ?? ''}`]
+      .filter(Boolean)
+      .join('\n');
+  }
+  r.status = 'COMPLETED';
+  r.history.push({
+    at: new Date().toISOString(),
+    action: 'COMPLETED',
+    by: { kind: 'STAFF', name: me.name },
+    from: null,
+    to: null,
+    reason: null,
+  });
+  r.version = `v${Number(r.version.slice(1)) + 1}`;
+  const staff = r.staff[0] ?? me;
+  return {
+    id: r.id,
+    client:
+      r.contact.kind === 'CLIENT' && r.contact.id
+        ? { id: r.contact.id, displayName: r.contact.name }
+        : null,
+    lead: leadId ? { id: leadId, name: r.contact.name } : null,
+    staff,
+    type: r.type,
+    engagementId: null,
+    startsAt: r.startsAt,
+    endsAt: r.endsAt,
+    status: 'COMPLETED',
+    locationKind: r.method === 'IN_PERSON' || r.method === 'PHONE' ? r.method : 'VIDEO',
+    locationDetails: r.place.details,
+    bookedByClient: false,
+    rescheduleCount: 0,
+    cancelledAt: null,
+    cancelReason: null,
+    createdAt: r.createdAt,
+  };
+}
+
+/**
+ * Invoices Review 3 R06 (mock mode), as the API: the invoice an appointment is about is one of
+ * its client's own (404 otherwise); none without an id. The invoices mock is loaded when asked
+ * for: it imports the appointments mock, which imports this one.
+ */
+async function linkedInvoice(
+  invoiceId: string | null | undefined,
+  contact: { kind: string; id?: string | null } | null | undefined,
+): Promise<{ id: string; name: string } | null> {
+  if (!invoiceId) return null;
+  const { mockInvoiceRef } = await import('./invoices');
+  const invoice = mockInvoiceRef(invoiceId);
+  if (!invoice || contact?.kind !== 'CLIENT' || invoice.clientId !== contact.id) {
+    throw new ApiRequestError(404, 'NOT_FOUND', 'Not found');
+  }
+  return { id: invoice.id, name: invoice.number };
 }
 
 /** `api.scheduling` in mock mode. */
@@ -420,9 +598,27 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
     endsAt: string;
     excludeAppointmentId?: string;
     equipmentIds?: readonly string[];
+    roomId?: string | null | undefined;
+    /** The client being booked: one already booked then is a hard conflict (W10), as the API. */
+    clientId?: string | undefined;
   }): ConflictResult {
     const found: ConflictResult['conflicts'] = [];
     const date = localDate(Date.parse(input.startsAt));
+    if (input.clientId) {
+      for (const r of s.records) {
+        if (r.id === input.excludeAppointmentId || r.status === 'CANCELED' || r.status === 'DRAFT')
+          continue;
+        if (r.contact.kind === 'CLIENT' && r.contact.id === input.clientId && overlaps(r, input)) {
+          found.push({
+            kind: 'CLIENT_DOUBLE_BOOKED',
+            staff: null,
+            startsAt: r.startsAt,
+            endsAt: r.endsAt,
+            message: 'This client already has an appointment at this time',
+          });
+        }
+      }
+    }
     // Review 2 (A2): an item another live appointment holds then; never overridden.
     for (const r of s.records) {
       if (r.id === input.excludeAppointmentId || r.status === 'CANCELED' || r.status === 'DRAFT')
@@ -436,6 +632,23 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
           endsAt: r.endsAt,
           message: `${e.name} is already booked at this time`,
         });
+      }
+    }
+    // R02: a room another live appointment holds then; never overridden.
+    if (input.roomId) {
+      for (const r of s.records) {
+        if (r.id === input.excludeAppointmentId || r.status === 'CANCELED' || r.status === 'DRAFT')
+          continue;
+        if (!overlaps(r, input)) continue;
+        if (r.place.room?.id === input.roomId) {
+          found.push({
+            kind: 'ROOM',
+            staff: null,
+            startsAt: r.startsAt,
+            endsAt: r.endsAt,
+            message: `${r.place.room.name} is already booked at this time`,
+          });
+        }
       }
     }
     for (const staff of staffByIds(input.staffUserIds)) {
@@ -481,7 +694,10 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
       ok: found.length === 0,
       conflicts: found,
       alternatives,
-      canOverride: role !== 'STAFF' && !found.some((c) => c.kind === 'EQUIPMENT'),
+      // As the API: a hard conflict (an item held, the client already booked) is never overridden.
+      canOverride:
+        role !== 'STAFF' &&
+        !found.some((c) => c.kind === 'EQUIPMENT' || c.kind === 'CLIENT_DOUBLE_BOOKED'),
     };
   }
   /** 409 SCHEDULING_CONFLICT with the check's answer in its details, as the API sends it. */
@@ -643,8 +859,10 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
         types: TYPES().map((t) => ({
           ...t,
           methods: s.typeConfigs.get(t.id)?.methods ?? DEFAULT_METHODS,
+          requiredIntakeFormId: s.typeConfigs.get(t.id)?.requiredIntakeFormId ?? null,
         })),
         services: SERVICES(),
+        intakeForms: INTAKE_FORMS(),
         staff: staffList,
         offices: [
           { id: uuid('0f10', 1), name: 'Main Office' },
@@ -674,7 +892,17 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
             t.toLowerCase().includes(search),
           )
         ) {
-          seen.set(r.contact.id, copy(r.contact));
+          seen.set(r.contact.id, {
+            ...copy(r.contact),
+            // Review 2 (B9), as the API's search: whether the client has a portal login and
+            // agreed to appointment texts. Synthetic: Bruno has no portal; Avery takes texts.
+            ...(r.contact.kind === 'CLIENT'
+              ? {
+                  portal: r.contact.name !== 'Bruno Sandoval',
+                  textOptIn: r.contact.name === 'Avery Lawson',
+                }
+              : {}),
+          });
         }
       }
       return [...seen.values()].slice(0, q.limit);
@@ -682,7 +910,15 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
 
     record: async (id) => {
       await mockDelay();
-      const r = copy(find(id));
+      const found = copy(find(id));
+      // P4-2, as the API: whether this member may convert the lead (Convert to New client).
+      const r =
+        found.contact.kind === 'LEAD' && found.contact.id
+          ? {
+              ...found,
+              contact: { ...found.contact, leadReach: mockLeadReach(found.contact.id, role) },
+            }
+          : found;
       // A9: the intake form sent for this appointment, when there is one.
       const intake = appointmentIntakes().get(id);
       return intake ? { ...r, related: { ...r.related, intakeForm: intake } } : r;
@@ -698,12 +934,25 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
         startsAt: input.startsAt,
         endsAt: input.endsAt,
         equipmentIds: input.equipmentIds ?? [],
+        roomId: input.roomId,
+        clientId: input.contact.kind === 'CLIENT' ? input.contact.id : undefined,
       });
       if (!check.ok && !(input.overrideConflicts && check.canOverride)) {
         throw conflictError(check);
       }
       if (input.generateVideoLink && input.method !== 'VIDEO')
         throw fail(400, 'VALIDATION_FAILED', 'Video links are for Zoom / Video');
+      // Review 2 (row 9): the form Send Intake Form Before Appointment chose, as the API: one of
+      // the firm's published forms (404), for a client (a lead has no portal: 400).
+      const chosenForm = input.related?.intakeFormId;
+      if (chosenForm && !INTAKE_FORMS().some((f) => f.id === chosenForm))
+        throw fail(404, 'NOT_FOUND', 'Not found');
+      if (chosenForm && input.contact.kind !== 'CLIENT')
+        throw fail(
+          400,
+          'VALIDATION_FAILED',
+          "A lead has no portal: send the lead's form by email from Intake",
+        );
       // Review 2 (Save as Draft): the draft goes with the booking.
       if (input.draftId) {
         if (!s.drafts.some((d) => d.id === input.draftId))
@@ -728,13 +977,60 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
       if (!type) throw fail(404, 'NOT_FOUND', 'Appointment type not found');
       const staff = staffByIds(input.staffUserIds);
       const createdAt = new Date().toISOString();
+      // P4-1: a lead books as itself until it converts (then as its client), as the API.
+      let contact = contactOf(input.contact);
+      let leadOnly: string | null = null;
+      if (input.contact.kind === 'LEAD') {
+        const lead = mockLeadToBook(input.contact.id, role === 'STAFF' ? me.userId : null);
+        contact = !lead
+          ? contact
+          : lead.client
+            ? {
+                kind: 'CLIENT',
+                id: lead.client.id,
+                name: lead.client.name,
+                businessName: null,
+                email: lead.email,
+                phone: lead.phone,
+                clientType: 'INDIVIDUAL',
+              }
+            : {
+                kind: 'LEAD',
+                id: lead.id,
+                name: lead.name,
+                businessName: lead.businessName,
+                email: lead.email,
+                phone: lead.phone,
+                clientType: null,
+              };
+        if (!lead?.client) leadOnly = input.contact.id;
+      }
+      if (leadOnly) {
+        const convertFirst = (what: string) =>
+          fail(
+            400,
+            'VALIDATION_FAILED',
+            `A lead's appointment ${what}. Convert the lead to a client first.`,
+          );
+        if (input.related?.taxReturnId) throw convertFirst('cannot link a tax return');
+        if (input.related?.invoiceId) throw convertFirst('cannot link an invoice');
+        if (input.taxPlanId) throw convertFirst('cannot link a tax plan');
+        if (input.attendeeClientIds?.length) throw convertFirst('has no other attendees');
+        if (input.reminders.some((r) => r.channel === 'SMS'))
+          throw fail(
+            400,
+            'SMS_UNAVAILABLE',
+            'Text reminders are not sent to leads. Use email, or convert the lead to a client.',
+          );
+      }
       const r: AppointmentRecord = {
         restricted: false,
         id: uuid('0a10', s.next++),
         startsAt: input.startsAt,
         endsAt: input.endsAt,
+        clientTimezone: null,
         allDay: input.allDay,
-        contact: contactOf(input.contact),
+        contact,
         attendees: attendeesOf(input.attendeeClientIds).filter(
           (a) => input.contact.kind === 'CONTACT' || a.id !== input.contact.id,
         ),
@@ -751,6 +1047,8 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
         color: input.color ?? type.color,
         internal: false,
         timezone: input.timezone ?? TZ,
+        firmTimezone: TZ,
+        intakeWarning: null,
         internalNotes: input.internalNotes ?? null,
         clientInstructions: input.clientInstructions ?? null,
         // Review 2 (B9, B7).
@@ -767,7 +1065,8 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
             ? { id: input.related.taxReturnId, name: 'Linked tax return' }
             : null,
           bookkeepingEngagement: null,
-          invoice: null,
+          // Invoices Review 3 R06, as the API: one of this client's invoices, by its number.
+          invoice: await linkedInvoice(input.related?.invoiceId, input.contact),
           task: null,
           intakeForm: null,
           documentRequest: null,
@@ -790,13 +1089,49 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
         createdAt,
         version: 'v1',
       };
+      // A9 / Review 2 (row 9): the chosen form, none when it chose none, else the type's.
+      const formId =
+        chosenForm === undefined ? s.typeConfigs.get(type.id)?.requiredIntakeFormId : chosenForm;
+      if (formId && contact.kind === 'CLIENT') {
+        const sent = {
+          id: uuid('0e40', s.next++),
+          name: INTAKE_FORMS().find((f) => f.id === formId)?.name ?? 'Intake form',
+          completed: false,
+        };
+        appointmentIntakes().set(r.id, sent);
+        r.related.intakeForm = sent;
+      }
       s.records.push(r);
       s.idempotent.set(input.idempotencyKey, r.id);
+      if (leadOnly) {
+        addMockLeadAppointment(leadOnly, {
+          id: r.id,
+          startsAt: r.startsAt,
+          endsAt: r.endsAt,
+          type: type.name,
+          staff: r.staff[0] ?? me,
+          status: r.status,
+          client: null,
+        });
+      }
       return copy(r);
     },
     updateDetails: async (id, body) => {
       await mockDelay();
       const input = parseInput(UpdateAppointmentDetailsRequest, body);
+      // Review 2 (R2), as the API: the repeat changes on one appointment only.
+      if (input.scope && input.scope !== 'THIS' && input.recurrence !== undefined)
+        throw fail(
+          400,
+          'VALIDATION_FAILED',
+          'Change how it repeats on this appointment alone (This appointment).',
+        );
+      if (input.related?.intakeFormId)
+        throw fail(
+          400,
+          'VALIDATION_FAILED',
+          "An intake form goes with a new appointment. Send one from the appointment's page.",
+        );
       const r = find(id);
       if (input.version !== r.version)
         throw fail(409, 'SAVE_CONFLICT', 'Someone saved this appointment first');
@@ -815,12 +1150,24 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
           endsAt,
           excludeAppointmentId: id,
           equipmentIds: equipment.map((e) => e.id),
+          roomId: input.roomId !== undefined ? input.roomId : r.place.room?.id,
+          clientId: r.contact.kind === 'CLIENT' ? (r.contact.id ?? undefined) : undefined,
         });
         if (!check.ok && !(input.overrideConflicts && check.canOverride)) {
           throw conflictError(check);
         }
       }
       const before = { startsAt: r.startsAt, endsAt: r.endsAt, staff: r.staff[0] ?? me };
+      // R06: the linked invoice set, changed or taken off (left out: kept).
+      if (input.related?.invoiceId !== undefined) {
+        r.related = {
+          ...r.related,
+          invoice: await linkedInvoice(input.related.invoiceId, {
+            kind: r.contact.kind,
+            id: r.contact.id,
+          }),
+        };
+      }
       Object.assign(r, {
         startsAt,
         endsAt,
@@ -883,6 +1230,7 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
       if (['CANCELED', 'COMPLETED', 'NO_SHOW'].includes(r.status))
         throw fail(409, 'NOT_SCHEDULED', 'This appointment is closed');
       r.status = 'CONFIRMED';
+      if (r.contact.email) r.notices.push(notice('CONFIRMATION'));
       bump(r);
       return copy(r);
     },
@@ -891,6 +1239,13 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
       const input = parseInput(SendReminderRequest, body);
       const r = find(id);
       const channels = input.channels ?? ['EMAIL'];
+      // P4-1: a lead's own appointment reminds its lead by email only, as the API.
+      if (r.contact.kind === 'LEAD' && channels.includes('SMS'))
+        throw fail(
+          400,
+          'SMS_UNAVAILABLE',
+          'Text reminders are not sent to leads. Use email, or convert the lead to a client.',
+        );
       for (const c of channels) r.notices.push(notice('REMINDER', c));
       return {
         sent: r.contact.email ? channels.length : 0,

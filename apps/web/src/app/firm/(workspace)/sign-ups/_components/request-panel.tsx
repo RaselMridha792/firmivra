@@ -9,15 +9,35 @@ import {
 import { Avatar, Badge, Button, Checkbox, Skeleton } from '@firmivra/ui';
 import { ArrowSquareOut, CheckCircle, Prohibit, Warning, X } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { OriginLink } from '../../../../../components/origin-link';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { useApiQuery } from '../../../../../lib/query';
+import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { ACCOUNT_TYPES, formatPhone } from '../../clients/_components/client-parts';
 import { ApproveDialog } from './approve-dialog';
 import { DeclineDialog } from './decline-dialog';
-import { ChecksDialog, KeepPendingDialog, NotAMatchDialog, ResolveDialog } from './resolve-dialogs';
-import { dayText, EVENT_TEXT, momentText, SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
+import { MatchComparison } from './match-compare';
+import {
+  ApproveSeparateDialog,
+  ChecksDialog,
+  KeepPendingDialog,
+  NotAMatchDialog,
+  OverrideMatchDialog,
+  ResolveDialog,
+} from './resolve-dialogs';
+import {
+  dayText,
+  EIN_ANSWER,
+  EVENT_TEXT,
+  matchedOnText,
+  momentText,
+  nextStepText,
+  RESOLUTION_TEXT,
+  SIGN_UP_ERRORS,
+  SIGN_UPS,
+  stillOpen,
+} from './sign-up-parts';
 
 export type Notice = { ok: boolean; text: string; clientId?: string };
 
@@ -122,6 +142,18 @@ export function RequestPanel({
         <dd className="text-text">{r.phone ? formatPhone(r.phone) : 'Not given'}</dd>
         <dt className="text-muted">Account type</dt>
         <dd className="text-text">{ACCOUNT_TYPES[r.accountType]}</dd>
+        {r.business ? (
+          <>
+            <dt className="text-muted">Business</dt>
+            <dd className="text-text wrap-anywhere">{r.business.name}</dd>
+            <dt className="text-muted">Business address</dt>
+            <dd className="text-text wrap-anywhere">{addressText(r.business)}</dd>
+            <dt className="text-muted">EIN</dt>
+            <dd className="text-text">
+              {r.business.einStatus ? EIN_ANSWER[r.business.einStatus] : 'Not answered'}
+            </dd>
+          </>
+        ) : null}
         <dt className="text-muted">Submitted</dt>
         <dd className="text-text">{momentText(r.signedUpAt)}</dd>
         <dt className="text-muted">Request ID</dt>
@@ -131,13 +163,43 @@ export function RequestPanel({
         Contact details in a sign-up are what the applicant typed. They prove nothing on their own.
       </p>
 
+      {r.classificationReview ? (
+        <div
+          className="mt-4 flex items-start gap-3 rounded-lg border border-warning bg-warning-soft p-4"
+          data-testid="classification-review"
+        >
+          <Warning aria-hidden weight="fill" className="mt-0.5 size-5 shrink-0 text-warning" />
+          <div className="text-sm">
+            <p className="font-semibold text-warning">Account type to confirm</p>
+            <p className="text-text">
+              {r.name} was not sure whether this is an Individual or a Business account. Confirm the
+              type when you approve.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       {matched ? <MatchReview request={r} onNotice={onNotice} onClose={onClose} /> : null}
       {waiting && !matched ? (
         <div className="mt-4 flex items-start gap-3 rounded-lg border border-divider bg-success-soft p-4">
           <CheckCircle aria-hidden weight="fill" className="mt-0.5 size-5 shrink-0 text-success" />
           <div className="text-sm">
             <p className="font-semibold text-success">No match found</p>
-            <p className="text-text">No client of your firm has this email or phone number.</p>
+            <p className="text-text">
+              {r.candidates.length
+                ? 'Your firm reviewed the possible matches. None holds this request back.'
+                : 'No client of your firm has this email or phone number.'}
+            </p>
+            {/* R23: what became of each possible match stays in view. */}
+            {r.candidates.length ? (
+              <ul className="mt-2 flex flex-col gap-1" data-testid="resolved-matches">
+                {r.candidates.map((c) => (
+                  <li key={c.clientId} className="text-text">
+                    {c.clientNumber} · {c.displayName}: {RESOLUTION_TEXT[c.resolution]}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -170,7 +232,10 @@ export function RequestPanel({
           </p>
         </div>
       ) : (
-        <Decision request={r} />
+        <>
+          <Decision request={r} />
+          <EmailDelivery request={r} onNotice={onNotice} />
+        </>
       )}
 
       <ApproveDialog
@@ -196,6 +261,12 @@ export function RequestPanel({
     </aside>
   );
 }
+
+/** "456 Fake St, Suite 2, Lawrenceville, GA 30046". */
+const addressText = (b: NonNullable<ClientSignUpDetail['business']>) =>
+  [b.addressLine1, b.addressLine2, b.city, [b.state, b.postalCode].filter(Boolean).join(' ')]
+    .filter(Boolean)
+    .join(', ');
 
 function PanelTitle({ title, onClose }: { title: string; onClose?: () => void }) {
   return (
@@ -237,13 +308,10 @@ function MatchReview({
     candidate: SignUpCandidate;
   } | null>(null);
   const [notMatch, setNotMatch] = useState(false);
+  const [separate, setSeparate] = useState(false);
+  const [overriding, setOverriding] = useState(false);
   const [keeping, setKeeping] = useState(false);
-  const on = (fields: string[]) =>
-    fields.map((f) => (f === 'email' ? 'email' : 'phone number')).join(' and ');
-  // A record resolved as not a match no longer holds the request back (an email match always does).
-  const open = request.candidates.filter(
-    (c) => c.resolution !== 'NOT_A_MATCH' || c.matchedOn.includes('email'),
-  );
+  const open = request.candidates.filter(stillOpen);
   const done = (text: string, clientId?: string) => {
     setResolving(null);
     onNotice({ ok: true, text, ...(clientId ? { clientId } : {}) });
@@ -266,7 +334,7 @@ function MatchReview({
             <ul className="mt-3 flex flex-col gap-2">
               {request.candidates.map((c) => (
                 <li key={c.clientId} className="flex flex-col gap-1">
-                  <Link
+                  <OriginLink
                     href={`/clients/${c.clientId}`}
                     className="inline-flex min-h-10 w-fit items-center gap-2 rounded-control border border-action bg-surface px-3 font-medium text-action hover:bg-accent-soft"
                   >
@@ -276,15 +344,20 @@ function MatchReview({
                       {' '}
                       {c.clientNumber}, {c.displayName}
                     </span>
-                  </Link>
+                  </OriginLink>
                   <span className="text-xs text-muted">
-                    {c.clientNumber} · {c.displayName} · same {on(c.matchedOn)}
+                    {c.clientNumber} · {c.displayName} · same {matchedOnText(c.matchedOn)}
                     {c.hasPortalLogin ? ' · has a portal login' : ''}
                     {c.resolution === 'NOT_A_MATCH' ? ' · marked not a match' : ''}
+                    {c.resolution === 'OVERRIDDEN' ? ' · overridden' : ''}
                   </span>
+                  <MatchComparison request={request} candidate={c} />
                 </li>
               ))}
             </ul>
+            <p className="mt-3 font-medium text-heading" data-testid="match-next-step">
+              {nextStepText(request.candidates, request.allowedActions)}
+            </p>
           </div>
         </div>
       </div>
@@ -354,6 +427,15 @@ function MatchReview({
             Not a Match
           </Button>
         ) : null}
+        {request.allowedActions.includes('OVERRIDE_MATCH') ? (
+          <Button variant="outline" onClick={() => setOverriding(true)}>
+            Override Match
+          </Button>
+        ) : null}
+        {/* Clients Review 3 R02: a different person with the same phone or business contact. */}
+        {request.allowedActions.includes('APPROVE_SEPARATE') ? (
+          <Button onClick={() => setSeparate(true)}>Approve as Separate Account</Button>
+        ) : null}
       </div>
 
       <ChecksDialog request={request} candidate={checking} onClose={() => setChecking(null)} />
@@ -370,6 +452,24 @@ function MatchReview({
         onDone={(text) => {
           setNotMatch(false);
           onNotice({ ok: true, text });
+        }}
+      />
+      <OverrideMatchDialog
+        request={request}
+        open={overriding}
+        onClose={() => setOverriding(false)}
+        onDone={(text) => {
+          setOverriding(false);
+          onNotice({ ok: true, text });
+        }}
+      />
+      <ApproveSeparateDialog
+        request={request}
+        open={separate}
+        onClose={() => setSeparate(false)}
+        onDone={(text, clientId) => {
+          setSeparate(false);
+          onNotice({ ok: true, text, clientId });
         }}
       />
       <KeepPendingDialog
@@ -435,6 +535,76 @@ function Decision({ request: r }: { request: ClientSignUpDetail }) {
   );
 }
 
+/**
+ * Q44 D2.13: the decision's email when it did not go out (approve or Restore Access record it),
+ * with Retry Email for the approval notice. Once a retry goes out it says so.
+ */
+function EmailDelivery({
+  request: r,
+  onNotice,
+}: {
+  request: ClientSignUpDetail;
+  onNotice: (notice: Notice) => void;
+}) {
+  const retry = useApiMutation(
+    () => api.clientSignUps.retryEmail(r.clientAccountId, { idempotencyKey: crypto.randomUUID() }),
+    { invalidate: [...SIGN_UPS] },
+  );
+  const d = r.emailDelivery;
+  if (!d) return null;
+  const which = d.email === 'APPROVAL' ? 'approval email' : 'recovery email';
+  const tries = `${d.attempts} ${d.attempts === 1 ? 'attempt' : 'attempts'}`;
+  if (d.status === 'SENT') {
+    return (
+      <p data-testid="email-delivery" className="mt-3 text-sm text-success">
+        The {which} went out {momentText(d.at)} ({tries}).
+      </p>
+    );
+  }
+  const canRetry = r.allowedActions.includes('RETRY_EMAIL');
+  return (
+    <div
+      data-testid="email-delivery"
+      className="mt-3 flex items-start gap-3 rounded-lg border border-divider bg-warning-soft p-4"
+    >
+      <Warning aria-hidden weight="fill" className="mt-0.5 size-5 shrink-0 text-warning" />
+      <div className="min-w-0 text-sm">
+        <p className="font-semibold text-heading">The {which} did not go out</p>
+        <p className="mt-1 text-text">
+          {d.email === 'APPROVAL'
+            ? 'The client can use the portal but was not told. '
+            : 'Ask the client to use Forgot Password on the portal sign-in page. '}
+          Last tried {momentText(d.at)} ({tries}).
+        </p>
+        {canRetry ? (
+          <Button
+            variant="secondary"
+            className="mt-3"
+            disabled={retry.isPending}
+            onClick={() =>
+              retry.mutate(undefined, {
+                onSuccess: (next) =>
+                  onNotice(
+                    next.emailDelivery?.status === 'SENT'
+                      ? { ok: true, text: `The approval email went to ${r.email}.` }
+                      : {
+                          ok: false,
+                          text: 'The approval email still did not go out. Try again later.',
+                        },
+                  ),
+                onError: (error) =>
+                  onNotice({ ok: false, text: errorMessage(error, SIGN_UP_ERRORS) }),
+              })
+            }
+          >
+            {retry.isPending ? 'Sending…' : 'Retry Email'}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /** The open request's history under the list (the design's Activity), oldest first. */
 export function RequestActivity({ id }: { id: string }) {
   const detail = useSignUp(id);
@@ -468,6 +638,9 @@ export function RequestActivity({ id }: { id: string }) {
                 </span>
                 {event.note ? (
                   <span className="block text-text wrap-anywhere">“{event.note}”</span>
+                ) : null}
+                {event.evidence ? (
+                  <span className="block text-text wrap-anywhere">Checked: “{event.evidence}”</span>
                 ) : null}
                 <time dateTime={event.at} className="text-muted">
                   {momentText(event.at)}

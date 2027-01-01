@@ -9,6 +9,7 @@ import {
   DisconnectIntegrationRequest,
   IntegrationActivityPage,
   IntegrationActivityQuery,
+  IntegrationCompanies,
   IntegrationConnectionDetail,
   IntegrationConnectionHealth,
   IntegrationConnectionId,
@@ -25,6 +26,7 @@ import {
   IntegrationRequestRow,
   IntegrationsOverview,
   IntegrationsQuery,
+  IntegrationSyncPreview,
   IntegrationSyncRun,
   IntegrationSyncRunDetail,
   IntegrationSyncRunId,
@@ -80,6 +82,9 @@ export function createIntegrationsClient(request: ApiRequest) {
         `${provider(key)}/connect`,
         post(parseInput(ConnectIntegrationRequest, body)),
       ),
+    /** R06: the firm's own company and the client companies of an accounting provider. */
+    companies: async (key: string): Promise<IntegrationCompanies> =>
+      request(IntegrationCompanies, `${provider(key)}/companies`),
 
     // ----- Manage a connection -----
     connection: async (id: string): Promise<IntegrationConnectionDetail> =>
@@ -99,6 +104,9 @@ export function createIntegrationsClient(request: ApiRequest) {
         `${connection(id)}/sync`,
         post(parseInput(SyncIntegrationRequest, body)),
       ),
+    /** R10: the first sync's counts per object; reads only. 409 NOT_SUPPORTED, NOT_CONNECTED. */
+    preview: async (id: string): Promise<IntegrationSyncPreview> =>
+      request(IntegrationSyncPreview, `${connection(id)}/preview`),
     pause: async (id: string): Promise<IntegrationConnectionSummary> =>
       request(IntegrationConnectionSummary, `${connection(id)}/pause`, post()),
     resume: async (id: string): Promise<IntegrationConnectionSummary> =>
@@ -140,6 +148,13 @@ export function createIntegrationsClient(request: ApiRequest) {
       request(
         IntegrationSyncRunDetail,
         `${connection(id)}/history/${parseInput(IntegrationSyncRunId, runId)}`,
+      ),
+    /** R11: the run's failed records again, in a new run. 409 NOTHING_TO_RETRY, NOT_SUPPORTED. */
+    retryFailed: async (id: string, runId: string): Promise<IntegrationSyncRun> =>
+      request(
+        IntegrationSyncRun,
+        `${connection(id)}/history/${parseInput(IntegrationSyncRunId, runId)}/retry`,
+        post(),
       ),
     mappings: async (id: string): Promise<IntegrationMappings> =>
       request(IntegrationMappings, `${connection(id)}/mappings`),

@@ -3,6 +3,7 @@ import { SearchText, text } from '../clients/text.js';
 import { Email, OneTimeCode, Password } from '../auth/schemas.js';
 import {
   ClientSignupMode,
+  EinStatus,
   SignupCallOutcome,
   SignupCandidateResolution,
   SignupContactRef,
@@ -10,6 +11,7 @@ import {
   SignupPermissionScope,
 } from '../db-enums.js';
 import { ClientAccountStatus } from '../schemas.js';
+import { UsState } from '../intake/options.js';
 
 // Client portal sign-up and sign-in, and the firm's pending sign-ups (docs/api/client-auth.yaml).
 // Portal routes: /api/v1/portal/{firmSlug}/... (the firm comes from the slug only).
@@ -90,6 +92,15 @@ export const PortalInfo = z.object({
     header: z.string().nullable(),
     /** Welcome text on the landing page; null shows the default. */
     welcomeMessage: z.string().nullable(),
+    /** CP-1g: the landing page's button text; null shows the default words. */
+    signInLabel: z.string().nullable().default(null),
+    signUpLabel: z.string().nullable().default(null),
+    /**
+     * Intake Review 2 23-g: Intake Form Settings > "Use this branding on client-facing forms". Off:
+     * the forms outside the portal (a lead's link, a public share link) show the firm's name only,
+     * with no logo or colours; the portal itself keeps its branding.
+     */
+    formBranding: z.boolean().default(true),
   }),
   /** False when the firm closed sign-ups or has not published Terms and Privacy yet. */
   signUpOpen: z.boolean(),
@@ -99,6 +110,19 @@ export const PortalInfo = z.object({
    * main office's in Locations, and that office's opening hours. Null or empty: not set.
    */
   contact: PortalContact,
+  /**
+   * Prelaunch-N1: Firmivra's own support phone and email, shown on the public package pages. A
+   * Super Admin edits them in System Settings > General (Support Email, Support Phone); until
+   * then the API answers its prelaunch placeholders. The default stands in for an older API.
+   */
+  platformContact: z
+    .object({ phone: z.string().nullable(), email: z.string().nullable() })
+    .default({ phone: null, email: null }),
+  /**
+   * SM10: the firm's time zone (an IANA name), which the portal header's clock shows, named, as
+   * the firm workspace's does. The default stands in for an answer from before it existed.
+   */
+  timezone: z.string().default('America/New_York'),
 });
 export type PortalInfo = z.infer<typeof PortalInfo>;
 
@@ -253,10 +277,26 @@ export const AccountType = z.enum(['INDIVIDUAL', 'BUSINESS']);
 export type AccountType = z.infer<typeof AccountType>;
 
 /**
- * POST /portal/{firmSlug}/auth/sign-up (mockup "Create Your Account"). The screen checks
- * "Confirm Password" itself. `accepted` must be the versions shown (PortalInfo.legal).
+ * Client Portal Review 3 R04: what a Business sign-up says about the business. The name and the
+ * address are required. `einStatus` answers "Does the business have an EIN?": the number itself is
+ * never part of a sign-up (it is asked for later, and only from a business that has one).
  */
-export const SignUpRequest = z.object({
+export const SignUpBusiness = z.strictObject({
+  name: text(200, 'one', 'Enter the business name'),
+  addressLine1: text(100, 'one', 'Enter the street address'),
+  addressLine2: text(100).optional(),
+  city: text(60, 'one', 'Enter the city'),
+  state: z.enum(UsState.options, 'Choose the state'),
+  postalCode: z
+    .string()
+    .trim()
+    .regex(/^\d{5}(-\d{4})?$/, 'Enter a ZIP code, such as 30044'),
+  einStatus: z.enum(EinStatus.options, 'Choose an answer'),
+});
+export type SignUpBusiness = z.input<typeof SignUpBusiness>;
+
+/** The sign-up form's own fields; `SignUpRequest` adds the rule between them. */
+export const SignUpFields = z.object({
   /** One line, as R10's client names: it becomes the client record's display name. */
   name: text(200),
   email: Email,
@@ -275,6 +315,34 @@ export const SignUpRequest = z.object({
    * 400 OFFICE_NOT_AVAILABLE for any other id.
    */
   officeId: z.uuid().optional(),
+  /** R04: the business of a BUSINESS sign-up (required there, refused for an INDIVIDUAL one). */
+  business: SignUpBusiness.optional(),
+  /**
+   * R04: the person isn't sure which account type fits. The firm confirms it before approving, and
+   * Automatic Approval leaves the sign-up waiting.
+   */
+  accountTypeUnsure: z.boolean().default(false),
+});
+
+/**
+ * POST /portal/{firmSlug}/auth/sign-up (mockup "Create Your Account"). The screen checks
+ * "Confirm Password" itself. `accepted` must be the versions shown (PortalInfo.legal).
+ */
+export const SignUpRequest = SignUpFields.superRefine((s, ctx) => {
+  if (s.accountType === 'BUSINESS' && !s.business) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['business'],
+      message: 'Enter the business name and address',
+    });
+  }
+  if (s.accountType === 'INDIVIDUAL' && s.business) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['business'],
+      message: 'Only a Business account has business details',
+    });
+  }
 });
 export type SignUpRequest = z.input<typeof SignUpRequest>;
 
@@ -401,6 +469,8 @@ export const ClientSignUp = z.object({
   match: SignUpMatch.nullable(),
   /** Approved requests: the client record the login belongs to. */
   client: SignUpClientRef.nullable(),
+  /** R04: waiting, and the person wasn't sure of the account type: confirm it when approving. */
+  classificationReview: z.boolean().default(false),
   /** Raised by each decision; every write sends the version it read (a newer one is 409). */
   version: z.number().int().min(1),
 });
@@ -429,6 +499,7 @@ export const SignUpEvent = z.object({
     'PHONE_VERIFIED',
     'CHECKS_RECORDED',
     'NOT_A_MATCH',
+    'MATCH_OVERRIDDEN',
     'KEPT_PENDING',
     'LINKED',
     'ACCESS_RESTORED',
@@ -438,8 +509,10 @@ export const SignUpEvent = z.object({
   at: z.iso.datetime({ offset: true }),
   /** The firm member who decided; null for the applicant's own steps. */
   actorName: z.string().nullable(),
-  /** Keep Pending's note or Not a Match's reason, for the firm only; null otherwise. */
+  /** Keep Pending's note, or the reason of Not a Match or an override, for the firm only. */
   note: z.string().nullable().default(null),
+  /** R04: what the member checked before an override, in their words; null otherwise. */
+  evidence: z.string().nullable().default(null),
 });
 export type SignUpEvent = z.infer<typeof SignUpEvent>;
 
@@ -465,10 +538,27 @@ export const SignUpChecks = z.object({
 });
 export type SignUpChecks = z.infer<typeof SignUpChecks>;
 
+/**
+ * Clients Review 3 R23: the existing record's values beside the request's, for the side-by-side
+ * comparison. Owner and Admin see them in full; Staff only for a client assigned to them, with the
+ * email and phone partly hidden by the server. Never an SSN, EIN or date of birth.
+ */
+export const SignUpExistingValues = z.object({
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  /** A Business client's contact person's email or phone, only when that is what matched. */
+  contactEmail: z.string().nullable(),
+  contactPhone: z.string().nullable(),
+  /** The email and phone are partly hidden for the signed-in person's role. */
+  masked: z.boolean(),
+});
+export type SignUpExistingValues = z.infer<typeof SignUpExistingValues>;
+
 /** One of the firm's records a waiting request may belong to, and what may be done with it. */
 export const SignUpCandidate = SignUpClientRef.extend({
-  matchedOn: z.array(z.enum(['email', 'phone'])),
-  /** NOT_A_MATCH once a member resolved it; it then no longer holds the request back. */
+  /** Client Portal Review 3 R04: contact_* is a Business client's contact person (responsible party). */
+  matchedOn: z.array(z.enum(['email', 'phone', 'contact_email', 'contact_phone'])),
+  /** NOT_A_MATCH or OVERRIDDEN once a member resolved it: it no longer holds the request back. */
   resolution: SignupCandidateResolution,
   /** The record already has a primary portal login: Restore Access instead of a link. */
   hasPortalLogin: z.boolean(),
@@ -476,25 +566,71 @@ export const SignUpCandidate = SignUpClientRef.extend({
   checks: SignUpChecks.nullable(),
   /** Checked on the server: what the newest checks allow with this record now. */
   actions: z.array(z.enum(['RESTORE_ACCESS', 'LINK'])),
+  /**
+   * R23: the record's own values, or null for a record the signed-in person may not open (then
+   * only the name, Client ID and which fields matched).
+   */
+  existing: SignUpExistingValues.nullable().default(null),
 });
 export type SignUpCandidate = z.infer<typeof SignUpCandidate>;
 
 /**
  * GET /client-sign-ups/{clientAccountId}: the request, its history (oldest first) and, while it
- * waits, the firm's client records it may belong to: the least needed to compare (name, Client
- * ID, which fields matched; never their values). Audited.
+ * waits, the firm's client records it may belong to: name, Client ID, which fields matched and
+ * (R23) the record's email and phone for a person who may open that record. Audited.
  */
+/**
+ * Q44 D2.13: the newest delivery of the email a decision sends, when one was recorded
+ * (`INVITE_DELIVERY`): the approval notice, or Restore Access's recovery email. Null when none
+ * failed (a first send that went out is not recorded).
+ */
+export const SignUpEmailDelivery = z.object({
+  email: z.enum(['APPROVAL', 'RECOVERY']),
+  status: z.enum(['SENT', 'FAILED']),
+  /** When the newest attempt ran. */
+  at: z.iso.datetime({ offset: true }),
+  /** Every recorded attempt: the first failure and each retry. */
+  attempts: z.number().int().min(1),
+});
+export type SignUpEmailDelivery = z.infer<typeof SignUpEmailDelivery>;
+
 export const ClientSignUpDetail = ClientSignUp.extend({
   history: z.array(SignUpEvent),
+  emailDelivery: SignUpEmailDelivery.nullable(),
   candidates: z.array(SignUpCandidate),
   /** Approved by the firm's Automatic Approval rule (no member decided). */
   automatic: z.boolean(),
+  /** R04: what a Business sign-up says about the business; null for the rest and older ones. */
+  business: z
+    .object({
+      name: z.string(),
+      addressLine1: z.string().nullable(),
+      addressLine2: z.string().nullable(),
+      city: z.string().nullable(),
+      state: z.string().nullable(),
+      postalCode: z.string().nullable(),
+      einStatus: EinStatus.nullable(),
+    })
+    .nullable()
+    .default(null),
   /**
    * What may be done now, checked on the server: a waiting request may be declined or kept
-   * pending; approved as a new client only once no candidate holds it back; Not a Match only for
-   * phone matches (an email match never). Empty once decided.
+   * pending; approved as a new client only once no candidate holds it back; Not a Match and (R04)
+   * Override Match only for phone and business contact matches (an email match never). Clients
+   * Review 3 R02: Approve as Separate Account (Not a Match and Approve in one step) whenever Not a
+   * Match is allowed. Empty once decided.
    */
-  allowedActions: z.array(z.enum(['APPROVE', 'DECLINE', 'KEEP_PENDING', 'NOT_A_MATCH'])),
+  allowedActions: z.array(
+    z.enum([
+      'APPROVE',
+      'APPROVE_SEPARATE',
+      'DECLINE',
+      'KEEP_PENDING',
+      'NOT_A_MATCH',
+      'OVERRIDE_MATCH',
+      'RETRY_EMAIL',
+    ]),
+  ),
 });
 export type ClientSignUpDetail = z.infer<typeof ClientSignUpDetail>;
 
@@ -521,6 +657,14 @@ const SignUpWrite = {
 };
 
 /**
+ * POST /client-sign-ups/:clientAccountId/retry-email (Q44 D2.13): sends the approval notice again
+ * after it failed (`allowedActions` has RETRY_EMAIL), and records the attempt. 409 NOTHING_TO_RETRY
+ * when the newest delivery did not fail. A retry with the same key answers as the first did.
+ */
+export const RetrySignUpEmailRequest = z.strictObject({ idempotencyKey: z.uuid() });
+export type RetrySignUpEmailRequest = z.input<typeof RetrySignUpEmailRequest>;
+
+/**
  * PATCH /client-sign-ups/settings (Owner and Admin): the approval mode. It applies to sign-ups
  * completed from then on: requests already waiting stay waiting. Audited with the old and new
  * mode and the new policy version.
@@ -539,11 +683,28 @@ export type UpdateClientSignUpSettingsRequest = z.input<typeof UpdateClientSignU
  * record of this firm, and only if the record's email is the sign-up's verified email (both lower-cased) and the record
  * has no primary portal login yet; else 409 CLIENT_NOT_LINKABLE (404 if the firm has no such
  * client). Any other field is refused (400), so a typo never approves the wrong way.
+ *
+ * R04: `accountType` is the type the firm confirms for the new client record; without it the
+ * sign-up's own type is used. A sign-up in `classificationReview` needs it: 409
+ * CLASSIFICATION_REQUIRED. An existing record keeps its own type, so `clientId` never needs it.
  */
-export const ApproveSignUpRequest = z.strictObject({
-  clientId: z.uuid().optional(),
-  ...SignUpWrite,
-});
+export const ApproveSignUpRequest = z
+  .strictObject({
+    clientId: z.uuid().optional(),
+    accountType: AccountType.optional(),
+    /**
+     * Clients Review 3 R02, Approve as Separate Account: why the open phone or business-contact
+     * matches are not this person. In one step they are marked Not a Match (who, when, this reason)
+     * and a new client is created; nothing is merged. An email match still refuses (409
+     * DUPLICATE_EMAIL), and with no open match it is 409 NOT_A_CANDIDATE. Not with `clientId`.
+     */
+    separateReason: text(300, 'many', 'Say why this is a different person').optional(),
+    ...SignUpWrite,
+  })
+  .refine((b) => !(b.clientId && b.separateReason), {
+    message: 'Link a record or approve as a separate account, not both',
+    path: ['separateReason'],
+  });
 export type ApproveSignUpRequest = z.input<typeof ApproveSignUpRequest>;
 
 /** The client can use the portal. */
@@ -596,6 +757,10 @@ export const RecordSignUpChecksRequest = z.strictObject({
   identityResult: SignupIdentityResult,
   /** The client's permission and what it covers; null when not given. */
   permissionScope: SignupPermissionScope.nullable(),
+  /** The version it read (409 STALE_VERSION on mismatch). Optional: older callers omit it. */
+  version: z.number().int().min(1).optional(),
+  /** One key per attempt (retry-safe). Optional: older callers omit it. */
+  idempotencyKey: z.uuid().optional(),
 });
 export type RecordSignUpChecksRequest = z.input<typeof RecordSignUpChecksRequest>;
 
@@ -658,6 +823,31 @@ export const SignUpNotAMatchResponse = z.object({
 export type SignUpNotAMatchResponse = z.infer<typeof SignUpNotAMatchResponse>;
 
 /**
+ * POST /client-sign-ups/{clientAccountId}/override-match (Owner and Admin; R04): the open phone and
+ * business contact matches do not stop this sign-up from becoming its own client record, for a
+ * reason and on evidence the member writes down. Each match is recorded as OVERRIDDEN with who and
+ * when; the request can then be approved, which checks for new matches again. An email match is
+ * never overridden (409 DUPLICATE_EMAIL): one email, one client. 409 NOT_A_CANDIDATE when nothing
+ * is open.
+ */
+export const OverrideSignUpMatchRequest = z.strictObject({
+  reason: text(300, 'many', 'Say why this sign-up gets its own client record'),
+  /** What was checked, in words: never a document, a recording or an ID number. */
+  evidence: text(500, 'many', 'Say what you checked'),
+  ...SignUpWrite,
+});
+export type OverrideSignUpMatchRequest = z.input<typeof OverrideSignUpMatchRequest>;
+
+export const OverrideSignUpMatchResponse = z.object({
+  clientAccountId: z.uuid(),
+  /** How many matching records were overridden. */
+  overridden: z.number().int().min(1),
+  version: z.number().int().min(1),
+  correlationId: z.uuid(),
+});
+export type OverrideSignUpMatchResponse = z.infer<typeof OverrideSignUpMatchResponse>;
+
+/**
  * POST /client-sign-ups/{clientAccountId}/keep-pending: nothing changes; the note (firm only) and
  * who kept it are in the history.
  */
@@ -684,6 +874,8 @@ export const ClientAuthErrorCode = z.enum([
   'SIGN_UP_EXPIRED',
   /** 400: wrong or expired verification code. */
   'CODE_INVALID',
+  /** 409: approving needs the account type confirmed (R04: the applicant wasn't sure). */
+  'CLASSIFICATION_REQUIRED',
   /** 409: that step is already verified (change-email after verifying the email, ...). */
   'ALREADY_VERIFIED',
   /** 409: a call out of order, for example verify-phone before the email is verified. */
@@ -720,5 +912,7 @@ export const ClientAuthErrorCode = z.enum([
   'CHECKS_REQUIRED',
   /** 409: Restore Access to a record with no portal login. Link the record instead. */
   'NO_PORTAL_LOGIN',
+  /** 409: Retry Email when the newest approval email did not fail (Q44 D2.13). */
+  'NOTHING_TO_RETRY',
 ]);
 export type ClientAuthErrorCode = z.infer<typeof ClientAuthErrorCode>;

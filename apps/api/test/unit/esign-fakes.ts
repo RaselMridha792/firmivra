@@ -51,6 +51,7 @@ import type {
   CompletedFile,
   CompletionWrite,
   EsignCompletionRepository,
+  ResendCopyWrite,
 } from '../../src/esign/completion/completion.repository.js';
 import type {
   EsignSignerRepository,
@@ -197,6 +198,12 @@ export class InMemoryEsignRepository implements EsignRepository {
     return Promise.resolve(structuredClone(this.timelines.of(businessId).get(id) ?? []));
   }
 
+  appendEvents(businessId: string, id: string, events: EsignEventRecord[]): Promise<void> {
+    const timeline = this.timelines.of(businessId);
+    timeline.set(id, [...(timeline.get(id) ?? []), ...structuredClone(events)]);
+    return Promise.resolve();
+  }
+
   /** The firm's rows that match, as the SQL would select them. */
   private async matching(businessId: string, f: EsignRequestFilter): Promise<Row[]> {
     const dir = this.directory;
@@ -271,6 +278,8 @@ export class InMemoryEsignRepository implements EsignRepository {
       expiresAt: null,
       completedAt: null,
       originalSha256: null,
+      ...{ finalSha256: null, certificateSha256: null },
+      ...{ finalDocumentId: null, certificateDocumentId: null },
       expiredAt: null,
       voidedAt: null,
       voidReason: null,
@@ -1046,6 +1055,10 @@ export class InMemoryCompletionRepository implements EsignCompletionRepository {
       finalDocumentId,
       certificateDocumentId,
     });
+    // As the database: the request row holds the completion columns the detail answers.
+    this.requests.seed(businessId, requestId, (row) =>
+      Object.assign(row.record, this.completed.of(businessId).get(requestId)),
+    );
     this.signers.completionDue.delete(requestId);
     for (const l of write.copyLinks) {
       const { recipientId, tokenHash, expiresAt } = l;
@@ -1061,6 +1074,29 @@ export class InMemoryCompletionRepository implements EsignCompletionRepository {
     });
     await this.signers.addEvent(businessId, requestId, write.event);
     return { finalDocumentId, certificateDocumentId, emailIds };
+  }
+
+  async resendCopy(businessId: string, requestId: string, write: ResendCopyWrite) {
+    const q = await this.requests.findRequest(businessId, requestId);
+    if (q?.status !== 'COMPLETED') return null;
+    for (const l of write.copyLinks) {
+      const link = {
+        requestId,
+        recipientId: l.recipientId,
+        tokenVersion: 0,
+        purpose: 'COPY' as const,
+      };
+      this.signers.links.of(businessId).set(l.tokenHash, link);
+      this.copyExpiry.of(businessId).set(l.recipientId, l.expiresAt);
+    }
+    const outbox = this.requests.outbox.of(businessId);
+    const emailIds = write.emails.map((e) => {
+      const id = randomUUID();
+      outbox.set(id, { ...e, status: 'QUEUED', error: null });
+      return id;
+    });
+    await this.signers.addEvent(businessId, requestId, write.event);
+    return { emailIds };
   }
 
   files(businessId: string, requestId: string) {
@@ -1273,9 +1309,20 @@ export class InMemoryExtrasRepository implements EsignExtrasRepository {
         senderUserId: q.senderUserId,
         counts: {},
         completionMs: 0,
+        pendingSigners: 0,
+        deliveryFailures: 0,
       };
       row.counts[q.status] = (row.counts[q.status] ?? 0) + 1;
       if (q.status === 'COMPLETED' && q.completedAt) row.completionMs += +q.completedAt - +q.sentAt;
+      const parts = await this.requests.parts(businessId, q.id);
+      // As the query: only a request still out for signature waits on its signers.
+      if (ESIGN_OPEN_STATUSES.some((s) => s === q.status))
+        row.pendingSigners += parts.recipients.filter(
+          (r) => r.kind === 'SIGNER' && r.status !== 'SIGNED' && r.status !== 'DECLINED',
+        ).length;
+      row.deliveryFailures += [...this.requests.outbox.of(businessId).values()].filter(
+        (e) => e.status === 'FAILED',
+      ).length;
       rows.set(q.senderUserId, row);
     }
     return [...rows.values()];

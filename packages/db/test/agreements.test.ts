@@ -786,6 +786,54 @@ describe('intake signatures and submit', () => {
       sign(draft, [v], { printedName: 'Lena  Lead ', signatureText: 'lena lead' }),
     ).resolves.toMatchObject({ signatureText: 'lena lead' });
   });
+
+  it('takes a drawn signature with its PNG, for the printed name (Intake guide A SH-04.1)', async () => {
+    const v = await firmWideVersion();
+    const header = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const png = (size: number) => {
+      const bytes = new Uint8Array(size);
+      bytes.set(header);
+      return bytes;
+    };
+    const draft = await newLeadDraft();
+    for (const data of [
+      // Drawn without a picture; a picture on a typed signature; an uploaded one.
+      { signatureMethod: 'DRAWN' },
+      { signaturePng: png(64) },
+      { signatureMethod: 'UPLOADED', signaturePng: png(64) },
+      // Not a PNG, empty, over 200 KB.
+      { signatureMethod: 'DRAWN', signaturePng: new Uint8Array(64) },
+      { signatureMethod: 'DRAWN', signaturePng: new Uint8Array(0) },
+      { signatureMethod: 'DRAWN', signaturePng: png(200 * 1024 + 1) },
+      // Drawn for somebody else's name.
+      { signatureMethod: 'DRAWN', signaturePng: png(64), signatureText: 'Someone Else' },
+    ]) {
+      await expect(sign(draft, [v], data)).rejects.toThrow(/check constraint/i);
+    }
+    const drawn = png(200 * 1024);
+    // A submit needs the service's own agreements signed too.
+    const own = await firmA().firmAgreement.findMany({
+      where: { serviceId: ids.bookkeeping, archivedAt: null, versions: { some: {} } },
+      include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+    });
+    const { sig, submitted } = await signAndSubmit(draft, [v, ...own.flatMap((a) => a.versions)], {
+      data: { signatureMethod: 'DRAWN', signaturePng: drawn },
+    });
+    expect(submitted.signerName).toBe('Lena Lead');
+    const stored = await firmA().intakeSignature.findUniqueOrThrow({ where: { id: sig.id } });
+    expect(stored.signatureMethod).toBe('DRAWN');
+    expect(Buffer.from(stored.signaturePng ?? []).equals(Buffer.from(drawn))).toBe(true);
+    // Evidence: never changed, not even by the owner role; never seen by another firm.
+    await expect(
+      runInScope(owner, { kind: 'business', businessId: ids.firmA }, (tx) =>
+        tx.intakeSignature.update({ where: { id: sig.id }, data: { signaturePng: png(64) } }),
+      ),
+    ).rejects.toThrow();
+    await expect(firmB().intakeSignature.findUnique({ where: { id: sig.id } })).resolves.toBeNull();
+    // A typed signature keeps no picture.
+    const typed = await sign(await newLeadDraft(), [v]);
+    expect(typed).toMatchObject({ signatureMethod: 'TYPED', signaturePng: null });
+  });
 });
 
 describe('isolation', () => {

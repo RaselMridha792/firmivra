@@ -19,8 +19,12 @@ const appointment = {
   timeZone: 'America/Chicago',
   link,
 };
+/** P4-1: a lead's own appointment: no portal link. */
+const { link: _portal, ...leadAppointment } = appointment;
 
 export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
+  'template.test-email': { subject: 'Template test', body: '<p>Synthetic test body.</p>' },
+  'template.test-sms': { body: `Synthetic test body from ${FIRM_NAME}.` },
   'staff.invite': {
     name: 'Sam Staff',
     link: 'https://app.example.test/activate#token=synthetic-token',
@@ -28,6 +32,24 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
   },
   'client.signup-email-code': { code: '482913' },
   'staff.phone-code': { code: '482913' },
+  'staff.mfa-reset': { name: 'Fake Member' },
+  'platform.mfa-enrolled': { name: 'Fake Member' },
+  'platform.firm-info-request': {
+    name: 'Jordan Sample',
+    firmName: 'Sample Tax Partners LLC',
+    reference: '#1004',
+    subject: 'Your business licence',
+    message: 'Please send <b>your</b> current licence.\nThanks.',
+    replyBy: '2026-12-01',
+    link: 'https://app.example.test/settings/firmivra-requests/0199c0a0-0a00-7000-8000-000000000001',
+  },
+  'platform.firm-download-code': { code: '482913' },
+  'platform.firm-download-link': {
+    name: 'Jordan Sample',
+    link: 'https://app.example.test/closed-firm-download#token=synthetic-download-token',
+    startsAt: new Date('2026-11-23T13:00:00Z'),
+    expiresAt: new Date('2026-12-01T13:00:00Z'),
+  },
   'client.signup-sms-code': { code: '482913' },
   'client.already-registered': {
     signInLink: 'https://portal.example.test/sample/sign-in',
@@ -37,6 +59,9 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     signInLink: 'https://portal.example.test/sample/sign-in',
   },
   'client.signup-declined': { name: 'Robin Example' },
+  'client.email-change-code': { code: '482913' },
+  'client.email-changed': { maskedEmail: 'r***@example.test' },
+  'client.email-in-use': { signInLink: 'https://portal.example.test/fake/sign-in' },
   'firm-application.received': {},
   'firm-application.info-requested': {
     name: 'Jordan Sample',
@@ -57,6 +82,7 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     legalName: 'Sample Tax Partners LLC',
     reason: 'Not an accounting firm.',
   },
+  'document.shared': { name: 'Robin Example', link },
   'document.requested': {
     name: 'Robin Example',
     title: '2025 W-2',
@@ -64,9 +90,25 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     link,
   },
   'document.requested-sms': { title: '2025 W-2', dueOn: '2026-11-01', link },
+  'report.published': { name: 'Robin Example', title: 'Monthly bookkeeping', link },
+  'payroll-report.published': { name: 'Robin Example', link },
+  'announcement.published': { name: 'Robin Example', title: 'Extended office hours', link },
+  'announcement.published-sms': { title: 'Extended office hours', link },
   'appointment.booked': appointment,
   'appointment.changed': appointment,
   'appointment.reminder': appointment,
+  'appointment.reminder-sms': {
+    title: 'Tax review',
+    startsAt: new Date('2026-10-20T14:30:00Z'),
+    timeZone: 'America/Chicago',
+    link,
+    message: 'Fake: bring your W-2.',
+    instructions: null,
+  },
+  'appointment.lead-booked': leadAppointment,
+  'appointment.lead-reminder': leadAppointment,
+  'appointment.completed': { ...appointment, status: 'COMPLETED' },
+  'appointment.no-show': { ...appointment, status: 'NO_SHOW' },
   'appointment.cancelled': {
     name: 'Robin Example',
     title: 'Tax review',
@@ -83,6 +125,13 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     timeZone: 'America/Chicago',
     link,
   },
+  'report.scheduled': {
+    name: 'Fake Member',
+    title: 'Fake monthly report',
+    from: '2026-11-01',
+    to: '2026-11-30',
+    link: 'https://app.example.test/reports/runs/00000000-0000-4000-8000-000000000000',
+  },
   'task.reminder': {
     name: 'Fake Member',
     title: 'Fake task',
@@ -98,6 +147,18 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     timeZone: 'America/Chicago',
     link: 'https://app.example.test/tax-planning/deadlines',
   },
+  'compliance-deadline.reminder': {
+    name: 'Sam Staff',
+    title: 'Form 1120 filing',
+    dueOn: '2026-12-15',
+    link: 'https://app.example.test/compliance/00000000-0000-4000-8000-000000000001',
+  },
+  'compliance-deadline.client-reminder': {
+    name: 'Robin Example',
+    title: 'Form 1120 filing',
+    dueOn: '2026-12-15',
+    link,
+  },
   'invoice.sent': { name: 'Robin Example', invoiceNumber: 'INV-1042', link },
   'invoice.reminder': {
     name: 'Robin Example',
@@ -112,6 +173,19 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     link,
   },
   'payment.received': { name: 'Robin Example', invoiceNumber: 'INV-1042', link },
+  'payment.failed': { name: 'Robin Example', invoiceNumber: 'INV-1042', link },
+  'package-order.placed': {
+    name: 'Sam Staff',
+    packageName: 'Fake Starter Package',
+    invoiceNumber: 'INV-1042',
+    link: 'https://app.example.test/clients/00000000-0000-4000-8000-000000000000/invoices',
+  },
+  'package-order.confirmed': {
+    name: 'Robin Example',
+    packageName: 'Fake Starter Package',
+    status: 'Confirmed — no payment due',
+    link,
+  },
   'esign.request': {
     name: 'Robin Example',
     senderName: 'Sam Staff',

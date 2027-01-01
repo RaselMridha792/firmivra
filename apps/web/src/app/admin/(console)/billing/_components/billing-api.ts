@@ -10,6 +10,19 @@ import {
   type BillingPayment as ApiPayment,
   type BillingRecurring as ApiRecurring,
   type BillingSettings as ApiSettings,
+  type BillingRevenue,
+  type BillingRevenueQuery,
+  type BillingPaymentIssuesQuery,
+  type BillingPaymentIssuesPage,
+  type PlatformPaymentAttemptItem,
+  type PlatformDisputeItem,
+  type RetryBillingInvoiceRequest,
+  type SendFailureEmailRequest,
+  type BillingActionReasonRequest,
+  type SaveDisputeNoteRequest,
+  type UploadDisputeEvidenceRequest,
+  type DisputeDecisionRequest,
+  type BillingOk,
 } from '@firmivra/types';
 import { api } from '../../../../../lib/api';
 import { mocked } from '../../../../../lib/mock';
@@ -944,6 +957,9 @@ const real = {
     mapPage(await api.adminBilling.payments(paymentQuery(query)), paymentOut),
   paymentSummary: async (query: PaymentQuery = {}): Promise<PaymentSummary> =>
     api.adminBilling.paymentSummary(paymentQuery(query)),
+  /** SA-BIL-A1: the Revenue tab (the Dashboard's Monthly Revenue uses the same query). */
+  revenue: async (query: BillingRevenueQuery): Promise<BillingRevenue> =>
+    api.adminBilling.revenue(query),
   payment: async (id: string): Promise<BillingPayment> =>
     paymentOut(await api.adminBilling.payment(id)),
   recordPayment: async (input: RecordPaymentInput): Promise<BillingPayment> =>
@@ -1099,6 +1115,54 @@ const real = {
   settings: async (): Promise<BillingSettings> => settingsOut(await api.adminBilling.settings()),
   updateSettings: async (next: BillingSettings): Promise<BillingSettings> =>
     settingsOut(await api.adminBilling.updateSettings(settingsIn(next))),
+
+  // SA-BIL-A2 Payment Issues & Action Endpoints
+  paymentIssues: async (query: BillingPaymentIssuesQuery = {}): Promise<BillingPaymentIssuesPage> =>
+    api.adminBilling.paymentIssues(query),
+
+  retryInvoice: async (
+    id: string,
+    body: RetryBillingInvoiceRequest = {},
+  ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: ApiInvoiceDetail }> =>
+    api.adminBilling.retryInvoice(id, body),
+
+  invoiceAttempts: async (id: string): Promise<PlatformPaymentAttemptItem[]> =>
+    api.adminBilling.invoiceAttempts(id),
+
+  sendFailureEmail: async (id: string, body: SendFailureEmailRequest = {}): Promise<BillingOk> =>
+    api.adminBilling.sendFailureEmail(id, body),
+
+  contactFirm: async (id: string): Promise<BillingOk> => api.adminBilling.contactFirm(id),
+
+  suspendFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
+    api.adminBilling.suspendFirm(firmId, body),
+
+  cancelFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
+    api.adminBilling.cancelFirm(firmId, body),
+
+  disputes: async (): Promise<PlatformDisputeItem[]> => api.adminBilling.disputes(),
+
+  dispute: async (id: string): Promise<PlatformDisputeItem> => api.adminBilling.dispute(id),
+
+  saveDisputeNotes: async (
+    id: string,
+    body: SaveDisputeNoteRequest,
+  ): Promise<PlatformDisputeItem> => api.adminBilling.saveDisputeNotes(id, body),
+
+  uploadDisputeEvidence: async (
+    id: string,
+    body: UploadDisputeEvidenceRequest,
+  ): Promise<PlatformDisputeItem> => api.adminBilling.uploadDisputeEvidence(id, body),
+
+  acceptDispute: async (id: string, body: DisputeDecisionRequest): Promise<PlatformDisputeItem> =>
+    api.adminBilling.acceptDispute(id, body),
+
+  challengeDispute: async (
+    id: string,
+    body: DisputeDecisionRequest,
+  ): Promise<PlatformDisputeItem> => api.adminBilling.challengeDispute(id, body),
+
+  syncDispute: async (id: string): Promise<PlatformDisputeItem> => api.adminBilling.syncDispute(id),
 };
 
 /** The settings' default tax and terms map lines and due dates: read them once first. */
@@ -1156,6 +1220,13 @@ export function issuerOf(firm: BillingFirm | null): BillingFirm | null {
 }
 
 /** What the Billing screens call: the API, or the mock in mock mode. */
+/**
+ * SA-BIL-R1 / C2: Super Admin bills firms. On the API the customer is the firm itself (bill-to =
+ * its billing contact), so the forms show no second "Client" picker and no "Client #" number.
+ * The mock still models clients inside a firm until its data is reworked.
+ */
+export const FIRM_IS_CUSTOMER = !mocked('adminBilling');
+
 export const adminBilling: typeof real = mocked('adminBilling')
   ? (mockBilling as unknown as typeof real)
   : real;

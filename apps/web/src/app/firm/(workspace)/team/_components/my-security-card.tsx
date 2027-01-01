@@ -1,20 +1,22 @@
 'use client';
 
 import { ApiRequestError, PASSWORD_RULES, type MySessionItem } from '@firmivra/types';
-import { Badge, Button, Card, Input, Modal } from '@firmivra/ui';
+import { Badge, Button, Input, Modal } from '@firmivra/ui';
 import { CheckCircle, Circle, Key, ShieldCheck, SignOut } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { useFirmTimeZone } from '../[id]/_components/firm-time';
 
 // SM14 part B (Octavia's Staff Management review of Oct 23, "Own sessions" and "Own password"):
 // every staff member, whatever their role, signs out their own other sessions and changes their
 // own password here. Self-contained, for My Profile (R55's piece of that page, the lead's
 // placement of Nov 7). Someone else's sessions and password stay with Access & Security.
 
-const when = (iso: string) =>
+const when = (iso: string, timeZone?: string) =>
   new Date(iso).toLocaleString('en-US', {
+    timeZone,
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
@@ -27,6 +29,7 @@ const ERRORS = {
 };
 
 function SessionRow({ s }: { s: MySessionItem }) {
+  const timeZone = useFirmTimeZone(); // SM38: the firm's time zone
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 border-t border-divider py-3 first:border-t-0">
       <div className="min-w-0">
@@ -41,7 +44,7 @@ function SessionRow({ s }: { s: MySessionItem }) {
         </Badge>
       ) : (
         <span className="text-xs text-muted">
-          {s.activeNow ? 'Active now' : `Last active ${when(s.lastActiveAt)}`}
+          {s.activeNow ? 'Active now' : `Last active ${when(s.lastActiveAt, timeZone)}`}
         </span>
       )}
     </li>
@@ -187,20 +190,25 @@ export function MySecurityCard() {
   const list = sessions.data ?? [];
   const others = list.filter((s) => !s.current).length;
   return (
-    <Card variant="elevated" className="flex flex-col gap-5" data-testid="my-security">
+    <section
+      aria-label="Security actions"
+      className="flex min-w-0 flex-col gap-5 rounded-lg border border-divider bg-subtle p-4"
+      data-testid="my-security"
+    >
       <div className="flex items-start gap-3">
         <ShieldCheck aria-hidden weight="fill" className="size-6 shrink-0 text-action" />
         <div className="min-w-0">
-          <h2 className="text-lg font-semibold text-heading">Security</h2>
+          {/* Staff Review 3 R03: set apart inside My Profile's Access & Security section. */}
+          <h3 className="text-base font-bold text-heading">Security Actions</h3>
           <p className="text-sm text-muted">Your sessions at this firm, and your password.</p>
         </div>
       </div>
 
       <section aria-labelledby="my-sessions" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 id="my-sessions" className="text-sm font-semibold text-heading">
+          <h4 id="my-sessions" className="text-sm font-semibold text-heading">
             Active sessions
-          </h3>
+          </h4>
           <Button
             variant="secondary"
             disabled={!others || signOut.isPending}
@@ -235,9 +243,9 @@ export function MySecurityCard() {
         className="flex flex-wrap items-center justify-between gap-2 border-t border-divider pt-4"
       >
         <div className="min-w-0">
-          <h3 id="my-password" className="text-sm font-semibold text-heading">
+          <h4 id="my-password" className="text-sm font-semibold text-heading">
             Password
-          </h3>
+          </h4>
           <p className="text-sm text-muted">Change it any time. You need the current one.</p>
         </div>
         <Button
@@ -303,6 +311,6 @@ export function MySecurityCard() {
           }}
         />
       ) : null}
-    </Card>
+    </section>
   );
 }

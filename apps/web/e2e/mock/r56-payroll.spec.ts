@@ -7,12 +7,13 @@ const base = `http://app.localhost:${port}/payroll`;
 const GREEN = '0199c0f0-9c00-7000-8000-000000000001';
 const RUN = '0199c0f0-9d00-7000-8000-000000000109';
 
-test('Overview: five cards, the charts, seven views and the table', async ({ page }) => {
+// Payroll Review 3 Flow-N1 added the eighth view, Needs Attention.
+test('Overview: five cards, the charts, eight views and the table', async ({ page }) => {
   await page.goto(base);
   await expect(page.getByRole('heading', { name: 'Payroll', level: 1 })).toBeVisible();
   await expect(page.getByTestId('payroll-kpis').getByRole('listitem')).toHaveCount(5);
   await expect(page.getByRole('tablist', { name: 'Payroll views' }).getByRole('tab')).toHaveCount(
-    7,
+    8,
   );
   await expect(page.getByTestId('client-table').getByTestId('client-link').first()).toBeVisible();
   for (const id of [
@@ -43,6 +44,34 @@ test('Views and filters: Past Due, search, more filters, Clear', async ({ page }
   await expect(page.getByTestId('client-table').getByTestId('client-link').first()).toBeVisible();
   await page.getByLabel('Period').selectOption('THIS_YEAR');
   await expect(page.getByTestId('payroll-kpis')).toBeVisible();
+});
+
+// Payroll Review 3 F06 (Octavia, Dec 24): a Next Payroll Date range under Filters. Both days are
+// included, it is kept in the address (nextFrom/nextTo, as the API takes it), and a reversed range
+// is held back.
+test('Filters: a Next Payroll Date range narrows the list and stays in the address', async ({
+  page,
+}) => {
+  await page.goto(base);
+  await page.getByRole('button', { name: 'Filters' }).click();
+  const range = page.getByTestId('filter-next-payroll');
+  await expect(range).toBeVisible();
+  const from = range.getByLabel('Next Payroll Date: From, start date');
+  const to = range.getByLabel('Next Payroll Date: To, end date');
+  await expect(page.getByTestId('client-table').getByTestId('client-link').first()).toBeVisible();
+  // No mock client is due in 2099, so the range empties the list (the mock filters as the API does).
+  await from.fill('2099-01-01');
+  await to.fill('2099-01-31');
+  await expect(page.getByTestId('client-table').getByTestId('client-link')).toHaveCount(0);
+  await expect(page).toHaveURL(/nextFrom=2099-01-01/);
+  await expect(page).toHaveURL(/nextTo=2099-01-31/);
+  // A To before the From is held back with the reason, and the list keeps the last good range.
+  await to.fill('2098-12-01');
+  await expect(range.getByRole('alert')).toHaveText('End date is before start date');
+  await expect(page).toHaveURL(/nextTo=2099-01-31/);
+  await page.getByRole('button', { name: 'Clear', exact: true }).click();
+  await expect(page.getByTestId('client-table').getByTestId('client-link').first()).toBeVisible();
+  await expect(page).not.toHaveURL(/nextFrom=/);
 });
 
 test('Actions menu: the design list, a note and a status change', async ({ page }) => {
@@ -143,7 +172,11 @@ test('Run Payroll continues the run in progress', async ({ page }) => {
 test('Run: edit a line, mark ready, approve, submit and complete', async ({ page }) => {
   await page.goto(`${base}/runs/${RUN}`);
   await expect(page.getByTestId('run-summary')).toBeVisible();
+  // A line's own Edit button, in the table: before the lines load, the first Edit on the page is
+  // the disabled Edit Selected below it.
   await page
+    .getByRole('region', { name: 'Employees & Hours' })
+    .getByRole('table')
     .getByRole('button', { name: /^Edit / })
     .first()
     .click();
@@ -203,6 +236,10 @@ test('A demo review shows the five Run Payroll steps and processes no payroll: o
   const run = page.getByTestId('payroll-run');
   await expect(page.getByTestId('demo-banner')).toContainText('no payroll is processed here');
   await expect(page.getByTestId('demo-sample')).toContainText('samples');
+  // N01 (Payroll Q02): sample rates are labelled as illustrative, not provider figures.
+  await expect(page.getByTestId('demo-sample')).toContainText('12%');
+  await expect(page.getByTestId('demo-sample')).toContainText('7.65%');
+  await expect(page.getByTestId('demo-sample')).toContainText('3.8%');
   for (const name of ['Alex Rivera (sample)', 'Jordan Lee (sample)', 'Sam Patel (sample)']) {
     await expect(run).toContainText(name);
   }

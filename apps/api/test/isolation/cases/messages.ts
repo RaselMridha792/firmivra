@@ -285,7 +285,17 @@ export const cases: CaseModule['cases'] = {
     params: { fileId: 'outboundMessageFile' },
     expect: 409,
   },
-  'POST /api/v1/portal/:firmSlug/me/messages/:id/messages': { ...thread, body: { body: 'Fake' } },
+  // R11: the client's secure files are documents My Documents shows them (their client's own).
+  'POST /api/v1/portal/:firmSlug/me/messages': {
+    params: {},
+    bodyIds: { documentIds: 'document' },
+    body: { subject: 'Fake', body: 'Fake', documentIds: [PH] },
+  },
+  'POST /api/v1/portal/:firmSlug/me/messages/:id/messages': {
+    ...thread,
+    bodyIds: { documentIds: 'document' },
+    body: { body: 'Fake', documentIds: [PH] },
+  },
   'POST /api/v1/portal/:firmSlug/me/messages/:id/read': { ...thread, body: {} },
   'POST /api/v1/portal/:firmSlug/me/messages/:id/unread': { ...thread, body: {} },
 };

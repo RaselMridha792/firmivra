@@ -7,8 +7,13 @@ import type { DocumentStorage } from '../storage/document-storage.js';
 
 export interface ReportFiles {
   put(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
-  /** A 5-minute link that saves the file under `fileName` (always an attachment). */
-  presignDownload(input: { key: string; fileName: string; contentType: string }): Promise<string>;
+  /** A 5-minute link that saves the file under `fileName`; `inline` shows it in the tab. */
+  presignDownload(input: {
+    key: string;
+    fileName: string;
+    contentType: string;
+    disposition?: 'attachment' | 'inline';
+  }): Promise<string>;
   remove(key: string): Promise<void>;
 }
 
@@ -33,7 +38,12 @@ export class S3ReportFiles implements ReportFiles {
     );
   }
 
-  presignDownload(input: { key: string; fileName: string; contentType: string }): Promise<string> {
+  presignDownload(input: {
+    key: string;
+    fileName: string;
+    contentType: string;
+    disposition?: 'attachment' | 'inline';
+  }): Promise<string> {
     return this.storage.presignDownload(input);
   }
 

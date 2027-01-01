@@ -13,6 +13,7 @@ import { type AuthContext, legacyFirmRole, type TenantContext } from '../common/
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
+import { loadStatusConflicts } from '../tax-planning/status-conflicts.js';
 import { memberNames, memberRef } from '../workspaces/common.js';
 
 // Octavia's E4 (Clients review, Oct 25): the client's services on the profile, each with the
@@ -70,6 +71,8 @@ export class ClientServicesService {
           title: true,
           status: true,
           createdAt: true,
+          periodStart: true,
+          periodEnd: true,
           assignedUserId: true,
           service: { select: { id: true, name: true, kind: true } },
         },
@@ -82,11 +85,13 @@ export class ClientServicesService {
           select: { id: true, engagementId: true },
         }),
         tx.bookkeepingProfile.findMany({
-          where: { businessId, engagementId: { in: ids } },
+          where: { businessId, engagementId: { in: ids }, archivedAt: null },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, engagementId: true },
         }),
         tx.payrollClient.findMany({
           where: { businessId, engagementId: { in: ids }, archivedAt: null },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, engagementId: true },
         }),
         tx.advisoryClient.findFirst({
@@ -107,18 +112,29 @@ export class ClientServicesService {
         tx.taxPlan.findFirst({
           where: { businessId, clientId, archivedAt: null },
           orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-          select: { id: true },
+          select: { id: true, status: true },
         }),
       ]);
+      // Tax Planning Review 3 R10: the plan's status set against its record, as the plan and the
+      // Tax Planning lists name it; only for a Tax Planning service, and a member who may open it.
+      const planConflict =
+        plan &&
+        engagements.some((e) => MODULE[e.service.kind] === 'TAX_PLANNING') &&
+        (await may('TAX_PLANNING'))
+          ? ((await loadStatusConflicts(tx, businessId, [plan])).get(plan.id)?.message ?? null)
+          : null;
       const first = <T extends { engagementId: string | null }>(rows: T[], id: string) =>
         rows.find((r) => r.engagementId === id);
       const recordOf = (module: Module, engagementId: string | null): string | null => {
         if (module === 'TAX_RETURNS')
           return engagementId ? (first(returns, engagementId)?.id ?? null) : null;
+        // Clients Review 3 R05: Enroll on this tab makes only the engagement; the client's
+        // Bookkeeping or Payroll record may hang on another of their engagements (made by that
+        // module's own Add Client). Open the client's record either way, never the module's list.
         if (module === 'BOOKKEEPING')
-          return engagementId ? (first(books, engagementId)?.id ?? null) : null;
+          return engagementId ? (first(books, engagementId)?.id ?? books[0]?.id ?? null) : null;
         if (module === 'PAYROLL')
-          return engagementId ? (first(payroll, engagementId)?.id ?? null) : null;
+          return engagementId ? (first(payroll, engagementId)?.id ?? payroll[0]?.id ?? null) : null;
         if (module === 'BUSINESS_ADVISORY') return advisory?.id ?? null;
         if (module === 'TAX_PLANNING') return plan?.id ?? null;
         return null;
@@ -126,7 +142,11 @@ export class ClientServicesService {
       const workspace = async (kind: ServiceKind, engagementId: string | null) => {
         const module = MODULE[kind];
         if (!module || !(await may(module))) return null;
-        return { module, id: recordOf(module, engagementId) };
+        return {
+          module,
+          id: recordOf(module, engagementId),
+          ...(module === 'TAX_PLANNING' ? { statusConflict: planConflict } : {}),
+        };
       };
       const names = await memberNames(
         tx,
@@ -141,6 +161,8 @@ export class ClientServicesService {
           title: e.title,
           status: e.status,
           since: e.createdAt.toISOString(),
+          periodStart: e.periodStart?.toISOString().slice(0, 10) ?? null,
+          periodEnd: e.periodEnd?.toISOString().slice(0, 10) ?? null,
           assignedTo: memberRef(names, e.assignedUserId),
           workspace: await workspace(e.service.kind, e.id),
         });
@@ -156,6 +178,8 @@ export class ClientServicesService {
           title: w.service.name,
           status: 'ACTIVE',
           since: w.createdAt.toISOString(),
+          periodStart: null,
+          periodEnd: null,
           assignedTo: null,
           workspace: await workspace(w.service.kind, null),
         });

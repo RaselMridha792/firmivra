@@ -13,7 +13,7 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import { CommunicationDetail, CommunicationsOverview } from '@firmivra/types';
+import { CommunicationDetail, CommunicationReview, CommunicationsOverview } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { CommunicationDelivery } from '../../src/communications/communications-delivery.service.js';
 import { CAMPAIGN_MAILER, HOLD_NOTE } from '../../src/communications/firmivra-mail.js';
@@ -238,6 +238,15 @@ describe('Firmivra Mail (Leads row 14)', () => {
         clientIds: [clients.team, clients.gmail, clients.listed, clients.otherFirm],
       }),
     );
+    // Leads Review 3, Original 14: Review & Send says how many would be held, and why.
+    const review = CommunicationReview.parse(
+      ok(await call('get', `/${d.id}/review`, people.ownerA)),
+    );
+    expect(review.checks.find((k) => k.code === 'CLIENT_EMAIL_HELD')).toMatchObject({
+      severity: 'WARN',
+      message: expect.stringContaining('2 of 4 recipients will be held'),
+    });
+    expect(review.checks.some((k) => k.code === 'CLIENT_EMAIL_OFF')).toBe(false);
     const fresh = await detail(d.id);
     ok(
       await call('post', `/${d.id}/send`, people.ownerA, {
@@ -275,6 +284,32 @@ describe('Firmivra Mail (Leads row 14)', () => {
     });
     // Held is not a failure: the campaign finishes as sent.
     expect((await detail(d.id)).status).toBe('SENT');
+  });
+
+  it('Original 14: with client email off, a send nobody would get is blocked and says where it is turned on', async () => {
+    const d = CommunicationDetail.parse(
+      ok(await call('post', '', people.ownerA, { channel: 'EMAIL', name: `Off ${run}` }), 201),
+    );
+    let etag = (await detail(d.id)).etag;
+    ok(await call('patch', `/${d.id}`, people.ownerA, { etag, subject: 'Hi', body: '<p>Hi</p>' }));
+    etag = (await detail(d.id)).etag;
+    ok(await call('put', `/${d.id}/audience`, people.ownerA, { etag, clientIds: [clients.gmail] }));
+    const review = CommunicationReview.parse(
+      ok(await call('get', `/${d.id}/review`, people.ownerA)),
+    );
+    const off = review.checks.find((k) => k.code === 'CLIENT_EMAIL_OFF');
+    expect(off).toMatchObject({ severity: 'BLOCK' });
+    expect(off!.message).toContain('none of the 1 recipient would get this');
+    expect(off!.message).toContain('Firmivra’s administrators turn client email on');
+    sent.length = 0;
+    const res = await call('post', `/${d.id}/send`, people.ownerA, {
+      idempotencyKey: randomUUID(),
+      etag: (await detail(d.id)).etag,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(JSON.stringify(res.body)).toContain('CLIENT_EMAIL_OFF');
+    expect((await detail(d.id)).status).toBe('DRAFT');
+    expect(sent).toEqual([]);
   });
 
   it('a firm that disconnected Firmivra Mail is not connected again behind its back', async () => {

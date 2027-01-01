@@ -3,24 +3,32 @@
 import { type MyNote, SaveMyNoteRequest } from '@firmivra/types';
 import { Button, Card, Checkbox, Input } from '@firmivra/ui';
 import { NotebookPen } from 'lucide-react';
-import { type FormEvent, useId, useState } from 'react';
+import { type FormEvent, useId, useState, useSyncExternalStore } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { textareaClass, when } from './message-parts';
+import { REMINDER_MAX, reminderTime, toLocalInput } from './reminder-time';
 
-/** A datetime-local value ("2026-10-20T09:00") from an ISO time, in this browser's time zone. */
-const toLocal = (iso: string) => {
-  const d = new Date(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+// Client Portal Review 3 R05: a note's reminder links to `/messages#notes`. CSS :target misses an
+// in-app navigation, so the address is read: the card is marked while it ends in #notes.
+const onHashChange = (change: () => void) => {
+  window.addEventListener('hashchange', change);
+  return () => window.removeEventListener('hashchange', change);
 };
+const notesTargeted = () => window.location.hash === '#notes';
 
 /** "Notes": this login's private notepad with an optional reminder. The firm never sees it. */
 export function NotesCard({ slug }: { slug: string }) {
   const note = useApiQuery(['my-notes', slug], () => api.myNotes(slug).get());
+  const targeted = useSyncExternalStore(onHashChange, notesTargeted, () => false);
   return (
-    <Card className="grid min-w-0 gap-3 p-4!">
+    <Card
+      id="notes"
+      aria-current={targeted ? 'true' : undefined}
+      className={`grid min-w-0 scroll-mt-24 gap-3 p-4! ${targeted ? 'ring-2 ring-action' : ''}`}
+    >
       <h2 className="flex items-center gap-2 font-display text-lg font-bold text-heading">
         <NotebookPen aria-hidden className="size-6 text-firm-text" /> Notes
       </h2>
@@ -36,17 +44,23 @@ function NoteForm({ slug, note }: { slug: string; note: MyNote | null }) {
   const pending = note?.reminder && !note.reminder.sentAt ? note.reminder.remindAt : null;
   const [body, setBody] = useState(note?.body ?? '');
   const [remind, setRemind] = useState(pending !== null);
-  const [remindAt, setRemindAt] = useState(() => (pending ? toLocal(pending) : ''));
+  const [remindAt, setRemindAt] = useState(() => (pending ? toLocalInput(new Date(pending)) : ''));
   const [issue, setIssue] = useState<string | null>(null);
+  // The earliest time the picker offers: when the form opened (the save checks it again).
+  const [earliest] = useState(() => toLocalInput(new Date()));
   const save = useApiMutation((input: SaveMyNoteRequest) => api.myNotes(slug).save(input), {
     invalidate: ['my-notes', slug],
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const parsed = SaveMyNoteRequest.safeParse({
-      body,
-      remindAt: remind ? (remindAt ? new Date(remindAt).toISOString() : '') : null,
-    });
+    // Client Portal Review 3 R11: an empty, half-typed, mistyped or past reminder time is asked for
+    // in plain words (it reached the API's check as "Invalid ISO datetime").
+    const at = remind ? reminderTime(remindAt) : null;
+    if (at && !at.ok) {
+      setIssue(at.issue);
+      return;
+    }
+    const parsed = SaveMyNoteRequest.safeParse({ body, remindAt: at ? at.iso : null });
     if (!parsed.success) {
       setIssue(parsed.error.issues[0]?.message ?? 'Check the note');
       return;
@@ -77,6 +91,8 @@ function NoteForm({ slug, note }: { slug: string; note: MyNote | null }) {
         <Input
           label="Remind me on"
           type="datetime-local"
+          min={earliest}
+          max={REMINDER_MAX}
           value={remindAt}
           onChange={(e) => setRemindAt(e.target.value)}
         />

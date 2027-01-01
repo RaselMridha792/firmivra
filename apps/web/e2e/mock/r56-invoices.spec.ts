@@ -5,6 +5,10 @@ import { expect, test } from '@playwright/test';
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const app = (path: string) => `http://app.localhost:${port}${path}`;
 
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
+
 test('Payment Methods: the money collected this year by method (IP-F20, D1)', async ({ page }) => {
   await page.goto(app('/invoices'));
   const chart = page.getByTestId('invoice-methods-chart');
@@ -77,7 +81,9 @@ test('Create Invoice: a two-line draft, then send it', async ({ page }) => {
   await page.getByRole('button', { name: 'Save Draft' }).click();
   await expect(page.getByTestId('invoice-detail')).toContainText('Draft');
   await expect(page.getByTestId('invoice-balance')).toHaveText('$500.00');
-  await page.getByRole('button', { name: 'Send Invoice' }).click();
+  // Invoices Review 3 R08: Send to Client asks first.
+  await page.getByRole('button', { name: 'Send to Client' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Send to Client' }).click();
   await expect(page.getByTestId('invoice-detail')).toContainText('Sent');
 });
 
@@ -196,7 +202,8 @@ test('The list keeps its filters in the address; Templates goes back to it; the 
   await page.getByLabel('Search invoices').fill('0098');
   await expect(page).toHaveURL(/[?&]q=0098/);
   await page.getByRole('link', { name: 'Invoice Templates' }).click();
-  await page.waitForURL(/\/templates/);
+  // I-N09 (#1581): the link opens the invoice templates in Settings > Payments.
+  await page.waitForURL(/\/settings\/payments\?from=[^#]*#invoice-templates$/);
   await page.getByTestId('back-to-origin').click();
   await page.waitForURL(/\/invoices\?.*q=0098/);
   await expect(page.getByLabel('Search invoices')).toHaveValue('0098');
@@ -267,6 +274,8 @@ test('Row menu by status: Resend and Copy Payment Link while unpaid, Send Receip
   );
   await menuOf('INV-2026-0098');
   await page.getByRole('menuitem', { name: 'Resend Invoice' }).click();
+  // Invoices Review 3 R07: the last send is shown first; the dialog's own button sends.
+  await page.getByRole('dialog').getByRole('button', { name: 'Resend' }).click();
   await expect(page.getByText('INV-2026-0098 sent to the client again.')).toBeVisible();
 
   // Paid: no resend or link; the receipt and the refund are on the invoice's Payments.

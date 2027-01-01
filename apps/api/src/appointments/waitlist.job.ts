@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { DATABASE } from '../database/database.module.js';
 import { type WaitlistRun, AppointmentWaitlistService } from './waitlist.service.js';
 
@@ -58,10 +59,15 @@ export class WaitlistJob implements OnApplicationBootstrap, OnModuleDestroy {
   start(intervalMs = WAITLIST_JOB_INTERVAL_MS): void {
     if (this.timers.length > 0) return;
     this.timers = [
-      setTimeout(() => void this.tick(), 60_000),
+      setTimeout(() => void this.tick(), 1_000),
       setInterval(() => void this.tick(), intervalMs),
     ];
     for (const timer of this.timers) timer.unref();
+  }
+
+  /** Trigger an immediate run (e.g. when an opening occurs), never rejects. */
+  trigger(): void {
+    void this.tick();
   }
 
   stop(): void {
@@ -74,7 +80,7 @@ export class WaitlistJob implements OnApplicationBootstrap, OnModuleDestroy {
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {

@@ -1,5 +1,8 @@
 import {
   AddPlanStrategyRequest,
+  ConfirmPlanPictureUploadRequest,
+  CreatePlanPictureUploadRequest,
+  SavePlanLayoutRequest,
   AttachPlanDocumentRequest,
   CalculateSavingsRequest,
   CreatePlanningStrategyRequest,
@@ -10,11 +13,14 @@ import {
   UpdateTaxOpportunityRequest,
   PlanReasonRequest,
   PlanReviewRequest,
+  StaffApprovePlanRequest,
   RecordPlanApprovalRequest,
+  SharePlanDocumentRequest,
   CreatePlanRequestRequest,
   UpdatePlanRequestRequest,
   DuplicatePlanRequest,
   UpdatePlanningResourceRequest,
+  CreatePlanningResourceRequest,
   PlanningCalendarQuery,
   PlanningClientsQuery,
   PlanningResourcesQuery,
@@ -85,6 +91,11 @@ export const AddStrategyBody = clean(AddPlanStrategyRequest);
 export const UpdateStrategyBody = clean(UpdatePlanStrategyRequest);
 export const ReorderBody = clean(ReorderPlanStrategiesRequest);
 export const AttachDocumentBody = clean(AttachPlanDocumentRequest);
+export const ShareDocumentBody = clean(SharePlanDocumentRequest);
+// Review 3 R02: the document's layout and its pictures.
+export const SaveLayoutBody = clean(SavePlanLayoutRequest);
+export const PictureUploadBody = clean(CreatePlanPictureUploadRequest);
+export const ConfirmPictureBody = clean(ConfirmPlanPictureUploadRequest);
 export const SetStatusBody = clean(SetPlanStatusRequest);
 export const FinalizeBody = clean(FinalizePlanRequest);
 export const SendBody = clean(SendPlanRequest);
@@ -99,11 +110,13 @@ export const ActionBody = clean(OpportunityActionRequest);
 export const UpdateOpportunityBody = clean(UpdateTaxOpportunityRequest);
 export const PlanReasonBody = clean(PlanReasonRequest);
 export const PlanReviewBody = clean(PlanReviewRequest);
+export const StaffApproveBody = clean(StaffApprovePlanRequest);
 export const RecordApprovalBody = clean(RecordPlanApprovalRequest);
 export const CreatePlanRequestBody = clean(CreatePlanRequestRequest);
 export const UpdatePlanRequestBody = clean(UpdatePlanRequestRequest);
 export const DuplicatePlanBody = clean(DuplicatePlanRequest);
 export const UpdateResourceBody = clean(UpdatePlanningResourceRequest);
+export const CreateResourceBody = clean(CreatePlanningResourceRequest);
 export const ScreeningBody = clean(RunScreeningRequest);
 
 export const CalculateBody = clean(CalculateSavingsRequest);

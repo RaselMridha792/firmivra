@@ -30,6 +30,8 @@ import {
   PUT_URL_SECONDS,
 } from '../storage/document-storage.js';
 import { readBudget } from '../storage/read-budget.js';
+import { DOCUMENTS_CONFIG, type DocumentsConfig } from '../storage/config.js';
+import { scanOf, type StoredAttachment, storedAttachments } from './communication-attachments.js';
 import { checkFile } from '../storage/file-checks.js';
 import { TemplateReadService } from '../templates/template-read.service.js';
 import { TemplatesService } from '../templates/templates.service.js';
@@ -49,6 +51,7 @@ import {
 } from './communications-provider.js';
 import { type SegCtx, CommunicationSegmentsService } from './communications-segments.service.js';
 import { CommunicationsService } from './communications.service.js';
+import { HELD_ON_DEV } from './firmivra-mail.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -77,14 +80,6 @@ export class CommunicationUploadTokens extends Sealer<Claim> {
   }
 }
 
-interface StoredAttachment {
-  id: string;
-  fileName: string;
-  contentType: string;
-  sizeBytes: number;
-  s3Key: string;
-}
-
 const expired = () =>
   new GoneException({ code: 'UPLOAD_EXPIRED', message: 'This upload has expired' });
 const refused = (code: string) =>
@@ -95,6 +90,21 @@ const unavailable = () =>
     message: 'File storage is busy. Try again in a moment.',
     retryAfter: 5,
   });
+
+/**
+ * R01: why a test did not go, and what to do, by the provider's reason, in the channel's words
+ * (a text message is not email; follow-up of the lead's Dec 16 review).
+ */
+function testFailed(reason: string, channel: string): string {
+  const sms = channel === 'SMS';
+  if (reason === HELD_ON_DEV)
+    return sms
+      ? 'This site sends test text messages only to active team members and approved test numbers. Check that your own membership is active.'
+      : 'This site sends test email only to active team members and approved test addresses. Check that your own membership is active.';
+  return sms
+    ? 'The text message provider did not accept the test. Try again in a few minutes; if it keeps failing, check the sender in Integrations.'
+    : 'The mail provider did not accept the test. Try again in a few minutes; if it keeps failing, check the sender in Integrations.';
+}
 
 /** Test sends, saving a draft as a template, and the files that go with an email or announcement. */
 @Injectable()
@@ -108,6 +118,7 @@ export class CommunicationExtrasService {
     private readonly templates: TemplatesService,
     private readonly templateReader: TemplateReadService,
     @Inject(DOCUMENT_STORAGE) private readonly storage: DocumentStorage,
+    @Inject(DOCUMENTS_CONFIG) private readonly config: DocumentsConfig,
     private readonly tokens: CommunicationUploadTokens,
     private readonly audit: AuditService,
   ) {}
@@ -149,11 +160,11 @@ export class CommunicationExtrasService {
           throw refuse('A test goes only to your own address');
         to = me?.email ?? null;
       } else {
-        const mine = e164(me?.phone);
-        if (body.toPhone && body.toPhone !== mine)
-          throw refuse('A test goes only to your own number');
-        to = mine;
+        to = e164(me?.phone);
+        // Without a number on the profile, no number typed here could ever be "your own".
         if (!to) throw refuse('Add your phone number to your profile first');
+        if (body.toPhone && body.toPhone !== to)
+          throw refuse('A test goes only to your own number');
       }
       const conn = c.connectionId
         ? await ctx.tx.integrationConnection.findFirst({
@@ -164,7 +175,10 @@ export class CommunicationExtrasService {
       if (!conn || !adapter || !['CONNECTED', 'SYNCING'].includes(conn.status))
         throw new ConflictException({
           code: 'CHANNEL_UNAVAILABLE',
-          message: 'Choose a connected sender to send a test',
+          // R01: which next step: no sender chosen, or the chosen one is not connected now.
+          message: conn
+            ? 'The sender of this draft is not connected now. Reconnect it in Integrations, or choose another under From.'
+            : 'This draft has no sender yet. Choose one under From, save, and send the test again.',
           details: { route: 'INTEGRATIONS' },
         });
       const [business, custom] = await Promise.all([
@@ -200,19 +214,40 @@ export class CommunicationExtrasService {
       };
       return { adapter, message, communicationId: c.id };
     });
+    let accepted: { messageId: string };
     try {
-      await prepared.adapter.send(prepared.message);
+      accepted = await prepared.adapter.send(prepared.message);
     } catch (error) {
+      // Communications Review 3 R01: a failed test is traced and audited, by its reason only
+      // (never the address or the content), and the firm is told what to do next.
+      const reason = error instanceof DeliveryError ? error.code : 'provider_error';
+      this.logger.warn(
+        `test send for communication ${prepared.communicationId} failed (${reason}, ${(error as Error).name})`,
+      );
+      await this.audit.log(
+        'communication.test_failed',
+        { type: 'communication', id: prepared.communicationId },
+        {
+          communicationId: prepared.communicationId,
+          channel: prepared.message.channel,
+          reason,
+        },
+      );
       throw new BadGatewayException({
         code: 'PROVIDER_ERROR',
-        message: 'The provider could not send the test',
-        ...(error instanceof DeliveryError ? { details: { code: error.code } } : {}),
+        message: testFailed(reason, prepared.message.channel),
+        details: { code: reason },
       });
     }
     await this.audit.log(
       'communication.test_sent',
       { type: 'communication', id: prepared.communicationId },
-      { communicationId: prepared.communicationId, channel: prepared.message.channel },
+      {
+        communicationId: prepared.communicationId,
+        channel: prepared.message.channel,
+        // R01: the provider's acceptance, by its own message id.
+        providerMessageId: accepted.messageId,
+      },
     );
     return { ok: true };
   }
@@ -265,7 +300,7 @@ export class CommunicationExtrasService {
   }
 
   private stored(json: unknown): StoredAttachment[] {
-    return ((json ?? []) as StoredAttachment[]).filter((a) => typeof a.id === 'string');
+    return storedAttachments(json);
   }
 
   async ticket(
@@ -349,6 +384,9 @@ export class CommunicationExtrasService {
         contentType: claim.contentType,
         sizeBytes: claim.sizeBytes,
         s3Key: claim.key,
+        // The scan gap: GuardDuty's verdict comes later (CommunicationsScanHandler); locally the
+        // file is clean at once, as the scanner would record it.
+        scanStatus: this.config.scanMode === 'local' ? 'CLEAN' : 'PENDING',
       };
       await this.write(ctx.tx, businessId, c.id, [...list, entry]);
       await this.audit.logIn(
@@ -362,6 +400,7 @@ export class CommunicationExtrasService {
         fileName: entry.fileName,
         contentType: entry.contentType,
         sizeBytes: entry.sizeBytes,
+        scanStatus: scanOf(entry),
       };
     });
   }

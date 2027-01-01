@@ -30,14 +30,20 @@ import {
   useMessagesAllowed,
 } from '../../_components/my-contact';
 import { usePortalTabs } from '../../_components/portal-tabs';
+import { usePortalTimezone, when } from '../../appointments/_components/shared';
+import { usePortal } from '../../../layout';
 
-const dateTime = new Intl.DateTimeFormat('en-US', {
-  weekday: 'short',
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-});
+/**
+ * Client Portal Review 3 R16: the next appointment's time, named with its zone as on Appointments
+ * ("Mon, Dec 7 · 11 AM Eastern firm / 10 PM Dhaka client"), not a bare time in the browser's zone
+ * under a header that shows the firm's.
+ */
+export function NextWhen({ slug, startsAt }: { slug: string; startsAt: string }) {
+  const portal = usePortal();
+  const firmTimezone = portal.timezone || 'America/New_York';
+  const { clientTimezone } = usePortalTimezone(slug, firmTimezone);
+  return <>{when(startsAt, clientTimezone, firmTimezone)}</>;
+}
 
 function LinkCard({
   icon: Icon,
@@ -89,13 +95,14 @@ function HelpButtons({
   if (!messages && !booking) return null;
   return (
     <div className="flex flex-col gap-2">
+      {/* Client Portal Review 3 R02: Send a Message opens a new message, not the list. */}
       {messages ? (
-        <ButtonLink href={`/${slug}/messages`} className="cursor-pointer">
+        <ButtonLink href={`/${slug}/messages?compose=1`} className="cursor-pointer">
           Send a Message
         </ButtonLink>
       ) : null}
       {booking ? (
-        <ButtonLink href={`/${slug}/appointments`} className="cursor-pointer">
+        <ButtonLink href={`/${slug}/appointments?book=new`} className="cursor-pointer">
           Book Appointment
         </ButtonLink>
       ) : null}
@@ -166,14 +173,20 @@ function MessagesRightColumn({ slug, place }: { slug: string; place: Announcemen
       <LinkCard
         icon={CalendarDays}
         title="Upcoming Appointment"
-        href={`/${slug}/appointments`}
-        action={next ? 'View Appointment' : 'Schedule Now'}
+        href={
+          next
+            ? `/${slug}/appointments?action=view&id=${next.id}`
+            : booking
+              ? `/${slug}/appointments?book=new`
+              : `/${slug}/appointments`
+        }
+        action={next ? 'View Appointment' : booking ? 'Schedule Now' : 'View All'}
         blueAccent
       >
         {next ? (
           <p data-testid="next-appointment">
             {next.type?.name ?? 'Appointment'} with {next.staffName},{' '}
-            {dateTime.format(new Date(next.startsAt))}
+            <NextWhen slug={slug} startsAt={next.startsAt} />
           </p>
         ) : (
           <p>No upcoming appointments.</p>
@@ -221,15 +234,21 @@ function DefaultRightColumn({
       <LinkCard
         icon={CalendarDays}
         title="Upcoming Appointment"
-        href={`/${slug}/appointments`}
-        action={next ? 'View Appointment' : 'Schedule Now'}
+        href={
+          next
+            ? `/${slug}/appointments?action=view&id=${next.id}`
+            : booking
+              ? `/${slug}/appointments?book=new`
+              : `/${slug}/appointments`
+        }
+        action={next ? 'View Appointment' : booking ? 'Schedule Now' : 'View All'}
         blueAccent={blueAccents}
         compactIcon={showInvoiceInfo}
       >
         {next ? (
           <p data-testid="next-appointment">
             {next.type?.name ?? 'Appointment'} with {next.staffName},{' '}
-            {dateTime.format(new Date(next.startsAt))}
+            <NextWhen slug={slug} startsAt={next.startsAt} />
           </p>
         ) : (
           <p>No upcoming appointments.</p>
@@ -317,10 +336,21 @@ function ImportantInfoCard() {
   );
 }
 
+// Client Portal Review 3 R02: each quick link opens the thing it names, not a list.
 const quickLinks = (slug: string): [LucideIcon, string, string, string][] => [
-  [CloudUpload, 'Upload Documents', 'Securely upload your tax documents.', `/${slug}/documents`],
-  [CalendarDays, 'Schedule an Appointment', 'Book a time with our team.', `/${slug}/appointments`],
-  [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages`],
+  [
+    CloudUpload,
+    'Upload Documents',
+    'Securely upload your tax documents.',
+    `/${slug}/documents?upload=1`,
+  ],
+  [
+    CalendarDays,
+    'Schedule an Appointment',
+    'Book a time with our team.',
+    `/${slug}/appointments?book=new`,
+  ],
+  [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages?compose=1`],
   [UserRound, 'Update My Profile', 'Keep your information current.', `/${slug}/profile`],
 ];
 
@@ -347,7 +377,7 @@ export function QuickLinks({
         }
       >
         {quickLinks(slug)
-          .filter(([, , , href]) => tabOn(href.split('/')[2] ?? ''))
+          .filter(([, , , href]) => tabOn(href.split(/[/?]/)[2] ?? ''))
           .map(([Icon, title, description, href]) => (
             <li key={title}>
               <Link

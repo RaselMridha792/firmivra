@@ -17,6 +17,7 @@ import {
   BulkDeadlinesRequest,
   type BulkDeadlinesResult,
   type ClientCompliance,
+  type ClientFiscalYear,
   ClientComplianceQuery,
   CompleteComplianceDeadlineRequest,
   type ComplianceAtRiskList,
@@ -40,7 +41,10 @@ import {
   ReassignRequest,
   SaveDeadlineAsTemplateRequest,
   SaveRemindersRequest,
+  UpdateClientFiscalYearRequest,
   UpdateComplianceDeadlineRequest,
+  type LinkedTaskDatesResult,
+  UpdateLinkedTaskDatesRequest,
 } from '@firmivra/types';
 import {
   Access,
@@ -55,6 +59,7 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { actorOf } from '../workspaces/common.js';
 import { ComplianceDeadlineActionsService } from './compliance-deadline-actions.service.js';
 import { ComplianceDeadlinesService } from './compliance-deadlines.service.js';
+import { ComplianceFiscalYearService } from './compliance-fiscal-year.service.js';
 import { ComplianceRecurrencesService } from './compliance-recurrences.service.js';
 
 const pipe = <S extends z.ZodType>(schema: S) => new ZodValidationPipe(schema);
@@ -311,6 +316,24 @@ export class ComplianceController {
     return this.actions.linkTask(tenant.businessId, actorOf(auth, tenant), deadlineId, body);
   }
 
+  /** Compliance Review 3, R07: move the chosen linked tasks to a new due date, each on its own. */
+  @Post(':id/tasks/due-dates')
+  @HttpCode(200)
+  @Access('COMPLIANCE', 'EDIT')
+  updateLinkedTaskDates(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', id) deadlineId: string,
+    @Body(pipe(UpdateLinkedTaskDatesRequest)) body: z.output<typeof UpdateLinkedTaskDatesRequest>,
+  ): Promise<LinkedTaskDatesResult> {
+    return this.actions.updateLinkedTaskDates(
+      tenant.businessId,
+      actorOf(auth, tenant),
+      deadlineId,
+      body,
+    );
+  }
+
   @Delete(':id/tasks/:taskId')
   @Access('COMPLIANCE', 'EDIT')
   removeTask(
@@ -397,7 +420,10 @@ export class ComplianceController {
 @Access('COMPLIANCE')
 @Roles(...FIRM_STAFF)
 export class ClientComplianceController {
-  constructor(private readonly reads: ComplianceDeadlinesService) {}
+  constructor(
+    private readonly reads: ComplianceDeadlinesService,
+    private readonly fiscalYears: ComplianceFiscalYearService,
+  ) {}
 
   @Get(':id/compliance')
   get(
@@ -407,5 +433,27 @@ export class ClientComplianceController {
     @Query(pipe(ClientComplianceQuery)) q: z.output<typeof ClientComplianceQuery>,
   ): Promise<ClientCompliance> {
     return this.reads.clientView(tenant.businessId, actorOf(auth, tenant), clientId, q);
+  }
+
+  /** Compliance Review 3, D02: the client's fiscal year-end and prior-year liability tax year. */
+  @Get(':id/compliance/fiscal-year')
+  fiscalYear(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', pipe(ComplianceDeadlineId)) clientId: string,
+  ): Promise<ClientFiscalYear> {
+    return this.fiscalYears.get(tenant.businessId, actorOf(auth, tenant), clientId);
+  }
+
+  /** D02: Owners and Admins choose who has the Compliance edit right (Users & Roles). */
+  @Put(':id/compliance/fiscal-year')
+  @Access('COMPLIANCE', 'EDIT')
+  updateFiscalYear(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', pipe(ComplianceDeadlineId)) clientId: string,
+    @Body(pipe(UpdateClientFiscalYearRequest)) body: z.output<typeof UpdateClientFiscalYearRequest>,
+  ): Promise<ClientFiscalYear> {
+    return this.fiscalYears.update(tenant.businessId, actorOf(auth, tenant), clientId, body);
   }
 }

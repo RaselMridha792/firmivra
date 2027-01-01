@@ -1,6 +1,7 @@
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
+  CopyObjectCommand,
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
@@ -123,8 +124,27 @@ export interface DocumentStorage {
    */
   read(key: string): Promise<Uint8Array | null>;
   remove(key: string): Promise<void>;
-  /** A GET that saves the object as an attachment named `fileName`. */
-  presignDownload(file: { key: string; fileName: string; contentType: string }): Promise<string>;
+  /**
+   * SM17: a copy within the bucket (a draft's file onto its new member), with the type and, as
+   * metadata, the SHA-256 the confirm checked (so `head` finds it as for a multipart upload).
+   * Tags are not copied (the copy is scanned as a new object). Optional: a test double may leave
+   * it out.
+   */
+  copy?(
+    fromKey: string,
+    toKey: string,
+    file: { contentType: string; sha256: string },
+  ): Promise<void>;
+  /**
+   * A GET that saves the object as an attachment named `fileName`; with `disposition: 'inline'`
+   * the browser shows it in the tab instead (a PDF export opened in its own tab).
+   */
+  presignDownload(file: {
+    key: string;
+    fileName: string;
+    contentType: string;
+    disposition?: 'attachment' | 'inline';
+  }): Promise<string>;
 }
 
 /** The size of each part of a multipart upload of `sizeBytes`: all partSizeBytes but the last. */
@@ -181,6 +201,11 @@ export function attachment(fileName: string): string {
     (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
   );
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+/** As `attachment`, but shown in the browser tab (still named, for Save As). */
+export function inline(fileName: string): string {
+  return attachment(fileName).replace(/^attachment;/, 'inline;');
 }
 
 /** The stored type when it is one the API accepts, else a type browsers never render. */
@@ -421,11 +446,36 @@ export class S3DocumentStorage implements DocumentStorage {
     await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
   }
 
-  presignDownload(file: { key: string; fileName: string; contentType: string }): Promise<string> {
+  async copy(
+    fromKey: string,
+    toKey: string,
+    file: { contentType: string; sha256: string },
+  ): Promise<void> {
+    await this.s3.send(
+      new CopyObjectCommand({
+        Bucket: this.bucket,
+        Key: toKey,
+        // Keys are [A-Za-z0-9/._-] only (the tables' checks), so nothing needs escaping.
+        CopySource: `${this.bucket}/${fromKey}`,
+        ContentType: file.contentType,
+        MetadataDirective: 'REPLACE',
+        Metadata: { [SHA256_METADATA]: file.sha256 },
+        TaggingDirective: 'REPLACE',
+      }),
+    );
+  }
+
+  presignDownload(file: {
+    key: string;
+    fileName: string;
+    contentType: string;
+    disposition?: 'attachment' | 'inline';
+  }): Promise<string> {
     const command = new GetObjectCommand({
       Bucket: this.bucket,
       Key: file.key,
-      ResponseContentDisposition: attachment(file.fileName),
+      ResponseContentDisposition:
+        file.disposition === 'inline' ? inline(file.fileName) : attachment(file.fileName),
       ResponseContentType: downloadType(file.contentType),
       // Pinned by the signature, whatever a repeated PUT stores after the HEAD check: the
       // browser saves the bytes as they are, and nothing keeps a copy.

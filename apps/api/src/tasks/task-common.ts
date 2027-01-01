@@ -76,6 +76,23 @@ export const taskErrors = {
       'ATTACHMENT_NOT_ALLOWED',
       "Attach one of this client's documents; an internal document cannot be shown to the client",
     ),
+  /** R01: Show to Client on a staff-only file asks first (shareDocument). */
+  attachmentInternal: () =>
+    code(
+      'ATTACHMENT_INTERNAL',
+      'This file is staff only in Firm Documents. Share it with the client to show it on the task.',
+    ),
+  // Tasks Review 3 R01 (lead follow-up): why a file cannot be shared, each with its own code.
+  attachmentInTrash: () =>
+    code(
+      'ATTACHMENT_IN_TRASH',
+      'This file is in Trash. Restore it in Firm Documents before showing it to the client.',
+    ),
+  attachmentFirmOnly: () =>
+    code(
+      'ATTACHMENT_FIRM_ONLY',
+      'This file is in a firm-only folder. Move it out of that folder in Firm Documents before showing it to the client.',
+    ),
   seriesNotActive: () => code('SERIES_NOT_ACTIVE', 'This recurring task is not active'),
   occurrenceClosed: () => code('OCCURRENCE_CLOSED', 'This occurrence is already made or skipped'),
   keyReused: () =>
@@ -471,6 +488,10 @@ export const rowInclude = {
   deadline: { select: { id: true, name: true } },
   // T-C10: Related To's tax plan.
   taxPlan: { select: { id: true, name: true } },
+  // F03 (R56): the exact tax return.
+  taxReturn: { select: { id: true, taxYear: true, formType: true } },
+  // Invoices Review 3 R11: the invoice it is about, by number.
+  invoice: { select: { id: true, number: true } },
   dependsOn: { select: { id: true, title: true, status: true } },
   taskOccurrence: { select: { seriesId: true } },
   _count: { select: { assignees: true } },
@@ -557,6 +578,8 @@ export function toRow(t: RowShape, ctx: RowContext): TaskRow {
     service: t.service ? { id: t.service.id, name: t.service.name } : null,
     deadline: t.deadline ? { id: t.deadline.id, name: t.deadline.name } : null,
     taxPlan: t.taxPlan ? { id: t.taxPlan.id, name: t.taxPlan.name } : null,
+    taxReturn: returnLink(t.taxReturn),
+    invoice: t.invoice ? { id: t.invoice.id, name: t.invoice.number } : null,
     relatedText: t.relatedText,
     priority: t.priority,
     status: liveStatus(t.status),
@@ -680,6 +703,8 @@ export function toDraft(t: DetailShape, names: Map<string, string>): TaskDraft {
     engagement: t.engagement ? { id: t.engagement.id, title: t.engagement.title } : null,
     taxPlan: t.taxPlan ? { id: t.taxPlan.id, name: t.taxPlan.name } : null,
     deadline: t.deadline ? { id: t.deadline.id, name: t.deadline.name } : null,
+    taxReturn: returnLink(t.taxReturn),
+    invoice: t.invoice ? { id: t.invoice.id, name: t.invoice.number } : null,
     relatedText: t.relatedText,
     progress: t.progress,
     startOn: day(t.startOn),
@@ -698,3 +723,7 @@ export function toDraft(t: DetailShape, names: Map<string, string>): TaskDraft {
     version: t.updatedAt.toISOString(),
   };
 }
+
+/** F03 (R56): a task's tax return as it is named on the task: "Tax return 2025 (1040)". */
+const returnLink = (r: { id: string; taxYear: number; formType: string | null } | null) =>
+  r ? { id: r.id, name: `Tax return ${r.taxYear}${r.formType ? ` (${r.formType})` : ''}` } : null;

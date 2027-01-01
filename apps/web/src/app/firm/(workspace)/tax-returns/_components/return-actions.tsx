@@ -17,6 +17,7 @@ import {
   Select,
   Textarea,
   Timeline,
+  Toggle,
 } from '@firmivra/ui';
 import {
   Archive,
@@ -46,7 +47,6 @@ import { useOriginNavigate } from '../../../../../components/origin-link';
 import { type ReactNode, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
-import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import { NewThreadDialog } from '../../clients/[id]/messages/_components/thread-dialogs';
 import {
@@ -55,7 +55,7 @@ import {
   FILING_STATUS_LABEL,
   STATUS_LABEL,
   STATUS_ORDER,
-  TR_ERRORS,
+  trErrorMessage,
   TR_KEY,
   dateTimeText,
   jurisdiction,
@@ -66,6 +66,7 @@ import {
   toIso,
   today,
 } from './tr-shared';
+import { readAmount, roundingHint } from './amount-input';
 
 export type Notice = (text: string, tone: 'success' | 'error') => void;
 
@@ -79,7 +80,8 @@ export function useAct(onNotice: Notice) {
       onNotice(done, 'success');
       return result;
     } catch (e) {
-      onNotice(errorMessage(e, TR_ERRORS), 'error');
+      // F20b: the API's reason and its blockers, not only the code's generic line.
+      onNotice(trErrorMessage(e), 'error');
       return undefined;
     }
   };
@@ -349,8 +351,11 @@ export function DetailsDialog({ row, onClose, onNotice }: DialogProps) {
   const [correcting, setCorrecting] = useState(false);
   const status = filingStatus ?? d?.filingStatus ?? '';
   const quarterly = row.quarter !== null;
-  const cents = amount.trim() === '' ? null : Math.round(Number(amount) * 100);
-  const badAmount = cents !== null && (!Number.isFinite(cents) || cents < 0);
+  // Review 3 F29: dollars and cents only; a firm that rounds is told what Save keeps.
+  const rounding = d?.amountRounding ?? 'EXACT';
+  const typed = readAmount(amount, rounding);
+  const cents = typed.cents;
+  const badAmount = typed.error !== null;
   const paid = estimateStatus === 'PAID';
   const save = async () => {
     setBusy(true);
@@ -432,8 +437,14 @@ export function DetailsDialog({ row, onClose, onNotice }: DialogProps) {
             inputMode="decimal"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            {...(badAmount ? { error: 'Enter an amount of zero or more' } : {})}
+            {...(typed.error ? { error: typed.error } : {})}
           />
+          <p className="-mt-2 text-xs text-muted" data-testid="estimate-rounding">
+            {roundingHint(rounding)}
+            {typed.saves !== null && typed.saves !== typed.cents
+              ? ` Saved as $${(typed.saves / 100).toLocaleString('en-US')}.`
+              : ''}
+          </p>
           <Select
             label="Estimate status"
             value={estimateStatus}
@@ -537,6 +548,7 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
   const chosen = waiting.find((x) => x.attempt.id === attemptId) ?? waiting[0];
   const rejection = useRejection(chosen?.filing);
   const [at, setAt] = useState(nowLocal);
+  const [notifyClient, setNotifyClient] = useState(false);
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
@@ -549,13 +561,38 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
             rejection.body(toIso(at)),
           );
         }
-        return api.taxReturnWorkspace.changeStatus(row.id, { workflowStatus: 'REJECTED' });
+        // Review 3 Missing 07: staff-only unless the switch is on (the API then keeps it
+        // Rejected and tells the client); off, it goes on to In Correction.
+        return api.taxReturnWorkspace.changeStatus(row.id, {
+          workflowStatus: 'REJECTED',
+          notifyClient,
+        });
       },
-      chosen ? 'Rejection recorded. Moved to Rejected.' : 'Moved to Rejected.',
+      notifyClient
+        ? 'Rejection recorded. The client was notified in their portal.'
+        : 'Rejection recorded (staff-only). Moved to In Correction; the client was not notified.',
     );
     setBusy(false);
     if (done) onClose();
   };
+  // Shown whether the rejection is recorded here or was recorded on the E-File page.
+  const notifyToggle = (
+    <div className="flex items-center justify-between border-t border-divider pt-3">
+      <div>
+        <p className="text-sm font-medium text-heading">Notify client of rejection</p>
+        <p className="text-xs text-muted" data-testid="notify-rejection-note">
+          {notifyClient
+            ? 'On: the return shows Rejected in the client\u2019s portal and they get a notice there.'
+            : 'Off (staff-only): the return goes on to In Correction, the client\u2019s portal shows In progress, and nothing is sent.'}
+        </p>
+      </div>
+      <Toggle
+        checked={notifyClient}
+        onChange={setNotifyClient}
+        label="Notify client of rejection"
+      />
+    </div>
+  );
   return (
     <Dialog
       title={chosen ? 'Record Rejection' : 'Move to Rejected'}
@@ -606,6 +643,7 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
             onChange={(e) => setAt(e.target.value)}
           />
           <RejectionFields {...rejection} />
+          {notifyToggle}
         </>
       ) : recorded.length ? (
         <ul className="flex flex-col gap-2 text-sm text-text" aria-label="Recorded rejections">
@@ -619,7 +657,9 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : null}
+      {!filings.isError && !filings.isPending && !chosen && recorded.length ? notifyToggle : null}
+      {!filings.isError && !filings.isPending && !chosen && !recorded.length ? (
         <p className={quiet} data-testid="no-transmission">
           No transmission is waiting for an answer, so there is no rejection to record.{' '}
           <Link href={`/tax-returns/${row.id}/review#efile`} className={linkText}>
@@ -627,7 +667,7 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
           </Link>{' '}
           first.
         </p>
-      )}
+      ) : null}
     </Dialog>
   );
 }
@@ -739,6 +779,10 @@ export function ExtensionDialog({ row, onClose, onNotice }: DialogProps) {
   const detail = useApiQuery([...TR_KEY, 'detail', row.id], () =>
     api.taxReturnWorkspace.get(row.id),
   );
+  // Review 3 Correction-N1: an extension is one jurisdiction's (its filing's).
+  const filings = useApiQuery([...TR_KEY, 'filings', row.id], () =>
+    api.taxReturnWorkspace.filings(row.id),
+  );
   const due = detail.data?.dueOn ?? row.dueOn;
   // Six months after the due date, the usual extended deadline, as a starting point.
   const sixMonths = (d: string) => {
@@ -746,22 +790,54 @@ export function ExtensionDialog({ row, onClose, onNotice }: DialogProps) {
     x.setUTCMonth(x.getUTCMonth() + 6);
     return x.toISOString().slice(0, 10);
   };
-  // Review 2 (TR-1): the day it was really filed, entered, never assumed.
-  const [filedOn, setFiledOn] = useState(detail.data?.extensionFiledOn ?? '');
-  const [extendedTo, setExtendedTo] = useState(
-    detail.data?.extendedDueOn ?? (due ? sixMonths(due) : ''),
-  );
+  const places = filings.data?.length ? filings.data.map((f) => f.jurisdiction) : ['US'];
+  const [jurisdiction, setJurisdiction] = useState('US');
+  const filing = filings.data?.find((f) => f.jurisdiction === jurisdiction);
+  // What this jurisdiction has now: its filing's, else (the federal one of an older return or an
+  // estimate without filings) the return's.
+  const current = filing?.extendedDueOn
+    ? {
+        filedOn: filing.extensionFiledOn,
+        dueOn: filing.extendedDueOn,
+        confirmation: filing.extensionConfirmation,
+      }
+    : jurisdiction === 'US' && detail.data?.extendedDueOn
+      ? {
+          filedOn: detail.data.extensionFiledOn,
+          dueOn: detail.data.extendedDueOn,
+          confirmation: null,
+        }
+      : null;
+  // Review 2 (TR-1): the day it was really filed, entered, never assumed. Each field is undefined
+  // until typed, so it shows the chosen jurisdiction's recorded extension.
+  const [typedFiledOn, setFiledOn] = useState<string>();
+  const [typedTo, setExtendedTo] = useState<string>();
+  const [typedConfirmation, setConfirmation] = useState<string>();
+  const filedOn = typedFiledOn ?? current?.filedOn ?? '';
+  const extendedTo = typedTo ?? current?.dueOn ?? (due ? sixMonths(due) : '');
+  const confirmation = typedConfirmation ?? current?.confirmation ?? '';
+  const choose = (j: string) => {
+    setJurisdiction(j);
+    setFiledOn(undefined);
+    setExtendedTo(undefined);
+    setConfirmation(undefined);
+  };
+  const place = (j: string) => (j === 'US' ? 'Federal (US)' : j);
   const [busy, setBusy] = useState(false);
   const late = !!due && !!extendedTo && extendedTo <= due;
+  const longConfirmation = confirmation.trim().length > 64;
+  const loading = detail.isPending || filings.isPending;
   const save = async () => {
     setBusy(true);
     const done = await act(
       () =>
         api.taxReturnWorkspace.recordExtension(row.id, {
+          jurisdiction,
           extensionFiledOn: filedOn,
           extendedDueOn: extendedTo,
+          confirmationNumber: confirmation.trim() || null,
         }),
-      `Extension recorded, due ${dayText(extendedTo)}. A record only: nothing was sent to an agency.`,
+      `Extension recorded, due ${dayText(extendedTo)} (${place(jurisdiction)}). A record only: nothing was sent to an agency.`,
     );
     setBusy(false);
     if (done) onClose();
@@ -772,14 +848,45 @@ export function ExtensionDialog({ row, onClose, onNotice }: DialogProps) {
       subtitle={`${label(row)}${due ? `: due ${dayText(due)}` : ''}`}
       confirm="Record Extension"
       busy={busy}
-      disabled={!filedOn || !extendedTo || late || filedOn > today()}
+      disabled={loading || !filedOn || !extendedTo || late || filedOn > today() || longConfirmation}
       onConfirm={() => void save()}
       onClose={onClose}
       testId="extension-dialog"
     >
       <p className={quiet}>
-        Records that the extension was filed and the new deadline. Nothing is sent to an agency.
+        Records an extension filed outside Firmivra for one jurisdiction. Nothing is sent to an
+        agency.
       </p>
+      {places.length > 1 ? (
+        <Select
+          label="Jurisdiction"
+          value={jurisdiction}
+          onChange={(e) => choose(e.target.value)}
+          options={places.map((j) => ({ value: j, label: place(j) }))}
+        />
+      ) : null}
+      <div
+        className="flex flex-col gap-1 rounded-control border border-divider bg-surface p-3 text-sm"
+        data-testid="extension-existing"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted">Existing Filing Deadline</span>
+          <span className="font-semibold text-heading">{due ? dayText(due) : 'Not set'}</span>
+        </div>
+        {current ? (
+          <p className="text-muted">
+            {place(jurisdiction)} extension on record: filed {dayText(current.filedOn ?? '')}, new
+            deadline {dayText(current.dueOn)}
+            {current.confirmation ? `, confirmation ${current.confirmation}` : ''}. Saving replaces
+            it.
+          </p>
+        ) : null}
+        <div className="flex items-center justify-between gap-2" data-testid="extension-payment">
+          <span className="text-muted">Payment due date</span>
+          <span className="font-semibold text-heading">{due ? dayText(due) : 'Not set'}</span>
+        </div>
+        <p className="text-muted">Unchanged: an extension to file is not an extension to pay.</p>
+      </div>
       <Input
         label="Extension filed on *"
         type="date"
@@ -787,6 +894,13 @@ export function ExtensionDialog({ row, onClose, onNotice }: DialogProps) {
         value={filedOn}
         max={today()}
         onChange={(e) => setFiledOn(e.target.value)}
+      />
+      <Input
+        label="Confirmation number (optional)"
+        value={confirmation}
+        maxLength={64}
+        error={longConfirmation ? 'Up to 64 characters' : undefined}
+        onChange={(e) => setConfirmation(e.target.value.replace(/[\r\n]/g, ''))}
       />
       <Input
         label="New due date"

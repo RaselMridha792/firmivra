@@ -19,6 +19,7 @@ import {
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { syncLabel } from './first-sync-review';
 import {
   CardTitle,
   ConnectionBadge,
@@ -31,6 +32,8 @@ import {
   inSentence,
   relativeTime,
   shortTime,
+  ranAt,
+  syncBlockedReason,
 } from './manage-integration-shared';
 
 /**
@@ -109,8 +112,16 @@ export function SyncControls({
     !!provider?.directions.includes(direction) &&
     enabled.every((e) => e.directions.includes(direction));
   const canEdit = !!detail?.canManage && !busy;
+  const blocked = syncBlockedReason(detail?.status);
   const auto = !!detail && detail.syncMode === 'AUTO';
   const lastOk = detail?.recentRuns[0]?.status === 'SUCCEEDED';
+  const payroll = provider?.category === 'PAYROLL_HR';
+  /** Flow-N7: on = AUTO (the server picks the provider's middle frequency), off = MANUAL. */
+  const setAutoPayroll = (on: boolean) =>
+    onSettings({
+      syncMode: on ? 'AUTO' : 'MANUAL',
+      syncEveryMinutes: on ? (detail?.syncEveryMinutes ?? null) : null,
+    });
   return (
     <Card data-testid="sync-controls" className="h-full p-5!">
       <CardTitle>Sync Controls</CardTitle>
@@ -121,11 +132,12 @@ export function SyncControls({
       <div className="grid gap-3 sm:grid-cols-2">
         <Button
           className="min-h-10! py-2! whitespace-nowrap"
-          disabled={!detail?.canManage || detail.syncing || busy}
+          disabled={!detail?.canManage || detail.syncing || busy || !!blocked}
+          title={blocked ?? undefined}
           onClick={onSync}
         >
           <ArrowsClockwise aria-hidden weight="bold" className="size-5" />
-          {detail?.syncing ? 'Syncing…' : 'Sync Now'}
+          {syncLabel(detail)}
         </Button>
         <Button
           variant="secondary"
@@ -142,6 +154,27 @@ export function SyncControls({
         </Button>
       </div>
       <div className="mt-3 flex flex-col gap-3 text-sm">
+        {payroll && (
+          <div
+            data-testid="auto-sync-payrolls"
+            className="flex items-center justify-between gap-3 rounded-control border border-divider p-3"
+          >
+            <span>
+              <span className="block font-medium text-heading">Auto-sync Completed Payrolls</span>
+              <span className="block text-xs leading-tight text-muted">
+                {auto
+                  ? 'Firmivra pulls each completed payroll from the provider on the schedule below.'
+                  : 'Off: staff sync completed payrolls by hand (Sync Completed Payroll on the client).'}
+              </span>
+            </span>
+            <Toggle
+              checked={auto}
+              disabled={!canEdit || !provider?.frequencies.length}
+              label="Auto-sync Completed Payrolls"
+              onChange={setAutoPayroll}
+            />
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3">
           <span className="font-medium whitespace-nowrap text-heading">Auto Sync</span>
           <span className="flex items-center gap-3">
@@ -317,8 +350,8 @@ export function RecentActivity({ detail }: { detail: IntegrationConnectionDetail
                     {run.entityLabel} {failed ? 'sync failed' : 'synced'}
                   </span>
                 </span>
-                <time dateTime={run.finishedAt ?? run.createdAt} className="whitespace-nowrap">
-                  {shortTime(run.finishedAt ?? run.createdAt)}
+                <time dateTime={ranAt(run)} className="whitespace-nowrap">
+                  {shortTime(ranAt(run))}
                 </time>
                 <span className="whitespace-nowrap">{run.recordCount} records</span>
               </li>

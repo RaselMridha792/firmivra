@@ -6,6 +6,7 @@
  * `createClientSignUpsMock()`. They check input with the same schemas and throw the API's error
  * codes, so a screen built on them works unchanged against the real API.
  */
+import { MOCK_WRONG_PASSWORD } from './mock-password';
 import {
   ApiError,
   ApiRequestError,
@@ -22,6 +23,7 @@ import {
   DeclineSignUpRequest,
   KeepSignUpPendingRequest,
   LinkSignUpRequest,
+  OverrideSignUpMatchRequest,
   RecordSignUpChecksRequest,
   RestoreSignUpAccessRequest,
   type SignUpChecks,
@@ -46,8 +48,10 @@ import {
   SignUpRequest,
   SignUpState,
   VerifyCodeRequest,
+  type SignUpEmailDelivery,
 } from '@firmivra/types';
 import lvpLogoDark from './assets/lvp-logo-dark.png';
+import { mockFormBranding } from './intake-forms';
 import lvpLogoLight from './assets/lvp-logo-light.png';
 
 // ---------- Fixtures (parsed on first use, so one that breaks the contract fails then) ----------
@@ -74,6 +78,7 @@ const signUpItem = (n: number, fields: Partial<ClientSignUp>): ClientSignUp => (
   declineReason: null,
   match: null,
   client: null,
+  classificationReview: false,
   version: 1,
   ...fields,
 });
@@ -180,6 +185,8 @@ function buildFixtures() {
       addressLines: ['123 Main Street, Suite 100', 'Auburn, GA 30011'],
       hours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, opensAt: '09:00', closesAt: '18:00' })),
     },
+    // Prelaunch-N1: the platform's support contact (the API's prelaunch placeholders).
+    platformContact: { phone: '(404) 555-0100', email: 'admin@firmivra.com' },
   });
   /** GET /api/v1/portal/lvp/legal/terms */
   const termsDocument = LegalDocument.parse({
@@ -338,7 +345,7 @@ function buildFixtures() {
 /** The code that works everywhere in the mocks (as in AUTH_MODE=local). */
 export const MOCK_CODE = '000000';
 /** Sign-in with this password answers INVALID_CREDENTIALS; any other password works. */
-export const MOCK_WRONG_PASSWORD = 'Wrong-password-1';
+export { MOCK_WRONG_PASSWORD };
 
 /**
  * NEXT_PUBLIC_API_MOCK_SIGNUP_PHONE=required walks the SMS code step after verify-email, like the
@@ -468,7 +475,11 @@ export function createPortalAuthMock(
     info: async () => {
       await pause();
       firm();
-      return copy(portalInfo);
+      // Intake Review 2 23-g, as the API: the firm's Intake Form Settings switch, read now.
+      return copy({
+        ...portalInfo,
+        branding: { ...portalInfo.branding, formBranding: mockFormBranding() },
+      });
     },
     legal: async (kind) => {
       await pause();
@@ -673,6 +684,8 @@ export function createClientSignUpsMock(
       email: 'lee@example.com',
       phone: '+14045550199',
       signedUpAt: '2026-10-06T21:15:00.000Z',
+      // R04: Lee wasn't sure of the account type, so approving asks for it.
+      classificationReview: true,
     }),
     signUpItem(4, {
       name: 'Alex Moe',
@@ -702,17 +715,50 @@ export function createClientSignUpsMock(
   let policy = ClientSignUpSettings.parse({ mode: 'MANUAL', version: 1, changedAt: null });
   /** Each key's first outcome, so a retry returns it (the API's idempotency). */
   const outcomes = new Map<string, unknown>();
+  // Q44 D2.13: one approved request whose approval email did not go out (Retry Email to try).
+  const deliveries = new Map<string, SignUpEmailDelivery>([
+    [
+      signUpItem(4, {}).clientAccountId,
+      {
+        email: 'APPROVAL',
+        status: 'FAILED',
+        at: new Date(Date.now() - 3_600_000).toISOString(),
+        attempts: 1,
+      },
+    ],
+  ]);
   // Resolve Existing Account (D2): resolutions and checks per request and record, and the
   // review's own steps for the history.
   const pair = (accountId: string, clientId: string) => `${accountId}:${clientId}`;
-  const resolutions = new Map<string, 'NOT_A_MATCH' | 'VERIFIED'>();
+  const resolutions = new Map<string, 'NOT_A_MATCH' | 'VERIFIED' | 'OVERRIDDEN'>();
   const recordedChecks = new Map<string, SignUpChecks>();
   const steps = new Map<string, SignUpEvent[]>();
-  const step = (accountId: string, kind: SignUpEvent['kind'], note: string | null = null) =>
+  const step = (
+    accountId: string,
+    kind: SignUpEvent['kind'],
+    note: string | null = null,
+    evidence: string | null = null,
+  ) =>
     steps.set(accountId, [
       ...(steps.get(accountId) ?? []),
-      { kind, at: new Date().toISOString(), actorName: MOCK_DECIDER, note },
+      { kind, at: new Date().toISOString(), actorName: MOCK_DECIDER, note, evidence },
     ]);
+  /** R04: what the Business sign-ups say about their business. */
+  const businesses = new Map<string, NonNullable<ClientSignUpDetail['business']>>([
+    [
+      // Jane Roe, the Business sign-up.
+      signUpItem(2, {}).clientAccountId,
+      {
+        name: 'Roe Garden Supply LLC',
+        addressLine1: '456 Sample Rd',
+        addressLine2: 'Suite 2',
+        city: 'Lawrenceville',
+        state: 'GA',
+        postalCode: '30046',
+        einStatus: 'TO_BE_APPLIED_FOR',
+      },
+    ],
+  ]);
   const freshChecks = (accountId: string, clientId: string) => {
     const c = recordedChecks.get(pair(accountId, clientId));
     return c && Date.parse(c.expiresAt) > Date.now() ? c : null;
@@ -757,7 +803,9 @@ export function createClientSignUpsMock(
   /** As the API: an email match always holds a request back, a phone match until resolved. */
   const holding = (row: ClientSignUp) =>
     candidatesOf(row).filter(
-      (c) => c.matchedOn.includes('email') || c.resolution !== 'NOT_A_MATCH',
+      (c) =>
+        c.matchedOn.includes('email') ||
+        (c.resolution !== 'NOT_A_MATCH' && c.resolution !== 'OVERRIDDEN'),
     );
   const withMatch = (row: ClientSignUp): ClientSignUp => ({
     ...copy(row),
@@ -826,17 +874,22 @@ export function createClientSignUpsMock(
         open.length > 0 &&
         !open.some((c) => c.matchedOn.includes('email')) &&
         open.every((c) => c.resolution === 'OPEN');
+      const delivery = deliveries.get(row.clientAccountId) ?? null;
       return ClientSignUpDetail.parse({
         ...withMatch(row),
         automatic: false,
+        business: businesses.get(row.clientAccountId) ?? null,
+        emailDelivery: delivery,
         allowedActions: waiting
           ? [
               ...(open.length ? [] : ['APPROVE']),
               'DECLINE',
               'KEEP_PENDING',
-              ...(resolvable ? ['NOT_A_MATCH'] : []),
+              ...(resolvable ? ['NOT_A_MATCH', 'OVERRIDE_MATCH', 'APPROVE_SEPARATE'] : []),
             ]
-          : [],
+          : delivery?.status === 'FAILED' && delivery.email === 'APPROVAL'
+            ? ['RETRY_EMAIL']
+            : [],
         history: [
           { kind: 'SUBMITTED', at: row.signedUpAt, actorName: null },
           { kind: 'EMAIL_VERIFIED', at: at(1), actorName: null },
@@ -861,6 +914,14 @@ export function createClientSignUpsMock(
                   ...(login && allows(checks, 'RESTORE_ACCESS') ? ['RESTORE_ACCESS'] : []),
                   ...(!login && !c.record.archived && allows(checks, 'LINK') ? ['LINK'] : []),
                 ],
+                // Clients Review 3 R23: Owner and Admin (the only roles here) see them in full.
+                existing: {
+                  email: c.record.email,
+                  phone: c.record.phone ?? null,
+                  contactEmail: null,
+                  contactPhone: null,
+                  masked: false,
+                },
               };
             })
           : [],
@@ -887,11 +948,27 @@ export function createClientSignUpsMock(
     approve: async (clientAccountId, body) => {
       await pause();
       allowed();
-      const { clientId, version, idempotencyKey } = parseInput(ApproveSignUpRequest, body);
+      const { clientId, accountType, separateReason, version, idempotencyKey } = parseInput(
+        ApproveSignUpRequest,
+        body,
+      );
       const prior = outcomes.get(idempotencyKey);
       if (prior) return copy(prior as Awaited<ReturnType<ClientSignUpsClient['approve']>>);
       const row = pending(clientAccountId);
       current(row, version);
+      if (row.classificationReview && !clientId && !accountType) {
+        throw fail(409, error('CLASSIFICATION_REQUIRED', 'Confirm the account type to approve'));
+      }
+      // Clients Review 3 R02, as the API: the open phone matches become Not a Match, then approve.
+      if (separateReason) {
+        const open = holding(row);
+        if (open.some((c) => c.matchedOn.includes('email'))) throw fail(409, errors.duplicateEmail);
+        const phone = open.filter((c) => c.resolution === 'OPEN');
+        if (!phone.length) throw fail(409, error('NOT_A_CANDIDATE', 'Nothing to resolve'));
+        for (const c of phone)
+          resolutions.set(pair(row.clientAccountId, c.record.clientId), 'NOT_A_MATCH');
+        step(row.clientAccountId, 'NOT_A_MATCH', separateReason);
+      }
       if (clientId) {
         const record = records.find((r) => r.clientId === clientId);
         if (!record) throw fail(404, error('NOT_FOUND', 'Not found'));
@@ -910,7 +987,17 @@ export function createClientSignUpsMock(
         displayName: row.name,
       };
       rows = rows.map((r) =>
-        r === row ? { ...r, status: 'APPROVED', approvedAt, client, version: version + 1 } : r,
+        r === row
+          ? {
+              ...r,
+              status: 'APPROVED',
+              approvedAt,
+              client,
+              accountType: (clientId ? undefined : accountType) ?? r.accountType,
+              classificationReview: false,
+              version: version + 1,
+            }
+          : r,
       );
       decidedBy.set(row.clientAccountId, MOCK_DECIDER);
       const done = {
@@ -1089,6 +1176,35 @@ export function createClientSignUpsMock(
       outcomes.set(idempotencyKey, done);
       return copy(done);
     },
+    // R04: recorded with who, when, the reason and what was checked; Approve is then possible.
+    overrideMatch: async (clientAccountId, body) => {
+      await pause();
+      allowed();
+      const { reason, evidence, version, idempotencyKey } = parseInput(
+        OverrideSignUpMatchRequest,
+        body,
+      );
+      const prior = outcomes.get(idempotencyKey);
+      if (prior) return copy(prior as Awaited<ReturnType<ClientSignUpsClient['overrideMatch']>>);
+      const row = pending(clientAccountId);
+      current(row, version);
+      const open = holding(row);
+      if (open.some((c) => c.matchedOn.includes('email'))) throw fail(409, errors.duplicateEmail);
+      const phone = open.filter((c) => c.resolution === 'OPEN');
+      if (!phone.length) throw fail(409, error('NOT_A_CANDIDATE', 'Nothing to resolve'));
+      for (const c of phone)
+        resolutions.set(pair(row.clientAccountId, c.record.clientId), 'OVERRIDDEN');
+      rows = rows.map((r) => (r === row ? { ...r, version: version + 1 } : r));
+      step(row.clientAccountId, 'MATCH_OVERRIDDEN', reason, evidence);
+      const done = {
+        clientAccountId: row.clientAccountId,
+        overridden: phone.length,
+        version: version + 1,
+        correlationId: crypto.randomUUID(),
+      };
+      outcomes.set(idempotencyKey, done);
+      return copy(done);
+    },
     keepPending: async (clientAccountId, body) => {
       await pause();
       allowed();
@@ -1100,6 +1216,21 @@ export function createClientSignUpsMock(
       const done = { clientAccountId: row.clientAccountId, correlationId: crypto.randomUUID() };
       outcomes.set(idempotencyKey, done);
       return copy(done);
+    },
+    /** Q44 D2.13: the mock's mail is always up, so a retry goes out. */
+    retryEmail: async (clientAccountId) => {
+      await pause();
+      allowed();
+      const delivery = deliveries.get(clientAccountId);
+      if (delivery?.status !== 'FAILED' || delivery.email !== 'APPROVAL')
+        throw fail(409, error('NOTHING_TO_RETRY', 'The approval email is not waiting for a retry'));
+      deliveries.set(clientAccountId, {
+        email: 'APPROVAL',
+        status: 'SENT',
+        at: new Date().toISOString(),
+        attempts: delivery.attempts + 1,
+      });
+      return client.get(clientAccountId);
     },
   };
   return client;

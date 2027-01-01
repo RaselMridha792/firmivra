@@ -30,11 +30,14 @@ import {
   BookkeepingReconciliationId,
   BookkeepingReconciliationList,
   BookkeepingReopenRequest,
+  SendBookkeepingPeriodBackRequest,
   BookkeepingReportId,
   BookkeepingReportPage,
   BookkeepingReportRow,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SetBookkeepingReviewRequest,
+  BookkeepingReviewerList,
   BookkeepingSettings,
   BookkeepingStatusRefreshed,
   BookkeepingStatusRequest,
@@ -46,6 +49,7 @@ import {
   DeliverBookkeepingReportRequest,
   LogBookkeepingActivityRequest,
   SaveBookkeepingSettingsRequest,
+  SaveBookkeepingCustomDefinitionRequest,
   UpdateBookkeepingAccountRequest,
   UpdateBookkeepingClientRequest,
   UpdateBookkeepingCloseItemRequest,
@@ -74,9 +78,22 @@ import {
   ListBookkeepingTransactionsQuery,
 } from './transactions.js';
 import {
+  BookkeepingRecordsQuery,
+  BookkeepingRefundList,
+  BookkeepingSettlementList,
+} from './refunds.js';
+import {
   BookkeepingReconciliationItems,
   ClearBookkeepingReconciliationItemsRequest,
 } from './reconciliation-items.js';
+import { BookkeepingStatementRead } from './statement-read.js';
+import {
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  BookkeepingAdjustmentId,
+  BookkeepingEvidenceId,
+  BookkeepingReportDraft,
+} from './report-draft.js';
 
 const BASE = '/business/bookkeeping';
 const client = (id: string) => `${BASE}/clients/${parseInput(BookkeepingClientId, id)}`;
@@ -170,6 +187,8 @@ export function createBookkeepingClient(request: ApiRequest) {
         `${client(id)}/archive`,
         post(parseInput(BookkeepingReasonRequest, body)),
       ),
+    restore: async (id: string): Promise<BookkeepingClientWorkspace> =>
+      request(BookkeepingClientWorkspace, `${client(id)}/restore`, post({})),
     assign: async (
       id: string,
       body: BookkeepingAssignRequest,
@@ -240,6 +259,21 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(
         BookkeepingTransactionPage,
         `${client(id)}/transactions${toQuery(parseInput(ListBookkeepingTransactionsQuery, query))}`,
+      ),
+    /** Review 3 (Flow-N11): the refunds and chargebacks dated in the range, newest first. */
+    refunds: async (id: string, query: BookkeepingRecordsQuery): Promise<BookkeepingRefundList> =>
+      request(
+        BookkeepingRefundList,
+        `${client(id)}/refunds${toQuery(parseInput(BookkeepingRecordsQuery, query))}`,
+      ),
+    /** Review 3 (Flow-N11): the processor settlements paid out in the range, newest first. */
+    settlements: async (
+      id: string,
+      query: BookkeepingRecordsQuery,
+    ): Promise<BookkeepingSettlementList> =>
+      request(
+        BookkeepingSettlementList,
+        `${client(id)}/settlements${toQuery(parseInput(BookkeepingRecordsQuery, query))}`,
       ),
     /** BK-T01: the categories the client's transactions are filed under. */
     categories: async (id: string): Promise<BookkeepingCategoryList> =>
@@ -352,8 +386,15 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(BookkeepingPeriod, `${period(periodId)}/start`, post({})),
     markPeriodReady: async (periodId: string): Promise<BookkeepingPeriod> =>
       request(BookkeepingPeriod, `${period(periodId)}/ready`, post({})),
-    sendPeriodBack: async (periodId: string): Promise<BookkeepingPeriod> =>
-      request(BookkeepingPeriod, `${period(periodId)}/send-back`, post({})),
+    sendPeriodBack: async (
+      periodId: string,
+      body: SendBookkeepingPeriodBackRequest,
+    ): Promise<BookkeepingPeriod> =>
+      request(
+        BookkeepingPeriod,
+        `${period(periodId)}/send-back`,
+        post(parseInput(SendBookkeepingPeriodBackRequest, body)),
+      ),
     approvePeriod: async (periodId: string): Promise<BookkeepingPeriod> =>
       request(BookkeepingPeriod, `${period(periodId)}/approve`, post({})),
     closePeriod: async (periodId: string): Promise<BookkeepingPeriod> =>
@@ -413,8 +454,31 @@ export function createBookkeepingClient(request: ApiRequest) {
         `${recon(id)}/items`,
         post(parseInput(ClearBookkeepingReconciliationItemsRequest, body)),
       ),
+    /** Flow-N12: read the attached statement PDF and propose its figures and lines; nothing is saved. */
+    readStatement: async (id: string): Promise<BookkeepingStatementRead> =>
+      request(BookkeepingStatementRead, `${recon(id)}/statement/read`, post({})),
     markReconciliationReady: async (id: string): Promise<BookkeepingReconciliation> =>
       request(BookkeepingReconciliation, `${recon(id)}/ready`, post({})),
+    /**
+     * Review 3 (Flow-N4): the members Choose Reviewer offers; for one bookkeeping client, only
+     * those who can open its work.
+     */
+    reviewers: async (clientId?: string): Promise<BookkeepingReviewerList> =>
+      request(
+        BookkeepingReviewerList,
+        clientId
+          ? `${BASE}/reviewers?clientId=${encodeURIComponent(clientId)}`
+          : `${BASE}/reviewers`,
+      ),
+    /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
+    setReconciliationReview: async (
+      id: string,
+      body: SetBookkeepingReviewRequest,
+    ): Promise<BookkeepingReconciliation> =>
+      request(BookkeepingReconciliation, `${recon(id)}/review`, {
+        method: 'PUT',
+        body: parseInput(SetBookkeepingReviewRequest, body),
+      }),
     approveReconciliation: async (id: string): Promise<BookkeepingReconciliation> =>
       request(BookkeepingReconciliation, `${recon(id)}/approve`, post({})),
     reopenReconciliation: async (
@@ -453,6 +517,59 @@ export function createBookkeepingClient(request: ApiRequest) {
     /** BK-RPT: the figures generating would store, from the ledger for the report's period. */
     reportPreview: async (reportId: string): Promise<BookkeepingReportPreview> =>
       request(BookkeepingReportPreview, `${report(reportId)}/preview`),
+    /** Review 3 (Flow-N1/N10): the report's draft, worked out again on every read. */
+    reportDraft: async (reportId: string): Promise<BookkeepingReportDraft> =>
+      request(BookkeepingReportDraft, `${report(reportId)}/draft`),
+    /** Flow-N10: a balanced adjustment on the draft (never on the ledger or the period). */
+    addReportAdjustment: async (
+      reportId: string,
+      body: AddBookkeepingAdjustmentRequest,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/adjustments`,
+        post(parseInput(AddBookkeepingAdjustmentRequest, body)),
+      ),
+    voidReportAdjustment: async (
+      reportId: string,
+      adjustmentId: string,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/adjustments/${parseInput(BookkeepingAdjustmentId, adjustmentId)}/void`,
+        post({}),
+      ),
+    /** Flow-N1: one of the client's documents attached to the report as evidence. */
+    addReportEvidence: async (
+      reportId: string,
+      body: AddBookkeepingEvidenceRequest,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/evidence`,
+        post(parseInput(AddBookkeepingEvidenceRequest, body)),
+      ),
+    removeReportEvidence: async (
+      reportId: string,
+      evidenceId: string,
+    ): Promise<BookkeepingReportDraft> =>
+      request(
+        BookkeepingReportDraft,
+        `${report(reportId)}/evidence/${parseInput(BookkeepingEvidenceId, evidenceId)}`,
+        { method: 'DELETE' },
+      ),
+    /**
+     * Review 3 (Flow-N11): a Custom report's title, sections, filters and notes; answers the
+     * preview from the saved definition.
+     */
+    saveReportDefinition: async (
+      reportId: string,
+      body: SaveBookkeepingCustomDefinitionRequest,
+    ): Promise<BookkeepingReportPreview> =>
+      request(BookkeepingReportPreview, `${report(reportId)}/definition`, {
+        method: 'PUT',
+        body: parseInput(SaveBookkeepingCustomDefinitionRequest, body),
+      }),
     /** BK-RPT: a new immutable version of the report's figures. 409 REPORT_NOT_SUPPORTED, NO_PERIOD. */
     generateReport: async (reportId: string): Promise<BookkeepingReportVersionRow> =>
       request(BookkeepingReportVersionRow, `${report(reportId)}/generate`, {
@@ -478,13 +595,22 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(BookkeepingReportRow, `${report(reportId)}/submit-review`, post({})),
     sendReportBack: async (
       reportId: string,
-      body: BookkeepingSendBackRequest = {},
+      body: BookkeepingSendBackRequest,
     ): Promise<BookkeepingReportRow> =>
       request(
         BookkeepingReportRow,
         `${report(reportId)}/send-back`,
         post(parseInput(BookkeepingSendBackRequest, body)),
       ),
+    /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
+    setReportReview: async (
+      reportId: string,
+      body: SetBookkeepingReviewRequest,
+    ): Promise<BookkeepingReportRow> =>
+      request(BookkeepingReportRow, `${report(reportId)}/review`, {
+        method: 'PUT',
+        body: parseInput(SetBookkeepingReviewRequest, body),
+      }),
     approveReport: async (reportId: string): Promise<BookkeepingReportRow> =>
       request(BookkeepingReportRow, `${report(reportId)}/approve`, post({})),
     deliverReport: async (

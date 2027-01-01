@@ -28,7 +28,14 @@ import {
   UsersThree,
 } from '@phosphor-icons/react';
 import { autoRenewEditable, autoRenewLock, dayText, LIVE, money } from './format';
-import { StatusBadge, UsageBar, usageTone } from './parts';
+import {
+  InvitedNote,
+  OverLimitBadge,
+  StatusBadge,
+  UsageBar,
+  UsagePercent,
+  usageTone,
+} from './parts';
 import type { DialogKind } from './subscription-dialogs';
 import type { PanelTab } from './subscription-panel';
 import {
@@ -61,11 +68,23 @@ const FIT_CLASSES = [
 
 /** Next billing, or when a non-renewing subscription ends, or when an ended one ended. */
 export function NextBilling({ row }: { row: SubscriptionListItem }) {
+  if (row.endsOn && !row.autoRenew)
+    return (
+      <span>
+        Ends{' '}
+        <time dateTime={row.endsOn} className="whitespace-nowrap">
+          {dayText(row.endsOn)}
+        </time>
+      </span>
+    );
   if (row.nextBillingOn)
     return (
-      <time dateTime={row.nextBillingOn} className="whitespace-nowrap">
-        {dayText(row.nextBillingOn)}
-      </time>
+      <span>
+        {row.autoRenew ? 'Renews' : 'Bills'}{' '}
+        <time dateTime={row.nextBillingOn} className="whitespace-nowrap">
+          {dayText(row.nextBillingOn)}
+        </time>
+      </span>
     );
   if (!row.endsOn) return <span className="text-muted">—</span>;
   const ended = row.status === 'CANCELLED' || row.status === 'CLOSED' || row.status === 'EXPIRED';
@@ -278,14 +297,18 @@ export function SubscriptionTable({
             <span className="sr-only">Not counted yet</span>
           </span>
         ) : (
-          <span className="flex items-center gap-2 whitespace-nowrap">
-            <UsageBar
-              percent={row.usagePercent}
-              tone={usageTone(row.status, row.usagePercent)}
-              label={`Seats used by ${row.firm.name}`}
-              className="w-10"
-            />
-            {row.usagePercent}%
+          <span className="flex flex-col items-start gap-1">
+            <span className="flex items-center gap-2 whitespace-nowrap">
+              <UsageBar
+                percent={row.usagePercent}
+                tone={usageTone(row.status, row.usagePercent)}
+                label={`Seats used by ${row.firm.name}`}
+                className="w-10"
+              />
+              <UsagePercent percent={row.usagePercent} badge={false} />
+            </span>
+            <OverLimitBadge percent={row.usagePercent} />
+            <InvitedNote count={row.seatsInvited} />
           </span>
         ),
     },

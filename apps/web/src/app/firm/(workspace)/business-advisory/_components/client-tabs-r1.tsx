@@ -1,7 +1,16 @@
 'use client';
 
 import type { AdvisoryFinancialPage, AdvisoryMeetingRow } from '@firmivra/types';
-import { Badge, Callout, Checkbox, Table, type Column } from '@firmivra/ui';
+import {
+  Badge,
+  Button,
+  Callout,
+  Checkbox,
+  Modal,
+  Table,
+  Textarea,
+  type Column,
+} from '@firmivra/ui';
 import {
   ArrowRight,
   CalendarDots,
@@ -15,11 +24,13 @@ import {
   VideoCamera,
   Warning,
 } from '@phosphor-icons/react';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
+import { useFirmZone, zonedDateParts, zonedDay, zonedTime } from '../../../../../lib/firm-zone';
 import { RecommendationsSection } from './action-plans-screen';
 import { useAct } from './ba-list-kit';
 import {
@@ -29,6 +40,7 @@ import {
   SectionHead,
   card,
   dayText,
+  errorText,
   money,
   outlined,
   primary,
@@ -257,7 +269,6 @@ export function ClientFinancialsTab({ advisoryClientId }: { advisoryClientId: st
           caption="Financial figures"
           dense
           noun="periods"
-          pageSize={50}
           showPagination={false}
           loading={Boolean(c?.canViewFinancials) && q.isPending}
           emptyTitle={
@@ -315,16 +326,12 @@ export function ClientRecommendationsTab({ advisoryClientId }: { advisoryClientI
 
 const PAGE = 10;
 
-const monthOf = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short' });
-const timeOf = (iso: string) =>
-  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-const longDay = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+const monthOf = (iso: string, zone?: string) =>
+  new Intl.DateTimeFormat('en-US', { ...(zone ? { timeZone: zone } : {}), month: 'short' }).format(
+    new Date(iso),
+  );
+const timeOf = (iso: string, zone?: string) => zonedTime(iso, zone);
+const longDay = (iso: string, zone?: string) => zonedDay(iso, zone);
 
 /** Where it happens: the virtual link or the place, as the overview's Upcoming Meeting card shows it. */
 function Place({ m }: { m: AdvisoryMeetingRow }) {
@@ -339,21 +346,26 @@ function Place({ m }: { m: AdvisoryMeetingRow }) {
   );
 }
 
-/** One upcoming meeting: the date block, type, day, time, place, advisor, and Join or Open and Reschedule. */
-function UpcomingMeeting({ m }: { m: AdvisoryMeetingRow }) {
+/**
+ * One upcoming meeting: the date block, type, day, time, place, advisor, and Join or Open,
+ * Reschedule and (A-X11) Cancel Meeting.
+ */
+function UpcomingMeeting({ m, onCancel }: { m: AdvisoryMeetingRow; onCancel: () => void }) {
+  const timeZone = useFirmZone();
+  const date = zonedDateParts(m.startsAt, timeZone);
   const title = m.meetingType ?? 'Advisory meeting';
   return (
     <li className="flex flex-col gap-3 rounded-lg border border-divider p-3 md:flex-row md:items-center">
       <span className="flex w-20 shrink-0 flex-col items-center rounded-lg border border-divider py-2 text-heading">
-        <span className="text-xs font-semibold uppercase">{monthOf(m.startsAt)}</span>
-        <span className="text-3xl leading-none font-bold">{new Date(m.startsAt).getDate()}</span>
-        <span className="text-xs">{new Date(m.startsAt).getFullYear()}</span>
+        <span className="text-xs font-semibold uppercase">{monthOf(m.startsAt, timeZone)}</span>
+        <span className="text-3xl leading-none font-bold">{date.day}</span>
+        <span className="text-xs">{date.year}</span>
       </span>
       <span className="flex min-w-0 flex-1 flex-col text-sm">
         <span className="font-semibold text-heading">{title}</span>
-        <span>{longDay(m.startsAt)}</span>
+        <span>{longDay(m.startsAt, timeZone)}</span>
         <span>
-          {timeOf(m.startsAt)} – {timeOf(m.endsAt)}
+          {timeOf(m.startsAt, timeZone)} – {timeOf(m.endsAt, timeZone)}
         </span>
         <Place m={m} />
         {m.advisor ? <span className="text-muted">With {m.advisor.name}</span> : null}
@@ -385,8 +397,95 @@ function UpcomingMeeting({ m }: { m: AdvisoryMeetingRow }) {
         >
           Reschedule
         </Link>
+        <button
+          type="button"
+          className={`${outlined} col-span-2`}
+          aria-label={`Cancel the meeting: ${title}`}
+          onClick={onCancel}
+        >
+          Cancel Meeting
+        </button>
       </span>
     </li>
+  );
+}
+
+/**
+ * A-X11 (B31): Cancel Meeting from the client's Meetings tab, with a reason. It is the
+ * appointment's own cancel (Appointments), so the calendar and this tab show the same record:
+ * the client is told, the time frees up, and the reason is kept on the appointment.
+ */
+function CancelMeetingDialog({
+  m,
+  onClose,
+  onDone,
+}: {
+  m: AdvisoryMeetingRow;
+  onClose: () => void;
+  onDone: (text: string) => void;
+}) {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState('');
+  const [tried, setTried] = useState(false);
+  const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const title = m.meetingType ?? 'Advisory meeting';
+  const missing = !reason.trim();
+  const cancel = async () => {
+    setTried(true);
+    if (missing) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await api.appointments.cancel(m.appointmentId, { reason: reason.trim() });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: [...BA_KEY] }),
+        qc.invalidateQueries({ queryKey: ['scheduling'] }),
+      ]);
+      onDone(`Meeting canceled: ${title} on ${longDay(m.startsAt)}.`);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      title="Cancel Meeting"
+      subtitle={`${title} with ${m.client.name}, ${longDay(m.startsAt)} at ${timeOf(m.startsAt)}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Keep Meeting
+          </Button>
+          <Button variant="danger" disabled={saving} onClick={() => void cancel()}>
+            Cancel Meeting
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3" data-testid="cancel-meeting">
+        {error ? (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        ) : null}
+        <p className="text-sm text-text">
+          The appointment is canceled in Appointments too: {m.client.name} is told and the time
+          frees up.
+        </p>
+        <Textarea
+          label="Reason for canceling *"
+          rows={3}
+          maxLength={500}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          {...(tried && missing ? { error: 'Enter the reason for canceling' } : {})}
+        />
+      </div>
+    </Modal>
   );
 }
 
@@ -396,7 +495,11 @@ function UpcomingMeeting({ m }: { m: AdvisoryMeetingRow }) {
  * Reschedule go to Appointments, so this tab only lists them.
  */
 export function ClientMeetingsTab({ advisoryClientId }: { advisoryClientId: string }) {
+  const { toast, say } = useAct();
+  const timeZone = useFirmZone();
   const [page, setPage] = useState(1);
+  // A-X11 (B31): the meeting being canceled.
+  const [canceling, setCanceling] = useState<AdvisoryMeetingRow>();
   const client = useAdvisoryClient(advisoryClientId);
   const path = usePathname();
   const upcoming = useApiQuery([...BA_KEY, 'client-meetings', advisoryClientId, 'upcoming'], () =>
@@ -411,13 +514,13 @@ export function ClientMeetingsTab({ advisoryClientId }: { advisoryClientId: stri
       id: 'date',
       label: 'Date',
       className: 'whitespace-nowrap',
-      cell: (m) => dayText(m.startsAt.slice(0, 10)),
+      cell: (m) => zonedDay(m.startsAt, timeZone),
     },
     {
       id: 'time',
       label: 'Time',
       className: 'whitespace-nowrap',
-      cell: (m) => `${timeOf(m.startsAt)} – ${timeOf(m.endsAt)}`,
+      cell: (m) => `${timeOf(m.startsAt, timeZone)} – ${timeOf(m.endsAt, timeZone)}`,
     },
     {
       id: 'type',
@@ -433,6 +536,17 @@ export function ClientMeetingsTab({ advisoryClientId }: { advisoryClientId: stri
   ];
   return (
     <ClientShell advisoryClientId={advisoryClientId}>
+      {toast}
+      {canceling ? (
+        <CancelMeetingDialog
+          m={canceling}
+          onClose={() => setCanceling(undefined)}
+          onDone={(text) => {
+            setCanceling(undefined);
+            say(text);
+          }}
+        />
+      ) : null}
       <section
         className={`${card} flex flex-col gap-3`}
         aria-label="Upcoming meetings"
@@ -456,7 +570,7 @@ export function ClientMeetingsTab({ advisoryClientId }: { advisoryClientId: stri
         {next.length ? (
           <ul className="flex flex-col gap-3">
             {next.map((m) => (
-              <UpcomingMeeting key={m.appointmentId} m={m} />
+              <UpcomingMeeting key={m.appointmentId} m={m} onCancel={() => setCanceling(m)} />
             ))}
           </ul>
         ) : (

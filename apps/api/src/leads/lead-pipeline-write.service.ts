@@ -12,6 +12,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { stopSequences } from './lead-sequence-stop.js';
 import { routeNewLead } from './lead-routing.service.js';
+import { addressChanged } from '../communications/communications.common.js';
 import { CommunicationsService } from '../communications/communications.service.js';
 import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
@@ -30,6 +31,11 @@ import {
   requireFirmAdmin,
 } from './pipeline.shared.js';
 import { addSteps, syncNextAction } from './lead-follow-ups.js';
+import { applySequence } from './lead-sequence-apply.js';
+import { auditChanges } from '../audit/audit-changes.js';
+
+/** A lead's lists, changed by name in its audit row (their own rows hold the items). */
+const LIST_FIELDS = ['serviceIds', 'tags', 'otherContacts'] as const;
 
 type Create = z.output<typeof CreateLeadRequest>;
 type Update = z.output<typeof UpdateLeadRequest>;
@@ -47,7 +53,10 @@ function birthDate(value: string | null | undefined): Date | null | undefined {
   return new Date(`${value}T00:00:00Z`);
 }
 
-/** R2 9: replaces a lead's other phones and emails with `list`, in its order. */
+/**
+ * R2 9: replaces a lead's other contact details (phones, emails, addresses, websites and other
+ * details) with `list`, in its order.
+ */
 async function setOtherContacts(
   tx: TxClient,
   businessId: string,
@@ -95,7 +104,7 @@ export class LeadPipelineWriteService {
     if (serviceIds.length === 0) throw invalid('Choose at least one service');
     // L8: the next action and any more steps ("+ Add Follow-Up").
     const steps = [...(body.nextAction ? [body.nextAction] : []), ...(body.followUps ?? [])];
-    if (CLOSED_STATUSES.includes(body.stage) && steps.length) {
+    if (CLOSED_STATUSES.includes(body.stage) && (steps.length || body.sequence)) {
       throw invalid('A closed lead has no follow-up');
     }
     const staff = legacyFirmRole(actor.role) === 'STAFF';
@@ -145,6 +154,21 @@ export class LeadPipelineWriteService {
       if (steps.length) {
         await addSteps(tx, businessId, lead.id, actor.userId, steps);
         await syncNextAction(tx, businessId, lead.id, actor.userId);
+      }
+      // R2 19: the sequence as previewed in the dialog, in this transaction. A step with no owner
+      // goes to the lead's owner as it is now (chosen, the Staff member, or routed).
+      if (body.sequence) {
+        const owner = await tx.lead.findFirst({
+          where: { businessId, id: lead.id },
+          select: { assignedUserId: true },
+        });
+        await applySequence(tx, this.audit, businessId, actor.userId, lead.id, {
+          ...body.sequence,
+          steps: body.sequence.steps.map((st) => ({
+            ...st,
+            assignedUserId: st.assignedUserId ?? owner?.assignedUserId ?? null,
+          })),
+        });
       }
       // R2 7: audited in the same transaction, so an error always means nothing was saved.
       await this.audit.logIn(
@@ -238,6 +262,19 @@ export class LeadPipelineWriteService {
           data.declineReason = lead.declineReason ?? NOT_QUALIFIED_REASON;
       }
       await tx.lead.update({ where: { id }, data });
+      // Communications Review 3 R09: a new address is tried again even if the old one bounced.
+      // Follow-up of the lead's Dec 16 review: the cleared bounce is audited.
+      for (const [channel, moved] of [
+        ['EMAIL', !!data.email && data.email !== lead.email],
+        ['SMS', !!body.phone && body.phone !== lead.phone],
+      ] as const)
+        if (moved && (await addressChanged(tx, businessId, { leadId: id }, channel, actor.userId)))
+          await this.audit.logIn(
+            tx,
+            'communication_consent.bounce_cleared',
+            { type: 'lead', id },
+            { channel, reason: 'address_changed' },
+          );
       if (body.serviceIds)
         await this.setServices(tx, businessId, id, lead.serviceId, [...new Set(body.serviceIds)]);
       if (body.tags) await this.setTags(tx, businessId, actor, [id], body.tags, true);
@@ -248,7 +285,14 @@ export class LeadPipelineWriteService {
         tx,
         'lead.updated',
         { type: 'lead', id },
-        { fields: Object.keys(body).filter((k) => k !== 'version') },
+        // Audit Log Review 2, R03: each changed field's old and new value (notes as "changed");
+        // services, tags and other contacts by name.
+        {
+          ...auditChanges(lead, data, { fields: Object.keys(data) }),
+          ...(LIST_FIELDS.some((k) => body[k] !== undefined)
+            ? { listsChanged: LIST_FIELDS.filter((k) => body[k] !== undefined) }
+            : {}),
+        },
       );
       return loadProfile(tx, businessId, actor, id, { unrestricted: true });
     });

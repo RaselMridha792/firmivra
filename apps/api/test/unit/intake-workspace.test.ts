@@ -1,8 +1,8 @@
 // R55: the Intake Forms builder's conversion to the form engine's definition, and Export PDF.
 import { describe, expect, it } from 'vitest';
-import { INTAKE_FORMS, IntakeFormDefinition } from '@firmivra/types';
+import { INTAKE_FORMS, IntakeFormDefinition, intakeFields } from '@firmivra/types';
 import { publishable, toDefinition } from '../../src/intake-workspace/form-builder.js';
-import { renderIntakePdf } from '../../src/intake-workspace/intake-pdf.js';
+import { answerLines, renderIntakePdf } from '../../src/intake-workspace/intake-pdf.js';
 import { maskEmail } from '../../src/intake-workspace/intake-send.service.js';
 import { reminderDays } from '../../src/intake-workspace/intake-settings.service.js';
 import { sectionsOf } from '../../src/intake-workspace/workspace.common.js';
@@ -86,6 +86,124 @@ describe('form builder: sections to the engine', () => {
     expect(after.map((f) => [f.key, f.type])).toEqual(before.map((f) => [f.key, f.type]));
   });
 
+  // Intake guide A (#74): saving a built-in form in the builder regrouped it into up to 10 steps
+  // ("Step 1 of 9") and lost its step headings and the conditions the builder can't show.
+  it.each(Object.keys(INTAKE_FORMS))('saves the built-in %s back with its own steps', (key) => {
+    const builtIn = INTAKE_FORMS[key as keyof typeof INTAKE_FORMS]!;
+    const stored = toDefinition({ title: builtIn.title, sections: sectionsOf(builtIn) }, builtIn);
+    const def = publishable(stored, { ...META, key: builtIn.key });
+    expect(def.steps).toEqual(builtIn.steps);
+  });
+
+  it('puts a new section of a built-in form in the step of the section above it', () => {
+    const builtIn = INTAKE_FORMS.QUARTERLY_TAX!;
+    const sections = sectionsOf(builtIn);
+    const at = sections.findIndex((s) => s.key === 'grossReceipts');
+    const added = {
+      key: 'extraNotes',
+      title: 'Extra notes',
+      questions: [{ key: 'extra', type: 'PARAGRAPH' as const, label: 'Extra', required: false }],
+    };
+    const stored = toDefinition(
+      {
+        title: builtIn.title,
+        sections: [...sections.slice(0, at + 1), added, ...sections.slice(at + 1)],
+      },
+      builtIn,
+    );
+    expect(stored.steps.map((s) => s.key)).toEqual(builtIn.steps.map((s) => s.key));
+    const home = stored.steps.find((s) => s.sections.some((c) => c['key'] === 'grossReceipts'))!;
+    const keys = home.sections.map((c) => c['key']);
+    expect(keys.indexOf('extraNotes')).toBe(keys.indexOf('grossReceipts') + 1);
+  });
+
+  // #74 review (Dec 17): a kept condition whose field the admin deleted used to make every save
+  // FORM_INCOMPLETE, with nothing the builder could fix.
+  it('drops a kept condition, and a group’s rows-from, when the field it reads is deleted', () => {
+    const builtIn = INTAKE_FORMS.QUARTERLY_TAX!;
+    const gone = new Set(['jurisdictions', 'jurisdictionStates']);
+    const sections = sectionsOf(builtIn).map((s) => ({
+      ...s,
+      questions: s.questions.filter((q) => !gone.has(q.key)),
+    }));
+    const stored = toDefinition({ title: builtIn.title, sections }, builtIn);
+    const def = publishable(stored, { ...META, key: builtIn.key });
+    const fields = def.steps.flatMap((s) => s.sections.flatMap((c) => c.fields));
+    expect(fields.some((f) => gone.has(f.key))).toBe(false);
+    const reads = JSON.stringify(def.steps);
+    expect(reads).not.toContain('"jurisdictionStates"');
+    expect(reads).not.toContain('"jurisdictions"');
+    // A condition on a field still there is kept.
+    const kept = toDefinition({ title: builtIn.title, sections: sectionsOf(builtIn) }, builtIn);
+    expect(JSON.stringify(kept.steps)).toContain('"rowsFrom":{"field":"jurisdictionStates"');
+  });
+
+  // Intake guide B BK-02.1: the documents are optional while the client answers "later".
+  it('drops an upload’s optionalWhen when its question or its answer is gone, and keeps it otherwise', () => {
+    const builtIn = INTAKE_FORMS.BOOKKEEPING!;
+    type Questions = ReturnType<typeof sectionsOf>[number]['questions'];
+    const edited = (change: (q: Questions[number]) => Questions) => {
+      const sections = sectionsOf(builtIn)
+        .map((s) => ({ ...s, questions: s.questions.flatMap(change) }))
+        .filter((s) => s.questions.length > 0);
+      const stored = toDefinition({ title: builtIn.title, sections }, builtIn);
+      return publishable(stored, { ...META, key: builtIn.key });
+    };
+    const optional = (def: ReturnType<typeof edited>) =>
+      def.steps
+        .flatMap((s) => s.sections.flatMap((c) => c.fields))
+        .filter((f) => f.type === 'upload' && f.optionalWhen)
+        .map((f) => f.key);
+
+    expect(optional(edited((q) => [q]))).toEqual([
+      'formationDocument',
+      'einDocument',
+      'lastYearReturn',
+    ]);
+    // The question deleted, with the note the builder shows as depending on it.
+    expect(
+      optional(
+        edited((q) => (['documentsTiming', 'documentsLaterNote'].includes(q.key) ? [] : [q])),
+      ),
+    ).toEqual([]);
+    // The "later" answer reworded: it is a new answer, with a code of its own.
+    expect(
+      optional(
+        edited((q) => {
+          if (q.key === 'documentsLaterNote') return [];
+          if (q.key !== 'documentsTiming') return [q];
+          return [
+            { ...q, options: (q.options ?? []).map((o) => (/later/i.test(o) ? 'Not today' : o)) },
+          ];
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('a section moved past another step’s sections stays where it was moved', () => {
+    const builtIn = INTAKE_FORMS.QUARTERLY_TAX!;
+    const sections = sectionsOf(builtIn);
+    const firstStep = builtIn.steps[0]!.sections.map((c) => c.key);
+    const moved = sections.find((s) => s.key === firstStep[0])!;
+    // The first step's first section, moved to the very end.
+    const stored = toDefinition(
+      { title: builtIn.title, sections: [...sections.filter((s) => s !== moved), moved] },
+      builtIn,
+    );
+    const withSections = stored.steps.filter((s) => s.sections.length > 0);
+    const lastKeys = withSections.at(-1)!.sections.map((c) => c['key']);
+    expect(lastKeys.at(-1)).toBe(moved.key);
+    expect(stored.steps[0]!.sections.map((c) => c['key'])).not.toContain(moved.key);
+    // Moved up into the first step, it stays there too.
+    const lastStep = builtIn.steps.filter((s) => s.sections.length > 0).at(-1)!;
+    const up = sections.find((s) => s.key === lastStep.sections.at(-1)!.key)!;
+    const again = toDefinition(
+      { title: builtIn.title, sections: [up, ...sections.filter((s) => s !== up)] },
+      builtIn,
+    );
+    expect(again.steps[0]!.sections[0]!['key']).toBe(up.key);
+  });
+
   it('a section break starts a new section', () => {
     const stored = toDefinition(
       {
@@ -166,7 +284,12 @@ describe('form builder: sections to the engine', () => {
     );
     const second = toDefinition({ title: 'y', settings: { showProgressBar: false } }, first);
     expect(second.subtitle).toBe('Fake description');
-    expect(second.formSettings).toEqual({ expiresAfterDays: 9, showProgressBar: false });
+    // Intake 1: Require e-signature defaults off unless the form or prior settings enable it.
+    expect(second.formSettings).toEqual({
+      expiresAfterDays: 9,
+      showProgressBar: false,
+      requireSignature: false,
+    });
     expect(second.steps).toEqual(first.steps);
   });
 });
@@ -187,6 +310,23 @@ describe('Export PDF', () => {
       },
     });
     expect(Buffer.from(bytes.slice(0, 5)).toString()).toBe('%PDF-');
+  });
+
+  it("BD-02.3: says states, months and choices as the client's review does", () => {
+    const line = (form: 'BUSINESS_DEVELOPMENT' | 'BOOKKEEPING', key: string, value: unknown) =>
+      answerLines(
+        intakeFields(INTAKE_FORMS[form]!).find((f) => f.key === key)!,
+        value,
+        [],
+      );
+    expect(line('BUSINESS_DEVELOPMENT', 'primaryState', 'GA')).toEqual(['Georgia']);
+    expect(line('BUSINESS_DEVELOPMENT', 'registeredAgentStates', ['GA', 'AL'])).toEqual([
+      'Georgia, Alabama',
+    ]);
+    expect(line('BUSINESS_DEVELOPMENT', 'businessTaxYear', 'FISCAL')).toEqual(['Fiscal year']);
+    expect(line('BUSINESS_DEVELOPMENT', 'fiscalYearEndMonth', 'JUN')).toEqual(['June']);
+    expect(line('BUSINESS_DEVELOPMENT', 'accountingMethod', 'CASH')).toEqual(['Cash']);
+    expect(line('BOOKKEEPING', 'startMonth', '2026-06')).toEqual(['06/2026']);
   });
 });
 

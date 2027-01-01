@@ -9,7 +9,13 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import { StaffDetail, StaffFormOptions, StaffListResponse, StaffSummary } from '@firmivra/types';
+import {
+  DepartmentListResponse,
+  StaffDetail,
+  StaffFormOptions,
+  StaffListResponse,
+  StaffSummary,
+} from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -187,6 +193,8 @@ beforeAll(async () => {
         tokenHash: createHash('sha256').update(`token-${run}`).digest('hex'),
         email: invitedA.email,
         expiresAt: new Date(Date.now() + 5 * 86_400_000),
+        // SM21: an invite whose email went out (the list says "Invited" only then).
+        emailedAt: new Date(),
       },
     });
   });
@@ -274,6 +282,35 @@ describe('summary, options and the template', () => {
     });
   });
 
+  it('counts on each summary card what the list it opens holds (R02)', async () => {
+    // Departments that are not active: the card leaves them out, as the list it opens does.
+    const extra = await inFirm('a', async (tx) => {
+      const make = (name: string, status: 'INACTIVE' | 'ARCHIVED') =>
+        tx.department.create({
+          data: { businessId: firms.a, name: `${name} ${run}`, status },
+          select: { id: true },
+        });
+      return [(await make('Paused', 'INACTIVE')).id, (await make('Closed', 'ARCHIVED')).id];
+    });
+    try {
+      const s = StaffSummary.parse(ok(await call('get', '/staff/summary', ownerA)));
+      const total = async (status: string) =>
+        StaffListResponse.parse(ok(await call('get', `/staff?status=${status}`, ownerA))).total;
+      expect(await total('all')).toBe(s.total);
+      expect(await total('active')).toBe(s.active);
+      expect(await total('inactive')).toBe(s.inactive);
+      expect(await total('invited')).toBe(s.invited);
+      expect(await total('locked')).toBe(s.locked);
+      const active = DepartmentListResponse.parse(
+        ok(await call('get', '/departments?status=active', ownerA)),
+      );
+      expect(s.departments).toBe(2);
+      expect(active.total).toBe(s.departments);
+    } finally {
+      await inFirm('a', (tx) => tx.department.deleteMany({ where: { id: { in: extra } } }));
+    }
+  });
+
   it('serves the form options: only active groups and managers, the roles the caller may give', async () => {
     // Offices & Job Titles: the saved live titles and Location Management's active locations.
     await inFirm('a', async (tx) => {
@@ -336,6 +373,27 @@ describe('summary, options and the template', () => {
     expect(text.split('\r\n')[0]).toBe(
       'firstName,lastName,email,phone,jobTitle,role,department,employmentType,office,hireDate,employeeId',
     );
+  });
+
+  it('SM09: serves the same template as an Excel workbook', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/business/staff/import/template/xlsx')
+      .set('x-business-id', firms.a)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+      .buffer(true)
+      .parse((r, done) => {
+        const parts: Buffer[] = [];
+        r.on('data', (c: Buffer) => parts.push(c));
+        r.on('end', () => done(null, Buffer.concat(parts)));
+      });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/spreadsheetml\.sheet/);
+    expect(res.headers['content-disposition']).toMatch(/staff-import-template\.xlsx/);
+    // A zip: an XLSX workbook.
+    const bytes = res.body as Buffer;
+    expect(bytes.subarray(0, 2).toString('latin1')).toBe('PK');
+    expect(bytes.length).toBeGreaterThan(500);
   });
 });
 

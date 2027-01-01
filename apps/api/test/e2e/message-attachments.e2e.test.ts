@@ -369,18 +369,22 @@ describe('files on the firm reply (MSG-F12)', () => {
     expect(await messageCount()).toBe(before);
   });
 
-  it('another client’s or firm’s document is 404; Staff reach only their clients; clients cannot attach', async () => {
+  it('another client’s or firm’s document is 404; Staff reach only their clients; a client only their own', async () => {
     expect((await reply([docs.otherClient!])).status).toBe(404);
     expect((await reply([ids.docB])).status).toBe(404);
     expect((await reply([docs.shared!], people.otherStaff)).status).toBe(404);
     expect((await reply([ids.docB], people.ownerB, ids.firmB)).status).toBe(404);
-    // The portal's reply takes text only.
-    const res = await portal('post', `/${ids.thread}/messages`, people.primary, {
-      body: 'Fake client reply',
-      documentIds: [docs.shared],
-    });
-    expect(res.status).toBe(400);
-    expect(codeOf(res)).toBe('VALIDATION_FAILED');
+    // Client Portal Review 3 R11: the portal's reply takes the client's own secure files
+    // (messages.e2e covers which ones); another client's or firm's file is 404 there too.
+    const before = await messageCount();
+    for (const documentId of [docs.otherClient, ids.docB]) {
+      const res = await portal('post', `/${ids.thread}/messages`, people.primary, {
+        body: 'Client reply',
+        documentIds: [documentId],
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(404);
+    }
+    expect(await messageCount()).toBe(before);
   });
 
   it('audits the document ids, never a file name or the text', async () => {

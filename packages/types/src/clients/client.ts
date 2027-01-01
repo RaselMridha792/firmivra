@@ -11,6 +11,8 @@ import {
   UpdateClientLinkRequest,
 } from './links.js';
 import {
+  ArchivePreview,
+  ArchivePreviewRequest,
   BulkClientsRequest,
   BulkClientsResponse,
   ClientExportLink,
@@ -18,22 +20,27 @@ import {
   ClientId,
   ClientProfile,
   ClientRecord,
+  SetClientStatusRequest,
   ClientTaxYear,
   ClientTaxYearHistory,
   ClientTaxYearList,
+  ClientOverviewSummary,
   ClientsSummary,
   CreateClientRequest,
   ListClientsQuery,
   ListClientsResponse,
   MyProfile,
   MyTaxYearList,
+  RequestEmailChangeRequest,
   RequestNameChangeRequest,
+  VerifyEmailChangeRequest,
   SetClientTaxYearRequest,
   TaxYear,
   UpdateClientProfileRequest,
   UpdateClientRequest,
   UpdateMyProfileRequest,
 } from './schemas.js';
+import { RevealedTaxId, RevealTaxIdRequest } from './tax-ids.js';
 
 const BASE = '/business/clients';
 /** A client's path. Exported for the engagements and tax-returns clients. */
@@ -68,7 +75,16 @@ export function createClientsClient(request: ApiRequest) {
         method: 'POST',
         body: parseInput(BulkClientsRequest, body),
       }),
+    /** Owner and Admin: what archiving these clients would also pause. Changes nothing. */
+    archivePreview: async (body: ArchivePreviewRequest): Promise<ArchivePreview> =>
+      request(ArchivePreview, `${BASE}/archive-preview`, {
+        method: 'POST',
+        body: parseInput(ArchivePreviewRequest, body),
+      }),
     get: async (id: string): Promise<ClientRecord> => request(ClientRecord, clientPath(id)),
+    /** N8-12: the client's Overview summaries, each from the source its click-through lists. */
+    overviewSummary: async (id: string): Promise<ClientOverviewSummary> =>
+      request(ClientOverviewSummary, `${clientPath(id)}/summary`),
     /** The client's tags (tags/schemas.ts), by name. */
     tags: async (id: string): Promise<ClientTags> => request(ClientTags, `${clientPath(id)}/tags`),
     /** MSG-F16: the client's Activity timeline, newest first. */
@@ -138,6 +154,12 @@ export function createClientsClient(request: ApiRequest) {
     /** Owner and Admin. */
     restore: async (id: string): Promise<ClientRecord> =>
       request(ClientRecord, `${clientPath(id)}/restore`, { method: 'POST', body: {} }),
+    /** Clients Review 3 R17: Owner and Admin. 409 CLIENT_ARCHIVED. */
+    setStatus: async (id: string, body: SetClientStatusRequest): Promise<ClientRecord> =>
+      request(ClientRecord, `${clientPath(id)}/status`, {
+        method: 'POST',
+        body: parseInput(SetClientStatusRequest, body),
+      }),
     /**
      * SSN, EIN and date of birth go in here and come back only as ssnLast4, einLast4 and
      * dateOfBirth. 409 CLIENT_ARCHIVED.
@@ -146,6 +168,16 @@ export function createClientsClient(request: ApiRequest) {
       request(ClientProfile, `${clientPath(id)}/profile`, {
         method: 'PUT',
         body: parseInput(UpdateClientProfileRequest, body),
+      }),
+    /**
+     * Tax Returns F31/F32: one view of the full SSN or EIN (Owner, Admin, Tax Preparer; each view
+     * audited). 403 TAX_ID_FULL_VIEW_DENIED for any other role, 404 when none is on file, 503
+     * ENCRYPTION_UNAVAILABLE when it can't be read now. Never cache the answer.
+     */
+    revealTaxId: async (id: string, body: RevealTaxIdRequest): Promise<RevealedTaxId> =>
+      request(RevealedTaxId, `${clientPath(id)}/tax-ids/reveal`, {
+        method: 'POST',
+        body: parseInput(RevealTaxIdRequest, body),
       }),
     /** Newest year first. */
     taxYears: async (id: string): Promise<ClientTaxYear[]> =>
@@ -188,6 +220,21 @@ export function createMyProfileClient(request: ApiRequest, firmSlug: string) {
         method: 'POST',
         body: parseInput(RequestNameChangeRequest, body),
       }),
+    /** R15: a code to the new sign-in email. 409 EMAIL_TAKEN, 400 SAME_EMAIL, 429 CODE_WAIT. */
+    requestEmailChange: async (body: RequestEmailChangeRequest): Promise<OkResponse> =>
+      request(OkResponse, `${portalMe(firmSlug)}/profile/email-change`, {
+        method: 'POST',
+        body: parseInput(RequestEmailChangeRequest, body),
+      }),
+    /** R15: the code from the new address; the profile with the new email. 400 CODE_INVALID. */
+    verifyEmailChange: async (body: VerifyEmailChangeRequest): Promise<MyProfile> =>
+      request(MyProfile, `${portalMe(firmSlug)}/profile/email-change/verify`, {
+        method: 'POST',
+        body: parseInput(VerifyEmailChangeRequest, body),
+      }),
+    /** R15: Cancel My Client Portal Account: this login is turned off (the firm can turn it on). */
+    cancelPortal: async (): Promise<OkResponse> =>
+      request(OkResponse, `${portalMe(firmSlug)}/profile/cancel`, { method: 'POST' }),
     /** The status of each tax year and the firm's note, newest first. */
     taxYears: async (): Promise<MyTaxYearList['items']> =>
       (await request(MyTaxYearList, `${portalMe(firmSlug)}/tax-years`)).items,

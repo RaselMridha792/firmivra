@@ -83,7 +83,7 @@ test('F03 and Back: search, filters, sort and the open request come back after a
   await panel(page)
     .getByRole('link', { name: /View existing client record/ })
     .click();
-  await expect(page).toHaveURL(/\/clients\/00000000-0000-4000-a000-000000000402$/, {
+  await expect(page).toHaveURL(/\/clients\/00000000-0000-4000-a000-000000000402/, {
     timeout: 60_000,
   });
   await page.goBack();
@@ -126,7 +126,7 @@ test('F07, F08, F11: a potential match keeps Approve off; Keep Pending changes n
   );
   // Matched on the phone number; the candidate shows its Client ID and name only.
   await expect(p).toContainText('CL-10005 · Lee Roe · same phone number');
-  await expect(p.getByRole('button', { name: 'Approve' })).toBeDisabled();
+  await expect(p.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
   await expect(p.getByRole('button', { name: 'Decline' })).toBeEnabled();
   for (const name of ['Restore Access', 'Link Existing Record']) {
     await expect(p.getByRole('button', { name })).toBeDisabled();

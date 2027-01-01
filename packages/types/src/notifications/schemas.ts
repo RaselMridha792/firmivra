@@ -28,6 +28,8 @@ export const NOTIFICATION_CATEGORY_LABELS = {
   MESSAGES: 'Messages and notes',
   APPOINTMENTS: 'Appointments',
   BILLING: 'Invoices and payments',
+  // Client Portal Review One CP-3d: the firm's general announcements.
+  ANNOUNCEMENTS: 'Announcements',
 } as const satisfies Record<NotificationCategory, string>;
 
 /**
@@ -49,6 +51,11 @@ export const NotificationTargetKind = z.enum([
   'document_request',
   'intake',
   'engagement',
+  /**
+   * A bookkeeping client (Client Portal BK-CP3): the firm site only, the client's Terms page. Its
+   * id is the bookkeeping client's (BookkeepingClientRow.id).
+   */
+  'bookkeeping_client',
   'tax_return',
   'message_thread',
   'client_note_reminder',
@@ -65,6 +72,28 @@ export const NotificationTargetKind = z.enum([
   'task',
   /** A recurring task series (T-D15): the firm site only, its overview. */
   'task_series',
+  /** A tax plan (P4-8): the firm site only, the plan itself. */
+  'tax_plan',
+  /** A business plan (Business Advisory B10): the firm site only, the plan's review step. */
+  'advisory_plan',
+  /** CP-3d: a general announcement the firm published (Communications): the portal only. */
+  'announcement',
+  /** Firm Sign Review 3 (FS-R31): a completed signature request, firm site only. */
+  'esign_request',
+  /** Client Portal Review 3 R15: a client record itself, firm site only (the client's page). */
+  'client',
+  /**
+   * Integrations Review 3 (R07): a firm's integration request, firm site only (My requests). Its
+   * id is the request's (IntegrationRequestRow.id).
+   */
+  'integration_request',
+  /** Reports Review 3 row 02: a scheduled report's run, firm site only (its page). */
+  'report_run',
+  /**
+   * Compliance Review 3 (Send Reminder Now): a deadline of Compliance & Deadlines. The firm site
+   * opens it; the portal, which has no deadline page, opens the client's home.
+   */
+  'compliance_deadline',
 ]);
 export type NotificationTargetKind = z.infer<typeof NotificationTargetKind>;
 
@@ -98,6 +127,12 @@ export const NOTIFICATION_EVENTS = {
   'document.shared': { category: 'DOCUMENTS', kind: 'document', to: 'client' },
   /** The client uploaded a document that answers no request. */
   'document.uploaded': { category: 'DOCUMENTS', kind: 'document', to: 'staff' },
+  /**
+   * Payroll Review 3 Flow-N8: the firm published a payroll report to the client's portal. A bell
+   * item and one email to the client's primary login with a secure portal link only: never an
+   * amount, a worker's name or the file. It opens the portal's Documents, where the report is.
+   */
+  'payroll-report.published': { category: 'DOCUMENTS', kind: 'document', to: 'client' },
   // ----- Intake (R10) -----
   'intake.sent': { category: 'INTAKE', kind: 'intake', to: 'client' },
   /** Intake Forms Review Two: the form's first or final reminder (with its email for an Email form). */
@@ -107,9 +142,45 @@ export const NOTIFICATION_EVENTS = {
   'intake.submitted': { category: 'INTAKE', kind: 'intake', to: 'staff' },
   // ----- Services and tax returns (R10, R12) -----
   'engagement.status-changed': { category: 'SERVICES', kind: 'engagement', to: 'both' },
+  /**
+   * BK-CP2 (Client Portal Review One): the firm published a Bookkeeping report for the first time.
+   * A bell item, and an email when the client's Report Delivery allows email; it names the service,
+   * never the report's figures or file. It opens the portal's My Services, where the report is.
+   */
+  'report.published': { category: 'SERVICES', kind: 'engagement', to: 'client' },
+  /**
+   * BK-CP3 (Client Portal Review One): the firm sent bookkeeping terms for the client's answer. A
+   * bell item naming the service; it opens My Services, where the terms wait.
+   */
+  'bookkeeping-terms.sent': { category: 'SERVICES', kind: 'engagement', to: 'client' },
+  /**
+   * BK-CP3: the client accepted (the terms are in force) or declined (back to draft) the terms in
+   * the portal. To the client's assigned member and the Owners and Admins; it opens the Terms page.
+   */
+  'bookkeeping-terms.client-accepted': {
+    category: 'SERVICES',
+    kind: 'bookkeeping_client',
+    to: 'staff',
+  },
+  'bookkeeping-terms.client-declined': {
+    category: 'SERVICES',
+    kind: 'bookkeeping_client',
+    to: 'staff',
+  },
   'tax-return.status-changed': { category: 'SERVICES', kind: 'tax_return', to: 'client' },
+  /**
+   * Tax Returns Review 3 Missing 05/06: the client's intake form reached its tax return (the first
+   * submission that did; once per return).
+   */
+  'tax-return.intake-received': { category: 'SERVICES', kind: 'tax_return', to: 'client' },
   /** A client finished signing up and waits for the firm (R3's queue; Owner and Admin). */
   'client.signup-submitted': { category: 'SERVICES', kind: 'client_account', to: 'staff' },
+  /**
+   * Client Portal Review 3 R15: a client turned off their own portal login. Bell only, for the
+   * client's assigned member, or the Owners and Admins when nobody is assigned (the caller names
+   * them).
+   */
+  'client.portal-cancelled': { category: 'SERVICES', kind: 'client', to: 'staff' },
   // ----- Messages and notes (R11) -----
   'message.received': { category: 'MESSAGES', kind: 'message_thread', to: 'both' },
   /** The client's own reminder on a private note (never the firm's). */
@@ -135,6 +206,11 @@ export const NOTIFICATION_EVENTS = {
    * staff approve or reject it.
    */
   'appointment.waitlist-requested': { category: 'APPOINTMENTS', kind: 'appointment', to: 'staff' },
+  /**
+   * Client Portal Review 3 R17: the client accepted an appointment the firm booked. A bell item
+   * for the client's assigned member and the Owners and Admins; it opens the appointment.
+   */
+  'appointment.confirmed': { category: 'APPOINTMENTS', kind: 'appointment', to: 'staff' },
   // ----- Invoices (R7; never an amount) -----
   'invoice.sent': { category: 'BILLING', kind: 'invoice', to: 'client' },
   /**
@@ -145,8 +221,32 @@ export const NOTIFICATION_EVENTS = {
   'invoice.reminder': { category: 'BILLING', kind: 'invoice', to: 'client' },
   'invoice.overdue': { category: 'BILLING', kind: 'invoice', to: 'client' },
   'payment.received': { category: 'BILLING', kind: 'invoice', to: 'both' },
+  /**
+   * Q23 (IP-041): a bank payment (ACH) the bank did not complete; the invoice stays open. To the
+   * client (with the portal link to pay again) and the firm.
+   */
+  'payment.failed': { category: 'BILLING', kind: 'invoice', to: 'both' },
+  /**
+   * Q23 (IP-041): a client disputed a Stripe payment of the invoice with their bank, and later the
+   * dispute closed. A bell item for the firm only; the firm answers it in Stripe. Never an amount
+   * or a reason.
+   */
+  'payment.disputed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
+  'payment.dispute-closed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
+  /**
+   * Services & Pricing Review 3 (the lead, Dec 23): a client placed a real package order. A bell
+   * item and an email for the Owners, the Admins and the client's assigned member; it opens the
+   * order's invoice. It names the package and the client, never an amount. A test order has none.
+   */
+  'package-order.placed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
   // ----- Account and team (locked) -----
   'account.password-changed': { category: 'ACCOUNT', kind: 'user', to: 'both' },
+  /**
+   * SM33 (Staff Management Review 2, decision 10a): the member's two-factor sign-in was reset
+   * (by an Owner), or they set it up. To the member themself, with an email of its own.
+   */
+  'account.mfa-reset': { category: 'ACCOUNT', kind: 'user', to: 'staff' },
+  'account.mfa-enrolled': { category: 'ACCOUNT', kind: 'user', to: 'staff' },
   /** A member accepted their invite (Owner and Admin; R2's invites): who can see client data. */
   'staff.joined': { category: 'ACCOUNT', kind: 'membership', to: 'staff' },
   // ----- Automations (R55; the lead's one-off exception, Nov 6) -----
@@ -165,6 +265,14 @@ export const NOTIFICATION_EVENTS = {
    */
   'project-deadline.reminder': { category: 'SERVICES', kind: 'project_deadline', to: 'staff' },
 
+  // ----- Reports (Reports Review 3 row 02) -----
+  /**
+   * A scheduled report is ready: a bell item to one recipient the schedule names, checked again
+   * just before. Its email is the Reports job's own, never this event's. It names the report and
+   * its dates, never a figure, and opens the run's page, which checks access again.
+   */
+  'report.scheduled': { category: 'SERVICES', kind: 'report_run', to: 'staff' },
+
   // ----- Tasks (R60, Tasks T-D12) -----
   /**
    * A task's reminder (its own rules: days before at a time, or minutes, hours or days before the
@@ -173,11 +281,83 @@ export const NOTIFICATION_EVENTS = {
    */
   'task.reminder': { category: 'SERVICES', kind: 'task', to: 'staff' },
   /**
+   * Tasks Review Two T-C01 (Q36): an acknowledgment of an assignment was not given within one
+   * business day. One bell item to the assignee and to the member who assigned it (the caller
+   * names them). It opens the task, where the assignee acknowledges.
+   */
+  'task.acknowledgement-reminder': { category: 'SERVICES', kind: 'task', to: 'staff' },
+  /** T-C01: the assignee acknowledged. A bell item to the member who assigned the task. */
+  'task.acknowledged': { category: 'SERVICES', kind: 'task', to: 'staff' },
+  /**
+   * T-C02 (Q36): a new comment in the task's internal discussion. A bell item to the task's
+   * assignees and the staff the comment mentions (the caller names them), never the author.
+   */
+  'task.comment': { category: 'SERVICES', kind: 'task', to: 'staff' },
+  /**
+   * P4-8 (Tax Planning Review 2): the client asked a question, requested a revision or a meeting,
+   * or approved the plan in the portal. To the plan's assigned staff (the caller names them).
+   */
+  'tax-plan.client-request': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
+  'tax-plan.client-approved': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
+  /**
+   * Tax Planning Review 3 (R11-R12): Send for Internal Review. A bell item to the chosen reviewer
+   * (the caller names them), never the member who sent it. It names the plan and its client.
+   */
+  'tax-plan.review-requested': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
+  /**
+   * Business Advisory B10 (Client Portal Review One): the client approved the business plan sent
+   * for their approval, in the portal. To the advisory client's advisor and the member who sent
+   * it (the caller names them).
+   */
+  'advisory-plan.client-approved': { category: 'SERVICES', kind: 'advisory_plan', to: 'staff' },
+  /**
    * Tasks Review Two T-D15: an occurrence of a recurring series could not be made after its
    * retries (FAILED). Owners and Admins only (the series is the record, not the client's). It
    * opens the series, where the occurrence shows why and can be skipped.
    */
   'task.series-failed': { category: 'SERVICES', kind: 'task_series', to: 'staff' },
+
+  // ----- Announcements (Client Portal Review One CP-3d, the lead's decision 3a) -----
+  /**
+   * A general announcement went live in the client's portal: a short notice (its title and the
+   * portal link, never its text) to each client it was published to, once. The email and text
+   * copies follow the firm's policy for each channel (Settings > Client Portal > Announcements)
+   * and, where the firm leaves it to them, the client's own choice.
+   */
+  'announcement.published': { category: 'ANNOUNCEMENTS', kind: 'announcement', to: 'client' },
+
+  // ----- Firm Sign Review 3 (FS-R31 / FS-N10) -----
+  /** The last required signature was submitted: one dismissible bell item to authorized staff,
+   *  held in the bell with the request name, client and timestamp. Never on a partial signature.
+   */
+  'esign.completed': { category: 'SERVICES', kind: 'esign_request', to: 'staff' },
+  // ----- Integrations -----
+  /**
+   * Integrations Review 3 (R07, O13): Firmivra marked the member's own integration request
+   * Available or Declined. Only its requester, while an ACTIVE member; one bell item per decision,
+   * no email. New, In review, Planned and In development send nothing (My requests shows them).
+   */
+  'integration-request.decided': {
+    category: 'SERVICES',
+    kind: 'integration_request',
+    to: 'staff',
+  },
+  // ----- Compliance (Review 3, Send Reminder Now) -----
+  /**
+   * A reminder of a deadline, sent by hand: a bell item and an email to the assigned member (the
+   * caller names them) and, only when the sender chose it and the client can see the deadline, the
+   * same to the client. The client's names the deadline and its official due date, nothing else.
+   */
+  'compliance-deadline.reminder': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'staff',
+  },
+  'compliance-deadline.client-reminder': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'client',
+  },
 } as const satisfies Record<
   string,
   {
@@ -260,12 +440,18 @@ export const NotificationPreference = z.object({
   /** Always sent, whatever the switches say (ACCOUNT): show the row with its switches disabled. */
   locked: z.boolean(),
   /**
-   * Email always goes out, so `email` is true: show the email box checked and disabled. Every
-   * category is about the person's own account or services, so this is true for everyone: the
-   * firm's staff (Octavia's Notifications review of Oct 18) and clients (Client Portal guide 9.2:
-   * personal and service email is mandatory), enforced by the API and the sender.
+   * The person can't change the email box: show it disabled with `email` as it is. Notices about
+   * the person's own account or services always go by email (`email: true`): for the firm's staff
+   * (Octavia's Notifications review of Oct 18) and clients (Client Portal guide 9.2). The one
+   * exception is a client's ANNOUNCEMENTS (CP-3d): the firm's policy decides: the client's choice
+   * (not locked), always sent (locked, true) or never sent (locked, false).
    */
   emailLocked: z.boolean(),
+  /**
+   * CP-3d: the firm never sends texts for this category (a client's ANNOUNCEMENTS when the firm's
+   * text policy is OFF): show the text box disabled and off. Absent from an older answer: false.
+   */
+  smsLocked: z.boolean().default(false),
 });
 export type NotificationPreference = z.infer<typeof NotificationPreference>;
 
@@ -287,7 +473,11 @@ export const NotificationPreferences = z.object({
    * opt-in (Client Portal guide 7.5). Always false for the firm's staff.
    */
   smsStopped: z.boolean(),
-  /** Every category, in the order of NotificationCategory. */
+  /**
+   * The categories this person gets, in the order of NotificationCategory: every one, except
+   * ANNOUNCEMENTS for the firm's staff (announcements are for clients) and for a client while the
+   * firm's announcements are off (CP-3c).
+   */
   items: z.array(NotificationPreference),
 });
 export type NotificationPreferences = z.infer<typeof NotificationPreferences>;
@@ -296,7 +486,10 @@ export type NotificationPreferences = z.infer<typeof NotificationPreferences>;
  * PATCH .../notification-preferences: only the categories and channels given change (one switch,
  * or the whole form). A locked category is refused like any bad input (400), and so is
  * `sms: true` while SMS is not in the person's `channels` (the API checks that one).
- * `email: false` is 400 EMAIL_ALWAYS_ON for everyone.
+ * `email: false` is 400 EMAIL_ALWAYS_ON, except for a client's ANNOUNCEMENTS while the firm leaves
+ * the email copy to the client (CP-3d). A change the firm's announcement policy doesn't allow (an
+ * email box it locks, `sms: true` with texts OFF) is 400 CHANNEL_LOCKED; ANNOUNCEMENTS from the
+ * firm's staff, or while the firm's announcements are off, is 400 VALIDATION_FAILED.
  */
 export const UpdateNotificationPreferencesRequest = z.strictObject({
   items: z

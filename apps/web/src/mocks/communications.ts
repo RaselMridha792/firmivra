@@ -1,5 +1,7 @@
 import {
+  AddEligibleContactsRequest,
   ApiRequestError,
+  AUDIENCE_PEOPLE_LIMIT,
   type AudienceCandidate,
   AudienceCandidatesQuery,
   type AudienceSummary,
@@ -19,12 +21,14 @@ import {
   ConsentQuery,
   CreateCommunicationRequest,
   CreateSegmentRequest,
+  EligibleContactsQuery,
   ExportCommunicationRequest,
   FollowUpRequest,
   type MemberRef,
   parseInput,
   PreviewCommunicationRequest,
   PreviewSegmentRequest,
+  RemoveAudienceEntriesRequest,
   RescheduleCommunicationRequest,
   SaveAsTemplateRequest,
   ScheduleCommunicationRequest,
@@ -44,15 +48,31 @@ import {
   UpdateSegmentRequest,
   UseTemplateRequest,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockNoEdit, mockNoView } from '../lib/mock';
 import { mockMe } from './appointments';
+
+/** Communications Review 3 R09: a bounce's kind, as the API labels it. */
+const BOUNCE_LABELS: Record<string, string> = {
+  bounced_hard: 'Bounced: the address does not work',
+  bounced_soft: 'Bounced for now (mailbox full or busy)',
+  bounced: 'Bounced',
+};
+/** R09: the n-th recipient's bounce: every other one (by tens, as bounces fall) is temporary. */
+const bounceOf = (i: number) => (Math.floor(i / 10) % 2 ? 'bounced_soft' : 'bounced_hard');
+/** R09: what Resend to Failed takes again: a failed send or a temporary bounce. */
+const retryable = (x: Pick<CommunicationRecipient, 'status' | 'failureCode'>) =>
+  x.status === 'FAILED' || (x.status === 'BOUNCED' && x.failureCode === 'bounced_soft');
+
+/** The signed-in mock user's sign-in address (mocks/me.ts): a test goes only there (R01). */
+const MOCK_OWN_EMAIL = 'owner@lvp.test';
 
 /**
  * Mock data for `api.communications` (R55 contract, Communications). Synthetic contacts and
  * campaigns only, dated around today. It checks input with the contract's schemas and answers its
  * codes: CHANNEL_UNAVAILABLE, SAVE_CONFLICT, NOT_EDITABLE, LOCKED, NOT_READY, AUDIENCE_CHANGED,
  * CONTENT_WOULD_BE_LOST, TEMPLATE_NOT_ALLOWED, TEST_SEND_REFUSED, INVALID_CRITERIA, DUPLICATE_NAME,
- * SEGMENT_IN_USE, SCHEDULE_IN_PAST, NO_ELIGIBLE_RECIPIENTS, STILL_SENDING. Nothing is ever sent:
+ * SEGMENT_IN_USE, SCHEDULE_IN_PAST, NO_ELIGIBLE_RECIPIENTS, STILL_SENDING, AUDIENCE_TOO_LARGE
+ * (`audienceLimit` lowers the limit, for a unit test of that refusal). Nothing is ever sent:
  * a "sent" campaign gets its recipients and results made up from the audience. `empty: true`
  * (NEXT_PUBLIC_API_MOCK_EMPTY=communications) starts with no campaigns or segments.
  */
@@ -60,6 +80,8 @@ type MockRole = 'OWNER' | 'ADMIN' | 'STAFF';
 interface Options {
   role?: MockRole;
   empty?: boolean;
+  /** C20: people named one by one (the API's `AUDIENCE_PEOPLE_LIMIT`). */
+  audienceLimit?: number;
 }
 const DAY = 86_400_000;
 const uuid = (block: string, n: number) =>
@@ -295,6 +317,7 @@ interface Seg {
 export function createCommunicationsMock({
   role = 'OWNER',
   empty = false,
+  audienceLimit = AUDIENCE_PEOPLE_LIMIT,
 }: Options = {}): CommunicationsClient {
   let next = 5000;
   const pending = new Map<
@@ -373,10 +396,16 @@ export function createCommunicationsMock({
   ];
   // Dev-only fixture states for browser checks (`?mockState=email-off` or `sms-off`: that channel
   // is not connected, CM-F04); this does not add an API contract.
-  const off = () =>
-    typeof window === 'undefined'
-      ? null
-      : new URLSearchParams(window.location.search).get('mockState');
+  const off = () => {
+    if (typeof window === 'undefined') return null;
+    const fromAddress = new URLSearchParams(window.location.search).get('mockState');
+    if (fromAddress) return fromAddress;
+    try {
+      return window.sessionStorage.getItem('fv-mock-communications-state');
+    } catch {
+      return null;
+    }
+  };
   const notConnected = (channel: 'EMAIL' | 'SMS', what: string) => ({
     channel,
     ready: false,
@@ -391,7 +420,7 @@ export function createCommunicationsMock({
    */
   const heldNote = () =>
     off() === 'email-held'
-      ? 'On this test site, emails go only to your firm’s own team addresses.'
+      ? 'On this test site, emails go only to your firm’s own team addresses. Firmivra’s administrators turn client email on for the live site.'
       : null;
   const readiness = () => [
     off() === 'email-off'
@@ -444,6 +473,7 @@ export function createCommunicationsMock({
       criteriaSummary: criteria
         ? criteria.conditions.map(condText).join(' and ') || 'Everyone'
         : null,
+      criteriaUnreadable: false,
       memberCount: m.length,
       // As the API: made now, so evaluated now (a list's members too).
       lastRefreshedAt: at,
@@ -740,8 +770,9 @@ export function createCommunicationsMock({
         addressMask:
           r.d.channel === 'SMS' ? '(***) ***-0142' : `${c.email.slice(0, 2)}***@example.test`,
         status,
-        failureCode: status === 'BOUNCED' ? 'MAILBOX_FULL' : null,
-        failureLabel: status === 'BOUNCED' ? 'The mailbox is full' : null,
+        // R09: bounces alternate between permanent (left out) and temporary (retried).
+        failureCode: status === 'BOUNCED' ? bounceOf(i) : null,
+        failureLabel: status === 'BOUNCED' ? BOUNCE_LABELS[bounceOf(i)]! : null,
         sentAt,
         deliveredAt: status === 'BOUNCED' ? null : at,
         openCount: opened ? 1 + (i % 3) : 0,
@@ -758,6 +789,45 @@ export function createCommunicationsMock({
       source: 'SYSTEM',
     });
     r.d.deliveredCount = r.recipients.filter((x) => x.status !== 'BOUNCED').length;
+  };
+
+  /**
+   * C20: each client chosen one by one has an entry, kept while they stay chosen (as the API keeps
+   * the row on a save), so Undo can name what Add all eligible made. Key: draft id and client id.
+   */
+  const entryOf = new Map<string, string>();
+  const syncEntries = (r: Rec) => {
+    const want = new Set(r.audience.clientIds.map((c) => `${r.d.id}:${c}`));
+    for (const k of [...entryOf.keys()])
+      if (k.startsWith(`${r.d.id}:`) && !want.has(k)) entryOf.delete(k);
+    for (const k of want) if (!entryOf.has(k)) entryOf.set(k, id('c510'));
+  };
+  /** C20: All Contacts' eligible clients (its search) not in the audience yet, as the API. */
+  const toAdd = (r: Rec, search: string | undefined) => {
+    const inIt = new Set([...r.audience.clientIds, ...r.audience.excludeClientIds]);
+    for (const sid of r.audience.segmentIds)
+      for (const m of segs.find((s) => s.d.id === sid)?.members ?? []) inIt.add(m.id);
+    const term = search?.toLowerCase();
+    return contacts
+      .filter(
+        (c) =>
+          c.kind === 'CLIENT' &&
+          (!term || `${c.name} ${c.email}`.toLowerCase().includes(term)) &&
+          !reasonOf(c, r.d.channel) &&
+          !inIt.has(c.id),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  };
+  /** C20: Add all eligible and its Undo change a draft only. */
+  const draftOnly = (r: Rec) => {
+    if (r.d.status === 'DRAFT') return;
+    throw fail(
+      409,
+      'NOT_EDITABLE',
+      r.d.status === 'SCHEDULED'
+        ? 'This communication is scheduled. Only a draft’s recipients can be added all at once.'
+        : 'This communication has gone out and cannot be changed',
+    );
   };
 
   const find = (communicationId: string) => {
@@ -868,6 +938,9 @@ export function createCommunicationsMock({
       14,
       'Small Business Clients',
     );
+    if (off() === 'sent-pagination')
+      for (let i = 1; i <= 8; i += 1)
+        sent('EMAIL', `Pagination Campaign ${i}`, `Pagination test ${i}`, 40 + i, 'All Clients');
     const s1 = make({
       channel: 'EMAIL',
       name: 'Tax Prep Reminder',
@@ -956,6 +1029,16 @@ export function createCommunicationsMock({
       s.d.usedBy = recs.filter(
         (r) => r.audience.segmentIds.includes(s.d.id) && r.d.status === 'SCHEDULED',
       ).length;
+    // Communications Review 3 R03, `?mockState=segment-unreadable`: a segment whose saved rule the
+    // API cannot read. It matches nobody and keeps the summary it was saved with.
+    if (off() === 'segment-unreadable') {
+      const s = segs.find((x) => x.d.name === 'Tax Preparation Clients');
+      if (s) {
+        s.d.criteriaUnreadable = true;
+        s.d.criteria = { logic: 'AND', conditions: [], groups: [] } as never;
+        s.members = [];
+      }
+    }
   };
   if (!empty) seed();
 
@@ -1031,6 +1114,9 @@ export function createCommunicationsMock({
   return {
     overview: () =>
       run(() => {
+        // Communications follow-up B01, as the API: a role without Communications is refused.
+        if (mockNoView().has('COMMUNICATIONS'))
+          throw fail(403, 'FORBIDDEN', 'This action is not permitted');
         const live = recs.filter((r) => !r.d.archived);
         const sent = live.filter((r) => r.d.status === 'SENT');
         const rows = sent.flatMap((r) => r.recipients);
@@ -1260,6 +1346,7 @@ export function createCommunicationsMock({
           mergeFields: r.d.mergeFields,
           automationCount: 0,
           lastUsedAt: null,
+          recentUses: [],
           createdAt: at,
           etag: `e${next++}`,
           linkedTemplate: null,
@@ -1287,6 +1374,8 @@ export function createCommunicationsMock({
             r.d.channel === 'SMS'
               ? { characters: plain.length, parts: Math.max(1, Math.ceil(plain.length / 160)) }
               : null,
+          // Y10: the mock models no template branding here.
+          branding: null,
         };
       }),
     testSend: (communicationId, body = {}) =>
@@ -1297,8 +1386,13 @@ export function createCommunicationsMock({
           throw fail(400, 'TEST_SEND_REFUSED', 'An announcement cannot be test-sent.');
         if (r.d.channel === 'SMS' && !input.toPhone)
           throw fail(400, 'TEST_SEND_REFUSED', 'Enter a phone number.');
+        if (r.d.channel === 'SMS' && off() === 'sms-no-profile-phone')
+          throw fail(400, 'TEST_SEND_REFUSED', 'Add your mobile number to your profile first');
         if (r.d.channel === 'EMAIL' && !input.toEmail)
           throw fail(400, 'TEST_SEND_REFUSED', 'Enter an email address.');
+        // Communications Review 3 R01: as the API, a test goes only to your own address.
+        if (r.d.channel === 'EMAIL' && input.toEmail?.toLowerCase() !== MOCK_OWN_EMAIL)
+          throw fail(400, 'TEST_SEND_REFUSED', 'A test goes only to your own address');
         r.activity.unshift({
           id: id('c900'),
           type: 'QUEUED',
@@ -1367,6 +1461,8 @@ export function createCommunicationsMock({
           fileName: p.fileName,
           contentType: p.contentType,
           sizeBytes: p.sizeBytes,
+          // As the API locally: the mock's scanner answers at once.
+          scanStatus: 'CLEAN' as const,
         };
         r.d.attachments.push(a);
         return a;
@@ -1413,8 +1509,9 @@ export function createCommunicationsMock({
               ineligibleReason: null,
             }));
         } else {
+          // As the API: All Contacts (and Individuals) lists clients; Leads lists leads.
           items = contacts
-            .filter((c) => (query.view === 'LEADS' ? c.kind === 'LEAD' : true))
+            .filter((c) => (query.view === 'LEADS' ? c.kind === 'LEAD' : c.kind === 'CLIENT'))
             .filter((c) => !term || `${c.name} ${c.email}`.toLowerCase().includes(term))
             .map((c) => ({
               kind: c.kind,
@@ -1471,10 +1568,66 @@ export function createCommunicationsMock({
           excludeClientIds: input.excludeClientIds,
           excludeLeadIds: input.excludeLeadIds,
         };
+        syncEntries(r);
         touch(r);
         return summaryOf(r);
       }),
     audience: (communicationId) => run(() => summaryOf(find(communicationId))),
+    eligibleContacts: (communicationId, q = {}) =>
+      run(() => {
+        const query = parseInput(EligibleContactsQuery, q);
+        const r = find(communicationId);
+        const count = toAdd(r, query.search).length;
+        return {
+          count,
+          limit: audienceLimit,
+          overLimit: r.audience.clientIds.length + count > audienceLimit,
+        };
+      }),
+    addEligibleContacts: (communicationId, body) =>
+      run(() => {
+        const input = parseInput(AddEligibleContactsRequest, body);
+        const r = find(communicationId);
+        conflict(r, input.etag);
+        draftOnly(r);
+        const people = toAdd(r, input.search);
+        if (r.audience.clientIds.length + people.length > audienceLimit)
+          throw fail(
+            409,
+            'AUDIENCE_TOO_LARGE',
+            `That would name more than ${audienceLimit.toLocaleString('en-US')} people one by one. Narrow the search, or choose a saved segment instead.`,
+          );
+        r.audience.clientIds = [...r.audience.clientIds, ...people.map((c) => c.id)];
+        syncEntries(r);
+        touch(r);
+        return {
+          added: people.map((c) => ({
+            id: c.id,
+            name: c.name,
+            entryId: entryOf.get(`${r.d.id}:${c.id}`) as string,
+          })),
+          summary: summaryOf(r),
+        };
+      }),
+    removeAudienceEntries: (communicationId, body) =>
+      run(() => {
+        const input = parseInput(RemoveAudienceEntriesRequest, body);
+        const r = find(communicationId);
+        conflict(r, input.etag);
+        draftOnly(r);
+        const clientOf = new Map(
+          [...entryOf]
+            .filter(([k]) => k.startsWith(`${r.d.id}:`))
+            .map(([k, entry]) => [entry, k.slice(r.d.id.length + 1)]),
+        );
+        const missing = input.entryIds.findIndex((e) => !clientOf.has(e));
+        if (missing >= 0) throw fail(400, 'VALIDATION_FAILED', 'This entry is not in the audience');
+        const gone = new Set(input.entryIds.map((e) => clientOf.get(e)));
+        r.audience.clientIds = r.audience.clientIds.filter((c) => !gone.has(c));
+        syncEntries(r);
+        touch(r);
+        return { removed: gone.size, summary: summaryOf(r) };
+      }),
     review: (communicationId) => run(() => reviewOf(find(communicationId))),
     send: (communicationId, body) =>
       run(() => {
@@ -1659,11 +1812,20 @@ export function createCommunicationsMock({
             opened: Math.round(opened * share[i]!),
             clicked: Math.round(clicked * share[i]!),
           })),
-          failureReasons: failed.length
-            ? [{ code: 'MAILBOX_FULL', label: 'The mailbox is full', count: failed.length }]
-            : [],
+          failureReasons: [...new Set(failed.map((x) => x.failureCode ?? 'provider_error'))]
+            .map((code) => ({
+              code,
+              label: BOUNCE_LABELS[code] ?? code.replace(/_/g, ' '),
+              count: failed.filter((x) => (x.failureCode ?? 'provider_error') === code).length,
+            }))
+            .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
           canExport: role !== 'STAFF',
-          canResendFailed: role !== 'STAFF' && failed.length > 0,
+          // B01: a view-only member (the API's `write`) is offered no write action.
+          canWrite: !mockNoEdit().has('COMMUNICATIONS'),
+          canResendFailed:
+            role !== 'STAFF' && !mockNoEdit().has('COMMUNICATIONS') && failed.some(retryable),
+          resendableCount: role !== 'STAFF' ? failed.filter(retryable).length : 0,
+          hardBouncedCount: failed.filter((x) => x.status === 'BOUNCED' && !retryable(x)).length,
           note: r.d.channel === 'EMAIL' ? heldNote() : null,
         };
       }),
@@ -1741,7 +1903,7 @@ export function createCommunicationsMock({
       run(() => {
         manage();
         const r = find(communicationId);
-        const failedOnes = r.recipients.filter((x) => ['BOUNCED', 'FAILED'].includes(x.status));
+        const failedOnes = r.recipients.filter(retryable);
         if (failedOnes.length === 0) throw fail(409, 'NO_ELIGIBLE_RECIPIENTS', 'Nothing failed.');
         const c = make({
           channel: r.d.channel,
@@ -1869,6 +2031,22 @@ export function createCommunicationsMock({
             throw fail(409, 'DUPLICATE_NAME', 'A segment with this name already exists.');
           s.d.name = input.name;
         }
+        // R03: as the API, an unreadable rule changes its audience only with new rules.
+        // Nor does an empty rule (no conditions, no groups) replace it as everyone.
+        if (
+          s.d.criteriaUnreadable &&
+          ((input.criteria === undefined &&
+            input.audience !== undefined &&
+            input.audience !== s.d.audience) ||
+            (input.criteria !== undefined &&
+              (input.criteria.conditions ?? []).length === 0 &&
+              (input.criteria.groups ?? []).length === 0))
+        )
+          throw fail(
+            409,
+            'CRITERIA_UNREADABLE',
+            "This segment's saved rule cannot be read. Set its rules again before changing who it is for.",
+          );
         if (input.description !== undefined) s.d.description = input.description;
         if (input.audience !== undefined) s.d.audience = input.audience;
         if (input.criteria !== undefined) {
@@ -1877,6 +2055,21 @@ export function createCommunicationsMock({
           s.d.criteria = { logic, conditions: conds, groups: input.criteria.groups ?? [] } as never;
           s.d.criteriaSummary =
             conds.map(condText).join(logic === 'OR' ? ' or ' : ' and ') || 'Everyone';
+          if (s.d.criteriaUnreadable) {
+            // New rules: it matches again (synthetic, as a new segment does).
+            s.d.criteriaUnreadable = false;
+            const audience = s.d.audience;
+            s.members = contacts
+              .filter(
+                (c) =>
+                  (audience === 'LEADS'
+                    ? c.kind === 'LEAD'
+                    : audience === 'CLIENTS'
+                      ? c.kind === 'CLIENT'
+                      : true) && c.index % 2 ** Math.min(conds.length, 4) === 0,
+              )
+              .map((c) => ({ kind: c.kind, id: c.id }));
+          }
         }
         // CM-F13: as the API, Last Refreshed moves only when who belongs is evaluated again.
         if (input.criteria !== undefined || input.audience !== undefined)

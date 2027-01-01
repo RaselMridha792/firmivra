@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
+import { MAX_LEAD_BUSINESS_DAYS } from '../settings-precedence/catalog.js';
 import {
   PayrollActivityKind,
   PayrollClientStatus,
@@ -8,9 +9,11 @@ import {
   PayrollFrequency,
   PayrollIssueSeverity,
   PayrollLineStatus,
+  PayrollMode,
   PayrollPayType,
   PayrollPaymentStatus,
   PayrollReportKind,
+  PayrollReportStatus,
   PayrollRunStatus,
   PayrollWorkerStatus,
   PayrollWorkerType,
@@ -36,9 +39,11 @@ export {
   PayrollFrequency,
   PayrollIssueSeverity,
   PayrollLineStatus,
+  PayrollMode,
   PayrollPayType,
   PayrollPaymentStatus,
   PayrollReportKind,
+  PayrollReportStatus,
   PayrollRunStatus,
   PayrollWorkerStatus,
   PayrollWorkerType,
@@ -53,6 +58,7 @@ const Int = z.number().int();
 export const PayrollClientId = z.uuid();
 export const PayrollRunId = z.uuid();
 export const PayrollWorkerId = z.uuid();
+export const PayrollLocationId = z.uuid();
 export const PayrollIssueId = z.uuid();
 
 export const PayrollOk = z.object({ ok: z.literal(true) });
@@ -77,6 +83,24 @@ export const PayrollProviderRef = z.object({
   label: z.string(),
   /** An Integrations connection exists for the provider and is CONNECTED. */
   connected: z.boolean(),
+  /**
+   * Payroll Review 3 Flow-N7: connected AND Firmivra has a connector that can sync this provider.
+   * A connection on file with no connector (seeded, or before the connector ships) is connected
+   * but not syncable: nothing can be synced from it, so no screen offers or promises a sync.
+   */
+  syncable: z.boolean(),
+  /** Review 3 Flow-N7: the Integrations connection the client's payroll uses; null with none. */
+  connectionId: z.uuid().nullable(),
+  /**
+   * Review 3 Flow-N7: "Auto-sync Completed Payrolls" is on for that connection (it syncs on a
+   * schedule). False: manual, staff use Sync Completed Payroll; also false with no connection.
+   */
+  autoSync: z.boolean(),
+  /**
+   * Flow-N7: a next sync is scheduled: auto-sync is on, the provider is syncable and a first sync
+   * has started the schedule. On without it: nothing runs yet.
+   */
+  autoSyncScheduled: z.boolean(),
 });
 export type PayrollProviderRef = z.infer<typeof PayrollProviderRef>;
 
@@ -128,6 +152,8 @@ export const PayrollKpi = z.object({
 export type PayrollKpi = z.infer<typeof PayrollKpi>;
 
 export const PayrollOverview = z.object({
+  /** Flow-N4: FIRM (client companies) or EMPLOYER (the company's own payroll across locations). */
+  mode: PayrollMode.default('FIRM'),
   period: z.object({ key: PayrollOverviewPeriod, from: CalendarDate, to: CalendarDate }),
   kpis: z.object({
     /** Payroll clients that are not on hold or archived. */
@@ -138,7 +164,10 @@ export const PayrollOverview = z.object({
     totalEmployees: PayrollKpi,
     /** Runs with a pay date in the period. */
     runs: PayrollKpi,
-    /** Clients in Action Required or Past Due, plus runs that need attention. */
+    /**
+     * Payroll Review 3 Flow-N1: the clients that need attention (Action Required, Past Due, or a
+     * run that needs attention), the same clients as the list's Needs Attention tab.
+     */
     needAttention: PayrollKpi,
   }),
   /** Every status but Archived, zero counts included, so the donut always has its legend. */
@@ -171,6 +200,16 @@ export const PayrollOverview = z.object({
       label: z.string(),
       clientCount: z.number().int(),
       connected: z.boolean(),
+      /** Flow-N7: Firmivra has a connector that syncs this provider (see PayrollProviderRef). */
+      syncable: z.boolean(),
+      /** Flow-N7: the provider's live Integrations connection; null when it has none. */
+      connectionId: z.uuid().nullable(),
+      /** Flow-N7: "Auto-sync Completed Payrolls" is on for that connection. */
+      autoSync: z.boolean(),
+      /** Flow-N7: a next sync is scheduled on that connection (see PayrollProviderRef). */
+      autoSyncScheduled: z.boolean(),
+      /** F01: the newest successful sync of the provider's clients; null when none yet. */
+      lastSyncedAt: DateTime.nullable(),
     }),
   ),
   upcomingRuns: z.array(
@@ -195,6 +234,11 @@ export const PayrollClientTab = z.enum([
   'NOT_STARTED',
   /** Clients with a next payroll date today or later, soonest first. */
   'UPCOMING',
+  /**
+   * Payroll Review 3 Flow-N1: Action Required, Past Due, or a run that needs attention; by
+   * default soonest cutoff first. Every other filter and the role's reach still apply.
+   */
+  'NEEDS_ATTENTION',
 ]);
 export type PayrollClientTab = z.infer<typeof PayrollClientTab>;
 
@@ -206,6 +250,8 @@ export const PayrollClientSort = z.enum([
   'status',
   'nextPayrollOn',
   'lastRunOn',
+  /** Flow-N1: the next cutoff (the pay date less the firm's submit days), no date last. */
+  'cutoff',
 ]);
 
 /** GET /business/payroll/clients (and /export, which ignores page and pageSize). */
@@ -222,7 +268,8 @@ export const PayrollClientsQuery = z.strictObject({
   /** Client name, email or client number (CL-10001). */
   search: SearchText.optional(),
   /** Archived clients show only when asked for (status=ARCHIVED). */
-  sort: PayrollClientSort.optional().default('clientName'),
+  /** Default: the cutoff on the Needs Attention tab, else the client name. */
+  sort: PayrollClientSort.optional(),
   direction: Direction.optional().default('asc'),
   ...pageQuery(10),
 });
@@ -243,6 +290,20 @@ export const PayrollClientRow = z.object({
   syncStatus: PayrollSyncStatus,
   lastSyncedAt: DateTime.nullable(),
   assignedTo: MemberRef.nullable(),
+  /** Flow-N1: who owns the next step: the assigned member, else the firm's default assignee. */
+  responsible: MemberRef.nullable(),
+  /**
+   * Flow-N1: what the client needs next, for a client that needs attention (Action Required,
+   * Past Due, or a run that needs attention); null for every other client.
+   */
+  nextAction: z.string().nullable(),
+  /** Flow-N1: the date the run must reach the provider by; null with no next payroll date. */
+  cutoff: CalendarDate.nullable(),
+  /**
+   * FIRM: the firm's own deadline (the pay date less its "submit days before" setting).
+   * PROVIDER: a cutoff the provider reported (no provider reports one yet).
+   */
+  cutoffSource: z.enum(['FIRM', 'PROVIDER']).nullable(),
 });
 export type PayrollClientRow = z.infer<typeof PayrollClientRow>;
 
@@ -306,12 +367,22 @@ export const PayrollRunRow = z.object({
   totalCostCents: Int.nullable(),
   grossCents: Int.nullable(),
   providerStatus: z.string().nullable(),
+  /**
+   * Payroll Review 3 Flow-N7: the provider confirmed this run (its figures, or a provider
+   * confirmation was recorded). With the status it gives the provider state: Draft, Sent to
+   * provider, Provider-confirmed.
+   */
+  providerConfirmed: z.boolean().optional(),
+  /** Review 3 F09/B02/B03: `provider`: imported from the payroll provider, not prepared here. */
+  source: z.enum(['provider', 'manual']).optional(),
 });
 export type PayrollRunRow = z.infer<typeof PayrollRunRow>;
 
 /** GET /business/payroll/clients/{id}: the Client Payroll Workspace header and Overview tab. */
 export const PayrollClientWorkspace = z.object({
   id: z.uuid(),
+  /** Flow-N4: in EMPLOYER mode this payroll client is a legal employer of the company. */
+  mode: PayrollMode.default('FIRM'),
   client: PayrollClientRef,
   engagementId: z.uuid(),
   /** The engagement's package, i.e. the payroll plan. */
@@ -411,13 +482,150 @@ export const PayrollPlanRequest = z
   .strictObject({
     plan: text(100).nullable().optional(),
     catalogServiceId: z.uuid().nullable().optional(),
+    /**
+     * Remove Plan: the only way to clear a saved plan. A save with no plan and no `remove` is 409
+     * PLAN_REMOVE_EXPLICIT when the client has a plan (a form that had not loaded it yet).
+     */
+    remove: z.literal(true).optional(),
   })
-  .refine((b) => b.plan !== undefined || b.catalogServiceId !== undefined, 'Choose a plan');
+  .refine(
+    (b) => b.plan !== undefined || b.catalogServiceId !== undefined || b.remove === true,
+    'Choose a plan',
+  );
 export type PayrollPlanRequest = z.input<typeof PayrollPlanRequest>;
 
-/** POST /clients/{id}/sync: queued, not run. 409 PROVIDER_NOT_CONNECTED without a connection. */
-export const PayrollSyncQueued = z.object({ queued: z.literal(true), requestedAt: DateTime });
+/** Review 3 Flow-N7: a payroll provider connection, by its Integrations id. */
+export const PayrollConnectionId = z.uuid();
+
+/** Flow-N7: turn "Auto-sync Completed Payrolls" on or off for one payroll provider connection. */
+export const PayrollAutoSyncRequest = z.strictObject({ autoSync: z.boolean() });
+export type PayrollAutoSyncRequest = z.input<typeof PayrollAutoSyncRequest>;
+
+/** Flow-N7: the connection's setting as saved. Off is manual: no frequency. */
+export const PayrollAutoSync = z.object({
+  connectionId: z.uuid(),
+  autoSync: z.boolean(),
+  /** Minutes between scheduled syncs while on; null when off. */
+  syncEveryMinutes: z.number().int().positive().nullable(),
+});
+export type PayrollAutoSync = z.infer<typeof PayrollAutoSync>;
+
+/**
+ * POST /clients/{id}/sync (Payroll Review 3 Flow-N7): starts the connection's real sync of its
+ * payroll runs through the provider's adapter (202; its result is the connection's sync history).
+ * 409 PROVIDER_NOT_CONNECTED without a connection; the Integrations codes NOT_SUPPORTED (the
+ * provider has no adapter that syncs yet), SYNC_IN_PROGRESS and NOT_CONNECTED otherwise.
+ */
+export const PayrollSyncQueued = z.object({
+  queued: z.literal(true),
+  requestedAt: DateTime,
+  /** The sync run started (Integrations history). */
+  syncRunId: z.uuid(),
+});
 export type PayrollSyncQueued = z.infer<typeof PayrollSyncQueued>;
+
+// ---------- What a sync brought, and the comparison (Review 3 F01/B03, F09/B02/B03) ----------
+
+/** Why one of the provider's records is not in Firmivra; each says who can settle it. */
+export const PayrollSyncProblem = z.object({
+  kind: z.enum(['WORKER', 'RUN']),
+  /** The provider's id of the worker or the run. */
+  providerId: z.string(),
+  message: z.string(),
+  /** Firmivra's own record it met, when there is one. */
+  worker: z.object({ id: z.uuid(), displayName: z.string() }).nullable(),
+  run: z.object({ id: z.uuid(), periodStart: CalendarDate, periodEnd: CalendarDate }).nullable(),
+  /** The worker can be confirmed as the provider's one (Match Worker). */
+  canMatch: z.boolean(),
+});
+export type PayrollSyncProblem = z.infer<typeof PayrollSyncProblem>;
+
+/** GET /clients/{id}/sync-result: the last payroll sync of the client's connection. */
+export const PayrollSyncResult = z.object({
+  /**
+   * The provider's company belongs to this payroll client (a connection is one company). False:
+   * another client of the firm holds it, or none does yet; `lastSync` is then null.
+   */
+  linked: z.boolean(),
+  linkedToAnother: z.boolean(),
+  lastSync: z
+    .object({
+      runId: z.uuid(),
+      status: z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'PARTIAL']),
+      /** False: the scheduled auto-sync. */
+      manual: z.boolean(),
+      at: DateTime,
+      records: z.number().int(),
+      failed: z.number().int(),
+      /** Why the whole sync failed (sign-in ended, the provider did not answer), in our words. */
+      message: z.string().nullable(),
+    })
+    .nullable(),
+  problems: z.array(PayrollSyncProblem).max(100),
+});
+export type PayrollSyncResult = z.infer<typeof PayrollSyncResult>;
+
+/**
+ * POST /clients/{id}/workers/{workerId}/match: staff confirm that this worker is the provider's
+ * worker the last sync could not place. The next sync then updates them instead of adding a second.
+ */
+export const MatchPayrollWorkerRequest = z.strictObject({
+  providerId: z.string().min(1).max(100),
+});
+export type MatchPayrollWorkerRequest = z.input<typeof MatchPayrollWorkerRequest>;
+
+/** GET /clients/{id}/provider-comparison: pay dates, both days included; at most a year. */
+export const PayrollComparisonQuery = z
+  .strictObject({ payFrom: CalendarDate, payTo: CalendarDate })
+  .refine((q) => q.payFrom <= q.payTo, {
+    message: 'The last day is before the first',
+    path: ['payTo'],
+  })
+  .refine((q) => Date.parse(q.payTo) - Date.parse(q.payFrom) <= 366 * 86_400_000, {
+    message: 'Compare at most one year at a time',
+    path: ['payTo'],
+  });
+export type PayrollComparisonQuery = z.input<typeof PayrollComparisonQuery>;
+
+export const PayrollComparedFigure = z.enum([
+  'grossCents',
+  'employeeTaxesCents',
+  'deductionsCents',
+  'netCents',
+  'employerTaxesCents',
+  'employerBenefitsCents',
+]);
+export type PayrollComparedFigure = z.infer<typeof PayrollComparedFigure>;
+const ComparedFigure = z.object({
+  figure: PayrollComparedFigure,
+  firmivraCents: z.number().int().nullable(),
+  providerCents: z.number().int().nullable(),
+});
+
+/** Firmivra's runs beside the provider's own, read from the provider now. Nothing is saved. */
+export const PayrollProviderComparison = z.object({
+  provider: z.string(),
+  payFrom: CalendarDate,
+  payTo: CalendarDate,
+  checkedAt: DateTime,
+  /** Every run is on both sides with the same figures, and the provider gave none we can't read. */
+  matches: z.boolean(),
+  totals: z.array(ComparedFigure),
+  runs: z.array(
+    z.object({
+      /** Firmivra's run; null when only the provider has it. */
+      runId: z.uuid().nullable(),
+      periodStart: CalendarDate,
+      periodEnd: CalendarDate,
+      payDate: CalendarDate,
+      result: z.enum(['MATCH', 'DIFFERENT', 'ONLY_PROVIDER', 'ONLY_FIRMIVRA']),
+      differences: z.array(ComparedFigure),
+    }),
+  ),
+  /** The provider's payrolls whose figures could not be read. */
+  unreadable: z.number().int(),
+});
+export type PayrollProviderComparison = z.infer<typeof PayrollProviderComparison>;
 
 // ---------- Service history and activities ----------
 
@@ -494,6 +702,11 @@ export const PayrollWorker = z.object({
   jobTitle: z.string().nullable(),
   startedOn: CalendarDate.nullable(),
   directDepositReady: z.boolean().nullable(),
+  /** Flow-N4: where the worker works, always one of this employer's locations. */
+  location: z
+    .object({ id: z.uuid(), name: z.string(), state: z.string() })
+    .nullable()
+    .default(null),
   source: z.enum(['provider', 'import', 'manual']),
   lastChangeAt: DateTime.nullable(),
   lastChangeNote: z.string().nullable(),
@@ -517,6 +730,8 @@ const workerFields = {
   jobTitle: clearable(text(100)),
   startedOn: CalendarDate.nullable(),
   directDepositReady: z.boolean().nullable(),
+  /** Flow-N4: one of this employer's open locations (409 NOT_THIS_CLIENTS otherwise); null clears. */
+  locationId: z.uuid().nullable(),
 };
 
 /** A rate needs a pay type (409-free: 400 VALIDATION_FAILED). Added by hand: source "manual". */
@@ -528,6 +743,7 @@ export const CreatePayrollWorkerRequest = z
     rateCents: workerFields.rateCents.optional(),
     startedOn: workerFields.startedOn.optional(),
     directDepositReady: workerFields.directDepositReady.optional(),
+    locationId: workerFields.locationId.optional(),
     changeNote: text(300).optional(),
   })
   .refine((o) => o.rateCents == null || o.payType != null, {
@@ -548,10 +764,60 @@ export const UpdatePayrollWorkerRequest = z
     jobTitle: workerFields.jobTitle,
     startedOn: workerFields.startedOn.optional(),
     directDepositReady: workerFields.directDepositReady.optional(),
+    locationId: workerFields.locationId.optional(),
     changeNote: text(300).optional(),
   })
   .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
 export type UpdatePayrollWorkerRequest = z.input<typeof UpdatePayrollWorkerRequest>;
+
+// ---------- Locations (Flow-N4) ----------
+
+/** Two-letter US state or territory code. */
+export const PayrollStateCode = z
+  .string()
+  .trim()
+  .transform((v) => v.toUpperCase())
+  .pipe(z.string().regex(/^[A-Z]{2}$/, 'Use a two-letter state code'));
+
+/**
+ * A work location of one legal employer (the payroll client). It belongs to that employer and its
+ * provider account; it is never an employer of its own. Archived, never deleted.
+ */
+export const PayrollLocation = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  state: z.string(),
+  city: z.string().nullable(),
+  responsible: MemberRef.nullable(),
+  /** Active workers at this location. */
+  workerCount: Int,
+  archivedAt: DateTime.nullable(),
+  createdAt: DateTime,
+});
+export type PayrollLocation = z.infer<typeof PayrollLocation>;
+
+export const PayrollLocationList = z.object({ items: z.array(PayrollLocation).max(200) });
+export type PayrollLocationList = z.infer<typeof PayrollLocationList>;
+
+/** MGR. One open location per name and employer (409 DUPLICATE). */
+export const CreatePayrollLocationRequest = z.strictObject({
+  name: text(120),
+  state: PayrollStateCode,
+  city: text(120).optional(),
+  assignedUserId: z.uuid().optional(),
+});
+export type CreatePayrollLocationRequest = z.input<typeof CreatePayrollLocationRequest>;
+
+/** MGR. Send only what changes; null clears city or responsible. */
+export const UpdatePayrollLocationRequest = z
+  .strictObject({
+    name: text(120).optional(),
+    state: PayrollStateCode.optional(),
+    city: clearable(text(120)),
+    assignedUserId: z.uuid().nullable().optional(),
+  })
+  .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
+export type UpdatePayrollLocationRequest = z.input<typeof UpdatePayrollLocationRequest>;
 
 // ---------- Runs ----------
 
@@ -599,6 +865,8 @@ export const PayrollRun = z.object({
   status: PayrollRunStatus,
   step: z.number().int(),
   includeContractors: z.boolean(),
+  /** F09/B02/B03: `provider`: imported from the payroll provider; approving it completes it. */
+  source: z.enum(['provider', 'manual']).optional(),
   providerStatus: z.string().nullable(),
   providerConfirmation: z.string().nullable(),
   figures: PayrollRunFigures,
@@ -829,11 +1097,48 @@ export const PayrollReport = z.object({
   documentId: z.uuid().nullable(),
   /** Review 2 (B01): the attached file's name, so the saved row says which file it is. */
   fileName: z.string().nullable().optional(),
-  source: z.enum(['provider', 'import']),
+  /** Flow-N8: `generated` when Firmivra made it from a provider-confirmed run (Generate Payroll Report). */
+  source: z.enum(['provider', 'import', 'generated']),
   pulledAt: DateTime,
   requestedBy: MemberRef.nullable(),
+  /**
+   * Payroll Review 3 Flow-N8: DRAFT is the firm's only; PUBLISHED is in the client's portal (its
+   * file shared with the client), once. Reports added before N8 are drafts.
+   */
+  status: PayrollReportStatus,
+  generatedAt: DateTime.nullable(),
+  generatedBy: MemberRef.nullable(),
+  publishedAt: DateTime.nullable(),
+  publishedBy: MemberRef.nullable(),
 });
 export type PayrollReport = z.infer<typeof PayrollReport>;
+
+/**
+ * Payroll Review 3 Flow-N8: POST /runs/{id}/report (Generate Payroll Report) makes a DRAFT Payroll
+ * Register of the run's period (the next version when one exists) from the run's lines and
+ * totals, as a PDF in the client's documents that only the firm sees. Only a COMPLETED run the
+ * provider confirmed (its figures confirmed, or a provider confirmation recorded): otherwise 409
+ * RUN_NOT_CONFIRMED. GET /reports/{id}/export is the report's run as a CSV (409 REPORT_NO_RUN
+ * for a report of no run).
+ *
+ * POST /reports/{id}/publish (Publish Report to Client): DRAFT to PUBLISHED, its file shared
+ * with the client (it shows in the portal's documents), and one email to the client's portal
+ * login with a secure portal link only: no amounts, no worker names, no attachment. A published
+ * report answers 409 REPORT_PUBLISHED and sends nothing; one with no file, 409 REPORT_NO_FILE.
+ * `emailed`: whether the client's portal login was sent the email (false when the client has no
+ * active portal login, or it could not be written).
+ */
+export const PayrollReportPublished = z.object({
+  report: PayrollReport,
+  emailed: z.boolean(),
+  /**
+   * Flow-N4 with N8: in EMPLOYER mode a published report stays with the company's own team
+   * (authorized internal recipients: whoever may open this payroll); its file is not shared to a
+   * client portal and no client email is sent.
+   */
+  internalOnly: z.boolean().optional(),
+});
+export type PayrollReportPublished = z.infer<typeof PayrollReportPublished>;
 
 export const PayrollReportList = z.object({ items: z.array(PayrollReport).max(100), ...Page });
 export type PayrollReportList = z.infer<typeof PayrollReportList>;
@@ -906,8 +1211,20 @@ export type SavePayrollYearEndRequest = z.input<typeof SavePayrollYearEndRequest
 
 /** GET / PUT /business/payroll/settings (MGR). The defaults show until the firm saves its own. */
 export const PayrollSettings = z.object({
+  /**
+   * Flow-N4: FIRM runs payroll for separate client companies (the default). EMPLOYER runs the
+   * company's own payroll across its locations: each payroll client is a legal employer.
+   */
+  mode: PayrollMode,
   defaultAssignee: MemberRef.nullable(),
   reminderDaysBefore: z.number().int(),
+  /** Flow-N1: runs go to the provider this many days before the pay date (the firm's cutoff). */
+  submitDaysBefore: z.number().int(),
+  /**
+   * Compliance Review 3, P18: a payroll deadline's internal target is this many business days
+   * before its official due date, which never moves. 0: no lead time.
+   */
+  processingLeadBusinessDays: z.number().int(),
   staleAfterHours: z.number().int(),
   updatedAt: DateTime.nullable(),
 });
@@ -917,6 +1234,12 @@ export const SavePayrollSettingsRequest = z.strictObject({
   defaultAssigneeId: z.uuid().nullable(),
   reminderDaysBefore: z.number().int().min(0).max(30),
   staleAfterHours: z.number().int().min(1).max(720),
+  /** Left out: unchanged. */
+  submitDaysBefore: z.number().int().min(0).max(14).optional(),
+  /** Compliance Review 3, P18. Left out: unchanged. */
+  processingLeadBusinessDays: z.number().int().min(0).max(MAX_LEAD_BUSINESS_DAYS).optional(),
+  /** Flow-N4. Left out: unchanged. */
+  mode: PayrollMode.optional(),
 });
 export type SavePayrollSettingsRequest = z.input<typeof SavePayrollSettingsRequest>;
 
@@ -947,5 +1270,19 @@ export const PayrollErrorCode = z.enum([
   'NOT_THIS_CLIENTS',
   /** 409: the same report, form or period is already recorded. */
   'DUPLICATE',
+  /** 409: a save with no plan would clear the client's plan: use Remove Plan (F01). */
+  'PLAN_REMOVE_EXPLICIT',
+  /** 409 (Flow-N8): a report is generated only from a completed run the provider confirmed. */
+  'RUN_NOT_CONFIRMED',
+  /** 409 (Flow-N8): the report is already published to the client. */
+  'REPORT_PUBLISHED',
+  /** 409 (Flow-N8): the report has no file to publish. */
+  'REPORT_NO_FILE',
+  /** 409 (Flow-N8): the report is of no run, so it has no lines to export. */
+  'REPORT_NO_RUN',
+  /** 409 (F01/B03): the connected company belongs to another payroll client of the firm. */
+  'PROVIDER_COMPANY_IN_USE',
+  /** 409 (F01/B03): the last sync did not leave this worker to be matched with that provider id. */
+  'WORKER_NOT_MATCHABLE',
 ]);
 export type PayrollErrorCode = z.infer<typeof PayrollErrorCode>;

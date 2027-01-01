@@ -43,6 +43,14 @@ export type CompletionResult = {
   emailIds: string[];
 };
 
+/** Firm Sign Review 3 (FS-D04): a fresh signed-copy notice for a COMPLETED request. */
+export interface ResendCopyWrite {
+  at: Date;
+  copyLinks: { recipientId: string; tokenHash: string; expiresAt: Date }[];
+  emails: { recipientId: string; template: 'esign.completed' }[];
+  event: EsignEventRecord;
+}
+
 export interface EsignCompletionRepository {
   /** The work under the job's advisory lock; null, running nothing, if another task holds it. */
   withJobLock<T>(work: () => Promise<T>): Promise<T | null>;
@@ -67,6 +75,15 @@ export interface EsignCompletionRepository {
     businessId: string,
     requestId: string,
   ): Promise<{ final: CompletedFile; certificate: CompletedFile } | null>;
+  /**
+   * FS-D04: writes fresh copy links, the COPY_SENT event and the queued emails in one transaction
+   * under the request's lock. Null (nothing written) unless the request is COMPLETED.
+   */
+  resendCopy(
+    businessId: string,
+    id: string,
+    write: ResendCopyWrite,
+  ): Promise<{ emailIds: string[] } | null>;
   /** A failed run: completion_due_at moves to `retryAt` (only while still due). */
   retryLater(businessId: string, requestId: string, retryAt: Date): Promise<void>;
 }

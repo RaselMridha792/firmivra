@@ -81,8 +81,11 @@ describe('the QA seed', () => {
       { kind: 'business', businessId: firms['lvp']! },
       (tx) => tx.reportDefinition.findUniqueOrThrow({ where: { id: kept.report } }),
     );
-    const first = await seedQa(owner);
-    expect(first).toEqual({ seeded: ['lvp', 'test-firm-b'], missing: [] });
+    const firstRuns = await Promise.all([seedQa(owner), seedQa(owner)]);
+    expect(firstRuns).toEqual([
+      { seeded: ['lvp', 'test-firm-b'], missing: [] },
+      { seeded: ['lvp', 'test-firm-b'], missing: [] },
+    ]);
     const after = { lvp: await counts(firms['lvp']!), b: await counts(firms['test-firm-b']!) };
     for (const c of Object.values(after)) {
       expect(c.calendars).toBeGreaterThanOrEqual(10);

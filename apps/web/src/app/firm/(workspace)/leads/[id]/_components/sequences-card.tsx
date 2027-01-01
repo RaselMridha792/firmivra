@@ -1,11 +1,6 @@
 'use client';
 
-import {
-  type ApplyLeadSequenceRequest,
-  LEAD_STEP_MODE_LABELS,
-  type LeadSequenceTemplate,
-  previewSequence,
-} from '@firmivra/types';
+import { type LeadSequenceTemplate, previewSequence } from '@firmivra/types';
 import { Badge, Button, Input, Modal, Select } from '@firmivra/ui';
 import { ListNumbers } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -15,31 +10,13 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { LEAD_PIPELINE_KEY } from '../../_components/lead-shared';
-import {
-  SEQUENCES_KEY,
-  STEP_ACTIONS,
-} from '../../../templates/lead-sequences/_components/lead-sequences-screen';
+import { SEQUENCES_KEY } from '../../../templates/lead-sequences/_components/lead-sequences-screen';
+import { type SequenceSteps, SequenceStepList } from '../../_components/sequence-steps';
 import { CardFrame } from './profile-cards';
 import { useProfile } from './profile-frame';
 import { useFirmTimeZone } from '../../../intake-forms/_components/expiry';
-import { localParts, todayIn, toInstant } from '../../../calendar/_components/time';
-import { profileKey, stamp, zoneName } from './profile-shared';
-
-type Steps = ApplyLeadSequenceRequest['steps'];
-type Step = Steps[number];
-
-/**
- * "2026-11-20T09:00" in the firm's time zone from an ISO time, for a datetime-local field (Leads
- * time zone, DECISIONS Nov 16), and back.
- */
-function localInput(iso: string, timeZone: string) {
-  const { date, time } = localParts(iso, timeZone);
-  return `${date}T${time}`;
-}
-const fromLocalInput = (value: string, timeZone: string) => {
-  const [date = '', time = ''] = value.split('T');
-  return toInstant(date, time.slice(0, 5), timeZone);
-};
+import { todayIn } from '../../../calendar/_components/time';
+import { profileKey, stamp } from './profile-shared';
 
 /**
  * Follow-up Sequences on the lead's Tasks tab (Leads R2 19): the sequences applied to the lead,
@@ -116,6 +93,7 @@ export function SequencesCard() {
           timeZone={timeZone}
           leadId={id}
           ownerId={profile.assignedTo?.userId ?? null}
+          ownerName={profile.assignedTo?.name ?? null}
           onClose={() => setApplying(false)}
           onApplied={async (saved) => {
             queryClient.setQueryData(profileKey(id), saved);
@@ -131,6 +109,7 @@ export function SequencesCard() {
 function ApplyDialog({
   leadId,
   ownerId,
+  ownerName,
   onClose,
   onApplied,
   timeZone,
@@ -138,6 +117,7 @@ function ApplyDialog({
   timeZone: string;
   leadId: string;
   ownerId: string | null;
+  ownerName: string | null;
   onClose: () => void;
   onApplied: (saved: Awaited<ReturnType<typeof api.leadSequences.apply>>) => void;
 }) {
@@ -145,7 +125,7 @@ function ApplyDialog({
   const templates = useApiQuery(SEQUENCES_KEY, () => api.leadSequences.list());
   const [templateId, setTemplateId] = useState('');
   const [startOn, setStartOn] = useState(() => todayIn(timeZone));
-  const [steps, setSteps] = useState<Steps>([]);
+  const [steps, setSteps] = useState<SequenceSteps>([]);
   const apply = useApiMutation(() => api.leadSequences.apply(leadId, { templateId, steps }));
   const choose = (template: LeadSequenceTemplate | undefined, start = startOn) => {
     setTemplateId(template?.id ?? '');
@@ -161,8 +141,13 @@ function ApplyDialog({
     );
   };
   const list = templates.data ?? [];
-  const patch = (i: number, next: Partial<Step>) =>
-    setSteps((all) => all.map((s, j) => (j === i ? { ...s, ...next } : s)));
+  // Each step's owner by name (R2 19): the lead's owner, or whoever applies it.
+  const ownerOf = (s: SequenceSteps[number]) =>
+    s.assignedUserId === me.user.id
+      ? `${me.user.name} (you)`
+      : s.assignedUserId && s.assignedUserId === ownerId
+        ? (ownerName ?? "The lead's owner")
+        : 'Unassigned';
   return (
     <Modal
       open
@@ -208,42 +193,12 @@ function ApplyDialog({
           />
         </div>
         {steps.length ? (
-          <ol
-            className="flex flex-col gap-2"
-            aria-label="Steps to add"
-            data-testid="sequence-preview"
-          >
-            {steps.map((s, i) => (
-              <li
-                key={i}
-                className="grid gap-2 rounded-control border border-border p-2 sm:grid-cols-[1fr_1fr_auto]"
-              >
-                <span className="text-sm">
-                  <span className="font-semibold text-heading">
-                    {STEP_ACTIONS.find((a) => a.value === s.actionType)?.label ?? s.actionType}
-                  </span>{' '}
-                  <Badge tone={s.mode === 'OUTREACH' ? 'warning' : 'info'}>
-                    {LEAD_STEP_MODE_LABELS[s.mode]}
-                  </Badge>
-                </span>
-                <Input
-                  label={`Step ${i + 1} date and time (${zoneName(timeZone)})`}
-                  type="datetime-local"
-                  value={localInput(s.dueAt, timeZone)}
-                  onChange={(e) =>
-                    e.target.value && patch(i, { dueAt: fromLocalInput(e.target.value, timeZone) })
-                  }
-                />
-                <Button
-                  variant="ghost"
-                  aria-label={`Leave out step ${i + 1}`}
-                  onClick={() => setSteps((all) => all.filter((_, j) => j !== i))}
-                >
-                  Leave out
-                </Button>
-              </li>
-            ))}
-          </ol>
+          <SequenceStepList
+            steps={steps}
+            onChange={setSteps}
+            timeZone={timeZone}
+            ownerOf={ownerOf}
+          />
         ) : null}
         <p className="text-xs text-muted">
           The steps become this lead&apos;s follow-ups. Nothing is sent: an outreach step reminds

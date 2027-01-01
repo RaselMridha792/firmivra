@@ -1,6 +1,7 @@
 import { Stepper } from '@firmivra/ui';
 import { ArrowLeft, UserGear, UserPlus } from '@phosphor-icons/react/ssr';
 import Link from 'next/link';
+import { BackToStaff } from '../../_components/back-to-staff';
 import { STEPS, type WizardStep } from './wizard-parts';
 
 /**
@@ -19,13 +20,10 @@ export function WizardHeader({
   const edit = mode === 'edit';
   return (
     <header className="flex flex-col gap-4">
-      <Link
-        href="/team"
-        className="inline-flex min-h-9 w-fit items-center gap-2 text-sm font-semibold text-link hover:underline"
-      >
+      <BackToStaff className="inline-flex min-h-9 w-fit items-center gap-2 text-sm font-semibold text-link hover:underline">
         <ArrowLeft aria-hidden weight="bold" className="size-4" />
         Back to Staff Management
-      </Link>
+      </BackToStaff>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <span

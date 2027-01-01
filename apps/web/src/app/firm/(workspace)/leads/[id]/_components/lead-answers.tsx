@@ -5,9 +5,10 @@ import {
   type IntakeAnswerValue,
   type IntakeField,
   type IntakeScalarField,
-  intakeConditionHolds,
+  intakeRowConditionHolds,
   type LeadIntake,
   type LeadUpload,
+  shownIntakeAnswers,
   shownIntakeKeys,
   US_STATES,
 } from '@firmivra/types';
@@ -92,12 +93,15 @@ function FieldAnswer({
   value,
   uploads,
   texts,
+  earlier,
 }: {
   leadId: string;
   field: IntakeField;
   value: IntakeAnswerValue | undefined;
   uploads: LeadUpload[];
   texts: Texts;
+  /** The form's shown answers, which a group row's condition can read (QT-02.2). */
+  earlier: Readonly<Record<string, unknown>>;
 }) {
   const label = fillIntakeText(field.label, texts);
   if (field.type === 'info') return null;
@@ -139,7 +143,7 @@ function FieldAnswer({
                 {fillIntakeText(field.itemLabel, texts)} {index + 1}
               </p>
               {field.fields
-                .filter((sub) => intakeConditionHolds(sub.showIf, values))
+                .filter((sub) => intakeRowConditionHolds(field, sub, values, earlier))
                 .map((sub) => {
                   const text = answerText(sub, values[sub.key]);
                   return text === null ? null : (
@@ -221,6 +225,7 @@ export function LeadAnswers({
 }) {
   const { definition, answers, uploads } = intake;
   const shown = shownIntakeKeys(definition, answers);
+  const earlier = shownIntakeAnswers(definition, answers);
   const slots = new Set(
     definition.steps.flatMap((s) => s.sections.flatMap((x) => x.fields.map((f) => f.key))),
   );
@@ -260,6 +265,7 @@ export function LeadAnswers({
                           value={answers[field.key]}
                           uploads={uploads}
                           texts={texts}
+                          earlier={earlier}
                         />
                       ))}
                     </dl>

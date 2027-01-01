@@ -24,13 +24,16 @@ import { ArrowLeft, GearSix, ListChecks, Plus } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useState } from 'react';
 import { useFirm } from '../../../../../../components/firm-context';
+import { LeaveGuard } from '../../../../../../components/leave-guard';
 import { PublicLinkSection } from '../../../../../../components/public-link';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { publicLinkText } from '../../../../../../lib/public-link';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { hasUnsavedChanges, useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { BackToWorkflow } from '../../../settings/workflow/_components/back-to-workflow';
 import { RowMenu } from '../../../team/_components/row-menu';
+import { AVAILABILITY } from '../../_components/shared';
 import { METHOD_LABELS, NOT_LOADED, SCHEDULING } from '../../_components/appointments-parts';
 import { TypeReminders } from './type-reminders';
 import {
@@ -80,7 +83,7 @@ const TONE: Record<Tone, string> = {
 
 /** Review 2 (row 3): whether a type's booking link takes bookings, as the API says it. */
 const linkState = (t: AppointmentType) =>
-  t.archivedAt ? 'ARCHIVED' : t.clientBookable ? 'LIVE' : 'HIDDEN';
+  t.archivedAt ? 'ARCHIVED' : t.clientBookable && !t.serviceInactive ? 'LIVE' : 'HIDDEN';
 
 /**
  * Octavia's A3 and Review 2 (P1 row 2): how far ahead clients can book: 2, 6 or 12 hours (kept in
@@ -143,6 +146,13 @@ export function TypesScreen({
   );
   const list = types.data ?? [];
   const selected = list.find((t) => t.id === picked) ?? list.find((t) => !t.archivedAt);
+  // Settings C (G-WF-4): another type's settings replace this form, so unsaved edits ask first.
+  const [switching, setSwitching] = useState<AppointmentType | null>(null);
+  const pick = (t: AppointmentType) => {
+    if (t.id === selected?.id) return;
+    if (hasUnsavedChanges()) setSwitching(t);
+    else setPicked(t.id);
+  };
 
   // Review 2 (row 3): the type's own link, on the portal host from config. A link that takes no
   // bookings is still copied (it stays the same), with what the client will see.
@@ -239,7 +249,7 @@ export function TypesScreen({
                   <button
                     type="button"
                     aria-pressed={t.id === selected?.id}
-                    onClick={() => setPicked(t.id)}
+                    onClick={() => pick(t)}
                     className="text-left font-semibold text-heading hover:underline"
                   >
                     {t.name}
@@ -251,13 +261,18 @@ export function TypesScreen({
               {
                 id: 'book',
                 label: 'Clients Can Book',
-                cell: (t) => (t.clientBookable ? 'Yes' : 'No'),
+                // R16: not while its service is inactive; only its assigned staff, when it has any.
+                cell: bookableText,
               },
               {
                 id: 'cutoff',
-                label: 'Changes Until',
+                label: 'Reschedule Until',
+                // R17: the cutoff, and the new time's notice when the type has one.
                 cell: (t) =>
-                  t.cancelCutoffHours ? `${t.cancelCutoffHours} h before` : 'The start',
+                  [
+                    t.rescheduleCutoffHours ? `${t.rescheduleCutoffHours} h before` : 'The start',
+                    ...(t.rescheduleNoticeHours ? [`${t.rescheduleNoticeHours} h notice`] : []),
+                  ].join(', '),
               },
               {
                 id: 'status',
@@ -275,7 +290,7 @@ export function TypesScreen({
                 label={`Actions for ${t.name}`}
                 items={[
                   ...(manages ? [{ label: 'Edit', onSelect: () => setEditing(t) }] : []),
-                  { label: 'Settings', onSelect: () => setPicked(t.id) },
+                  { label: 'Settings', onSelect: () => pick(t) },
                   // Review 2 (row 3): every type, for everyone at the firm.
                   { label: 'Copy Booking Link', onSelect: () => copyBookingLink(t) },
                   { label: 'Copy Embed Code', onSelect: () => setEmbedding(t) },
@@ -340,61 +355,153 @@ export function TypesScreen({
         />
       ) : null}
       {embedding ? <EmbedDialog type={embedding} onClose={() => setEmbedding(null)} /> : null}
+      {switching ? (
+        <Modal
+          open
+          title="Discard your changes?"
+          onClose={() => setSwitching(null)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setSwitching(null)}>
+                Keep Editing
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setPicked(switching.id);
+                  setSwitching(null);
+                }}
+              >
+                Discard Changes
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-text" data-testid="type-switch-discard">
+            Your changes to {selected?.name ?? 'this type'} settings are not saved. Discard them and
+            open {switching.name}?
+          </p>
+        </Modal>
+      ) : null}
+      {/* G-WF-4: a link out of the page (Back, the sidebar) or a reload asks first. */}
+      <LeaveGuard />
     </div>
   );
 }
 
 /**
- * Review 2 (row 3): the type's booking link and its website button, from the API
- * (`api.appointmentTypes.publicLink`), in the shared Copy link / embed block. The block says
- * when the link takes no bookings (archived, or clients can't book the type online).
+ * Review 2 (row 3, D3): the type's booking link and its website code, from the API
+ * (`api.appointmentTypes.publicLink`), in the shared Copy link / embed block. The code is the
+ * inline booking frame; with `withButton`, the button that opens the page in a new tab follows
+ * as a second choice. The block says when the link takes no bookings (archived, or clients can't
+ * book the type online).
  */
-function BookingLinkBlock({ type }: { type: AppointmentType }) {
+function BookingLinkBlock({
+  type,
+  withButton = false,
+}: {
+  type: AppointmentType;
+  withButton?: boolean;
+}) {
   const link = useApiQuery([...TYPES_KEY, 'public-link', type.id], () =>
     api.appointmentTypes.publicLink(type.id),
   );
   return (
-    <PublicLinkSection
-      kind="APPOINTMENT_TYPE"
-      link={link.data}
-      emptyText={
-        link.isError
-          ? 'The booking link is not available right now. Try again in a moment.'
-          : link.isPending
-            ? 'Loading the booking link…'
-            : undefined
-      }
-    />
+    <>
+      <PublicLinkSection
+        kind="APPOINTMENT_TYPE"
+        link={link.data}
+        embedHelp="Paste it into a page of your website where the booking should show. It grows to fit the booking page."
+        emptyText={
+          link.isError
+            ? 'The booking link is not available right now. Try again in a moment.'
+            : link.isPending
+              ? 'Loading the booking link…'
+              : undefined
+        }
+      />
+      {withButton && link.data?.buttonCode ? <ButtonCode code={link.data.buttonCode} /> : null}
+    </>
+  );
+}
+
+/** The second choice: a button that opens the booking page in a new tab, with its own Copy. */
+function ButtonCode({ code }: { code: string }) {
+  const [status, setStatus] = useState('');
+  return (
+    <section
+      data-testid="embed-button-code"
+      className="flex min-w-0 flex-col gap-1.5 rounded-xl border border-divider bg-surface p-4"
+    >
+      <label htmlFor="embed-button-code-text" className="text-sm font-semibold text-heading">
+        Or a button that opens the booking page in a new tab
+      </label>
+      <div className="flex min-w-0 gap-2 max-sm:flex-col sm:items-start">
+        <textarea
+          id="embed-button-code-text"
+          readOnly
+          rows={4}
+          value={code}
+          onFocus={(e) => e.currentTarget.select()}
+          className="min-w-0 flex-1 resize-none rounded-control border border-border bg-subtle px-3 py-2 font-mono text-xs text-text focus:outline-none focus:ring-2 focus:ring-action/25"
+        />
+        <Button
+          variant="secondary"
+          className="shrink-0 sm:min-w-48"
+          onClick={() => {
+            navigator.clipboard.writeText(code).then(
+              () => setStatus('Button code copied.'),
+              () => setStatus('Copying was blocked. Select the text and press Ctrl+C.'),
+            );
+          }}
+        >
+          Copy Button Code
+        </Button>
+      </div>
+      <p role="status" className={status ? 'text-sm text-text' : 'sr-only'}>
+        {status}
+      </p>
+    </section>
   );
 }
 
 /**
- * Copy Embed Code: the code is a button that opens the type's booking page, and the dialog says
- * why it is not an embedded page.
+ * Copy Embed Code: the code is the inline booking frame, with the button as a second choice. The
+ * dialog says the firm's website address must be listed by Firmivra for the frame to show.
  */
 function EmbedDialog({ type, onClose }: { type: AppointmentType; onClose: () => void }) {
   return (
     <Modal open title={`Embed Code for ${type.name}`} onClose={onClose}>
       <div data-testid="type-embed-dialog" className="flex flex-col gap-4">
         <p className="text-sm text-text">
-          Put a Book button on your website: paste the embed code where the button should show. It
-          opens booking for {type.name} in your client portal, in a new tab.
+          Show booking for {type.name} inside a page of your website: paste the embed code where it
+          should appear. Your client signs in to your client portal in a new tab, then books.
         </p>
-        <p data-testid="embed-why-button" className="rounded-lg bg-subtle p-3 text-sm text-text">
-          <span className="font-semibold text-heading">
-            Why a button and not an embedded page:{' '}
-          </span>
-          booking needs your client to sign in to your portal, and browsers don&apos;t let the
-          portal&apos;s secure sign-in work inside another website&apos;s frame. The button opens
-          the booking page itself instead.
+        <p data-testid="embed-allowed-note" className="rounded-lg bg-subtle p-3 text-sm text-text">
+          <span className="font-semibold text-heading">Your website must be listed first: </span>
+          the frame shows only on websites Firmivra has listed for your firm. Ask Firmivra to list
+          your website&apos;s address, or use the button below, which works on any website.
         </p>
-        <BookingLinkBlock type={type} />
+        <BookingLinkBlock type={type} withButton />
       </div>
     </Modal>
   );
 }
 
-/** Add or edit a type's basics (R12): name, length, location, self-booking and change cutoff. */
+/** Client Portal Review 3 R16: whether clients can book a type now, and with whom. */
+function bookableText(t: AppointmentType): string {
+  if (!t.clientBookable) return 'No';
+  if (t.serviceInactive) return 'No, service inactive';
+  if (t.staff.length === 0) return 'Yes';
+  const [first, ...others] = t.staff.filter((m) => m.active);
+  if (!first) return 'No, assigned staff left';
+  return others.length === 0 ? `Yes, with ${first.name}` : `Yes, with ${others.length + 1} staff`;
+}
+
+/** R17: whole hours the API takes for a reschedule rule (0 to 720). */
+const isHours = (value: string) => /^\d{1,3}$/.test(value.trim()) && Number(value) <= 720;
+
+/** Add or edit a type's basics (R12): name, length, location, self-booking, staff and the reschedule rule. */
 function TypeModal({
   type,
   onClose,
@@ -408,7 +515,18 @@ function TypeModal({
   const [minutes, setMinutes] = useState(String(type?.durationMinutes ?? 30));
   const [location, setLocation] = useState<LocationKind>(type?.locationKind ?? 'VIDEO');
   const [bookable, setBookable] = useState(type?.clientBookable ?? false);
-  const [cutoff, setCutoff] = useState(String(type?.cancelCutoffHours ?? 24));
+  // Client Portal Review 3 R17: rescheduling has its own cutoff and notice; canceling has none.
+  const [cutoff, setCutoff] = useState(String(type?.rescheduleCutoffHours ?? 0));
+  const [notice, setNotice] = useState(String(type?.rescheduleNoticeHours ?? 0));
+  // R16: who clients can book for it. Someone who left the firm stays listed until unticked.
+  const [staff, setStaff] = useState((type?.staff ?? []).map((m) => m.userId));
+  const team = useApiQuery(AVAILABILITY, () => api.availability.get());
+  const people = [
+    ...(team.data?.members ?? []).map(({ member }) => ({ ...member, active: true })),
+    ...(type?.staff ?? []).filter(
+      (m) => !team.data?.members.some(({ member }) => member.userId === m.userId),
+    ),
+  ];
   const [error, setError] = useState('');
   const save = useApiMutation(
     () => {
@@ -417,25 +535,72 @@ function TypeModal({
         durationMinutes: Number(minutes),
         locationKind: location,
         clientBookable: bookable,
-        cancelCutoffHours: Number(cutoff),
+        rescheduleCutoffHours: Number(cutoff),
+        rescheduleNoticeHours: Number(notice),
+        staffUserIds: staff,
       };
       return type ? api.appointmentTypes.update(type.id, body) : api.appointmentTypes.create(body);
     },
     { invalidate: TYPES_KEY },
   );
+  // Settings C (G-WF-4): Cancel, the close button or Escape with edits asks before discarding.
+  const entries = JSON.stringify([
+    name,
+    minutes,
+    location,
+    bookable,
+    cutoff,
+    notice,
+    [...staff].sort(),
+  ]);
+  const [loaded] = useState(entries);
+  const dirty = entries !== loaded && !save.isSuccess;
+  useUnsavedChanges(dirty);
+  const [asking, setAsking] = useState(false);
+  const close = () => (dirty ? setAsking(true) : onClose());
+  if (asking)
+    return (
+      <Modal
+        open
+        title="Discard your changes?"
+        onClose={() => setAsking(false)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAsking(false)}>
+              Keep Editing
+            </Button>
+            <Button variant="danger" onClick={onClose}>
+              Discard Changes
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-text" data-testid="type-modal-discard">
+          {type
+            ? `Your changes to ${type.name} are not saved. Discard them?`
+            : 'This new appointment type is not added yet. Discard it?'}
+        </p>
+      </Modal>
+    );
   return (
-    <Modal open title={type ? `Edit ${type.name}` : 'Add Appointment Type'} onClose={onClose}>
+    <Modal open title={type ? `Edit ${type.name}` : 'Add Appointment Type'} onClose={close}>
       <form
         noValidate
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
+          if (![cutoff, notice].every(isHours)) {
+            setError('Enter the reschedule hours as whole numbers from 0 to 720.');
+            return;
+          }
           const check = CreateAppointmentTypeRequest.safeParse({
             name: name.trim(),
             durationMinutes: Number(minutes),
             locationKind: location,
             clientBookable: bookable,
-            cancelCutoffHours: Number(cutoff),
+            rescheduleCutoffHours: Number(cutoff),
+            rescheduleNoticeHours: Number(notice),
+            staffUserIds: staff,
           });
           if (!check.success) {
             setError(
@@ -480,22 +645,77 @@ function TypeModal({
           onChange={(e) => setBookable(e.target.checked)}
           className="text-sm"
         />
-        <Select
-          label="Clients can change or cancel until"
-          options={[0, 2, 12, 24, 48, 72].map((h) => ({
-            value: String(h),
-            label: h ? `${h} hours before` : 'The start',
-          }))}
-          value={cutoff}
-          onChange={(e) => setCutoff(e.target.value)}
-        />
+        <fieldset className="flex flex-col gap-2" data-testid="type-staff">
+          <legend className="mb-2 text-sm font-semibold text-heading">Assigned staff</legend>
+          {people.length > 0 ? (
+            <div className="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+              {people.map((m) => (
+                <Checkbox
+                  key={m.userId}
+                  label={m.active ? m.name : `${m.name} (left the firm)`}
+                  checked={staff.includes(m.userId)}
+                  onChange={(e) =>
+                    setStaff((ids) =>
+                      e.target.checked
+                        ? [...ids, m.userId]
+                        : ids.filter((userId) => userId !== m.userId),
+                    )
+                  }
+                  className="text-sm"
+                />
+              ))}
+            </div>
+          ) : team.isPending ? (
+            <Skeleton className="h-10" />
+          ) : null}
+          {team.isError ? (
+            <p className="text-sm text-danger">
+              Your team could not be loaded. Close this and try again to change the staff.
+            </p>
+          ) : null}
+          <p className="text-sm text-text">
+            {staff.length > 0
+              ? 'Clients see and book only the free times of the staff you chose.'
+              : 'No one chosen: clients can book any active staff member.'}
+          </p>
+        </fieldset>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Reschedule until (hours before the start)"
+            type="number"
+            min={0}
+            max={720}
+            value={cutoff}
+            onChange={(e) => {
+              setCutoff(e.target.value);
+              setError('');
+            }}
+          />
+          <Input
+            label="Reschedule notice (hours from now)"
+            type="number"
+            min={0}
+            max={720}
+            value={notice}
+            onChange={(e) => {
+              setNotice(e.target.value);
+              setError('');
+            }}
+          />
+        </div>
+        <p className="text-sm text-text" data-testid="type-change-window">
+          Clients can reschedule until the first number of hours before the start; 0 is until the
+          appointment starts. The new time must be at least the second number of hours away, or this
+          type&apos;s minimum notice if that is longer. Clients can always cancel until the
+          appointment starts.
+        </p>
         {error || save.error ? (
           <p role="alert" className="text-sm text-danger">
             {error || errorMessage(save.error, TYPE_ERRORS)}
           </p>
         ) : null}
         <div className="flex justify-end gap-3">
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={close}>
             Cancel
           </Button>
           <Button type="submit" disabled={save.isPending}>
@@ -512,6 +732,10 @@ function TypeSettings({ type, manages }: { type: AppointmentType; manages: boole
   const config = useApiQuery([...TYPES_KEY, 'config', type.id], () =>
     api.scheduling.typeConfig(type.id),
   );
+  // D4 (R56): "Settings saved." is kept here, not in the form. A save that changes a value
+  // reloads the settings, which draws the form again (it is keyed by them) and used to drop the
+  // message as soon as the reload came back, so it could flash by unseen.
+  const [saved, setSaved] = useState('');
   if (config.isPending) return <Skeleton className="h-64" />;
   if (!config.data)
     return <p className="rounded-lg bg-subtle p-4 text-sm text-muted">{NOT_LOADED}</p>;
@@ -521,6 +745,8 @@ function TypeSettings({ type, manages }: { type: AppointmentType; manages: boole
       type={type}
       config={config.data}
       manages={manages}
+      saved={saved}
+      onSaved={setSaved}
     />
   );
 }
@@ -529,10 +755,15 @@ function SettingsForm({
   type,
   config: c,
   manages,
+  saved,
+  onSaved,
 }: {
   type: AppointmentType;
   config: AppointmentTypeConfig;
   manages: boolean;
+  /** "Settings saved." after a save, kept by TypeSettings across the redraw. */
+  saved: string;
+  onSaved: (text: string) => void;
 }) {
   const [description, setDescription] = useState(c.description ?? '');
   // Review 2 (B7): the scheduled/confirmation notice's words for this type's new appointments.
@@ -559,10 +790,26 @@ function SettingsForm({
   const formChoices = (forms.data ?? []).filter(
     (f) => f.id === c.requiredIntakeFormId || !c.serviceId || f.service?.id === c.serviceId,
   );
-  const [saved, setSaved] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<SettingField, string>>>({});
+  // Settings C (G-WF-4): the entries as they were loaded or last saved; any difference is unsaved
+  // work, so leaving the page or choosing another type asks first (LeaveGuard, TypesScreen).
+  const entries = JSON.stringify([
+    description,
+    confirmation,
+    [...methods].sort(),
+    platform,
+    before,
+    after,
+    notice,
+    windowChoice,
+    reminders,
+    intakeForm,
+  ]);
+  const [kept, setKept] = useState(entries);
+  useUnsavedChanges(manages && entries !== kept);
   const save = useApiMutation(
     async () => {
+      const sent = entries;
       await api.scheduling.setTypeConfig(type.id, {
         description: description.trim() || null,
         confirmationMessage: confirmation.trim() || null,
@@ -578,7 +825,9 @@ function SettingsForm({
         defaultReminders: remindersFromRows(reminders),
         requiredIntakeFormId: intakeForm || null,
       });
-      setSaved('Settings saved.');
+      // Saved: nothing is unsaved from the moment "Settings saved." shows, before the reload.
+      setKept(sent);
+      onSaved('Settings saved.');
     },
     { invalidate: TYPES_KEY },
   );
@@ -591,6 +840,8 @@ function SettingsForm({
       className="flex flex-col gap-3"
       onSubmit={(e) => {
         e.preventDefault();
+        // A new attempt: the last save's message goes until this one is saved.
+        onSaved('');
         if (!methods.length) return;
         const form = e.currentTarget;
         // Review 2 (P1 row 1): an Other Video Meeting names its platform.
@@ -707,8 +958,10 @@ function SettingsForm({
           value={after}
           onChange={(e) => setAfter(e.target.value)}
         />
+        {/* Settings C (G-WF-2): what the two booking limits mean, in the guide's words. */}
         <Select
           label="Minimum notice"
+          hint="How far ahead a client must book. 2 hours: at 10 a.m., noon is the earliest start."
           disabled={off}
           options={withCurrent([0, 2, 6, 12, 24, 48, 72], Number(notice)).map((h) => ({
             value: String(h),
@@ -719,6 +972,7 @@ function SettingsForm({
         />
         <Select
           label="Booking window"
+          hint="How far into the future clients can book. 1 day ahead: up to 24 hours away."
           disabled={off}
           options={windowChoices(windowChoice)}
           value={windowChoice}

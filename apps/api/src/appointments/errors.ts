@@ -7,10 +7,18 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { databaseErrorCode } from '@firmivra/db';
-import type { AppointmentErrorCode, ConflictResult, SchedulingErrorCode } from '@firmivra/types';
+import {
+  type AppointmentErrorCode,
+  type ConflictResult,
+  RESCHEDULE_CLOSED_MESSAGE,
+  SAME_DAY_RESCHEDULE_MESSAGE,
+  type SchedulingErrorCode,
+  TEXTS_STOPPED_LABELS,
+  type TextsStoppedReason,
+} from '@firmivra/types';
 
 const conflict = (
-  code: AppointmentErrorCode | SchedulingErrorCode | 'CLIENT_ARCHIVED' | 'CUTOFF_NOT_SUPPORTED',
+  code: AppointmentErrorCode | SchedulingErrorCode | 'CLIENT_ARCHIVED' | 'LEAD_APPOINTMENT',
   message: string,
   details?: unknown,
 ) => new ConflictException({ code, message, ...(details === undefined ? {} : { details }) });
@@ -40,7 +48,11 @@ export const errors = {
       'CHANGE_WINDOW_CLOSED',
       'It is too late to change this online. Please contact the firm.',
     ),
+  /** R17: past the type's reschedule cutoff, before the start: cancel is still open. */
+  rescheduleClosed: () => conflict('CHANGE_WINDOW_CLOSED', RESCHEDULE_CLOSED_MESSAGE),
   closed: () => conflict('APPOINTMENT_CLOSED', 'This appointment can no longer change'),
+  /** Appointments Review 4 R13: the firm blocks a client's move to another time that same day. */
+  sameDayBlocked: () => conflict('SAME_DAY_RESCHEDULE_BLOCKED', SAME_DAY_RESCHEDULE_MESSAGE),
   notStarted: () => conflict('APPOINTMENT_NOT_STARTED', 'This appointment has not started yet'),
   typeArchived: () => conflict('TYPE_ARCHIVED', 'This appointment type is archived'),
   blocksAppointment: () =>
@@ -74,10 +86,22 @@ export const errors = {
       'VIDEO_LINK_MISSING',
       'The staff member has no meeting link yet. Add it in Settings > Availability, or paste a link.',
     ),
+  /** P4-1: a lead gets its appointment's confirmation and reminder by email only. */
+  leadSms: () =>
+    new BadRequestException({
+      code: 'SMS_UNAVAILABLE',
+      message: 'Text reminders are not sent to leads. Use email, or convert the lead to a client.',
+    }),
   smsUnavailable: () =>
     new BadRequestException({
       code: 'SMS_UNAVAILABLE',
       message: 'Text reminders need the firm to turn on SMS and the contact to have a phone number',
+    }),
+  /** A-X07 (B21): the client's texts are stopped (communication_consents), with the reason. */
+  smsStopped: (reason: TextsStoppedReason) =>
+    new BadRequestException({
+      code: 'SMS_STOPPED',
+      message: `Text reminders can't go to this client: ${TEXTS_STOPPED_LABELS[reason]}. Use email or the portal; a new opt-in is recorded in Communications.`,
     }),
   /** 400 for something the form can send but the database cannot keep yet (see the PR's gaps). */
   unsupported: (message: string) => new BadRequestException({ code: 'VALIDATION_FAILED', message }),
@@ -85,20 +109,29 @@ export const errors = {
   /** 400 at `path`: a booking or change in a meeting method its type does not offer (A1). */
   methodNotOffered: (path: string) =>
     invalidField(path, 'This appointment type is not offered that way. Choose another method.'),
+  /** Client Portal Review 3 R16: a type's new staff member is not an active member of the firm. */
+  typeStaffNotActive: () =>
+    invalidField('staffUserIds', 'Choose active members of your team as assigned staff.'),
+  /**
+   * P4-1: a lead's own appointment (no client yet) on a path that needs a client (the portal, the
+   * waitlist, invoices, a client's own list): refused, never skipped.
+   */
+  /** P4-2: Convert to New client by a member who does not reach the lead (403). */
+  leadOwnerConverts: () =>
+    new ForbiddenException({
+      code: 'FORBIDDEN',
+      message: "The lead's owner can convert this lead.",
+    }),
+  leadAppointment: () =>
+    conflict(
+      'LEAD_APPOINTMENT',
+      'This appointment is for a lead. Convert the lead to a client first.',
+    ),
   /** R10's code: nothing new is booked for an archived client (restore the client first). */
   clientArchived: () => conflict('CLIENT_ARCHIVED', 'Restore the client first'),
   /** The same in the portal, worded for the client. */
   clientArchivedPortal: () =>
     conflict('CLIENT_ARCHIVED', 'Please contact the firm to book an appointment.'),
-  /**
-   * appointment_types.cancel_cutoff_hours is not in the schema yet (asked of R0): until it is,
-   * every type has the 24-hour window and any other value is refused.
-   */
-  cutoffNotSupported: () =>
-    conflict(
-      'CUTOFF_NOT_SUPPORTED',
-      'For now every appointment type has a 24-hour change window: send 24 or leave it out.',
-    ),
   /**
    * A calendar lock stayed busy (another change of the same calendar held it for 2 s): answered
    * like the rate limit (429 RATE_LIMITED) with a message of its own. A database with no

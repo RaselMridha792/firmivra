@@ -42,6 +42,8 @@ import {
   AdminRestorePreviewRequest,
   AdminRestoreRequest,
   AdminSettingsHistoryQuery,
+  LiftAdminSettingRestrictionRequest,
+  SetAdminSettingRestrictionRequest,
 } from '@firmivra/types';
 import { z } from 'zod';
 import { poolSecrets } from '../auth/sealed.js';
@@ -62,6 +64,7 @@ import {
 import { AdminBrandingService, BrandUploadTokens } from './admin-branding.service.js';
 import { AdminFeaturesService } from './admin-features.service.js';
 import { AdminOperationsService } from './admin-operations.service.js';
+import { AdminPrecedenceService } from './admin-precedence.service.js';
 import { AdminSettingsService } from './admin-settings.service.js';
 import { AdminHealthService } from './admin-health.service.js';
 import { SettingsRestoreService } from './settings-restore.service.js';
@@ -88,6 +91,7 @@ export class AdminSettingsController {
     private readonly features: AdminFeaturesService,
     private readonly ops: AdminOperationsService,
     private readonly restores: SettingsRestoreService,
+    private readonly precedence: AdminPrecedenceService,
   ) {}
 
   @Get()
@@ -276,6 +280,30 @@ export class AdminSettingsController {
     return this.features.removeOverride(key, businessId);
   }
 
+  // ---------- Settings precedence (SA-SYS-F8) ----------
+
+  @Get('precedence')
+  precedenceList() {
+    return this.precedence.list();
+  }
+
+  @Put('precedence/restriction')
+  setRestriction(
+    @Body(pipe(SetAdminSettingRestrictionRequest))
+    body: Out<typeof SetAdminSettingRestrictionRequest>,
+  ) {
+    return this.precedence.setRestriction(body);
+  }
+
+  @Post('precedence/restriction/lift')
+  @HttpCode(200)
+  liftRestriction(
+    @Body(pipe(LiftAdminSettingRestrictionRequest))
+    body: Out<typeof LiftAdminSettingRestrictionRequest>,
+  ) {
+    return this.precedence.liftRestriction(body);
+  }
+
   // ---------- Retention ----------
 
   @Get('retention')
@@ -437,6 +465,7 @@ export class AdminSettingsController {
     AdminBrandingService,
     AdminFeaturesService,
     AdminOperationsService,
+    AdminPrecedenceService,
     // The documents bucket and settings, as DocumentsModule builds them (that module exports none).
     { provide: DOCUMENTS_CONFIG, useFactory: () => loadDocumentsConfig() },
     {

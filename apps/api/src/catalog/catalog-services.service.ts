@@ -38,6 +38,27 @@ const rowInclude = {
   updatedBy: { select: { user: { select: { name: true } } } },
   // The list's price is the service's total: ADDITIVE line items add to the base (S6).
   lineItems: { select: { quantity: true, rateCents: true } },
+  _count: {
+    select: {
+      engagements: true,
+      invoiceLines: true,
+      recurringLines: true,
+      promotionTargets: true,
+      appointmentTypes: true,
+      appointments: true,
+      intakeForms: true,
+      intakeTemplates: true,
+      agreements: true,
+      leads: true,
+      leadServices: true,
+      tasks: true,
+      taskTemplates: true,
+      taskSeries: true,
+      advisoryServices: true,
+      linkedAddOns: true,
+      packageItems: true,
+    },
+  },
 } satisfies Prisma.ServiceInclude;
 
 const detailInclude = {
@@ -52,6 +73,7 @@ type DetailShape = Prisma.ServiceGetPayload<{ include: typeof detailInclude }>;
 
 const row = (s: RowShape) => ({
   id: s.id,
+  entityId: s.entityId,
   name: s.name,
   shortDescription: s.description,
   icon: s.iconKey,
@@ -59,9 +81,21 @@ const row = (s: RowShape) => ({
   price: priceOf(s),
   status: statusOf(s),
   kind: s.kind,
+  deletable: Object.values(s._count).every((count) => count === 0),
   updatedAt: iso(s.updatedAt),
   updatedBy: s.updatedBy?.user.name ?? null,
 });
+
+const jsonObject = (value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+
+function serviceIdsInActions(actions: Prisma.JsonValue | null | undefined): string[] {
+  if (!Array.isArray(actions)) return [];
+  return actions.flatMap((action) => {
+    const serviceId = jsonObject(jsonObject(action)?.config)?.serviceId;
+    return typeof serviceId === 'string' ? [serviceId] : [];
+  });
+}
 
 export function toCatalogService(s: DetailShape): CatalogService {
   const lineItems = s.lineItems.map((l) => ({
@@ -81,6 +115,8 @@ export function toCatalogService(s: DetailShape): CatalogService {
     billingFrequency: priceOf(s).frequency,
     taxable: s.taxable,
     requireClientApproval: s.requiresClientApproval,
+    // Appointments Review 4 (R10): the service's intakes are submitted without signing.
+    agreementOff: s.agreementOff,
     included: s.inclusions.filter((i) => i.kind === 'INCLUDED').map((i) => i.text),
     notIncluded: s.inclusions.filter((i) => i.kind === 'NOT_INCLUDED').map((i) => i.text),
     lineItems,
@@ -180,7 +216,7 @@ export class CatalogServicesService {
         : {}),
     };
     const db = this.tenantPrisma.db;
-    const [items, total] = await Promise.all([
+    const [items, total, rules] = await Promise.all([
       db.service.findMany({
         where,
         include: rowInclude,
@@ -189,8 +225,23 @@ export class CatalogServicesService {
         take: q.pageSize,
       }),
       db.service.count({ where }),
+      db.automationRule.findMany({
+        where: { businessId },
+        select: { currentVersion: { select: { actions: true } } },
+      }),
     ]);
-    return { items: items.map(row), total, page: q.page, pageSize: q.pageSize };
+    const servicesInAutomation = new Set(
+      rules.flatMap((rule) => serviceIdsInActions(rule.currentVersion?.actions)),
+    );
+    return {
+      items: items.map((service) => ({
+        ...row(service),
+        deletable: row(service).deletable && !servicesInAutomation.has(service.id),
+      })),
+      total,
+      page: q.page,
+      pageSize: q.pageSize,
+    };
   }
 
   async get(businessId: string, id: string): Promise<CatalogService> {
@@ -205,6 +256,7 @@ export class CatalogServicesService {
   async create(businessId: string, userId: string, body: CreateBody): Promise<CatalogService> {
     const id = await this.write(businessId, async (tx) => {
       await this.checkName(tx, businessId, body.name, undefined, body.allowDuplicateName);
+      if (body.entityId) await this.checkEntity(tx, businessId, body.entityId);
       // A draft may have no category yet (S2); activating needs one.
       if (body.categoryId) await this.checkCategory(tx, businessId, body.categoryId);
       if (body.activate) this.checkComplete(completeness(body));
@@ -253,6 +305,9 @@ export class CatalogServicesService {
       if (changes.name !== undefined && changes.name !== cur.name) {
         await this.checkName(tx, businessId, changes.name, id, allowDuplicateName);
       }
+      if (changes.entityId && changes.entityId !== cur.entityId) {
+        await this.checkEntity(tx, businessId, changes.entityId);
+      }
       if (changes.categoryId && changes.categoryId !== cur.categoryId) {
         await this.checkCategory(tx, businessId, changes.categoryId);
       }
@@ -272,10 +327,12 @@ export class CatalogServicesService {
       if (cur.status === 'ACTIVE' && !cur.archivedAt) this.checkComplete(complete(merged));
       const before = {
         name: cur.name,
+        entityId: cur.entityId,
         pricingType: cur.pricingType,
         basePriceCents: cur.basePriceCents,
         billingFrequency: cur.billingFrequency,
         categoryId: cur.categoryId,
+        agreementOff: cur.agreementOff,
       };
       await tx.service.update({
         where: { id },
@@ -284,10 +341,13 @@ export class CatalogServicesService {
       await this.saveChildren(tx, businessId, id, changes);
       return diff(before, {
         name: merged.name,
+        entityId: data.entityId !== undefined ? data.entityId : cur.entityId,
         pricingType: merged.pricingType,
         basePriceCents: merged.basePriceCents,
         billingFrequency: merged.billingFrequency,
         categoryId: merged.categoryId,
+        // Appointments Review 4 (R10): turning the client agreement off or on is audited too.
+        agreementOff: data.agreementOff ?? cur.agreementOff,
       });
     });
     await this.audit.log(
@@ -335,6 +395,7 @@ export class CatalogServicesService {
           billingInterval: src.billingInterval,
           taxable: src.taxable,
           requiresClientApproval: src.requiresClientApproval,
+          agreementOff: src.agreementOff,
           lineItemMode: src.lineItemMode,
           status: 'DRAFT',
           sortOrder: (last._max.sortOrder ?? -1) + 1,
@@ -477,6 +538,7 @@ export class CatalogServicesService {
         packageItems: {
           select: { package: { select: { id: true, name: true, status: true, archivedAt: true } } },
         },
+        scheduleDefault: { select: { serviceId: true } },
         _count: {
           select: {
             engagements: true,
@@ -495,21 +557,54 @@ export class CatalogServicesService {
             taskSeries: true,
             advisoryServices: true,
             linkedAddOns: true,
+            clientSchedules: true,
           },
         },
       },
     });
     if (!s) throw errors.notFound();
-    const [activeEngagements, openInvoices] = await Promise.all([
-      db.engagement.count({
-        // N8-23: a requested (pending) service is not counted as in use.
-        where: { businessId, serviceId: id, status: 'ACTIVE' },
-      }),
-      db.invoice.count({
-        where: { businessId, status: 'OPEN', lines: { some: { serviceId: id } } },
-      }),
-    ]);
-    const ever = Object.values(s._count).some((n) => n > 0) || s.packageItems.length > 0;
+    const appointmentWhere = {
+      businessId,
+      serviceId: id,
+      status: 'SCHEDULED' as const,
+      startsAt: { gte: new Date() },
+    };
+    const [activeEngagements, openInvoices, appointments, appointmentRows, rules] =
+      await Promise.all([
+        db.engagement.count({
+          // N8-23: a requested (pending) service is not counted as in use.
+          where: { businessId, serviceId: id, status: 'ACTIVE' },
+        }),
+        db.invoice.count({
+          where: { businessId, status: 'OPEN', lines: { some: { serviceId: id } } },
+        }),
+        db.appointment.count({ where: appointmentWhere }),
+        db.appointment.findMany({
+          where: appointmentWhere,
+          select: { id: true, startsAt: true, type: { select: { name: true } } },
+          orderBy: { startsAt: 'asc' },
+          take: 20,
+        }),
+        db.automationRule.findMany({
+          where: { businessId },
+          select: {
+            name: true,
+            archivedAt: true,
+            currentVersion: { select: { actions: true } },
+          },
+        }),
+      ]);
+    const affectedAutomations = rules.filter(
+      (rule) => !rule.archivedAt && serviceIdsInActions(rule.currentVersion?.actions).includes(id),
+    );
+    const automations = affectedAutomations.length;
+    const ever =
+      Object.values(s._count).some((n) => n > 0) ||
+      s.packageItems.length > 0 ||
+      s.scheduleDefault !== null;
+    const everInAutomation = rules.some((rule) =>
+      serviceIdsInActions(rule.currentVersion?.actions).includes(id),
+    );
     return {
       packages: s.packageItems.map((i) => ({
         id: i.package.id,
@@ -519,9 +614,15 @@ export class CatalogServicesService {
       activeEngagements,
       openInvoices,
       appointmentTypes: s._count.appointmentTypes,
-      // The firm's automations are not built yet.
-      automations: 0,
-      deletable: !ever,
+      appointments,
+      appointmentTimes: appointmentRows.map((appointment) => ({
+        id: appointment.id,
+        startsAt: iso(appointment.startsAt),
+        typeName: appointment.type?.name ?? null,
+      })),
+      automations,
+      automationNames: affectedAutomations.map((rule) => rule.name),
+      deletable: !ever && !everInAutomation,
     };
   }
 
@@ -560,6 +661,14 @@ export class CatalogServicesService {
     });
     if (!c) throw errors.invalid('categoryId', 'Choose a category');
     if (c.archivedAt) throw errors.categoryInactive();
+  }
+
+  private async checkEntity(tx: TxClient, businessId: string, entityId: string): Promise<void> {
+    const entity = await tx.businessEntity.findFirst({
+      where: { businessId, id: entityId, archivedAt: null },
+      select: { id: true },
+    });
+    if (!entity) throw errors.invalid('entityId', 'Choose an active entity from this firm');
   }
 
   private checkComplete(missing: string | null): void {
@@ -693,6 +802,7 @@ function columns(b: Partial<CreateBody>) {
   const custom = b.pricingType === 'CUSTOM_QUOTE';
   return {
     name: b.name,
+    entityId: b.entityId,
     categoryId: b.categoryId,
     description: b.shortDescription,
     iconKey: b.icon,
@@ -701,6 +811,7 @@ function columns(b: Partial<CreateBody>) {
     billingFrequency: b.billingFrequency,
     taxable: b.taxable,
     requiresClientApproval: b.requireClientApproval,
+    agreementOff: b.agreementOff,
     fullDescription: b.fullDescription,
     internalNotes: b.internalNotes,
     lineItemMode:

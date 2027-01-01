@@ -40,6 +40,8 @@ const LOGIN_FOR: Partial<Record<EsignTemplateRole['role'], string>> = {
 };
 const NOT_SENT = {
   ...{ sentAt: null, expiresAt: null, completedAt: null, originalSha256: null },
+  ...{ finalSha256: null, certificateSha256: null },
+  ...{ finalDocumentId: null, certificateDocumentId: null },
   ...{ expiredAt: null, voidedAt: null, voidReason: null, voidedByUserId: null },
   ...{ replacesRequestId: null, replacedByRequestId: null, expiryWarnedAt: null },
 };

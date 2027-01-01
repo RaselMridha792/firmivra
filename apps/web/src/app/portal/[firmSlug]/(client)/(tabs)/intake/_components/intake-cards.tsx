@@ -25,10 +25,11 @@ import {
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ButtonLink } from '../../../../(public)/_components/button-link';
+import { cardAction } from './card-action';
+import { serviceCounts, servicesUnderWay } from '../../../services/_components/service-groups';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
-import { FORMS } from './forms';
 
 /** Each card's icon and circle colour, measured from Intake form tab.png (R61). */
 const CARD_ICONS: Record<IntakeFormKey, { icon: LucideIcon; tint: PortalTint }> = {
@@ -41,6 +42,9 @@ const CARD_ICONS: Record<IntakeFormKey, { icon: LucideIcon; tint: PortalTint }> 
 };
 
 const primaryButton = 'min-h-9! px-2! py-1! text-xs! bg-firm-button! hover:bg-firm-button-hover!';
+// IF-N3: a submitted form's View Submission is a quiet, outlined action.
+const quietButton =
+  'min-h-9! px-2! py-1! text-xs! bg-surface! text-firm-text! border! border-folder-border! hover:bg-folder-surface!';
 
 const nextSteps: { icon: LucideIcon; title: string; action: string; path: string }[] = [
   { icon: FileText, title: 'Complete Intake Form', action: 'Get Started', path: 'intake' },
@@ -50,7 +54,8 @@ const nextSteps: { icon: LucideIcon; title: string; action: string; path: string
     action: 'Upload Now',
     path: 'documents',
   },
-  { icon: ListChecks, title: 'Review Pending Items', action: 'View Items', path: 'notifications' },
+  // Client Portal Review 3 R01: View Items opens every pending item (All first, with a filter).
+  { icon: ListChecks, title: 'Review Pending Items', action: 'View Items', path: 'pending-items' },
   {
     icon: CreditCard,
     title: 'Pay Outstanding Invoice',
@@ -82,37 +87,17 @@ export function IntakeCards() {
             </p>
           </div>
         </header>
-        <ul aria-label="Intake forms" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-          {FORMS.slice(0, 4).map((form) => (
-            <IntakeFormOption key={form.path} form={form} slug={slug} />
-          ))}
-        </ul>
-        <ul
-          aria-label="More intake forms"
-          className="grid gap-2 sm:grid-cols-2 xl:mx-auto xl:w-3/4 xl:grid-cols-3"
-        >
-          {FORMS.slice(4).map((form) => (
-            <IntakeFormOption key={form.path} form={form} slug={slug} />
-          ))}
-          <li className="col-span-full flex min-w-0 flex-col items-center gap-2 rounded-card border border-folder-border bg-surface p-3 text-center shadow-card sm:col-span-1">
-            <IconCircle icon={FileText} tint="slate" />
-            <h2 className="flex-1 font-display text-base font-bold leading-tight text-heading">
-              Other Tax Services Intake Form
-            </h2>
-            <span
-              aria-disabled="true"
-              className={`inline-flex min-h-9 w-full items-center justify-center gap-2 rounded-control px-2 py-1 text-xs font-semibold text-on-action ${primaryButton}`}
-            >
-              Go to Intake Form <ArrowRight aria-hidden className="size-4" />
-            </span>
-          </li>
-        </ul>
+        {/* Intake Review 2 ACCESS-02e (lead, Nov 17): only the forms the firm published to the
+            portal, no fixed cards. */}
         <PublishedForms slug={slug} />
       </Card>
       <IntakeOverview slug={slug} />
     </div>
   );
 }
+
+const stampDay = (iso: string) =>
+  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 const dueDay = (iso: string) =>
   new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', {
@@ -133,27 +118,46 @@ function SentForms({ slug }: { slug: string }) {
     <Card className="grid min-w-0 gap-3" data-testid="sent-intakes">
       <h2 className="font-display text-2xl font-bold text-heading">Forms from your firm</h2>
       <ul className="grid gap-2">
-        {items.map((item) => (
-          <li
-            key={item.id}
-            className="flex flex-wrap items-center gap-3 rounded-card border border-folder-border bg-surface p-3"
-          >
-            <FileText aria-hidden className="size-5 shrink-0 text-firm-text" />
-            <span className="min-w-0 flex-1">
-              <span className="block font-semibold text-heading">{item.title}</span>
-              <span className="block text-sm text-muted">
-                {item.service.title} · {INTAKE_STATUS_LABELS[item.status]}
-                {item.dueOn ? ` · Due ${dueDay(item.dueOn)}` : ''}
+        {items.map((item) => {
+          const action = cardAction(item.status, item.version);
+          const submitted =
+            item.submittedAt && ['SUBMITTED', 'UNDER_REVIEW', 'COMPLETED'].includes(item.status);
+          return (
+            <li
+              key={item.id}
+              className="flex flex-wrap items-center gap-3 rounded-card border border-folder-border bg-surface p-3"
+              data-testid="sent-intake"
+            >
+              <FileText aria-hidden className="size-5 shrink-0 text-firm-text" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold text-heading">{item.title}</span>
+                <span className="block text-sm text-muted">
+                  {item.service.title} ·{' '}
+                  {submitted
+                    ? `Submitted ${stampDay(item.submittedAt!)}`
+                    : INTAKE_STATUS_LABELS[item.status]}
+                  {item.dueOn && !submitted ? ` · Due ${dueDay(item.dueOn)}` : ''}
+                </span>
+                {item.status === 'NEEDS_CORRECTION' && item.correction ? (
+                  <span
+                    className="mt-1 block text-sm text-text"
+                    data-testid="revision-instructions"
+                  >
+                    <strong>What to change:</strong> {item.correction.note}
+                  </span>
+                ) : null}
               </span>
-            </span>
-            <ButtonLink href={`/${slug}/intake/${item.id}`} className={primaryButton}>
-              {(INTAKE_EDITABLE_STATUSES as readonly string[]).includes(item.status)
-                ? 'Open form'
-                : 'View'}
-              <ArrowRight aria-hidden className="size-4" />
-            </ButtonLink>
-          </li>
-        ))}
+              <ButtonLink
+                href={`/${slug}/intake/${item.id}`}
+                className={action.tone === 'primary' ? primaryButton : quietButton}
+                aria-label={`${action.label}: ${item.title}`}
+              >
+                {/* R03: ButtonLink draws the arrow; a second one doubled it. */}
+                {action.label}
+              </ButtonLink>
+            </li>
+          );
+        })}
       </ul>
     </Card>
   );
@@ -172,12 +176,21 @@ function PublishedForms({ slug }: { slug: string }) {
     invalidate: ['portal', slug],
   });
   const items = forms.data ?? [];
-  if (!items.length) return null;
+  if (forms.isPending) return <p className="text-sm text-muted">Loading your firm&apos;s forms…</p>;
+  if (forms.isError)
+    return (
+      <p role="alert" className="text-sm text-danger">
+        Your firm&apos;s forms can&apos;t be shown right now. Try again in a moment.
+      </p>
+    );
+  if (!items.length)
+    return (
+      <p className="text-base text-text" data-testid="no-portal-forms">
+        Your firm hasn&apos;t published any forms yet.
+      </p>
+    );
   return (
-    <ul
-      aria-label="More forms from your firm"
-      className="grid gap-2 sm:grid-cols-2 xl:mx-auto xl:w-3/4 xl:grid-cols-3"
-    >
+    <ul aria-label="Intake forms" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
       {items.map((f) => {
         const { icon, tint } = CARD_ICONS[f.form];
         return (
@@ -226,27 +239,15 @@ function PublishedForms({ slug }: { slug: string }) {
   );
 }
 
-function IntakeFormOption({ form, slug }: { form: (typeof FORMS)[number]; slug: string }) {
-  const { icon, tint } = CARD_ICONS[form.key];
-  return (
-    <li className="col-span-full flex min-w-0 flex-col items-center gap-2 rounded-card border border-folder-border bg-surface p-3 text-center shadow-card sm:col-span-1">
-      <IconCircle icon={icon} tint={tint} />
-      <h2 className="flex-1 font-display text-base font-bold leading-tight text-heading">
-        {form.title}
-      </h2>
-      <ButtonLink
-        href={`/${slug}/intake/${form.path}`}
-        aria-label={`Go to ${form.title}`}
-        className={primaryButton}
-      >
-        Go to Intake Form
-      </ButtonLink>
-    </li>
-  );
-}
-
-/** Static, display-only panels from the Intake tab mockup; they do not add page actions or data flow. */
+/** The panels from the Intake tab mockup; Get Started opens the open form when there is one. */
 function IntakeOverview({ slug }: { slug: string }) {
+  // R02: "Get Started" opens the first form the firm sent that is still open, not the list.
+  const sent = useApiQuery(['portal', slug, 'intakes', 'list'], () => api.myIntakes(slug).list());
+  const open = sent.data?.find((i) =>
+    (INTAKE_EDITABLE_STATUSES as readonly string[]).includes(i.status),
+  );
+  const hrefOf = (path: string) =>
+    path === 'intake' && open ? `/${slug}/intake/${open.id}` : `/${slug}/${path}`;
   return (
     <div className="grid gap-4 xl:grid-cols-2 2xl:grid-cols-4">
       <Card className="min-w-0 p-4! 2xl:col-span-2">
@@ -255,7 +256,7 @@ function IntakeOverview({ slug }: { slug: string }) {
           <h2 className="flex-1 font-display text-lg font-bold text-heading">Your Next Steps</h2>
           <Link
             className="inline-flex items-center text-sm text-firm-accent underline"
-            href={`/${slug}/notifications`}
+            href={`/${slug}/pending-items`}
           >
             View All <ArrowRight aria-hidden className="inline size-4" />
           </Link>
@@ -271,7 +272,7 @@ function IntakeOverview({ slug }: { slug: string }) {
                 {title}
               </span>
               <Link
-                href={`/${slug}/${path}`}
+                href={hrefOf(path)}
                 className="inline-flex items-center gap-1 text-xs text-firm-accent underline"
               >
                 {action} <ArrowRight aria-hidden className="size-3" />
@@ -291,15 +292,7 @@ function IntakeOverview({ slug }: { slug: string }) {
             View All <ArrowRight aria-hidden className="inline size-4" />
           </Link>
         </div>
-        <div className="grid min-h-36 content-center justify-items-center gap-2 rounded-card bg-folder-surface px-4 py-5 text-center">
-          <span className="grid size-11 place-items-center rounded-full bg-surface text-firm-text">
-            <ChartColumn aria-hidden className="size-6" />
-          </span>
-          <h3 className="font-semibold text-heading">No active services yet</h3>
-          <p className="max-w-xs text-sm text-muted">
-            Service milestones and updates will be ready once work gets underway.
-          </p>
-        </div>
+        <ServiceProgress slug={slug} />
       </Card>
       <Card className="min-w-0 p-4! xl:col-span-2 2xl:col-span-1">
         <div className="mb-3 flex items-center gap-2">
@@ -322,6 +315,61 @@ function IntakeOverview({ slug }: { slug: string }) {
           Make a Payment <ArrowRight aria-hidden className="size-4" />
         </Link>
       </Card>
+    </div>
+  );
+}
+
+/**
+ * R03: the client's services as My Services counts them (the same query and the same tabs), never
+ * a fixed "No active services yet" beside a My Services page that lists some.
+ */
+function ServiceProgress({ slug }: { slug: string }) {
+  const services = useApiQuery(['my-services', slug], () => api.myServices(slug).list());
+  if (services.isPending) return <p className="text-sm text-muted">Loading your services…</p>;
+  if (services.isError)
+    return (
+      <p role="alert" className="text-sm text-danger">
+        Your services can&apos;t be shown right now. Try again in a moment.
+      </p>
+    );
+  const items = services.data;
+  const counts = serviceCounts(items);
+  const underWay = servicesUnderWay(items);
+  if (counts.active + counts.recurring === 0)
+    return (
+      <div
+        className="grid min-h-36 content-center justify-items-center gap-2 rounded-card bg-folder-surface px-4 py-5 text-center"
+        data-testid="service-progress-empty"
+      >
+        <span className="grid size-11 place-items-center rounded-full bg-surface text-firm-text">
+          <ChartColumn aria-hidden className="size-6" />
+        </span>
+        <h3 className="font-semibold text-heading">No active services yet</h3>
+        <p className="max-w-xs text-sm text-muted">
+          Service milestones and updates will be ready once work gets underway.
+        </p>
+      </div>
+    );
+  return (
+    <div className="grid gap-2" data-testid="service-progress">
+      <p className="text-sm text-text">
+        <strong>Active Services ({counts.active})</strong>
+        {counts.recurring ? <> · Recurring ({counts.recurring})</> : null}
+      </p>
+      {underWay.length ? (
+        <ul className="grid gap-2">
+          {underWay.slice(0, 3).map((s) => (
+            <li key={s.id} className="min-w-0 rounded-card bg-folder-surface px-3 py-2">
+              <span className="block truncate font-semibold text-heading">{s.title}</span>
+              <span className="block text-sm text-muted">{s.stage}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted">
+          Service milestones and updates will be ready once work gets underway.
+        </p>
+      )}
     </div>
   );
 }

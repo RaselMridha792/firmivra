@@ -1,3 +1,4 @@
+import type { AutomationModule } from '@firmivra/types';
 import type { Def } from './logic.js';
 
 // The popular rule templates a firm can install (idempotent by name: the table has no starter key).
@@ -11,7 +12,7 @@ const settings = {
 export interface Starter {
   name: string;
   description: string;
-  category: 'INVOICES_PAYMENTS' | 'COMPLIANCE_DEADLINES' | 'CLIENTS' | 'APPOINTMENTS';
+  category: AutomationModule;
   definition: Def;
 }
 
@@ -139,6 +140,117 @@ export const STARTERS: Starter[] = [
             title: 'Prepare for the appointment with {{client.name}}',
             priority: 'MEDIUM',
             dueInDays: 1,
+          },
+          delayMinutes: 0,
+          dependsOn: null,
+        },
+      ],
+      settings,
+    },
+  },
+  {
+    name: 'Tax intake received: start preparation',
+    description: 'Creates a preparation task when a client submits an intake form.',
+    category: 'TAX_RETURNS',
+    definition: {
+      trigger: {
+        module: 'INTAKE_FORMS',
+        event: 'intake.submitted',
+        timing: 'IMMEDIATE',
+      },
+      matchMode: 'ALL',
+      conditions: [],
+      actions: [
+        {
+          id: 'create-prep-task',
+          type: 'CREATE_TASK',
+          config: {
+            title: 'Begin tax return preparation for {{client.name}}',
+            priority: 'HIGH',
+            dueInDays: 3,
+          },
+          delayMinutes: 0,
+          dependsOn: null,
+        },
+      ],
+      settings,
+    },
+  },
+  {
+    name: 'Return in preparation: notify client',
+    description: 'Sends an update to the client when their tax return moves to In Preparation.',
+    category: 'TAX_RETURNS',
+    definition: {
+      trigger: {
+        module: 'TAX_RETURNS',
+        event: 'tax_return.status_changed',
+        timing: 'IMMEDIATE',
+      },
+      matchMode: 'ALL',
+      conditions: [{ field: 'workflowStatus', operator: 'IS', value: 'IN_PREPARATION' }],
+      actions: [
+        {
+          id: 'notify-prep',
+          type: 'SEND_CLIENT_MESSAGE',
+          config: {
+            subject: 'Your tax return is in preparation',
+            body: 'Hello {{client.firstName}}, we have started preparing your tax return. We will reach out if any further information is needed.',
+          },
+          delayMinutes: 0,
+          dependsOn: null,
+        },
+      ],
+      settings,
+    },
+  },
+  {
+    name: 'Return transmitted: notify client',
+    description:
+      'Notifies the client when their tax return has been transmitted to the tax agency.',
+    category: 'TAX_RETURNS',
+    definition: {
+      trigger: {
+        module: 'TAX_RETURNS',
+        event: 'tax_return.status_changed',
+        timing: 'IMMEDIATE',
+      },
+      matchMode: 'ALL',
+      conditions: [{ field: 'workflowStatus', operator: 'IS', value: 'TRANSMITTED' }],
+      actions: [
+        {
+          id: 'notify-trans',
+          type: 'SEND_CLIENT_MESSAGE',
+          config: {
+            subject: 'Your tax return has been transmitted',
+            body: 'Hello {{client.firstName}}, your tax return has been transmitted to the tax agency. We will notify you once agency acknowledgment is received.',
+          },
+          delayMinutes: 0,
+          dependsOn: null,
+        },
+      ],
+      settings,
+    },
+  },
+  {
+    name: 'Filing accepted: notify client',
+    description:
+      'Notifies the client when their tax return has been officially accepted by the tax agency.',
+    category: 'TAX_RETURNS',
+    definition: {
+      trigger: {
+        module: 'TAX_RETURNS',
+        event: 'tax_return.status_changed',
+        timing: 'IMMEDIATE',
+      },
+      matchMode: 'ALL',
+      conditions: [{ field: 'workflowStatus', operator: 'IS', value: 'ACCEPTED' }],
+      actions: [
+        {
+          id: 'notify-acc',
+          type: 'SEND_CLIENT_MESSAGE',
+          config: {
+            subject: 'Good news: Your tax return has been accepted',
+            body: 'Hello {{client.firstName}}, your tax return has been officially accepted by the tax agency. A copy is available in your client portal.',
           },
           delayMinutes: 0,
           dependsOn: null,

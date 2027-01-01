@@ -93,7 +93,11 @@ describe('SendingNotifyService', () => {
 
   it('with EMAIL_MODE=log sends nothing and logs the template only', async () => {
     const { notify, logged } = setup({ email: false });
-    await notify.send(invoice);
+    // Clients Review 3 R01: the answer says nothing went out, so no one records it as sent.
+    await expect(notify.send(invoice)).resolves.toEqual({
+      providerMessageId: null,
+      skipped: 'LOG_ONLY',
+    });
     expect(logged()).toContain('EMAIL_MODE=log');
   });
 
@@ -231,11 +235,14 @@ describe('SendingNotifyService', () => {
         .map(([t]) => t)
         .sort(),
     ).toEqual([
+      'announcement.published-sms',
+      'appointment.reminder-sms',
       'client.signup-sms-code',
       'document.requested-sms',
       'lead.message-sms',
       'platform.message-sms',
       'staff.phone-code',
+      'template.test-sms',
     ]);
     for (const t of ALWAYS_SENT) expect(TEMPLATE_CATEGORY[t]).toBe('ACCOUNT');
     expect(Object.keys(TEMPLATE_CATEGORY).sort()).toEqual(Object.keys(TEMPLATE_CHANNEL).sort());

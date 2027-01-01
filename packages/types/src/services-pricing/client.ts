@@ -1,4 +1,5 @@
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
+import { PublicLink } from '../public-links/schemas.js';
 import { OkResponse } from '../schemas.js';
 import {
   CatalogService,
@@ -17,6 +18,8 @@ import {
   PromotionList,
   ReorderCategoriesRequest,
   SavePromotionRequest,
+  CheckPromotionCodeRequest,
+  PromotionCodeCheck,
   SaveServiceCategoryRequest,
   ServiceCategory,
   ServiceCategoryId,
@@ -24,6 +27,7 @@ import {
   ServicePackage,
   ServicePackageId,
   ServicePackageList,
+  ServicePackageUsage,
   ServiceUsage,
   UpdateCatalogServiceRequest,
   UpdateServicePackageRequest,
@@ -124,6 +128,11 @@ export function createServicesPricingClient(request: ApiRequest) {
         )
       ).items,
     package: async (id: string): Promise<ServicePackage> => request(ServicePackage, pkg(id)),
+    packageUsage: async (id: string): Promise<ServicePackageUsage> =>
+      request(ServicePackageUsage, `${pkg(id)}/usage`),
+    /** SP-1: the package's public link and button code; everyone at the firm reads it. */
+    packagePublicLink: async (id: string): Promise<PublicLink> =>
+      request(PublicLink, `${pkg(id)}/public-link`),
     createPackage: async (body: CreateServicePackageRequest): Promise<ServicePackage> =>
       request(
         ServicePackage,
@@ -165,6 +174,13 @@ export function createServicesPricingClient(request: ApiRequest) {
     /** End now: future use stops; completed transactions are untouched. */
     endPromotion: async (id: string): Promise<Promotion> =>
       request(Promotion, `${promotion(id)}/end`, post()),
+    /** R9/R13: whether a code applies to a service or package today, and why not. Saves nothing. */
+    checkPromotionCode: async (body: CheckPromotionCodeRequest): Promise<PromotionCodeCheck> =>
+      request(
+        PromotionCodeCheck,
+        `${BASE}/promotions/check`,
+        post(parseInput(CheckPromotionCodeRequest, body)),
+      ),
   };
 }
 export type ServicesPricingClient = ReturnType<typeof createServicesPricingClient>;

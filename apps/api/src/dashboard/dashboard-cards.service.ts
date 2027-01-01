@@ -16,13 +16,16 @@ import {
   type DashboardCardSettings,
   type DashboardCardStatusKey,
   type DashboardCardTemplate,
+  type DashboardPermissions,
   type DashboardRange,
   type DashboardServiceCard,
   DEFAULT_DASHBOARD_CARDS,
   dashboardCardProblem,
   type OrderDashboardCardsRequest,
-  type PermissionModule,
+  PermissionCapability,
+  PermissionModule,
   type PreviewDashboardCardRequest,
+  type RemoveDashboardCardRequest,
   type ServiceKind,
   TAX_RETURN_IN_PROGRESS_STATUSES,
   type UpdateDashboardCardRequest,
@@ -38,8 +41,9 @@ import { addDays, rangeOf } from './dashboard-math.js';
 // D4 and D5 (Octavia's Oct 25 dashboard review): the firm's service cards, one row of R1's
 // dashboard_card_templates each. Owner and Admin choose a service, a metric, a status and a label
 // together (Settings > Dashboard Cards); the dashboard counts each card and links it to the list
-// that shows exactly what it counts. A card is switched off, never removed (the app may not delete
-// these rows), and a reorder moves the cards' contents between the slots.
+// that shows exactly what it counts. A card is switched off, or (Review 3 R04, with the delete
+// grant of Dec 16) removed after the firm confirms, and a reorder moves the cards' contents
+// between the slots.
 
 type Metric = z.infer<typeof DashboardCardMetric>;
 type Card = {
@@ -270,6 +274,65 @@ export class DashboardCardsService {
   }
 
   /**
+   * Review 3 R04: removes one card. The cards after it move up a slot each (slot by slot, upward,
+   * so the unique slot index never meets two), so the dashboard keeps no gap. With none left the
+   * dashboard shows the default cards again.
+   */
+  async remove(
+    businessId: string,
+    userId: string,
+    id: string,
+    body: z.output<typeof RemoveDashboardCardRequest>,
+  ): Promise<DashboardCardSettings> {
+    const gone = await this.inFirm(businessId, async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(${`dashboard-cards:${businessId}`}))) AS l`;
+      const cur = await tx.dashboardCardTemplate.findFirst({
+        where: { businessId, id },
+        select: { slot: true, version: true, metric: true, statusKey: true, serviceId: true },
+      });
+      if (!cur) throw notFound();
+      // Only the version read: a change since then (an edit elsewhere) is not removed unseen.
+      const done = await tx.dashboardCardTemplate.deleteMany({
+        where: { businessId, id, version: body.version },
+      });
+      if (done.count === 0) throw stale();
+      const after = await tx.dashboardCardTemplate.findMany({
+        where: { businessId, slot: { gt: cur.slot } },
+        orderBy: { slot: 'asc' },
+        select: { id: true, slot: true },
+      });
+      for (const row of after) {
+        await tx.dashboardCardTemplate.update({
+          where: { id: row.id },
+          data: { slot: row.slot - 1, version: { increment: 1 }, updatedByUserId: userId },
+        });
+      }
+      return cur;
+    });
+    await this.audit.log(
+      'dashboard_card.removed',
+      { type: ENTITY, id },
+      {
+        slot: gone.slot,
+        metric: gone.metric,
+        statusKey: gone.statusKey,
+        serviceId: gone.serviceId,
+      },
+    );
+    return this.settings(businessId);
+  }
+
+  /** Review 3 R04: Restore Defaults removes every card the firm saved; the defaults show again. */
+  async restoreDefaults(businessId: string): Promise<DashboardCardSettings> {
+    const removed = await this.inFirm(businessId, async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(${`dashboard-cards:${businessId}`}))) AS l`;
+      return (await tx.dashboardCardTemplate.deleteMany({ where: { businessId } })).count;
+    });
+    await this.audit.log('dashboard_card.defaults_restored', { type: ENTITY }, { removed });
+    return this.settings(businessId);
+  }
+
+  /**
    * A new order: the cards named first, slot 1 first, then the others as they were. The slots stay
    * where they are (their index is unique, checked row by row) and the cards' contents move between
    * them, each moved one a new version; the ids the answer gives are those of the slots.
@@ -329,6 +392,46 @@ export class DashboardCardsService {
   }
 
   // ---------- Counting ----------
+
+  /**
+   * Dashboard Review Two V5: which of these modules the member may view (as `mayView`), so the
+   * summary leaves out every number whose list they may not open.
+   */
+  async viewable(
+    tenant: TenantContext,
+    userId: string,
+    modules: readonly PermissionModule[],
+  ): Promise<Set<PermissionModule>> {
+    const can = await Promise.all(modules.map((m) => this.mayView(tenant, userId, m)));
+    return new Set(modules.filter((_, i) => can[i]));
+  }
+
+  /**
+   * Dashboard Review 2, V5: every module's capabilities the member holds, resolved in the role
+   * guard's order (their own change, their custom role, their role's grid; an Owner everything).
+   */
+  async myGrants(tenant: TenantContext, userId: string): Promise<DashboardPermissions> {
+    const modules = PermissionModule.options;
+    const caps = PermissionCapability.options;
+    type Grants = DashboardPermissions['grants'];
+    if (tenant.kind !== 'staff') {
+      return { grants: Object.fromEntries(modules.map((m) => [m, []])) as unknown as Grants };
+    }
+    const entries = await Promise.all(
+      modules.map(async (m) => {
+        const held = await Promise.all(
+          caps.map(async (c) => {
+            if (tenant.role === 'OWNER') return true;
+            const own = await this.grants.memberCell(tenant.businessId, userId, m, c);
+            if (own !== undefined) return own;
+            return this.grants.canTenant(tenant, m, c);
+          }),
+        );
+        return [m, caps.filter((_, i) => held[i])] as const;
+      }),
+    );
+    return { grants: Object.fromEntries(entries) as unknown as Grants };
+  }
 
   /**
    * Whether the member may view a card's list, in the role guard's order: an Owner always; then

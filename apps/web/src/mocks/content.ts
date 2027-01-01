@@ -12,6 +12,8 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import type { MockFirmRole } from './clients';
+import { mockPortalAccountType } from './portal-account-type';
+import { mockTabOn } from './portal-tabs';
 
 /**
  * Mock data for `api.content` and `api.myContent(slug)` (R12). The external links are the eight
@@ -248,13 +250,25 @@ export function createContentMock(options: { role?: MockFirmRole } = {}): Conten
 }
 
 /**
+ * Client Portal Review 3 R05: a spec's switch (sessionStorage 'firmivra-mock:portal-content' =
+ * 'empty') for a firm that has published no business resource yet.
+ */
+function noResources(): boolean {
+  try {
+    return sessionStorage.getItem('firmivra-mock:portal-content') === 'empty';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * An in-memory `api.myContent(slug)`. `accountType: 'INDIVIDUAL'` shows the business rule:
  * resources and links are 403 BUSINESS_ONLY, and a list without `kind` holds only tips.
  */
 export function createMyContentMock(
   options: { accountType?: 'INDIVIDUAL' | 'BUSINESS' } = {},
 ): MyContentClient {
-  const business = (options.accountType ?? 'BUSINESS') === 'BUSINESS';
+  const business = (options.accountType ?? mockPortalAccountType()) === 'BUSINESS';
   return {
     list: async (query = {}) => {
       await mockDelay();
@@ -262,9 +276,20 @@ export function createMyContentMock(
       if (!business && (q.kind === 'RESOURCE' || q.kind === 'EXTERNAL_LINK')) {
         throw fail(403, 'BUSINESS_ONLY', 'This area is for business clients');
       }
+      // CP-5a: with Business Documents & Resources off, its kinds are 403 MODULE_OFF and a whole
+      // list keeps tips only, as the API answers.
+      const tabOn = mockTabOn('BUSINESS_RESOURCES');
+      if (!tabOn && (q.kind === 'RESOURCE' || q.kind === 'EXTERNAL_LINK')) {
+        throw fail(
+          403,
+          'MODULE_OFF',
+          'Business Documents & Resources is turned off in this portal.',
+        );
+      }
       return copy(
         store()
-          .filter((c) => c.publishedAt !== null && (business || c.kind === 'TIP'))
+          .filter((c) => c.publishedAt !== null && ((business && tabOn) || c.kind === 'TIP'))
+          .filter((c) => c.kind !== 'RESOURCE' || !noResources())
           .filter(matches(q))
           .sort(byOrder)
           .map(({ publishedAt: _published, updatedAt: _updated, ...rest }) => rest),

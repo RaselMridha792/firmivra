@@ -28,13 +28,17 @@ import { loadEnv } from '../../src/config/env.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 import { firmWideVersion, publishFirmWideAgreement, signatureFor } from '../intake-signing.js';
 
+const COLORS = { main: '#14532d', accent: '#9d174d' };
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
 const outbox: NotifyMessage[] = [];
 const person = (key: string) => ({ id: randomUUID(), email: `r55is-${key}-${run}@r55.test` });
 const people = { ownerA: person('owner-a'), staffA: person('staff-a'), ownerB: person('owner-b') };
 const firms = {} as Record<'a' | 'b', { id: string; slug: string }>;
-const ids = {} as Record<'service' | 'shared' | 'draft' | 'fresh' | 'live', string>;
+const ids = {} as Record<
+  'service' | 'shared' | 'draft' | 'fresh' | 'live' | 'untitledDraft' | 'untitledLive',
+  string
+>;
 let app: INestApplication;
 let portalOrigin = '';
 let portalBase = '';
@@ -160,7 +164,11 @@ beforeAll(async () => {
         data: { businessId, kind: 'QUARTERLY_TAX', name: `Quarterly ${run}`, status: 'ACTIVE' },
       })
     ).id;
-    const template = async (status: 'PUBLISHED' | 'DRAFT', title: string) => {
+    const template = async (
+      status: 'PUBLISHED' | 'DRAFT',
+      title: string,
+      formSettings?: object,
+    ) => {
       const t = await tx.intakeTemplate.create({
         data: { businessId, serviceId: ids.service, createdByUserId: people.ownerA.id },
       });
@@ -171,16 +179,21 @@ beforeAll(async () => {
           templateId: t.id,
           version: 1,
           title,
-          definition: { ...FORM, title } as object,
+          definition: { ...FORM, title, ...(formSettings ? { formSettings } : {}) } as object,
           status,
           ...(status === 'PUBLISHED' ? { publishedAt: new Date() } : {}),
         },
       });
       return t.id;
     };
-    ids.shared = await template('PUBLISHED', 'Quarterly Check-In (shared)');
+    ids.shared = await template('PUBLISHED', 'Quarterly Check-In (shared)', {
+      colors: COLORS,
+    });
     ids.draft = await template('DRAFT', 'Quarterly Draft');
     ids.fresh = await template('DRAFT', 'Quarterly First Publish');
+    // R03: a form still named by the builder's placeholder, as a draft and as published earlier.
+    ids.untitledDraft = await template('DRAFT', 'Untitled Intake Form');
+    ids.untitledLive = await template('PUBLISHED', 'Untitled Intake Form');
   });
   await asOwner({ kind: 'business', businessId: firms.b.id }, (tx) =>
     tx.membership.create({
@@ -242,10 +255,13 @@ describe('Share & Publish (firm)', () => {
     expect(on).toMatchObject({ sharing: true, portalPublished: true });
     const url = on.link!.url;
     expect(url).toMatch(new RegExp(`^${portalBase}/${firms.a.slug}/start/[A-Za-z0-9_-]{43}$`));
-    // A website button that opens the link; never an iframe that another site can't show.
-    expect(on.link!.embedCode).toMatch(/^<a href="[^"]+" target="_blank" rel="noopener"/);
-    expect(on.link!.embedCode).toContain('>Quarterly Check-In (shared)</a>');
-    expect(on.link!.embedCode).not.toContain('iframe');
+    // The public intake route is embeddable; the separate button always opens a new tab.
+    expect(on.link!.embedCode).toMatch(/^<iframe id="firmivra-/);
+    expect(on.link!.embedCode).toContain(`src="${url}"`);
+    expect(on.link!.embedCode).toContain('Quarterly Check-In (shared)');
+    expect(on.link!.buttonCode).toMatch(/^<a href="[^"]+" target="_blank" rel="noopener"/);
+    expect(on.link!.buttonCode).toContain('>Quarterly Check-In (shared)</a>');
+    expect(on.link!.portalEntryUrl).toBe(`${portalBase}/${firms.a.slug}/sign-in`);
     expect(on.link!.state).toBe('LIVE');
     // Stable: the same link every time; only its hash is stored.
     expect(share(await firmCall('get', `/${ids.shared}/share`, people.ownerA)).link!.url).toBe(url);
@@ -299,6 +315,44 @@ describe('Share & Publish (firm)', () => {
   });
 });
 
+describe('R03: no "Untitled Intake Form" reaches a client', () => {
+  it('refuses to publish a form still named by the placeholder; nothing changes', async () => {
+    expectError(
+      await firmCall('post', `/${ids.untitledDraft}/publish`, people.ownerA),
+      409,
+      'FORM_UNTITLED',
+    );
+    const forms = await inFirmA((tx) =>
+      tx.intakeForm.findMany({
+        where: { templateId: ids.untitledDraft },
+        select: { status: true },
+      }),
+    );
+    expect(forms).toEqual([{ status: 'DRAFT' }]);
+  });
+
+  it('an older published one is not put in the portal or shared until it is renamed; off still works', async () => {
+    for (const body of [
+      { sharing: false, portalPublished: true },
+      { sharing: true, portalPublished: false },
+    ]) {
+      expectError(
+        await firmCall('put', `/${ids.untitledLive}/share`, people.ownerA, body),
+        409,
+        'FORM_UNTITLED',
+      );
+    }
+    expect(
+      share(
+        await firmCall('put', `/${ids.untitledLive}/share`, people.ownerA, {
+          sharing: false,
+          portalPublished: false,
+        }),
+      ),
+    ).toMatchObject({ sharing: false, portalPublished: false });
+  });
+});
+
 describe('the shared link (public)', () => {
   it('starts a Begin Online draft of exactly that form, as a Website Form lead', async () => {
     const on = share(await firmCall('get', `/${ids.shared}/share`, people.ownerA));
@@ -308,6 +362,9 @@ describe('the shared link (public)', () => {
     expect(form).toMatchObject({ form: 'QUARTERLY_TAX', title: 'Quarterly Check-In (shared)' });
     const draft = BeginDraft.parse(ok(await v.post(`/share/${token}/draft`, contact()), 201));
     expect(draft).toMatchObject({ form: 'QUARTERLY_TAX', title: 'Quarterly Check-In (shared)' });
+    // Intake guide A SH-02.1: the form's own colours, before and in the draft.
+    expect(form.definition.colors).toEqual(COLORS);
+    expect(draft.definition.colors).toEqual(COLORS);
     // It goes on as any draft of its kind, through the same cookie.
     expect(BeginDraft.parse(ok(await v.get('/quarterly-tax/draft'))).version).toBe(draft.version);
     IntakeAgreementBlock.parse(ok(await v.get('/quarterly-tax/draft/agreements')));
@@ -363,6 +420,35 @@ describe('the shared link (public)', () => {
       }),
     );
     BeginOnlineForm.parse(ok(await v.get(`/share/${token}`)));
+  });
+
+  it('P4-16: Make a New Link stops the old link at once and the new one works; Owner and Admin only, audited', async () => {
+    const before = share(await firmCall('get', `/${ids.shared}/share`, people.ownerA));
+    const old = tokenOf(before.link!.url);
+    const v = visitor(firms.a.slug);
+    BeginOnlineForm.parse(ok(await v.get(`/share/${old}`)));
+    expectError(
+      await firmCall('post', `/${ids.shared}/share/rotate`, people.staffA, {}),
+      403,
+      'FORBIDDEN',
+    );
+    const after = share(await firmCall('post', `/${ids.shared}/share/rotate`, people.ownerA, {}));
+    expect(after.sharing).toBe(true);
+    const fresh = tokenOf(after.link!.url);
+    expect(fresh).not.toBe(old);
+    expectError(await v.get(`/share/${old}`), 410, 'LINK_INVALID');
+    BeginOnlineForm.parse(ok(await v.get(`/share/${fresh}`)));
+    // The link reads back as the new one, and off and on again keeps the new one.
+    expect(share(await firmCall('get', `/${ids.shared}/share`, people.ownerA)).link!.url).toBe(
+      after.link!.url,
+    );
+    const rotated = await inFirmA((tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: ids.shared, action: 'intake_form.share_rotated' },
+        select: { metadata: true },
+      }),
+    );
+    expect(rotated.map((a) => a.metadata)).toEqual([{ version: 1 }]);
   });
 
   it('takes at most its hourly cap of starts', async () => {

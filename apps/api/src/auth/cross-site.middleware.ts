@@ -8,6 +8,8 @@ const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const JSON_TYPE = /^application\/json\s*(;|$)/i;
 /** Local sign-in (AUTH_MODE=local only) is called from all three sites. */
 const DEV_PATH = /^\/api\/v1\/dev(\/|$)/i;
+/** The website's own routes (plans, demo requests): public, with no session and no cookie. */
+const PUBLIC_PATH = /^\/api\/v1\/public(\/|$)/i;
 const SESSION_COOKIES = new Set<string>(
   Object.values(AUTH_COOKIES).flatMap((c) => [c.access, c.id, c.refresh]),
 );
@@ -17,16 +19,20 @@ const PORTAL_COOKIE = /^fv_portal_.+_(access|id|refresh|signup)$/;
 const BEGIN_ONLINE_COOKIE = /^fv_bo_/;
 /** A lead's secure intake link cookie (intake-link-cookies.ts): a form in progress, the same. */
 const INTAKE_LINK_COOKIE = /^fv_il_/;
+/** An invoice email's opened View or Pay link (pay-link-cookies.ts): it can start a payment. */
+const PAY_LINK_COOKIE = /^fv_pl_/;
 const isSessionCookie = (name: string) =>
   SESSION_COOKIES.has(name) ||
   PORTAL_COOKIE.test(name) ||
   BEGIN_ONLINE_COOKIE.test(name) ||
-  INTAKE_LINK_COOKIE.test(name);
+  INTAKE_LINK_COOKIE.test(name) ||
+  PAY_LINK_COOKIE.test(name);
 
 /**
  * The origins each site's pages run on, from config (ADMIN_BASE_URL, APP_BASE_URL,
  * PORTAL_BASE_URL: https:// and the configured site host). Never the Host header. Portal routes
- * (/api/v1/portal/...) are called only by the portal's pages.
+ * (/api/v1/portal/...) are called only by the portal's pages. The public website
+ * (WEBSITE_BASE_URL, when it is served) calls only /api/v1/public/... routes.
  */
 export function siteOrigins(
   env: Env,
@@ -59,6 +65,8 @@ function reject(res: Response, status: number, code: string, message: string): v
 export function crossSiteGuard(env: Env): RequestHandler {
   const origins = siteOrigins(env);
   const anySite = [...origins.admin, ...origins.firm];
+  const website = env.WEBSITE_BASE_URL ? [new URL(env.WEBSITE_BASE_URL).origin] : [];
+  const publicSites = [...origins.firm, ...website];
 
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!STATE_CHANGING.has(req.method)) return next();
@@ -76,7 +84,9 @@ export function crossSiteGuard(env: Env): RequestHandler {
       ? anySite
       : portalSlugOf(req)
         ? origins.portal
-        : origins[siteOf(req)];
+        : PUBLIC_PATH.test(req.path)
+          ? publicSites
+          : origins[siteOf(req)];
     const origin = req.get('origin');
     const fetchSite = req.get('sec-fetch-site');
     const cookies = (req.cookies ?? {}) as Record<string, unknown>;

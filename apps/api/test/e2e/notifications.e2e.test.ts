@@ -358,10 +358,13 @@ describe('Notifier: who gets an event', () => {
         to: people.primary1.email,
         businessId: ids.firmA,
         recipient: { userId: people.primary1.id },
+        // Clients Review 3 R01: the outbox row, so the provider's event finds this email.
+        deliveryId: expect.any(String),
         data: {
           name: people.primary1.name,
           invoiceNumber: 'R6-1',
-          link: `${process.env['PORTAL_BASE_URL']!.replace(/\/+$/, '')}/${ids.slugA}/invoices`,
+          // Client Portal Review 3 R02: the notice opens that invoice.
+          link: `${process.env['PORTAL_BASE_URL']!.replace(/\/+$/, '')}/${ids.slugA}/invoices/${ids.invoice1}`,
         },
       },
     ]);
@@ -644,9 +647,12 @@ describe('firm routes: the member’s own', () => {
       sms: false,
       locked: true,
       emailLocked: true,
+      smsLocked: false,
     });
     // Staff email is always on (Octavia's review of Oct 18): every row locked on.
     expect(before.items.every((i) => i.email && i.emailLocked && !i.sms)).toBe(true);
+    // CP-3d: announcements are for clients; the firm's staff have no such row.
+    expect(before.items.map((i) => i.category)).not.toContain('ANNOUNCEMENTS');
     const after = exact(
       NotificationPreferences,
       await firm('patch', '/notification-preferences', people.staff1, {
@@ -769,6 +775,7 @@ describe('portal routes: the client login’s own', () => {
       sms: false,
       locked: false,
       emailLocked: true,
+      smsLocked: false,
     });
     expect(
       exact(

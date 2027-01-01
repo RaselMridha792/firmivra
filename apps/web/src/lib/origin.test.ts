@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mergeListQuery, pageOf, readListQuery } from './list-query';
-import { originLabel, safeOrigin, withOrigin } from './origin';
+import { originLabel, safeOrigin, withOrigin, withSavedSeries } from './origin';
 
 describe('safeOrigin (SH1)', () => {
   it('keeps a path on this site with its query', () => {
@@ -63,6 +63,11 @@ describe('withOrigin', () => {
     expect(originLabel('/templates/0199c0f0-3e00-7000-8000-000000000001/edit')).toBe('Templates');
     // IP-F11: Templates or Reports opened from Invoices go back to its list, filters and all.
     expect(originLabel('/invoices?tab=OVERDUE&q=0098&page=2')).toBe('Invoices & Payments');
+    // Communications Review 3 R07: a communication opened from a list goes back to that list.
+    expect(originLabel('/communications?tab=sent&q=Fake&page=2')).toBe('Sent History');
+    expect(originLabel('/communications?tab=scheduled')).toBe('Scheduled');
+    expect(originLabel('/communications')).toBe('Communications');
+    expect(originLabel('/communications?tab=segments')).toBe('Communications');
   });
 });
 
@@ -86,5 +91,22 @@ describe('the list view in the address', () => {
     expect(pageOf('3')).toBe(3);
     expect(pageOf('0')).toBe(1);
     expect(pageOf('x', 10)).toBe(10);
+  });
+});
+
+describe('withSavedSeries (Bookkeeping Review 3, N05)', () => {
+  const id = '0199c0f0-0a10-7000-8000-000000000001';
+  it('names the saved series on the page Save returns to, keeping its query and hash', () => {
+    expect(withSavedSeries('/bookkeeping/clients/abc?tab=overview', id)).toBe(
+      `/bookkeeping/clients/abc?tab=overview&savedSeries=${id}`,
+    );
+    expect(withSavedSeries('/bookkeeping/clients/abc#tasks', id)).toBe(
+      `/bookkeeping/clients/abc?savedSeries=${id}#tasks`,
+    );
+  });
+  it('replaces a series named before', () => {
+    expect(withSavedSeries('/x?savedSeries=old&tab=overview', id)).toBe(
+      `/x?savedSeries=${id}&tab=overview`,
+    );
   });
 });

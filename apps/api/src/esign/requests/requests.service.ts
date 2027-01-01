@@ -7,14 +7,17 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { z } from 'zod';
 import {
   type CreateEsignRequestBody,
+  type DownloadLink,
   ESIGN_ERRORS,
   type EsignErrorCode,
   type EsignAccessRole,
   type EsignDocument,
+  type EsignDownloadFile,
   EsignField,
   type EsignPage,
   type EsignPutRecipientsBody,
@@ -34,6 +37,10 @@ import {
   ESIGN_STORE,
   type EsignStore,
 } from '../engine/engine.types.js';
+import {
+  COMPLETION_REPOSITORY,
+  type EsignCompletionRepository,
+} from '../completion/completion.repository.js';
 import { allowedActions, nextAction, signersOf } from './actions.js';
 import { type DirectoryClient, ESIGN_DIRECTORY, type EsignDirectory } from './esign-directory.js';
 import {
@@ -81,6 +88,29 @@ const iso = (d: Date | null) => d?.toISOString() ?? null;
 const entity = (id: string) => ({ type: 'esign_request', id });
 type PutRecipient = z.output<typeof EsignPutRecipientsBody>['recipients'][number];
 
+/** FS-002: the readable name of each draft key an EDITED event records. */
+export const EDIT_LABELS: Readonly<Record<string, string>> = {
+  title: 'title',
+  internalNote: 'internal note',
+  clientId: 'client',
+  engagementId: 'service',
+  routing: 'signing order',
+  expiryDays: 'expiry',
+  reminders: 'reminders',
+  expiryWarningDays: 'expiry warning',
+  emailSubject: 'email subject',
+  emailMessage: 'email message',
+  pagePlan: 'page order',
+  recipients: 'recipients',
+  fields: 'field layout',
+};
+
+/** An EDITED event's reason: "Changed: title, page order", never internal keys; null if none. */
+export function editReason(changed: readonly string[]): string | null {
+  const readable = [...new Set(changed.map((key) => EDIT_LABELS[key] ?? key))];
+  return readable.length > 0 ? `Changed: ${readable.join(', ')}` : null;
+}
+
 /**
  * Firm Sign requests (R13 step 6): status, drafts, page plan and recipients. Access: Owner and
  * Admin reach every request; Staff and Managers the ones they send and those of clients assigned
@@ -96,9 +126,13 @@ export class EsignRequestsService {
     @Inject(ESIGN_REPOSITORY) private readonly repo: EsignRepository,
     @Inject(ESIGN_DIRECTORY) private readonly directory: EsignDirectory,
     @Inject(BUSINESS_MODULES) private readonly modules: BusinessModules,
-    @Inject(ESIGN_STORE) private readonly store: Pick<EsignStore, 'remove'>,
+    @Inject(ESIGN_STORE)
+    private readonly store: Pick<EsignStore, 'remove' | 'presignDownload' | 'keyFor'>,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(CODE_HASHER) private readonly codes: Pick<CodeHasher, 'hash'>,
+    @Optional()
+    @Inject(COMPLETION_REPOSITORY)
+    private readonly completed?: Pick<EsignCompletionRepository, 'files'>,
   ) {}
 
   /** Never MODULE_OFF: off is `{ enabled: false, myEsignRole: null }`. */
@@ -141,6 +175,21 @@ export class EsignRequestsService {
       engagementId,
       source: body.source,
     });
+    // FS-002: every creation path starts its draft history at version 1.
+    const member = await this.directory.member(businessId, actor.userId);
+    await this.repo.appendEvents(businessId, record.id, [
+      {
+        id: randomUUID(),
+        type: 'CREATED',
+        createdAt: new Date(),
+        actorKind: 'STAFF',
+        actorName: member?.name ?? '',
+        recipient: null,
+        reason: null,
+        authMethod: null,
+        version: 1,
+      },
+    ]);
     return this.toDetail(businessId, record);
   }
 
@@ -181,6 +230,7 @@ export class EsignRequestsService {
       changed: Object.keys(patch),
       ...(clientChange && { fromClientId: record.clientId, toClientId: clientId }),
     });
+    await this.recordEdit(businessId, actor, id, Object.keys(patch));
     // From the written record: the caller may no longer reach it (a cleared client), yet the
     // change was made and is answered.
     return this.toDetail(businessId, written);
@@ -244,6 +294,7 @@ export class EsignRequestsService {
       pageCount: pages.length,
       fieldsRemoved: parts.fields.length - fields.length,
     });
+    await this.recordEdit(businessId, actor, id, ['pagePlan']);
     return this.answer(businessId, saved);
   }
 
@@ -323,7 +374,39 @@ export class EsignRequestsService {
       recipientIds: recipients.map((r) => r.id),
       fieldsRemoved: parts.fields.length - fields.length,
     });
+    await this.recordEdit(businessId, actor, id, ['recipients']);
     return this.answer(businessId, saved);
+  }
+
+  /**
+   * FS-002: record a material draft edit in the timeline, with actor, time and version. The
+   * version is the next number after CREATED (1) and earlier EDITED events; no schema change is
+   * needed. Called after the draft write succeeds, so a failed write leaves no history entry.
+   */
+  async recordEdit(
+    businessId: string,
+    actor: EsignActor,
+    id: string,
+    changed: string[],
+  ): Promise<void> {
+    const [events, member] = await Promise.all([
+      this.repo.events(businessId, id),
+      this.directory.member(businessId, actor.userId),
+    ]);
+    await this.repo.appendEvents(businessId, id, [
+      {
+        id: randomUUID(),
+        type: 'EDITED',
+        createdAt: new Date(),
+        actorKind: 'STAFF',
+        actorName: member?.name ?? '',
+        recipient: null,
+        // A readable line, never internal field keys (FS-002 live-check failure).
+        reason: editReason(changed),
+        authMethod: null,
+        version: events.length + 1,
+      },
+    ]);
   }
 
   /** The answer to a write: the request as written, with no view audit and no access check. */
@@ -520,11 +603,52 @@ export class EsignRequestsService {
       voidReason: r.voidReason,
       voidedBy: r.voidedByUserId ? { userId: r.voidedByUserId, name: voider?.name ?? '' } : null,
       originalSha256: r.originalSha256,
-      finalSha256: null,
-      certificateSha256: null,
-      finalDocumentId: null,
-      certificateDocumentId: null,
+      // The columns are stored by completion (FS-live fix); the mocks used to hide this.
+      finalSha256: r.finalSha256,
+      certificateSha256: r.certificateSha256,
+      finalDocumentId: r.finalDocumentId,
+      certificateDocumentId: r.certificateDocumentId,
     };
+  }
+
+  async download(
+    businessId: string,
+    actor: EsignActor,
+    id: string,
+    file: EsignDownloadFile,
+  ): Promise<DownloadLink> {
+    const { record: q } = await this.reach(businessId, actor, id, 'read');
+    if (file === 'original') {
+      if (!q.sentAt || !q.originalSha256) throw esignRefusal('INVALID_STATE');
+      const key = this.store.keyFor(businessId, id, `packet-${q.originalSha256}.pdf`);
+      const url = await this.store.presignDownload(businessId, {
+        key,
+        fileName: `${q.title}.pdf`,
+        contentType: 'application/pdf',
+      });
+      await this.audit.log(
+        'esign.downloaded',
+        { type: 'esign_request', id },
+        { userId: actor.userId, file },
+      );
+      return { url, expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString() };
+    }
+    if (q.status !== 'COMPLETED') throw esignRefusal('INVALID_STATE');
+    const files = await this.completed?.files(businessId, id);
+    if (!files) throw esignRefusal('INVALID_STATE');
+    const target = files[file];
+    if (!target) throw notFound();
+    const url = await this.store.presignDownload(businessId, {
+      key: target.key,
+      fileName: target.fileName,
+      contentType: 'application/pdf',
+    });
+    await this.audit.log(
+      'esign.downloaded',
+      { type: 'esign_request', id },
+      { userId: actor.userId, file },
+    );
+    return { url, expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString() };
   }
 }
 

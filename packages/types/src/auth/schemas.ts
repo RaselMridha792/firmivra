@@ -216,6 +216,11 @@ export const AuthErrorCode = z.enum([
   'ACCOUNT_EXISTS',
   /** 410: the activation link is older than 7 days. Ask for a new invite. */
   'INVITE_EXPIRED',
+  /**
+   * 403: Client Portal Review 3 R15: the portal login is turned off (the client's own Cancel or
+   * the firm's Deactivate Portal). Only after the password was right; the firm turns it back on.
+   */
+  'PORTAL_TURNED_OFF',
 ]);
 export type AuthErrorCode = z.infer<typeof AuthErrorCode>;
 

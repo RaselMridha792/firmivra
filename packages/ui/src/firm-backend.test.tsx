@@ -268,6 +268,32 @@ describe('PermissionMatrix', () => {
       'delete',
     ]);
   });
+  // Intake Forms Review 3 (R2-24c): the firm's grids (Users & Roles, a role, one member) give
+  // every capability View as its one prerequisite (role-parts NEEDS_VIEW). A box changes its own
+  // module only; View is the one box turned on with it; View off clears that module.
+  it('changes one module only, turning on View alone with Manage', () => {
+    const caps = ['VIEW', 'CREATE', 'EDIT', 'DELETE', 'APPROVE', 'MANAGE', 'EXPORT'];
+    const rules = {
+      columns: caps.map((id) => ({ id, label: id })),
+      requires: Object.fromEntries(caps.filter((c) => c !== 'VIEW').map((c) => [c, 'VIEW'])),
+    };
+    const grid = { INTAKE_FORMS: ['VIEW', 'CREATE'], CLIENTS: ['VIEW', 'EDIT'], SETTINGS: [] };
+    const manage = toggleCell(grid, 'INTAKE_FORMS', 'MANAGE', true, rules);
+    expect([...(manage.INTAKE_FORMS ?? [])].sort()).toEqual(['CREATE', 'MANAGE', 'VIEW']);
+    expect({ ...manage, INTAKE_FORMS: [] }).toEqual({ ...grid, INTAKE_FORMS: [] });
+    for (const c of caps.filter((cap) => cap !== 'VIEW')) {
+      const one = toggleCell({}, 'PAYROLL', c, true, rules);
+      expect(Object.keys(one)).toEqual(['PAYROLL']);
+      expect([...(one.PAYROLL ?? [])].sort()).toEqual([c, 'VIEW'].sort());
+    }
+    // Manage off keeps the rest; View off clears the module, and only it.
+    expect(
+      [...(toggleCell(manage, 'INTAKE_FORMS', 'MANAGE', false, rules).INTAKE_FORMS ?? [])].sort(),
+    ).toEqual(['CREATE', 'VIEW']);
+    const noView = toggleCell(manage, 'INTAKE_FORMS', 'VIEW', false, rules);
+    expect(noView.INTAKE_FORMS).toEqual([]);
+    expect(noView.CLIENTS).toEqual(grid.CLIENTS);
+  });
   it('renders a labelled checkbox per cell and ticks Full Access when every cell is on', () => {
     const out = html(
       <PermissionMatrix

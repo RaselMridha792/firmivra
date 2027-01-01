@@ -99,9 +99,10 @@ async function expectFrames(page: Page) {
   await expect(
     page.getByRole('listitem').filter({ has: page.getByText('Review Lead Information') }),
   ).toContainText('completed');
-  await expect(page.getByTestId('convert-lead-details-step-column')).toHaveClass(
-    /border-info-soft/,
-  );
+  // The step's two cards carry the highlight (#689), not the column around them.
+  for (const id of ['convert-lead-client-fields', 'convert-lead-staff-assignment']) {
+    await expect(page.getByTestId(id)).toHaveClass(/border-info-soft/);
+  }
 }
 
 async function captureStepTwo(page: Page, filename: string) {

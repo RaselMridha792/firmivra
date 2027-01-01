@@ -1,10 +1,19 @@
-import { type ApiRequest, parseInput, toQuery } from '../client.js';
+import {
+  type ApiBinaryDownload,
+  type ApiBinaryFile,
+  type ApiRequest,
+  parseInput,
+  toQuery,
+} from '../client.js';
+import { UploadPutTicket } from '../documents/schemas.js';
 import { OkResponse } from '../schemas.js';
 import {
   AddPlanStrategyRequest,
   AttachPlanDocumentRequest,
   CalculateSavingsRequest,
   CalculatorResult,
+  ConfirmPlanPictureUploadRequest,
+  CreatePlanPictureUploadRequest,
   CreatePlanningStrategyRequest,
   CreateTaxOpportunityRequest,
   CreateTaxPlanRequest,
@@ -12,6 +21,12 @@ import {
   OpportunityActionRequest,
   PlanInputCatalog,
   PlanDocumentId,
+  type PlanPdfMode,
+  PlanWordDocument,
+  PlanLayoutView,
+  PlanPictureFile,
+  PlanPictureId,
+  PlanPdfQuery,
   PlanStrategyId,
   PlanVersionDetail,
   PlanVersionList,
@@ -31,23 +46,28 @@ import {
   RunScreeningRequest,
   RunScreeningResult,
   SavePlanInputsRequest,
+  SavePlanLayoutRequest,
   SaveScenarioRequest,
   SendPlanRequest,
   SendPlanningResourceRequest,
   SetPlanStatusRequest,
+  SharePlanDocumentRequest,
   TaxOpportunitiesQuery,
   TaxOpportunityDetail,
   TaxOpportunityEventList,
   TaxOpportunityId,
   TaxOpportunityPage,
+  TaxPlanClientView,
   TaxPlanDetail,
   TaxPlanEventList,
   UpdatePlanningResourceRequest,
+  CreatePlanningResourceRequest,
   PlanningResource,
   UpdateTaxOpportunityRequest,
   TaxPlanId,
   PlanReasonRequest,
   PlanReviewRequest,
+  StaffApprovePlanRequest,
   RecordPlanApprovalRequest,
   CreatePlanRequestRequest,
   UpdatePlanRequestRequest,
@@ -81,7 +101,7 @@ const post = (body?: unknown) => ({ method: 'POST', ...(body === undefined ? {} 
  * is ever sent. Upload a plan document with the documents module for the plan's client, then link
  * it with `attachDocument()`.
  */
-export function createTaxPlanningClient(request: ApiRequest) {
+export function createTaxPlanningClient(request: ApiRequest, binary: ApiBinaryDownload) {
   return {
     // ----- Overview and clients -----
     overview: async (): Promise<TaxPlanningOverview> =>
@@ -149,6 +169,19 @@ export function createTaxPlanningClient(request: ApiRequest) {
       request(TaxPlanDetail, `${plan(id)}/documents/${parseInput(PlanDocumentId, documentId)}`, {
         method: 'DELETE',
       }),
+    /** Review 3 R04: share a plan file with the client, or stop sharing it. */
+    shareDocument: async (
+      id: string,
+      documentId: string,
+      body: SharePlanDocumentRequest,
+    ): Promise<TaxPlanDetail> =>
+      request(TaxPlanDetail, `${plan(id)}/documents/${parseInput(PlanDocumentId, documentId)}`, {
+        method: 'PATCH',
+        body: parseInput(SharePlanDocumentRequest, body),
+      }),
+    /** Review 3 R04: the Client Plan, exactly what the client is given. */
+    clientView: async (id: string): Promise<TaxPlanClientView> =>
+      request(TaxPlanClientView, `${plan(id)}/client-view`),
     /** 409 INVALID_STATUS. */
     setStatus: async (id: string, body: SetPlanStatusRequest): Promise<TaxPlanDetail> =>
       request(TaxPlanDetail, `${plan(id)}/status`, post(parseInput(SetPlanStatusRequest, body))),
@@ -167,6 +200,12 @@ export function createTaxPlanningClient(request: ApiRequest) {
     /** Review 2 workflow: Send for Internal Review. */
     reviewPlan: async (id: string, body: PlanReviewRequest): Promise<TaxPlanDetail> =>
       request(TaxPlanDetail, `${plan(id)}/review`, post(parseInput(PlanReviewRequest, body))),
+    staffApprovePlan: async (id: string, body: StaffApprovePlanRequest): Promise<TaxPlanDetail> =>
+      request(
+        TaxPlanDetail,
+        `${plan(id)}/staff-approvals`,
+        post(parseInput(StaffApprovePlanRequest, body)),
+      ),
     recordApproval: async (id: string, body: RecordPlanApprovalRequest): Promise<TaxPlanDetail> =>
       request(
         TaxPlanDetail,
@@ -201,6 +240,76 @@ export function createTaxPlanningClient(request: ApiRequest) {
       (await request(PlanVersionList, `${plan(id)}/versions`)).items,
     version: async (id: string, version: number): Promise<PlanVersionDetail> =>
       request(PlanVersionDetail, `${plan(id)}/versions/${parseInput(PlanVersionNumber, version)}`),
+    /**
+     * Review 3 (R01): the plan as a PDF (its bytes and file name). `version` is a kept version,
+     * drawn as it was kept; without one it is the plan as it is now, marked Draft until its
+     * content is finalized. `mode` 'download' is audited as a download. Nothing is sent.
+     */
+    planPdf: async (
+      id: string,
+      version?: number,
+      mode: PlanPdfMode = 'preview',
+    ): Promise<ApiBinaryFile> =>
+      binary(
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/pdf${toQuery(parseInput(PlanPdfQuery, { mode }))}`,
+        'tax-plan.pdf',
+      ),
+    /**
+     * Review 3 (R02): the plan's client-facing sections for its Word-style document view: the
+     * plan as it is now (its newest kept version while frozen), or one kept version.
+     */
+    planDocument: async (id: string, version?: number): Promise<PlanWordDocument> =>
+      request(
+        PlanWordDocument,
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/document`,
+      ),
+    /**
+     * Review 3 (R02): the plan as an editable Word file (.docx) with its saved layout (a kept
+     * version with the layout frozen with it). Audited as a download; nothing is sent.
+     */
+    planDocx: async (id: string, version?: number): Promise<ApiBinaryFile> =>
+      binary(
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/docx`,
+        'tax-plan.docx',
+      ),
+    /**
+     * Review 3 (R02): the document's layout, the same for every staff member: the working copy,
+     * or the one frozen with a kept version.
+     */
+    planLayout: async (id: string, version?: number): Promise<PlanLayoutView> =>
+      request(
+        PlanLayoutView,
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/layout`,
+      ),
+    /** Review 3 (R02): saves the working copy (409 SAVE_CONFLICT after someone else's save). */
+    savePlanLayout: async (id: string, body: SavePlanLayoutRequest): Promise<PlanLayoutView> =>
+      request(PlanLayoutView, `${plan(id)}/layout`, {
+        method: 'PUT',
+        body: parseInput(SavePlanLayoutRequest, body),
+      }),
+    /** Review 3 (R02): step 1 of adding a picture (PNG or JPEG, at most 5 MB). */
+    createPlanPictureUpload: async (
+      id: string,
+      body: CreatePlanPictureUploadRequest,
+    ): Promise<UploadPutTicket> =>
+      request(
+        UploadPutTicket,
+        `${plan(id)}/layout/pictures/upload`,
+        post(parseInput(CreatePlanPictureUploadRequest, body)),
+      ),
+    /** Review 3 (R02): step 3, the stored picture checked: place it, then save the layout. */
+    confirmPlanPictureUpload: async (
+      id: string,
+      body: ConfirmPlanPictureUploadRequest,
+    ): Promise<PlanPictureFile> =>
+      request(
+        PlanPictureFile,
+        `${plan(id)}/layout/pictures`,
+        post(parseInput(ConfirmPlanPictureUploadRequest, body)),
+      ),
+    /** Review 3 (R02): a picture of one of the plan's saved layouts, to show it. */
+    planPicture: async (id: string, pictureId: string): Promise<ApiBinaryFile> =>
+      binary(`${plan(id)}/layout/pictures/${parseInput(PlanPictureId, pictureId)}`, 'picture'),
 
     // ----- Strategy library -----
     strategies: async (query: PlanningStrategiesQuery = {}): Promise<PlanningStrategyPage> =>
@@ -317,6 +426,13 @@ export function createTaxPlanningClient(request: ApiRequest) {
         method: 'PUT',
         body: parseInput(UpdatePlanningResourceRequest, body),
       }),
+    /** Tax Planning resources (audit, Nov 20): the firm's own (Add Resource, Create Checklist). */
+    createResource: async (body: CreatePlanningResourceRequest): Promise<PlanningResource> =>
+      request(
+        PlanningResource,
+        `${BASE}/resources`,
+        post(parseInput(CreatePlanningResourceRequest, body)),
+      ),
     resources: async (query: PlanningResourcesQuery = {}): Promise<PlanningResourceList['items']> =>
       (
         await request(

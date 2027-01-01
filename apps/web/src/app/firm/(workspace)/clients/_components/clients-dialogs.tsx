@@ -3,13 +3,15 @@
 import {
   type BulkClientsRequest,
   type ClientAccountType,
+  type ClientExportLink,
   type ClientStatus,
   type CreateClientRequest,
   type ExportClientsRequest,
-  type MemberRef,
   type DuplicatePhoneDetails,
+  ApiRequestError,
   NewClientForm,
   US_STATES,
+  zipStateWarning,
 } from '@firmivra/types';
 import { Button, Input, Modal, Select } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
@@ -18,10 +20,12 @@ import { type FormEvent, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { ArchiveBillingNote } from './archive-billing-note';
 import { ACCOUNT_TYPES, CLIENT_ERRORS, CLIENTS, clientKey } from './client-parts';
 import { DuplicatePhoneDialog, duplicateOf } from './duplicate-phone';
-import { zipStateWarning } from './zip-state';
+import { useZipCity, ZipCityNotice } from './zip-city';
 import { bulkSummary, STAGE_ORDER, STAGES } from './list-parts';
+import { type Assignee, workloadWarning } from './workload';
 
 type Field =
   | 'accountType'
@@ -36,7 +40,12 @@ type Field =
   | 'rpName'
   | 'rpEmail'
   | 'rpPhone'
-  | 'assignedUserId';
+  | 'assignedUserId'
+  | 'fiscalYearEndMonth'
+  | 'priorYearTaxLiability'
+  | 'priorYearTaxYear'
+  | 'priorYearTaxLiabilitySource'
+  | 'priorYearTaxLiabilityAsOf';
 const EMPTY_FORM: Record<Field, string> = {
   accountType: 'INDIVIDUAL',
   displayName: '',
@@ -51,11 +60,36 @@ const EMPTY_FORM: Record<Field, string> = {
   rpEmail: '',
   rpPhone: '',
   assignedUserId: '',
+  fiscalYearEndMonth: '',
+  priorYearTaxLiability: '',
+  priorYearTaxYear: '',
+  priorYearTaxLiabilitySource: '',
+  priorYearTaxLiabilityAsOf: '',
 };
 const STATE_OPTIONS = [
   { value: '', label: 'Choose a state' },
   ...Object.entries(US_STATES).map(([value, label]) => ({ value, label })),
 ];
+
+/** Each issue on its form field (the first per field): a Business Name is the name field. */
+function fieldErrors(
+  issues: readonly { path: readonly PropertyKey[]; message: string }[],
+): Partial<Record<Field, string>> {
+  const found: Partial<Record<Field, string>> = {};
+  for (const issue of issues) {
+    const last = String(issue.path.at(-1) ?? 'displayName');
+    // The Business Name is the name typed in the name field; the responsible party's own.
+    const name = (
+      issue.path.includes('responsibleParty')
+        ? `rp${last.charAt(0).toUpperCase()}${last.slice(1)}`
+        : last === 'businessName'
+          ? 'displayName'
+          : last
+    ) as Field;
+    found[name] ??= issue.message;
+  }
+  return found;
+}
 
 /**
  * "Add New Client", the shared new-client form (the Clients list and the dashboard's + New and
@@ -68,13 +102,23 @@ export function AddClientDialog({
   manager,
   members,
   onClose,
+  accountType,
+  onCreated,
 }: {
   manager: boolean;
-  members: MemberRef[];
+  /** With their workload (the Clients list) for SM08's warning; plain refs elsewhere. */
+  members: Assignee[];
   onClose: () => void;
+  /** The type the form starts with (Business Advisory A-X06); Personal when left out. */
+  accountType?: ClientAccountType;
+  /** Business Advisory A-X06: what happens once it is created, in place of opening its record. */
+  onCreated?: (client: { id: string; displayName: string }) => void;
 }) {
   const router = useRouter();
-  const [values, setValues] = useState(EMPTY_FORM);
+  const start = accountType ? { ...EMPTY_FORM, accountType } : EMPTY_FORM;
+  const [values, setValues] = useState(start);
+  const created = (client: { id: string; displayName: string }) =>
+    onCreated ? onCreated(client) : router.push(`/clients/${client.id}`);
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   // Clients Review 2: a phone another client has asks first (Possible duplicate client).
   const [duplicate, setDuplicate] = useState<{
@@ -85,8 +129,14 @@ export function AddClientDialog({
     invalidate: CLIENTS,
   });
   const business = values.accountType === 'BUSINESS';
-  // Clients Review 2 (G10): a ZIP that doesn't match the state warns, never blocks.
-  const zipWarning = zipStateWarning(values.postalCode, values.state);
+  // Clients Review 3 R03: a ZIP of another state, or one no US ZIP has, is said while typing and
+  // refused on Add Client (NewClientForm) and on the server.
+  const zipWarning = errors.postalCode
+    ? undefined
+    : zipStateWarning(values.postalCode, values.state);
+  // R03 (city, Dec 26): a city other than the ZIP's listed place asks to Use it or Keep the typed one.
+  const zipCity = useZipCity(values.postalCode, values.state, values.city);
+  const cityAsked = Boolean(zipCity.warning) && !zipCity.confirmed;
   const field = (name: Field) => ({
     value: values[name],
     error: errors[name],
@@ -96,7 +146,7 @@ export function AddClientDialog({
   // Clients Review 2 (C2-029): closing a filled form asks first, as Edit does (E6): Cancel,
   // Escape and the X all come here; Keep Editing keeps every value.
   const [leaving, setLeaving] = useState(false);
-  const dirty = (Object.keys(EMPTY_FORM) as Field[]).some((k) => values[k] !== EMPTY_FORM[k]);
+  const dirty = (Object.keys(start) as Field[]).some((k) => values[k] !== start[k]);
   const close = () => (dirty ? setLeaving(true) : onClose());
 
   const submit = (event: FormEvent) => {
@@ -129,33 +179,38 @@ export function AddClientDialog({
           city: values.city,
           state: values.state,
           postalCode: values.postalCode,
+          ...(zipCity.confirmed ? { confirmCity: true as const } : {}),
         },
+        ...(values.fiscalYearEndMonth
+          ? { fiscalYearEndMonth: Number(values.fiscalYearEndMonth) }
+          : {}),
+        ...(values.priorYearTaxLiability
+          ? { priorYearTaxLiabilityCents: Math.round(Number(values.priorYearTaxLiability) * 100) }
+          : {}),
+        ...(values.priorYearTaxYear ? { priorYearTaxYear: Number(values.priorYearTaxYear) } : {}),
+        ...(values.priorYearTaxLiabilitySource.trim()
+          ? { priorYearTaxLiabilitySource: values.priorYearTaxLiabilitySource.trim() }
+          : {}),
+        ...(values.priorYearTaxLiabilityAsOf.trim()
+          ? { priorYearTaxLiabilityAsOf: values.priorYearTaxLiabilityAsOf.trim() }
+          : {}),
       },
     };
     const check = NewClientForm.safeParse(body);
     if (!check.success) {
-      const found: Partial<Record<Field, string>> = {};
-      for (const issue of check.error.issues) {
-        const last = String(issue.path.at(-1) ?? 'displayName');
-        // The Business Name is the name typed in the name field; the responsible party's own.
-        const name = (
-          issue.path.includes('responsibleParty')
-            ? `rp${last.charAt(0).toUpperCase()}${last.slice(1)}`
-            : last === 'businessName'
-              ? 'displayName'
-              : last
-        ) as Field;
-        found[name] ??= issue.message;
-      }
-      setErrors(found);
+      setErrors(fieldErrors(check.error.issues));
       return;
     }
     setErrors({});
     create.mutate(body, {
-      onSuccess: (client) => router.push(`/clients/${client.id}`),
+      onSuccess: created,
       onError: (error) => {
         const details = duplicateOf(error);
         if (details) setDuplicate({ details, body });
+        // R03: the server's own check (say the ZIP code list didn't load here) names the field.
+        else if (error instanceof ApiRequestError && error.details?.length) {
+          setErrors(fieldErrors(error.details.map((d) => ({ ...d, path: d.path.split('.') }))));
+        }
       },
     });
   };
@@ -201,7 +256,14 @@ export function AddClientDialog({
           </legend>
           <Input label="Street address *" autoComplete="off" required {...field('line1')} />
           <Input label="Apt, suite or unit" autoComplete="off" {...field('line2')} />
-          <Input label="City *" autoComplete="off" required {...field('city')} />
+          <Input
+            label="City *"
+            autoComplete="off"
+            required
+            {...field('city')}
+            // R03: the notice below asks about the city; one message, not two.
+            error={cityAsked ? undefined : errors.city}
+          />
           <Select label="State *" required options={STATE_OPTIONS} {...field('state')} />
           <Input
             label="ZIP code *"
@@ -214,11 +276,62 @@ export function AddClientDialog({
             <p
               role="status"
               data-testid="zip-warning"
-              className="text-sm text-warning sm:col-span-2"
+              className="text-sm text-danger sm:col-span-2"
             >
               {zipWarning}
             </p>
           ) : null}
+          <ZipCityNotice
+            check={zipCity}
+            city={values.city}
+            onUse={(listed) => {
+              setValues((was) => ({ ...was, city: listed }));
+              setErrors((was) => ({ ...was, city: undefined }));
+            }}
+            onKeep={() => setErrors((was) => ({ ...was, city: undefined }))}
+          />
+        </fieldset>
+        <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="tax-compliance-fields">
+          <legend className="mb-2 text-sm font-semibold text-heading">Tax &amp; Compliance</legend>
+          <Select
+            label="Fiscal year end"
+            {...field('fiscalYearEndMonth')}
+            options={[
+              { value: '', label: 'Not set (unknown)' },
+              { value: '12', label: 'December 31 (Calendar Year)' },
+              { value: '1', label: 'January 31' },
+              { value: '2', label: 'February 28/29' },
+              { value: '3', label: 'March 31' },
+              { value: '4', label: 'April 30' },
+              { value: '5', label: 'May 31' },
+              { value: '6', label: 'June 30' },
+              { value: '7', label: 'July 31' },
+              { value: '8', label: 'August 31' },
+              { value: '9', label: 'September 30' },
+              { value: '10', label: 'October 31' },
+              { value: '11', label: 'November 30' },
+            ]}
+          />
+          <Input
+            label="Prior year tax liability ($)"
+            type="number"
+            min="0"
+            step="1"
+            placeholder="e.g. 5000"
+            {...field('priorYearTaxLiability')}
+          />
+          <Input
+            label="Tax year"
+            type="number"
+            placeholder={String(new Date().getFullYear() - 1)}
+            {...field('priorYearTaxYear')}
+          />
+          <Input
+            label="Liability source"
+            placeholder="e.g. Form 1120-S line 22c"
+            {...field('priorYearTaxLiabilitySource')}
+          />
+          <Input label="As-of date" type="date" {...field('priorYearTaxLiabilityAsOf')} />
         </fieldset>
         {business ? (
           <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="responsible-party">
@@ -256,6 +369,14 @@ export function AddClientDialog({
             ]}
           />
         ) : null}
+        {manager ? (
+          <WorkloadWarning
+            warning={workloadWarning(
+              members.find((m) => m.userId === values.assignedUserId),
+              1,
+            )}
+          />
+        ) : null}
         {duplicate ? (
           <DuplicatePhoneDialog
             details={duplicate.details}
@@ -265,7 +386,7 @@ export function AddClientDialog({
             onConfirm={() =>
               create.mutate(
                 { ...duplicate.body, allowDuplicatePhone: true },
-                { onSuccess: (client) => router.push(`/clients/${client.id}`) },
+                { onSuccess: created },
               )
             }
           />
@@ -323,6 +444,46 @@ const TITLES: Record<BulkKind, { title: string; button: string; verb: string }> 
 /** The value of the "nobody" choice, which sends `assignedUserId: null`. */
 const NOBODY = 'none';
 
+/** A chosen client, with what the preview needs (Clients Review 3 R18). */
+export interface BulkClient {
+  id: string;
+  displayName: string;
+  assignedUserId?: string | null;
+  archived?: boolean;
+  status?: ClientStatus;
+}
+type Outcome = 'change' | 'same' | 'skip' | 'unknown';
+const OUTCOME_NOTE: Record<Outcome, string> = {
+  change: '',
+  same: 'already so',
+  skip: 'archived, skipped',
+  unknown: '',
+};
+
+/**
+ * R18: what the request will do to each client, as the API decides it: an archived client is
+ * skipped by Assign, Add Tag and Change Status; one already so is left unchanged. Add Tag can't
+ * tell from the list who has the tag, so the result counts those.
+ */
+export function bulkOutcome(
+  kind: BulkKind,
+  c: BulkClient,
+  choice: { assignee: string | null | undefined; status: ClientStatus | '' },
+): Outcome {
+  if (kind === 'ARCHIVE') return c.archived ? 'same' : 'change';
+  if (kind === 'RESTORE') return c.archived === false ? 'same' : 'change';
+  if (c.archived) return 'skip';
+  if (kind === 'ASSIGN') {
+    if (choice.assignee === undefined) return 'unknown';
+    return (c.assignedUserId ?? null) === choice.assignee ? 'same' : 'change';
+  }
+  if (kind === 'STAGE') {
+    if (!choice.status || !c.status) return 'unknown';
+    return c.status === choice.status ? 'same' : 'change';
+  }
+  return 'unknown';
+}
+
 /**
  * Bulk Actions and the row menu (Owner and Admin): assign, archive or restore the chosen clients,
  * and (Octavia's E2 additions) add a tag or change their status, Inactive included
@@ -339,8 +500,8 @@ export function BulkDialog({
   onDone,
 }: {
   kind: BulkKind;
-  clients: { id: string; displayName: string }[];
-  members: MemberRef[];
+  clients: BulkClient[];
+  members: Assignee[];
   /** Mark Inactive: Change Status with Inactive chosen. */
   initialStatus?: ClientStatus | '';
   onClose: () => void;
@@ -358,6 +519,20 @@ export function BulkDialog({
   const clientIds = clients.map((c) => c.id);
   const names = new Map(clients.map((c) => [c.id, c.displayName]));
   const count = `${clients.length} selected ${clients.length === 1 ? 'client' : 'clients'}`;
+  const outcomes = clients.map((c) =>
+    bulkOutcome(kind, c, {
+      assignee: assignee === NOBODY ? null : assignee || undefined,
+      status,
+    }),
+  );
+  const tally = (o: Outcome) => outcomes.filter((x) => x === o).length;
+  const preview = [
+    tally('change') ? `${tally('change')} will change` : '',
+    tally('same') ? `${tally('same')} already so` : '',
+    tally('skip') ? `${tally('skip')} archived, skipped` : '',
+  ].filter(Boolean);
+  // Nothing to send when every client is already so or skipped.
+  const nothing = outcomes.every((o) => o === 'same' || o === 'skip');
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -387,16 +562,25 @@ export function BulkDialog({
     <Modal open title={title} subtitle={count} onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-4">
         {kind === 'ASSIGN' ? (
-          <Select
-            label="Assign to"
-            value={assignee}
-            onChange={(event) => setAssignee(event.target.value)}
-            options={[
-              { value: '', label: 'Choose a staff member' },
-              ...members.map((m) => ({ value: m.userId, label: m.name })),
-              { value: NOBODY, label: 'Nobody (unassign)' },
-            ]}
-          />
+          <>
+            <Select
+              label="Assign to"
+              value={assignee}
+              onChange={(event) => setAssignee(event.target.value)}
+              options={[
+                { value: '', label: 'Choose a staff member' },
+                ...members.map((m) => ({ value: m.userId, label: m.name })),
+                { value: NOBODY, label: 'Nobody (unassign)' },
+              ]}
+            />
+            <WorkloadWarning
+              warning={workloadWarning(
+                members.find((m) => m.userId === assignee),
+                // Only the clients not already theirs are new to them.
+                clients.filter((c) => c.assignedUserId !== assignee).length,
+              )}
+            />
+          </>
         ) : kind === 'TAG' ? (
           <>
             <Select
@@ -430,18 +614,30 @@ export function BulkDialog({
             </p>
           </>
         ) : (
-          <p className="text-sm text-text">
-            {kind === 'ARCHIVE'
-              ? 'Archived clients leave the list and keep their history. You can restore them later.'
-              : 'Restored clients come back to the list as they were.'}
-          </p>
+          <>
+            <p className="text-sm text-text">
+              {kind === 'ARCHIVE'
+                ? 'Archived clients leave the list and keep their history. You can restore them later.'
+                : 'Restored clients come back to the list as they were. Recurring invoices paused when they were archived stay paused until someone resumes them.'}
+            </p>
+            {kind === 'ARCHIVE' ? <ArchiveBillingNote clientIds={clientIds} /> : null}
+          </>
         )}
+        {preview.length ? (
+          <p className="text-sm font-medium text-text" data-testid="bulk-preview">
+            {preview.join(' · ')}
+          </p>
+        ) : null}
         <ul className="max-h-40 overflow-y-auto text-sm text-muted">
-          {clients.map((c) => (
-            <li key={c.id} className="truncate">
-              {c.displayName}
-            </li>
-          ))}
+          {clients.map((c, i) => {
+            const note = OUTCOME_NOTE[outcomes[i] ?? 'unknown'];
+            return (
+              <li key={c.id} className="truncate">
+                {c.displayName}
+                {note ? <span className="text-xs"> ({note})</span> : null}
+              </li>
+            );
+          })}
         </ul>
         {bulk.error ? (
           <p role="alert" className="text-sm text-danger">
@@ -456,6 +652,7 @@ export function BulkDialog({
             type="submit"
             disabled={
               bulk.isPending ||
+              nothing ||
               (kind === 'ASSIGN' && !assignee) ||
               (kind === 'TAG' && !tagId) ||
               (kind === 'STAGE' && !status)
@@ -494,8 +691,14 @@ export function ExportDialog({
   onDone: (text: string) => void;
 }) {
   const exporting = useApiMutation((body: ExportClientsRequest) => api.clients.exportList(body));
+  // Clients Review 3 R15: a new tab opened after the wait is stopped by the popup blocker, and
+  // nothing said so. The file is offered here as a download link instead, and the list says
+  // "Exported" only once it is taken.
+  const [link, setLink] = useState<ClientExportLink | null>(null);
   const count = Math.min(total, 5000);
   const noun = count === 1 ? 'client' : 'clients';
+  const done = (l: ClientExportLink) =>
+    onDone(`Exported ${l.rowCount} ${l.rowCount === 1 ? 'client' : 'clients'}.`);
   return (
     <Modal
       open
@@ -507,21 +710,24 @@ export function ExportDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={count === 0 || exporting.isPending}
-            onClick={() =>
-              exporting.mutate(query, {
-                onSuccess: (link) => {
-                  window.open(link.url, '_blank', 'noopener');
-                  onDone(
-                    `Exported ${link.rowCount} ${link.rowCount === 1 ? 'client' : 'clients'}.`,
-                  );
-                },
-              })
-            }
-          >
-            {exporting.isPending ? 'Exporting…' : `Export ${count} ${noun}`}
-          </Button>
+          {link ? (
+            <a
+              href={link.url}
+              download={link.fileName}
+              onClick={() => done(link)}
+              // The kit's primary Button, as a link: the download starts from the click itself.
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-medium text-on-action transition-colors hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            >
+              Download CSV
+            </a>
+          ) : (
+            <Button
+              disabled={count === 0 || exporting.isPending}
+              onClick={() => exporting.mutate(query, { onSuccess: setLink })}
+            >
+              {exporting.isPending ? 'Exporting…' : `Export ${count} ${noun}`}
+            </Button>
+          )}
         </div>
       }
     >
@@ -542,7 +748,22 @@ export function ExportDialog({
             {errorMessage(exporting.error, CLIENT_ERRORS)}
           </p>
         ) : null}
+        {link ? (
+          <p role="status" className="font-medium text-heading" data-testid="export-ready">
+            {link.rowCount} {link.rowCount === 1 ? 'client' : 'clients'} in {link.fileName}.
+            Download it within five minutes.
+          </p>
+        ) : null}
       </div>
     </Modal>
   );
+}
+
+/** SM08: advisory only; Assign stays enabled. */
+function WorkloadWarning({ warning }: { warning: string | null }) {
+  return warning ? (
+    <p role="status" data-testid="workload-warning" className="text-sm text-warning">
+      {warning}
+    </p>
+  ) : null;
 }

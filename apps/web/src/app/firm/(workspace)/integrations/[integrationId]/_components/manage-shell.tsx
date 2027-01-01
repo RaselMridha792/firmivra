@@ -21,14 +21,17 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
+import { syncLabel, useFirstSync } from './first-sync-review';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import {
   ConnectionBadge,
+  INTEGRATION_ERROR_TEXTS,
   manageTabs,
   providerDisc,
   relativeTime,
+  syncBlockedReason,
 } from './manage-integration-shared';
 
 /**
@@ -41,20 +44,18 @@ import {
 
 export type ManageTab = (typeof manageTabs)[number]['suffix'];
 
-/** The integration codes of the contract, in plain words (`IntegrationErrorCode`). */
-export const INTEGRATION_ERROR_TEXTS: Record<string, string> = {
-  ALREADY_CONNECTED: 'This provider is already connected.',
-  NOT_SUPPORTED: 'The provider does not support that setting.',
-  NOT_CONNECTED: 'Reconnect or resume the integration first.',
-  SYNC_IN_PROGRESS: 'A sync is running. Wait for it to finish.',
-  ALREADY_PAUSED: 'The integration is already in that state.',
-  CREDENTIALS_REJECTED: 'The provider refused the credentials. Nothing was saved.',
-  AUTHORIZATION_FAILED: 'The authorization could not be completed. Try again.',
-  INVALID_CONFIGURATION: 'A field is not offered by the provider, or two settings conflict.',
-  PROVIDER_UNAVAILABLE: 'The provider cannot be reached right now. Try again later.',
-  COMING_SOON: 'This provider is not available yet.',
-};
 export const integrationError = (error: unknown) => errorMessage(error, INTEGRATION_ERROR_TEXTS);
+
+/**
+ * Sync Now's refusals (#29). A provider with nothing to sync (no sync of its own, like the
+ * built-in Firmivra Mail) answers NOT_SUPPORTED, which the shared text calls an unsupported
+ * setting although no setting was changed: say what happened instead.
+ */
+export const syncError = (error: unknown, name: string | undefined) =>
+  errorMessage(error, {
+    ...INTEGRATION_ERROR_TEXTS,
+    NOT_SUPPORTED: `${name ?? 'This integration'} has nothing to sync, so no sync was started.`,
+  });
 
 /**
  * Follows a connect or reconnect answer: the provider's authorization page (https only, or this
@@ -96,6 +97,15 @@ export function ManageHeader({
 }) {
   const router = useRouter();
   const go = (suffix: ManageTab) => () => router.push(`/integrations/${integrationId}${suffix}`);
+  const blocked = syncBlockedReason(detail?.status);
+  // I-UA04: the last sync that worked (from the runs, else the connection's), and the last attempt
+  // only when it came after it (a failure since).
+  const lastSuccess = detail?.health.lastSuccessAt ?? detail?.lastSyncAt ?? null;
+  const lastAttempt = detail?.health.lastAttemptAt ?? null;
+  const laterAttempt =
+    lastAttempt && (!lastSuccess || Date.parse(lastAttempt) > Date.parse(lastSuccess))
+      ? lastAttempt
+      : null;
   return (
     <Card className="p-5!" data-testid="integration-header">
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto]">
@@ -121,7 +131,14 @@ export function ManageHeader({
               ) : (
                 <Badge tone="neutral">Unavailable</Badge>
               )}
-              {detail?.environment === 'TEST' ? <Badge tone="warning">Test mode</Badge> : null}
+              {/* R04: Live or Test, always. */}
+              {detail ? (
+                detail.environment === 'TEST' ? (
+                  <Badge tone="warning">Test mode</Badge>
+                ) : (
+                  <Badge tone="success">Live mode</Badge>
+                )
+              ) : null}
             </div>
             <p className="mt-1 text-lg text-heading">
               {detail?.provider.summary ?? 'Connection details could not be loaded.'}
@@ -131,19 +148,44 @@ export function ManageHeader({
                 detail?.provider.description ??
                 'Retry when the integration service is available.'}
             </p>
+            {/* I-UA04: what the problem stops, and what to do next. */}
+            {detail?.statusImpact || detail?.statusNextStep ? (
+              <dl data-testid="status-advice" className="mt-2 max-w-3xl text-sm">
+                {detail.statusImpact ? (
+                  <div className="flex gap-1">
+                    <dt className="font-semibold text-heading">What it affects:</dt>
+                    <dd className="text-text">{detail.statusImpact}</dd>
+                  </div>
+                ) : null}
+                {detail.statusNextStep ? (
+                  <div className="flex gap-1">
+                    <dt className="font-semibold text-heading">What to do:</dt>
+                    <dd className="text-text">{detail.statusNextStep}</dd>
+                  </div>
+                ) : null}
+              </dl>
+            ) : null}
           </div>
         </div>
         <div className="flex flex-wrap items-start gap-3 xl:justify-end">
           <div className="grid min-w-56 grid-cols-1 divide-y divide-divider rounded-control border border-border px-4 text-sm">
-            <div className="flex items-center gap-3 py-2.5">
-              <SyncMark done={!!detail?.lastSyncAt} />
+            {/* I-UA04: the last sync that worked, and the last attempt when it is a later one. */}
+            <div className="flex items-center gap-3 py-2.5" data-testid="last-success">
+              <SyncMark done={!!lastSuccess} />
               <span>
-                <strong className="block font-semibold text-heading">Last Sync</strong>
-                <span className="text-base text-action">
-                  {relativeTime(detail?.lastSyncAt ?? null)}
-                </span>
+                <strong className="block font-semibold text-heading">Last Successful Sync</strong>
+                <span className="text-base text-action">{relativeTime(lastSuccess)}</span>
               </span>
             </div>
+            {laterAttempt ? (
+              <div className="flex items-center gap-3 py-2.5" data-testid="last-attempt">
+                <SyncMark done={false} />
+                <span>
+                  <strong className="block font-semibold text-heading">Last Attempt</strong>
+                  <span className="text-base text-danger">{relativeTime(laterAttempt)}</span>
+                </span>
+              </div>
+            ) : null}
             <div className="flex items-center gap-3 py-2.5">
               <SyncMark done={!!detail?.nextSyncAt && !detail.paused} />
               <span>
@@ -156,16 +198,26 @@ export function ManageHeader({
             </div>
           </div>
           <div className="flex flex-col gap-2">
+            {blocked ? (
+              <p id="sync-blocked" className="text-sm text-muted" data-testid="sync-blocked">
+                {blocked}
+              </p>
+            ) : null}
+            <HelpTip topic="Sync Now">
+              Starts a sync of the enabled objects now, in this connection&apos;s environment. It
+              cannot run while the connection is disconnected or needs attention.
+            </HelpTip>
             {/* The design's Sync Now and menu share one framed box. */}
             <div className="flex items-stretch rounded-control border border-border">
               <div className="p-2">
                 <Button
                   className="min-w-44"
-                  disabled={!detail?.canManage || detail.syncing || busy}
+                  disabled={!detail?.canManage || detail.syncing || busy || !!blocked}
+                  aria-describedby={blocked ? 'sync-blocked' : undefined}
                   onClick={onSync}
                 >
                   <ArrowsClockwise aria-hidden weight="bold" className="size-5" />
-                  {detail?.syncing ? 'Syncing…' : 'Sync Now'}
+                  {syncLabel(detail)}
                 </Button>
               </div>
               <div className="flex items-center border-l border-divider px-1">
@@ -242,10 +294,20 @@ export function ManageTabsNav({
   );
 }
 
-export function Breadcrumb({ name }: { name: string | undefined }) {
+export function Breadcrumb({
+  name,
+  environment,
+}: {
+  name: string | undefined;
+  environment?: string | undefined;
+}) {
   return (
     <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
-      <Link href="/integrations" className="text-link">
+      {/* Integrations Review 3 (R04): back to the environment this connection is in. */}
+      <Link
+        href={environment === 'TEST' ? '/integrations?environment=TEST' : '/integrations'}
+        className="text-link"
+      >
         Integrations
       </Link>
       <ArrowRight aria-hidden className="size-4 text-muted" />
@@ -302,9 +364,11 @@ export function ManageShell({
     invalidate: ['integrations'],
   });
   const detail = query.data ?? null;
+  // Integrations Review 3 (R05): the first sync starts only from its review.
+  const first = useFirstSync(detail, () => sync.mutate(undefined));
   return (
     <div data-testid={testId} className="flex min-w-0 flex-col gap-4">
-      <Breadcrumb name={detail?.provider.name} />
+      <Breadcrumb name={detail?.provider.name} environment={detail?.environment} />
       {query.isError ? (
         <Notice
           tone="error"
@@ -315,7 +379,7 @@ export function ManageShell({
             : integrationError(query.error)}
         </Notice>
       ) : sync.isError ? (
-        <Notice tone="error">{integrationError(sync.error)}</Notice>
+        <Notice tone="error">{syncError(sync.error, detail?.provider.name)}</Notice>
       ) : sync.isSuccess ? (
         <Notice tone="success">
           Sync started for {sync.data.entityLabel}. Progress shows in Sync History.
@@ -325,8 +389,9 @@ export function ManageShell({
         integrationId={integrationId}
         detail={detail}
         busy={sync.isPending}
-        onSync={() => sync.mutate(undefined)}
+        onSync={first.onSync}
       />
+      {first.dialog}
       <ManageTabsNav integrationId={integrationId} current={current} />
       {children(detail)}
     </div>

@@ -24,6 +24,7 @@ import {
   BookMyAppointmentRequest,
   CancelAppointmentRequest,
   CancelMyAppointmentRequest,
+  CompleteAppointmentRequest,
   CreateAppointmentTypeRequest,
   CreateBlockedTimeRequest,
   FreeSlotsBlockResult,
@@ -195,8 +196,13 @@ export function createAppointmentsClient(request: ApiRequest) {
         `${appointment(id)}/cancel`,
         post(parseInput(CancelAppointmentRequest, body)),
       ),
-    complete: async (id: string): Promise<Appointment> =>
-      request(Appointment, `${appointment(id)}/complete`, post()),
+    /** P4-2: a lead's own appointment takes its outcome and notes (CompleteAppointmentRequest). */
+    complete: async (id: string, body: CompleteAppointmentRequest = {}): Promise<Appointment> =>
+      request(
+        Appointment,
+        `${appointment(id)}/complete`,
+        post(parseInput(CompleteAppointmentRequest, body)),
+      ),
     noShow: async (id: string): Promise<Appointment> =>
       request(Appointment, `${appointment(id)}/no-show`, post()),
   };
@@ -204,9 +210,9 @@ export function createAppointmentsClient(request: ApiRequest) {
 export type AppointmentsClient = ReturnType<typeof createAppointmentsClient>;
 
 /**
- * `api.myAppointments(slug)`: the signed-in client's appointments at this firm (portal). After a
- * type's cutoff, reschedule and cancel are 409 CHANGE_WINDOW_CLOSED: ask the client to contact
- * the firm.
+ * `api.myAppointments(slug)`: the signed-in client's appointments at this firm (portal). A
+ * reschedule after the type's cutoff, and any change after the start, is 409
+ * CHANGE_WINDOW_CLOSED (`reschedulableUntil`, `cancellableUntil`).
  */
 export function createMyAppointmentsClient(request: ApiRequest, firmSlug: string) {
   const base = () => `${portalMe(firmSlug)}/appointments`;
@@ -225,6 +231,10 @@ export function createMyAppointmentsClient(request: ApiRequest, firmSlug: string
     },
     book: async (body: BookMyAppointmentRequest): Promise<MyAppointment> =>
       request(MyAppointment, base(), post(parseInput(BookMyAppointmentRequest, body))),
+    /**
+     * A new start from `slots()`. While the firm blocks same-day reschedules (R13), another time
+     * on the appointment's own day is 409 SAME_DAY_RESCHEDULE_BLOCKED; another day is fine.
+     */
     reschedule: async (id: string, body: RescheduleMyAppointmentRequest): Promise<MyAppointment> =>
       request(
         MyAppointment,

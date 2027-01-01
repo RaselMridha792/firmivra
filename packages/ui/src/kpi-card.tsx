@@ -45,6 +45,10 @@ export interface KpiCardProps {
    * V-006: centred blocks of different heights staggered the counts). Left out: centred, as before.
    */
   align?: 'center' | 'top';
+  /** Makes the whole card a button (e.g. to open a detail view). */
+  onClick?: () => void;
+  /** Accessible label for a clickable card. */
+  actionLabel?: string;
 }
 
 /** One number of a page's top row: icon tile, value, label, and how it moved. */
@@ -57,15 +61,55 @@ export function KpiCard({
   note,
   loading,
   align = 'center',
+  onClick,
+  actionLabel,
 }: KpiCardProps) {
+  const classes = `flex w-full gap-4 rounded-xl bg-surface p-4 text-left shadow-md ${align === 'top' ? 'h-full items-start' : 'items-center'} ${onClick ? 'cursor-pointer transition-shadow hover:shadow-lg focus-visible:outline-2 focus-visible:outline-focus' : ''}`;
+  if (onClick)
+    return (
+      <button type="button" className={classes} onClick={onClick} aria-label={actionLabel ?? label}>
+        <CardBody
+          icon={icon}
+          tone={tone}
+          value={value}
+          label={label}
+          trend={trend}
+          note={note}
+          loading={loading}
+        />
+      </button>
+    );
+  return (
+    <div className={classes}>
+      <CardBody
+        icon={icon}
+        tone={tone}
+        value={value}
+        label={label}
+        trend={trend}
+        note={note}
+        loading={loading}
+      />
+    </div>
+  );
+}
+
+/** The inside of a KPI card, shared by the clickable and plain forms. */
+function CardBody({
+  icon: Glyph,
+  tone,
+  value,
+  label,
+  trend,
+  note,
+  loading,
+}: Pick<KpiCardProps, 'icon' | 'tone' | 'value' | 'label' | 'trend' | 'note' | 'loading'>) {
   const Arrow = trend?.direction === 'up' ? ArrowUp : ArrowDown;
   const colour =
     trend?.good === false ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success';
   return (
-    <div
-      className={`flex gap-4 rounded-xl bg-surface p-4 shadow-md ${align === 'top' ? 'h-full items-start' : 'items-center'}`}
-    >
-      <IconTile icon={icon} tone={tone} />
+    <>
+      <IconTile icon={Glyph} tone={tone} />
       <div className="flex min-w-0 flex-col gap-1">
         {loading ? (
           <Skeleton className="h-8 w-16" />
@@ -85,6 +129,6 @@ export function KpiCard({
         ) : null}
         {note ? <span className="text-xs text-muted">{note}</span> : null}
       </div>
-    </div>
+    </>
   );
 }

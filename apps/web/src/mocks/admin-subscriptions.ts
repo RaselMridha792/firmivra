@@ -228,7 +228,7 @@ export const STATUS_LABELS: Record<SubscriptionStatus, string> = {
 export const CYCLE_LABELS: Record<BillingCycle, string> = { MONTHLY: 'Monthly', ANNUAL: 'Annual' };
 
 /** Statuses that count towards MRR: paid and not ended (Past Due is still a live subscription). */
-export const PAYING: readonly SubscriptionStatus[] = ['ACTIVE', 'PAST_DUE', 'NON_RENEWING'];
+export const PAYING: readonly SubscriptionStatus[] = ['ACTIVE', 'NON_RENEWING'];
 /** Statuses where plan, seat and add-on changes are allowed. */
 export const CHANGEABLE: readonly SubscriptionStatus[] = [
   'TRIAL',
@@ -308,6 +308,9 @@ export interface PastDueInfo {
   graceEndsOn: string;
   /** The processor's answer, as far as it may be shown. */
   response: string;
+  /** SA-SUB-R4: the failed invoice, and whether every allowed attempt failed. */
+  invoice?: { id: string; number: string } | null;
+  contactFirm?: boolean;
 }
 export interface Suspension {
   kind: SuspensionKind;
@@ -377,6 +380,8 @@ export interface SubscriptionListItem {
   status: SubscriptionStatus;
   seats: number;
   seatsUsed: number;
+  /** SA-SUB-R1b: open invitations (not counted in seatsUsed). */
+  seatsInvited?: number;
   usagePercent: number;
   /** List price per month: plan, extra seats and add-ons, before any discount. */
   monthlyCents: number;
@@ -422,6 +427,7 @@ export interface SubscriptionQuery {
   plan?: PlanId | '';
   status?: StatusFilter | '';
   cycle?: BillingCycle | '';
+  dateBy?: 'START' | 'RENEWAL' | 'NEXT_BILLING';
   /** The reporting period (YYYY-MM-DD); empty means this month. */
   from?: string;
   to?: string;
@@ -641,6 +647,7 @@ interface Row {
   status: SubscriptionStatus;
   seats: number;
   seatsUsed: number;
+  seatsInvited?: number;
   addons: AddonId[];
   discount: Discount | null;
   creditCents: number;
@@ -700,6 +707,8 @@ interface Seed {
   status: SubscriptionStatus;
   seats?: number;
   used?: number;
+  /** SA-SUB-R1b: members invited and not in yet. */
+  invited?: number;
   addons?: AddonId[];
   /** Completed billing cycles before the current one. */
   cycles?: number;
@@ -794,7 +803,11 @@ function seeds(): Seed[] {
       cycle: 'ANNUAL',
       status: 'ACTIVE',
       seats: 14,
-      used: 12,
+      // SA-SUB-R1: one firm over its seat limit (107%), beside Blue Ridge at 80% and the 1-seat
+      // Solo firms at 100%.
+      used: 15,
+      // SA-SUB-R1b: and two people invited, not in yet.
+      invited: 2,
       addons: ['EXTRA_STORAGE'],
       cycles: 1,
       billedDaysAgo: 95,
@@ -1111,6 +1124,7 @@ function build(s: Seed, n: number, today: string, id: (block: string) => string)
     status: s.status,
     seats,
     seatsUsed: s.used ?? Math.min(seats, info.includedSeats),
+    seatsInvited: s.invited ?? 0,
     addons: s.addons ?? [],
     discount: null,
     creditCents: 0,
@@ -1303,15 +1317,20 @@ function build(s: Seed, n: number, today: string, id: (block: string) => string)
             amountCents: amount,
             reason: 'Card declined (mock)',
           });
+        // SA-SUB-R4: the approved policy (four attempts three days apart; the last on day + 9),
+        // with the failed invoice to open.
         const nextRetry = addDays(day, attempts * 3);
+        const failedInvoice = row.invoices[row.invoices.length - 1]!;
         row.pastDue = {
           failedOn: day,
           attempts,
-          maxAttempts: 3,
+          maxAttempts: 4,
           nextRetryOn:
             s.status === 'PAST_DUE' ? (nextRetry > today ? nextRetry : addDays(today, 1)) : null,
-          graceEndsOn: addDays(day, 14),
+          graceEndsOn: addDays(day, 9),
           response: 'Card declined: insufficient funds (mock)',
+          invoice: { id: failedInvoice.id, number: failedInvoice.number },
+          contactFirm: false,
         };
         return;
       }
@@ -1479,6 +1498,7 @@ function listItem(row: Row, today: string): SubscriptionListItem {
     status: row.status,
     seats: row.seats,
     seatsUsed: row.seatsUsed,
+    seatsInvited: row.seatsInvited ?? 0,
     usagePercent: row.seats ? Math.round((row.seatsUsed / row.seats) * 100) : 0,
     monthlyCents: monthly,
     netMonthlyCents: netMonthlyCents(monthly, row.discount, today),
@@ -1841,8 +1861,17 @@ export const adminSubscriptions = {
                   : status === 'ENDED'
                     ? row.status === 'CANCELLED' || row.status === 'CLOSED'
                     : row.status === status)) &&
-          row.startedOn <= period.to &&
-          (!row.endedOn || row.endedOn >= period.from),
+          (query.dateBy
+            ? (() => {
+                const day =
+                  query.dateBy === 'START'
+                    ? row.startedOn
+                    : query.dateBy === 'RENEWAL'
+                      ? (row.paidThroughOn ?? row.endsOn)
+                      : row.nextBillingOn;
+                return day !== null && day >= period.from && day <= period.to;
+              })()
+            : row.startedOn <= period.to && (!row.endedOn || row.endedOn >= period.from)),
       )
       .map((row) => listItem(row, today));
     return { items, total: items.length, all: rows.length };

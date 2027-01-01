@@ -15,6 +15,7 @@ import {
   DashboardCardSettings,
   DashboardCardTemplate,
   type DashboardServiceCard,
+  DashboardPermissions,
   DashboardSummary,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
@@ -29,9 +30,22 @@ const people = {
   ownerA: person('owner-a'),
   adminA: person('admin-a'),
   staffA: person('staff-a'),
+  // Dashboard Review Two V5: a Read Only member, and a Staff member whose Invoices view is off.
+  readOnlyA: person('read-only-a'),
+  noBillingA: person('no-billing-a'),
   ownerB: person('owner-b'),
 };
 type Person = (typeof people)[keyof typeof people];
+/**
+ * The summary as a member who may view every module gets it (Owner, Admin, Staff by default):
+ * since Dashboard Review Two V5 the API leaves out what a member may not view.
+ */
+type FullSummary = Omit<DashboardSummary, 'kpis' | 'pipeline' | 'revenue' | 'tasksDue'> & {
+  kpis: Required<DashboardSummary['kpis']>;
+  pipeline: Required<DashboardSummary['pipeline']>;
+  revenue: NonNullable<DashboardSummary['revenue']>;
+  tasksDue: NonNullable<DashboardSummary['tasksDue']>;
+};
 const firms = {} as Record<'a' | 'b', { id: string }>;
 const ids = {} as { bookkeeping: string; tax: string; serviceB: string };
 
@@ -60,7 +74,7 @@ const codeOf = (res: request.Response) => (res.body as { error?: { code?: string
 async function cards(who: Person = people.ownerA, firm: 'a' | 'b' = 'a', query = '') {
   const res = await call('get', `/business/dashboard/summary${query}`, who, firm);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
-  return DashboardSummary.parse(res.body);
+  return DashboardSummary.parse(res.body) as FullSummary;
 }
 /** The total of the list a card opens, read by the same member. */
 async function listTotal(who: Person, card: DashboardServiceCard): Promise<number> {
@@ -95,6 +109,8 @@ beforeAll(async () => {
     ['a', people.ownerA.id, 'OWNER'],
     ['a', people.adminA.id, 'ADMIN'],
     ['a', people.staffA.id, 'STAFF'],
+    ['a', people.readOnlyA.id, 'READ_ONLY'],
+    ['a', people.noBillingA.id, 'STAFF'],
     ['b', people.ownerB.id, 'OWNER'],
   ] as const) {
     await inFirm(k, (tx) =>
@@ -467,6 +483,74 @@ describe('D4: Settings > Dashboard Cards', () => {
       .toEqual(['tax-returns']);
   });
 
+  it('V5: the dashboard permissions are the member’s own grants: role, custom change, Owner all', async () => {
+    const mine = async (who: Person) => {
+      const res = await call('get', '/business/dashboard/permissions', who, 'a');
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return DashboardPermissions.parse(res.body).grants;
+    };
+    // The Owner may do everything; Read Only creates nothing and edits nothing.
+    const owner = await mine(people.ownerA);
+    expect(owner['CLIENTS']).toEqual(expect.arrayContaining(['VIEW', 'CREATE', 'EDIT', 'DELETE']));
+    const ro = await mine(people.readOnlyA);
+    expect(ro['CLIENTS']).toEqual(['VIEW']);
+    expect(ro['TASKS']).not.toContain('EDIT');
+    // The staff member's own change in the previous test (no Clients view) is in their grants.
+    await expect
+      .poll(async () => (await mine(people.staffA))['CLIENTS'], { timeout: 15_000 })
+      .not.toContain('VIEW');
+    expect((await mine(people.staffA))['TASKS']).toContain('EDIT');
+  });
+
+  it('V5: a number whose list the member may not view is not sent at all', async () => {
+    const raw = async (who: Person) => {
+      const res = await call('get', '/business/dashboard/summary', who, 'a');
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      DashboardSummary.parse(res.body);
+      return res.body as {
+        kpis: Record<string, unknown>;
+        pipeline: Record<string, unknown>;
+        revenue?: unknown;
+        tasksDue?: unknown;
+      };
+    };
+    // Read Only views Dashboard, Clients, Appointments and Tasks: those numbers only.
+    const ro = await raw(people.readOnlyA);
+    expect(Object.keys(ro.kpis).sort()).toEqual(['appointmentsToday', 'totalClients']);
+    expect('revenue' in ro).toBe(false);
+    expect(Array.isArray(ro.tasksDue)).toBe(true);
+    for (const stage of ['leads', 'intake', 'inProgress', 'completed'])
+      expect(stage in ro.pipeline, stage).toBe(false);
+    // A Staff member whose Invoices & Payments view is off: no revenue, no outstanding balance.
+    await inFirm('a', async (tx) => {
+      const m = await tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a.id, userId: people.noBillingA.id },
+        select: { id: true },
+      });
+      await tx.memberPermission.create({
+        data: {
+          businessId: firms.a.id,
+          membershipId: m.id,
+          module: 'INVOICES_PAYMENTS',
+          capability: 'VIEW',
+          granted: false,
+        },
+      });
+    });
+    // The grid is cached per member for a moment.
+    await expect
+      .poll(async () => 'revenue' in (await raw(people.noBillingA)), { timeout: 15_000 })
+      .toBe(false);
+    const nb = await raw(people.noBillingA);
+    expect('outstandingInvoicesCents' in nb.kpis).toBe(false);
+    expect(nb.kpis).toHaveProperty('totalClients');
+    expect(nb.kpis).toHaveProperty('newLeads');
+    // The Owner still gets every number.
+    const owner = await raw(people.ownerA);
+    expect(Object.keys(owner.kpis)).toHaveLength(6);
+    expect('revenue' in owner).toBe(true);
+  });
+
   it("the preview counts a card for This Month and saves nothing; firm B's own cards are its own", async () => {
     const res = await call('post', `${CARDS}/preview`, people.adminA, 'a', {
       serviceId: ids.bookkeeping,
@@ -560,5 +644,94 @@ describe('Dashboard Review 2 (K4, V1): a past period', () => {
         }
       }
     }
+  });
+});
+
+describe('Dashboard Review 3 R04: Remove a card and Restore Defaults', () => {
+  const list = async (who: Person = people.ownerA, firm: 'a' | 'b' = 'a') =>
+    DashboardCardSettings.parse((await call('get', CARDS, who, firm)).body);
+  const audits = (action: string) =>
+    inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a.id, action },
+        select: { entityId: true, actorUserId: true, metadata: true },
+      }),
+    );
+
+  it('removes one card after a version check; the ones after it move up with no gap', async () => {
+    const before = (await list()).items;
+    expect(before.length).toBeGreaterThanOrEqual(3);
+    const gone = before[1]!;
+    // Staff may not, firm B cannot even find it, and a stale version is refused.
+    const staff = await call('post', `${CARDS}/${gone.id}/remove`, people.staffA, 'a', {
+      version: gone.version,
+    });
+    expect(staff.status).toBe(403);
+    const theirs = await call('post', `${CARDS}/${gone.id}/remove`, people.ownerB, 'b', {
+      version: gone.version,
+    });
+    expect(theirs.status).toBe(404);
+    const stale = await call('post', `${CARDS}/${gone.id}/remove`, people.ownerA, 'a', {
+      version: gone.version + 1,
+    });
+    expect([stale.status, codeOf(stale)]).toEqual([409, 'STALE_VERSION']);
+
+    const res = await call('post', `${CARDS}/${gone.id}/remove`, people.adminA, 'a', {
+      version: gone.version,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const after = DashboardCardSettings.parse(res.body).items;
+    expect(after.map((c) => c.label)).toEqual(
+      before.filter((c) => c.id !== gone.id).map((c) => c.label),
+    );
+    expect(after.map((c) => c.slot)).toEqual(after.map((_, i) => i + 1));
+    expect(after.some((c) => c.id === gone.id)).toBe(false);
+    // The dashboard follows, and the removal is in the audit log.
+    expect((await cards()).serviceCards.map((c) => c.label)).toEqual(
+      after.filter((c) => c.enabled).map((c) => c.label),
+    );
+    expect(await audits('dashboard_card.removed')).toEqual([
+      {
+        entityId: gone.id,
+        actorUserId: people.adminA.id,
+        metadata: expect.objectContaining({ slot: gone.slot, metric: gone.metric }),
+      },
+    ]);
+    // A card can be added again into the freed slot.
+    const added = await call('post', CARDS, people.ownerA, 'a', {
+      serviceId: null,
+      metric: 'ENGAGEMENTS_IN_STATUS',
+      statusKey: 'tax:IN_PROGRESS',
+      label: 'Returns In Progress again',
+    });
+    expect(added.status, JSON.stringify(added.body)).toBe(201);
+    expect(DashboardCardTemplate.parse(added.body).slot).toBe(after.length + 1);
+  });
+
+  it('Restore Defaults removes every card of the firm, never another firm’s', async () => {
+    // Firm B saves one card of its own first.
+    const b = await call('post', CARDS, people.ownerB, 'b', {
+      serviceId: null,
+      metric: 'ENGAGEMENTS_IN_STATUS',
+      statusKey: 'tax:IN_PROGRESS',
+      label: 'Firm B returns',
+    });
+    expect(b.status, JSON.stringify(b.body)).toBe(201);
+    const count = (await list()).items.length;
+    expect(count).toBeGreaterThan(0);
+
+    expect((await call('post', `${CARDS}/restore-defaults`, people.staffA, 'a')).status).toBe(403);
+    const res = await call('post', `${CARDS}/restore-defaults`, people.ownerA, 'a');
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(DashboardCardSettings.parse(res.body)).toMatchObject({ items: [], usingDefaults: true });
+    expect((await cards()).serviceCards.map((c) => c.label)).toEqual([
+      'Returns In Progress',
+      'Accepted Returns',
+    ]);
+    expect(await audits('dashboard_card.defaults_restored')).toEqual([
+      { entityId: null, actorUserId: people.ownerA.id, metadata: { removed: count } },
+    ]);
+    // Firm B keeps its card.
+    expect((await list(people.ownerB, 'b')).items.map((c) => c.label)).toEqual(['Firm B returns']);
   });
 });

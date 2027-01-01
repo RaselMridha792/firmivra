@@ -121,11 +121,12 @@ test('Add Note opens in place, internal and on this service (BK-NAV)', async ({ 
   expect(page.url()).toBe(url);
   const save = dialog.getByRole('button', { name: 'Save Note' });
   await expect(save).toBeDisabled();
-  // Review 2 (N04): its type, what it is about, and visibility: internal, sharing not offered yet.
+  // Review 2 (N04): its type, what it is about, and visibility: internal by default; B32's
+  // Share with client is a choice (its preview and confirm: r55-note-share).
   await expect(dialog.getByLabel('Note type')).toHaveValue('GENERAL');
   await expect(dialog.getByLabel('Related to')).toBeVisible();
   await expect(dialog.getByLabel('Internal (staff only)')).toBeChecked();
-  await expect(dialog.getByLabel('Shared with client')).toBeDisabled();
+  await expect(dialog.getByLabel('Share with client')).not.toBeChecked();
   await dialog.getByLabel('Note', { exact: true }).fill('Fake: asked for the March statement');
   await expect(save).toBeEnabled();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -172,17 +173,27 @@ test('A Quarterly Review and a Year-to-Date Summary show the net income by month
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${app}/bookkeeping/clients/${GREEN}?tab=reports`);
   const tab = page.getByTestId('reports-tab');
-  for (const [type, label] of [
-    ['QUARTERLY_REVIEW', 'Q3 2026'],
-    ['YEAR_TO_DATE_SUMMARY', '2026'],
+  // Bookkeeping Review 3 (#1866): the form takes From and To, the basis and a Due Date of its own.
+  // A whole quarter goes by its label; a Year to Date Summary that stops before today (or the
+  // year's end) is no label, so the form offers to add its period with it.
+  for (const [type, from, to, needsPeriod] of [
+    ['QUARTERLY_REVIEW', '2026-07-01', '2026-09-30', false],
+    ['YEAR_TO_DATE_SUMMARY', '2026-01-01', '2026-10-31', true],
   ] as const) {
-    await tab.getByRole('button', { name: 'Generate Report' }).click();
+    await tab.getByRole('button', { name: 'Generate Report' }).click({ timeout: 60_000 });
     const add = page.getByTestId('add-report');
     await add.getByLabel('Report').selectOption(type);
-    await add.getByLabel('Period').fill(label);
+    await add.getByLabel('From', { exact: true }).fill(from);
+    await add.getByLabel('To', { exact: true }).fill(to);
+    await add.getByLabel('Accounting basis').selectOption('CASH');
     // Due first: the tab lists by due date, latest first.
-    await add.getByLabel('Due (optional)').fill('2027-01-15');
-    await page.getByRole('dialog').getByRole('button', { name: 'Add Report' }).click();
+    await add.getByLabel('Due Date (optional)').fill('2031-01-15');
+    const dialog = page.getByRole('dialog', { name: 'Generate Report' });
+    await dialog.getByRole('button', { name: 'Add Report' }).click();
+    // Review 3 follow-up (Dec 17): each path asserted, no branch on what shows.
+    if (needsPeriod) {
+      await dialog.getByRole('button', { name: 'Add Period and Report' }).click();
+    }
     await expect(add).toBeHidden();
   }
   await tab.getByRole('button', { name: 'Actions for Quarterly Review' }).first().click();

@@ -7,6 +7,8 @@ import {
   type AutomationModule,
   type AutomationOperator,
   type AutomationRuleDetail,
+  type AutomationSettingsView,
+  MAX_BUSINESS_DAY_OFFSET,
 } from '@firmivra/types';
 import {
   Button,
@@ -30,6 +32,7 @@ import {
   ArrowUp,
   ArrowDown,
 } from '@phosphor-icons/react';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -37,8 +40,18 @@ import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
-import { PreviewPanel, SaveTemplateDialog } from './automation-dialogs';
+import {
+  ActivateReviewDialog,
+  PreviewPanel,
+  SaveTemplateDialog,
+  TriggerSearch,
+} from './automation-dialogs';
+import { listedIn, needsConnection } from './automation-trigger';
+import { businessHoursText, closedDaysText } from './business-days-text';
 import { triggerSentence } from './trigger-sentence';
+
+/** Automations Review 3 R03: the trigger that runs on a day the rule names. */
+const ON_DATE = 'client.on_date';
 import {
   conditionText,
   conditionValue,
@@ -50,11 +63,14 @@ import {
 import {
   AUTOMATIONS_KEY,
   AUTOMATION_ERRORS,
+  MISSED_POLICY_HINT,
   card,
   filled,
   outlined,
   quiet,
+  replayWindowError,
   subtle,
+  useAutomationRights,
 } from './automations-shared';
 
 interface Cond {
@@ -68,9 +84,53 @@ interface Act {
   type: string;
   config: Record<string, string | number | boolean | string[] | null>;
   delay: string;
+  /**
+   * Automations Review 3 R20, R21: a custom delay (`delay` is 'custom'): any amount in minutes,
+   * hours, days or business days, counted from the trigger or from when the previous action
+   * finished. Absent: the preset in `delay`, from the trigger.
+   */
+  custom?: { amount: string; unit: DelayUnit; from: 'TRIGGER' | 'PREVIOUS_ACTION' };
   dependsOn: string;
   /** AU-F26 Conditional branch: the action runs only if these hold. */
   onlyIf: Cond[];
+}
+type DelayUnit = 'MINUTES' | 'HOURS' | 'DAYS' | 'BUSINESS_DAYS';
+const UNIT_MINUTES: Record<DelayUnit, number> = {
+  MINUTES: 1,
+  HOURS: 60,
+  DAYS: 1_440,
+  BUSINESS_DAYS: 1_440,
+};
+/** A saved action's delay as the builder shows it: a preset, else a custom delay. */
+function delayDraft(a: {
+  delayMinutes: number;
+  delayUnit?: DelayUnit | undefined;
+  delayFrom?: 'TRIGGER' | 'PREVIOUS_ACTION' | undefined;
+}): Pick<Act, 'delay' | 'custom'> {
+  const preset = DELAYS.some((d) => d.value === String(a.delayMinutes));
+  if (preset && !a.delayUnit && a.delayFrom !== 'PREVIOUS_ACTION')
+    return { delay: String(a.delayMinutes) };
+  const unit: DelayUnit =
+    a.delayUnit ??
+    (a.delayMinutes % 1_440 === 0 ? 'DAYS' : a.delayMinutes % 60 === 0 ? 'HOURS' : 'MINUTES');
+  return {
+    delay: 'custom',
+    custom: {
+      amount: String(a.delayMinutes / UNIT_MINUTES[unit]),
+      unit,
+      from: a.delayFrom ?? 'TRIGGER',
+    },
+  };
+}
+/** The delay the API stores for a draft action. */
+function delayOut(a: Act, first: boolean) {
+  if (a.delay !== 'custom' || !a.custom) return { delayMinutes: Number(a.delay) };
+  const amount = Math.max(0, Math.round(Number(a.custom.amount) || 0));
+  return {
+    delayMinutes: amount * UNIT_MINUTES[a.custom.unit],
+    ...(a.custom.unit !== 'MINUTES' ? { delayUnit: a.custom.unit } : {}),
+    ...(a.custom.from === 'PREVIOUS_ACTION' && !first ? { delayFrom: a.custom.from } : {}),
+  };
 }
 interface Form {
   name: string;
@@ -80,13 +140,15 @@ interface Form {
   event: string;
   timing: 'IMMEDIATE' | 'BEFORE' | 'AFTER' | 'SCHEDULED';
   offsetValue: string;
-  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY';
+  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY' | 'BUSINESS_DAY';
   matchMode: 'ALL' | 'ANY';
   conditions: Cond[];
   actions: Act[];
   enabled: boolean;
   dedupe: boolean;
   dedupeDays: string;
+  missedPolicy: 'FIRM_DEFAULT' | 'RUN_ONCE' | 'SKIP' | 'REPLAY_WINDOW';
+  missedWindowDays: string;
   logAll: boolean;
   notifyMe: boolean;
   calendar: boolean;
@@ -94,6 +156,8 @@ interface Form {
   expiresOn: string;
   /** AU-F30: a confirmed outcome's source. */
   source: 'MANUAL' | 'EITHER' | 'INTEGRATION_VERIFIED';
+  /** Automations Review 3 R03: the day an "On a date you choose" rule runs on (YYYY-MM-DD). */
+  onDate: string;
   /** AU-F28: the Owner or Admin responsible for the rule; '' keeps the default (the creator). */
   ownerUserId: string;
 }
@@ -122,6 +186,15 @@ const moved = <T extends { id: string; dependsOn: string }>(
   );
 };
 
+/** Automations Review Two R08: a list with one item moved (each keeps its key and values). */
+const reordered = <T,>(list: T[], from: number, to: number): T[] => {
+  if (to < 0 || to >= list.length) return list;
+  const next = [...list];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item as T);
+  return next;
+};
+
 const blank = (): Form => ({
   name: '',
   category: 'COMPLIANCE_DEADLINES',
@@ -137,12 +210,15 @@ const blank = (): Form => ({
   enabled: false,
   dedupe: true,
   dedupeDays: '7',
+  missedPolicy: 'FIRM_DEFAULT',
+  missedWindowDays: '7',
   logAll: true,
   notifyMe: true,
   calendar: false,
   expires: false,
   expiresOn: '',
   source: 'MANUAL',
+  onDate: '',
   ownerUserId: '',
 });
 const fromDetail = (d: AutomationRuleDetail, catalog?: AutomationCatalog): Form => {
@@ -156,6 +232,7 @@ const fromDetail = (d: AutomationRuleDetail, catalog?: AutomationCatalog): Form 
     expires: d.expiresOn !== null,
     expiresOn: d.expiresOn ?? '',
     source: d.definition?.trigger.source ?? 'MANUAL',
+    onDate: d.definition?.trigger.onDate ?? '',
     ownerUserId: d.owner?.userId ?? '',
     ...(v
       ? {
@@ -180,7 +257,7 @@ const fromDetail = (d: AutomationRuleDetail, catalog?: AutomationCatalog): Form 
             id: a.id,
             type: a.type,
             config: a.config,
-            delay: String(a.delayMinutes),
+            ...delayDraft(a),
             dependsOn: a.dependsOn ?? '',
             onlyIf: (a.onlyIf ?? []).map((c) => ({
               key: key(),
@@ -196,6 +273,8 @@ const fromDetail = (d: AutomationRuleDetail, catalog?: AutomationCatalog): Form 
           })),
           dedupe: v.settings.preventDuplicatesDays > 0,
           dedupeDays: String(v.settings.preventDuplicatesDays || 7),
+          missedPolicy: v.settings.missedRunPolicy ?? 'FIRM_DEFAULT',
+          missedWindowDays: String(v.settings.missedRunWindowDays ?? 7),
           logAll: v.settings.logAll,
           notifyMe: v.settings.notifyOnFailureUserIds.length > 0,
           calendar: v.settings.addToCalendar,
@@ -210,6 +289,8 @@ const DELAYS = [
   { value: '1440', label: '1 day after' },
   { value: '4320', label: '3 days after' },
   { value: '10080', label: '7 days after' },
+  // Automations Review 3 R21: any delay, in business days too, from the trigger or the previous action.
+  { value: 'custom', label: 'Custom delay…' },
 ];
 
 /** /automations/new and /automations/[id]/edit: the five-step rule builder. */
@@ -248,23 +329,33 @@ function Builder({
   catalog: AutomationCatalog;
 }) {
   const router = useRouter();
+  const qc = useQueryClient();
   const [saved, setSaved] = useState<AutomationRuleDetail | undefined>(initial);
   const [f, setF] = useState<Form>(() => (initial ? fromDetail(initial, catalog) : blank()));
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
-  const [errors, setErrors] = useState<Partial<Record<'name' | 'event' | 'actions', string>>>({});
+  const [errors, setErrors] = useState<
+    Partial<Record<'name' | 'event' | 'actions' | 'missedWindow', string>>
+  >({});
   const [template, setTemplate] = useState(false);
   const [matching, setMatching] = useState(false);
+  // Automations Review 3 R27: Activate first shows one review; Test Only shows it without saving.
+  const [review, setReview] = useState<'activate' | 'test'>();
+  // Automations Review 3 R29: the trigger search, across every module.
+  const [find, setFind] = useState('');
   const set = (change: Partial<Form>) => setF((cur) => ({ ...cur, ...change }));
   const team = useApiQuery([...AUTOMATIONS_KEY, 'members'], () => api.team.list());
   const members = (team.data ?? []).filter((m) => m.status === 'ACTIVE');
   // AU-F28: a rule's owner is an active Owner or Admin; only they change it.
   const { role } = useFirm();
   const canOwn = role === 'OWNER' || role === 'ADMIN';
+  // Automations Review 3 R33: a view-only member opens a rule to read it; saving, testing and
+  // activating need a write right, as the API requires.
+  const { write } = useAutomationRights();
   const owners = members.filter((m) => m.role === 'OWNER' || m.role === 'ADMIN');
   const ownerName =
     owners.find((m) => m.user.id === f.ownerUserId)?.user.name ??
     (saved?.owner?.userId === f.ownerUserId ? saved.owner?.name : undefined);
-  const events = catalog.events.filter((e) => e.module === f.module);
+  const events = catalog.events.filter((e) => listedIn(e, f.module));
   const ev = catalog.events.find((e) => e.code === f.event);
   // AU-F18 to F20: an event about the firm itself (no client) takes only actions that need none.
   const fitting = catalog.actions.filter(
@@ -273,21 +364,32 @@ function Builder({
       (!x.recordKind || x.recordKind === ev?.recordKind),
   );
   const offset = f.timing === 'BEFORE' || f.timing === 'AFTER';
-  // AU-F06: a whole number, 0 (at the anchor) to 100,000.
+  // AU-F06: a whole number, 0 (at the anchor) to 100,000. Automations Review 3 R20: business
+  // days stop at one business year, as the API does.
   const offsetNumber = Number(f.offsetValue);
+  const offsetMax = f.offsetUnit === 'BUSINESS_DAY' ? MAX_BUSINESS_DAY_OFFSET : 100_000;
   const offsetProblem =
     offset &&
     !(
       f.offsetValue !== '' &&
       Number.isInteger(offsetNumber) &&
       offsetNumber >= 0 &&
-      offsetNumber <= 100_000
+      offsetNumber <= offsetMax
     )
-      ? 'Enter a whole number from 0 to 100,000'
+      ? f.offsetUnit === 'BUSINESS_DAY'
+        ? `Enter a whole number from 0 to ${MAX_BUSINESS_DAY_OFFSET} business days`
+        : 'Enter a whole number from 0 to 100,000'
       : undefined;
   // AU-F07: the firm's time zone, which every timing uses.
   const zone = useApiQuery([...AUTOMATIONS_KEY, 'settings'], () => api.automations.settings());
   const timezone = zone.data?.timezone ?? '';
+  // Automations Review 3 R20: the calendar a delay in business days counts on.
+  const businessDays = zone.data?.businessDays;
+  // Automations Review 3 R15: the merge fields this trigger's record has (an invoice's balance
+  // still owed only on an invoice trigger).
+  const mergeFields = catalog.variables.filter(
+    (v) => !v.recordKind || v.recordKind === ev?.recordKind,
+  );
 
   /** A condition as the API takes it (the rule's, or an action's Only if). */
   const condOut = (c: Cond) =>
@@ -306,19 +408,21 @@ function Builder({
           };
   const definition = (): AutomationDefinition => ({
     trigger: {
-      module: f.module,
+      // The event's own module: the Custom category only offers the firm's custom triggers too.
+      module: ev?.module ?? f.module,
       event: f.event,
       timing: f.timing,
       ...(offset ? { offsetValue: Number(f.offsetValue), offsetUnit: f.offsetUnit } : {}),
       ...(ev?.confirmation ? { source: f.source } : {}),
+      ...(f.event === ON_DATE && f.onDate ? { onDate: f.onDate } : {}),
     },
     matchMode: f.matchMode,
     conditions: f.conditions.map((c) => condOut(c)),
-    actions: f.actions.map((a) => ({
+    actions: f.actions.map((a, i) => ({
       id: a.id,
       type: a.type,
       config: a.config,
-      delayMinutes: Number(a.delay),
+      ...delayOut(a, i === 0),
       ...(a.dependsOn ? { dependsOn: a.dependsOn } : {}),
       ...(a.onlyIf.length ? { onlyIf: a.onlyIf.map((c) => condOut(c)) } : {}),
     })),
@@ -326,6 +430,14 @@ function Builder({
       ...(f.dedupe
         ? { preventDuplicatesDays: Number(f.dedupeDays) }
         : { preventDuplicatesDays: 0 }),
+      ...(f.missedPolicy === 'FIRM_DEFAULT'
+        ? { missedRunPolicy: null, missedRunWindowDays: null }
+        : {
+            missedRunPolicy: f.missedPolicy,
+            ...(f.missedPolicy === 'REPLAY_WINDOW'
+              ? { missedRunWindowDays: Number(f.missedWindowDays) }
+              : {}),
+          }),
       logAll: f.logAll,
       notifyOnFailureUserIds: f.notifyMe && members[0] ? [members[0].user.id] : [],
       addToCalendar: f.calendar,
@@ -337,12 +449,13 @@ function Builder({
   const matchBody = ev
     ? { trigger: definition().trigger, matchMode: f.matchMode, conditions: definition().conditions }
     : null;
+  // R33: counting and checking a rule need the write right in the API, so a reader asks for neither.
   const matchQuery = useApiQuery(
-    [...AUTOMATIONS_KEY, 'matches', JSON.stringify(matchBody)],
-    async () => (matchBody && !offsetProblem ? api.automations.matches(matchBody) : null),
+    [...AUTOMATIONS_KEY, 'matches', write, JSON.stringify(matchBody)],
+    async () => (write && matchBody && !offsetProblem ? api.automations.matches(matchBody) : null),
   );
-  const preview = useApiQuery([...AUTOMATIONS_KEY, 'preview', defKey], async () =>
-    ready ? api.automations.validate({ definition: definition(), sample: 5 }) : null,
+  const preview = useApiQuery([...AUTOMATIONS_KEY, 'preview', write, defKey], async () =>
+    write && ready ? api.automations.validate({ definition: definition(), sample: 5 }) : null,
   );
   const p = preview.data ?? undefined;
 
@@ -380,6 +493,10 @@ function Builder({
     if (!f.name.trim()) e.name = 'Enter the rule name';
     if (!f.event) e.event = 'Choose what starts the automation';
     if (f.actions.length === 0) e.actions = 'Add at least one action';
+    // Automations Review 3 R11: the rule's own replay window, as the API takes it.
+    const windowError =
+      f.missedPolicy === 'REPLAY_WINDOW' ? replayWindowError(f.missedWindowDays) : undefined;
+    if (windowError) e.missedWindow = windowError;
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -388,6 +505,8 @@ function Builder({
     save.mutate(activate, {
       onSuccess: (r) => {
         setSaved(r);
+        // Reopening the rule shows what was saved, even before the refetch lands.
+        qc.setQueryData([...AUTOMATIONS_KEY, 'rule', r.id], r);
         setMessage({
           text: activate ? `${r.name} is active.` : 'Rule saved as a draft.',
           tone: 'success',
@@ -484,9 +603,30 @@ function Builder({
       </section>
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_21rem]">
-        <div className="flex min-w-0 flex-col gap-4">
+        {/* R33: without the write right every step reads, and none of its fields change. */}
+        <fieldset
+          disabled={!write}
+          className="flex min-w-0 flex-col gap-4"
+          data-testid="builder-fields"
+        >
+          <legend className="sr-only">Rule details</legend>
           <section className={section} data-testid="step-trigger">
             {head(1, 'Trigger', 'Choose what starts this automation.')}
+            <TriggerSearch
+              catalog={catalog}
+              query={find}
+              onQuery={setFind}
+              onPick={(next) => {
+                setFind('');
+                set({
+                  module: next.module,
+                  event: next.code,
+                  timing: next.timings.includes(f.timing)
+                    ? f.timing
+                    : (next.timings[0] ?? 'IMMEDIATE'),
+                });
+              }}
+            />
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Select
                 label="Trigger Category *"
@@ -498,7 +638,14 @@ function Builder({
                     timing: 'IMMEDIATE',
                   })
                 }
-                options={catalog.modules.map((m) => ({ value: m.module, label: m.label }))}
+                // Automations Review Two R03: only categories that have events to choose (a
+                // category gets its place back once its events exist).
+                options={catalog.modules
+                  .filter(
+                    (m) =>
+                      m.module === f.module || catalog.events.some((e) => listedIn(e, m.module)),
+                  )
+                  .map((m) => ({ value: m.module, label: m.label }))}
               />
               <Select
                 label="Trigger Event *"
@@ -550,6 +697,25 @@ function Builder({
                   ) : null}
                 </fieldset>
               ) : null}
+              {f.event === ON_DATE ? (
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <label htmlFor="trigger-on-date" className="text-sm font-medium text-text">
+                    Date *
+                  </label>
+                  <input
+                    id="trigger-on-date"
+                    type="date"
+                    data-testid="trigger-on-date"
+                    value={f.onDate}
+                    onChange={(e) => set({ onDate: e.target.value })}
+                    className="min-h-9 rounded-control border border-border bg-surface px-2 text-sm sm:max-w-xs"
+                  />
+                  <p className="text-xs text-muted">
+                    The rule runs on this day in your firm&apos;s time zone, once for each client
+                    that matches the conditions. A day already past when you save never runs.
+                  </p>
+                </div>
+              ) : null}
               <Select
                 label="When *"
                 value={f.timing}
@@ -571,7 +737,7 @@ function Builder({
                     label={`${f.timing === 'BEFORE' ? 'Before' : 'After'} *`}
                     type="number"
                     min={0}
-                    max={100000}
+                    max={offsetMax}
                     step={1}
                     value={f.offsetValue}
                     error={offsetProblem}
@@ -585,12 +751,18 @@ function Builder({
                       { value: 'MINUTE', label: 'Minutes' },
                       { value: 'HOUR', label: 'Hours' },
                       { value: 'DAY', label: 'Days' },
+                      { value: 'BUSINESS_DAY', label: 'Business days' },
                     ]}
                   />
                 </div>
               ) : null}
             </div>
             {errors.event ? <p className="mt-1 text-xs text-danger">{errors.event}</p> : null}
+            {ev && needsConnection(ev, catalog.connectedProviders) ? (
+              <p className="mt-3 text-sm text-warning" data-testid="trigger-needs-connection">
+                {needsConnection(ev, catalog.connectedProviders)}
+              </p>
+            ) : null}
             {/* AU-F04, F07: the trigger in words with an example, in the firm's time zone. */}
             {ev ? (
               <p className="mt-3 text-sm text-text" data-testid="trigger-sentence">
@@ -600,6 +772,13 @@ function Builder({
             <p className="mt-1 text-xs text-muted" data-testid="trigger-timezone">
               Times use your firm&apos;s time zone{timezone ? ` (${timezone})` : ''}.
             </p>
+            {offset && f.offsetUnit === 'BUSINESS_DAY' && businessDays ? (
+              <BusinessDaysNote
+                businessDays={businessDays}
+                timezone={timezone}
+                testId="trigger-business-days"
+              />
+            ) : null}
             {p ? (
               <p
                 className="mt-3 flex items-start gap-2 rounded-lg bg-info-soft p-3 text-sm text-info"
@@ -640,7 +819,7 @@ function Builder({
                 return (
                   <div
                     key={c.key}
-                    className="grid items-end gap-2 sm:grid-cols-[1fr_13rem_1fr_auto]"
+                    className="grid items-end gap-2 sm:grid-cols-[1fr_13rem_1fr_auto_auto]"
                   >
                     <Select
                       label={`Condition ${i + 1} field`}
@@ -727,6 +906,28 @@ function Builder({
                         onChange={(e) => setCond(c.key, { value: e.target.value })}
                       />
                     )}
+                    {/* R08: move it; its field, operator and value stay with it, and All/Any
+                        is the rule's, so the meaning never changes. */}
+                    <span className="flex items-center self-end">
+                      <button
+                        type="button"
+                        aria-label={`Move condition ${i + 1} up`}
+                        disabled={i === 0}
+                        onClick={() => set({ conditions: reordered(f.conditions, i, i - 1) })}
+                        className="inline-flex size-10 items-center justify-center rounded-lg text-action hover:bg-canvas disabled:text-muted"
+                      >
+                        <ArrowUp aria-hidden weight="bold" className="size-5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move condition ${i + 1} down`}
+                        disabled={i === f.conditions.length - 1}
+                        onClick={() => set({ conditions: reordered(f.conditions, i, i + 1) })}
+                        className="inline-flex size-10 items-center justify-center rounded-lg text-action hover:bg-canvas disabled:text-muted"
+                      >
+                        <ArrowDown aria-hidden weight="bold" className="size-5" />
+                      </button>
+                    </span>
                     <button
                       type="button"
                       aria-label={`Delete condition ${i + 1}`}
@@ -778,7 +979,7 @@ function Builder({
                 <Plus aria-hidden weight="bold" className="size-4" /> Add Condition
               </button>
               {/* AU-F21: how many records match now, and a few of them; nothing runs. */}
-              {ev && !offsetProblem ? (
+              {write && ev && !offsetProblem ? (
                 <div className="rounded-lg bg-canvas p-3 text-sm" data-testid="condition-matches">
                   {matchQuery.isPending ? (
                     <p className="text-muted">Counting matching records…</p>
@@ -791,6 +992,11 @@ function Builder({
                           ? '1 record matches right now.'
                           : `${matchQuery.data.matchCount} records match right now.`}{' '}
                         <span className="font-normal text-muted">A count only; nothing runs.</span>
+                      </p>
+                      {/* Automations Review Two R02: the same window as the preview and Test. */}
+                      <p className="text-xs text-muted" data-testid="match-window">
+                        Events from the last 7 days count; once live, the rule acts only on what
+                        happens after it is activated.
                       </p>
                       {matchQuery.data.sample.length > 0 ? (
                         <ul className="mt-1 list-disc pl-5 text-text">
@@ -841,6 +1047,7 @@ function Builder({
                           key={fld.key}
                           field={fld}
                           actionLabel={`Action ${i + 1}`}
+                          variables={mergeFields}
                           value={a.config[fld.key]}
                           members={members.map((m) => ({ value: m.user.id, label: m.user.name }))}
                           onChange={(v) => setAct(a.id, { config: { ...a.config, [fld.key]: v } })}
@@ -869,9 +1076,85 @@ function Builder({
                     <Select
                       label={`Action ${i + 1} timing`}
                       value={a.delay}
-                      onChange={(e) => setAct(a.id, { delay: e.target.value })}
+                      onChange={(e) =>
+                        setAct(a.id, {
+                          delay: e.target.value,
+                          ...(e.target.value === 'custom' && !a.custom
+                            ? {
+                                custom: {
+                                  amount: '1',
+                                  unit: 'BUSINESS_DAYS' as const,
+                                  from: 'TRIGGER' as const,
+                                },
+                              }
+                            : {}),
+                        })
+                      }
                       options={DELAYS}
                     />
+                    {a.delay === 'custom' && a.custom ? (
+                      <div className="flex flex-wrap items-end gap-2">
+                        <Input
+                          label={`Action ${i + 1} delay amount`}
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={a.custom.amount}
+                          onChange={(e) =>
+                            setAct(a.id, { custom: { ...a.custom!, amount: e.target.value } })
+                          }
+                        />
+                        <Select
+                          label={`Action ${i + 1} delay unit`}
+                          value={a.custom.unit}
+                          onChange={(e) =>
+                            setAct(a.id, {
+                              custom: { ...a.custom!, unit: e.target.value as DelayUnit },
+                            })
+                          }
+                          options={[
+                            { value: 'MINUTES', label: 'Minutes' },
+                            { value: 'HOURS', label: 'Hours' },
+                            { value: 'DAYS', label: 'Days' },
+                            { value: 'BUSINESS_DAYS', label: 'Business days' },
+                          ]}
+                        />
+                        <Select
+                          label={`Action ${i + 1} delay counts from`}
+                          value={i === 0 ? 'TRIGGER' : a.custom.from}
+                          disabled={i === 0}
+                          onChange={(e) =>
+                            setAct(a.id, {
+                              custom: {
+                                ...a.custom!,
+                                from: e.target.value as 'TRIGGER' | 'PREVIOUS_ACTION',
+                              },
+                            })
+                          }
+                          options={[
+                            { value: 'TRIGGER', label: 'The trigger' },
+                            {
+                              value: 'PREVIOUS_ACTION',
+                              label: 'When the previous action finishes',
+                            },
+                          ]}
+                        />
+                        {a.custom.unit === 'BUSINESS_DAYS' ? (
+                          <p className="basis-full text-xs text-muted">
+                            Business days follow your firm’s time zone, office hours and closed
+                            days. Inside opening hours the same day counts; after closing it starts
+                            the next business day at opening.
+                          </p>
+                        ) : null}
+                        {a.custom.unit === 'BUSINESS_DAYS' && businessDays ? (
+                          <BusinessDaysNote
+                            businessDays={businessDays}
+                            timezone={timezone}
+                            testId="action-business-days"
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
                     {/* AU-F24: move it; its id, settings and dependency stay with it. */}
                     <span className="flex items-center self-end">
                       <button
@@ -1014,6 +1297,35 @@ function Builder({
                 />
                 <span className="text-sm text-text">days)</span>
               </div>
+              <div className="flex flex-col gap-1">
+                <Select
+                  label="Missed-run policy"
+                  value={f.missedPolicy}
+                  onChange={(e) => set({ missedPolicy: e.target.value as Form['missedPolicy'] })}
+                  options={[
+                    { value: 'FIRM_DEFAULT', label: 'Use firm default' },
+                    { value: 'RUN_ONCE', label: 'Run once on recovery' },
+                    { value: 'SKIP', label: 'Skip missed runs' },
+                    { value: 'REPLAY_WINDOW', label: 'Replay within a window' },
+                  ]}
+                />
+                {f.missedPolicy === 'REPLAY_WINDOW' ? (
+                  <Input
+                    label="Replay window (days)"
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={f.missedWindowDays}
+                    {...(errors.missedWindow ? { error: errors.missedWindow } : {})}
+                    onChange={(e) => set({ missedWindowDays: e.target.value })}
+                  />
+                ) : null}
+                <p className="text-xs text-muted" data-testid="rule-missed-policy-hint">
+                  {f.missedPolicy === 'FIRM_DEFAULT'
+                    ? 'This rule follows the firm’s choice in Automation Settings.'
+                    : MISSED_POLICY_HINT[f.missedPolicy]}
+                </p>
+              </div>
               <Checkbox
                 label="Add to calendar"
                 checked={f.calendar}
@@ -1048,13 +1360,15 @@ function Builder({
               <PreviewPanel preview={p} />
             ) : (
               <p className={quiet}>
-                {preview.isError
-                  ? 'The review is not available right now.'
-                  : 'Choose a trigger and add an action to see the review.'}
+                {!write
+                  ? 'The review checks a rule before it is saved, so it needs a create or edit right on Automations.'
+                  : preview.isError
+                    ? 'The review is not available right now.'
+                    : 'Choose a trigger and add an action to see the review.'}
               </p>
             )}
           </section>
-        </div>
+        </fieldset>
 
         <aside className="flex min-w-0 flex-col gap-4" aria-label="Rule summary">
           <section className="rounded-xl bg-success-soft p-4" data-testid="rule-summary">
@@ -1130,7 +1444,11 @@ function Builder({
                 </button>
               </>
             ) : (
-              <p className={quiet}>Add a trigger and an action to see who it affects.</p>
+              <p className={quiet}>
+                {write
+                  ? 'Add a trigger and an action to see who it affects.'
+                  : 'Seeing the matching clients needs a create or edit right on Automations.'}
+              </p>
             )}
           </section>
           <section className={card} data-testid="related">
@@ -1145,7 +1463,11 @@ function Builder({
                 ))}
               </ul>
             ) : (
-              <p className={quiet}>No templates are used yet.</p>
+              <p className={quiet}>
+                {write
+                  ? 'No templates are used yet.'
+                  : 'Seeing the templates it uses needs a create or edit right on Automations.'}
+              </p>
             )}
             <Link href="/templates" className={`${outlined} mt-3 w-full`}>
               Edit Templates
@@ -1170,49 +1492,83 @@ function Builder({
         <Link href="/automations" className={subtle}>
           Cancel
         </Link>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            className={outlined}
-            disabled={save.isPending}
-            onClick={() => {
-              if (!check()) return;
-              if (saved) setTemplate(true);
-              else
-                run(false, (r) => {
-                  setSaved(r);
-                  setTemplate(true);
-                  router.replace(`/automations/${r.id}/edit`);
-                });
-            }}
-          >
-            Save as Template
-          </button>
-          <button
-            type="button"
-            className={outlined}
-            disabled={save.isPending || saved?.status === 'ARCHIVED'}
-            data-testid="save-draft"
-            onClick={() => run(false)}
-          >
-            Save as Draft
-          </button>
-          <button
-            type="button"
-            className={filled}
-            disabled={save.isPending || saved?.status === 'ARCHIVED'}
-            data-testid="save-activate"
-            onClick={() => {
-              set({ enabled: true });
-              run(true, (r) => {
-                if (!id) router.replace(`/automations/${r.id}/edit`);
-              });
-            }}
-          >
-            Save &amp; Activate
-          </button>
-        </div>
+        {write ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              className={outlined}
+              disabled={save.isPending}
+              onClick={() => {
+                if (!check()) return;
+                if (saved) setTemplate(true);
+                else
+                  run(false, (r) => {
+                    setSaved(r);
+                    setTemplate(true);
+                    router.replace(`/automations/${r.id}/edit`);
+                  });
+              }}
+            >
+              Save as Template
+            </button>
+            <button
+              type="button"
+              className={outlined}
+              disabled={save.isPending}
+              data-testid="test-only"
+              onClick={() => {
+                if (check()) setReview('test');
+              }}
+            >
+              Test Only
+            </button>
+            <button
+              type="button"
+              className={outlined}
+              disabled={save.isPending || saved?.status === 'ARCHIVED'}
+              data-testid="save-draft"
+              onClick={() => run(false)}
+            >
+              Save as Draft
+            </button>
+            <button
+              type="button"
+              className={filled}
+              disabled={save.isPending || saved?.status === 'ARCHIVED'}
+              data-testid="save-activate"
+              onClick={() => {
+                if (check()) setReview('activate');
+              }}
+            >
+              Save &amp; Activate
+            </button>
+          </div>
+        ) : (
+          <p className="text-sm text-muted" data-testid="builder-read-only">
+            You can read this rule. Saving, testing or activating it needs a create or edit right on
+            Automations.
+          </p>
+        )}
       </footer>
+      {review ? (
+        <ActivateReviewDialog
+          name={f.name.trim() || 'This rule'}
+          mode={review}
+          preview={p}
+          loading={preview.isLoading}
+          failed={preview.isError}
+          pending={save.isPending}
+          resuming={saved?.status === 'PAUSED'}
+          onClose={() => setReview(undefined)}
+          onActivate={() => {
+            setReview(undefined);
+            set({ enabled: true });
+            run(true, (r) => {
+              if (!id) router.replace(`/automations/${r.id}/edit`);
+            });
+          }}
+        />
+      ) : null}
       {template && saved ? (
         <SaveTemplateDialog
           id={saved.id}
@@ -1266,16 +1622,51 @@ const appliesLine = (f: Form, ev: AutomationCatalog['events'][number] | undefine
         )
         .join(f.matchMode === 'ANY' ? ' or ' : ' and ')}.`;
 
+/**
+ * Automations Review 3 R20: the calendar a delay in business days counts on, as the API reads it
+ * for the engine: Monday to Friday with the firm's opening hours, without the days the firm
+ * calendar closes the whole firm.
+ */
+function BusinessDaysNote({
+  businessDays,
+  timezone,
+  testId,
+}: {
+  businessDays: AutomationSettingsView['businessDays'];
+  timezone: string;
+  testId: string;
+}) {
+  return (
+    <div
+      className="mt-3 flex basis-full flex-col gap-1 rounded-lg bg-info-soft p-3 text-sm text-info"
+      data-testid={testId}
+    >
+      <p>
+        Business days: {businessHoursText(businessDays.hours)}
+        {timezone ? ` (${timezone})` : ''}. Saturdays and Sundays never count.
+      </p>
+      <p>{closedDaysText(businessDays.closedDays)}</p>
+      <p>
+        If it comes due while your firm is open, that day counts. After closing, or on a closed day,
+        it moves to the next business day at opening.
+      </p>
+    </div>
+  );
+}
+
 /** One field of an action's settings, by its type. */
 function ActionField({
   field,
   actionLabel,
+  variables,
   value,
   members,
   onChange,
 }: {
   field: AutomationActionField;
   actionLabel: string;
+  /** Automations Review 3 R15: the merge fields a message or note may use on this trigger. */
+  variables: AutomationCatalog['variables'];
   value: string | number | boolean | string[] | null | undefined;
   members: { value: string; label: string }[];
   onChange: (v: string | number | boolean | string[] | null) => void;
@@ -1292,6 +1683,24 @@ function ActionField({
             pageSize: 100,
           })
         : { items: [] },
+  );
+  // Communications Review 3 R04: with none to choose, why: active templates of this kind that are
+  // not included in automations, and (for email) campaign templates, which are for bulk sends.
+  const noTemplates =
+    field.type === 'TEMPLATE' && !!field.templateKind && templates.data?.items.length === 0;
+  const why = useApiQuery(
+    ['automations', 'template-why', field.templateKind ?? '', noTemplates],
+    async () => {
+      if (!noTemplates) return null;
+      const kind = field.templateKind as 'EMAIL';
+      const [same, campaigns] = await Promise.all([
+        api.templates.list({ kind, status: 'ACTIVE', pageSize: 1 }),
+        kind === 'EMAIL'
+          ? api.templates.list({ kind: 'CAMPAIGN', status: 'ACTIVE', pageSize: 1 })
+          : Promise.resolve({ total: 0 }),
+      ]);
+      return { notIncluded: same.total, campaigns: campaigns.total };
+    },
   );
   // Its own key: a field of another type caches an empty list here, never under ['tags'].
   const firmTags = useApiQuery(['automations', 'tag-choices', field.type === 'TAGS'], async () =>
@@ -1425,19 +1834,46 @@ function ActionField({
   }
   if (field.type === 'TEMPLATE') {
     const rows = templates.data?.items ?? [];
+    const w = why.data;
+    const noun = field.templateKind === 'SMS' ? 'text message' : 'email';
     return (
-      <Select
-        label={label}
-        value={text}
-        onChange={(e) => onChange(e.target.value || null)}
-        options={[
-          { value: '', label: rows.length ? 'Choose a template' : 'No templates available' },
-          ...(text && !rows.some((t) => t.id === text)
-            ? [{ value: text, label: 'Selected template' }]
-            : []),
-          ...rows.map((t) => ({ value: t.id, label: t.name })),
-        ]}
-      />
+      <div className="flex flex-col gap-1">
+        <Select
+          label={label}
+          value={text}
+          onChange={(e) => onChange(e.target.value || null)}
+          options={[
+            {
+              value: '',
+              // Communications follow-up R04: still loading is not "none".
+              label: rows.length
+                ? 'Choose a template'
+                : templates.isPending
+                  ? 'Loading…'
+                  : templates.isError
+                    ? 'Templates could not be loaded'
+                    : 'No templates available',
+            },
+            ...(text && !rows.some((t) => t.id === text)
+              ? [{ value: text, label: 'Selected template' }]
+              : []),
+            ...rows.map((t) => ({ value: t.id, label: t.name })),
+          ]}
+        />
+        {noTemplates && w ? (
+          <p className="text-xs text-muted" data-testid="template-why">
+            {w.notIncluded > 0
+              ? `${w.notIncluded} active ${noun} ${w.notIncluded === 1 ? 'template has' : 'templates have'} “Include in Automations” off. Turn it on in the template to use it here. `
+              : `There is no active ${noun} template yet. `}
+            {w.campaigns > 0
+              ? `Campaign templates (${w.campaigns}) are for bulk sends from Communications and are not used by automations. `
+              : ''}
+            <Link href="/templates" className="font-medium text-link hover:underline">
+              Open Templates
+            </Link>
+          </p>
+        ) : null}
+      </div>
     );
   }
   if (field.type === 'MEMBER')
@@ -1468,7 +1904,29 @@ function ActionField({
     );
   if (field.type === 'LONG_TEXT')
     return (
-      <Textarea label={label} value={text} rows={3} onChange={(e) => onChange(e.target.value)} />
+      <div className="flex flex-col gap-1">
+        <Textarea label={label} value={text} rows={3} onChange={(e) => onChange(e.target.value)} />
+        {variables.length > 0 ? (
+          <div
+            role="group"
+            aria-label={`Merge fields for ${label}`}
+            className="flex flex-wrap items-center gap-1"
+            data-testid="merge-fields"
+          >
+            <span className="text-xs text-muted">Insert:</span>
+            {variables.map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                className="inline-flex min-h-9 items-center rounded-control border border-border bg-surface px-2 text-xs text-action hover:bg-canvas"
+                onClick={() => onChange(`${text}{{${v.key}}}`)}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
     );
   if (field.type === 'NUMBER')
     return (

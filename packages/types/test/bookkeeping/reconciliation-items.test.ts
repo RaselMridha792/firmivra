@@ -31,7 +31,7 @@ describe('ClearBookkeepingReconciliationItemsRequest', () => {
 });
 
 describe('api.bookkeeping reconciliation lines', () => {
-  it('reads and clears at /reconciliations/{id}/items', async () => {
+  it('reads and clears at /reconciliations/{id}/items, and reads the statement (Flow-N12)', async () => {
     const calls: { url: string; method: string | undefined }[] = [];
     const fake = (async (url: string, init: RequestInit) => {
       calls.push({ url, method: init.method });
@@ -42,9 +42,15 @@ describe('api.bookkeeping reconciliation lines', () => {
     await expect(
       api.clearReconciliationItems(RECON, { transactionIds: [LINE], cleared: true }),
     ).rejects.toThrow();
+    await expect(api.readStatement(RECON)).rejects.toThrow();
+    await expect(api.readStatement('recon-1')).rejects.toThrow();
     expect(calls).toEqual([
       { url: `/api/v1/business/bookkeeping/reconciliations/${RECON}/items`, method: 'GET' },
       { url: `/api/v1/business/bookkeeping/reconciliations/${RECON}/items`, method: 'POST' },
+      {
+        url: `/api/v1/business/bookkeeping/reconciliations/${RECON}/statement/read`,
+        method: 'POST',
+      },
     ]);
   });
 });

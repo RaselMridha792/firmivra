@@ -24,6 +24,7 @@ import {
   Copy,
   Cube,
   DotsThreeVertical,
+  DownloadSimple,
   Eye,
   FolderOpen,
   PencilSimple,
@@ -39,12 +40,15 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { useFirm } from '../../../../../../components/firm-context';
+import { useFirmZone, zonedWhen } from '../../../../../../lib/firm-zone';
 import {
   CATALOG_ERRORS,
+  exportServicesCsv,
   CATALOG_ICONS,
-  dayText,
   rowActivationGap,
+  servicePriceText,
 } from '../../_components/catalog-shared';
+import { ServiceChangeConfirm } from '../../_components/service-change-confirm';
 
 /** The service's icon tile: its approved icon in its tone, or a cube when it has none. */
 function ServiceMark({ icon }: { icon: string | null }) {
@@ -73,19 +77,6 @@ const metrics = [
   { key: 'categories', label: 'Categories', icon: FolderOpen },
   { key: 'activePromotions', label: 'Active Promotions', icon: Tag },
 ] satisfies { key: keyof CatalogSummary; label: string; icon: typeof Tag }[];
-const formatPrice = (row: CatalogServiceRow) => {
-  if (row.price.amountCents === null) return 'Quote required';
-  const amount = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-    row.price.amountCents / 100,
-  );
-  return row.price.type === 'HOURLY'
-    ? `${amount}/hour`
-    : row.price.type === 'STARTING_AT'
-      ? `${amount}+`
-      : row.price.type === 'RECURRING'
-        ? `${amount} / ${(row.price.frequency ?? 'MONTHLY').toLowerCase().replaceAll('_', ' ')}`
-        : amount;
-};
 function Usage({ serviceId }: { serviceId: string }) {
   const usage = useApiQuery(['services-pricing', 'usage', serviceId], () =>
     api.servicesPricing.usage(serviceId),
@@ -102,6 +93,8 @@ function Usage({ serviceId }: { serviceId: string }) {
             <dd>{data.openInvoices}</dd>
             <dt>Appointment types</dt>
             <dd>{data.appointmentTypes}</dd>
+            <dt>Upcoming appointments</dt>
+            <dd>{data.appointments}</dd>
             <dt>Automations</dt>
             <dd>{data.automations}</dd>
           </dl>
@@ -122,6 +115,7 @@ function Usage({ serviceId }: { serviceId: string }) {
 }
 
 export function InactiveServices() {
+  const timeZone = useFirmZone();
   const router = useRouter();
   const { role } = useFirm();
   const manage = role === 'OWNER' || role === 'ADMIN';
@@ -131,6 +125,8 @@ export function InactiveServices() {
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState<TableSort>({ id: 'name', descending: false });
   const [selected, setSelected] = useState<string[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
   const [action, setAction] = useState<{
     row: CatalogServiceRow;
     type: 'activate' | 'archive' | 'delete' | 'usage';
@@ -243,6 +239,10 @@ export function InactiveServices() {
                       label: 'Delete',
                       icon: Trash,
                       danger: true,
+                      disabled:
+                        row.deletable === false
+                          ? 'This service has been used before. Deactivate it instead.'
+                          : undefined,
                       onSelect: () => {
                         change.reset();
                         setAction({ row, type: 'delete' });
@@ -303,7 +303,7 @@ export function InactiveServices() {
       sortable: true,
       cell: (row) => (
         <span className="whitespace-nowrap text-sm font-semibold text-heading">
-          {formatPrice(row)}
+          {servicePriceText(row.price)}
         </span>
       ),
     },
@@ -322,7 +322,7 @@ export function InactiveServices() {
       cell: (row) => (
         <div className="whitespace-nowrap">
           <time className="text-sm" dateTime={row.updatedAt}>
-            {dayText(row.updatedAt)}
+            {zonedWhen(row.updatedAt, timeZone)}
           </time>
           <p className="mt-0.5 text-xs text-muted">{row.updatedBy ? `by ${row.updatedBy}` : ''}</p>
         </div>
@@ -394,8 +394,35 @@ export function InactiveServices() {
               data-testid="inactive-category"
             />
           </div>
+          {role === 'OWNER' ? (
+            <Button
+              variant="outline"
+              disabled={exporting}
+              onClick={() => {
+                setExportError('');
+                setExporting(true);
+                void exportServicesCsv({
+                  status: 'inactive',
+                  search: search || undefined,
+                  categoryId: categoryId || undefined,
+                  sort: sort.id as CatalogServicesQuery['sort'],
+                  direction: sort.descending ? 'desc' : 'asc',
+                })
+                  .catch((error: unknown) => setExportError(errorMessage(error, CATALOG_ERRORS)))
+                  .finally(() => setExporting(false));
+              }}
+            >
+              <DownloadSimple aria-hidden weight="bold" className="size-4" />
+              {exporting ? 'Exporting…' : 'Export CSV'}
+            </Button>
+          ) : null}
         </div>
       </div>
+      {exportError ? (
+        <p role="alert" className="text-sm text-danger">
+          {exportError}
+        </p>
+      ) : null}
       <div
         className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-5 [&>div>span]:rounded-lg"
         data-testid="catalog-metrics"
@@ -481,8 +508,8 @@ export function InactiveServices() {
                 </Badge>
                 <Badge tone="neutral">Inactive</Badge>
               </div>
-              <p className="text-sm">{formatPrice(row)}</p>
-              <p className="text-xs text-muted">Updated {dayText(row.updatedAt)}</p>
+              <p className="text-sm">{servicePriceText(row.price)}</p>
+              <p className="text-xs text-muted">Updated {zonedWhen(row.updatedAt, timeZone)}</p>
               {rowActions(row)}
             </Card>
           ))}
@@ -515,8 +542,27 @@ export function InactiveServices() {
           {errorMessage(duplicate.error, CATALOG_ERRORS)}
         </p>
       ) : null}
+      {action?.type === 'archive' ? (
+        // R5, R12: the same Archive confirmation as the list, with what it affects and Cancel.
+        <ServiceChangeConfirm
+          service={action.row}
+          action="archive"
+          pending={change.isPending}
+          error={change.error ? errorMessage(change.error, CATALOG_ERRORS) : undefined}
+          onCancel={() => {
+            change.reset();
+            setAction(null);
+          }}
+          onConfirm={() =>
+            change.mutate(
+              { row: action.row, type: 'archive' },
+              { onSuccess: () => setAction(null) },
+            )
+          }
+        />
+      ) : null}
       <Modal
-        open={action !== null}
+        open={action !== null && action.type !== 'archive'}
         title={
           action
             ? `${action.type === 'usage' ? 'Usage' : action.type === 'activate' ? 'Activate' : action.type === 'archive' ? 'Archive' : 'Delete'}: ${action.row.name}`
@@ -526,7 +572,11 @@ export function InactiveServices() {
         footer={
           action && action.type !== 'usage' ? (
             <Button
-              disabled={change.isPending || (action.type === 'activate' && gap !== null)}
+              disabled={
+                change.isPending ||
+                (action.type === 'activate' && gap !== null) ||
+                (action.type === 'delete' && action.row.deletable === false)
+              }
               onClick={() => {
                 if (action.type !== 'usage')
                   change.mutate(
@@ -563,6 +613,11 @@ export function InactiveServices() {
               <p className="mt-4 text-sm text-muted">
                 Existing invoices and historical records are preserved. The API checks whether this
                 action is permitted.
+              </p>
+            ) : null}
+            {action.type === 'delete' && action.row.deletable === false ? (
+              <p className="mt-3 text-sm text-danger">
+                This service has been used before. Deactivate it instead.
               </p>
             ) : null}
           </>

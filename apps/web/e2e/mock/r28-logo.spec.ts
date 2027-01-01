@@ -77,9 +77,11 @@ test('the shell shows the dark logo, the slogan and motto, and the light logo in
   // The design's rows (dashboard/source/firm-dashboard.jpg, measured at 1440 px): a 32 px pill
   // every 34 px, whatever the window height.
   const links = sidebar.getByTestId('sidebar-menu').getByRole('link');
-  const first = await links.nth(0).boundingBox();
-  const second = await links.nth(1).boundingBox();
-  const third = await links.nth(2).boundingBox();
+  // Three plain top-level rows: Clients is a group (Overview, Sign-ups, Documents) since #1166.
+  const row = (name: string) => links.filter({ hasText: name }).first().boundingBox();
+  const first = await row('Leads');
+  const second = await row('Appointments');
+  const third = await row('Intake Forms');
   expect(first?.height).toBe(32);
   expect((third?.y ?? 0) - (second?.y ?? 0)).toBe(34);
   expect((second?.y ?? 0) - (first?.y ?? 0)).toBe(34);

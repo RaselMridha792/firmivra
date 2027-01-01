@@ -17,6 +17,9 @@ import type {
   ReassignRequest,
   SaveRemindersRequest,
   UpdateComplianceDeadlineRequest,
+  LinkedTaskDateResult,
+  LinkedTaskDatesResult,
+  UpdateLinkedTaskDatesRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -36,18 +39,23 @@ import {
   isManager,
   loadSettings,
   reachWhere,
+  reminderRows,
+  firmToday,
   toDetail,
   toTime,
 } from './compliance.mappers.js';
 import {
   CLOSED_STATUSES,
+  dayText,
   errors,
   inFirm,
   isoDay,
   mapComplianceDbError,
   OPEN_STATUSES,
   toDay,
+  statutoryAfter,
 } from './compliance.shared.js';
+import { auditChanges } from '../audit/audit-changes.js';
 
 type Create = z.output<typeof CreateComplianceDeadlineRequest>;
 type Update = z.output<typeof UpdateComplianceDeadlineRequest>;
@@ -55,8 +63,6 @@ type Reminders = z.output<typeof SaveRemindersRequest>['reminders'];
 
 const OPEN: readonly string[] = OPEN_STATUSES;
 const CLOSED: readonly string[] = CLOSED_STATUSES;
-/** Library and imported dates are statutory: moving one needs a reason and the Owner or an Admin. */
-const STATUTORY_SOURCES: readonly string[] = ['GOVERNMENT', 'IMPORTED'];
 
 /**
  * CD-F16 (Octavia, Oct 28): an edit's audit keeps each changed field before and after, for the
@@ -89,6 +95,61 @@ const plain = (v: unknown, key: string): Plain => {
   if (typeof v === 'number' || typeof v === 'boolean') return v;
   return null;
 };
+/**
+ * Audit Log Review 2, R04a (the lead's DECISIONS.md, "Audit Log" 5): a status action's row holds
+ * the status before and after and each value it set or cleared (the filed-on day, who completed
+ * it and when, the assignee). The confirmation number is written old to new (R04). Reopen keeps the filed-on day and the confirmation number, and says so (`kept`).
+ */
+export function statusChange(
+  current: {
+    status: string;
+    confirmationNumber: string | null;
+    filedOn: Date | null;
+  },
+  data: Record<string, unknown>,
+): Record<string, unknown> {
+  const { status, confirmationNumber, ...rest } = data;
+  const { fields, changes } = auditChanges(current, rest, { fields: Object.keys(rest) });
+  // Audit Log Review 2, R04 (her words: the actual values changed or cleared): the filing's
+  // confirmation number is a reference the firm keeps as evidence, not a secret, so its old and
+  // new value are written, null when none.
+  const number =
+    confirmationNumber === undefined || (confirmationNumber ?? null) === current.confirmationNumber
+      ? undefined
+      : {
+          from: current.confirmationNumber,
+          to: typeof confirmationNumber === 'string' ? confirmationNumber : null,
+        };
+  const all = number ? [...fields, 'confirmationNumber'].sort() : fields;
+  const kept = [
+    ...(rest['filedOn'] === undefined && current.filedOn ? ['filedOn'] : []),
+    ...(confirmationNumber === undefined && current.confirmationNumber
+      ? ['confirmationNumber']
+      : []),
+  ];
+  // Compliance Review 3, R06: the reopen entry also writes the filed-on day and the confirmation
+  // number it kept.
+  const retained =
+    status === 'UPCOMING'
+      ? {
+          ...(kept.includes('filedOn') && current.filedOn
+            ? { retainedFiledOn: isoDay(current.filedOn) }
+            : {}),
+          ...(kept.includes('confirmationNumber') && current.confirmationNumber
+            ? { retainedConfirmationNumber: current.confirmationNumber }
+            : {}),
+        }
+      : {};
+  return {
+    from: current.status,
+    ...(typeof status === 'string' ? { to: status } : {}),
+    ...(all.length
+      ? { fields: all, changes: { ...changes, ...(number ? { confirmationNumber: number } : {}) } }
+      : {}),
+    ...(status === 'UPCOMING' && kept.length ? { kept, ...retained } : {}),
+  };
+}
+
 export function changesOf(
   current: Record<string, unknown>,
   body: Partial<Record<string, unknown>>,
@@ -102,15 +163,6 @@ export function changesOf(
   }
   return out;
 }
-
-const reminderRows = (businessId: string, deadlineId: string, reminders: Reminders) =>
-  reminders.map((r) => ({
-    businessId,
-    deadlineId,
-    daysBefore: r.daysBefore,
-    inApp: r.inApp,
-    channels: r.channels,
-  }));
 
 /**
  * The writes of Compliance & Deadlines on one deadline: create and edit, the status actions,
@@ -135,7 +187,9 @@ export class ComplianceDeadlineActionsService {
     id: string,
   ): Promise<ComplianceDeadline> {
     const row = await findDeadline(tx, businessId, actor, id);
-    return toDetail(tx, businessId, row, await loadSettings(tx, businessId));
+    const settings = await loadSettings(tx, businessId);
+    const today = await firmToday(tx, businessId);
+    return toDetail(tx, businessId, row, settings, today);
   }
 
   /** The client the caller reaches (404 otherwise), locked until the change commits. */
@@ -226,6 +280,8 @@ export class ComplianceDeadlineActionsService {
             clientVisible: body.clientVisible,
             createTask: body.createTask,
             taskTemplateId: body.createTask ? (body.taskTemplateId ?? null) : null,
+            // D04: without reminders of its own, it follows the firm's default.
+            remindersInherited: body.reminders === undefined,
             createdByUserId: actor.userId,
           },
           select: { id: true },
@@ -283,11 +339,7 @@ export class ComplianceDeadlineActionsService {
         const dueOn = body.dueOn ?? isoDay(current.dueOn);
         const dateMoved = dueOn !== isoDay(current.dueOn);
         const source = body.source ?? current.source;
-        const statutory = current.statutoryDueOn
-          ? isoDay(current.statutoryDueOn)
-          : STATUTORY_SOURCES.includes(source) && dateMoved
-            ? isoDay(current.dueOn)
-            : null;
+        const statutory = statutoryAfter(current.statutoryDueOn, source, current.dueOn, dueOn);
         const reason = body.dueOverrideReason ?? null;
         let override: Prisma.ComplianceDeadlineUncheckedUpdateInput = {};
         let moved = false;
@@ -368,7 +420,19 @@ export class ComplianceDeadlineActionsService {
   ) {
     const current = await tx.complianceDeadline.findFirst({
       where: { AND: [{ businessId, id }, reachWhere(actor)] },
-      select: { id: true, clientId: true, status: true, archivedAt: true },
+      select: {
+        id: true,
+        clientId: true,
+        status: true,
+        archivedAt: true,
+        assignedUserId: true,
+        completedAt: true,
+        completedByUserId: true,
+        filedOn: true,
+        confirmationNumber: true,
+        notApplicableReason: true,
+        remindersInherited: true,
+      },
     });
     if (!current) throw errors.notFound();
     if (current.archivedAt) throw errors.deadlineState('This deadline is archived');
@@ -386,7 +450,7 @@ export class ComplianceDeadlineActionsService {
       tx,
       action,
       { type: 'compliance_deadline', id },
-      { clientId: current.clientId, from: current.status, ...meta },
+      { clientId: current.clientId, ...statusChange(current, data), ...meta },
     );
     return current;
   }
@@ -462,8 +526,8 @@ export class ComplianceDeadlineActionsService {
   }
 
   reopen(businessId: string, actor: ComplianceActor, id: string) {
-    return this.run(businessId, actor, id, (tx) =>
-      this.transition(
+    return this.run(businessId, actor, id, async (tx) => {
+      const { remindersInherited } = await this.transition(
         tx,
         businessId,
         actor,
@@ -471,8 +535,13 @@ export class ComplianceDeadlineActionsService {
         CLOSED,
         { status: 'UPCOMING', completedAt: null, completedByUserId: null },
         'compliance.deadline.reopened',
-      ),
-    );
+      );
+      // D04: open again, it follows the firm's default as it is now.
+      if (remindersInherited) {
+        const { defaultReminders } = await loadSettings(tx, businessId);
+        await this.replaceReminders(tx, businessId, id, defaultReminders);
+      }
+    });
   }
 
   notApplicable(
@@ -578,16 +647,55 @@ export class ComplianceDeadlineActionsService {
       });
       if (!current) throw errors.notFound();
       if (current.archivedAt) throw errors.deadlineState('This deadline is archived');
-      await tx.complianceDeadlineReminder.deleteMany({ where: { businessId, deadlineId: id } });
-      await tx.complianceDeadlineReminder.createMany({
-        data: reminderRows(businessId, id, body.reminders),
+      await tx.complianceDeadline.update({
+        where: { businessId_id: { businessId, id } },
+        data: { remindersInherited: false },
       });
+      await this.replaceReminders(tx, businessId, id, body.reminders);
       await this.audit.logIn(
         tx,
         'compliance.deadline.reminders-saved',
         { type: 'compliance_deadline', id },
         { clientId: current.clientId, count: body.reminders.length },
       );
+    });
+  }
+
+  /** D04: drops the deadline's own reminders, so it follows the firm's default again. */
+  useDefaultReminders(businessId: string, actor: ComplianceActor, id: string) {
+    return this.run(businessId, actor, id, async (tx) => {
+      const current = await tx.complianceDeadline.findFirst({
+        where: { AND: [{ businessId, id }, reachWhere(actor)] },
+        select: { clientId: true, archivedAt: true, status: true, remindersInherited: true },
+      });
+      if (!current) throw errors.notFound();
+      if (current.archivedAt) throw errors.deadlineState('This deadline is archived');
+      if (!OPEN.includes(current.status)) throw errors.deadlineState('This deadline is closed');
+      if (current.remindersInherited) return;
+      await tx.complianceDeadline.update({
+        where: { businessId_id: { businessId, id } },
+        data: { remindersInherited: true },
+      });
+      const { defaultReminders } = await loadSettings(tx, businessId);
+      await this.replaceReminders(tx, businessId, id, defaultReminders);
+      await this.audit.logIn(
+        tx,
+        'compliance.deadline.reminders-default-restored',
+        { type: 'compliance_deadline', id },
+        { clientId: current.clientId, count: defaultReminders.length },
+      );
+    });
+  }
+
+  private async replaceReminders(
+    tx: TxClient,
+    businessId: string,
+    deadlineId: string,
+    reminders: Reminders,
+  ) {
+    await tx.complianceDeadlineReminder.deleteMany({ where: { businessId, deadlineId } });
+    await tx.complianceDeadlineReminder.createMany({
+      data: reminderRows(businessId, deadlineId, reminders),
     });
   }
 
@@ -781,6 +889,149 @@ export class ComplianceDeadlineActionsService {
         { clientId: current.clientId, taskId },
       );
     });
+  }
+
+  /**
+   * Compliance Review 3, R07: moves the chosen linked tasks to a new due date, each in its own
+   * transaction, so a task that cannot move never stops the others or undoes the ones that moved.
+   * Every task answers with its outcome and, when it failed, why; a task not chosen is not
+   * touched, and one of the firm's that is not linked to this deadline (any more) fails on its
+   * own. An id that is no task of this firm refuses the whole request first, as a bulk action
+   * does, so it never reaches a result or the audit log. A retry sends only the failed tasks: a
+   * task is changed in place, never made again.
+   */
+  async updateLinkedTaskDates(
+    businessId: string,
+    actor: ComplianceActor,
+    id: string,
+    body: z.output<typeof UpdateLinkedTaskDatesRequest>,
+  ): Promise<LinkedTaskDatesResult> {
+    const deadline = await inFirm(this.database, businessId, async (tx) => {
+      const row = await tx.complianceDeadline.findFirst({
+        where: { AND: [{ businessId, id }, reachWhere(actor)] },
+        select: { id: true, clientId: true, archivedAt: true },
+      });
+      if (!row) throw errors.notFound();
+      if (row.archivedAt) throw errors.deadlineState('This deadline is archived');
+      const known = await tx.task.count({ where: { businessId, id: { in: body.taskIds } } });
+      if (known !== body.taskIds.length) throw errors.notFound();
+      return row;
+    });
+    const results: LinkedTaskDateResult[] = [];
+    for (const taskId of body.taskIds) {
+      // One transaction per task: a failure leaves the others moved and itself unchanged.
+      results.push(
+        await inFirm(this.database, businessId, (tx) =>
+          this.moveLinkedTask(tx, businessId, deadline, taskId, body.dueOn),
+        ).catch((): LinkedTaskDateResult => ({
+          taskId,
+          title: null,
+          outcome: 'FAILED',
+          previousDueOn: null,
+          dueOn: null,
+          reason: 'It could not be saved. Its due date stays as it was.',
+        })),
+      );
+    }
+    const count = (o: LinkedTaskDateResult['outcome']) =>
+      results.filter((r) => r.outcome === o).length;
+    const summary = {
+      deadlineId: deadline.id,
+      dueOn: body.dueOn,
+      results,
+      updated: count('UPDATED'),
+      unchanged: count('UNCHANGED'),
+      failed: count('FAILED'),
+    };
+    await inFirm(this.database, businessId, (tx) =>
+      this.audit.logIn(
+        tx,
+        'compliance.deadline.task-dates-updated',
+        { type: 'compliance_deadline', id: deadline.id },
+        {
+          clientId: deadline.clientId,
+          dueOn: body.dueOn,
+          updated: results.filter((r) => r.outcome === 'UPDATED').map((r) => r.taskId),
+          unchanged: results.filter((r) => r.outcome === 'UNCHANGED').map((r) => r.taskId),
+          failed: results
+            .filter((r) => r.outcome === 'FAILED')
+            .map((r) => ({ taskId: r.taskId, reason: r.reason })),
+        },
+      ),
+    );
+    return summary;
+  }
+
+  /** R07: moves one linked task, or says why it stays where it is. */
+  private async moveLinkedTask(
+    tx: TxClient,
+    businessId: string,
+    deadline: { id: string; clientId: string },
+    taskId: string,
+    dueOn: string,
+  ): Promise<LinkedTaskDateResult> {
+    const task = await tx.task.findFirst({
+      where: { businessId, id: taskId, deadlineId: deadline.id, ...LIVE_TASK },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        dueOn: true,
+        startOn: true,
+        archivedAt: true,
+      },
+    });
+    const before = task?.dueOn ? isoDay(task.dueOn) : null;
+    const failed = (reason: string): LinkedTaskDateResult => ({
+      taskId,
+      title: task?.title ?? null,
+      outcome: 'FAILED',
+      previousDueOn: before,
+      dueOn: before,
+      reason,
+    });
+    if (!task) return failed('This task is not linked to this deadline.');
+    const blocked = linkedTaskBlock(task, dueOn);
+    if (blocked) return failed(blocked);
+    if (before === dueOn) {
+      return {
+        taskId: task.id,
+        title: task.title,
+        outcome: 'UNCHANGED',
+        previousDueOn: before,
+        dueOn: before,
+        reason: null,
+      };
+    }
+    const { count } = await tx.task.updateMany({
+      where: { businessId, id: task.id, deadlineId: deadline.id, status: 'OPEN', archivedAt: null },
+      data: { dueOn: toDay(dueOn), updatedAt: new Date() },
+    });
+    if (count === 0) return failed('The task changed meanwhile. Try again.');
+    // T-D12, as a task edit: a new due date re-arms its reminders.
+    await tx.taskReminder.updateMany({
+      where: { businessId, taskId: task.id },
+      data: { lastFiredFor: null },
+    });
+    await this.audit.logIn(
+      tx,
+      'task.updated',
+      { type: 'task', id: task.id },
+      {
+        clientId: deadline.clientId,
+        fields: ['dueOn'],
+        changes: { dueOn: { from: before, to: dueOn } },
+        deadlineId: deadline.id,
+      },
+    );
+    return {
+      taskId: task.id,
+      title: task.title,
+      outcome: 'UPDATED',
+      previousDueOn: before,
+      dueOn,
+      reason: null,
+    };
   }
 
   addDocument(
@@ -1051,6 +1302,8 @@ export class ComplianceDeadlineActionsService {
       assignedUserId?: string | null;
       clientVisible?: boolean;
       reminders: Reminders;
+      /** D04: the firm's default reminders, which it then follows; not a definition's own. */
+      remindersInherited: boolean;
       createTask: boolean;
       taskTemplateId: string | null;
     },
@@ -1086,6 +1339,7 @@ export class ComplianceDeadlineActionsService {
         calendarEntryId: input.calendarEntryId,
         recurrenceId: input.recurrenceId,
         applicabilityReason: input.applicabilityReason.slice(0, 500),
+        remindersInherited: input.remindersInherited,
         createdByUserId: actor.userId,
       },
       select: { id: true },
@@ -1160,6 +1414,23 @@ export class ComplianceDeadlineActionsService {
     }
     return mapComplianceDbError(error);
   }
+}
+
+/**
+ * Compliance Review 3, R07: why a linked task cannot move to `dueOn`, in the firm's words, or null
+ * when it can. A finished or archived task keeps its date, and a task never ends before it starts
+ * (the database's start-before-due rule), so the reason says what to change on the task first.
+ */
+export function linkedTaskBlock(
+  task: { status: string; startOn: Date | null; archivedAt: Date | null },
+  dueOn: string,
+): string | null {
+  if (task.archivedAt) return 'This task is archived. Restore it on the task, then retry.';
+  if (task.status !== 'OPEN') return 'This task is closed. A finished task keeps its due date.';
+  if (task.startOn && isoDay(task.startOn) > dueOn) {
+    return `Its start date (${dayText(isoDay(task.startOn))}) is after the new due date. Change the start date on the task, then retry.`;
+  }
+  return null;
 }
 
 /**

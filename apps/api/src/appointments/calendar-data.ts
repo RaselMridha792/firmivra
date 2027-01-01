@@ -1,8 +1,9 @@
 import type { Prisma, TxClient } from '@firmivra/db';
-import type { Appointment, BusyAppointment, MemberRef } from '@firmivra/types';
+import type { Appointment, AppointmentLeadRef, BusyAppointment, MemberRef } from '@firmivra/types';
 import {
   addDays,
   type Interval,
+  MINUTE,
   timeOfDayFromDb,
   usableTimeZone,
   type WorkingRange,
@@ -10,6 +11,7 @@ import {
 } from './calendar.js';
 import { errors } from './errors.js';
 import { legacyKind } from './scheduling-map.js';
+import { clientOrLeadName } from './appointment-party.js';
 
 // Database reads shared by the appointment services (locks are in calendar-locks.ts). Every
 // function takes the transaction of the firm's business scope (row-level security: this firm
@@ -40,6 +42,33 @@ const memberRef = (m: { userId: string; user: { name: string } }): MemberRef => 
   name: m.user.name,
 });
 
+/**
+ * Client Portal Review 3 R16: the types clients can book online. Open to client booking, not
+ * archived, and for no service or for one that is active now.
+ */
+export const CLIENT_BOOKABLE = {
+  clientBookable: true,
+  archivedAt: null,
+  OR: [{ serviceId: null }, { service: { is: { status: 'ACTIVE', archivedAt: null } } }],
+} satisfies Prisma.AppointmentTypeWhereInput;
+
+/** What `serviceInactive` and `openToClients` read of a type's service. */
+export const TYPE_SERVICE_SELECT = {
+  select: { status: true, archivedAt: true },
+} satisfies Prisma.ServiceDefaultArgs;
+
+/** R16: the type is for a service that is not active now. */
+export const serviceInactive = (
+  service: { status: string; archivedAt: Date | null } | null,
+): boolean => service !== null && (service.status !== 'ACTIVE' || service.archivedAt !== null);
+
+/** `CLIENT_BOOKABLE` for a type already read. */
+export const openToClients = (t: {
+  clientBookable: boolean;
+  archivedAt: Date | null;
+  service: { status: string; archivedAt: Date | null } | null;
+}): boolean => t.clientBookable && t.archivedAt === null && !serviceInactive(t.service);
+
 /** The firm's active members, by name. */
 export async function activeMembers(tx: TxClient, businessId: string): Promise<MemberRef[]> {
   const rows = await tx.membership.findMany({
@@ -49,6 +78,27 @@ export async function activeMembers(tx: TxClient, businessId: string): Promise<M
   return rows
     .map(memberRef)
     .sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId));
+}
+
+/**
+ * Client Portal Review 3 R16: who a client can book for a type: its chosen staff who are still
+ * active, or every active member when none was ever chosen. Chosen staff who all left the firm
+ * leave no one. An appointment without a type may go to any active member.
+ */
+export async function bookableMembers(
+  tx: TxClient,
+  businessId: string,
+  typeId: string | null,
+): Promise<MemberRef[]> {
+  const members = await activeMembers(tx, businessId);
+  if (!typeId) return members;
+  const chosen = await tx.appointmentTypeStaff.findMany({
+    where: { businessId, appointmentTypeId: typeId },
+    select: { userId: true },
+  });
+  if (chosen.length === 0) return members;
+  const ids = new Set(chosen.map((c) => c.userId));
+  return members.filter((m) => ids.has(m.userId));
 }
 
 /** An active member of this firm, else 404 (another firm's, a former member, or no one). */
@@ -101,18 +151,34 @@ export const appointmentSelect = {
   clientInstructions: true,
   instructionsInPortal: true,
   client: { select: { displayName: true, assignedUserId: true } },
+  // P4-1: the lead it was booked for (a lead's own appointment, or a converted lead's).
+  leadId: true,
+  lead: { select: { id: true, firstName: true, lastName: true, assignedUserId: true } },
   staff: { select: memberSelect },
-  type: { select: { id: true, name: true } },
+  // R17: `rescheduleCutoffHours` is the client's last moment to move it.
+  type: { select: { id: true, name: true, rescheduleCutoffHours: true } },
   // A1: the other clients who attend (ids only: a new time must suit them too).
   attendees: { select: { clientId: true } },
 } satisfies Prisma.AppointmentSelect;
 
 export type AppointmentRow = Prisma.AppointmentGetPayload<{ select: typeof appointmentSelect }>;
 
+/** P4-1: the lead an appointment was booked for, by name; null for a client's own. */
+export function leadRefOf(row: {
+  lead: { id: string; firstName: string; lastName: string } | null;
+}): AppointmentLeadRef | null {
+  return row.lead
+    ? { id: row.lead.id, name: clientOrLeadName({ client: null, lead: row.lead }) }
+    : null;
+}
+
 export function toAppointment(row: AppointmentRow): Appointment {
   return {
     id: row.id,
-    client: { id: row.clientId, displayName: row.client.displayName },
+    // P4-1: a lead's own appointment has no client yet; its lead names who it is with.
+    client:
+      row.clientId && row.client ? { id: row.clientId, displayName: row.client.displayName } : null,
+    lead: leadRefOf(row),
     staff: memberRef(row.staff),
     type: row.type ? { id: row.type.id, name: row.type.name } : null,
     engagementId: row.engagementId,
@@ -143,20 +209,29 @@ export function toBusy(row: AppointmentRow): BusyAppointment {
 
 /**
  * The calendar rule (#63, R12 Decisions): Owner and Admin see every appointment in full; Staff
- * the ones they are the staff member of, or whose client is assigned to them.
+ * the ones they are the staff member of, or whose client is assigned to them. P4-1: a lead's own
+ * appointment (no client yet) by the lead pages' rule: Staff see it in full when the lead is
+ * assigned to them (leads.assigned_user_id), and as Busy otherwise.
  */
 export function seesInFull(actor: FirmActor, row: AppointmentRow): boolean {
   return (
     actor.role !== 'STAFF' ||
     row.staffUserId === actor.userId ||
-    row.client.assignedUserId === actor.userId
+    (row.client !== null && row.client.assignedUserId === actor.userId) ||
+    (row.clientId === null && row.lead !== null && row.lead.assignedUserId === actor.userId)
   );
 }
 
 /** The same rule as a filter, for the routes that read or change one appointment. */
 export function inFullWhere(actor: FirmActor): Prisma.AppointmentWhereInput {
   return actor.role === 'STAFF'
-    ? { OR: [{ staffUserId: actor.userId }, { client: { assignedUserId: actor.userId } }] }
+    ? {
+        OR: [
+          { staffUserId: actor.userId },
+          { client: { assignedUserId: actor.userId } },
+          { clientId: null, lead: { assignedUserId: actor.userId } },
+        ],
+      }
     : {};
 }
 
@@ -191,10 +266,14 @@ export interface BusyTimes {
   appointments: {
     id: string;
     staffUserId: string;
-    clientId: string;
+    /** Null for a lead's own appointment (P4-1). */
+    clientId: string | null;
     clientIds: string[];
     start: number;
     end: number;
+    /** Minutes the staff member keeps free before and after it (B11). */
+    bufferBefore: number;
+    bufferAfter: number;
   }[];
   /** Blocked time; userId null blocks the whole firm. */
   blocks: { userId: string | null; start: number; end: number }[];
@@ -215,6 +294,8 @@ export async function busyTimes(
       clientId: true,
       startsAt: true,
       endsAt: true,
+      bufferBeforeMinutes: true,
+      bufferAfterMinutes: true,
       attendees: { select: { clientId: true } },
     },
   });
@@ -227,9 +308,13 @@ export async function busyTimes(
       id: a.id,
       staffUserId: a.staffUserId,
       clientId: a.clientId,
-      clientIds: [a.clientId, ...a.attendees.map((x) => x.clientId)].map((id) => id.toLowerCase()),
+      clientIds: [a.clientId, ...a.attendees.map((x) => x.clientId)]
+        .filter((id): id is string => id !== null)
+        .map((id) => id.toLowerCase()),
       start: a.startsAt.getTime(),
       end: a.endsAt.getTime(),
+      bufferBefore: a.bufferBeforeMinutes,
+      bufferAfter: a.bufferAfterMinutes,
     })),
     blocks: blocks.map((b) => ({
       userId: b.userId,
@@ -244,6 +329,30 @@ export function memberBusy(busy: BusyTimes, userId: string, exceptId?: string): 
   const [user, except] = [userId.toLowerCase(), exceptId?.toLowerCase()];
   return [
     ...busy.appointments.filter((a) => a.staffUserId === user && a.id !== except),
+    ...busy.blocks.filter((b) => b.userId === null || b.userId === user),
+  ];
+}
+
+/**
+ * Review 2 (R4, as B11 for staff): one member's busy times for a new appointment that keeps
+ * `own` minutes free before and after it. Each of their appointments is widened by its own
+ * buffers and the new one's, so a start that overlaps the widened time would leave either one
+ * without its buffer; touching ends are fine. Blocked time is not widened (as B11).
+ */
+export function memberBusyBuffered(
+  busy: BusyTimes,
+  userId: string,
+  own: { before: number; after: number },
+  exceptId?: string,
+): Interval[] {
+  const [user, except] = [userId.toLowerCase(), exceptId?.toLowerCase()];
+  return [
+    ...busy.appointments
+      .filter((a) => a.staffUserId === user && a.id !== except)
+      .map((a) => ({
+        start: a.start - (a.bufferBefore + own.after) * MINUTE,
+        end: a.end + (a.bufferAfter + own.before) * MINUTE,
+      })),
     ...busy.blocks.filter((b) => b.userId === null || b.userId === user),
   ];
 }
@@ -265,12 +374,13 @@ export function clientBusy(busy: BusyTimes, clientId: string, exceptId?: string)
 export async function clientsBusy(
   tx: TxClient,
   businessId: string,
-  clientIds: readonly string[],
+  /** A lead's own appointment (P4-1) passes a null client: it is left out. */
+  clientIds: readonly (string | null)[],
   span: Interval,
   exceptId?: string,
 ): Promise<boolean> {
-  if (clientIds.length === 0) return false;
-  const ids = [...clientIds];
+  const ids = clientIds.filter((id): id is string => id !== null);
+  if (ids.length === 0) return false;
   const hit = await tx.appointment.findFirst({
     where: {
       businessId,

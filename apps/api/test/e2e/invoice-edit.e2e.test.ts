@@ -83,7 +83,84 @@ describe('Edit a scheduled invoice (I-N06)', () => {
   });
 });
 
+describe('Edit a scheduled invoice down to $0', () => {
+  it('is refused and changes nothing, so its day never finds an invoice that cannot open', async () => {
+    const s = await send((await create({ scheduledFor: nyDay(5), dueOn: nyDay(20) })).id);
+    const res = await refused(
+      edit(s.id, {
+        lines: lines(5_000),
+        discountCents: 5_000,
+        dueOn: nyDay(20),
+        scheduledFor: nyDay(5),
+        reason: 'Fake: waived',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect(JSON.stringify(res.body)).toContain('A scheduled invoice must leave something to pay');
+    const kept = Invoice.parse(expectOk(await t.firm('get', `/${s.id}`, t.people.ownerA)).body);
+    expect(kept).toMatchObject({ status: 'SCHEDULED', totalCents: 12_345, discountCents: 0 });
+  });
+});
+
 describe('Edit a sent invoice with nothing paid (I-N06)', () => {
+  it("keeps the issued invoice's legal issuer when its service changes entity before correction", async () => {
+    const entities = await t.inScope(t.ids.firmA, async (tx) => {
+      const original = await tx.businessEntity.create({
+        data: { businessId: t.ids.firmA, legalName: `Fake original issuer ${t.ids.firmA}` },
+      });
+      const replacement = await tx.businessEntity.create({
+        data: { businessId: t.ids.firmA, legalName: `Fake replacement issuer ${t.ids.firmA}` },
+      });
+      const engagement = await tx.engagement.findFirstOrThrow({
+        where: { businessId: t.ids.firmA, id: t.ids.engagementOne },
+        select: { serviceId: true },
+      });
+      await tx.service.update({
+        where: { businessId_id: { businessId: t.ids.firmA, id: engagement.serviceId } },
+        data: { entityId: original.id },
+      });
+      return { original, replacement, serviceId: engagement.serviceId };
+    });
+    const issued = await send((await create({ engagementId: t.ids.engagementOne })).id);
+    expect(issued.issuer?.legalName).toBe(entities.original.legalName);
+
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.service.update({
+        where: {
+          businessId_id: { businessId: t.ids.firmA, id: entities.serviceId },
+        },
+        data: { entityId: entities.replacement.id },
+      }),
+    );
+    const corrected = Invoice.parse(
+      expectOk(
+        await edit(issued.id, {
+          engagementId: t.ids.engagementOne,
+          lines: lines(15_000),
+          dueOn: nyDay(30),
+          reason: 'Fake due date correction',
+        }),
+      ).body,
+    );
+    expect(corrected.issuer?.legalName).toBe(entities.original.legalName);
+    const stored = await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoice.findUniqueOrThrow({
+        where: { businessId_id: { businessId: t.ids.firmA, id: issued.id } },
+        select: { entityId: true },
+      }),
+    );
+    expect(stored.entityId).toBe(entities.original.id);
+    await expect(
+      t.inScope(t.ids.firmA, (tx) =>
+        tx.invoice.update({
+          where: { businessId_id: { businessId: t.ids.firmA, id: issued.id } },
+          data: { entityId: entities.replacement.id },
+        }),
+      ),
+    ).rejects.toThrow('legal issuer');
+  });
+
   it('ends the open Pay Now page, keeps the number, sends the update, and the next page charges the new total', async () => {
     const o = await send((await create()).id);
     expect(o.status).toBe('OPEN');
@@ -124,7 +201,7 @@ describe('Edit a sent invoice with nothing paid (I-N06)', () => {
       changed: { totalCents: { from: 12_345, to: 20_000 } },
     });
     expect((await history(o.id))[0]?.body).toBe(
-      'Invoice edited (total $123.45 to $200.00): Wrong rate billed (fake)',
+      'Invoice edited (total $123.45 to $200.00): Wrong rate billed (fake) (saved and sent to the client)',
     );
     // The next pay page charges the new total.
     expectOk(await pay(o.id));
@@ -143,6 +220,89 @@ describe('Edit a sent invoice with nothing paid (I-N06)', () => {
       }),
     );
     expect(await audits(o.id, 'invoice.resent')).toHaveLength(0);
+  });
+
+  // Invoices Review 3 R02: Save Only and Save & Notify are told apart in the audit and the history;
+  // the invoice keeps its id, its number and what its history already held.
+  it('Save Only keeps the id, the number and the earlier history, and says the client was not notified', async () => {
+    const o = await send((await create()).id);
+    const before = await history(o.id);
+    const saved = Invoice.parse(
+      expectOk(
+        await edit(o.id, {
+          lines: lines(12_345),
+          dueOn: nyDay(30),
+          internalNote: 'Fake private note for the team',
+          reason: 'Private note added (fake)',
+          sendUpdate: false,
+        }),
+      ).body,
+    );
+    expect(saved).toMatchObject({
+      id: o.id,
+      number: o.number,
+      status: 'OPEN',
+      totalCents: 12_345,
+      internalNote: 'Fake private note for the team',
+    });
+    // Read again: the private edit is stored.
+    const again = Invoice.parse(expectOk(await t.firm('get', `/${o.id}`, t.people.ownerA)).body);
+    expect(again.internalNote).toBe('Fake private note for the team');
+    const after = await history(o.id);
+    expect(after[0]?.body).toBe(
+      'Invoice edited: Private note added (fake) (saved only, client not notified)',
+    );
+    expect(after.slice(1).map((e) => e.id)).toEqual(before.map((e) => e.id));
+    expect((await audits(o.id, 'invoice.updated')).at(-1)?.metadata).toMatchObject({
+      status: 'OPEN',
+      reason: 'Private note added (fake)',
+      sendUpdate: false,
+    });
+    expect(await audits(o.id, 'invoice.resent')).toHaveLength(0);
+    // The client's copy never shows the private note.
+    const mine = expectOk(await t.portal('get', `/${o.id}`, t.people.primary)).body;
+    expect(JSON.stringify(mine)).not.toContain('Fake private note');
+  });
+
+  it('saves again when its assigned staff member has since been deactivated', async () => {
+    const o = await send((await create({ assignedUserId: t.people.staffA.id })).id);
+    const member = { businessId_userId: { businessId: t.ids.firmA, userId: t.people.staffA.id } };
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.membership.update({ where: member, data: { status: 'DEACTIVATED' } }),
+    );
+    try {
+      const saved = Invoice.parse(
+        expectOk(
+          await edit(o.id, {
+            lines: lines(12_345),
+            dueOn: nyDay(30),
+            assignedUserId: t.people.staffA.id,
+            notesToClient: 'Fake note for the client',
+            reason: 'Note added (fake)',
+            sendUpdate: false,
+          }),
+        ).body,
+      );
+      expect(saved.notesToClient).toBe('Fake note for the client');
+      expect(saved.assignedTo?.userId).toBe(t.people.staffA.id);
+      // Someone newly chosen must still be an active member.
+      const fresh = await send((await create()).id);
+      await refused(
+        edit(fresh.id, {
+          lines: lines(12_345),
+          dueOn: nyDay(30),
+          assignedUserId: t.people.staffA.id,
+          reason: 'x',
+          sendUpdate: false,
+        }),
+        404,
+        'NOT_FOUND',
+      );
+    } finally {
+      await t.inScope(t.ids.firmA, (tx) =>
+        tx.membership.update({ where: member, data: { status: 'ACTIVE' } }),
+      );
+    }
   });
 
   it('with a payment on it (partly paid), or paid or canceled, it stays as it is: 409', async () => {

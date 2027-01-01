@@ -18,6 +18,7 @@ import {
   CatalogPackagesQuery,
   CatalogServicesQuery,
   type CatalogSummary,
+  CheckPromotionCodeRequest,
   CreateCatalogServiceRequest,
   CreateServicePackageRequest,
   MergeCategoryRequest,
@@ -25,8 +26,10 @@ import {
   type PackagePricing,
   PackagePricingRequest,
   type Promotion,
+  type PromotionCodeCheck,
   PromotionId,
   type PromotionList,
+  type PublicLink,
   ReorderCategoriesRequest,
   SavePromotionRequest,
   SaveServiceCategoryRequest,
@@ -34,6 +37,7 @@ import {
   ServiceCategoryId,
   type ServiceCategoryList,
   type ServicePackage,
+  type ServicePackageUsage,
   ServicePackageId,
   type ServicePackageList,
   type ServiceUsage,
@@ -288,6 +292,23 @@ export class CatalogPackagesController {
     return this.packages.get(tenant.businessId, id);
   }
 
+  @Get(':id/usage')
+  usage(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', packageId) id: string,
+  ): Promise<ServicePackageUsage> {
+    return this.packages.usage(tenant.businessId, id);
+  }
+
+  /** SP-1 (S12): the package's public link and button code, whatever its state. */
+  @Get(':id/public-link')
+  publicLink(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', packageId) id: string,
+  ): Promise<PublicLink> {
+    return this.packages.publicLink(tenant.businessId, id);
+  }
+
   @Patch(':id')
   @Roles(...FIRM_MANAGERS)
   update(
@@ -352,6 +373,19 @@ export class CatalogPromotionsController {
   @Get()
   async list(@CurrentTenant() tenant: TenantContext): Promise<PromotionList> {
     return { items: await this.promotions.list(tenant.businessId) };
+  }
+
+  /**
+   * R9/R13, "Check a Code": a check, not a change (nothing is ordered, charged or counted), so
+   * every staff member may use it.
+   */
+  @Post('check')
+  @HttpCode(200)
+  check(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(pipe(CheckPromotionCodeRequest)) body: z.output<typeof CheckPromotionCodeRequest>,
+  ): Promise<PromotionCodeCheck> {
+    return this.promotions.checkCode(tenant.businessId, body);
   }
 
   @Post()

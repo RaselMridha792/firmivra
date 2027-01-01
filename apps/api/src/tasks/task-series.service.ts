@@ -101,6 +101,7 @@ const include = {
   client: { select: { id: true, displayName: true } },
   type: { select: { id: true, name: true } },
   service: { select: { id: true, name: true } },
+  taxPlan: { select: { id: true, name: true } },
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
 } satisfies Prisma.TaskSeriesInclude;
 type Row = Prisma.TaskSeriesGetPayload<{ include: typeof include }>;
@@ -299,6 +300,15 @@ export class TaskSeriesService {
         businessId,
         seriesId: id,
         ...(q.state ? { state: q.state } : {}),
+        // R04: Completed is a made occurrence whose task is done now (Made stays every made one).
+        ...(q.completed === undefined
+          ? {}
+          : {
+              AND: [
+                { state: 'GENERATED' },
+                { task: { is: q.completed ? { status: 'DONE' } : { status: { not: 'DONE' } } } },
+              ],
+            }),
       };
       const [rows, total] = await Promise.all([
         tx.taskOccurrence.findMany({
@@ -690,6 +700,10 @@ export class TaskSeriesService {
         businessId,
         clientId: liveClient(task.clientId),
         engagementId: task.engagementId,
+        // Tasks Review 3 R03: the tax plan and the custom note carry; a tax return or a deadline
+        // is one period's, so it stays on this first task only.
+        taxPlanId: task.taxPlanId,
+        relatedText: task.relatedText,
         createdByUserId: actor.userId,
         startOn: task.dueOn,
         ...this.ruleColumns(rule),
@@ -861,6 +875,8 @@ export class TaskSeriesService {
     if (b.title !== undefined) out.title = b.title;
     if (b.details !== undefined) out.details = b.details;
     if (b.engagementId !== undefined) out.engagementId = b.engagementId;
+    // As on a task: an engagement or a custom note, never both (task_series_related_text).
+    if (b.engagementId) out.relatedText = null;
     if (b.priority !== undefined) out.priority = b.priority;
     if (b.typeId !== undefined) {
       if (b.typeId) {
@@ -1004,6 +1020,16 @@ export class TaskSeriesService {
       firmClock(tx, businessId),
     ]);
     const rule = ruleOf(row);
+    const madeRows = await tx.taskOccurrence.findMany({
+      where: {
+        businessId,
+        seriesId: id,
+        state: { in: ['GENERATED', 'SKIPPED'] },
+        scheduledOn: { gte: toDay(clock.today) },
+      },
+      select: { scheduledOn: true },
+    });
+    const made = new Set(madeRows.map((o) => day(o.scheduledOn)!));
     return {
       id: row.id,
       title: row.title,
@@ -1018,6 +1044,8 @@ export class TaskSeriesService {
       updatedAt: row.updatedAt.toISOString(),
       details: row.details,
       engagementId: row.engagementId,
+      taxPlan: row.taxPlan,
+      relatedText: row.relatedText,
       service: row.service,
       assignmentRule: row.assignmentRule,
       extraAssignees: row.extraAssigneeIds.flatMap((u) => {
@@ -1048,8 +1076,13 @@ export class TaskSeriesService {
         required: i.required ?? false,
       })),
       reminders: remindersOf(row.reminders),
+      // Bookkeeping Review 2 (N05 remaining): a date already made (today's, say) is no longer next.
       upcoming:
-        row.status === 'ACTIVE' ? schedule(rule, { limit: UPCOMING, from: clock.today }) : [],
+        row.status === 'ACTIVE'
+          ? schedule(rule, { limit: UPCOMING + made.size, from: clock.today })
+              .filter((o) => !made.has(o.scheduledOn))
+              .slice(0, UPCOMING)
+          : [],
       pausedAt: row.pausedAt?.toISOString() ?? null,
       endedAt: row.endedAt?.toISOString() ?? null,
       createdBy: memberRef(names, row.createdByUserId),

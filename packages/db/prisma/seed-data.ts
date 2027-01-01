@@ -49,6 +49,30 @@ export const SEED_USERS = {
     email: 'client@firm-b.test',
     name: 'Ben Client (fake)',
   },
+  firmBStaffArfan: {
+    id: '00000000-0000-4000-a000-000000000023',
+    pool: 'STAFF',
+    email: 'arfan@firm-b.test',
+    name: 'Arfan (Developer)',
+  },
+  firmBStaffTumit: {
+    id: '00000000-0000-4000-a000-000000000024',
+    pool: 'STAFF',
+    email: 'tumit@firm-b.test',
+    name: 'Tumit (Developer)',
+  },
+  firmBStaffFahad: {
+    id: '00000000-0000-4000-a000-000000000025',
+    pool: 'STAFF',
+    email: 'fahad@firm-b.test',
+    name: 'Fahad (Developer)',
+  },
+  firmBStaffNahid: {
+    id: '00000000-0000-4000-a000-000000000026',
+    pool: 'STAFF',
+    email: 'nahid@firm-b.test',
+    name: 'Nahid (Developer)',
+  },
 } as const;
 
 /** Firm-defined tax statuses, in display order. */
@@ -189,6 +213,46 @@ export const SEED_TAX_RETURN_IDS = {
   lvp2023: '00000000-0000-4000-9100-000000000001',
   lvp2024: '00000000-0000-4000-9100-000000000002',
   lvp2025: '00000000-0000-4000-9100-000000000003',
+} as const;
+
+/**
+ * R1 (Client Portal Review One CP-5d, CP-5e): a custom portal tab and the client it is for, so
+ * re-seeding keeps one of each.
+ */
+export const SEED_PORTAL_TAB_IDS = {
+  payrollTab: '00000000-0000-4010-8000-000000000001',
+  payrollTarget: '00000000-0000-4010-8000-000000000002',
+} as const;
+
+/**
+ * R1 (Business Advisory Review Two, r1_advisory_review2): per firm, its own industry list
+ * (A-X02), two resources of its own, one with an uploaded file (A-X10), and an action item with a
+ * progress note (A-X11), so re-seeding keeps one of each. Local and CI fixtures: no deploy runs
+ * this seed.
+ */
+export const SEED_ADVISORY_REVIEW2_IDS = {
+  lvp: {
+    industryRetail: '00000000-0000-4011-8000-000000000011',
+    industryConstruction: '00000000-0000-4011-8000-000000000012',
+    industryArchived: '00000000-0000-4011-8000-000000000013',
+    advisoryClient: '00000000-0000-4011-8000-000000000014',
+    actionItem: '00000000-0000-4011-8000-000000000015',
+    actionItemNote: '00000000-0000-4011-8000-000000000016',
+    resourceLink: '00000000-0000-4011-8000-000000000017',
+    resourceFile: '00000000-0000-4011-8000-000000000018',
+    resourceWithFile: '00000000-0000-4011-8000-000000000019',
+  },
+  testFirmB: {
+    industryRetail: '00000000-0000-4011-8000-000000000001',
+    industryConstruction: '00000000-0000-4011-8000-000000000002',
+    industryArchived: '00000000-0000-4011-8000-000000000003',
+    advisoryClient: '00000000-0000-4011-8000-000000000004',
+    actionItem: '00000000-0000-4011-8000-000000000005',
+    actionItemNote: '00000000-0000-4011-8000-000000000006',
+    resourceLink: '00000000-0000-4011-8000-000000000007',
+    resourceFile: '00000000-0000-4011-8000-000000000008',
+    resourceWithFile: '00000000-0000-4011-8000-000000000009',
+  },
 } as const;
 
 /** Fixed ids of seeded intakes and the Begin Online lead, so re-seeding keeps one of each. */

@@ -99,8 +99,24 @@ const select = {
   updatedAt: true,
   service: { select: { id: true, name: true, kind: true, stages: true } },
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
+  // Payroll Review 3 F13: the recurring invoices that bill this service (see billingScheduleOf).
+  recurringInvoices: {
+    where: { status: { in: ['ACTIVE', 'PAUSED'] } },
+    select: { id: true, status: true, nextSendOn: true },
+    orderBy: [{ nextSendOn: 'asc' }, { id: 'asc' }],
+    take: 20,
+  },
 } satisfies Prisma.EngagementSelect;
 type Row = Prisma.EngagementGetPayload<{ select: typeof select }>;
+
+/** Payroll Review 3 F13: the recurring invoice that bills the service, an active one first. */
+function billingScheduleOf(row: Pick<Row, 'recurringInvoices'>): Engagement['billingSchedule'] {
+  const r =
+    row.recurringInvoices.find((x) => x.status === 'ACTIVE') ??
+    row.recurringInvoices.find((x) => x.status === 'PAUSED');
+  if (!r) return null;
+  return { id: r.id, status: r.status as 'ACTIVE' | 'PAUSED', nextSendOn: day(r.nextSendOn) };
+}
 
 function toEngagement(row: Row): Engagement {
   return {
@@ -119,6 +135,7 @@ function toEngagement(row: Row): Engagement {
     nextBillingOn: day(row.nextBillingOn),
     stopFutureBilling: row.stopFutureBilling,
     billingStopsOn: day(row.billingStopsOn),
+    billingSchedule: billingScheduleOf(row),
     pausedAt: row.pausedAt?.toISOString() ?? null,
     pausedReason: row.pausedReason,
     pausedBy: row.pausedBy ? { userId: row.pausedBy.userId, name: row.pausedBy.user.name } : null,
@@ -150,7 +167,7 @@ export function cancelByOf(
   return addDays(next, -CANCEL_NOTICE_DAYS);
 }
 
-function toMyService(row: Row, timeZone: string): MyService {
+function toMyService(row: Row, timeZone: string, history: MyService['history'] = []): MyService {
   return {
     id: row.id,
     service: { name: row.service.name, kind: row.service.kind },
@@ -169,8 +186,12 @@ function toMyService(row: Row, timeZone: string): MyService {
       row.status === 'CANCELLED' && row.cancelledAt
         ? addDays(dateIn(timeZone, row.cancelledAt), DOCUMENT_ACCESS_DAYS)
         : null,
+    history,
   };
 }
+
+/** Client Portal Review 3 R12: at most this many status changes show per service. */
+const MY_HISTORY = 20;
 
 /**
  * A client's services and their lifecycle (R10 step 6; contract in packages/types/src/engagements).
@@ -501,17 +522,27 @@ export class EngagementsService {
     body: { stop: boolean; stopsOn?: string | undefined },
   ): Promise<Engagement> {
     if (actor.role === 'STAFF') throw forbidden();
-    const today = new Date().toISOString().slice(0, 10);
     let stopsOn: string | null = null;
     const row = await this.inFirm(businessId, async (tx) => {
+      // Clients Review 3 R06: "today" is the firm's calendar day, not UTC's.
+      const settings = await tx.businessSettings.findUnique({
+        where: { businessId },
+        select: { timezone: true },
+      });
+      const today = dateIn(settings?.timezone ?? 'America/New_York', new Date());
       const current = await this.engagement(tx, businessId, actor, id, true, true);
-      if (current.billingInterval === 'ONE_TIME') {
+      // F13: a service billed by a recurring invoice is billed again and again too.
+      const schedule = billingScheduleOf(current);
+      if (current.billingInterval === 'ONE_TIME' && !schedule) {
         throw conflict('NOT_RECURRING', 'A one-time service has no future billing');
       }
       if (body.stop && current.status !== 'ACTIVE' && current.status !== 'PENDING') {
         throw invalidStatus('Only an active or pending service is billed');
       }
-      stopsOn = body.stop ? (body.stopsOn ?? day(current.nextBillingOn)) : null;
+      // The default stop day: the next billing date, else its recurring invoice's next invoice.
+      stopsOn = body.stop
+        ? (body.stopsOn ?? day(current.nextBillingOn) ?? schedule?.nextSendOn ?? null)
+        : null;
       if (body.stop && !stopsOn) {
         throw conflict('NO_BILLING_DATE', 'Choose the date billing stops');
       }
@@ -727,7 +758,24 @@ export class EngagementsService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select,
       });
-      return { clientId: me.clientId, items: rows.map((r) => toMyService(r, me.timeZone)) };
+      // R12: each service's status and stage changes (who made them is not shown), newest first.
+      const changes = await tx.engagementStatusHistory.findMany({
+        where: { businessId, engagementId: { in: rows.map((r) => r.id) } },
+        orderBy: [{ changedAt: 'desc' }, { id: 'desc' }],
+        select: { engagementId: true, status: true, stage: true, changedAt: true },
+        take: rows.length * MY_HISTORY,
+      });
+      const byService = new Map<string, MyService['history']>();
+      for (const c of changes) {
+        const list = byService.get(c.engagementId) ?? [];
+        if (list.length < MY_HISTORY)
+          list.push({ status: c.status, stage: c.stage, changedAt: c.changedAt.toISOString() });
+        byService.set(c.engagementId, list);
+      }
+      return {
+        clientId: me.clientId,
+        items: rows.map((r) => toMyService(r, me.timeZone, byService.get(r.id) ?? [])),
+      };
     });
     await this.audit.log(
       'portal.services_viewed',

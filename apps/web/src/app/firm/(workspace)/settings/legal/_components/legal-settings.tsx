@@ -8,6 +8,7 @@ import {
 } from '@firmivra/types';
 import { Button, Card, Modal, Tabs } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { PageState } from '../../../../../../components/page-state';
@@ -36,7 +37,12 @@ const published = (doc: LegalVersion) =>
  * never as HTML.
  */
 export function LegalSettings() {
-  const [tab, setTab] = useState<LegalKind | 'agreements'>('terms');
+  // Appointments Review 4 (R10): `?tab=agreements` (the service editor's "Upload or write an
+  // agreement") opens the Intake agreements tab.
+  const asked = useSearchParams().get('tab');
+  const [tab, setTab] = useState<LegalKind | 'agreements'>(
+    asked === 'agreements' || asked === 'privacy' ? asked : 'terms',
+  );
   return (
     <div className="flex flex-col gap-4">
       <div>

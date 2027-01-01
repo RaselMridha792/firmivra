@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpCode,
@@ -14,6 +15,12 @@ import {
 import { z } from 'zod';
 import {
   AddBookkeepingAccountRequest,
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  SaveBookkeepingCustomDefinitionRequest,
+  BookkeepingAdjustmentId,
+  BookkeepingEvidenceId,
+  type BookkeepingReportDraft,
   AddBookkeepingClientRequest,
   AddBookkeepingReportRequest,
   type BookkeepingAccount,
@@ -34,6 +41,7 @@ import {
   type BookkeepingOverview,
   BookkeepingOverviewQuery,
   BookkeepingPauseRequest,
+  BookkeepingReviewersQuery,
   type BookkeepingPeriod,
   BookkeepingPeriodId,
   type BookkeepingPeriodList,
@@ -45,11 +53,14 @@ import {
   type BookkeepingReconciliationList,
   ClearBookkeepingReconciliationItemsRequest,
   BookkeepingReopenRequest,
+  SendBookkeepingPeriodBackRequest,
   BookkeepingReportId,
   type BookkeepingReportPage,
   type BookkeepingReportRow,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SetBookkeepingReviewRequest,
+  BookkeepingReviewerList,
   type BookkeepingSettings,
   type BookkeepingStatusRefreshed,
   BookkeepingStatusRequest,
@@ -61,9 +72,13 @@ import {
   DeliverBookkeepingReportRequest,
   LogBookkeepingActivityRequest,
   ListBookkeepingTransactionsQuery,
+  BookkeepingRecordsQuery,
+  type BookkeepingRefundList,
+  type BookkeepingSettlementList,
   type BookkeepingReportPreview,
   type BookkeepingReportVersionList,
   type BookkeepingReportVersionRow,
+  type BookkeepingStatementRead,
   AttachBookkeepingReceiptRequest,
   type BookkeepingTransactionRow,
   type BookkeepingTransferCandidates,
@@ -101,6 +116,7 @@ import { BookkeepingPeriodsService } from './bookkeeping-periods.service.js';
 import { BookkeepingReportsService } from './bookkeeping-reports.service.js';
 import { BookkeepingTransactionsService } from './bookkeeping-transactions.service.js';
 import { BookkeepingReportVersionsService } from './bookkeeping-report-versions.service.js';
+import { BookkeepingStatementReadService } from './bookkeeping-statement-read.service.js';
 
 const pipe = <S extends z.ZodType>(schema: S) => new ZodValidationPipe(schema);
 const clientId = pipe(BookkeepingClientId);
@@ -116,12 +132,21 @@ const reportId = pipe(BookkeepingReportId);
 const csv = (text: string) =>
   new StreamableFile(Buffer.from(text, 'utf8'), { type: 'text/csv; charset=utf-8' });
 
+const xlsx = (bytes: Buffer) =>
+  new StreamableFile(bytes, {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+
+const pdf = (bytes: Buffer) => new StreamableFile(bytes, { type: 'application/pdf' });
+
 /**
  * The firm's bookkeeping work (contract in packages/types/src/bookkeeping). Everyone with the
  * permission grid's BOOKKEEPING view reads and prepares; Owner and Admin add clients, change
- * cadence and assignment, pause, archive, edit settings, manage connections, approve and reopen
- * reconciliations, approve, close and reopen periods and approve and deliver reports. Staff
- * reach only the bookkeeping clients of clients assigned to them. The firm comes from
+ * cadence and assignment, pause, archive, edit settings, manage connections, approve, close and
+ * reopen periods and deliver reports. Review 3 (Flow-N4): a report's or reconciliation's
+ * assigned reviewer (Staff too) or an Owner or Admin approves, sends back or reopens it; the
+ * services check who. Staff reach only the bookkeeping clients of clients assigned to them, and
+ * the work they are the assigned reviewer of. The firm comes from
  * TenantGuard, never from the request. Fixed paths come before `:id` ones.
  */
 @Controller('business/bookkeeping')
@@ -135,6 +160,7 @@ export class BookkeepingController {
     private readonly periods: BookkeepingPeriodsService,
     private readonly reports: BookkeepingReportsService,
     private readonly versions: BookkeepingReportVersionsService,
+    private readonly statements: BookkeepingStatementReadService,
   ) {}
 
   // ---------- Overview, settings ----------
@@ -283,6 +309,17 @@ export class BookkeepingController {
     return this.clients.archive(tenant.businessId, actorOf(auth, tenant), id, body.reason);
   }
 
+  @Post('clients/:id/restore')
+  @Roles(...FIRM_MANAGERS)
+  @HttpCode(200)
+  restore(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+  ): Promise<BookkeepingClientWorkspace> {
+    return this.clients.restore(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
   @Post('clients/:id/assign')
   @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
@@ -401,6 +438,28 @@ export class BookkeepingController {
     q: z.output<typeof ListBookkeepingTransactionsQuery>,
   ): Promise<BookkeepingTransactionPage> {
     return this.ledger.list(tenant.businessId, actorOf(auth, tenant), id, q);
+  }
+
+  /** Review 3 (Flow-N11): the refunds and chargebacks dated in the range (Refund report rows). */
+  @Get('clients/:id/refunds')
+  refunds(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Query(pipe(BookkeepingRecordsQuery)) q: z.output<typeof BookkeepingRecordsQuery>,
+  ): Promise<BookkeepingRefundList> {
+    return this.ledger.refunds(tenant.businessId, actorOf(auth, tenant), id, q);
+  }
+
+  /** Review 3 (Flow-N11): the processor settlements paid out in the range (Settlement report). */
+  @Get('clients/:id/settlements')
+  settlements(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Query(pipe(BookkeepingRecordsQuery)) q: z.output<typeof BookkeepingRecordsQuery>,
+  ): Promise<BookkeepingSettlementList> {
+    return this.ledger.settlements(tenant.businessId, actorOf(auth, tenant), id, q);
   }
 
   // BK-T01 engines (Staff on their clients, as clearing in reconciliations; each audited).
@@ -609,8 +668,10 @@ export class BookkeepingController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', periodId) id: string,
+    @Body(pipe(SendBookkeepingPeriodBackRequest))
+    body: z.output<typeof SendBookkeepingPeriodBackRequest>,
   ): Promise<BookkeepingPeriod> {
-    return this.periods.sendBack(tenant.businessId, actorOf(auth, tenant), id);
+    return this.periods.sendBack(tenant.businessId, actorOf(auth, tenant), id, body.reason);
   }
 
   @Post('periods/:id/approve')
@@ -711,6 +772,21 @@ export class BookkeepingController {
     return this.periods.reconciliationItems(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /**
+   * Flow-N12: read the attached statement PDF and propose its dates, balances and lines against
+   * the ledger. Nothing is saved; staff confirm with the save and lines routes.
+   */
+  @Post('reconciliations/:id/statement/read')
+  @HttpCode(200)
+  readStatement(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reconciliationId) id: string,
+    @Body(pipe(NoBody)) _body: z.output<typeof NoBody>,
+  ): Promise<BookkeepingStatementRead> {
+    return this.statements.read(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
   /** BK-R01: mark lines cleared, or not. */
   @Post('reconciliations/:id/items')
   @HttpCode(200)
@@ -739,8 +815,18 @@ export class BookkeepingController {
     return this.periods.markReconciliationReady(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /** Review 3 (Flow-N4): who reviews it. SELF and NONE are Owner and Admin only (403). */
+  @Put('reconciliations/:id/review')
+  reviewReconciliation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reconciliationId) id: string,
+    @Body(pipe(SetBookkeepingReviewRequest)) body: z.output<typeof SetBookkeepingReviewRequest>,
+  ): Promise<BookkeepingReconciliation> {
+    return this.periods.setReconciliationReview(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
   @Post('reconciliations/:id/approve')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   approveReconciliation(
     @CurrentAuth() auth: AuthContext,
@@ -751,7 +837,6 @@ export class BookkeepingController {
   }
 
   @Post('reconciliations/:id/reopen')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   reopenReconciliation(
     @CurrentAuth() auth: AuthContext,
@@ -768,6 +853,18 @@ export class BookkeepingController {
   }
 
   // ---------- Reports ----------
+
+  /**
+   * Review 3 (Flow-N4): the members Choose Reviewer offers; any member reads it. With `clientId`,
+   * only those who can open that client's work.
+   */
+  @Get('reviewers')
+  reviewers(
+    @CurrentTenant() tenant: TenantContext,
+    @Query(pipe(BookkeepingReviewersQuery)) q: z.output<typeof BookkeepingReviewersQuery>,
+  ): Promise<BookkeepingReviewerList> {
+    return this.reports.reviewers(tenant.businessId, q.clientId);
+  }
 
   @Get('reports')
   listReports(
@@ -829,6 +926,73 @@ export class BookkeepingController {
     return this.versions.preview(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  // Review 3 (Flow-N1/N10): the report's draft: source and revised figures, adjustments, evidence.
+  @Get('reports/:id/draft')
+  reportDraft(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.draft(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  @Post('reports/:id/adjustments')
+  @HttpCode(200)
+  addReportAdjustment(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(AddBookkeepingAdjustmentRequest))
+    body: z.output<typeof AddBookkeepingAdjustmentRequest>,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.addAdjustment(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  @Post('reports/:id/adjustments/:adjustmentId/void')
+  @HttpCode(200)
+  voidReportAdjustment(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('adjustmentId', pipe(BookkeepingAdjustmentId)) adjustmentId: string,
+    @Body(pipe(NoBody)) _body: z.output<typeof NoBody>,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.voidAdjustment(tenant.businessId, actorOf(auth, tenant), id, adjustmentId);
+  }
+
+  @Post('reports/:id/evidence')
+  @HttpCode(200)
+  addReportEvidence(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(AddBookkeepingEvidenceRequest)) body: z.output<typeof AddBookkeepingEvidenceRequest>,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.addEvidence(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  @Delete('reports/:id/evidence/:evidenceId')
+  removeReportEvidence(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('evidenceId', pipe(BookkeepingEvidenceId)) evidenceId: string,
+  ): Promise<BookkeepingReportDraft> {
+    return this.versions.removeEvidence(tenant.businessId, actorOf(auth, tenant), id, evidenceId);
+  }
+
+  // Review 3 (Flow-N11): a Custom report's title, sections, filters and notes.
+  @Put('reports/:id/definition')
+  saveReportDefinition(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(SaveBookkeepingCustomDefinitionRequest))
+    body: z.output<typeof SaveBookkeepingCustomDefinitionRequest>,
+  ): Promise<BookkeepingReportPreview> {
+    return this.versions.saveDefinition(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
   @Post('reports/:id/generate')
   @HttpCode(200)
   generateReport(
@@ -864,6 +1028,36 @@ export class BookkeepingController {
     );
   }
 
+  @Get('reports/:id/versions/:version/xlsx')
+  @Access('BOOKKEEPING', 'EXPORT')
+  @Header('Cache-Control', 'no-store')
+  @Header('Content-Disposition', 'attachment; filename="bookkeeping-report.xlsx"')
+  async reportVersionXlsx(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('version', pipe(z.coerce.number().int().min(1).max(100_000))) version: number,
+  ): Promise<StreamableFile> {
+    return xlsx(
+      await this.versions.versionXlsx(tenant.businessId, actorOf(auth, tenant), id, version),
+    );
+  }
+
+  @Get('reports/:id/versions/:version/pdf')
+  @Access('BOOKKEEPING', 'EXPORT')
+  @Header('Cache-Control', 'no-store')
+  @Header('Content-Disposition', 'attachment; filename="bookkeeping-report.pdf"')
+  async reportVersionPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('version', pipe(z.coerce.number().int().min(1).max(100_000))) version: number,
+  ): Promise<StreamableFile> {
+    return pdf(
+      await this.versions.versionPdf(tenant.businessId, actorOf(auth, tenant), id, version),
+    );
+  }
+
   @Patch('reports/:id')
   updateReport(
     @CurrentAuth() auth: AuthContext,
@@ -895,8 +1089,18 @@ export class BookkeepingController {
     return this.reports.submitForReview(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /** Review 3 (Flow-N4): who reviews it. SELF and NONE are Owner and Admin only (403). */
+  @Put('reports/:id/review')
+  reviewReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(SetBookkeepingReviewRequest)) body: z.output<typeof SetBookkeepingReviewRequest>,
+  ): Promise<BookkeepingReportRow> {
+    return this.reports.setReview(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
   @Post('reports/:id/send-back')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   sendReportBack(
     @CurrentAuth() auth: AuthContext,
@@ -908,7 +1112,6 @@ export class BookkeepingController {
   }
 
   @Post('reports/:id/approve')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   approveReport(
     @CurrentAuth() auth: AuthContext,

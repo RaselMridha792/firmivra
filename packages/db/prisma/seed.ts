@@ -18,6 +18,8 @@ import {
   SEED_DOCUMENT_IDS,
   SEED_TAX_RETURN_IDS,
   SEED_INTAKE_IDS,
+  SEED_PORTAL_TAB_IDS,
+  SEED_ADVISORY_REVIEW2_IDS,
   SEED_NOTIFICATION_IDS,
   SEED_APPOINTMENT_TYPES,
   SEED_CALENDAR_IDS,
@@ -46,6 +48,7 @@ import { seedR36 } from './seed-r36.js';
 import { seedR37 } from './seed-r37.js';
 import { seedR60 } from './seed-r60.js';
 import { seedR39 } from './seed-r39.js';
+import { seedAdvisoryReview2 } from './seed-r1-advisory.js';
 import { seedWorkModules } from './seed-r38.js';
 import { seedPlatformPlans } from './seed-platform-plans.js';
 import { seedPlatformTeam } from './seed-platform-team.js';
@@ -106,7 +109,9 @@ async function seedIntegrations(lvp: string) {
         correlationId: 'seed-stripe-test',
       },
     });
-    const teamPro = await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } });
+    const teamPlan =
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAMFIRM' } })) ??
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } }));
     await tx.platformIntegrationCatalog.create({
       data: {
         id: ids.integrationCatalog,
@@ -121,7 +126,7 @@ async function seedIntegrations(lvp: string) {
           instructions: 'Sign in with your Intuit account and choose a company.',
         },
         badges: ['popular'],
-        plans: teamPro ? { create: [{ planId: teamPro.id }] } : undefined,
+        plans: teamPlan ? { create: [{ planId: teamPlan.id }] } : undefined,
         firmRules: {
           create: [
             { businessId: lvp, access: 'ALLOW', reason: 'Beta firm for the QuickBooks sync.' },
@@ -232,7 +237,7 @@ async function seedReports(lvp: string) {
           'firm.monthly_revenue',
           'firm.open_tickets',
         ],
-        filters: { planCodes: ['TEAM_PRO'], statuses: ['ACTIVE'] },
+        filters: { planCodes: ['TEAMFIRM', 'TEAM_PRO'], statuses: ['ACTIVE'] },
         dateRange: { preset: 'LAST_30_DAYS' },
         sort: [{ field: 'firm.monthly_revenue', direction: 'desc' }],
         shared: true,
@@ -666,7 +671,11 @@ async function seedSystemSettings(lvp: string) {
     });
   });
   await runInScope(prisma, asAdmin, (tx) =>
-    tx.platformBrandCurrent.create({ data: { kind: 'LOGO', assetId: ids.settingsLogo } }),
+    tx.platformBrandCurrent.upsert({
+      where: { kind: 'LOGO' },
+      create: { kind: 'LOGO', assetId: ids.settingsLogo },
+      update: { assetId: ids.settingsLogo },
+    }),
   );
 }
 
@@ -769,8 +778,12 @@ async function seedCommunications(lvp: string) {
     await tx.commSegment.create({
       data: {
         id: ids.commSegment,
-        name: 'Active firms on Team Pro',
-        definition: { contactTypes: ['FIRM'], firmStatuses: ['ACTIVE'], planCodes: ['TEAM_PRO'] },
+        name: 'Active firms on TeamFirm',
+        definition: {
+          contactTypes: ['FIRM'],
+          firmStatuses: ['ACTIVE'],
+          planCodes: ['TEAMFIRM', 'TEAM_PRO'],
+        },
         lastCount: 1,
       },
     });
@@ -1348,6 +1361,30 @@ async function main() {
         intakeId: SEED_INTAKE_IDS.taxIntake,
         authorUserId: SEED_USERS.lvpStaff.id,
         body: 'Called about the missing W-2; the client will upload it this week (sample).',
+      },
+    });
+    // Client Portal Review One CP-5d, CP-5e: a custom document-upload tab for the LVP client only.
+    await tx.portalTab.upsert({
+      where: { id: SEED_PORTAL_TAB_IDS.payrollTab },
+      update: {},
+      create: {
+        ...lvp,
+        id: SEED_PORTAL_TAB_IDS.payrollTab,
+        kind: 'CUSTOM',
+        module: 'DOCUMENTS',
+        label: 'Payroll Documents (sample)',
+        sortOrder: 6,
+        audience: 'CLIENTS',
+      },
+    });
+    await tx.portalTabTarget.upsert({
+      where: { id: SEED_PORTAL_TAB_IDS.payrollTarget },
+      update: {},
+      create: {
+        ...lvp,
+        id: SEED_PORTAL_TAB_IDS.payrollTarget,
+        portalTabId: SEED_PORTAL_TAB_IDS.payrollTab,
+        clientId: SEED_CLIENT_IDS.lvp,
       },
     });
 
@@ -2086,6 +2123,17 @@ async function main() {
   await runInScope(prisma, { kind: 'business', businessId: businesses.lvp }, (tx) =>
     seedR39(tx, businesses.lvp),
   );
+  // Business Advisory Review Two (A-X02, A-X10, A-X11): LVP's rows, after its advisory client
+  // (seedR39), which they reuse when it is the sample client's.
+  await runInScope(prisma, { kind: 'business', businessId: businesses.lvp }, (tx) =>
+    seedAdvisoryReview2(
+      tx,
+      businesses.lvp,
+      SEED_CLIENT_IDS.lvp,
+      SEED_USERS.lvpOwner.id,
+      SEED_ADVISORY_REVIEW2_IDS.lvp,
+    ),
+  );
 
   // The work modules (Tasks, Compliance, Automations, Bookkeeping, Tax Planning), after the rows
   // they point at.
@@ -2726,6 +2774,25 @@ async function main() {
         meetingUrl: SEED_MEETING_URLS.firmBOwner,
       },
     });
+    for (const dev of [
+      SEED_USERS.firmBStaffArfan,
+      SEED_USERS.firmBStaffTumit,
+      SEED_USERS.firmBStaffFahad,
+      SEED_USERS.firmBStaffNahid,
+    ]) {
+      await tx.membership.upsert({
+        where: {
+          businessId_userId: { businessId: businesses.testFirmB, userId: dev.id },
+        },
+        update: { role: 'ADMIN', status: 'ACTIVE' },
+        create: {
+          businessId: businesses.testFirmB,
+          userId: dev.id,
+          role: 'ADMIN',
+          status: 'ACTIVE',
+        },
+      });
+    }
     await tx.clientAccount.upsert({
       where: { userId: SEED_USERS.firmBClient.id },
       update: { status: 'ACTIVE' },
@@ -2773,6 +2840,14 @@ async function main() {
       },
     });
     await seedEsignDraft(tx, businesses.testFirmB);
+    // Business Advisory Review Two (A-X02, A-X10, A-X11): Test Firm B's own rows.
+    await seedAdvisoryReview2(
+      tx,
+      businesses.testFirmB,
+      SEED_CLIENT_IDS.testFirmB,
+      SEED_USERS.firmBOwner.id,
+      SEED_ADVISORY_REVIEW2_IDS.testFirmB,
+    );
   });
 
   await seedR36(prisma, businesses);
@@ -2855,7 +2930,9 @@ async function main() {
       include: { stages: true },
     });
     const stage = (key: string) => pipeline.stages.find((s) => s.systemKey === key)!.id;
-    const teamPro = await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } });
+    const teamPlan =
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAMFIRM' } })) ??
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } }));
     await tx.salesContact.create({
       data: {
         id: SEED_PLATFORM_IDS.salesLvpContact,
@@ -2874,7 +2951,7 @@ async function main() {
         title: SEED_BUSINESSES.lvp.name,
         companyName: SEED_BUSINESSES.lvp.name,
         source: 'REFERRAL',
-        planId: teamPro?.id ?? null,
+        planId: teamPlan?.id ?? null,
         valueCents: 238_800,
         assignedToUserId: SEED_USERS.superAdmin.id,
       },
@@ -2912,7 +2989,7 @@ async function main() {
         title: 'Ortega CPA & Advisory',
         companyName: 'Ortega CPA & Advisory',
         source: 'WEBSITE',
-        planId: teamPro?.id ?? null,
+        planId: teamPlan?.id ?? null,
         valueCents: 358_800,
         assignedToUserId: SEED_USERS.superAdmin.id,
       },
@@ -3119,7 +3196,7 @@ Sample text for local development. Not legal text.`,
   });
 
   console.warn(
-    `Seeded: Super Admin, ${SEED_BUSINESSES.lvp.name} (owner, staff, invited staff, client), ${SEED_BUSINESSES.testFirmB.name} (owner, client), with settings, Terms, Privacy, tax statuses, clients, services, engagements, documents, intake forms, intake agreements, a signed Begin Online lead, notifications, a calendar, messages, invoices, content, a calculator, an approved firm application, a support request, sample audit events, Firm Sign (LVP: on, with a sent request; Firm B: off, one draft), the platform team hierarchy (13 departments, the CEO mapped from Super Admin) and the 6-plan ladder.`,
+    `Seeded: Super Admin, ${SEED_BUSINESSES.lvp.name} (owner, staff, invited staff, client), ${SEED_BUSINESSES.testFirmB.name} (owner, dev staff x4, client), with settings, Terms, Privacy, tax statuses, clients, services, engagements, documents, intake forms, intake agreements, a signed Begin Online lead, notifications, a calendar, messages, invoices, content, a calculator, an approved firm application, a support request, sample audit events, Firm Sign (LVP: on, with a sent request; Firm B: off, one draft), the platform team hierarchy (13 departments, the CEO mapped from Super Admin) and the 6-plan ladder.`,
   );
 }
 

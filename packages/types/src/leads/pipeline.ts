@@ -14,6 +14,8 @@ import {
 } from '../db-enums.js';
 import { UPLOAD_FILE_FACTS, uploadNameFitsType } from '../documents/schemas.js';
 import { EMAIL_HTML_MAX } from './email.js';
+import { ApplyLeadSequenceRequest } from './sequence-apply.js';
+import { ConversionReceiptItem } from './conversion.js';
 
 // Leads workspace (R43 contract, for Arfan's screens): the Leads page (KPIs, filters, bulk
 // actions, the table), Add New Lead, the Lead Profile with its tabs, follow-ups and the
@@ -199,9 +201,17 @@ const LeadEmail = z
   .toLowerCase()
   .pipe(z.email('Enter a valid email address').max(254, 'Use at most 254 characters'));
 
+/** Leads R2 9: a website, with or without https:// ("example.com", "https://example.com/about"). */
+const LeadWebsite = text(2048, 'one', 'Website is required').regex(
+  /^(?:https?:\/\/)?[^\s/:@]+\.[^\s/:@]+(?::\d{1,5})?(?:[/?#]\S*)?$/i,
+  'Enter a website, for example example.com',
+);
+
 /**
- * Leads R2 9: one of a lead's other phones and emails, with an optional label ("Work", "Mobile").
- * The lead's own Email and Phone stay its primary ones; these are listed beside them.
+ * Leads R2 9: one of a lead's other contact details, with an optional label ("Work", "Mobile"):
+ * another phone or email, or an address, a website or any other detail (up to 300 characters, as
+ * the database allows). The lead's own Email and Phone stay its primary ones; these are listed
+ * beside them.
  */
 export const LeadContactPointInput = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('EMAIL'), value: LeadEmail, label: clearable(text(40)) }),
@@ -210,13 +220,33 @@ export const LeadContactPointInput = z.discriminatedUnion('kind', [
     value: text(40, 'one', 'Phone number is required'),
     label: clearable(text(40)),
   }),
+  z.strictObject({
+    kind: z.literal('ADDRESS'),
+    value: text(300, 'one', 'Address is required'),
+    label: clearable(text(40)),
+  }),
+  z.strictObject({ kind: z.literal('WEBSITE'), value: LeadWebsite, label: clearable(text(40)) }),
+  z.strictObject({
+    kind: z.literal('OTHER'),
+    value: text(300, 'one', 'Contact detail is required'),
+    label: clearable(text(40)),
+  }),
 ]);
 export type LeadContactPointInput = z.input<typeof LeadContactPointInput>;
 
-/** The whole list, in order; each phone or email once (letter case ignored). */
+/** What each kind is called in a sentence ("This website is already listed"). */
+const CONTACT_NOUN: Record<LeadContactPointInput['kind'], string> = {
+  EMAIL: 'email',
+  PHONE: 'phone number',
+  ADDRESS: 'address',
+  WEBSITE: 'website',
+  OTHER: 'contact detail',
+};
+
+/** The whole list, in order; each detail once per kind (letter case ignored). */
 const OtherContacts = z
   .array(LeadContactPointInput)
-  .max(10, 'Add at most 10 other phones and emails')
+  .max(10, 'Add at most 10 other contact details')
   .superRefine((list, ctx) => {
     const seen = new Set<string>();
     list.forEach((c, i) => {
@@ -225,7 +255,7 @@ const OtherContacts = z
         ctx.addIssue({
           code: 'custom',
           path: [i, 'value'],
-          message: `This ${c.kind === 'EMAIL' ? 'email' : 'phone number'} is already listed`,
+          message: `This ${CONTACT_NOUN[c.kind]} is already listed`,
         });
       }
       seen.add(key);
@@ -267,6 +297,11 @@ export const CreateLeadRequest = z.strictObject({
   nextAction: NextActionInput.optional(),
   /** L8 "+ Add Follow-Up": more steps, each its own action, date and time, and notes. */
   followUps: z.array(NextActionInput).max(10).optional(),
+  /**
+   * R2 19: a follow-up sequence as previewed and edited in the dialog, saved with the lead in the
+   * same transaction (nothing is sent). A step with no owner goes to the lead's owner.
+   */
+  sequence: ApplyLeadSequenceRequest.optional(),
   /** Create even though a lead with this email or phone exists (the screen asked first). */
   allowDuplicate: z.boolean().optional(),
 });
@@ -472,6 +507,10 @@ export type CreateLeadTaskRequest = z.input<typeof CreateLeadTaskRequest>;
 export const UpdateLeadTaskRequest = z.strictObject({ done: z.boolean() });
 export type UpdateLeadTaskRequest = z.input<typeof UpdateLeadTaskRequest>;
 
+/**
+ * One of the lead's appointments (P4-1): booked for the lead before it became a client, or after.
+ * `client` is the client it went to when the lead converted; null while it is the lead's own.
+ */
 export const LeadAppointment = z.object({
   id: z.uuid(),
   startsAt: DateTime,
@@ -479,6 +518,7 @@ export const LeadAppointment = z.object({
   type: z.string().nullable(),
   staff: MemberRef,
   status: z.string(),
+  client: NamedRef.nullable(),
 });
 export type LeadAppointment = z.infer<typeof LeadAppointment>;
 
@@ -701,6 +741,8 @@ export const ConvertLeadToClientResult = z.object({
   engagementIds: z.array(z.uuid()),
   inviteSent: z.boolean(),
   carried: z.object({
+    /** Campaigns still being prepared that now have the client where the lead was (Review Two 17). */
+    campaigns: z.number().int().default(0),
     notes: z.number().int(),
     communications: z.number().int(),
     appointments: z.number().int(),
@@ -708,6 +750,8 @@ export const ConvertLeadToClientResult = z.object({
     documents: z.number().int(),
     intakeForms: z.number().int(),
   }),
+  /** Red-N2: what came of each kind of history (older conversions have none). */
+  receipt: z.array(ConversionReceiptItem).optional(),
 });
 export type ConvertLeadToClientResult = z.infer<typeof ConvertLeadToClientResult>;
 

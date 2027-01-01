@@ -36,11 +36,10 @@
   line-height: var(--text-sm--line-height);
 }
 
-.scale > div,
-.scale .frame {
-  width: calc(100% - var(--space-8));
-  max-width: none;
-  padding-inline: 0;
+/* Client Portal Review 3: the form lines up with the site header and footer (PageContainer's
+   width and side padding), so nothing reaches past the logo or the Schedule button. */
+.frame {
+  min-width: 0;
 }
 
 .scale
@@ -139,7 +138,7 @@
   gap: var(--intake-gap);
 }
 
-.scale [data-intake-panels] {
+.scale :is([data-intake-panels], [data-intake-run]) {
   gap: calc(var(--intake-gap) * 2);
 }
 
@@ -149,6 +148,12 @@
 
 .scale [data-intake-panel] > header {
   margin-bottom: var(--intake-gap);
+}
+
+/* A thin line between a card's title and its fields (PM, Dec 16); not on a bar or a heading. */
+.scale [data-intake-panel-kind='card'] > header:not(.sr-only) {
+  padding-bottom: calc(var(--intake-gap) * 0.85);
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .scale [data-section='spouse'] {
@@ -167,15 +172,13 @@
   width: var(--intake-control);
 }
 
-.scale [aria-label='Intake progress'] [aria-hidden='true'] {
-  top: calc(var(--intake-control) / 2);
+/* The step titles a little smaller than the form's text, the numbers above them larger (PM, Dec 16). */
+.scale [aria-label='Intake progress'] > li {
+  font-size: calc(var(--intake-font) * 0.85);
 }
 
-@media (width >= 64rem) {
-  .scale > div,
-  .scale .frame {
-    width: min(calc(100% - var(--space-8)), clamp(0px, calc(87.5vw - var(--space-5)), 85rem));
-  }
+.scale [aria-label='Intake progress'] [aria-hidden='true'] {
+  top: calc(var(--intake-control) / 2);
 }
 
 @media (width < 64rem) {

@@ -5,6 +5,7 @@ import {
   type ConfirmUploadRequest,
   type CreateIntakeUploadRequest,
   fillIntakeText,
+  intakeStepFields,
   type IntakeAgreementBlock,
   INTAKE_ERRORS,
   type IntakeSignatureInput,
@@ -13,7 +14,8 @@ import {
   type MyIntake,
   type SaveIntakeStepRequest,
   shownIntakeKeys,
-  type SubmitIntakeRequest,
+  type LegalAcceptanceInput,
+  type LinkSubmitIntakeRequest,
   UPLOAD_LIMITS,
   type UploadTicket,
 } from '@firmivra/types';
@@ -22,25 +24,36 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CircleCheck, Info, Save } from 'lucide-react';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { FormColorScope } from '../../../../../../../components/form-colors';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { uploadFile } from '../../../../../../../lib/upload';
-import { IntakeStepper } from '../../../../(public)/begin/_blocks/form-blocks';
+import {
+  IntakeStepper,
+  StepLine,
+  stepperHint,
+} from '../../../../(public)/begin/_blocks/form-blocks';
+import { FormHeader, StepBanner } from '../../../../(public)/begin/_blocks/intake-flow';
 import {
   AgreementPanel,
   type AgreementState,
   agreementSignature,
   emptyAgreement,
+  LegalAcceptanceField,
+  legalAcceptance,
 } from '../../../../(public)/begin/_blocks/intake-agreement';
 import type { Fill } from '../../../../(public)/begin/_blocks/intake-fields';
 import { IntakeReview, UploadedFiles } from '../../../../(public)/begin/_blocks/intake-review';
 import { StepSections } from '../../../../(public)/begin/_blocks/intake-step';
 import {
   allAnswers,
+  shownTaxYear,
   checkFirmFileSize,
   clearHidden,
+  isAddedReview,
+  resumeStep,
   issueKey,
   saveIssues,
   screenValues,
@@ -48,9 +61,13 @@ import {
   type ScreenValues,
   stepAnswers,
   stepIssues,
+  withoutSigning,
+  withReviewStep,
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
+import { returnTypeLabel } from '../../../../(public)/begin/_blocks/return-type';
 import { usePortal } from '../../../../layout';
+import { AGREEMENT_NOT_LOADED, agreementMessage } from './agreement-message';
 
 /** The portal's query for one assigned intake. */
 export const assignedKey = (slug: string, id: string) => ['portal', slug, 'intakes', id] as const;
@@ -78,6 +95,8 @@ export type FlowIntake = Pick<
   consentRequired?: boolean;
   /** Review Two row 21: the firm's message and redirect once it is sent. */
   completion?: MyIntake['completion'];
+  /** Intake Review 2 23-h: the form's Show progress bar (the stepper); shown unless it is off. */
+  showProgressBar?: boolean;
 };
 
 /**
@@ -89,7 +108,8 @@ export interface IntakeSource {
   key: readonly unknown[];
   get: () => Promise<FlowIntake>;
   saveStep: (step: string, body: SaveIntakeStepRequest) => Promise<unknown>;
-  submit: (body: SubmitIntakeRequest) => Promise<FlowIntake>;
+  /** `acceptLegal`: a lead's link only (Appointments Review 4, R10); the portal never sends it. */
+  submit: (body: LinkSubmitIntakeRequest) => Promise<FlowIntake>;
   agreementsKey: readonly unknown[];
   agreements: () => Promise<IntakeAgreementBlock>;
   createUpload: (body: CreateIntakeUploadRequest) => Promise<UploadTicket>;
@@ -113,14 +133,19 @@ function mySource(
     key: assignedKey(slug, id),
     get: () => client.get(id),
     saveStep: (step, body) => client.saveStep(id, step, body),
-    submit: (body) => client.submit(id, body),
+    // A client accepted the Terms and Privacy at sign-up (the portal's block has no `legal`).
+    submit: ({ acceptLegal: _accepted, ...body }) => client.submit(id, body),
     agreementsKey: ['portal', slug, 'intakes', id, 'agreements'],
     agreements: () => api.myIntakeAgreements(slug).block(id),
     createUpload: (body) => client.createUpload(id, body),
     confirmUpload: (body) => client.confirmUpload(id, body),
     removeUpload: (uploadId) => client.removeUpload(id, uploadId),
-    // The list counts again.
-    onSubmitted: () => refresh(['portal', slug, 'intakes']),
+    // The list counts again, and linked appointments refresh.
+    onSubmitted: () => {
+      refresh(['portal', slug, 'intakes']);
+      refresh(['my-appointments', slug]);
+      refresh(['appointments']);
+    },
     back: <BackToList slug={slug} />,
     laterNotice: 'Your answers are saved. Come back to Intake Forms any time to finish and submit.',
   };
@@ -143,7 +168,11 @@ export function AssignedIntake({ slug, id }: { slug: string; id: string }) {
   return (
     <div data-theme="begin-online" data-testid="assigned-intake" className="min-w-0">
       <PageState query={intake} isEmpty={() => false}>
-        {(found) => <IntakeForm slug={slug} intake={found} source={source} />}
+        {(found) => (
+          <FormColorScope colors={found.definition.colors}>
+            <IntakeForm slug={slug} intake={found} source={source} />
+          </FormColorScope>
+        )}
       </PageState>
     </div>
   );
@@ -171,7 +200,7 @@ export function IntakeForm({
   );
 }
 
-function useFill(taxYear: number): Fill {
+function useFill(taxYear: number | string): Fill {
   const { business } = usePortal();
   return (text: string) => fillIntakeText(text, { taxYear, firmName: business.name });
 }
@@ -204,9 +233,9 @@ function ReadOnlyIntake({
   back?: ReactNode;
   slug: string;
 }) {
-  const fill = useFill(intake.taxYear);
   const { definition } = intake;
   const values = useMemo(() => screenValues(definition, intake.answers), [definition, intake]);
+  const fill = useFill(shownTaxYear(definition, values, intake.taxYear));
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   return (
@@ -226,6 +255,12 @@ function ReadOnlyIntake({
               <span className="block font-semibold">{intake.completion.message}</span>
             ) : null}
             {`Submitted and signed by ${intake.signature.printedName} on ${day(intake.signature.signedAt)}. Your firm has it; they will tell you if anything needs changing.`}
+            {/* Intake Review 2 23-g: the form's Submission ID, when the firm numbers its forms. */}
+            {intake.completion?.submissionId ? (
+              <span className="block font-semibold" data-testid="submission-id">
+                Submission ID {intake.completion.submissionId}
+              </span>
+            ) : null}
           </span>
         ) : intake.status === 'EXPIRED' || intake.status === 'ARCHIVED' ? (
           // INTAKE-ACCESS-01: an expired or closed form says so, and what to do next.
@@ -238,6 +273,21 @@ function ReadOnlyIntake({
               message your firm
             </Link>{' '}
             and ask them to send it again.
+          </span>
+        ) : (['SUBMITTED', 'UNDER_REVIEW', 'COMPLETED'] as (string | undefined)[]).includes(
+            intake.status,
+          ) ? (
+          // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement is submitted unsigned.
+          <span data-testid="intake-completion">
+            {intake.completion?.message ? (
+              <span className="block font-semibold">{intake.completion.message}</span>
+            ) : null}
+            Submitted. Your firm has it; they will tell you if anything needs changing.
+            {intake.completion?.submissionId ? (
+              <span className="block font-semibold" data-testid="submission-id">
+                Submission ID {intake.completion.submissionId}
+              </span>
+            ) : null}
           </span>
         ) : (
           'You can read this form, but only the person it was sent to can fill it in.'
@@ -266,14 +316,23 @@ function IntakeFlow({
   intake: FlowIntake;
   source: IntakeSource;
 }) {
-  const { definition } = intake;
+  // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
+  // reaches the review, the agreement and Submit Intake Form.
+  // The firm's current agreements for this form's service, signed on the review step.
+  const agreements = useApiQuery(source.agreementsKey, source.agreements);
+  // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
+  const unsigned = agreements.data?.signatureRequired === false;
+  const definition = useMemo(() => {
+    const whole = withReviewStep(intake.definition);
+    return unsigned ? withoutSigning(whole) : whole;
+  }, [intake.definition, unsigned]);
   const queryClient = useQueryClient();
-  const fill = useFill(intake.taxYear);
   const { business } = usePortal();
   const look = formLook(intake.form);
   const [values, setValues] = useState<ScreenValues>(() =>
     screenValues(definition, intake.answers),
   );
+  const fill = useFill(shownTaxYear(definition, values, intake.taxYear));
   const [uploads, setUploads] = useState<IntakeUpload[]>(intake.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -286,16 +345,15 @@ function IntakeFlow({
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   const steps = definition.steps.filter((s) => shown.steps.has(s.key));
-  // Resume at the first step not saved yet (the last one when every step is).
-  const [stepKey, setStepKey] = useState(() => {
-    const open = steps.find((s) => !intake.savedSteps.includes(s.key));
-    return (open ?? steps.at(-1))?.key ?? '';
-  });
+  const [stepKey, setStepKey] = useState(() =>
+    resumeStep(definition, steps, intake.savedSteps, values, uploads),
+  );
   const index = Math.max(
     0,
     steps.findIndex((s) => s.key === stepKey),
   );
   const step = steps[index]!;
+  const stepNumber = definition.steps.findIndex((s) => s.key === step.key) + 1;
 
   // A file being checked turns READY or BLOCKED in a few seconds: ask again until none is.
   const checking = uploads.some((u) => u.status === 'CHECKING');
@@ -318,23 +376,39 @@ function IntakeFlow({
     const s = definition.steps.find((x) => x.key === key)!;
     return source.saveStep(key, { answers: stepAnswers(s, values, shown.fields) });
   });
-  // The firm's current agreements for this form's service, signed on the review step.
-  const agreements = useApiQuery(source.agreementsKey, source.agreements);
   // Review Two row 21: the firm's consent checkbox, when Intake Form Settings asks for one.
   const [consent, setConsent] = useState(false);
   const [consentError, setConsentError] = useState('');
-  const submit = useApiMutation((signature: IntakeSignatureInput) =>
-    source.submit({
-      answers: stepAnswers(step, values, shown.fields),
+  const agreementShown = agreementMessage(agreementError, agreements.data !== undefined);
+  const submit = useApiMutation(
+    ({
       signature,
-      ...(intake.consentRequired ? { consent: true as const } : {}),
-    }),
+      acceptLegal,
+    }: {
+      signature: IntakeSignatureInput | undefined;
+      acceptLegal?: LegalAcceptanceInput | undefined;
+    }) =>
+      source.submit({
+        // The added review step has no answers: its form's last step was saved by Continue.
+        answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
+        ...(signature ? { signature } : {}),
+        ...(acceptLegal ? { acceptLegal } : {}),
+        ...(intake.consentRequired ? { consent: true as const } : {}),
+      }),
   );
 
   const onChange = (key: string, value: ScreenValue) => {
     setValues((v) => ({ ...v, [key]: value }));
     setErrors((all) => {
-      const left = Object.entries(all).filter(([k]) => k !== key && !k.startsWith(`${key}.`));
+      // BK-02.1: and those of the documents this answer makes optional.
+      const freed = new Set(
+        intakeStepFields(step)
+          .filter((f) => f.type === 'upload' && f.optionalWhen?.field === key)
+          .map((f) => f.key),
+      );
+      const left = Object.entries(all).filter(
+        ([k]) => k !== key && !k.startsWith(`${key}.`) && !freed.has(k),
+      );
       return left.length === Object.keys(all).length ? all : Object.fromEntries(left);
     });
   };
@@ -356,6 +430,8 @@ function IntakeFlow({
       showIssues(issues);
       return false;
     }
+    // The added review step has nothing of its own to save.
+    if (isAddedReview(step)) return true;
     try {
       await save.mutateAsync(step.key);
       setValues((v) => clearHidden(definition, step, v));
@@ -410,12 +486,21 @@ function IntakeFlow({
         return;
       }
     }
-    if (!agreements.data) {
-      setAgreementError("The agreement couldn't be loaded. Please try again.");
+    let signed:
+      | { signature: IntakeSignatureInput | undefined; acceptLegal?: LegalAcceptanceInput }
+      | { error: string };
+    if (unsigned) {
+      // Appointments Review 4 (R10): a lead's link with the agreement off still accepts the Terms
+      // and Privacy when the firm asks (the block's `legal`; a client's block has none).
+      const legal = legalAcceptance(agreements.data, agreement);
+      signed = 'error' in legal ? legal : { signature: undefined, acceptLegal: legal.acceptLegal };
+    } else if (agreements.data) {
+      signed = agreementSignature(agreements.data, agreement);
+    } else {
+      setAgreementError(AGREEMENT_NOT_LOADED);
       void agreements.refetch();
       return;
     }
-    const signed = agreementSignature(agreements.data, agreement);
     if ('error' in signed) {
       setAgreementError(signed.error);
       return;
@@ -426,7 +511,7 @@ function IntakeFlow({
       return;
     }
     try {
-      const done = await submit.mutateAsync(signed.signature);
+      const done = await submit.mutateAsync(signed);
       // The form as it now is (submitted, read only), with the firm's message (row 21).
       queryClient.setQueryData(source.key, done);
       source.onSubmitted?.();
@@ -438,6 +523,11 @@ function IntakeFlow({
         setAgreement((a) => ({ ...a, ticked: [] }));
         void agreements.refetch();
       }
+      // Appointments Review 4 (R10): newer Terms or Privacy: accept the current ones again.
+      if (error instanceof ApiRequestError && error.code === 'TERMS_OUTDATED') {
+        setAgreement((a) => ({ ...a, acceptLegal: false }));
+        void agreements.refetch();
+      }
     }
   }
 
@@ -447,9 +537,15 @@ function IntakeFlow({
   const infoOnly = (sec: IntakeStep['sections'][number]) =>
     sec.fields.every((f) => f.type === 'info');
   const intro = { ...step, sections: step.review ? step.sections.filter(infoOnly) : [] };
+  // PS-03.2: what is confirmed with the signature, once the agreement is read (as Begin Online).
+  const withSignature = (sec: IntakeStep['sections'][number]) =>
+    step.review === true && !unsigned && look.confirmSections?.includes(sec.key) === true;
+  const confirm = { ...step, sections: step.sections.filter(withSignature) };
   const rest = {
     ...step,
-    sections: step.review ? step.sections.filter((sec) => !infoOnly(sec)) : step.sections,
+    sections: step.review
+      ? step.sections.filter((sec) => !infoOnly(sec) && !withSignature(sec))
+      : step.sections,
   };
   const sectionProps = {
     values,
@@ -479,13 +575,18 @@ function IntakeFlow({
   return (
     <div ref={topRef} tabIndex={-1} className="grid min-w-0 gap-3 outline-none">
       {source.back}
-      <header className="grid gap-1">
-        <h1 className="font-display text-3xl font-bold text-heading">{fill(definition.title)}</h1>
-        {definition.subtitle ? <p className="text-text">{fill(definition.subtitle)}</p> : null}
+      {/* Intake Forms Review 3 SH-03: the Payroll header on every form, as in Begin Online. */}
+      <FormHeader
+        title={fill(definition.title)}
+        subtitle={definition.subtitle ? fill(definition.subtitle) : undefined}
+        eyebrow
+        tagline={look.tagline}
+      >
+        <StepLine number={stepNumber} total={definition.steps.length} title={fill(step.title)} />
         {intake.dueOn ? (
-          <p className="text-sm text-muted">Please complete it by {day(intake.dueOn)}.</p>
+          <p className="mt-1 text-sm text-muted">Please complete it by {day(intake.dueOn)}.</p>
         ) : null}
-      </header>
+      </FormHeader>
       {intake.correction ? (
         <p
           role="status"
@@ -494,19 +595,27 @@ function IntakeFlow({
           Your firm asked for changes: {intake.correction.note}
         </p>
       ) : null}
-      <IntakeStepper
-        steps={definition.steps.map((s, i) => ({
-          id: i + 1,
-          label: fill(s.title),
-          skipped: !shown.steps.has(s.key),
-        }))}
-        current={definition.steps.findIndex((s) => s.key === step.key) + 1}
-        onEdit={(n) => {
-          const target = definition.steps[n - 1];
-          if (target && shown.steps.has(target.key)) void jump(target.key);
-        }}
+      {intake.showProgressBar === false ? null : (
+        <IntakeStepper
+          steps={definition.steps.map((s, i) => ({
+            id: i + 1,
+            label: fill(s.title),
+            skipped: !shown.steps.has(s.key),
+            hint: stepperHint(look, s, fill),
+          }))}
+          current={stepNumber}
+          onEdit={(n) => {
+            const target = definition.steps[n - 1];
+            if (target && shown.steps.has(target.key)) void jump(target.key);
+          }}
+        />
+      )}
+      <StepBanner
+        number={stepNumber}
+        title={fill(step.title)}
+        subtitle={step.subtitle ? fill(step.subtitle) : undefined}
       />
-      {agreements.data?.ready === false ? (
+      {!definition || !definition.steps?.length ? (
         <p role="alert" className="rounded-control border border-danger bg-danger-soft p-3 text-sm">
           This form can&apos;t be submitted online yet. Your answers are saved: please message your
           firm.
@@ -560,17 +669,45 @@ function IntakeFlow({
         </div>
         {step.review ? (
           <div className="mt-3">
-            <AgreementPanel
-              firmSlug={slug}
-              block={agreements.data}
-              failed={agreements.isError}
-              onRetry={() => void agreements.refetch()}
-              form={intake.form}
-              value={agreement}
-              onChange={setAgreement}
-              error={agreementError}
-              title={look.agreementTitle}
-            />
+            {unsigned ? null : (
+              <AgreementPanel
+                firmSlug={slug}
+                block={agreements.data}
+                failed={agreements.isError}
+                onRetry={() => void agreements.refetch()}
+                form={intake.form}
+                value={agreement}
+                onChange={(next) => {
+                  setAgreement(next);
+                  // A change answers the message about the agreement (#74).
+                  setAgreementError('');
+                }}
+                error={agreementShown}
+                title={look.agreementTitle}
+                viewFull={look.viewFullAgreement}
+                confirm={
+                  confirm.sections.length > 0 && (
+                    <StepSections {...sectionProps} step={confirm} look={look} />
+                  )
+                }
+                returnType={returnTypeLabel(answers)}
+              />
+            )}
+            {unsigned && agreements.data?.legal ? (
+              <LegalAcceptanceField
+                firmSlug={slug}
+                checked={agreement.acceptLegal}
+                onChange={(acceptLegal) => {
+                  setAgreement((a) => ({ ...a, acceptLegal }));
+                  setAgreementError('');
+                }}
+              />
+            ) : null}
+            {unsigned && agreementShown ? (
+              <p role="alert" className="text-sm text-danger">
+                {agreementShown}
+              </p>
+            ) : null}
             {intake.consentRequired ? (
               <div className="mt-3 grid gap-1" data-testid="intake-consent">
                 <Checkbox
@@ -632,10 +769,16 @@ function IntakeFlow({
             type="submit"
             data-testid="intake-next"
             disabled={save.isPending || submit.isPending}
-            className="min-w-40"
+            className={`min-w-40 ${
+              step.review ? 'bg-success font-bold text-on-action hover:bg-success/90' : ''
+            }`}
           >
             {step.review ? 'Submit Intake Form' : 'Continue'}
-            <ArrowRight aria-hidden className="size-4" />
+            {step.review ? (
+              <CircleCheck aria-hidden className="size-4" />
+            ) : (
+              <ArrowRight aria-hidden className="size-4" />
+            )}
           </Button>
         </footer>
       </form>

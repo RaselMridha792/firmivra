@@ -26,6 +26,8 @@ import {
   KeepSignUpPendingResponse,
   LegalDocument,
   LinkSignUpRequest,
+  OverrideSignUpMatchRequest,
+  OverrideSignUpMatchResponse,
   type LegalKind,
   PortalInfo,
   PortalOffices,
@@ -39,6 +41,7 @@ import {
   SignUpState,
   UpdateClientSignUpSettingsRequest,
   VerifyCodeRequest,
+  RetrySignUpEmailRequest,
 } from './schemas.js';
 
 /**
@@ -186,6 +189,15 @@ export function createClientSignUpsClient(request: ApiRequest) {
         method: 'POST',
         body: parseInput(SignUpNotAMatchRequest, body),
       }),
+    /** R04: the open matches don't stop a new client record. 409 DUPLICATE_EMAIL for an email match. */
+    overrideMatch: async (
+      clientAccountId: string,
+      body: OverrideSignUpMatchRequest,
+    ): Promise<OverrideSignUpMatchResponse> =>
+      request(OverrideSignUpMatchResponse, `${one(clientAccountId)}/override-match`, {
+        method: 'POST',
+        body: parseInput(OverrideSignUpMatchRequest, body),
+      }),
     /** Keep Pending with an optional note; nothing changes. */
     keepPending: async (
       clientAccountId: string,
@@ -194,6 +206,15 @@ export function createClientSignUpsClient(request: ApiRequest) {
       request(KeepSignUpPendingResponse, `${one(clientAccountId)}/keep-pending`, {
         method: 'POST',
         body: parseInput(KeepSignUpPendingRequest, body),
+      }),
+    /** Q44 D2.13: sends the failed approval email again. 409 NOTHING_TO_RETRY. */
+    retryEmail: async (
+      clientAccountId: string,
+      body: RetrySignUpEmailRequest,
+    ): Promise<ClientSignUpDetail> =>
+      request(ClientSignUpDetail, `${one(clientAccountId)}/retry-email`, {
+        method: 'POST',
+        body: parseInput(RetrySignUpEmailRequest, body),
       }),
   };
 }

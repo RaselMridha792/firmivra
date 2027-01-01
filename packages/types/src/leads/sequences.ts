@@ -4,6 +4,7 @@ import { type ApiRequest, parseInput } from '../client.js';
 import { clearable, text } from '../clients/text.js';
 import { LeadActionType, LeadStepMode, LeadStepOwner } from '../db-enums.js';
 import { LeadProfile, LeadRecordId } from './pipeline.js';
+import { ApplyLeadSequenceRequest } from './sequence-apply.js';
 
 // Leads R2 19 (Octavia, Nov 8): reusable follow-up sequences. A template (Templates > Lead
 // follow-up sequences; Owner and Admin) holds ordered steps, each so many days after the sequence
@@ -68,27 +69,7 @@ export const SaveLeadSequenceRequest = z.strictObject({
 });
 export type SaveLeadSequenceRequest = z.input<typeof SaveLeadSequenceRequest>;
 
-/**
- * POST /business/leads/{id}/sequences: the template's steps as the member previewed and edited
- * them. 409 SEQUENCE_ALREADY_APPLIED while the lead has an open run of it, LEAD_CLOSED for a closed
- * lead; 404 for a template or member not the firm's.
- */
-export const ApplyLeadSequenceRequest = z.strictObject({
-  templateId: z.uuid(),
-  steps: z
-    .array(
-      z.strictObject({
-        actionType: LeadActionType,
-        dueAt: DateTime,
-        mode: LeadStepMode,
-        assignedUserId: z.uuid().nullable(),
-        note: clearable(text(500, 'many')),
-      }),
-    )
-    .min(1, 'Keep at least one step')
-    .max(20),
-});
-export type ApplyLeadSequenceRequest = z.input<typeof ApplyLeadSequenceRequest>;
+export { ApplyLeadSequenceRequest } from './sequence-apply.js';
 
 /**
  * A template's steps as they would be applied from `startOn` (YYYY-MM-DD): each step's day, at its

@@ -46,6 +46,8 @@ describe('prod config', () => {
   it("uses firmivra.com's Route 53 zone (made and delegated on Oct 24)", () => {
     expect(config.customDomain).toBe(FIRMIVRA_COM);
     expect(config.customDomain?.hostedZoneId).toBe('Z06906951XI9J0KSHI8TO');
+    // No public website on prod until Octavia approves it.
+    expect(config.customDomain?.websiteHost).toBeUndefined();
     expect(config.customDomain?.hosts).toEqual({
       admin: 'admin.firmivra.com',
       app: 'app.firmivra.com',
@@ -109,6 +111,46 @@ describe('prod stacks', () => {
     }
   });
 
+  it('keeps healthy tasks serving until replacements pass container and ALB checks', () => {
+    const app = t(stacks.app);
+    app.allResourcesProperties('AWS::ECS::Service', {
+      DeploymentConfiguration: Match.objectLike({
+        MinimumHealthyPercent: 100,
+        MaximumPercent: 200,
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true },
+      }),
+      HealthCheckGracePeriodSeconds: 60,
+    });
+
+    for (const [name, port, path] of [
+      ['api', 4000, '/api/v1/health'],
+      ['web', 3000, '/healthz'],
+    ] as const) {
+      app.hasResourceProperties('AWS::ECS::TaskDefinition', {
+        Family: `firmivra-prod-${name}`,
+        ContainerDefinitions: Match.arrayWith([
+          Match.objectLike({
+            Name: name,
+            Essential: true,
+            HealthCheck: {
+              Command: ['CMD', 'wget', '-qO-', `http://127.0.0.1:${port}${path}`],
+              Interval: 30,
+              Timeout: 5,
+              StartPeriod: 20,
+              Retries: 3,
+            },
+          }),
+        ]),
+      });
+      app.hasResourceProperties('AWS::ElasticLoadBalancingV2::TargetGroup', {
+        Name: `firmivra-prod-${name}`,
+        Port: port,
+        HealthCheckPath: path,
+        Matcher: { HttpCode: '200' },
+      });
+    }
+  });
+
   it('leave the task count to auto scaling: 2 to 6 per service on 55% CPU, 0 without an image', () => {
     const app = t(stacks.app);
     // No count in the template once there is an image: a deploy keeps a scaled-out service.
@@ -165,6 +207,24 @@ describe('prod stacks', () => {
         ],
       },
     });
+  });
+
+  it('let the deploy role describe, start and stop only the prod database (the hold)', () => {
+    const statements = Object.values(t(stacks.ci).findResources('AWS::IAM::Policy')).flatMap(
+      (p) =>
+        (p['Properties'] as { PolicyDocument: { Statement: Record<string, unknown>[] } })
+          .PolicyDocument.Statement,
+    );
+    const rds = statements.filter((s) => JSON.stringify(s['Action']).includes('rds:'));
+    expect(rds).toHaveLength(1);
+    expect(rds[0]!['Action']).toEqual([
+      'rds:DescribeDBInstances',
+      'rds:StartDBInstance',
+      'rds:StopDBInstance',
+    ]);
+    expect(rds[0]!['Resource']).toBe(
+      'arn:aws:rds:us-east-1:778127141557:db:firmivra-prod-postgres',
+    );
   });
 
   it('grant the deploy role by name, so the CI stack comes before the app stack', () => {
@@ -262,6 +322,10 @@ describe('prod app alarms (launch readiness, Nov 17)', () => {
 });
 
 describe('prod email', () => {
+  it('has no email event feed yet: dev only', () => {
+    t(stacks.app).resourceCountIs('AWS::SES::ConfigurationSetEventDestination', 0);
+  });
+
   it("writes no DMARC record: firmivra.com keeps its own (the company mail's)", () => {
     expect(config.dmarcRecord).toBe(false);
     const email = t(stacks.email);
@@ -285,6 +349,10 @@ describe('dev keeps its settings', () => {
     ci.resourceCountIs('AWS::IAM::Role', 2);
   });
 
+  it('gives its deploy role nothing on RDS (only prod has a hold)', () => {
+    expect(JSON.stringify(Template.fromStack(dev.ci).toJSON())).not.toMatch(/"rds:/);
+  });
+
   it("grants its deploy role on the app stack's resources by reference, as deployed", () => {
     expect(JSON.stringify(Template.fromStack(dev.ci).toJSON())).toMatch(/Fn::GetStackOutput/);
   });
@@ -297,20 +365,37 @@ describe('dev keeps its settings', () => {
     });
   });
 
-  it('runs one task per service on Spot, with no auto scaling', () => {
+  it('runs two tasks per service on Spot (one always serves during a deploy), with no auto scaling', () => {
     const app = Template.fromStack(dev.app);
     app.allResourcesProperties('AWS::ECS::Service', {
-      DesiredCount: { 'Fn::If': ['HasImage', 1, 0] },
+      DesiredCount: { 'Fn::If': ['HasImage', 2, 0] },
+      DeploymentConfiguration: Match.objectLike({
+        MinimumHealthyPercent: 100,
+        MaximumPercent: 200,
+      }),
+      HealthCheckGracePeriodSeconds: 60,
       CapacityProviderStrategy: [{ CapacityProvider: 'FARGATE_SPOT', Weight: 1 }],
     });
     app.resourceCountIs('AWS::ApplicationAutoScaling::ScalableTarget', 0);
   });
 
-  it('has no app alarms (Spot, and its topic emails a person): only the malware scan ones', () => {
+  it('has no app alarms (Spot, and its topic emails a person): only the malware scan and email event ones', () => {
     const names = Object.values(
       Template.fromStack(dev.app).findResources('AWS::CloudWatch::Alarm'),
     ).map((r) => String((r['Properties'] as { AlarmName?: unknown }).AlarmName));
     expect(names.length).toBeGreaterThan(0);
-    for (const n of names) expect(n).toMatch(/^firmivra-dev-malware-scan-/);
+    for (const n of names) expect(n).toMatch(/^firmivra-dev-(malware-scan|email-events)-/);
+  });
+
+  it('keeps the dev API and web checks on the ALB', () => {
+    const app = Template.fromStack(dev.app);
+    for (const name of ['api', 'web']) {
+      app.hasResourceProperties('AWS::ECS::TaskDefinition', {
+        Family: `firmivra-dev-${name}`,
+        ContainerDefinitions: Match.arrayWith([
+          Match.objectLike({ Name: name, HealthCheck: Match.absent() }),
+        ]),
+      });
+    }
   });
 });

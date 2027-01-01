@@ -51,7 +51,7 @@ export const SignupMatchStatus = z.enum([
 ]);
 export type SignupMatchStatus = z.infer<typeof SignupMatchStatus>;
 
-export const SignupCandidateResolution = z.enum(['OPEN', 'NOT_A_MATCH', 'VERIFIED']);
+export const SignupCandidateResolution = z.enum(['OPEN', 'NOT_A_MATCH', 'VERIFIED', 'OVERRIDDEN']);
 export type SignupCandidateResolution = z.infer<typeof SignupCandidateResolution>;
 
 /** Which contact on the firm's own client record was called: never the value, never a sign-up's. */
@@ -77,6 +77,7 @@ export const SignupOperationKind = z.enum([
   'INVITE_DELIVERY',
   'RECOVERY_DELIVERY',
   'POLICY_CHANGE',
+  'OVERRIDE_MATCH',
 ]);
 export type SignupOperationKind = z.infer<typeof SignupOperationKind>;
 
@@ -276,7 +277,7 @@ export type AutomationStatus = z.infer<typeof AutomationStatus>;
 export const AutomationTiming = z.enum(['IMMEDIATE', 'BEFORE', 'AFTER', 'SCHEDULED']);
 export type AutomationTiming = z.infer<typeof AutomationTiming>;
 
-export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY']);
+export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY', 'BUSINESS_DAY']);
 export type OffsetUnit = z.infer<typeof OffsetUnit>;
 
 export const MatchMode = z.enum(['ALL', 'ANY']);
@@ -295,6 +296,14 @@ export type AutomationRunStatus = z.infer<typeof AutomationRunStatus>;
 
 export const ActionExecutionStatus = z.enum(['PENDING', 'RUNNING', 'SUCCESS', 'FAILED', 'SKIPPED']);
 export type ActionExecutionStatus = z.infer<typeof ActionExecutionStatus>;
+
+/** Automations Review Two R11 (R56, Nov 19): what is done with what fell due while the engine could not run. RUN_ONCE runs each missed occurrence once on recovery (today's behaviour, the default); SKIP drops it; REPLAY_WINDOW replays only what fell due within missed_run_window_days. */
+export const AutomationMissedRunPolicy = z.enum(['RUN_ONCE', 'SKIP', 'REPLAY_WINDOW']);
+export type AutomationMissedRunPolicy = z.infer<typeof AutomationMissedRunPolicy>;
+
+/** Automations Review Two R12 (R56, Nov 19): two rules asking for incompatible changes to one record in the same scan. PRIORITY_THEN_OLDEST: the higher priority rule wins, then the older one, and the other's action is skipped and logged (the default); SKIP_BOTH: neither changes it, both logged. */
+export const AutomationConflictPolicy = z.enum(['PRIORITY_THEN_OLDEST', 'SKIP_BOTH']);
+export type AutomationConflictPolicy = z.infer<typeof AutomationConflictPolicy>;
 
 /** A bookkeeping client's workflow status (the Bookkeeping status tabs). Set by staff (MANUAL) or by the firm's status rules from due dates, missing documents and sync problems (AUTOMATIC). */
 export const BookkeepingStatus = z.enum([
@@ -385,6 +394,10 @@ export const BookkeepingReportType = z.enum([
 ]);
 export type BookkeepingReportType = z.infer<typeof BookkeepingReportType>;
 
+/** Bookkeeping Review 3 (Flow-N4): who reviews a report or reconciliation. ASSIGNED: the chosen reviewer (never the preparer; Owner and Admin may also act). SELF: the preparer approves their own work (Owner and Admin only). NONE: no review step (Owner and Admin only). */
+export const ReviewRouting = z.enum(['ASSIGNED', 'SELF', 'NONE']);
+export type ReviewRouting = z.infer<typeof ReviewRouting>;
+
 /** The work and review of one report: not started, being prepared, in review, approved, delivered to the client (which freezes it). */
 export const ReportReviewStatus = z.enum([
   'NOT_STARTED',
@@ -430,6 +443,7 @@ export const TaxPlanEventKind = z.enum([
   'CLIENT_REQUEST',
   'APPROVED',
   'DELIVERED',
+  'STAFF_APPROVED',
 ]);
 export type TaxPlanEventKind = z.infer<typeof TaxPlanEventKind>;
 
@@ -606,13 +620,21 @@ export const NotificationCategory = z.enum([
   'MESSAGES',
   'APPOINTMENTS',
   'BILLING',
+  'ANNOUNCEMENTS',
 ]);
 export type NotificationCategory = z.infer<typeof NotificationCategory>;
 
 export const DeliveryChannel = z.enum(['EMAIL', 'SMS']);
 export type DeliveryChannel = z.infer<typeof DeliveryChannel>;
 
-export const DeliveryStatus = z.enum(['QUEUED', 'SENT', 'FAILED', 'SKIPPED']);
+export const DeliveryStatus = z.enum([
+  'QUEUED',
+  'SENT',
+  'FAILED',
+  'SKIPPED',
+  'DELIVERED',
+  'BOUNCED',
+]);
 export type DeliveryStatus = z.infer<typeof DeliveryStatus>;
 
 export const AppointmentStatus = z.enum(['SCHEDULED', 'CANCELLED', 'COMPLETED', 'NO_SHOW']);
@@ -714,6 +736,10 @@ export const PlatformSubscriptionStatus = z.enum([
   'CANCELLED',
 ]);
 export type PlatformSubscriptionStatus = z.infer<typeof PlatformSubscriptionStatus>;
+
+/** SA-SUB-C4: why a subscription is suspended. PAUSE: the firm asked to pause; ADMIN: Firmivra's decision; NONPAYMENT: unpaid (Resume then needs the payment confirmed). */
+export const PlatformSuspensionKind = z.enum(['PAUSE', 'ADMIN', 'NONPAYMENT']);
+export type PlatformSuspensionKind = z.infer<typeof PlatformSuspensionKind>;
 
 /** The Super Admin notification center's categories (Notifications spec). */
 export const PlatformNotificationCategory = z.enum([
@@ -870,6 +896,19 @@ export const PlatformSubscriptionChangeKind = z.enum([
 ]);
 export type PlatformSubscriptionChangeKind = z.infer<typeof PlatformSubscriptionChangeKind>;
 
+export const PlatformPaymentAttemptStatus = z.enum(['PENDING', 'SUCCEEDED', 'FAILED']);
+export type PlatformPaymentAttemptStatus = z.infer<typeof PlatformPaymentAttemptStatus>;
+
+export const PlatformDisputeStatus = z.enum([
+  'NEEDS_RESPONSE',
+  'UNDER_REVIEW',
+  'WON',
+  'LOST',
+  'ACCEPTED',
+  'CLOSED',
+]);
+export type PlatformDisputeStatus = z.infer<typeof PlatformDisputeStatus>;
+
 export const AuditCategory = z.enum([
   'AUTHENTICATION',
   'AUTHORIZATION',
@@ -999,6 +1038,9 @@ export const EsignFieldType = z.enum([
   'RADIO',
   'DROPDOWN',
   'ATTACHMENT',
+  'TITLE',
+  'TIMESTAMP',
+  'PREPARER_IMAGE',
 ]);
 export type EsignFieldType = z.infer<typeof EsignFieldType>;
 
@@ -1027,6 +1069,7 @@ export const EsignEventType = z.enum([
   'DOWNLOADED',
   'IN_PERSON_STARTED',
   'IN_PERSON_ENDED',
+  'EMAIL_OPENED',
 ]);
 export type EsignEventType = z.infer<typeof EsignEventType>;
 
@@ -1155,6 +1198,10 @@ export type PromotionEligibility = z.infer<typeof PromotionEligibility>;
 export const PromotionStatus = z.enum(['DRAFT', 'ACTIVE', 'INACTIVE']);
 export type PromotionStatus = z.infer<typeof PromotionStatus>;
 
+/** The lifecycle of a client package order. Test orders complete without an invoice or charge. */
+export const PackageOrderStatus = z.enum(['AWAITING_PAYMENT', 'PAID', 'CANCELLED']);
+export type PackageOrderStatus = z.infer<typeof PackageOrderStatus>;
+
 /** Where a message goes: the client portal, email or a text message. */
 export const MessageChannel = z.enum(['PORTAL', 'EMAIL', 'SMS']);
 export type MessageChannel = z.infer<typeof MessageChannel>;
@@ -1212,8 +1259,21 @@ export const PortalModule = z.enum([
   'TASKS_REQUESTS',
   'MESSAGES',
   'REPORTS',
+  'BUSINESS_RESOURCES',
 ]);
 export type PortalModule = z.infer<typeof PortalModule>;
+
+/** CP-3d: what a client may do with an optional announcement channel. SMS is never REQUIRED (it needs the client's consent; CHECK on client_portal_settings). */
+export const PortalChannelPolicy = z.enum(['CLIENT_CHOICE', 'REQUIRED', 'OFF']);
+export type PortalChannelPolicy = z.infer<typeof PortalChannelPolicy>;
+
+/** CP-5b to CP-5d: a portal tab of the firm's navigation. */
+export const PortalTabKind = z.enum(['BUILT_IN', 'CUSTOM']);
+export type PortalTabKind = z.infer<typeof PortalTabKind>;
+
+/** CP-5e: who sees a custom tab, among the clients whose portal shows custom tabs (Business). */
+export const PortalTabAudience = z.enum(['ALL', 'TAGS', 'CLIENTS']);
+export type PortalTabAudience = z.infer<typeof PortalTabAudience>;
 
 export const BrandTheme = z.enum(['LIGHT', 'DARK', 'SYSTEM']);
 export type BrandTheme = z.infer<typeof BrandTheme>;
@@ -1282,6 +1342,13 @@ export const IntegrationSyncRunStatus = z.enum([
   'PARTIAL',
 ]);
 export type IntegrationSyncRunStatus = z.infer<typeof IntegrationSyncRunStatus>;
+
+/** What a sync did, or tried to do, with one record. */
+export const IntegrationSyncRecordAction = z.enum(['ADD', 'UPDATE', 'SKIP']);
+export type IntegrationSyncRecordAction = z.infer<typeof IntegrationSyncRecordAction>;
+
+export const IntegrationSyncRecordStatus = z.enum(['SUCCEEDED', 'FAILED']);
+export type IntegrationSyncRecordStatus = z.infer<typeof IntegrationSyncRecordStatus>;
 
 export const IntegrationRequestStatus = z.enum([
   'NEW',
@@ -1385,8 +1452,18 @@ export type ReportDateRule = z.infer<typeof ReportDateRule>;
 export const RevenueBasis = z.enum(['COLLECTED', 'INVOICED']);
 export type RevenueBasis = z.infer<typeof RevenueBasis>;
 
-export const ReportFrequency = z.enum(['DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'ANNUAL']);
+export const ReportFrequency = z.enum([
+  'DAILY',
+  'WEEKLY',
+  'MONTHLY',
+  'QUARTERLY',
+  'ANNUAL',
+  'CUSTOM',
+]);
 export type ReportFrequency = z.infer<typeof ReportFrequency>;
+
+export const ReportIntervalUnit = z.enum(['DAY', 'WEEK', 'MONTH']);
+export type ReportIntervalUnit = z.infer<typeof ReportIntervalUnit>;
 
 export const ReportFormat = z.enum(['PDF', 'XLSX', 'CSV']);
 export type ReportFormat = z.infer<typeof ReportFormat>;
@@ -1395,8 +1472,15 @@ export type ReportFormat = z.infer<typeof ReportFormat>;
 export const ReportRunKind = z.enum(['VIEW', 'EXPORT', 'SCHEDULED', 'SNAPSHOT']);
 export type ReportRunKind = z.infer<typeof ReportRunKind>;
 
-export const ReportRunStatus = z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']);
+export const ReportRunStatus = z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELED']);
 export type ReportRunStatus = z.infer<typeof ReportRunStatus>;
+
+export const ReportDeliveryChannel = z.enum(['EMAIL', 'IN_APP']);
+export type ReportDeliveryChannel = z.infer<typeof ReportDeliveryChannel>;
+
+/** SENT: the provider accepted it. DELIVERED: a provider event confirmed it, never assumed. */
+export const ReportDeliveryStatus = z.enum(['QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'CANCELED']);
+export type ReportDeliveryStatus = z.infer<typeof ReportDeliveryStatus>;
 
 /** Firmivra's own workflow status for a payroll client, not the provider's. */
 export const PayrollClientStatus = z.enum([
@@ -1422,6 +1506,10 @@ export const PayrollActivityKind = z.enum([
   'OTHER',
 ]);
 export type PayrollActivityKind = z.infer<typeof PayrollActivityKind>;
+
+/** Payroll Review 3 (Flow-N4): who the payroll module runs payroll for. */
+export const PayrollMode = z.enum(['FIRM', 'EMPLOYER']);
+export type PayrollMode = z.infer<typeof PayrollMode>;
 
 export const PayrollWorkerType = z.enum(['FULL_TIME', 'PART_TIME', 'CONTRACTOR']);
 export type PayrollWorkerType = z.infer<typeof PayrollWorkerType>;
@@ -1473,6 +1561,10 @@ export type PayrollFilingStatus = z.infer<typeof PayrollFilingStatus>;
 export const PayrollPaymentStatus = z.enum(['SCHEDULED', 'PAID', 'FAILED', 'UNKNOWN']);
 export type PayrollPaymentStatus = z.infer<typeof PayrollPaymentStatus>;
 
+/** Payroll Review 3 Flow-N8: a payroll report is the firm's (DRAFT) until it is published to the client's portal (PUBLISHED), once; a published report is never taken back to draft. */
+export const PayrollReportStatus = z.enum(['DRAFT', 'PUBLISHED']);
+export type PayrollReportStatus = z.infer<typeof PayrollReportStatus>;
+
 export const PayrollReportKind = z.enum([
   'REGISTER',
   'EARNINGS',
@@ -1486,6 +1578,10 @@ export const PayrollReportKind = z.enum([
   'OTHER',
 ]);
 export type PayrollReportKind = z.infer<typeof PayrollReportKind>;
+
+/** Payroll Review 3 (Flow-N3): the client's answer for a pay period; Awaiting until they answer. */
+export const PayrollConfirmationStatus = z.enum(['AWAITING', 'NO_CHANGES', 'CHANGES_SUBMITTED']);
+export type PayrollConfirmationStatus = z.infer<typeof PayrollConfirmationStatus>;
 
 export const PayrollYearEndStatus = z.enum([
   'NOT_STARTED',
@@ -1526,12 +1622,17 @@ export const AdvisoryPlanStatus = z.enum([
   'DRAFT',
   'IN_REVIEW',
   'FINALIZED',
+  'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
   'SENT',
   'IN_PROGRESS',
   'COMPLETED',
   'ARCHIVED',
 ]);
 export type AdvisoryPlanStatus = z.infer<typeof AdvisoryPlanStatus>;
+
+export const AdvisoryPlanChangeRequestStatus = z.enum(['OPEN', 'RESOLVED']);
+export type AdvisoryPlanChangeRequestStatus = z.infer<typeof AdvisoryPlanChangeRequestStatus>;
 
 export const AdvisoryGoalStatus = z.enum([
   'NOT_STARTED',
@@ -1573,6 +1674,17 @@ export const AdvisoryFinancialSource = z.enum([
   'UPLOADED',
 ]);
 export type AdvisoryFinancialSource = z.infer<typeof AdvisoryFinancialSource>;
+
+/** The kinds of advisory resource (packages/types AdvisoryResource.kind). */
+export const AdvisoryResourceKind = z.enum([
+  'PDF',
+  'CHECKLIST',
+  'GUIDE',
+  'TEMPLATE',
+  'VIDEO',
+  'LINK',
+]);
+export type AdvisoryResourceKind = z.infer<typeof AdvisoryResourceKind>;
 
 export const StaffGroupStatus = z.enum(['ACTIVE', 'INACTIVE', 'ARCHIVED']);
 export type StaffGroupStatus = z.infer<typeof StaffGroupStatus>;
@@ -1677,9 +1789,40 @@ export const PermissionCapability = z.enum([
 ]);
 export type PermissionCapability = z.infer<typeof PermissionCapability>;
 
+/** How often a service's work repeats for a client (Compliance Review 3, D01). */
+export const ServiceScheduleCadence = z.enum(['MONTHLY', 'QUARTERLY', 'SEMI_ANNUAL', 'ANNUAL']);
+export type ServiceScheduleCadence = z.infer<typeof ServiceScheduleCadence>;
+
+/** Where a client's schedule comes from: the client in the portal, an intake answer, or staff. */
+export const ServiceScheduleSource = z.enum(['PORTAL', 'INTAKE', 'STAFF']);
+export type ServiceScheduleSource = z.infer<typeof ServiceScheduleSource>;
+
+/** SCHEDULED: a deadline's reminder rule fired. MANUAL: a staff member pressed Send Reminder Now. */
+export const ComplianceReminderKind = z.enum(['SCHEDULED', 'MANUAL']);
+export type ComplianceReminderKind = z.infer<typeof ComplianceReminderKind>;
+
+export const ComplianceReminderChannel = z.enum(['IN_APP', 'EMAIL', 'SMS']);
+export type ComplianceReminderChannel = z.infer<typeof ComplianceReminderChannel>;
+
+export const ComplianceReminderStatus = z.enum(['SENT', 'FAILED']);
+export type ComplianceReminderStatus = z.infer<typeof ComplianceReminderStatus>;
+
+export const AutomationCustomFieldType = z.enum(['TEXT', 'NUMBER', 'DATE', 'BOOLEAN']);
+export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType>;
+
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): how the client's approval came. PORTAL is kept for the portal's own approval (not built yet); MANUAL is documented by staff. */
 export const TaxPlanApprovalMethod = z.enum(['PORTAL', 'MANUAL']);
 export type TaxPlanApprovalMethod = z.infer<typeof TaxPlanApprovalMethod>;
+
+/** Tax Planning Review 3 R11-R12: how a manual approval reached the firm. */
+export const TaxPlanApprovalManualMethod = z.enum([
+  'EMAIL',
+  'PHONE',
+  'IN_PERSON',
+  'SIGNED_DOCUMENT',
+  'OTHER',
+]);
+export type TaxPlanApprovalManualMethod = z.infer<typeof TaxPlanApprovalManualMethod>;
 
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): who asks. */
 export const TaxPlanRequestDirection = z.enum(['FIRM_TO_CLIENT', 'CLIENT_TO_FIRM']);
@@ -2339,6 +2482,32 @@ export type SalesImportRowOutcome = z.infer<typeof SalesImportRowOutcome>;
 export const SalesImportMatch = z.enum(['EMAIL', 'PHONE', 'EMAIL_AND_PHONE']);
 export type SalesImportMatch = z.infer<typeof SalesImportMatch>;
 
+export const SalesNurtureJourneyStatus = z.enum(['DRAFT', 'ACTIVE', 'PAUSED', 'ARCHIVED']);
+export type SalesNurtureJourneyStatus = z.infer<typeof SalesNurtureJourneyStatus>;
+
+export const SalesNurtureEnrollmentStatus = z.enum(['ACTIVE', 'COMPLETED', 'STOPPED', 'FAILED']);
+export type SalesNurtureEnrollmentStatus = z.infer<typeof SalesNurtureEnrollmentStatus>;
+
+export const SalesNurtureExecutionStatus = z.enum(['PENDING', 'SENT', 'FAILED', 'SKIPPED']);
+export type SalesNurtureExecutionStatus = z.infer<typeof SalesNurtureExecutionStatus>;
+
+export const SalesDemoRequestStatus = z.enum([
+  'PENDING',
+  'SCHEDULED',
+  'COMPLETED',
+  'CANCELLED',
+  'NO_SHOW',
+]);
+export type SalesDemoRequestStatus = z.infer<typeof SalesDemoRequestStatus>;
+
+export const SalesDemoAppointmentStatus = z.enum([
+  'SCHEDULED',
+  'COMPLETED',
+  'CANCELLED',
+  'NO_SHOW',
+]);
+export type SalesDemoAppointmentStatus = z.infer<typeof SalesDemoAppointmentStatus>;
+
 export const PlatformLegalDocumentKind = z.enum([
   'TERMS_OF_SERVICE',
   'PRIVACY_POLICY',
@@ -2388,7 +2557,7 @@ export const ClientTimelineKind = z.enum([
 ]);
 export type ClientTimelineKind = z.infer<typeof ClientTimelineKind>;
 
-export const LeadContactKind = z.enum(['EMAIL', 'PHONE']);
+export const LeadContactKind = z.enum(['EMAIL', 'PHONE', 'ADDRESS', 'WEBSITE', 'OTHER']);
 export type LeadContactKind = z.infer<typeof LeadContactKind>;
 
 export const FirmApplicationInfoRequestStatus = z.enum(['OPEN', 'RESPONDED', 'SUPERSEDED']);
@@ -2410,3 +2579,22 @@ export type LeadStepMode = z.infer<typeof LeadStepMode>;
 /** Leads R2 19: who owns a step once applied: the lead's owner, or the member who applied it. */
 export const LeadStepOwner = z.enum(['LEAD_OWNER', 'APPLIER']);
 export type LeadStepOwner = z.infer<typeof LeadStepOwner>;
+
+/** R3-R05: opt-outs are announcement preferences only, never essential notices. */
+export const OptOutChannel = z.enum(['EMAIL', 'SMS', 'PORTAL']);
+export type OptOutChannel = z.infer<typeof OptOutChannel>;
+
+export const OptOutCategory = z.enum(['ANNOUNCEMENT', 'CAMPAIGN']);
+export type OptOutCategory = z.infer<typeof OptOutCategory>;
+
+export const OptOutSource = z.enum(['SIGNUP', 'SETTINGS', 'LINK']);
+export type OptOutSource = z.infer<typeof OptOutSource>;
+
+export const TemplateWorkflowModule = z.enum(['TAX', 'BOOKKEEPING']);
+export type TemplateWorkflowModule = z.infer<typeof TemplateWorkflowModule>;
+
+export const ServiceTemplateKind = z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']);
+export type ServiceTemplateKind = z.infer<typeof ServiceTemplateKind>;
+
+export const EsignFolderKind = z.enum(['TEMPLATE', 'DRAFT', 'SIGNED']);
+export type EsignFolderKind = z.infer<typeof EsignFolderKind>;

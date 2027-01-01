@@ -5,13 +5,18 @@ import type {
   ComplianceDeadline,
   ComplianceDeadlineRow,
   ComplianceSettings,
+  DeliveryChannel,
   MemberRef,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { zonedDate } from '../appointments/calendar.js';
 import { LIVE_TASK } from '../tasks/task-common.js';
 import { memberNames } from '../workspaces/common.js';
 import {
   addDays,
+  type DateFields,
+  dateSelect,
   daysBetween,
   day,
   displayStatusOf,
@@ -19,6 +24,7 @@ import {
   errors,
   isoDay,
   OPEN_STATUSES,
+  parseDay,
 } from './compliance.shared.js';
 
 export type ComplianceActor = ClientsActor;
@@ -26,6 +32,13 @@ export type Db = TxClient;
 
 /** The firm's request-scoped client, typed as the transaction client the helpers take. */
 export const txOf = (db: ScopedClient): TxClient => db as unknown as TxClient;
+
+/**
+ * The firm's calendar day now, in its time zone (business settings): the day every deadline's
+ * status, days left and next action are counted from.
+ */
+export const firmToday = async (db: Db, businessId: string): Promise<Date> =>
+  parseDay(zonedDate(await firmTimeZone(db, businessId), Date.now()));
 
 /** Owner and Admin; Staff and the five newer roles are scoped to their assigned clients. */
 export const isManager = (actor: ComplianceActor): boolean => actor.role !== 'STAFF';
@@ -71,11 +84,9 @@ export const rowSelect = {
   id: true,
   name: true,
   type: true,
-  source: true,
   agency: true,
-  dueOn: true,
+  ...dateSelect,
   dueTime: true,
-  extendedDueOn: true,
   status: true,
   priority: true,
   taxYear: true,
@@ -101,6 +112,7 @@ export function toRow(d: DeadlineRowData, today: Date, dueSoonDays: number): Com
     dueOn: day(d.dueOn) as string,
     dueTime: timeOf(d.dueTime),
     extendedDueOn: day(d.extendedDueOn),
+    effectiveDueOn: isoDay(effectiveDue(d)),
     status: d.status,
     displayStatus: displayStatusOf(d, today, dueSoonDays),
     daysUntilDue: daysBetween(today, effectiveDue(d)),
@@ -137,7 +149,7 @@ export const detailInclude = {
       },
     },
   },
-  recurrence: { select: { id: true, name: true } },
+  recurrence: { select: { id: true, name: true, holidayRule: true } },
   reminders: { orderBy: { daysBefore: 'desc' } },
   documents: {
     orderBy: { createdAt: 'asc' },
@@ -162,14 +174,14 @@ export const detailInclude = {
   links: {
     select: {
       relatedDeadline: {
-        select: { id: true, name: true, dueOn: true, extendedDueOn: true, status: true },
+        select: { id: true, name: true, status: true, ...dateSelect },
       },
     },
   },
   linkedFrom: {
     select: {
       deadline: {
-        select: { id: true, name: true, dueOn: true, extendedDueOn: true, status: true },
+        select: { id: true, name: true, status: true, ...dateSelect },
       },
     },
   },
@@ -179,15 +191,47 @@ export type DeadlineDetailData = Prisma.ComplianceDeadlineGetPayload<{
   include: typeof detailInclude;
 }>;
 
+/**
+ * D04: the reminders a deadline has now. An open deadline that inherits them has the firm's
+ * current default; one with its own reminders, or already closed or archived, has those on file.
+ */
+export function effectiveReminders<
+  R extends { daysBefore: number; inApp: boolean; channels: DeliveryChannel[] },
+>(
+  d: { remindersInherited: boolean; status: string; archivedAt: Date | null; reminders: R[] },
+  settings: Pick<ComplianceSettings, 'defaultReminders'>,
+): ComplianceSettings['defaultReminders'] {
+  const follows =
+    d.remindersInherited &&
+    !d.archivedAt &&
+    (OPEN_STATUSES as readonly string[]).includes(d.status);
+  return (follows ? settings.defaultReminders : d.reminders)
+    .map((r) => ({ daysBefore: r.daysBefore, inApp: r.inApp, channels: [...r.channels] }))
+    .sort((a, b) => b.daysBefore - a.daysBefore);
+}
+
+/** The stored rows of a deadline's reminders. */
+export const reminderRows = (
+  businessId: string,
+  deadlineId: string,
+  reminders: ComplianceSettings['defaultReminders'],
+) =>
+  reminders.map((r) => ({
+    businessId,
+    deadlineId,
+    daysBefore: r.daysBefore,
+    inApp: r.inApp,
+    channels: r.channels,
+  }));
+
 /** The detail of one deadline (the fields of the row, plus everything Frame 2 shows). */
 export async function toDetail(
   db: Db,
   businessId: string,
   d: DeadlineDetailData,
   settings: ComplianceSettings,
-  now = new Date(),
+  today: Date,
 ): Promise<ComplianceDeadline> {
-  const today = new Date(`${isoDay(now)}T00:00:00.000Z`);
   const names = await memberNames(db as TxClient, businessId, [
     d.createdByUserId,
     d.completedByUserId,
@@ -234,13 +278,10 @@ export async function toDetail(
           }
         : null,
     applicabilityReason: d.applicabilityReason,
-    recurrence: d.recurrence,
+    recurrence: d.recurrence && { id: d.recurrence.id, name: d.recurrence.name },
     createdBy: memberRefOf(names, d.createdByUserId),
-    reminders: d.reminders.map((r) => ({
-      daysBefore: r.daysBefore,
-      inApp: r.inApp,
-      channels: r.channels,
-    })),
+    reminders: effectiveReminders(d, settings),
+    remindersInherited: d.remindersInherited,
     documents: d.documents.map((x) => ({
       documentId: x.documentId,
       fileName: x.document.fileName,
@@ -332,13 +373,11 @@ export function remindersOf(value: unknown): ComplianceSettings['defaultReminder
 
 // ---------- Risk ----------
 
-export interface RiskInput {
+export interface RiskInput extends DateFields {
   clientId: string;
   client: ComplianceClientRef;
   status: string;
   priority: string;
-  dueOn: Date;
-  extendedDueOn: Date | null;
 }
 
 /**

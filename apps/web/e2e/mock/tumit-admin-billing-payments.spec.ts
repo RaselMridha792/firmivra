@@ -83,7 +83,7 @@ test('Payments shows totals, filters the list and records a payment', async ({ p
   ]);
   expect((side?.x ?? 0) > (table?.x ?? 0) + (table?.width ?? 0) - 1).toBe(true);
   expect(await noSidewaysScroll(page)).toBe(true);
-  // All seven Billing tabs fit beside the panel; Settings never hides behind a sideways scroll.
+  // All nine Billing tabs fit beside the panel; Settings never hides behind a sideways scroll.
   await expect(tabs.getByRole('link', { name: 'Settings' })).toBeVisible();
   expect(await tabs.locator('ul').evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(
     true,
@@ -160,6 +160,9 @@ test('Credit Notes shows totals and refunds the credit left on a note', async ({
 test('Create Credit Note checks the form, totals live and issues the note', async ({ page }) => {
   await page.goto(admin('/billing/credit-notes/new'));
   await expect(page.getByTestId('page-title')).toHaveText('Create Credit Note');
+  await expect(
+    page.getByText(/If not selected, any amount left after applying the credit is refunded/),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Issue Credit Note' }).click();
   await expect(page.locator('#credit-customer')).toHaveAttribute('aria-invalid', 'true');
   await expect(page.locator('#credit-reason')).toHaveAttribute('aria-invalid', 'true');

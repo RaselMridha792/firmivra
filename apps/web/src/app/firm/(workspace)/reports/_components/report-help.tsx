@@ -10,6 +10,10 @@ const HELP = {
     topic: 'Report cards',
     text: 'Each card counts one thing in the chosen range, on your firm’s calendar. Its line under it says what it counts; open it to see the report behind the number.',
   },
+  financialMetrics: {
+    topic: 'Financial metric definitions',
+    text: 'Collected Revenue counts payments received by paid date. Invoiced Revenue counts charges issued by invoice date. Balance Due is open AR. Note: Accrual-basis recognized revenue is not supported (reports reflect cash collected or invoices issued).',
+  },
   categories: {
     topic: 'Report categories',
     text: 'Reports grouped by area: Financial, Clients, Tax and more. A card shows a short summary; View Report opens the full report on the same range.',
@@ -40,11 +44,11 @@ const HELP = {
   },
   library: {
     topic: 'Saved reports and sharing',
-    text: 'Save Changes keeps the same report for everyone it is shared with; Save As makes a copy that is yours. Only its owner, an Owner or an Admin changes or archives a report. Archived ones can be restored.',
+    text: 'Save Changes keeps the same report for everyone it is shared with; Save As makes a copy that is yours. Only its owner, an Owner or an Admin changes or archives a report. Archived ones can be restored. Version History shows earlier definitions and can put one back.',
   },
   schedules: {
     topic: 'Scheduled reports',
-    text: 'A schedule makes the report on its days at its time, in your firm’s time zone, and sends it only to members of your firm. Pause stops it without deleting it.',
+    text: 'A schedule makes the report on its days at its time, in your firm’s time zone, and sends it only to members of your firm. Owners and Admins can also choose a custom interval, such as every two weeks, counted from its first date. Pause stops it without deleting it. Run History shows what was made and sent, and cancels the next run only.',
   },
   insights: {
     topic: 'Insights',

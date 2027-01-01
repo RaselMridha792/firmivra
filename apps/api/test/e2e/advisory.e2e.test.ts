@@ -15,7 +15,11 @@ import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
   AdvisoryActionItemPage,
   AdvisoryActionItemRow,
+  AdvisoryActionNoteList,
+  AdvisoryIndustryList,
   AdvisoryActivityPage,
+  AdvisoryHistoryPage,
+  AdvisoryDeliverables,
   AdvisoryClientDetail,
   AdvisoryClientPage,
   AdvisoryClientRow,
@@ -27,6 +31,7 @@ import {
   AdvisoryMilestone,
   AdvisoryOverview,
   AdvisoryPlanDetail,
+  AdvisoryPlanSendPreview,
   AdvisoryPlanPage,
   AdvisoryRecommendationPage,
   AdvisoryRecommendationRow,
@@ -1054,6 +1059,12 @@ describe('business plans', () => {
       403,
       'FORBIDDEN',
     );
+    // A-X13: its preview needs "Send plans" too.
+    expectError(
+      await call('post', `/plans/${id}/send-preview`, preparerA, { channel: 'PORTAL' }),
+      403,
+      'FORBIDDEN',
+    );
 
     const spare = await createPlan(shared.a1, { name: mark('Spare') });
     const archived = AdvisoryPlanDetail.parse(
@@ -1727,6 +1738,136 @@ describe('recommendations and action items', () => {
     expect((await advClient(shared.a1)).kpis.openTasks).toEqual({ open: 2, overdue: 1 });
     expect(JSON.stringify(await auditFor(shared.a1))).not.toMatch(/loan packet|vendor quotes/);
   });
+
+  it('A-X11: Edit Action Item saves the whole form, clearing what was emptied', async () => {
+    const planId = AdvisoryPlanPage.parse(
+      ok(await call('get', `/plans?advisoryClientId=${shared.a1}`, ownerA)),
+    ).items[0]?.id;
+    const goalId = AdvisoryGoalPage.parse(
+      ok(await call('get', `/goals?advisoryClientId=${shared.a1}`, ownerA)),
+    ).items[0]?.id;
+    const item = AdvisoryActionItemRow.parse(
+      ok(
+        await call('post', '/action-items', ownerA, {
+          advisoryClientId: shared.a1,
+          title: mark('Call the bank'),
+          details: 'Ask about the credit line',
+          ...(planId ? { planId } : {}),
+          ...(goalId ? { goalId } : {}),
+          assigneeUserId: staffA.id,
+          dueOn: day(20),
+          priority: 'HIGH',
+        }),
+        201,
+      ),
+    );
+    expect(item).toMatchObject({
+      planId: planId ?? null,
+      goalId: goalId ?? null,
+      details: 'Ask about the credit line',
+    });
+    const title = mark('Call the bank about the line');
+    const edited = AdvisoryActionItemRow.parse(
+      ok(
+        await call('patch', `/action-items/${item.id}`, ownerA, {
+          title,
+          details: '',
+          assigneeKind: 'STAFF',
+          assigneeUserId: adminA.id,
+          dueOn: null,
+          priority: 'LOW',
+          clientVisible: true,
+          planId: null,
+          goalId: null,
+        }),
+      ),
+    );
+    expect(edited).toMatchObject({
+      title,
+      details: null,
+      assigneeKind: 'STAFF',
+      assignee: { userId: adminA.id },
+      dueOn: null,
+      priority: 'LOW',
+      clientVisible: true,
+      planId: null,
+      goalId: null,
+      status: 'NOT_STARTED',
+    });
+    // Leaves the client's open tasks as they were for the tests after this one.
+    ok(await call('patch', `/action-items/${item.id}`, ownerA, { status: 'CANCELLED' }));
+  });
+
+  it('A-X11: progress notes keep each note’s status, author and time, and can move the item', async () => {
+    const item = AdvisoryActionItemRow.parse(
+      ok(
+        await call('post', '/action-items', ownerA, {
+          advisoryClientId: shared.a1,
+          title: mark('Notes item'),
+          assigneeUserId: staffA.id,
+        }),
+        201,
+      ),
+    );
+    const first = AdvisoryActionNoteList.parse(
+      ok(
+        await call('post', `/action-items/${item.id}/notes`, staffA, {
+          body: 'Called the bank.\nThey need a statement.',
+        }),
+        201,
+      ),
+    );
+    expect(first.items).toEqual([
+      expect.objectContaining({
+        body: 'Called the bank.\nThey need a statement.',
+        status: 'NOT_STARTED',
+        author: expect.objectContaining({ userId: staffA.id }),
+      }),
+    ]);
+    // A note with a new status moves the item first, so the note records the new one.
+    const second = AdvisoryActionNoteList.parse(
+      ok(
+        await call('post', `/action-items/${item.id}/notes`, ownerA, {
+          body: 'Sent the statement.',
+          status: 'DONE',
+        }),
+        201,
+      ),
+    );
+    expect(second.items.map((n) => n.status)).toEqual(['DONE', 'NOT_STARTED']);
+    expect(Date.parse(second.items[0]?.at ?? '')).toBeGreaterThanOrEqual(
+      Date.parse(second.items[1]?.at ?? ''),
+    );
+    const row = AdvisoryActionItemPage.parse(
+      ok(await call('get', `/action-items?advisoryClientId=${shared.a1}&pageSize=100`, ownerA)),
+    ).items.find((a) => a.id === item.id);
+    expect(row).toMatchObject({ status: 'DONE' });
+    expect(row?.completedAt).not.toBeNull();
+    expect(
+      AdvisoryActionNoteList.parse(ok(await call('get', `/action-items/${item.id}/notes`, staffA)))
+        .items,
+    ).toHaveLength(2);
+    // Words are needed; who may not manage tasks and another firm are refused.
+    expectError(
+      await call('post', `/action-items/${item.id}/notes`, ownerA, { body: '   ' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', `/action-items/${item.id}/notes`, preparerA, { body: 'x' }),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('get', `/action-items/${item.id}/notes`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    // The words never reach the audit log.
+    expect(JSON.stringify(await auditFor(shared.a1))).not.toMatch(
+      /Called the bank|Sent the statement/,
+    );
+  });
 });
 
 describe('financial analysis and the Business Health Score', () => {
@@ -1935,6 +2076,82 @@ describe('financial analysis and the Business Health Score', () => {
     ).toBe(0);
   });
 
+  it('A-X09: corrects a row as a new version of its period, with a reason, audited before and after', async () => {
+    // A client of its own, so the other tests' figures stay as they are.
+    const firmClient = await inFirm('a', (tx) =>
+      tx.client.create({
+        data: {
+          businessId: firms.a,
+          displayName: mark('Correction client'),
+          accountType: 'BUSINESS',
+        },
+      }),
+    );
+    const id = (await addClient(firmClient.id, { primaryServiceId: services.s1 })).id;
+    const wrong = AdvisoryFinancialRow.parse(
+      ok(await financial(id, { revenueCents: 1_000_000, expensesCents: 800_000 }), 201),
+    );
+    const fixed = AdvisoryFinancialRow.parse(
+      ok(
+        await financial(id, {
+          revenueCents: 1_100_000,
+          expensesCents: 800_000,
+          corrects: { snapshotId: wrong.id, reason: 'Fake: a missed December invoice' },
+        }),
+        201,
+      ),
+    );
+    expect(fixed).toMatchObject({
+      netProfitCents: 300_000,
+      overridden: false,
+      overrideReason: 'Fake: a missed December invoice',
+    });
+    const corrections = (await auditFor(id)).filter(
+      (r) => r.action === 'advisory_financial.corrected',
+    );
+    expect(corrections).toHaveLength(1);
+    expect(corrections[0]?.metadata).toMatchObject({
+      snapshotId: fixed.id,
+      corrects: wrong.id,
+      changes: {
+        revenueCents: { from: 1_000_000, to: 1_100_000 },
+        netProfitCents: { from: 200_000, to: 300_000 },
+      },
+    });
+    // The correction is the period's figures now; the earlier row is kept, with Show corrections.
+    const ids = async (query: string) =>
+      AdvisoryFinancialPage.parse(
+        ok(await call('get', `/financials?advisoryClientId=${id}${query}`, ownerA)),
+      ).items.map((r) => r.id);
+    expect(await ids('')).toEqual([fixed.id]);
+    expect((await ids('&includeSuperseded=true')).sort()).toEqual([fixed.id, wrong.id].sort());
+    // Another period, another client's row, an unknown row or no reason is refused.
+    expectError(
+      await financial(id, {
+        periodStart: '2024-01-01',
+        periodEnd: '2024-12-31',
+        corrects: { snapshotId: wrong.id, reason: 'Fake' },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await financial(shared.a2, { corrects: { snapshotId: wrong.id, reason: 'Fake' } }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await financial(id, { corrects: { snapshotId: randomUUID(), reason: 'Fake' } }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await financial(id, { corrects: { snapshotId: wrong.id, reason: '' } }),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
   it('explains the health score by its factors, re-weights what is missing and shows figures only to who may see them', async () => {
     const d = await advClient(shared.a2);
     // Revenue +20%, margin 25%, positive cash flow, debt under a quarter of revenue, goals at 0%.
@@ -2119,6 +2336,13 @@ describe('plans: finalize, versions and delivery', () => {
       409,
       'PLAN_NOT_READY',
     );
+    // A-X13: the preview says the same, and still names who it would go to.
+    const unready = AdvisoryPlanSendPreview.parse(
+      ok(await call('post', `/plans/${id}/send-preview`, adminA, { channel: 'PORTAL' })),
+    );
+    expect(unready).toMatchObject({ eligible: false, version: 1 });
+    expect(unready.problems.map((x) => x.code)).toEqual(['PLAN_NOT_READY']);
+    expect(unready.to.name).not.toBe('');
     expect(AdvisoryPlanDetail.parse(ok(await finalize())).currentVersion).toBe(2);
 
     // Delivery is recorded on the version: who, when and how. Another delivery is its own record.
@@ -2153,6 +2377,49 @@ describe('plans: finalize, versions and delivery', () => {
       'NOT_FOUND',
     );
     expectError(await call('get', `/plans/${id}/versions/99`, ownerA), 404, 'NOT_FOUND');
+
+    // A-X13: before sending, the preview names the recipient and shows the text exactly; it sends
+    // nothing.
+    const threadsBefore = await inFirm('a', (tx) =>
+      tx.messageThread.count({
+        where: { clientId: clients.c2, subject: { startsWith: 'Your business plan' } },
+      }),
+    );
+    const preview = AdvisoryPlanSendPreview.parse(
+      ok(
+        await call('post', `/plans/${id}/send-preview`, adminA, {
+          channel: 'PORTAL',
+          message: 'See you soon (fake)',
+        }),
+      ),
+    );
+    const c2Name = (
+      await inFirm('a', (tx) =>
+        tx.client.findUniqueOrThrow({ where: { id: clients.c2 }, select: { displayName: true } }),
+      )
+    ).displayName;
+    expect(preview).toMatchObject({
+      channel: 'PORTAL',
+      eligible: true,
+      problems: [],
+      to: { name: c2Name },
+    });
+    expect(preview.subject).toMatch(/^Your business plan/);
+    expect(preview.body).toMatch(/Visible recommendation/);
+    expect(preview.body).toMatch(/See you soon/);
+    expect(preview.body).not.toMatch(/Hidden/);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.messageThread.count({
+          where: { clientId: clients.c2, subject: { startsWith: 'Your business plan' } },
+        }),
+      ),
+    ).toBe(threadsBefore);
+    // A download reaches no one: the preview says so.
+    const download = AdvisoryPlanSendPreview.parse(
+      ok(await call('post', `/plans/${id}/send-preview`, adminA, { channel: 'DOWNLOAD' })),
+    );
+    expect(download.notes.join(' ')).toMatch(/download goes to no one/);
 
     // To the portal: the client-facing plan, without the hidden recommendation or step, or any figure.
     const portal = AdvisoryPlanDetail.parse(
@@ -2198,6 +2465,11 @@ describe('plans: finalize, versions and delivery', () => {
       'PLAN_ARCHIVED',
     );
     expect(
+      AdvisoryPlanSendPreview.parse(
+        ok(await call('post', `/plans/${id}/send-preview`, adminA, { channel: 'PORTAL' })),
+      ).problems.map((x) => x.code),
+    ).toEqual(['PLAN_ARCHIVED']);
+    expect(
       AdvisoryPlanDetail.parse(ok(await call('post', `/plans/${id}/restore`, ownerA))).status,
     ).toBe('SENT');
 
@@ -2235,14 +2507,25 @@ describe('the overview, meetings, resources, settings and activity', () => {
     expect(o.meetings.map((m) => m.client.id)).toEqual([clients.c1, clients.c2]);
     expect(o.resources).toHaveLength(5);
     expect(o.serviceOptions.length).toBeGreaterThanOrEqual(3);
-    expect(o).toMatchObject({ canCreatePlan: true, canManageGoals: true, canSend: true });
+    expect(o).toMatchObject({
+      canCreatePlan: true,
+      canManageGoals: true,
+      canSend: true,
+      canManageResources: true,
+    });
     expect(o.disclaimer).toMatch(/not guarantees/);
     const staff = AdvisoryOverview.parse(ok(await call('get', '/overview', staffA)));
     expect(staff.upcomingMeetings.value).toBe(1);
+    expect(staff.canManageResources).toBe(false);
     expect(staff.recentClients.every((c) => c.client.id === clients.c1)).toBe(true);
     expect(staff.meetings.every((m) => m.client.id === clients.c1)).toBe(true);
     const reader = AdvisoryOverview.parse(ok(await call('get', '/overview', preparerA)));
-    expect(reader).toMatchObject({ canCreatePlan: false, canManageGoals: false, canSend: false });
+    expect(reader).toMatchObject({
+      canCreatePlan: false,
+      canManageGoals: false,
+      canSend: false,
+      canManageResources: false,
+    });
     const b = AdvisoryOverview.parse(ok(await call('get', '/overview', ownerB, undefined, 'b')));
     expect(b.activeClients.value).toBe(1);
     expect(b.recentClients.map((c) => c.client.id)).toEqual([clients.cB]);
@@ -2291,6 +2574,7 @@ describe('the overview, meetings, resources, settings and activity', () => {
   });
 
   it('lists the approved resources and sends a client-facing one', async () => {
+    const c1Login = person('c1-login');
     const all = AdvisoryResourceList.parse(ok(await call('get', '/resources', staffA))).items;
     expect(all.length).toBeGreaterThanOrEqual(10);
     expect(
@@ -2308,6 +2592,37 @@ describe('the overview, meetings, resources, settings and activity', () => {
     ).toHaveLength(1);
 
     const key = 'funding-readiness-checklist';
+    // B28: the resource opens in the portal, so a client with no portal login is refused first.
+    expectError(
+      await call('post', `/resources/${key}/send`, staffA, {
+        advisoryClientId: shared.a1,
+        channel: 'PORTAL_MESSAGE',
+      }),
+      409,
+      'NO_PORTAL_LOGIN',
+    );
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: {
+          id: c1Login.id,
+          cognitoSub: c1Login.id,
+          pool: 'CLIENT',
+          email: c1Login.email,
+          name: 'Fake c1 login',
+        },
+      }),
+    );
+    await inFirm('a', (tx) =>
+      tx.clientAccount.create({
+        data: {
+          businessId: firms.a,
+          userId: c1Login.id,
+          clientId: clients.c1,
+          email: c1Login.email,
+          status: 'ACTIVE',
+        },
+      }),
+    );
     expect(
       OkResponse.parse(
         ok(
@@ -2390,6 +2705,197 @@ describe('the overview, meetings, resources, settings and activity', () => {
       404,
       'NOT_FOUND',
     );
+  });
+
+  it('A-X14: Services & Deliverables: services in progress and completed with their engagement and files, and the plans delivered', async () => {
+    // The primary focus categories are the firm's own Services & Pricing categories.
+    const category = await inFirm('a', async (tx) => {
+      const cat = await tx.serviceCategory.create({
+        data: { businessId: firms.a, name: `Branding & Website ${run}` },
+        select: { id: true, name: true },
+      });
+      await tx.service.update({ where: { id: services.s3 }, data: { categoryId: cat.id } });
+      return cat;
+    });
+    const options = AdvisoryServiceOptionList.parse(
+      ok(await call('get', '/services', ownerA)),
+    ).items;
+    expect(options.find((o) => o.serviceId === services.s3)?.category).toEqual(category);
+    expect(options.find((o) => o.serviceId === services.s2)?.category).toBeNull();
+
+    const engaged = ['ACCEPTED', 'IN_PROGRESS', 'AWAITING_CLIENT', 'ON_HOLD'];
+    for (const id of [shared.a1, shared.a2]) {
+      const d = AdvisoryDeliverables.parse(
+        ok(await call('get', `/clients/${id}/deliverables`, ownerA)),
+      );
+      const detail = await advClient(id);
+      const ids = (rows: { id: string }[]) => rows.map((r) => r.id).sort();
+      // The client's own services, grouped: under way, and done; nothing else.
+      expect(d.inProgress.map((x) => x.workstreamId).sort()).toEqual(
+        ids(detail.workstreams.filter((w) => engaged.includes(w.status))),
+      );
+      expect(d.completed.map((x) => x.workstreamId).sort()).toEqual(
+        ids(detail.workstreams.filter((w) => w.status === 'COMPLETED')),
+      );
+      for (const x of [...d.inProgress, ...d.completed]) {
+        const w = detail.workstreams.find((y) => y.id === x.workstreamId);
+        expect(x).toMatchObject({
+          serviceId: w?.serviceId,
+          serviceName: w?.serviceName,
+          role: w?.role,
+          startedOn: w?.startedOn,
+        });
+        expect(x.fileCount).toBeGreaterThanOrEqual(0);
+        if (!x.engagementId) expect(x.fileCount).toBe(0);
+      }
+      // Delivered versions, newest first, read from the plans' versions.
+      const at = d.plansDelivered.map((p) => p.deliveredAt);
+      expect([...at].sort().reverse()).toEqual(at);
+      expect(d.plansDelivered.every((p) => p.versionNo >= 1)).toBe(true);
+    }
+    // c1's Business Development engagement (the setup's) is the primary service's.
+    const a1 = AdvisoryDeliverables.parse(
+      ok(await call('get', `/clients/${shared.a1}/deliverables`, staffA)),
+    );
+    const primary = [...a1.inProgress, ...a1.completed].find((x) => x.serviceId === services.s1);
+    if (primary) expect(primary.engagementId).toEqual(expect.any(String));
+    // Staff reach their clients only; another firm can't name one.
+    expectError(await call('get', `/clients/${shared.a2}/deliverables`, staffA), 404, 'NOT_FOUND');
+    expectError(
+      await call('get', `/clients/${shared.a1}/deliverables`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('A-NEW2: the module history lists changes across clients, each naming its record; Staff see their clients only', async () => {
+    const history = async (query: string, who: Who = ownerA, firm: 'a' | 'b' = 'a') =>
+      AdvisoryHistoryPage.parse(ok(await call('get', `/history?${query}`, who, undefined, firm)));
+    // Every client's changes, with the client's name; plans name the plan.
+    const a1Plans = await history(`advisoryClientId=${shared.a1}&area=PLAN&pageSize=100`);
+    const created = a1Plans.items.find((i) => i.action === 'advisory_plan.created');
+    expect(created).toMatchObject({
+      area: 'PLAN',
+      message: 'Business plan created',
+      advisoryClient: { id: shared.a1, name: 'Jamie Sample (fake)' },
+    });
+    expect(created?.planId).toEqual(expect.any(String));
+    expect(
+      a1Plans.items.every((i) => i.area === 'PLAN' && i.advisoryClient?.id === shared.a1),
+    ).toBe(true);
+    expect((await history(`advisoryClientId=${shared.a2}`)).total).toBeGreaterThan(0);
+    const goals = await history('area=GOAL&pageSize=100');
+    expect(goals.items.length).toBeGreaterThan(0);
+    expect(goals.items.every((i) => /^advisory_(goal|milestone)\./.test(i.action))).toBe(true);
+    // Changes only, newest first, and never a figure or a note.
+    const all = await history('pageSize=100');
+    expect(
+      all.items.every((i) => i.action.startsWith('advisory_') && !/viewed$/.test(i.action)),
+    ).toBe(true);
+    expect(Date.parse(all.items[0]?.at ?? '')).toBeGreaterThanOrEqual(
+      Date.parse(all.items[all.items.length - 1]?.at ?? ''),
+    );
+    expect(JSON.stringify(all)).not.toMatch(/Revenue goal|Grow sales|Jamie Cafe/);
+    // A time range.
+    const tomorrow = encodeURIComponent(new Date(Date.now() + DAY).toISOString());
+    expect((await history(`from=${tomorrow}`)).total).toBe(0);
+    expect((await history(`to=${tomorrow}&advisoryClientId=${shared.a1}`)).total).toBeGreaterThan(
+      0,
+    );
+    // Staff reach only the clients assigned to them (c1, so a1), and one they don't is a 404.
+    const mine = await history('pageSize=100', staffA);
+    expect(mine.items.length).toBeGreaterThan(0);
+    expect(mine.items.every((i) => i.advisoryClient?.id === shared.a1)).toBe(true);
+    expectError(
+      await call('get', `/history?advisoryClientId=${shared.a2}`, staffA),
+      404,
+      'NOT_FOUND',
+    );
+    // Another firm sees none of it, and can't name its clients.
+    const theirs = await history('pageSize=100', ownerB, 'b');
+    expect(
+      theirs.items.some((i) => [shared.a1, shared.a2].includes(i.advisoryClient?.id ?? '')),
+    ).toBe(false);
+    expectError(
+      await call('get', `/history?advisoryClientId=${shared.a1}`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(await call('get', '/history?area=NOPE', ownerA), 400, 'VALIDATION_FAILED');
+  });
+
+  it('A-X02: the industries are the built-in list until the firm saves its own; Advisory Admin renames, archives and adds', async () => {
+    const built = AdvisoryIndustryList.parse(ok(await call('get', '/industries', staffA)));
+    expect(built).toMatchObject({ custom: false, canManage: false });
+    expect(built.items.map((i) => i.name)).toEqual(
+      expect.arrayContaining(['Construction', 'Retail']),
+    );
+    expect(built.items.every((i) => i.id === null && !i.archived)).toBe(true);
+    expectError(
+      await call('put', '/industries', staffA, { items: [{ name: 'Retail' }] }),
+      403,
+      'FORBIDDEN',
+    );
+    const clientBefore = (await advClient(shared.a1)).industry;
+    // The first save makes the list the firm's own, in its order.
+    const first = AdvisoryIndustryList.parse(
+      ok(
+        await call('put', '/industries', ownerA, {
+          items: [{ name: 'Landscaping' }, ...built.items.map((i) => ({ name: i.name }))],
+        }),
+      ),
+    );
+    expect(first.custom).toBe(true);
+    expect(first.canManage).toBe(true);
+    expect(first.items[0]).toMatchObject({ name: 'Landscaping', archived: false });
+    expect(first.items.every((i) => i.id !== null)).toBe(true);
+    const retail = first.items.find((i) => i.name === 'Retail');
+    // A rename, and one left out is archived (kept, no longer offered).
+    const second = AdvisoryIndustryList.parse(
+      ok(
+        await call('put', '/industries', adminA, {
+          items: first.items
+            .filter((i) => i.name !== 'Construction')
+            .map((i) => ({
+              id: i.id,
+              name: i.id === retail?.id ? 'Retail & E-commerce' : i.name,
+            })),
+        }),
+      ),
+    );
+    expect(second.items.find((i) => i.id === retail?.id)).toMatchObject({
+      name: 'Retail & E-commerce',
+      archived: false,
+    });
+    expect(second.items.find((i) => i.name === 'Construction')).toMatchObject({ archived: true });
+    expect(AdvisoryIndustryList.parse(ok(await call('get', '/industries', staffA))).items).toEqual(
+      second.items,
+    );
+    // Live names once each, Other is not saved, and another firm can't name these.
+    expectError(
+      await call('put', '/industries', ownerA, {
+        items: [{ name: 'Dental' }, { name: ' dental ' }],
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', '/industries', ownerA, { items: [{ name: 'Other' }] }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', '/industries', ownerB, { items: [{ id: retail?.id, name: 'X' }] }, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    // A client keeps the text it was saved with; each save is audited (counts only).
+    expect((await advClient(shared.a1)).industry).toBe(clientBefore);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.auditLog.count({ where: { action: 'advisory_industries.updated' } }),
+      ),
+    ).toBe(2);
   });
 
   it('configures the health formula for new calculations only, and the default advisor', async () => {

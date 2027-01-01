@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import type { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import {
   isGridFirmRole,
   roleCan,
@@ -25,6 +26,11 @@ export const autoErrors = {
   ruleArchived: () => refusal('RULE_ARCHIVED', 'Restore the rule before changing it'),
   invalidStatus: (message: string) => refusal('INVALID_STATUS', message),
   rerunNotAllowed: (message: string) => refusal('RERUN_NOT_ALLOWED', message),
+  firmPaused: () =>
+    refusal(
+      'AUTOMATIONS_PAUSED',
+      "The firm's automations are paused, so nothing can be run again. An Owner or Admin resumes them in Automations.",
+    ),
   tooManyRows: () =>
     refusal('TOO_MANY_ROWS', 'There are too many runs to export; narrow the filter'),
   templateUnavailable: (message: string) => refusal('TEMPLATE_UNAVAILABLE', message),
@@ -59,24 +65,49 @@ export interface Perms {
   manage: boolean;
 }
 
+/** One right as the role guard reads it: the member's own change, their custom role, their role. */
+export async function memberCan(
+  grants: PermissionGrantsService,
+  tenant: Extract<TenantContext, { kind: 'staff' }>,
+  userId: string,
+  module: PermissionModule,
+  capability: PermissionCapability,
+): Promise<boolean> {
+  return (
+    (await grants.memberCell(tenant.businessId, userId, module, capability)) ??
+    (await grants.canTenant(tenant, module, capability))
+  );
+}
+
 /**
- * Owner and Admin may always; the other roles follow the grid's AUTOMATIONS row. Everyone with the
- * module reads. The legacy Staff role reads only.
+ * Owner and Admin may always; the other roles follow the AUTOMATIONS row as the role guard and the
+ * screens resolve it (Automations Review 3 R33): the member's own change, then their custom role,
+ * then their role's grid with the firm's changes. Everyone with the module reads. The legacy Staff
+ * role reads only, unless it was given more.
  */
-export function permsOf(tenant: TenantContext | undefined): Perms {
+export async function permsOf(
+  grants: PermissionGrantsService,
+  tenant: TenantContext | undefined,
+  userId: string,
+): Promise<Perms> {
   const none = { admin: false, write: false, activate: false, export: false, manage: false };
   if (tenant?.kind !== 'staff') return none;
   const role = tenant.role;
   if (role === 'OWNER' || role === 'ADMIN')
     return { admin: true, write: true, activate: true, export: true, manage: true };
-  if (!isGridFirmRole(role)) return none;
-  const can = (cap: PermissionCapability) => roleCan(role, 'AUTOMATIONS', cap);
-  const manage = can('MANAGE');
+  const can = (cap: PermissionCapability) => memberCan(grants, tenant, userId, 'AUTOMATIONS', cap);
+  const [manage, create, edit, approve, exporting] = await Promise.all([
+    can('MANAGE'),
+    can('CREATE'),
+    can('EDIT'),
+    can('APPROVE'),
+    can('EXPORT'),
+  ]);
   return {
     admin: false,
-    write: can('CREATE') || can('EDIT') || manage,
-    activate: can('APPROVE') || manage,
-    export: can('EXPORT') || manage,
+    write: create || edit || manage,
+    activate: approve || manage,
+    export: exporting || manage,
     manage,
   };
 }

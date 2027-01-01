@@ -4,7 +4,6 @@ import {
   type DashboardPeriod,
   type DashboardRevenuePeriod,
   type PermissionModule,
-  roleCan,
 } from '@firmivra/types';
 import { Badge, Skeleton } from '@firmivra/ui';
 import {
@@ -17,23 +16,28 @@ import {
   UserPlus,
 } from '@phosphor-icons/react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../components/firm-context';
 import { restoreScroll } from '../../../../components/origin-bar';
 import { useMe } from '../../../../components/signed-in';
 import { api } from '../../../../lib/api';
 import { rememberDashboard } from '../../../../lib/from-dashboard';
+import { useMyGrants } from '../../../../lib/my-grants';
 import { takeScroll } from '../../../../lib/origin';
 import { useApiQuery } from '../../../../lib/query';
-import { todayIn } from '../calendar/_components/time';
+import { addDays, todayIn, toInstant } from '../calendar/_components/time';
 import { RevenueOverview, ServiceBreakdown } from './charts';
 import { DashboardAddressContext, DashboardLink } from './dashboard-link';
+import { dashboardCalls, summaryQueryOf, upcomingWindow } from './dashboard-calls';
 import { addressOf, type DashboardPlace } from './dashboard-place';
 import { IconTile } from './icon-tile';
 import { KpiCards } from './kpi-cards';
 import { RecentMessages, TasksDue, UpcomingAppointments } from './lists';
 import { PERIOD_LABELS, type PeriodChoice, PeriodSelect, REVENUE_LABELS } from './period-select';
 import { PipelineWidget } from './pipeline-widget';
+
+/** Upcoming Appointments' rows (a restricted one shows as Busy). */
+type Upcoming = Awaited<ReturnType<typeof api.appointments.list>>;
 
 const actions: {
   title: string;
@@ -93,6 +97,9 @@ const actions: {
   },
 ];
 
+/** Review 3 R03: how often an open, visible dashboard refetches its numbers and Tasks Due. */
+const DASHBOARD_REFRESH_MS = 60_000;
+
 /**
  * The firm dashboard (Octavia's "Firm dashboard"): every number and row comes from the API.
  * `initial`: the periods its address names (Dashboard Review 2, K2), which stay in the address.
@@ -100,6 +107,8 @@ const actions: {
 export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
   const { me } = useMe();
   const { role } = useFirm();
+  // V5: Quick Actions follow the member's own grants, not the role's default grid.
+  const can = useMyGrants();
   // Octavia's review of Oct 25, C1 and C2: the global period (the first four cards), and the
   // Client Pipeline's and Revenue Overview's own (Service Breakdown shares Revenue Overview's).
   const [place, setPlace] = useState(initial);
@@ -118,22 +127,17 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
     }
     rememberDashboard(address);
   }, [address]);
-  const query = {
-    period: period.period,
-    from: period.from,
-    to: period.to,
-    pipelinePeriod: pipelinePeriod.period,
-    pipelineFrom: pipelinePeriod.from,
-    pipelineTo: pipelinePeriod.to,
-    revenuePeriod: revenuePeriod.period,
-    revenueFrom: revenuePeriod.from,
-    revenueTo: revenuePeriod.to,
-  };
-  // The cards keep the numbers they show while another period loads, then change together.
+  const query = summaryQueryOf(place);
+  // The cards keep the numbers they show while another period loads, then change together. V8:
+  // each widget's first call may already be under way (dashboard-calls.ts).
   const summary = useQuery({
     queryKey: ['dashboard', 'summary', query],
-    queryFn: () => api.dashboard.summary(query),
+    queryFn: () => dashboardCalls.summary(query),
     placeholderData: keepPreviousData,
+    // Review 3 R03 (refs V4): a change saved in any tab refetches at once (lib/data-changes.ts);
+    // besides, coming back to this tab refetches, and so does every minute it stays in view.
+    refetchOnWindowFocus: true,
+    refetchInterval: DASHBOARD_REFRESH_MS,
   });
   const firmToday = summary.data?.today;
   // Back from a page the dashboard opened: once the numbers are in, the scroll position too.
@@ -145,10 +149,24 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
     const y = takeScroll(`${window.location.pathname}${window.location.search}`);
     if (y !== null) restoreScroll(y);
   }, [loaded]);
-  // The firm's time zone: every role may read it, and "today" is the firm's today.
-  const availability = useApiQuery(['availability'], () => api.availability.get());
-  const timeZone = availability.data?.timezone;
+  // The firm's time zone: from the availability or the summary, whichever answers first (V8),
+  // and "today" is the firm's today.
+  const availability = useApiQuery(['availability'], dashboardCalls.availability);
+  const timeZone = availability.data?.timezone ?? summary.data?.timeZone;
   const today = timeZone ? todayIn(timeZone) : null;
+  // Dashboard Review Two V8: the lists start with the page; only showing them waits for the time
+  // zone. Appointments: the next 15 days, cut at the firm's midnight 14 days ahead once known.
+  const inbox = useApiQuery(['dashboard', 'messages'], dashboardCalls.inbox);
+  const [soon] = useState(() => upcomingWindow(Date.now()));
+  const end = timeZone && today ? Date.parse(toInstant(addDays(today, 14), '00:00', timeZone)) : 0;
+  const upcoming = useQuery({
+    queryKey: ['dashboard', 'upcoming'],
+    queryFn: () => dashboardCalls.upcoming(soon),
+    select: useCallback(
+      (rows: Upcoming) => (end ? rows.filter((a) => Date.parse(a.startsAt) < end) : rows),
+      [end],
+    ),
+  });
   const [now] = useState(() => new Date());
   const first = me.user.name.trim().split(/\s+/)[0] ?? '';
   const dateText =
@@ -243,11 +261,11 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
           />
           {timeZone && today ? (
             <>
-              <RecentMessages timeZone={timeZone} today={today} />
+              <RecentMessages timeZone={timeZone} today={today} inbox={inbox} />
               <TasksDue summary={summary} />
-              <UpcomingAppointments timeZone={timeZone} today={today} />
+              <UpcomingAppointments timeZone={timeZone} today={today} list={upcoming} />
             </>
-          ) : availability.isError ? (
+          ) : availability.isError && summary.isError ? (
             <p role="alert" className="text-danger">
               We couldn&apos;t load messages and appointments.{' '}
               <button
@@ -270,7 +288,7 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
 
         <section aria-label="Quick actions" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
           {actions
-            .filter((a) => role && roleCan(role, a.module, 'CREATE'))
+            .filter((a) => can(a.module, 'CREATE'))
             .map(({ title, hint, button, href, icon: Glyph, outline }) => (
               <div
                 key={title}

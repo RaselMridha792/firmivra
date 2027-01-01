@@ -107,10 +107,15 @@ export const SUBSCRIPTION_STATUS_ORDER: readonly SubscriptionStatus[] = [
   'EXPIRED',
   'CANCELLED',
 ];
-/** Paid and not ended: counted in MRR (Past Due is still a live subscription). */
+/**
+ * SA-BIL-A2a's approved retry policy: the original attempt plus three retries, three days apart,
+ * four in total; after the fourth fails, Billing staff contact the firm.
+ */
+export const PAYMENT_RETRY_POLICY = { maxAttempts: 4, daysBetween: 3 } as const;
+
+/** Paid and in service: only Active and paid-through Non-Renewing subscriptions count in MRR. */
 export const SUBSCRIPTION_PAYING_STATUSES: readonly SubscriptionStatus[] = [
   'ACTIVE',
-  'PAST_DUE',
   'NON_RENEWING',
 ];
 /** Plan, seat and location changes, and Pause / Suspend. */
@@ -331,6 +336,11 @@ export const SubscriptionRow = z.object({
    * the latest day); null until the platform's job has written one.
    */
   seatsUsed: z.number().int().nullable(),
+  /**
+   * SA-SUB-R1b: members invited and not in yet (an invite still open), from the same rollup day
+   * (`pending_invites`); null until the job has written one. Not counted in seatsUsed.
+   */
+  seatsInvited: z.number().int().nullable(),
   /** seatsUsed ÷ seatsAllowed, whole percent; null when seatsUsed is. */
   usagePercent: z.number().int().nullable(),
   locationsIncluded: z.number().int(),
@@ -348,6 +358,10 @@ export const SubscriptionRow = z.object({
   /** Unused credit on the firm's issued credit notes (B3: Available and Partially Applied). */
   creditCents: z.number().int(),
   autoRenew: z.boolean(),
+  /** Subscription start day; the paid start, trial start, or creation day. */
+  startedOn: Day,
+  /** End of the current paid period, when one is set. */
+  renewalOn: Day.nullable(),
   /** The next scheduled invoice; null when none (trial, non-renewing, suspended, ended). */
   nextBillingOn: Day.nullable(),
   /**
@@ -370,6 +384,8 @@ const Filters = {
   planId: Id.optional(),
   status: SubscriptionStatusFilter.optional(),
   billingCycle: SubscriptionBillingCycle.optional(),
+  /** The subscription date the table range filters; reporting KPIs always use from/to alone. */
+  dateBy: z.enum(['START', 'RENEWAL', 'NEXT_BILLING']).optional(),
   /**
    * The reporting period, both days or neither (the current UTC month): subscriptions in force at
    * any time in it, started on or before `to` and not ended before `from`.
@@ -705,12 +721,28 @@ export const SubscriptionRecord = SubscriptionRow.extend({
     .nullable(),
   /** Once Canceled (`closed_at`, `closed_reason`). */
   closure: z.object({ closedAt: DateTime, reason: z.string() }).nullable(),
-  /** While Past Due: since when, and the failed payments on the firm's open invoices. */
+  /**
+   * While Past Due: since when, and the failed payments on the firm's open invoices. SA-SUB-R4:
+   * the oldest overdue invoice and its retries (SA-BIL-A2a's `platform_payment_attempts` and the
+   * invoice's `next_retry_date`, `retry_attempt_count`, `contact_firm`), under the approved policy
+   * of four attempts three days apart (PAYMENT_RETRY_POLICY). Nothing is made up: no attempt yet
+   * means attempt 0, no next retry and no grace end.
+   */
   pastDue: z
     .object({
       since: DateTime.nullable(),
       failedPayments: z.number().int(),
       lastFailure: z.object({ on: Day, reason: z.string() }).nullable(),
+      /** The oldest overdue open invoice, to link to; null when none is overdue. */
+      invoice: z.object({ id: Id, number: z.string(), balanceCents: z.number().int() }).nullable(),
+      /** Attempts made on that invoice so far (0 to 4). */
+      attempt: z.number().int().min(0),
+      maxAttempts: z.number().int(),
+      nextRetryOn: Day.nullable(),
+      /** The day of the last allowed attempt (the first + 9 days); after it, contact the firm. */
+      graceEndsOn: Day.nullable(),
+      /** All four attempts failed: Billing staff contact the firm. */
+      contactFirm: z.boolean(),
     })
     .nullable(),
   /** The owner of the Sales record linked to this subscription or firm (read-only here). */

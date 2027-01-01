@@ -118,6 +118,10 @@ export class TagsService {
         if (archivedAt) throw clientArchived();
         const tags = await resolveTags(tx, businessId, actor, body.tags);
         const keep = tags.map((t) => t.id);
+        // Automations Review 3 R01: which tags this change added and removed, for the audit row.
+        const before = (
+          await tx.clientTag.findMany({ where: { businessId, clientId }, select: { tagId: true } })
+        ).map((t) => t.tagId);
         const removed = await tx.clientTag.deleteMany({
           where: { businessId, clientId, tagId: { notIn: keep } },
         });
@@ -129,6 +133,8 @@ export class TagsService {
           tags: await namesOf(tx, businessId, clientId),
           added: added.count,
           removed: removed.count,
+          addedTagIds: keep.filter((t) => !before.includes(t)),
+          removedTagIds: before.filter((t) => !keep.includes(t)),
         };
       })
       .catch((e: unknown) => {
@@ -138,7 +144,12 @@ export class TagsService {
     await this.audit.log(
       'client.tags_set',
       { type: 'client', id: clientId },
-      { added: result.added, removed: result.removed },
+      {
+        added: result.added,
+        removed: result.removed,
+        addedTagIds: result.addedTagIds,
+        removedTagIds: result.removedTagIds,
+      },
     );
     return { tags: result.tags };
   }

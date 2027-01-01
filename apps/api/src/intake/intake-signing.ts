@@ -2,7 +2,10 @@ import type { Provider } from '@nestjs/common';
 import type { TxClient } from '@firmivra/db';
 import type { IntakeSignatureInput } from '@firmivra/types';
 import type { z } from 'zod';
-import { IntakeSignaturesService } from '../agreements/intake-signatures.service.js';
+import {
+  type AcceptLegalInput,
+  IntakeSignaturesService,
+} from '../agreements/intake-signatures.service.js';
 import type { SignedBy } from './intake-submit.js';
 
 /**
@@ -33,6 +36,12 @@ export interface IntakeSignInput {
  */
 export interface IntakeSigner {
   sign(tx: TxClient, input: IntakeSignInput): Promise<SignedBy>;
+  /**
+   * Appointments Review 4 (R10): a lead's unsigned submit (the service's client agreement is off)
+   * keeps the lead's Terms and Privacy acceptance instead (R14's acceptLegal), in the submit's
+   * transaction before submitted_at is set.
+   */
+  acceptLegal(tx: TxClient, input: AcceptLegalInput): Promise<void>;
 }
 
 export const INTAKE_SIGNING = Symbol('INTAKE_SIGNING');
@@ -57,6 +66,7 @@ export const INTAKE_SIGNING_PROVIDER: Provider = {
         userAgent: signed.userAgent,
       };
     },
+    acceptLegal: (tx, input) => signatures.acceptLegal(tx, input),
   }),
 };
 

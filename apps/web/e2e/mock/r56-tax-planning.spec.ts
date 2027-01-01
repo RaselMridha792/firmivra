@@ -82,7 +82,28 @@ test('Opportunity: dismissing needs a reason', async ({ page }) => {
   await expect(page.getByText('Dismissed.')).toBeVisible();
 });
 
-test('Plan: create it, enter figures, override an estimate, finalize it', async ({ page }) => {
+test('Preview as Client opens a read-only client view with no staff notes', async ({ page }) => {
+  await page.goto(`${base}/plans/new`);
+  await page
+    .getByTestId('step-client')
+    .getByLabel('Client')
+    .selectOption({ label: 'Marcus Johnson' });
+  await page.getByLabel('Plan Name').fill('Preview Test Plan');
+  await page.getByRole('button', { name: 'Save as Draft' }).first().click();
+  await expect(page.getByTestId('plan-editor')).toBeVisible();
+  await page.getByTestId('preview-as-client').click();
+  const preview = page.getByTestId('client-preview');
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText('Preview Test Plan');
+  await expect(preview).toContainText('Read-only');
+  // Staff-only internal notes must not appear.
+  await expect(preview).not.toContainText('Internal notes');
+  await expect(preview).not.toContainText('Assigned To');
+});
+
+test('Plan: create it, enter figures, override an estimate, finalize and sign it off', async ({
+  page,
+}) => {
   const year = new Date().getFullYear();
   await page.goto(`${base}/plans/new`);
   await page
@@ -111,9 +132,10 @@ test('Plan: create it, enter figures, override an estimate, finalize it', async 
   await page.getByLabel(`Wages & Salary ${year - 1}`).fill('90000');
   // C06: each figure keeps its source and as-of date; Add takes an additional item.
   await page.getByLabel('Wages & Salary source').selectOption('Tax return');
-  await page.getByLabel('Additional item').fill('Home office costs');
+  // C06 (audit, Nov 20): the name is kept exactly as typed, capitals and punctuation too.
+  await page.getByLabel('Additional item').fill('Home office costs (2024)');
   await page.getByRole('button', { name: 'Add Item' }).click();
-  await page.getByLabel(`Home office costs ${year}`).fill('1200');
+  await page.getByLabel(`Home office costs (2024) ${year}`).fill('1200');
   await page.getByLabel(`Wages & Salary ${year}`).fill('95000');
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   await page.waitForURL(/\/edit\/goals$/);
@@ -134,6 +156,16 @@ test('Plan: create it, enter figures, override an estimate, finalize it', async 
   await page.getByRole('button', { name: 'Finalize Plan' }).click();
   await expect(page.getByText('Plan finalized.')).toBeVisible();
   await expect(page.getByTestId('step-review')).toContainText('Version 2');
+  const workflow = page.getByTestId('plan-workflow');
+  await expect(workflow).toContainText('Staff sign-off of the finalized version recorded');
+  await expect(workflow.getByRole('button', { name: 'Staff Sign-off' })).toBeVisible();
+  await expect(workflow.getByRole('button', { name: 'Send to Client' })).toHaveCount(0);
+  await workflow.getByRole('button', { name: 'Staff Sign-off' }).click();
+  await expect(page.getByText('Staff sign-off recorded.')).toBeVisible();
+  await expect(workflow.getByTestId('plan-staff-approvals')).toContainText(
+    'Version 2 signed off by',
+  );
+  await expect(workflow.getByRole('button', { name: 'Send to Client' })).toBeVisible();
   // C08 and C25: the readiness list, and a kept version opens read-only.
   await expect(page.getByTestId('readiness')).toContainText('Ready to finalize?');
   await page.getByTestId('view-version').first().click();

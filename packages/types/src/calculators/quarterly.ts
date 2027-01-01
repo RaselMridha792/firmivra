@@ -18,7 +18,20 @@ import { taxYearConstants } from './tax-years/index.js';
 // so): credits, qualified business income and Schedule 1-A deductions, capital gains and
 // dividends, other taxes. The "income varies" path is a separate engine.
 
-/** What the person enters, in dollars (the screen sends a blank as 0). */
+/**
+ * Last year's AGI can be below zero (a loss year): Client Portal Review 3 R14. Same limits and
+ * 2 decimals as CalculatorMoney, on both sides of zero.
+ */
+const SignedCalculatorMoney = z
+  .number()
+  .min(-100_000_000, 'Enter at least -$100,000,000')
+  .max(100_000_000, 'Enter at most $100,000,000')
+  .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-4, 'Use at most 2 decimals');
+
+/**
+ * What the person enters, in dollars (the screen sends a blank income line as 0; a blank prior-year
+ * total tax or AGI is refused by the screen, never sent as 0).
+ */
 export const QuarterlySteadyInput = z.strictObject({
   filingStatus: FilingStatus,
   /** Expected W-2 wages for the year. */
@@ -38,7 +51,7 @@ export const QuarterlySteadyInput = z.strictObject({
   priorYear: z
     .strictObject({
       totalTax: CalculatorMoney,
-      agi: CalculatorMoney,
+      agi: SignedCalculatorMoney,
       coveredTwelveMonths: z.boolean(),
     })
     .optional(),
@@ -50,9 +63,15 @@ export type QuarterlySteadyInput = z.input<typeof QuarterlySteadyInput>;
  * - MFS_STANDARD_NOT_ALLOWED: MFS and the spouse itemizes: the standard deduction is $0.
  * - BUSINESS_LOSS_NOT_USED: expenses above receipts count as no business income and no loss.
  * - NOT_INCLUDED: credits, QBI, Schedule 1-A deductions and other taxes are not in the estimate.
+ * - STANDARD_LARGER: itemized deductions chosen, but the standard deduction is larger, so it was
+ *   used (Client Portal Review 3 R14, as the tax return calculator does).
  */
 export type QuarterlySteadyNotice =
-  'NO_PAYMENT_REQUIRED' | 'MFS_STANDARD_NOT_ALLOWED' | 'BUSINESS_LOSS_NOT_USED' | 'NOT_INCLUDED';
+  | 'NO_PAYMENT_REQUIRED'
+  | 'MFS_STANDARD_NOT_ALLOWED'
+  | 'BUSINESS_LOSS_NOT_USED'
+  | 'NOT_INCLUDED'
+  | 'STANDARD_LARGER';
 
 /** Every amount is cents rounded to whole dollars; the guide's letters are in the comments. */
 export interface QuarterlySteadyResult {
@@ -102,12 +121,12 @@ export function estimateQuarterlySteady(
   const standardAllowed = !(status === 'MARRIED_SEPARATE' && input.mfsSpouseItemizes);
   if (!standardAllowed && input.deductionType === 'STANDARD')
     notices.push('MFS_STANDARD_NOT_ALLOWED');
-  const deduction =
-    input.deductionType === 'STANDARD'
-      ? standardAllowed
-        ? c.standardDeductionCents[status]
-        : 0
-      : toCents(input.itemizedDeductions);
+  const standard = standardAllowed ? c.standardDeductionCents[status] : 0;
+  const itemized = toCents(input.itemizedDeductions);
+  // Client Portal Review 3 R14: itemizing never gives a smaller deduction than the standard one.
+  const standardLarger = input.deductionType === 'ITEMIZED' && standard > itemized;
+  if (standardLarger) notices.push('STANDARD_LARGER');
+  const deduction = input.deductionType === 'STANDARD' || standardLarger ? standard : itemized;
   const taxableIncome = minusFloor0(agi, deduction);
   const incomeTax = progressiveTax(taxableIncome, c.brackets[status], c.taxRounding).totalCents;
 
@@ -119,7 +138,8 @@ export function estimateQuarterlySteady(
   if (prior?.coveredTwelveMonths) {
     const line =
       status === 'MARRIED_SEPARATE' ? e.highIncomeAgiMarriedSeparateCents : e.highIncomeAgiCents;
-    const bps = toCents(prior.agi) > line ? e.priorYearHighIncomeBps : e.priorYearBps;
+    // A signed AGI: compared in cents without the non-negative money helper.
+    const bps = Math.round(prior.agi * 100) > line ? e.priorYearHighIncomeBps : e.priorYearBps;
     priorYearAmount = roundDollar(share(toCents(prior.totalTax), bps));
   }
   const required = priorYearAmount === null ? b : Math.min(b, priorYearAmount);

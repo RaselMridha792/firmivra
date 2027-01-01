@@ -14,6 +14,8 @@ import {
 import type { z } from 'zod';
 import {
   CreateEsignRequestBody,
+  type DownloadLink,
+  EsignDownloadFile,
   EsignPutFieldsBody,
   EsignPutPagePlanBody,
   EsignPutRecipientsBody,
@@ -27,6 +29,7 @@ import {
   type EsignSummary,
   ListEsignRequestsQuery,
   type OkResponse,
+  EsignResendCopyBody,
   SendEsignRequestBody,
   UpdateEsignRequestBody,
 } from '@firmivra/types';
@@ -34,6 +37,7 @@ import { CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../../auth/decora
 import type { AuthContext, TenantContext } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
 import { EsignRoute, esignRoleOf } from '../extras/esign-role.guard.js';
+import { EsignCompletionService } from '../completion/completion.service.js';
 import { EsignListService } from './list.service.js';
 import { EsignPrepareService } from './prepare.service.js';
 import { type EsignActor, EsignRequestsService } from './requests.service.js';
@@ -72,6 +76,7 @@ export class EsignRequestsController {
     private readonly prepare: EsignPrepareService,
     private readonly lists: EsignListService,
     private readonly sender: EsignSendService,
+    private readonly completion: EsignCompletionService,
   ) {}
 
   @Get()
@@ -189,6 +194,35 @@ export class EsignRequestsController {
     @Param('id', idPipe) id: string,
   ): Promise<EsignReadiness> {
     return this.prepare.readiness(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  @Get(':id/download')
+  download(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Query('file', new ZodValidationPipe(EsignDownloadFile.default('original')))
+    file: EsignDownloadFile,
+  ): Promise<DownloadLink> {
+    return this.requests.download(tenant.businessId, actorOf(auth, tenant), id, file);
+  }
+
+  /**
+   * FS-D04: a fresh signed-copy link to one recipient or every external recipient. Only someone
+   * who may change the request (write: not a Firm Sign Viewer; Owner, Admin, the sender or the
+   * client's assigned member), else 403 or 404 as on every other write.
+   */
+  @Post(':id/resend-copy')
+  @HttpCode(200)
+  async resendCopy(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(EsignResendCopyBody)) body: z.output<typeof EsignResendCopyBody>,
+  ): Promise<OkResponse> {
+    const actor = actorOf(auth, tenant);
+    await this.requests.reach(tenant.businessId, actor, id, 'write');
+    return this.completion.resendCopy(tenant.businessId, actor, id, body.recipientId);
   }
 
   /** `confirm: true` is the review screen's explicit confirmation (the pipe checks it). */

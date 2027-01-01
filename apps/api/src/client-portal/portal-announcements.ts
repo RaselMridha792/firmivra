@@ -28,6 +28,11 @@ import { NOTIFY_CONFIG } from '../notify/notify.module.js';
 import { mergeValues } from '../communications/merge-values.js';
 import { sanitizeForPortal, toPlainText } from '../templates/html.js';
 import { fill } from '../templates/merge-fields.js';
+import {
+  announcementSettingsIn,
+  PortalAnnouncementSettingsController,
+  PortalAnnouncementSettingsService,
+} from './portal-announcement-settings.js';
 
 // Client Portal guide 3 (Rasel, Oct 24: the parts without schema): announcements are made and
 // published in Communications; the portal shows the ones published to the client, inside their
@@ -51,8 +56,10 @@ export class PortalAnnouncementsService {
 
   /**
    * C26 (Communications Review 2): the signed-in client opened one of their live announcements.
-   * Their recipient row counts the open (the first one is kept) and Results gets an OPENED
-   * event, as an email's open does. 404 for one that isn't theirs, live, or an announcement.
+   * Communications Review 3 R02: a qualifying view is the announcement shown to the client in the
+   * portal (a card, or the Announcements page); it is recorded once per recipient: the first view
+   * sets Opened, its time and one OPENED event, so Results and the recipient's row agree. Later
+   * views change nothing. 404 for one that isn't theirs, live, or an announcement.
    */
   async opened(businessId: string, clientAccountId: string, id: string): Promise<void> {
     const scope = this.db.forBusiness(businessId);
@@ -82,18 +89,20 @@ export class PortalAnnouncementsService {
       select: { id: true, status: true, firstOpenedAt: true },
     });
     if (!recipient) throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
-    // The open and its event together.
-    await this.db.withScope({ kind: 'business', businessId }, async (tx) => {
-      await tx.communicationRecipient.update({
-        where: { id: recipient.id },
-        data: {
-          openCount: { increment: 1 },
-          ...(recipient.firstOpenedAt ? {} : { firstOpenedAt: now }),
-          // Delivered becomes Opened; a later state (clicked, unsubscribed) stays.
-          ...(['SENT', 'DELIVERED'].includes(recipient.status)
-            ? { status: 'OPENED' as const }
-            : {}),
-        },
+    // R02: recorded once; a later view is already counted.
+    if (recipient.firstOpenedAt) return;
+    // The open and its event together. Follow-up of the lead's Dec 16 review: the first view
+    // claims the open in one statement, so two views at once still write one event.
+    const recorded = await this.db.withScope({ kind: 'business', businessId }, async (tx) => {
+      const claimed = await tx.communicationRecipient.updateMany({
+        where: { id: recipient.id, firstOpenedAt: null },
+        data: { openCount: 1, firstOpenedAt: now },
+      });
+      if (claimed.count !== 1) return false;
+      // Delivered becomes Opened; a later state (clicked, unsubscribed) stays.
+      await tx.communicationRecipient.updateMany({
+        where: { id: recipient.id, status: { in: ['SENT', 'DELIVERED'] } },
+        data: { status: 'OPENED' },
       });
       await tx.communicationEvent.create({
         data: {
@@ -104,7 +113,9 @@ export class PortalAnnouncementsService {
           occurredAt: now,
         },
       });
+      return true;
     });
+    if (!recorded) return;
     await this.audit.log(
       'communication.announcement_opened',
       { type: 'communication', id },
@@ -123,6 +134,12 @@ export class PortalAnnouncementsService {
       },
     });
     if (!account?.clientId) return { items: [] };
+    // CP-3c: with announcements off the portal shows none (none is deleted); CP-3i: off the
+    // dashboard, the dashboard's are left out.
+    const settings = await this.db.withScope({ kind: 'business', businessId }, (tx) =>
+      announcementSettingsIn(tx, businessId),
+    );
+    if (!settings.enabled) return { items: [] };
     const now = new Date();
     const rows = await scope.communication.findMany({
       where: {
@@ -171,19 +188,20 @@ export class PortalAnnouncementsService {
       firm?.name ?? '',
       custom,
     );
+    const items = rows.map((r): MyAnnouncement => {
+      const html = fill(r.body, values, 'html').text;
+      return {
+        id: r.id,
+        title: r.subject ? fill(r.subject, values, 'text').text.trim() || null : null,
+        body: toPlainText(html),
+        html: sanitizeForPortal(html, images),
+        where: AnnouncementPlace.safeParse(r.visibility).data ?? 'dashboard',
+        publishedAt: (r.publishStartsAt ?? r.sentAt ?? r.createdAt).toISOString(),
+        endsAt: r.publishEndsAt?.toISOString() ?? null,
+      };
+    });
     return {
-      items: rows.map((r): MyAnnouncement => {
-        const html = fill(r.body, values, 'html').text;
-        return {
-          id: r.id,
-          title: r.subject ? fill(r.subject, values, 'text').text.trim() || null : null,
-          body: toPlainText(html),
-          html: sanitizeForPortal(html, images),
-          where: AnnouncementPlace.safeParse(r.visibility).data ?? 'dashboard',
-          publishedAt: (r.publishStartsAt ?? r.sentAt ?? r.createdAt).toISOString(),
-          endsAt: r.publishEndsAt?.toISOString() ?? null,
-        };
-      }),
+      items: settings.onDashboard ? items : items.filter((item) => item.where !== 'dashboard'),
     };
   }
 }
@@ -213,7 +231,8 @@ export class MyAnnouncementsController {
 }
 
 @Module({
-  controllers: [MyAnnouncementsController],
-  providers: [PortalAnnouncementsService],
+  controllers: [MyAnnouncementsController, PortalAnnouncementSettingsController],
+  providers: [PortalAnnouncementsService, PortalAnnouncementSettingsService],
+  exports: [PortalAnnouncementSettingsService],
 })
 export class PortalAnnouncementsModule {}

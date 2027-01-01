@@ -8,6 +8,7 @@ import type {
   TaxReturnWorkflowStatus,
 } from '@firmivra/types';
 import { Badge, Input, Select, Textarea, Timeline } from '@firmivra/ui';
+import { checklistRequests } from './checklist-filter';
 import {
   Check,
   CheckCircle,
@@ -276,11 +277,26 @@ export function ReturnDocumentsPanel({
 }) {
   const act = useAct(onNotice);
   const q = usePart(detail.id, 'documents', () => api.taxReturnWorkspace.documents(detail.id));
-  const [linking, setLinking] = useState(false);
+  // R09: what the client uploaded for this return, until someone links it (the full list only).
+  const uploads = usePart(detail.id, 'client-uploads', () =>
+    api.taxReturnWorkspace.clientUploads(detail.id),
+  );
+  const waiting = kinds ? [] : (uploads.data ?? []);
+  /** The Link Document dialog: closed, or open on a file ('' lets the member pick one). */
+  const [linking, setLinking] = useState<string | null>(null);
   const all = (q.data ?? []).filter((d) => !kinds || kinds.includes(d.kind));
   const shown = limit ? all.slice(0, limit) : all;
+  // Client Portal Review 3 R09: the return's client copy, the one PDF the client sees in Tax
+  // Returns. Staff release a filed return's file as it, or stop showing it.
+  const copy = detail.document;
+  const setCopy = (documentId: string | null, done: string) =>
+    void act(() => api.taxReturns.update(detail.id, { documentId }), done);
   const download = async (id: string) => {
-    const link = await act(() => api.documents.download(id), 'Download ready.');
+    // F18: through the return, so its preparer or reviewer gets it without the client.
+    const link = await act(
+      () => api.taxReturnWorkspace.documentDownload(detail.id, id),
+      'Download ready.',
+    );
     if (link) window.location.assign(link.url);
   };
   return (
@@ -295,19 +311,48 @@ export function ReturnDocumentsPanel({
               View All ({all.length})
             </Link>
           ) : null}
-          <button type="button" className={smallButton} onClick={() => setLinking(true)}>
+          <button type="button" className={smallButton} onClick={() => setLinking('')}>
             <Plus aria-hidden weight="bold" className="size-4" /> Link Document
           </button>
         </span>
       }
     >
+      <div
+        className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
+        data-testid="return-client-copy"
+      >
+        {copy ? (
+          <>
+            <span className="min-w-0 break-words text-body">
+              The client sees <span className="font-semibold text-heading">{copy.fileName}</span> in
+              Tax Returns.
+            </span>
+            <button
+              type="button"
+              className={textButton}
+              onClick={() =>
+                setCopy(null, `${copy.fileName} no longer shows to the client in Tax Returns.`)
+              }
+            >
+              Stop Showing to Client
+            </button>
+          </>
+        ) : (
+          <span className={quiet}>
+            No client copy released yet. Release a filed return&apos;s file for the client to see it
+            in Tax Returns.
+          </span>
+        )}
+      </div>
       {q.isError ? (
         <p role="alert" className={quiet}>
           Documents are not available right now.
         </p>
       ) : !shown.length ? (
         <p className={quiet}>
-          {q.isPending ? 'Loading…' : 'No documents linked to this return yet.'}
+          {q.isPending || (!kinds && uploads.isPending)
+            ? 'Loading…'
+            : 'No documents linked to this return yet.'}
         </p>
       ) : (
         <ul className="flex flex-col divide-y divide-divider text-sm">
@@ -330,6 +375,31 @@ export function ReturnDocumentsPanel({
                 </Badge>
               ) : null}
               <span className="w-24 text-muted">{dayText(d.createdAt.slice(0, 10))}</span>
+              {d.kind === 'FILED_RETURN' && copy?.id === d.document.id ? (
+                <Badge tone="success">Client Copy</Badge>
+              ) : d.kind === 'FILED_RETURN' ? (
+                <span className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={smallButton}
+                    aria-label={`Release ${d.document.fileName} to the client`}
+                    disabled={d.document.internal === true || d.document.scanStatus !== 'CLEAN'}
+                    onClick={() =>
+                      setCopy(
+                        d.document.id,
+                        `${d.document.fileName} is released: the client sees it in Tax Returns.`,
+                      )
+                    }
+                  >
+                    Release to Client
+                  </button>
+                  {d.document.internal ? (
+                    <span className="text-xs text-muted">
+                      Staff only: share it in the client&apos;s Documents first
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
               {d.kind !== 'FILED_RETURN' && d.kind !== 'ACKNOWLEDGMENT' ? (
                 <button
                   type="button"
@@ -349,8 +419,58 @@ export function ReturnDocumentsPanel({
           ))}
         </ul>
       )}
-      {linking ? (
-        <LinkDocumentDialog detail={detail} onClose={() => setLinking(false)} onNotice={onNotice} />
+      {!kinds && uploads.isError ? (
+        <p role="alert" className={quiet}>
+          The client&apos;s uploads are not available right now.
+        </p>
+      ) : null}
+      {waiting.length ? (
+        <section
+          className="mt-3 border-t border-divider pt-3"
+          aria-labelledby={`client-uploads-${detail.id}`}
+          data-testid="return-client-uploads"
+        >
+          <h3 id={`client-uploads-${detail.id}`} className="text-sm font-semibold text-heading">
+            Uploaded by the client for this return
+          </h3>
+          <ul className="flex flex-col divide-y divide-divider text-sm">
+            {waiting.map((d) => (
+              <li key={d.id} className="flex flex-wrap items-center gap-3 py-2">
+                <FileText aria-hidden weight="fill" className="size-5 text-danger" />
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 truncate text-left text-heading hover:text-link hover:underline disabled:hover:no-underline"
+                  disabled={d.scanStatus !== 'CLEAN'}
+                  onClick={() => void download(d.id)}
+                >
+                  {d.fileName}
+                </button>
+                {d.scanStatus !== 'CLEAN' ? (
+                  <Badge tone={d.scanStatus === 'PENDING' ? 'neutral' : 'danger'}>
+                    {d.scanStatus === 'PENDING' ? 'Scanning' : 'Blocked'}
+                  </Badge>
+                ) : null}
+                <span className="w-24 text-muted">{dayText(d.createdAt.slice(0, 10))}</span>
+                <button
+                  type="button"
+                  className={smallButton}
+                  aria-label={`Link ${d.fileName} to this return`}
+                  onClick={() => setLinking(d.id)}
+                >
+                  Link
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {linking !== null ? (
+        <LinkDocumentDialog
+          detail={detail}
+          documentId={linking}
+          onClose={() => setLinking(null)}
+          onNotice={onNotice}
+        />
       ) : null}
     </Panel>
   );
@@ -358,10 +478,13 @@ export function ReturnDocumentsPanel({
 
 function LinkDocumentDialog({
   detail,
+  documentId,
   onClose,
   onNotice,
 }: {
   detail: TaxReturnDetail;
+  /** The file picked when it opens, or '' for none. */
+  documentId: string;
   onClose: () => void;
   onNotice: Notice;
 }) {
@@ -369,7 +492,7 @@ function LinkDocumentDialog({
   const docs = useApiQuery([...TR_KEY, 'client-docs', detail.client.id], () =>
     api.documents.list(detail.client.id, { limit: 100 }),
   );
-  const [doc, setDoc] = useState('');
+  const [doc, setDoc] = useState(documentId);
   const [kind, setKind] = useState<TaxReturnDocument['kind']>('DRAFT_RETURN');
   const [jurisdiction, setJurisdiction] = useState('');
   const bad = !!jurisdiction && !/^(US|[A-Z]{2})$/.test(jurisdiction);
@@ -446,12 +569,15 @@ const REQUEST: Record<
   CANCELLED: { label: 'Cancelled', tone: 'neutral' },
 };
 
-/** Document Checklist: the client's document requests, with what came in and when. */
+/**
+ * Document Checklist: this return's document requests (ACC-DOC: and its year's unlinked ones of
+ * the same service), with what came in and when.
+ */
 export function DocumentChecklist({ detail, limit }: { detail: TaxReturnDetail; limit?: number }) {
   const q = useApiQuery([...TR_KEY, 'doc-requests', detail.client.id], () =>
     api.documents.requests(detail.client.id),
   );
-  const all = (q.data ?? []).filter((r) => r.status !== 'CANCELLED');
+  const all = checklistRequests(q.data ?? [], detail);
   const shown = limit ? all.slice(0, limit) : all;
   return (
     <Panel
@@ -472,7 +598,7 @@ export function DocumentChecklist({ detail, limit }: { detail: TaxReturnDetail; 
         </p>
       ) : !shown.length ? (
         <p className={quiet}>
-          {q.isPending ? 'Loading…' : 'No documents requested from this client yet.'}
+          {q.isPending ? 'Loading…' : 'No documents requested for this return yet.'}
         </p>
       ) : (
         <table className="w-full text-left text-sm">
@@ -523,6 +649,8 @@ export function UpcomingTasks({ detail }: { detail: TaxReturnDetail; onNotice: N
     clientId: detail.client.id,
     ...(detail.engagement ? { engagementId: detail.engagement.id } : {}),
     period: `Tax year ${detail.taxYear}`,
+    // Tax Returns Review Two F03 (R56): and this exact return, with or without its service.
+    taxReturnId: detail.id,
   });
   return (
     <Panel
@@ -625,8 +753,14 @@ function ReturnServiceDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const service = serviceId || taxServices[0]?.id || '';
+  // F08-S: the services' own state, never "no active tax service" while they load or fail.
+  const servicesNote = catalog.isPending
+    ? 'Loading the services…'
+    : catalog.isError
+      ? 'The services could not be loaded. Close and try again.'
+      : 'No active tax service in Services & Pricing';
   const title = `${detail.taxYear}${detail.quarter ? ` Q${detail.quarter}` : ''} ${detail.formType ?? 'Tax'} Return`;
-  const ready = mode === 'existing' ? !!engagementId : !!service;
+  const ready = mode === 'existing' ? !!engagementId : !!service && catalog.isSuccess;
   const save = async () => {
     setBusy(true);
     setError(undefined);
@@ -689,7 +823,7 @@ function ReturnServiceDialog({
           options={
             taxServices.length
               ? taxServices.map((c) => ({ value: c.id, label: c.name }))
-              : [{ value: '', label: 'No active tax service in Services & Pricing' }]
+              : [{ value: '', label: servicesNote }]
           }
         />
       ) : (

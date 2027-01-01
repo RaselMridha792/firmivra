@@ -4,6 +4,7 @@ import { type EsignAuthMethod, type EsignEvent, type EsignEventType } from '@fir
 import { Card } from '@firmivra/ui';
 import { dateTime } from '../../../../../../../components/esign/format';
 import { PageState } from '../../../../../../../components/page-state';
+import { useFirmTimeZone } from '../../../../intake-forms/_components/expiry';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 
@@ -32,6 +33,7 @@ const EVENT_LABELS: Record<EsignEventType, string> = {
   DOWNLOADED: 'Downloaded',
   IN_PERSON_STARTED: 'In-person signing started',
   IN_PERSON_ENDED: 'In-person signing ended',
+  EMAIL_OPENED: 'Email opened',
 };
 
 const AUTH_LABELS: Record<EsignAuthMethod, string> = {
@@ -69,6 +71,7 @@ export const useEvents = (id: string) =>
 /** The request's events, newest first: the spec's audit timeline. */
 export function Timeline({ id }: { id: string }) {
   const events = useEvents(id);
+  const zone = useFirmTimeZone();
   // PageState's loading and error states are cards of their own, so the card wraps only the list.
   return (
     <PageState query={events} isEmpty={() => false}>
@@ -84,16 +87,23 @@ export function Timeline({ id }: { id: string }) {
             >
               {[...d.items].reverse().map((e) => (
                 <li key={e.id} className="flex flex-col gap-1">
-                  <span className={`font-semibold ${tone(e.type)}`}>{EVENT_LABELS[e.type]}</span>
+                  <span className={`font-semibold ${tone(e.type)}`}>
+                    {EVENT_LABELS[e.type]}
+                    {e.version != null ? ` (v${e.version})` : ''}
+                  </span>
                   <span className="text-sm break-words text-text">{who(e)}</span>
+                  {/* An edit's reason is already a readable "Changed: …" line; a void or a
+                      decline keeps its "Reason:" label. */}
                   {e.reason && (
-                    <span className="text-sm break-words text-text">Reason: {e.reason}</span>
+                    <span className="text-sm break-words text-text">
+                      {e.type === 'EDITED' ? e.reason : `Reason: ${e.reason}`}
+                    </span>
                   )}
                   {e.authMethod && (
                     <span className="text-sm text-muted">{authLine(e, e.authMethod)}</span>
                   )}
                   <time dateTime={e.createdAt} className="text-sm text-muted">
-                    {dateTime(e.createdAt)}
+                    {dateTime(e.createdAt, zone)}
                   </time>
                 </li>
               ))}

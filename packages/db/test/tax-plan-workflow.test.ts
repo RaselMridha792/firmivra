@@ -39,6 +39,7 @@ const approval = (planId: string, data: Record<string, unknown> = {}) =>
       planId,
       version: 1,
       method: 'MANUAL',
+      manualMethod: 'PHONE',
       approvedOn: new Date('2026-11-01'),
       note: 'Approved by phone (fake).',
       recordedByUserId: f.memberA,
@@ -116,7 +117,13 @@ describe('tax_plan_approvals', () => {
     ).toMatch(/cannot be after today/);
     // A portal approval needs no staff note.
     await expect(
-      approval(p.id, { version: 2, method: 'PORTAL', note: null, recordedByUserId: null }),
+      approval(p.id, {
+        version: 2,
+        method: 'PORTAL',
+        manualMethod: null,
+        note: null,
+        recordedByUserId: null,
+      }),
     ).resolves.toBeTruthy();
     // Insert-only for the app.
     expect(

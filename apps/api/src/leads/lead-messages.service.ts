@@ -15,6 +15,10 @@ type Body = z.output<typeof LeadMessageRequest>;
 
 const BATCH = 10;
 
+/** Communications' own words for the same state (communications.service.ts). */
+export const SMS_NOT_READY =
+  'Text messages are not available yet: the toll-free number they are sent from is being registered.';
+
 /**
  * Send Email and Send SMS from the Leads page (R57), through NotifyService like every other
  * message. The text goes to the provider and nowhere else: the lead's activity holds an email's
@@ -35,9 +39,11 @@ export class LeadMessagesService {
   async send(businessId: string, actor: PipelineActor, body: Body): Promise<LeadBulkResult> {
     const ids = [...new Set(body.ids)];
     const sms = body.channel === 'SMS';
-    // SMS_MODE=sns without the registered number: texts would not leave the API.
-    if (sms && this.config.sms.mode === 'log' && this.config.sms.unregistered) {
-      throw invalid('Text messages are not set up for this firm yet', 'SMS_UNAVAILABLE');
+    // Leads Review 3 (Original 9/14): a text leaves only through the registered toll-free number
+    // (SMS_MODE=sns with SMS_ORIGINATION_NUMBER). Otherwise it would only reach the API's log, so
+    // the send is refused with Communications' reason and nothing is recorded as sent.
+    if (sms && this.config.sms.mode !== 'sns') {
+      throw invalid(SMS_NOT_READY, 'SMS_UNAVAILABLE');
     }
     const leads = await this.database.forBusiness(businessId).lead.findMany({
       where: {

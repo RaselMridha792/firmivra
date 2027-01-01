@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type { Database, TxClient } from '@firmivra/db';
@@ -15,18 +16,30 @@ import {
   type ConvertLeadResponse,
   ConvertLeadToClientRequest,
   type ConvertLeadToClientResult,
+  conversionReceipt,
+  ConversionReceiptItem,
   type DownloadLink,
+  type LeadConversionReceipt,
+  type LeadSource,
 } from '@firmivra/types';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { stopSequences } from './lead-sequence-stop.js';
+import {
+  appointmentClash,
+  carryLeadAppointments,
+  carryLeadCampaigns,
+  carryLeadTimeline,
+  isClientClash,
+} from './lead-carry-history.js';
 import { lockClientEmails } from '../client-auth/client-records.js';
+import {
+  type InvitationActor,
+  PortalInvitationsService,
+} from '../client-invitations/portal-invitations.service.js';
+import { feedScheduleFromIntake } from '../compliance/schedule-from-intake.js';
 import type { ClientsActor } from '../clients/clients.service.js';
-import { ENV } from '../config/config.module.js';
-import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
-import { NotifyDeliveryError } from '../notify/notify.service.js';
-import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { storageUnavailable } from '../storage/document-records.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
 import { conflict, handled, LeadsService, notFound, OPEN } from './leads.service.js';
@@ -36,7 +49,10 @@ import {
   loadProfile,
   lockLead,
   type PipelineActor,
+  reach,
   requireActiveMember,
+  SOURCE_LABELS,
+  visibleLead,
 } from './pipeline.shared.js';
 
 type ConvertBody = z.output<typeof ConvertLeadRequest>;
@@ -57,6 +73,7 @@ const SKIP_REASONS: Record<string, string> = {
   NOT_FOUND: 'Not found, archived, or not one of yours',
   FORBIDDEN: 'Not permitted',
   CLIENT_ARCHIVED: 'Its client is archived',
+  SLOT_TAKEN: "One of its appointments meets the client's: convert it on its own",
 };
 /** What a CONVERTED activity keeps so a retry with the same key gets the first answer. */
 interface Stored {
@@ -75,11 +92,10 @@ export class LeadConvertService {
 
   constructor(
     @Inject(DATABASE) private readonly database: Database,
-    @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(DOCUMENT_STORAGE) private readonly storage: DocumentStorage,
-    @Inject(ENV) private readonly env: Env,
     private readonly audit: AuditService,
     private readonly leads: LeadsService,
+    private readonly invitations: PortalInvitationsService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -96,71 +112,84 @@ export class LeadConvertService {
       throw new ForbiddenException({ code: 'FORBIDDEN', message: 'This action is not permitted' });
     }
     const assignedUserId = actor.role === 'STAFF' ? actor.userId : (body.assignedUserId ?? null);
-    const result = await this.inFirm(businessId, async (tx) => {
-      const lead = await this.leads.lock(tx, businessId, id);
-      if (!OPEN.includes(lead.status as (typeof OPEN)[number])) throw handled();
-      // Checked whether the client is new or existing: an unknown, deactivated or other firm's
-      // user is 404, never the engagement's assignee.
-      if (assignedUserId) await this.activeMember(tx, businessId, assignedUserId);
-      const clientId = body.clientId
-        ? await this.existingClient(tx, businessId, actor, body.clientId)
-        : await this.newClient(tx, businessId, lead, body, assignedUserId);
-      const service = await tx.service.findUniqueOrThrow({
-        where: { businessId_id: { businessId, id: lead.serviceId } },
-        select: { name: true, billingInterval: true },
-      });
-      const engagement = await tx.engagement.create({
-        data: {
-          businessId,
-          clientId,
-          serviceId: lead.serviceId,
-          title: body.title ?? (lead.taxYear ? `${service.name} ${lead.taxYear}` : service.name),
-          taxYear: lead.taxYear,
-          status: 'ACTIVE',
-          billingInterval: service.billingInterval,
-          assignedUserId,
-          updatedByUserId: actor.userId,
-        },
-        select: { id: true },
-      });
-      await tx.lead.update({
-        where: { id },
-        data: {
-          status: 'CONVERTED',
+    const result = await this.converting(() =>
+      this.inFirm(businessId, async (tx) => {
+        const lead = await this.leads.lock(tx, businessId, id);
+        if (!OPEN.includes(lead.status as (typeof OPEN)[number])) throw handled();
+        // Checked whether the client is new or existing: an unknown, deactivated or other firm's
+        // user is 404, never the engagement's assignee.
+        if (assignedUserId) await this.activeMember(tx, businessId, assignedUserId);
+        const clientId = body.clientId
+          ? await this.existingClient(tx, businessId, actor, body.clientId)
+          : await this.newClient(tx, businessId, lead, body, assignedUserId);
+        const service = await tx.service.findUniqueOrThrow({
+          where: { businessId_id: { businessId, id: lead.serviceId } },
+          select: { name: true, billingInterval: true },
+        });
+        const engagement = await tx.engagement.create({
+          data: {
+            businessId,
+            clientId,
+            serviceId: lead.serviceId,
+            title: body.title ?? (lead.taxYear ? `${service.name} ${lead.taxYear}` : service.name),
+            taxYear: lead.taxYear,
+            status: 'ACTIVE',
+            billingInterval: service.billingInterval,
+            assignedUserId,
+            updatedByUserId: actor.userId,
+          },
+          select: { id: true },
+        });
+        await tx.lead.update({
+          where: { id },
+          data: {
+            status: 'CONVERTED',
+            clientId,
+            engagementId: engagement.id,
+            reviewedByUserId: actor.userId,
+            reviewedAt: new Date(),
+          },
+        });
+        // R2 19: the lead's sequences stop; their unfinished steps stay on the lead.
+        await stopSequences(tx, businessId, [id], 'Converted');
+        const intake = await tx.intake.findFirst({
+          where: { businessId, leadId: id },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        });
+        if (intake) {
+          await tx.intake.update({
+            where: { id: intake.id },
+            data: { engagementId: engagement.id },
+          });
+          // Compliance Review 3 (D01): the client's schedule from the form they already sent.
+          await feedScheduleFromIntake(tx, this.audit, { businessId, intakeId: intake.id });
+        }
+        const carried = await this.carryUploads(tx, businessId, id, {
           clientId,
           engagementId: engagement.id,
-          reviewedByUserId: actor.userId,
-          reviewedAt: new Date(),
-        },
-      });
-      // R2 19: the lead's sequences stop; their unfinished steps stay on the lead.
-      await stopSequences(tx, businessId, [id], 'Converted');
-      const intake = await tx.intake.findFirst({
-        where: { businessId, leadId: id },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
-      });
-      if (intake) {
-        await tx.intake.update({ where: { id: intake.id }, data: { engagementId: engagement.id } });
-      }
-      const carried = await this.carryUploads(tx, businessId, id, {
-        clientId,
-        engagementId: engagement.id,
-        intakeId: intake?.id ?? null,
-        taxYear: lead.taxYear,
-      });
-      const firm = await tx.business.findUniqueOrThrow({
-        where: { id: businessId },
-        select: { slug: true },
-      });
-      return {
-        clientId,
-        engagementId: engagement.id,
-        carried,
-        invite: { name: `${lead.firstName} ${lead.lastName}`, email: lead.email, slug: firm.slug },
-        detail: await this.leads.detail(tx, businessId, id),
-      };
-    });
+          intakeId: intake?.id ?? null,
+          taxYear: lead.taxYear,
+        });
+        // P4-1: the lead's own appointments take the client, and its history goes to the client's
+        // Activity in summary.
+        await carryLeadAppointments(tx, businessId, id, clientId);
+        await carryLeadTimeline(tx, businessId, id, clientId, {
+          appointments: true,
+          communications: true,
+          notes: true,
+        });
+        // Leads Review Two 17: the lead's campaign goes with it to the client.
+        const campaign = await carryLeadCampaigns(tx, businessId, id, clientId);
+        return {
+          clientId,
+          engagementId: engagement.id,
+          carried,
+          campaign,
+          detail: await this.leads.detail(tx, businessId, id),
+        };
+      }),
+    );
     // The new client's and the engagement's own trails start here too (as R10's and R12's creates).
     if (!body.clientId) {
       await this.audit.log(
@@ -182,12 +211,13 @@ export class LeadConvertService {
         engagementId: result.engagementId,
         newClient: !body.clientId,
         documents: result.carried,
+        campaign: result.campaign,
       },
     );
     // Only a new client is invited: an existing one already has (or was offered) a login.
     const inviteSent =
       body.sendPortalInvite && !body.clientId
-        ? await this.invite(businessId, result.invite)
+        ? await this.invite(businessId, actor, result.clientId)
         : false;
     return {
       lead: result.detail,
@@ -272,6 +302,73 @@ export class LeadConvertService {
     return out;
   }
 
+  /**
+   * Red-N2: the conversion receipt, read back from the lead's CONVERTED activity (a conversion
+   * from before the receipt existed is rebuilt from its counts). 404 until the lead is converted,
+   * and for a lead the member cannot reach.
+   */
+  async conversion(
+    businessId: string,
+    actor: PipelineActor,
+    id: string,
+  ): Promise<LeadConversionReceipt> {
+    return this.inFirm(businessId, async (tx) => {
+      const lead = await tx.lead.findFirst({
+        where: { AND: [visibleLead(businessId), reach(actor), { id, status: 'CONVERTED' }] },
+        select: {
+          firstName: true,
+          lastName: true,
+          number: true,
+          clientId: true,
+        },
+      });
+      const client = lead?.clientId
+        ? await tx.client.findFirst({
+            where: { businessId, id: lead.clientId },
+            select: { id: true, displayName: true, clientNumber: true },
+          })
+        : null;
+      if (!lead || !client) throw notFound();
+      const activity = await tx.leadActivity.findFirst({
+        where: { businessId, leadId: id, kind: 'CONVERTED' },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        select: { occurredAt: true, metadata: true },
+      });
+      if (!activity) throw notFound();
+      const stored = (activity.metadata as unknown as Partial<Stored> | null)?.result;
+      // Rasel's #1943 review: the stored receipt is checked before it goes out; one that does not
+      // parse (or an older conversion with none) is rebuilt from the counts.
+      const parsed = z.array(ConversionReceiptItem).safeParse(stored?.receipt);
+      const items = parsed.success
+        ? parsed.data
+        : conversionReceipt({
+            carry: null,
+            newClient: null,
+            counts: {
+              campaigns: stored?.carried?.campaigns ?? 0,
+              notes: stored?.carried?.notes ?? 0,
+              communications: stored?.carried?.communications ?? 0,
+              appointments: stored?.carried?.appointments ?? 0,
+              tasks: stored?.carried?.tasks ?? 0,
+              documents: stored?.carried?.documents ?? 0,
+              intakeForms: stored?.carried?.intakeForms ?? 0,
+              tags: null,
+              followUps: null,
+            },
+          });
+      return {
+        leadId: id,
+        leadName: `${lead.firstName} ${lead.lastName}`.trim(),
+        leadNumber: `LD-${lead.number}`,
+        clientId: client.id,
+        clientName: client.displayName,
+        clientNumber: `CL-${client.clientNumber}`,
+        convertedAt: activity.occurredAt.toISOString(),
+        items,
+      };
+    });
+  }
+
   async convertToClient(
     businessId: string,
     actor: ClientsActor,
@@ -284,172 +381,218 @@ export class LeadConvertService {
     if (body.address && body.address.length > 200) throw invalid('Use at most 200 characters');
     const serviceIds = [...new Set(body.serviceIds)];
     const email = body.email.toLowerCase();
-    const result = await this.inFirm(businessId, async (tx) => {
-      const lead = await lockLead(tx, businessId, actor, id);
-      if (lead.archivedAt) throw notFound();
-      if (lead.status === 'CONVERTED') {
-        const first = await tx.leadActivity.findFirst({
-          where: {
-            businessId,
-            leadId: id,
-            kind: 'CONVERTED',
-            metadata: { path: ['idempotencyKey'], equals: body.idempotencyKey },
-          },
-          select: { metadata: true },
+    const result = await this.converting(() =>
+      this.inFirm(businessId, async (tx) => {
+        const lead = await lockLead(tx, businessId, actor, id);
+        if (lead.archivedAt) throw notFound();
+        if (lead.status === 'CONVERTED') {
+          const first = await tx.leadActivity.findFirst({
+            where: {
+              businessId,
+              leadId: id,
+              kind: 'CONVERTED',
+              metadata: { path: ['idempotencyKey'], equals: body.idempotencyKey },
+            },
+            select: { metadata: true },
+          });
+          if (!first) throw conflict('ALREADY_CONVERTED', 'This lead is already a client');
+          const m = first.metadata as unknown as Stored;
+          return { replay: true as const, out: { ...m.result, inviteSent: false } };
+        }
+        const services = await tx.service.findMany({
+          where: { businessId, archivedAt: null, id: { in: serviceIds } },
+          select: { id: true, name: true, billingInterval: true },
         });
-        if (!first) throw conflict('ALREADY_CONVERTED', 'This lead is already a client');
-        const m = first.metadata as unknown as Stored;
-        return { replay: true as const, out: { ...m.result, inviteSent: false } };
-      }
-      const services = await tx.service.findMany({
-        where: { businessId, archivedAt: null, id: { in: serviceIds } },
-        select: { id: true, name: true, billingInterval: true },
-      });
-      if (services.length !== serviceIds.length) throw notFound();
-      await requireActiveMember(tx, businessId, body.primaryStaffUserId);
-      for (const userId of body.additionalStaffUserIds) {
-        await requireActiveMember(tx, businessId, userId);
-      }
-      // leads_rules: the lead's engagement is for the lead's own service, which never changes.
-      if (!serviceIds.includes(lead.serviceId)) {
-        throw conflict(
-          'LEAD_SERVICE_REQUIRED',
-          "The lead's own service must be one of the services",
-        );
-      }
-      const carry = body.carryOver;
-      const clientId = body.clientId
-        ? await this.existingClient(tx, businessId, actor, body.clientId)
-        : await this.createClient(tx, businessId, actor, lead, body, email);
-      const engagementIds: string[] = [];
-      const engagementOf = new Map<string, string>();
-      for (const serviceId of serviceIds) {
-        const service = services.find((s) => s.id === serviceId)!;
-        const year = serviceId === lead.serviceId ? lead.taxYear : null;
-        const engagement = await tx.engagement.create({
-          data: {
-            businessId,
-            clientId,
-            serviceId,
-            title: year ? `${service.name} ${year}` : service.name,
-            taxYear: year,
-            status: 'ACTIVE',
-            billingInterval: service.billingInterval,
-            assignedUserId: body.primaryStaffUserId,
-            updatedByUserId: actor.userId,
-          },
-          select: { id: true },
-        });
-        engagementIds.push(engagement.id);
-        engagementOf.set(serviceId, engagement.id);
-      }
-      await tx.lead.update({
-        where: { id },
-        data: {
-          status: 'CONVERTED',
-          clientId,
-          engagementId: engagementOf.get(lead.serviceId)!,
-          reviewedByUserId: actor.userId,
-          reviewedAt: new Date(),
-          nextActionType: null,
-          nextActionAt: null,
-          nextActionNote: null,
-          updatedByUserId: actor.userId,
-        },
-      });
-      // R2 19: the lead's sequences stop; their unfinished steps stay on the lead.
-      await stopSequences(tx, businessId, [id], 'Converted');
-      if (carry.tags) {
-        const tags = await tx.leadTag.findMany({
-          where: { businessId, leadId: id, tag: { archivedAt: null } },
-          select: { tagId: true },
-        });
-        await tx.clientTag.createMany({
-          data: tags.map((t) => ({
-            businessId,
-            clientId,
-            tagId: t.tagId,
-            addedByUserId: actor.userId,
-          })),
-          skipDuplicates: true,
-        });
-      }
-      const carried = {
-        notes: 0,
-        // Appointments and a client-side communications history have nowhere to go yet.
-        communications: 0,
-        appointments: 0,
-        tasks: 0,
-        documents: 0,
-        intakeForms: 0,
-      };
-      if (carry.tasks) {
-        // Leads R2 2: the lead's tasks become the client's (a task is a client's or a lead's).
-        const moved = await tx.task.updateMany({
-          where: { businessId, leadId: id, status: { in: ['OPEN', 'DONE'] } },
-          data: { clientId, leadId: null },
-        });
-        carried.tasks = moved.count;
-      }
-      if (carry.notes) {
-        const notes = await tx.leadActivity.findMany({
-          where: { businessId, leadId: id, kind: 'NOTE' },
-          orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
-          select: { body: true, actorUserId: true, occurredAt: true },
-        });
-        for (const n of notes) {
-          await tx.note.create({
+        if (services.length !== serviceIds.length) throw notFound();
+        await requireActiveMember(tx, businessId, body.primaryStaffUserId);
+        for (const userId of body.additionalStaffUserIds) {
+          await requireActiveMember(tx, businessId, userId);
+        }
+        // leads_rules: the lead's engagement is for the lead's own service, which never changes.
+        if (!serviceIds.includes(lead.serviceId)) {
+          throw conflict(
+            'LEAD_SERVICE_REQUIRED',
+            "The lead's own service must be one of the services",
+          );
+        }
+        const carry = body.carryOver;
+        const clientId = body.clientId
+          ? await this.existingClient(tx, businessId, actor, body.clientId)
+          : await this.createClient(tx, businessId, actor, lead, body, email);
+        const engagementIds: string[] = [];
+        const engagementOf = new Map<string, string>();
+        for (const serviceId of serviceIds) {
+          const service = services.find((s) => s.id === serviceId)!;
+          const year = serviceId === lead.serviceId ? lead.taxYear : null;
+          const engagement = await tx.engagement.create({
             data: {
               businessId,
               clientId,
-              body: n.body ?? '',
-              authorUserId: n.actorUserId ?? actor.userId,
-              createdAt: n.occurredAt,
+              serviceId,
+              title: year ? `${service.name} ${year}` : service.name,
+              taxYear: year,
+              status: 'ACTIVE',
+              billingInterval: service.billingInterval,
+              assignedUserId: body.primaryStaffUserId,
+              updatedByUserId: actor.userId,
             },
+            select: { id: true },
+          });
+          engagementIds.push(engagement.id);
+          engagementOf.set(serviceId, engagement.id);
+        }
+        await tx.lead.update({
+          where: { id },
+          data: {
+            status: 'CONVERTED',
+            clientId,
+            engagementId: engagementOf.get(lead.serviceId)!,
+            reviewedByUserId: actor.userId,
+            reviewedAt: new Date(),
+            nextActionType: null,
+            nextActionAt: null,
+            nextActionNote: null,
+            updatedByUserId: actor.userId,
+          },
+        });
+        // R2 19: the lead's sequences stop; their unfinished steps stay on the lead.
+        await stopSequences(tx, businessId, [id], 'Converted');
+        // Automations Review 3 R01: the lead's tags the client didn't have, for a tag-change row.
+        let addedTagIds: string[] = [];
+        let tagCount = 0;
+        if (carry.tags) {
+          const tags = await tx.leadTag.findMany({
+            where: { businessId, leadId: id, tag: { archivedAt: null } },
+            select: { tagId: true },
+          });
+          tagCount = tags.length;
+          const had = new Set(
+            (
+              await tx.clientTag.findMany({
+                where: { businessId, clientId, tagId: { in: tags.map((t) => t.tagId) } },
+                select: { tagId: true },
+              })
+            ).map((t) => t.tagId),
+          );
+          addedTagIds = tags.map((t) => t.tagId).filter((t) => !had.has(t));
+          await tx.clientTag.createMany({
+            data: tags.map((t) => ({
+              businessId,
+              clientId,
+              tagId: t.tagId,
+              addedByUserId: actor.userId,
+            })),
+            skipDuplicates: true,
           });
         }
-        carried.notes = notes.length;
-      }
-      const intakes = await tx.intake.findMany({
-        where: { businessId, leadId: id },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, form: { select: { serviceId: true } } },
-      });
-      // An intake joins the engagement of its form's service, else the first one.
-      let firstIntake: { id: string; engagementId: string } | null = null;
-      if (carry.intakeForms) {
-        for (const i of intakes) {
-          const engagementId = engagementOf.get(i.form.serviceId) ?? engagementIds[0]!;
-          await tx.intake.update({ where: { id: i.id }, data: { engagementId } });
-          firstIntake ??= { id: i.id, engagementId };
-        }
-        carried.intakeForms = intakes.length;
-      }
-      if (carry.documents) {
-        carried.documents = await this.carryUploads(tx, businessId, id, {
-          clientId,
-          engagementId: firstIntake?.engagementId ?? engagementIds[0]!,
-          intakeId: firstIntake?.id ?? null,
-          taxYear: lead.taxYear,
+        // Leads Review Two 17: the lead's source campaign and its campaign audiences follow the
+        // choices of "Source / campaign attribution" and "Communication history".
+        const campaign = await carryLeadCampaigns(tx, businessId, id, clientId, {
+          attribution: carry.attribution,
+          communications: carry.communications,
         });
-      }
-      const out = { clientId, engagementIds, inviteSent: false, carried };
-      await tx.leadActivity.create({
-        data: {
-          businessId,
-          leadId: id,
-          kind: 'CONVERTED',
-          actorUserId: actor.userId,
-          metadata: { idempotencyKey: body.idempotencyKey, result: out },
-        },
-      });
-      return {
-        replay: false as const,
-        out,
-        newClient: !body.clientId,
-        invite: { name: body.fullName, email, slug: await this.slugOf(tx, businessId) },
-      };
-    });
+        const carried = {
+          campaigns: campaign.enrolments,
+          notes: 0,
+          // P4-1: the lead's calls, emails and texts, as entries of the client's Activity timeline
+          // (its message threads stay on the lead and show in the client's Messages).
+          communications: 0,
+          appointments: 0,
+          tasks: 0,
+          documents: 0,
+          intakeForms: 0,
+        };
+        if (carry.appointments) {
+          // P4-1: the lead's own appointments take the client (the lead stays on each).
+          carried.appointments = await carryLeadAppointments(tx, businessId, id, clientId);
+        }
+        // P4-1: the lead's history in summary on the client's Activity, as the form chose it. Its
+        // notes go as the client's own notes (above), which the Activity shows already.
+        const timeline = await carryLeadTimeline(tx, businessId, id, clientId, {
+          appointments: carry.appointments,
+          communications: carry.communications,
+          notes: false,
+        });
+        carried.communications = timeline.communications;
+        if (carry.tasks) {
+          // Leads R2 2: the lead's tasks become the client's (a task is a client's or a lead's).
+          const moved = await tx.task.updateMany({
+            where: { businessId, leadId: id, status: { in: ['OPEN', 'DONE'] } },
+            data: { clientId, leadId: null },
+          });
+          carried.tasks = moved.count;
+        }
+        if (carry.notes) {
+          const notes = await tx.leadActivity.findMany({
+            where: { businessId, leadId: id, kind: 'NOTE' },
+            orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+            select: { body: true, actorUserId: true, occurredAt: true },
+          });
+          for (const n of notes) {
+            await tx.note.create({
+              data: {
+                businessId,
+                clientId,
+                body: n.body ?? '',
+                authorUserId: n.actorUserId ?? actor.userId,
+                createdAt: n.occurredAt,
+              },
+            });
+          }
+          carried.notes = notes.length;
+        }
+        const intakes = await tx.intake.findMany({
+          where: { businessId, leadId: id },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: { id: true, form: { select: { serviceId: true } } },
+        });
+        // An intake joins the engagement of its form's service, else the first one.
+        let firstIntake: { id: string; engagementId: string } | null = null;
+        if (carry.intakeForms) {
+          for (const i of intakes) {
+            const engagementId = engagementOf.get(i.form.serviceId) ?? engagementIds[0]!;
+            await tx.intake.update({ where: { id: i.id }, data: { engagementId } });
+            await feedScheduleFromIntake(tx, this.audit, { businessId, intakeId: i.id });
+            firstIntake ??= { id: i.id, engagementId };
+          }
+          carried.intakeForms = intakes.length;
+        }
+        if (carry.documents) {
+          carried.documents = await this.carryUploads(tx, businessId, id, {
+            clientId,
+            engagementId: firstIntake?.engagementId ?? engagementIds[0]!,
+            intakeId: firstIntake?.id ?? null,
+            taxYear: lead.taxYear,
+          });
+        }
+        // Red-N2: what came of each kind of history, kept with the CONVERTED activity.
+        const followUps = await tx.leadFollowUp.count({
+          where: { businessId, leadId: id, doneAt: null },
+        });
+        const receipt = conversionReceipt({
+          carry,
+          newClient: !body.clientId,
+          counts: { ...carried, tags: tagCount, followUps },
+        });
+        const out = { clientId, engagementIds, inviteSent: false, carried, receipt };
+        await tx.leadActivity.create({
+          data: {
+            businessId,
+            leadId: id,
+            kind: 'CONVERTED',
+            actorUserId: actor.userId,
+            metadata: { idempotencyKey: body.idempotencyKey, result: out },
+          },
+        });
+        return {
+          replay: false as const,
+          out,
+          campaign,
+          addedTagIds,
+          newClient: !body.clientId,
+        };
+      }),
+    );
     if (result.replay) return result.out;
     const { out } = result;
     if (result.newClient) {
@@ -466,6 +609,20 @@ export class LeadConvertService {
         { clientId: out.clientId, from: 'lead', leadId: id },
       );
     }
+    // As Clients' own tag change records it, so a rule on tag changes sees the carried tags.
+    if (result.addedTagIds.length > 0) {
+      await this.audit.log(
+        'client.tags_set',
+        { type: 'client', id: out.clientId },
+        {
+          added: result.addedTagIds.length,
+          removed: 0,
+          addedTagIds: result.addedTagIds,
+          removedTagIds: [],
+          from: 'lead',
+        },
+      );
+    }
     await this.audit.log(
       'lead.converted',
       { type: 'lead', id },
@@ -474,21 +631,27 @@ export class LeadConvertService {
         engagementIds: out.engagementIds,
         newClient: result.newClient,
         carried: out.carried,
+        campaign: result.campaign,
       },
     );
     const inviteSent =
       body.sendPortalInvite && result.newClient
-        ? await this.invite(businessId, result.invite)
+        ? await this.invite(businessId, actor, out.clientId)
         : false;
     return { ...out, inviteSent };
   }
 
-  private async slugOf(tx: TxClient, businessId: string): Promise<string> {
-    const firm = await tx.business.findUniqueOrThrow({
-      where: { id: businessId },
-      select: { slug: true },
-    });
-    return firm.slug;
+  /**
+   * P4-1: a conversion whose lead's appointment meets one the client got meanwhile (the database
+   * refuses the client's double booking) is 409, as the check before the move answers.
+   */
+  private async converting<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (e) {
+      if (isClientClash(e)) throw appointmentClash();
+      throw e;
+    }
   }
 
   /** The client from the Convert form's own fields (the member may have changed the lead's). */
@@ -535,6 +698,15 @@ export class LeadConvertService {
         lastName: space > 0 ? body.fullName.slice(space + 1) : null,
         businessName: body.businessName ?? null,
         addressLine1: contact ? (body.address ?? null) : null,
+        // Leads Review 3 (Original 17/26): the lead's source and campaign, where the client page
+        // shows where a client came from ("Referral: Back Taxes Campaign").
+        referralSource:
+          body.carryOver.attribution && lead.source
+            ? [SOURCE_LABELS[lead.source as LeadSource] ?? null, lead.sourceDetail?.trim()]
+                .filter(Boolean)
+                .join(': ')
+                .slice(0, 200)
+            : null,
       },
     });
     return client.id;
@@ -721,24 +893,24 @@ export class LeadConvertService {
     return uploads.length;
   }
 
-  /** The portal invitation; a failed email never undoes the conversion. */
+  /**
+   * The portal invitation, sent as Clients > Portal Access sends it (Leads Review 3, Original 17):
+   * a seven-day link with its own record, so the client's Portal Access card and Sign-ups >
+   * Invitations show it. A failed email, or a client that cannot be invited (no email, a login
+   * already waiting), never undoes the conversion.
+   */
   private async invite(
     businessId: string,
-    to: { name: string; email: string; slug: string },
+    actor: InvitationActor,
+    clientId: string,
   ): Promise<boolean> {
     try {
-      await this.notify.send({
-        template: 'client.portal-invite',
-        to: to.email,
-        businessId,
-        data: {
-          name: to.name,
-          signUpLink: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${to.slug}/sign-up`,
-        },
-      });
-      return true;
+      const view = await this.invitations.send(businessId, actor, clientId);
+      return view.invitation?.delivered === true;
     } catch (error) {
-      if (!(error instanceof NotifyDeliveryError)) throw error;
+      if (!(error instanceof ConflictException) && !(error instanceof NotFoundException)) {
+        throw error;
+      }
       this.logger.warn(`Lead conversion in ${businessId}: the portal invitation was not sent`);
       return false;
     }

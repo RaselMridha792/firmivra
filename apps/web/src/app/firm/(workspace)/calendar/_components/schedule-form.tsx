@@ -1,7 +1,9 @@
 'use client';
 
 import {
+  ApiRequestError,
   type AppointmentContact,
+  AppointmentRecurrence,
   type AppointmentRecord,
   type AppointmentDraft,
   type MeetingMethod,
@@ -10,9 +12,21 @@ import {
   type ReminderUnit,
   ScheduleAppointmentRequest,
   type SchedulingOptions,
+  SERIES_SCOPE_LABELS,
+  SeriesScope,
   type ServiceKind,
 } from '@firmivra/types';
-import { Button, Callout, Checkbox, Input, Select, Skeleton, Textarea, Toggle } from '@firmivra/ui';
+import {
+  Button,
+  Callout,
+  Checkbox,
+  Input,
+  Radio,
+  Select,
+  Skeleton,
+  Textarea,
+  Toggle,
+} from '@firmivra/ui';
 import {
   ArrowLeft,
   ArrowRight,
@@ -32,24 +46,26 @@ import {
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, createElement, useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useMe } from '../../../../../components/signed-in';
 import { api } from '../../../../../lib/api';
-import { errorCode, errorMessage } from '../../../../../lib/errors';
+import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { MultiPick } from '../../team/new/_components/multi-pick';
 import { METHOD_LABELS, NOT_LOADED, SCHEDULING, STATUS_LOOKS } from './appointments-parts';
 import { TONE_DOTS, TONE_NAMES, colourTone } from './colour';
 import { remindersFromType } from './reminder-defaults';
 import { addedType } from './new-type';
+import { pickPrefill } from './prefill-type';
 import { AttendeePicker } from './attendee-picker';
-import { equipmentChoices, equipmentClashes } from './equipment';
+import { conflictOf, equipmentChoices, equipmentClashes } from './equipment';
 import { StaffDayPanel } from './staff-day-panel';
 import { localParts, todayIn, toInstant } from './time';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
+import { CALENDAR_ERRORS } from './shared';
 
 const TIME_ZONES: [string, string][] = [
   ['America/New_York', '(GMT-05:00) Eastern Time (ET)'],
@@ -61,6 +77,42 @@ const TIME_ZONES: [string, string][] = [
 
 /** Every half hour from 6 AM to 9 PM. */
 const REPEAT_LABEL = { DAILY: 'Every day', WEEKLY: 'Every week', MONTHLY: 'Every month' } as const;
+/** A-X07 (B22): "every n days / weeks / months". */
+const REPEAT_UNIT = { DAILY: 'day', WEEKLY: 'week', MONTHLY: 'month' } as const;
+/** 0 = Sunday, as the contract's weekdays. */
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** The repeat in words: "Every 2 weeks on Mon, Wed, 6 times", "Every month, until Mar 31, 2027". */
+function repeatText(f: {
+  repeat: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
+  interval: number;
+  weekdays: number[];
+  ends: 'COUNT' | 'UNTIL';
+  count: number;
+  until: string;
+}): string {
+  if (f.repeat === 'NONE') return 'Does not repeat';
+  const every =
+    f.interval === 1 ? REPEAT_LABEL[f.repeat] : `Every ${f.interval} ${REPEAT_UNIT[f.repeat]}s`;
+  const on =
+    f.repeat === 'WEEKLY' && f.weekdays.length
+      ? ` on ${[...f.weekdays]
+          .sort((a, b) => a - b)
+          .map((d) => WEEKDAY_SHORT[d])
+          .join(', ')}`
+      : '';
+  const end =
+    f.ends === 'COUNT'
+      ? `, ${f.count} times`
+      : f.until
+        ? `, until ${new Date(`${f.until}T12:00:00`).toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          })}`
+        : '';
+  return `${every}${on}${end}`;
+}
 
 /** `HH:MM` as the form shows it: 2:45 PM. */
 const clockLabel = (value: string) => {
@@ -90,6 +142,7 @@ const UNITS: [ReminderUnit, string][] = [
 ];
 
 const SCHEDULE_ERRORS: Record<string, string> = {
+  ...CALENDAR_ERRORS,
   SCHEDULING_CONFLICT: 'This time conflicts with the staff member’s calendar.',
   SAVE_CONFLICT:
     'Someone saved this appointment while you were editing. Reload to see their changes, then make yours again.',
@@ -214,7 +267,37 @@ interface Form {
   moreReminders: MoreReminder[];
   sendConfirmation: boolean;
   repeat: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
+  /** A-X07 (B22): every n days, weeks or months (1 to 12). */
+  interval: number;
+  /** A-X07: weekly, the days of the week (0 = Sunday); none is the first appointment's day. */
+  weekdays: number[];
+  /** A-X07: the series ends after `count` appointments or on `until`. */
+  ends: 'COUNT' | 'UNTIL';
   count: number;
+  until: string;
+}
+
+type Repeat = Pick<Form, 'repeat' | 'interval' | 'weekdays' | 'ends' | 'count' | 'until'>;
+const NO_REPEAT: Repeat = {
+  repeat: 'NONE',
+  interval: 1,
+  weekdays: [],
+  ends: 'COUNT',
+  count: 4,
+  until: '',
+};
+
+/** A record's or draft's recurrence as the form holds it (A-X07). */
+function repeatOf(r: ReturnType<typeof AppointmentRecurrence.parse> | null | undefined): Repeat {
+  if (!r || r.frequency === 'NONE') return NO_REPEAT;
+  return {
+    repeat: r.frequency === 'CUSTOM' ? 'WEEKLY' : r.frequency,
+    interval: r.interval,
+    weekdays: r.weekdays ?? [],
+    ends: r.until ? 'UNTIL' : 'COUNT',
+    count: r.count ?? 4,
+    until: r.until ?? '',
+  };
 }
 
 /** A new form; `at` is the date and hour picked on the calendar (`?date=&time=`). */
@@ -259,8 +342,7 @@ function blank(o: SchedulingOptions, at?: { date: string; time: string }): Form 
     },
     moreReminders: [],
     sendConfirmation: false,
-    repeat: 'NONE',
-    count: 4,
+    ...NO_REPEAT,
   };
 }
 
@@ -296,8 +378,7 @@ function fromRecord(r: AppointmentRecord, o: SchedulingOptions): Form {
     confirmationMessage: r.confirmationMessage ?? '',
     reminders,
     moreReminders,
-    repeat: (r.recurrence?.frequency === 'CUSTOM' ? 'WEEKLY' : r.recurrence?.frequency) ?? 'NONE',
-    count: r.recurrence?.count ?? 4,
+    ...repeatOf(r.recurrence),
   };
 }
 
@@ -361,6 +442,8 @@ function fromDraft(d: Record<string, unknown>, base: Form): Form {
     moreReminders,
     sendConfirmation:
       typeof d['sendConfirmation'] === 'boolean' ? d['sendConfirmation'] : base.sendConfirmation,
+    // A-X07: the draft's repeat, when it kept one the contract reads.
+    ...repeatOf(AppointmentRecurrence.safeParse(d['recurrence']).data),
   };
 }
 
@@ -558,6 +641,8 @@ export function ScheduleForm({
     engagementId?: string;
     serviceId?: string;
     taxReturnId?: string;
+    /** Invoices Review 3 R06: the invoice a Schedule Follow-Up is about (`?invoiceId=`). */
+    invoiceId?: string;
     /** Advisory A-04/A-10: the kind of service whose type to preselect (`?serviceKind=`). */
     serviceKind?: ServiceKind;
   };
@@ -623,6 +708,7 @@ export function ScheduleForm({
         cancelHref={cancelHref}
         taxPlanId={taxPlanId}
         linkReturnId={prefill?.taxReturnId}
+        linkInvoiceId={prefill?.invoiceId}
         header={header}
         embedded={embedded}
         draft={draft.data ?? undefined}
@@ -684,6 +770,9 @@ function MyDrafts({ types }: { types: SchedulingOptions['types'] }) {
         {items.map((d) => (
           <li key={d.id} className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-text">
+              {/* Payroll Review 3 (F11): which client the draft is for, so it can be found again. */}
+              <span className="font-medium text-heading">{d.contact?.name ?? 'No client yet'}</span>
+              {' · '}
               {typeName(d.data['typeId'])} · saved{' '}
               {new Date(d.updatedAt).toLocaleString('en-US', {
                 month: 'short',
@@ -768,29 +857,17 @@ interface Prefill {
   kind?: ServiceKind | undefined;
 }
 
-/** Advisory A-04/A-10: a type named for a kind of service, when none is linked to one. */
-const KIND_NAMES: Partial<Record<ServiceKind, RegExp>> = {
-  BUSINESS_DEVELOPMENT: /advisory|business development/i,
-};
-
 /**
  * The blank form on the workspace's client and service; the first type of that service. Without
- * one (Advisory A-04/A-10): the first type of a service of the same kind, else one named for that
- * kind; with no service chosen, the type's own service (else the first of that kind).
+ * one (Advisory A-04/A-10; Tax Planning Review 3 R07): the first type of a service of the same
+ * kind, else one named for that kind; with no service chosen, the type's own service (else the
+ * first of that kind). The choice itself is pickPrefill (prefill-type.ts).
  */
 function prefilled(o: SchedulingOptions, base: Form, p: Prefill): Form {
-  const chosen = p.serviceId && o.services.some((x) => x.id === p.serviceId) ? p.serviceId : '';
-  const kindOf = (id: string | null) => o.services.find((x) => x.id === id)?.kind;
-  const named = p.kind ? KIND_NAMES[p.kind] : undefined;
-  const type =
-    (chosen ? o.types.find((t) => t.serviceId === chosen) : undefined) ??
-    (p.kind ? o.types.find((t) => t.serviceId && kindOf(t.serviceId) === p.kind) : undefined) ??
-    (named ? o.types.find((t) => named.test(t.name)) : undefined);
-  const serviceId =
-    chosen ||
-    (type?.serviceId && kindOf(type.serviceId) ? type.serviceId : '') ||
-    (p.kind ? (o.services.find((x) => x.kind === p.kind)?.id ?? '') : '');
-  if (!p.contact) return { ...base, serviceId, typeId: type?.id ?? base.typeId };
+  const picked = pickPrefill(o, p);
+  const serviceId = picked.serviceId;
+  const typeId = picked.typeId ?? base.typeId;
+  if (!p.contact) return { ...base, serviceId, typeId };
   return {
     ...base,
     contact: p.contact,
@@ -800,7 +877,7 @@ function prefilled(o: SchedulingOptions, base: Form, p: Prefill): Form {
     clientType: p.contact.clientType ?? 'INDIVIDUAL',
     businessName: p.contact.businessName ?? '',
     serviceId,
-    typeId: type?.id ?? base.typeId,
+    typeId,
   };
 }
 
@@ -814,6 +891,7 @@ function FormBody({
   header,
   draft: savedDraft,
   linkReturnId,
+  linkInvoiceId,
   embedded,
 }: {
   embedded?: EmbeddedSchedule;
@@ -827,6 +905,8 @@ function FormBody({
   taxPlanId?: string;
   /** Review 2 (TX-F06): opened from a tax return, it is linked to that return. */
   linkReturnId?: string;
+  /** Invoices Review 3 R06: opened from an invoice (Schedule Follow-Up), it links that invoice. */
+  linkInvoiceId?: string;
   header: ReactNode;
 }) {
   const router = useRouter();
@@ -844,16 +924,90 @@ function FormBody({
   // In a side panel the page's address is the workspace's: nothing is kept for it.
   const [kept] = useState<Form | null>(() => (embedded ? null : readKept()));
   const [form, setForm] = useState<Form>(() => kept ?? start);
-  // Review 2 (TX-F06): Link to Tax Return, one of the client's returns that has its service.
+  // Review 2 (TX-F06; F06 R56): Link to Tax Return, any of the client's returns, with or without
+  // its service (the appointment names the exact return).
   const linkClientId = form.contact?.kind === 'CLIENT' ? form.contact.id : null;
+  // A-X07 (Business Advisory Review Two, B21): a client whose texts are stopped gets no text
+  // reminder; the SMS row says why. Texts need the firm's SMS too.
+  const textsStopped = form.contact?.kind === 'CLIENT' ? (form.contact.textsStopped ?? null) : null;
+  const smsOk = o.smsEnabled && !textsStopped;
   const clientReturns = useApiQuery(
     ['tax-returns', 'for-appointment', linkClientId ?? ''],
     async () => (linkClientId ? api.taxReturns.listForClient(linkClientId) : []),
   );
-  const linkable = (clientReturns.data ?? []).filter((r) => r.engagementId);
+  const linkable = clientReturns.data ?? [];
   const [linkReturn, setLinkReturn] = useState(linkReturnId ?? record?.related.taxReturn?.id ?? '');
+  // The saved appointment's own return, kept while the client's list is not known.
+  const savedReturn =
+    record?.related.taxReturn &&
+    record.related.taxReturn.id === linkReturn &&
+    record.contact?.id === linkClientId &&
+    !clientReturns.data
+      ? record.related.taxReturn
+      : null;
   // Another client: a return of the one before never carries over.
-  const linkedReturn = linkable.some((r) => r.id === linkReturn) ? linkReturn : '';
+  const linkedReturn = savedReturn || linkable.some((r) => r.id === linkReturn) ? linkReturn : '';
+  // Invoices Review 3 R06: the invoice this appointment is about: the one Schedule Follow-Up
+  // sent, the saved appointment's, or a reopened draft's. Shown by its number as a link, sent
+  // with the booking and kept on the appointment. Another client's invoice never carries over.
+  const draftInvoiceId = (savedDraft?.data['related'] as { invoiceId?: unknown } | undefined)
+    ?.invoiceId;
+  const [linkInvoice, setLinkInvoice] = useState(
+    linkInvoiceId ??
+      record?.related.invoice?.id ??
+      (typeof draftInvoiceId === 'string' ? draftInvoiceId : ''),
+  );
+  const invoiceLink = useApiQuery(['invoices', 'for-appointment', linkInvoice], async () =>
+    linkInvoice ? api.invoices.get(linkInvoice) : null,
+  );
+  const linkedInvoice =
+    linkInvoice && linkClientId && invoiceLink.data?.client.id === linkClientId
+      ? { id: linkInvoice, number: invoiceLink.data.number }
+      : linkInvoice && record?.related.invoice?.id === linkInvoice
+        ? { id: linkInvoice, number: record.related.invoice.name }
+        : null;
+  // Its link goes with the booking only once it is looked up, so saving waits for that.
+  const invoiceLinkPending =
+    !!linkInvoice && !!linkClientId && !linkedInvoice && invoiceLink.isPending;
+  // The tax return the same way, Try again included.
+  const returnLinkPending =
+    !!linkReturn &&
+    !!linkClientId &&
+    !linkedReturn &&
+    !clientReturns.data &&
+    clientReturns.isFetching;
+  const linkPending = invoiceLinkPending || returnLinkPending;
+  // Review 2 (row 9): Send Intake Form Before Appointment, on a new appointment for a client. Its
+  // form follows the Related Service (that service's default form), else the appointment type's
+  // required form, until the member picks one; on while there is such a form, until changed.
+  const [intakeOn, setIntakeOn] = useState<boolean | null>(null);
+  const [intakePick, setIntakePick] = useState('');
+  const selectedType = o.types.find((t) => t.id === form.typeId);
+  const serviceForm = form.serviceId
+    ? (o.intakeForms.find((f) => f.serviceId === form.serviceId && f.serviceDefault)?.id ??
+      o.intakeForms.find((f) => f.serviceId === form.serviceId)?.id)
+    : undefined;
+  const typeRequiredForm = selectedType?.requiredIntakeFormId ?? undefined;
+  const typeServiceForm = selectedType?.serviceId
+    ? (o.intakeForms.find((f) => f.serviceId === selectedType.serviceId && f.serviceDefault)?.id ??
+      o.intakeForms.find((f) => f.serviceId === selectedType.serviceId)?.id)
+    : undefined;
+  const matchingNameForm =
+    selectedType || form.serviceId
+      ? o.intakeForms.find((f) => {
+          const serviceName = o.services.find((s) => s.id === form.serviceId)?.name?.toLowerCase();
+          const typeName = selectedType?.name?.toLowerCase();
+          const formName = f.name.toLowerCase();
+          return (
+            (serviceName && formName.includes(serviceName)) ||
+            (typeName && formName.includes(typeName))
+          );
+        })?.id
+      : undefined;
+  const fallbackForm = serviceForm ?? typeRequiredForm ?? typeServiceForm ?? matchingNameForm ?? '';
+  const intakeFormId = o.intakeForms.some((f) => f.id === intakePick) ? intakePick : fallbackForm;
+  const hasClient = linkClientId !== null;
+  const sendIntake = hasClient && (intakeOn ?? Boolean(fallbackForm));
   // SH1: the workspace's Back asks first once something was changed here.
   const [initial] = useState(() => JSON.stringify(start));
   const dirty = JSON.stringify(form) !== initial;
@@ -876,6 +1030,8 @@ function FormBody({
   };
   const [copied, setCopied] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // Review 2 (R2): editing one of a repeating series: which occurrences the change reaches.
+  const [scope, setScope] = useState<SeriesScope>('THIS');
   // Advisory B11 (Octavia, Oct 25): Generate Zoom Link needs Zoom connected (Integrations) and the
   // first staff member's meeting link (Settings > Availability); the form says which is missing
   // and how to fix it, and never generates without both.
@@ -962,8 +1118,17 @@ function FormBody({
     if (added) {
       typesBeforeRef.current = null;
       chooseType(added, fresh.types);
+    } else {
+      setForm((f) => {
+        const t = fresh.types.find((x) => x.id === f.typeId);
+        if (t && t.methods.length > 0 && !t.methods.includes(f.method)) {
+          return { ...f, method: t.methods[0]! };
+        }
+        return f;
+      });
     }
   };
+
   const [draftId, setDraftId] = useState<string | null>(savedDraft?.id ?? null);
   const [note, setNote] = useState('');
   const [override, setOverride] = useState('');
@@ -1012,8 +1177,43 @@ function FormBody({
       },
     });
   };
+  // Review 2 (B9): a new appointment's "Show client instructions in" starts from its client: Email
+  // when they have an email, Portal when they have a portal login, Text only when they agreed to
+  // appointment texts (and the firm sends texts); a lead has no portal and gets no texts. Once
+  // changed by hand (or when editing), a contact chosen later leaves them.
+  const instructionsTouchedRef = useRef(!!record);
+  const chooseContact = (c: AppointmentContact) => {
+    setForm((f) => ({
+      ...f,
+      contact: c,
+      ...(instructionsTouchedRef.current
+        ? {}
+        : {
+            instructionsIn: {
+              email: !!c.email,
+              portal: c.kind === 'CLIENT' && (c.portal ?? true),
+              sms: c.kind === 'CLIENT' && !!c.textOptIn && o.smsEnabled,
+            },
+          }),
+    }));
+    setNote('');
+  };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => {
     setForm((f) => ({ ...f, [k]: v }));
+    setNote('');
+  };
+  // Review 2 (B5): a new start keeps the appointment's length: the end moves with it (the
+  // type's length when the end was not after the start), never past the end of the day.
+  const moveStart = (start: string) => {
+    setForm((f) => {
+      const length = minutesOf(f.end) - minutesOf(f.start);
+      const keep =
+        length > 0 ? length : (o.types.find((t) => t.id === f.typeId)?.durationMinutes ?? 0);
+      if (!keep) return { ...f, start };
+      const m = Math.min(minutesOf(start) + keep, 23 * 60 + 59);
+      const end = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+      return { ...f, start, end };
+    });
     setNote('');
   };
   const setReminders = (next: Form['reminders']) => {
@@ -1036,6 +1236,40 @@ function FormBody({
   const endsAt = toInstant(form.date, form.allDay ? '23:59' : form.end, form.timezone);
   const minutes = minutesOf(form.end) - minutesOf(form.start);
   const rooms = (o.rooms ?? []).filter((r) => !form.officeId || r.officeId === form.officeId);
+  // R02: rooms conflict check before save so occupied rooms show unavailable and are not selectable.
+  const roomConflicts = useQuery({
+    queryKey: ['scheduling', 'room-conflicts', form.officeId, startsAt, endsAt, record?.id],
+    queryFn: async () => {
+      if (form.method !== 'IN_PERSON' || !form.officeId || !startsAt || !endsAt) return [];
+      const occupied = new Set<string>();
+      for (const r of rooms) {
+        try {
+          const res = await api.scheduling.checkConflicts({
+            staffUserIds: form.staffUserIds.length ? form.staffUserIds : [o.staff[0]!.userId],
+            startsAt,
+            endsAt,
+            roomId: r.id,
+            ...(record?.id ? { excludeAppointmentId: record.id } : {}),
+          });
+          if (res.conflicts.some((c) => c.kind === 'ROOM')) {
+            occupied.add(r.id);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return [...occupied];
+    },
+    enabled: form.method === 'IN_PERSON' && !!form.officeId && !!startsAt && !!endsAt,
+  });
+
+  const selectedRoomOccupied = Boolean(
+    form.roomId &&
+    roomConflicts.data?.includes(form.roomId) &&
+    form.roomId !== record?.place.room?.id,
+  );
+  const effectiveRoomId = selectedRoomOccupied ? '' : form.roomId;
+
   // Review 2 (A2): the items this place can book; an item that no longer suits it is left out.
   const items = equipmentChoices(o.equipment, record?.equipment ?? [], form.method, form.officeId);
   const equipmentIds = form.equipmentIds.filter((id) => items.some((i) => i.value === id));
@@ -1056,8 +1290,19 @@ function FormBody({
 
   const fields = () => ({
     // Review 2 (TX-F06): Link to Tax Return (kept as the return's engagement); null takes it off.
-    ...(linkClientId && (linkedReturn || record?.related.taxReturn)
-      ? { related: { taxReturnId: linkedReturn || null } }
+    // Invoices Review 3 R06: the linked invoice the same way.
+    ...(linkClientId &&
+    (linkedReturn || record?.related.taxReturn || linkedInvoice || record?.related.invoice)
+      ? {
+          related: {
+            ...(linkedReturn || record?.related.taxReturn
+              ? { taxReturnId: linkedReturn || null }
+              : {}),
+            ...(linkedInvoice || record?.related.invoice
+              ? { invoiceId: linkedInvoice?.id ?? null }
+              : {}),
+          },
+        }
       : {}),
     contact: contactInput(),
     // A1: the other attendees as the form names them (an edit replaces them).
@@ -1070,7 +1315,7 @@ function FormBody({
     allDay: form.allDay,
     method: form.method,
     officeId: form.method === 'IN_PERSON' ? form.officeId || null : null,
-    roomId: form.method === 'IN_PERSON' ? form.roomId || null : null,
+    roomId: form.method === 'IN_PERSON' ? effectiveRoomId || null : null,
     equipmentIds,
     details: form.details.trim() || null,
     // Blank: the appointment type's platform (the API refuses OTHER with neither).
@@ -1090,7 +1335,7 @@ function FormBody({
     confirmationMessage: form.confirmationMessage.trim() || null,
     reminders: [
       ...(['EMAIL', 'SMS', 'PORTAL'] as const)
-        .filter((ch) => form.reminders[ch].on)
+        .filter((ch) => form.reminders[ch].on && (ch !== 'SMS' || smsOk))
         .map((ch) => ({
           channel: ch,
           amount: form.reminders[ch].amount,
@@ -1099,7 +1344,7 @@ function FormBody({
         })),
       ...form.moreReminders
         .filter((r) =>
-          r.channel === 'SMS' ? o.smsEnabled : r.channel === 'PORTAL' ? o.portalEnabled : true,
+          r.channel === 'SMS' ? smsOk : r.channel === 'PORTAL' ? o.portalEnabled : true,
         )
         .map(({ channel, amount, unit, note }) => ({
           channel,
@@ -1116,9 +1361,19 @@ function FormBody({
       )
       .slice(0, MAX_REMINDERS),
     sendConfirmation: form.sendConfirmation,
+    // A-X07 (B22): every n days, weeks or months, on weekdays, ending after n or on a date.
     ...(form.repeat === 'NONE'
       ? {}
-      : { recurrence: { frequency: form.repeat, interval: 1, count: form.count } }),
+      : {
+          recurrence: {
+            frequency: form.repeat,
+            interval: form.interval,
+            ...(form.repeat === 'WEEKLY' && form.weekdays.length
+              ? { weekdays: [...form.weekdays].sort((a, b) => a - b) }
+              : {}),
+            ...(form.ends === 'UNTIL' ? { until: form.until } : { count: form.count }),
+          },
+        }),
   });
 
   const check = () => {
@@ -1133,6 +1388,13 @@ function FormBody({
     if (!form.typeId) found.typeId = 'Choose an appointment type.';
     if (!form.allDay && minutes <= 0) found.end = 'End time must be after the start.';
     if (!form.staffUserIds.length) found.staff = 'Choose a staff member.';
+    if (form.repeat !== 'NONE' && form.ends === 'UNTIL') {
+      if (!form.until) found.until = 'Choose the date the series ends.';
+      else if (form.until < form.date)
+        found.until = 'The end date is before the first appointment.';
+    }
+    if (!record && sendIntake && !intakeFormId)
+      found.intakeForm = 'Choose the intake form to send.';
     if (!found.contact && !found.typeId) {
       const result = ScheduleAppointmentRequest.safeParse({ idempotencyKey: key, ...fields() });
       if (!result.success) {
@@ -1164,46 +1426,58 @@ function FormBody({
   const failure = schedule.error ?? update.error ?? draft.error;
   // Review 2 (A2): an item another appointment holds then, named; it can't be booked anyway.
   const heldItems = equipmentClashes(failure);
-  const conflict = errorCode(schedule.error) === 'SCHEDULING_CONFLICT' && heldItems.length === 0;
+  // Review 2 (W10): Book Anyway only when the member may override this conflict; a hard one (the
+  // client already booked then, a room) says so in its own words and offers no way around it.
+  const clash = conflictOf(schedule.error);
+  const conflict = clash?.canOverride === true && heldItems.length === 0;
+  const hardClash = clash !== null && !clash.canOverride && heldItems.length === 0;
 
   const submit = () => {
+    if (linkPending) return;
     if (!check()) return;
     const c = contactInput();
     if (!c) return;
     const body = { ...fields(), contact: c };
     if (record) {
-      update.mutate(
-        { version: record.version, ...body },
-        {
-          onSuccess: (r) => {
-            forgetKept();
-            if (embedded) embedded.onDone(r.id);
-            else router.push(`/calendar/${r.id}`);
-          },
-        },
-      );
+      // Review 2 (R2): the repeat itself changes on this appointment alone; with another scope
+      // the change keeps the series' repeat as it is.
+      // mutateAsync, not mutate(..., { onSuccess }): saving bumps the version, the edit page remounts
+      // this form (key=version), and TanStack drops per-call callbacks of an unmounted component (R3).
+      const { recurrence: _repeat, ...rest } = body;
+      update
+        .mutateAsync(
+          record.seriesId && scope !== 'THIS'
+            ? { version: record.version, ...rest, scope }
+            : { version: record.version, ...body },
+        )
+        .then((r) => {
+          forgetKept();
+          if (embedded) embedded.onDone(r.id);
+          else router.push(`/calendar/${r.id}`);
+        })
+        .catch(() => {});
     } else {
-      schedule.mutate(
-        {
+      schedule
+        .mutateAsync({
           idempotencyKey: key,
           ...body,
+          // Review 2 (row 9): the form to send, or none (null) when unchecked.
+          related: { ...body.related, intakeFormId: sendIntake ? intakeFormId : null },
           ...(taxPlanId ? { taxPlanId } : {}),
           // Review 2 (Save as Draft): the draft goes with the booking.
           ...(draftId ? { draftId } : {}),
           ...(conflict && override.trim()
             ? { overrideConflicts: { reason: override.trim() } }
             : {}),
-        },
-        {
-          onSuccess: (r) => {
-            forgetKept();
-            if (embedded) embedded.onDone(r.id);
-            // Advisory A-11: booked from a workspace (its `from`), back there, as Cancel goes:
-            // Business Advisory's client Meetings tab lists the new meeting.
-            else router.push(cancelHref ?? `/calendar/${r.id}`);
-          },
-        },
-      );
+        })
+        .then((r) => {
+          forgetKept();
+          if (embedded) embedded.onDone(r.id);
+          // Advisory A-11: booked from a workspace (its `from`), back there, as Cancel goes:
+          // Business Advisory's client Meetings tab lists the new meeting.
+          else router.push(cancelHref ?? `/calendar/${r.id}`);
+        })
+        .catch(() => {});
     }
   };
   const saveDraft = () => {
@@ -1259,7 +1533,9 @@ function FormBody({
     : minutes > 0
       ? `${Math.floor(minutes / 60) ? `${Math.floor(minutes / 60)} hour${minutes >= 120 ? 's' : ''} ` : ''}${minutes % 60 ? `${minutes % 60} min` : ''}`.trim()
       : '—';
-  const onReminders = (['EMAIL', 'SMS', 'PORTAL'] as const).filter((c) => form.reminders[c].on);
+  const onReminders = (['EMAIL', 'SMS', 'PORTAL'] as const).filter(
+    (c) => form.reminders[c].on && (c !== 'SMS' || smsOk),
+  );
   const firstReminder = onReminders[0] ? form.reminders[onReminders[0]] : null;
   const sameTiming = onReminders.every(
     (c) =>
@@ -1388,7 +1664,7 @@ function FormBody({
                         <li key={`${c.kind}-${c.id}`}>
                           <button
                             type="button"
-                            onClick={() => set('contact', c)}
+                            onClick={() => chooseContact(c)}
                             className="flex w-full flex-col items-start rounded-control px-2 py-1.5 text-left text-sm hover:bg-canvas"
                           >
                             <span className="font-semibold text-heading">{c.name}</span>
@@ -1537,7 +1813,7 @@ function FormBody({
               disabled={form.allDay}
               options={timesWith(form.start)}
               value={form.start}
-              onChange={(e) => set('start', e.target.value)}
+              onChange={(e) => moveStart(e.target.value)}
             />
             <Select
               label="End Time *"
@@ -1604,9 +1880,17 @@ function FormBody({
               disabled={form.method !== 'IN_PERSON'}
               options={[
                 { value: '', label: 'No room' },
-                ...rooms.map((x) => ({ value: x.id, label: x.name })),
+                ...rooms.map((x) => {
+                  const isOccupied =
+                    roomConflicts.data?.includes(x.id) && x.id !== record?.place.room?.id;
+                  return {
+                    value: x.id,
+                    label: isOccupied ? `${x.name} (occupied / unavailable)` : x.name,
+                    disabled: isOccupied,
+                  };
+                }),
               ]}
-              value={form.roomId}
+              value={effectiveRoomId}
               onChange={(e) => set('roomId', e.target.value)}
             />
           </div>
@@ -1798,9 +2082,10 @@ function FormBody({
                 key={k}
                 label={label}
                 checked={form.instructionsIn[k]}
-                onChange={(e) =>
-                  set('instructionsIn', { ...form.instructionsIn, [k]: e.target.checked })
-                }
+                onChange={(e) => {
+                  instructionsTouchedRef.current = true;
+                  set('instructionsIn', { ...form.instructionsIn, [k]: e.target.checked });
+                }}
                 className="min-h-8 text-sm"
               />
             ))}
@@ -1837,10 +2122,15 @@ function FormBody({
                       value: '',
                       label: !linkClientId
                         ? 'Choose the client first'
-                        : linkable.length
-                          ? 'No tax return'
-                          : 'No tax return with its service yet',
+                        : clientReturns.isPending
+                          ? 'Loading tax returns…'
+                          : clientReturns.isError
+                            ? 'Tax returns aren’t available right now'
+                            : linkable.length
+                              ? 'No tax return'
+                              : 'This client has no tax return yet',
                     },
+                    ...(savedReturn ? [{ value: savedReturn.id, label: savedReturn.name }] : []),
                     ...linkable.map((r) => ({
                       value: r.id,
                       label: `${r.taxYear}${r.quarter ? ` Q${r.quarter}` : ''} ${r.formType ?? 'Tax'} Return`,
@@ -1848,26 +2138,108 @@ function FormBody({
                   ]}
                 />
               </div>
-              {[
-                'Link to Task',
-                'Link to Bookkeeping Client',
-                'Send Intake Form Before Appointment',
-                'Link to Invoice',
-                'Require Documents Before Appointment',
-              ].map((l) => (
-                <Checkbox key={l} label={l} disabled className="min-h-8 text-xs" />
-              ))}
+              {returnLinkPending ? (
+                <p role="status" className="col-span-2 text-xs text-muted">
+                  Loading the linked tax return…
+                </p>
+              ) : linkReturn && linkClientId && !linkedReturn && clientReturns.isError ? (
+                <p role="alert" className="col-span-2 text-xs text-danger">
+                  The linked tax return couldn&apos;t be loaded, so it won&apos;t be saved with this
+                  appointment.{' '}
+                  <button
+                    type="button"
+                    className="text-link hover:underline"
+                    onClick={() => void clientReturns.refetch()}
+                  >
+                    Try again
+                  </button>
+                </p>
+              ) : null}
+              {/* Invoices Review 3 R06: the invoice this appointment follows up, as a link. */}
+              {linkedInvoice ? (
+                <p
+                  data-testid="linked-invoice"
+                  className="col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text"
+                >
+                  <span>
+                    Invoice:{' '}
+                    <Link
+                      href={`/invoices/${linkedInvoice.id}`}
+                      target="_blank"
+                      rel="noopener"
+                      className="font-semibold text-link hover:underline"
+                    >
+                      {linkedInvoice.number}
+                    </Link>
+                  </span>
+                  <button
+                    type="button"
+                    className="text-link hover:underline"
+                    aria-label={`Remove the link to invoice ${linkedInvoice.number}`}
+                    onClick={() => setLinkInvoice('')}
+                  >
+                    Remove
+                  </button>
+                </p>
+              ) : invoiceLinkPending ? (
+                <p role="status" className="col-span-2 text-xs text-muted">
+                  Loading the linked invoice…
+                </p>
+              ) : linkInvoice && invoiceLink.isError ? (
+                <p role="alert" className="col-span-2 text-xs text-danger">
+                  The invoice this follow-up was opened from can&apos;t be linked: it is not
+                  available to you.
+                </p>
+              ) : null}
+              {/* Review 2 (row 9): Link to Task, Bookkeeping Client and Require Documents are
+                  not built yet, so they are not shown (her answer is pending). */}
+              {record ? (
+                record.related.intakeForm ? (
+                  <p data-testid="intake-sent" className="col-span-2 text-xs text-muted">
+                    Intake form: {record.related.intakeForm.name} (
+                    {record.related.intakeForm.completed ? 'Completed' : 'Sent'})
+                  </p>
+                ) : null
+              ) : (
+                <div data-testid="send-intake" className="col-span-2 flex flex-col gap-1">
+                  <Checkbox
+                    label="Send Intake Form Before Appointment"
+                    checked={sendIntake}
+                    disabled={!linkClientId || o.intakeForms.length === 0}
+                    onChange={(e) => setIntakeOn(e.target.checked)}
+                    className="min-h-8 text-xs"
+                  />
+                  {sendIntake ? (
+                    <Select
+                      label="Intake form"
+                      data-testid="intake-form"
+                      value={intakeFormId}
+                      error={errors.intakeForm}
+                      onChange={(e) => setIntakePick(e.target.value)}
+                      options={[
+                        { value: '', label: 'Choose a form' },
+                        ...o.intakeForms.map((f) => ({
+                          value: f.id,
+                          label: `${f.name} (${o.services.find((x) => x.id === f.serviceId)?.name ?? 'Other'})`,
+                        })),
+                      ]}
+                    />
+                  ) : null}
+                  <p className="text-xs text-muted">
+                    {linkClientId
+                      ? "Sent to the client's portal when you schedule. The Related Service's default form comes first, then the appointment type's."
+                      : 'Choose a client first: the form goes to their portal.'}
+                  </p>
+                </div>
+              )}
             </div>
-            <p className="text-xs text-muted">
-              Choose these on the appointment once the client is set.
-            </p>
           </Section>
 
           <Section small title="Client Reminders" icon={Bell} testId="client-reminders">
             {(
               [
                 ['EMAIL', 'Email Reminder', true],
-                ['SMS', 'SMS Reminder', o.smsEnabled],
+                ['SMS', 'SMS Reminder', smsOk],
                 ['PORTAL', 'Portal Notification', o.portalEnabled],
               ] as [ReminderChannel, string, boolean][]
             ).map(([ch, label, ok]) => (
@@ -1875,7 +2247,8 @@ function FormBody({
                 <Checkbox
                   label={label}
                   disabled={!ok}
-                  checked={form.reminders[ch].on}
+                  // A channel that can't be used (A-X07: the client's texts stopped) sends nothing.
+                  checked={form.reminders[ch].on && ok}
                   onChange={(e) =>
                     setReminders({
                       ...form.reminders,
@@ -1918,6 +2291,11 @@ function FormBody({
                     })
                   }
                 />
+                {ch === 'SMS' && textsStopped && o.smsEnabled ? (
+                  <p className="col-span-3 text-xs text-warning" data-testid="sms-stopped">
+                    No text reminder: they stopped texts (a STOP reply or an unsubscribe).
+                  </p>
+                ) : null}
                 {ok && form.reminders[ch].on ? (
                   <Input
                     label={`${label} note`}
@@ -1953,7 +2331,7 @@ function FormBody({
                       className="py-1! pr-7! pl-2! text-sm!"
                       options={[
                         { value: 'EMAIL', label: 'Email' },
-                        ...(o.smsEnabled ? [{ value: 'SMS', label: 'SMS' }] : []),
+                        ...(smsOk ? [{ value: 'SMS', label: 'SMS' }] : []),
                         ...(o.portalEnabled ? [{ value: 'PORTAL', label: 'Portal' }] : []),
                       ]}
                       value={r.channel}
@@ -2071,15 +2449,78 @@ function FormBody({
               onChange={(e) => set('repeat', e.target.value as Form['repeat'])}
             />
             {form.repeat === 'NONE' ? null : (
-              <Select
-                label="Occurrences"
-                options={[2, 3, 4, 6, 8, 12, 26, 52].map((n) => ({
-                  value: String(n),
-                  label: `${n} times`,
-                }))}
-                value={String(form.count)}
-                onChange={(e) => set('count', Number(e.target.value))}
-              />
+              <>
+                {/* A-X07 (B22): every n days / weeks / months, the weekdays, and the end. */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Select
+                    label="Every"
+                    className="pr-7! pl-2! text-sm!"
+                    options={Array.from({ length: 12 }, (_, i) => i + 1).map((n) => ({
+                      value: String(n),
+                      label: `${n} ${REPEAT_UNIT[form.repeat as keyof typeof REPEAT_UNIT]}${n === 1 ? '' : 's'}`,
+                    }))}
+                    value={String(form.interval)}
+                    onChange={(e) => set('interval', Number(e.target.value))}
+                  />
+                  <Select
+                    label="Ends"
+                    className="pr-7! pl-2! text-sm!"
+                    options={[
+                      { value: 'COUNT', label: 'After' },
+                      { value: 'UNTIL', label: 'On date' },
+                    ]}
+                    value={form.ends}
+                    onChange={(e) => set('ends', e.target.value as Form['ends'])}
+                  />
+                </div>
+                {form.repeat === 'WEEKLY' ? (
+                  <fieldset className="flex flex-col gap-1" data-testid="repeat-weekdays">
+                    <legend className="text-xs font-semibold text-heading">
+                      On (none: the first appointment&rsquo;s day)
+                    </legend>
+                    <div className="flex flex-wrap gap-x-2">
+                      {WEEKDAY_SHORT.map((day, i) => (
+                        <Checkbox
+                          key={day}
+                          label={day}
+                          className="min-h-8 text-xs"
+                          checked={form.weekdays.includes(i)}
+                          onChange={(e) =>
+                            set(
+                              'weekdays',
+                              e.target.checked
+                                ? [...form.weekdays, i]
+                                : form.weekdays.filter((d) => d !== i),
+                            )
+                          }
+                        />
+                      ))}
+                    </div>
+                  </fieldset>
+                ) : null}
+                {form.ends === 'COUNT' ? (
+                  <Select
+                    label="Occurrences"
+                    options={[...new Set([2, 3, 4, 6, 8, 12, 26, 52, form.count])]
+                      .sort((a, b) => a - b)
+                      .map((n) => ({
+                        value: String(n),
+                        label: `${n} times`,
+                      }))}
+                    value={String(form.count)}
+                    onChange={(e) => set('count', Number(e.target.value))}
+                  />
+                ) : (
+                  <Input
+                    label="End date"
+                    type="date"
+                    min={form.date}
+                    value={form.until}
+                    onChange={(e) => set('until', e.target.value)}
+                    error={errors.until}
+                  />
+                )}
+              </>
             )}
           </Section>
         </div>
@@ -2109,7 +2550,16 @@ function FormBody({
                 ? `${heldItems.join('. ')}. Choose another time, or leave the item out.`
                 : conflict
                   ? `${SCHEDULE_ERRORS.SCHEDULING_CONFLICT} Choose another time in the Staff Availability panel, or book anyway with a reason.`
-                  : errorMessage(failure, SCHEDULE_ERRORS)}
+                  : hardClash && clash.messages.length > 0
+                    ? `${clash.messages.join('. ')}. Choose another time.`
+                    : failure instanceof ApiRequestError && failure.details?.length
+                      ? failure.details
+                          .map(
+                            (d: { message?: string; path?: string }) =>
+                              d.message || `${d.path} is invalid`,
+                          )
+                          .join('. ')
+                      : errorMessage(failure, SCHEDULE_ERRORS)}
             </Callout>
             {conflict ? (
               <Input
@@ -2193,12 +2643,7 @@ function FormBody({
                 ],
                 ['Duration', duration],
                 // Review 2 (Appointments B4): the repeat and how many, before saving.
-                [
-                  'Repeats',
-                  form.repeat === 'NONE'
-                    ? 'Does not repeat'
-                    : `${REPEAT_LABEL[form.repeat]}, ${form.count} times`,
-                ],
+                ['Repeats', repeatText(form)],
                 [
                   'Location',
                   form.method === 'IN_PERSON' ? (
@@ -2258,6 +2703,27 @@ function FormBody({
         </Callout>
       </aside>
 
+      {record?.seriesId ? (
+        <fieldset
+          data-testid="edit-scope"
+          className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 min-[1440px]:col-span-2"
+        >
+          <legend className="sr-only">Apply the changes to</legend>
+          <span aria-hidden className="text-sm font-semibold text-heading">
+            Apply the changes to
+          </span>
+          {SeriesScope.options.map((value) => (
+            <Radio
+              key={value}
+              name="edit-scope"
+              value={value}
+              label={SERIES_SCOPE_LABELS[value]}
+              checked={scope === value}
+              onChange={() => setScope(value)}
+            />
+          ))}
+        </fieldset>
+      ) : null}
       <div className="flex flex-wrap items-center justify-end gap-3 min-[1440px]:col-span-2">
         {embedded ? (
           <button
@@ -2277,13 +2743,13 @@ function FormBody({
           </Link>
         )}
         {record || embedded ? null : (
-          <Button variant="secondary" disabled={busy} onClick={saveDraft}>
+          <Button variant="secondary" disabled={busy || linkPending} onClick={saveDraft}>
             Save as Draft
           </Button>
         )}
         <Button
           type="submit"
-          disabled={busy || (conflict && !override.trim())}
+          disabled={busy || linkPending || (conflict && !override.trim())}
           className="min-w-64 px-8"
         >
           {record ? 'Save Changes' : conflict ? 'Book Anyway' : 'Schedule Appointment'}

@@ -14,6 +14,7 @@ import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
   AssignedFormRecord,
   FormFileLink,
+  FormNote,
   IntakeFormDetail,
   IntakeFormList,
   INTAKE_FORMS,
@@ -23,6 +24,7 @@ import {
   addDays,
   zonedInstant,
   AppointmentTypeConfig,
+  SchedulingOptions,
 } from '@firmivra/types';
 import { z } from 'zod';
 import { AppModule } from '../../src/app.module.js';
@@ -31,6 +33,9 @@ import { loadEnv } from '../../src/config/env.js';
 import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 import { IntakeScheduleJobs } from '../../src/intake-workspace/intake-schedule.jobs.js';
+import { IntakeAutomations } from '../../src/intake-workspace/intake-automations.js';
+import type { EmailEvent } from '../../src/notifications/email-events/email-event.js';
+import { EmailEventRecorder } from '../../src/notifications/email-events/email-events.service.js';
 
 class MemoryFiles implements ReportFiles {
   readonly objects = new Map<string, Buffer>();
@@ -50,6 +55,8 @@ const files = new MemoryFiles();
 /** 19b: every email NotifyService was asked to send; `failMail` makes the mail service refuse. */
 const mail: NotifyMessage[] = [];
 let failMail = false;
+/** Clients Review 3 R01: NotifyService answers that it sent nothing (turned off, log only). */
+let skipMail: 'PREFERENCE_OFF' | 'LOG_ONLY' | null = null;
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -281,8 +288,10 @@ beforeAll(async () => {
     .useValue({
       send: (message: NotifyMessage) => {
         if (failMail) return Promise.reject(new Error('Throttling'));
+        if (skipMail) return Promise.resolve({ providerMessageId: null, skipped: skipMail });
         mail.push(message);
-        return Promise.resolve();
+        // The mail service's own id for what it accepted (SES MessageId).
+        return Promise.resolve({ providerMessageId: `0100019aabcdef${mail.length}-fake` });
       },
     })
     .compile();
@@ -407,6 +416,9 @@ describe('send a form', () => {
       to: 'Client portal',
       portalNotice: true,
       reason: null,
+      // No email went out, so the mail service has no evidence to give.
+      acceptedAt: null,
+      providerRef: null,
     });
     // A form sent in the portal sends no email of its own.
     expect(mail.filter((m) => m.template === 'intake.sent')).toEqual([]);
@@ -452,11 +464,13 @@ describe('send a form', () => {
       to: `e***@client.test`,
       portalNotice: false,
       reason: expect.stringContaining('no client portal login') as string,
+      acceptedAt: null,
+      providerRef: null,
     });
     ids.emailed = res.form.id;
   });
 
-  it('19b: by email to a client with a portal login, the email opens the exact form, and the result says the mail service accepted it', async () => {
+  it('19b: by email to a client with a portal login, the result reports acceptance without claiming delivery', async () => {
     const before = mail.length;
     const res = SendIntakeFormResult.parse(
       ok(
@@ -480,7 +494,13 @@ describe('send a form', () => {
       to: 'm***@client.test',
       portalNotice: true,
       reason: null,
+      // 19b: the provider's handoff evidence: when it was accepted and its short reference.
+      acceptedAt: expect.any(String),
+      providerRef: '0100019a',
     });
+    expect(Math.abs(Date.now() - new Date(res.delivery.acceptedAt!).getTime())).toBeLessThan(
+      60_000,
+    );
     const sentMail = mail.slice(before).filter((m) => m.template === 'intake.sent');
     expect(sentMail).toHaveLength(1);
     expect(sentMail[0]).toMatchObject({
@@ -500,10 +520,12 @@ describe('send a form', () => {
     const rows = await inFirm('a', (tx) =>
       tx.notificationDelivery.findMany({
         where: { businessId: firms.a, channel: 'EMAIL', notification: { entityId: res.form.id } },
-        select: { status: true, attempts: true },
+        select: { status: true, attempts: true, providerMessageId: true },
       }),
     );
-    expect(rows).toEqual([{ status: 'SENT', attempts: 1 }]);
+    expect(rows).toEqual([
+      { status: 'SENT', attempts: 1, providerMessageId: expect.stringMatching(/^0100019a/) },
+    ]);
 
     // The mail service refuses a reminder: its row is FAILED with the reason, for the retry job.
     failMail = true;
@@ -523,6 +545,226 @@ describe('send a form', () => {
       }),
     );
     expect(after).toEqual([{ status: 'FAILED', lastError: 'Error' }]);
+  });
+
+  it('Clients Review 3 R01: a form sent from the client’s service (no channel kept) is resent by email', async () => {
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true },
+      }),
+    );
+    const channel = (deliveryChannel: 'EMAIL' | null) =>
+      inFirm('a', (tx) => tx.intake.update({ where: { id: form.id }, data: { deliveryChannel } }));
+    await channel(null);
+    try {
+      const sent = AssignedFormRecord.parse(
+        ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+      );
+      expect(sent.delivery).toMatchObject({
+        status: 'SENT',
+        channel: 'EMAIL',
+        to: 'm***@client.test',
+        providerRef: '0100019a',
+      });
+      expect(sent.history.at(-1)?.label).toBe('Form resent');
+    } finally {
+      await channel('EMAIL');
+    }
+  });
+
+  it('Clients Review 3 R01: a Resend whose email is skipped says SKIPPED and why, never "Form resent"', async () => {
+    // The form the test above sent by email to the client with a portal login.
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true, accessTokenHash: true },
+      }),
+    );
+    // A Resend that reaches the mail service names the channel and the masked address.
+    const sent = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+    );
+    expect(sent.delivery).toMatchObject({
+      status: 'SENT',
+      channel: 'EMAIL',
+      to: 'm***@client.test',
+      providerRef: '0100019a',
+    });
+    for (const [code, kept, words, label] of [
+      [
+        'PREFERENCE_OFF',
+        'EMAIL_OFF',
+        'the client turned off these emails in their portal settings',
+        'Form resent in the portal; no email: the client turned off these emails',
+      ],
+      [
+        'LOG_ONLY',
+        'EMAIL_LOG_ONLY',
+        'email is not switched on for this site yet',
+        'Form resent in the portal; no email: email is not switched on for this site',
+      ],
+    ] as const) {
+      const linkBefore = (
+        await inFirm('a', (tx) =>
+          tx.intake.findUniqueOrThrow({
+            where: { id: form.id },
+            select: { accessTokenHash: true },
+          }),
+        )
+      ).accessTokenHash;
+      skipMail = code;
+      let res: AssignedFormRecord;
+      try {
+        res = AssignedFormRecord.parse(
+          ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+        );
+      } finally {
+        skipMail = null;
+      }
+      expect(res.delivery).toMatchObject({
+        status: 'SKIPPED',
+        channel: 'EMAIL',
+        to: 'm***@client.test',
+        reason: expect.stringContaining(words) as string,
+        acceptedAt: null,
+        providerRef: null,
+      });
+      expect(res.history.at(-1)?.label).toBe(label);
+      // The outbox row is SKIPPED with its code (never SENT), and the email's link was not kept.
+      const rows = await inFirm('a', (tx) =>
+        tx.notificationDelivery.findMany({
+          where: {
+            businessId: firms.a,
+            channel: 'EMAIL',
+            notification: { entityId: form.id, eventKey: { startsWith: 'intake.resent:' } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { status: true, lastError: true, providerMessageId: true, sentAt: true },
+        }),
+      );
+      expect(rows).toEqual([
+        { status: 'SKIPPED', lastError: code, providerMessageId: null, sentAt: null },
+      ]);
+      const linkAfter = (
+        await inFirm('a', (tx) =>
+          tx.intake.findUniqueOrThrow({
+            where: { id: form.id },
+            select: { accessTokenHash: true },
+          }),
+        )
+      ).accessTokenHash;
+      expect(linkAfter).toBe(linkBefore);
+      // The audit keeps the code only: no address.
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { entityId: form.id, action: 'intake.resent' },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true },
+        }),
+      );
+      expect(audit.metadata).toEqual({
+        delivered: false,
+        status: 'SKIPPED',
+        code: kept,
+        // R01: the send's key, so History finds its delivered or bounced event later.
+        eventKey: expect.stringMatching(/^intake\.resent:[0-9a-f-]{36}$/) as string,
+      });
+      expect(JSON.stringify(audit.metadata)).not.toContain('client.test');
+    }
+    // Staff of another firm never reach it.
+    expectError(await call('post', `/intakes/${form.id}/resend`, ownerB), 404, 'NOT_FOUND');
+  });
+
+  it('Clients Review 3 R01: the provider says Delivered or Bounced, and History says so', async () => {
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true },
+      }),
+    );
+    const before = mail.length;
+    const sent = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+    );
+    expect(sent.delivery?.status).toBe('SENT');
+    expect(sent.history.at(-1)?.label).toBe('Form resent');
+    // The email went with its outbox row's id (the firm's id goes with it as a provider tag).
+    const row = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          channel: 'EMAIL',
+          notification: { entityId: form.id, eventKey: { startsWith: 'intake.resent:' } },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, providerMessageId: true },
+      }),
+    );
+    expect(row.status).toBe('SENT');
+    expect(mail.slice(before).map((m) => m.deliveryId)).toContain(row.id);
+
+    const recorder = app.get(EmailEventRecorder);
+    const event = (over: Partial<EmailEvent>): EmailEvent => ({
+      kind: 'DELIVERY',
+      messageId: row.providerMessageId!,
+      businessId: firms.a,
+      deliveryId: row.id,
+      at: new Date('2026-12-29T10:00:02.000Z'),
+      code: null,
+      ...over,
+    });
+    // A tag alone never moves a row: the provider's message id must match, inside that firm.
+    await expect(recorder.apply(event({ messageId: '0100019a-other' }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({ businessId: firms.b }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({ deliveryId: randomUUID() }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({}))).resolves.toBe('DELIVERED');
+    // A repeat changes nothing.
+    await expect(recorder.apply(event({ at: new Date() }))).resolves.toBe('IGNORED');
+    const delivered = AssignedFormRecord.parse(
+      ok(await call('get', `/intakes/${form.id}/record`, ownerA)),
+    );
+    expect(delivered.history.at(-1)?.label).toBe('Form resent: the email was delivered');
+
+    // A bounce can come after the delivery; then a late delivery changes nothing.
+    await expect(
+      recorder.apply(
+        event({ kind: 'BOUNCE', code: 'BOUNCE_PERMANENT', at: new Date('2026-12-29T10:05:00Z') }),
+      ),
+    ).resolves.toBe('BOUNCED');
+    await expect(recorder.apply(event({}))).resolves.toBe('IGNORED');
+    const bounced = AssignedFormRecord.parse(
+      ok(await call('get', `/intakes/${form.id}/record`, ownerA)),
+    );
+    expect(bounced.history.at(-1)?.label).toBe(
+      'Resend email bounced: the address does not accept email',
+    );
+    expect(bounced.communications.at(-1)?.label).toBe(bounced.history.at(-1)?.label);
+    const after = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findUniqueOrThrow({
+        where: { id: row.id },
+        select: { status: true, lastError: true, deliveredAt: true, bouncedAt: true },
+      }),
+    );
+    expect(after).toEqual({
+      status: 'BOUNCED',
+      lastError: 'BOUNCE_PERMANENT',
+      deliveredAt: new Date('2026-12-29T10:00:02.000Z'),
+      bouncedAt: new Date('2026-12-29T10:05:00.000Z'),
+    });
   });
 
   it('A9: a type asks for its service form; a form sent for an appointment shows on it until completed; another client or a cancelled appointment is refused', async () => {
@@ -642,6 +884,248 @@ describe('send a form', () => {
       'NOT_FOUND',
     );
   });
+
+  it("Review 3 Missing 05: a form sent from a tax return is linked to it; another client's return is 400", async () => {
+    const made = await inFirm('a', async (tx) => {
+      const client = async (name: string) => {
+        const c = await tx.client.create({
+          data: {
+            businessId: firms.a,
+            displayName: name,
+            email: `${name.split(' ')[0]!.toLowerCase()}-m05-${run}@client.test`,
+          },
+          select: { id: true },
+        });
+        await tx.engagement.create({
+          data: {
+            businessId: firms.a,
+            clientId: c.id,
+            serviceId: ids.service!,
+            title: `${name} tax`,
+          },
+        });
+        return c.id;
+      };
+      const taxReturn = async (clientId: string) =>
+        (
+          await tx.taxReturn.create({
+            data: {
+              businessId: firms.a,
+              clientId,
+              taxYear: 2025,
+              filingType: 'INDIVIDUAL',
+              formType: '1040',
+            },
+            select: { id: true },
+          })
+        ).id;
+      const tess = await client('Tess Return (fake)');
+      const uma = await client('Uma Other (fake)');
+      return { tess, own: await taxReturn(tess), other: await taxReturn(uma) };
+    });
+    const toTess = (taxReturnId: string) =>
+      sendBody({ recipient: { kind: 'CLIENT', id: made.tess }, channel: 'EMAIL', taxReturnId });
+    for (const wrong of [made.other, randomUUID()]) {
+      expectError(
+        await call('post', '/intakes/send', ownerA, toTess(wrong)),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    const sent = SendIntakeFormResult.parse(
+      ok(await call('post', '/intakes/send', ownerA, toTess(made.own))),
+    );
+    const row = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: { id: sent.form.id },
+        select: { taxReturnId: true, returnReceivedAt: true },
+      }),
+    );
+    // Linked when sent; received only when the client submits it.
+    expect(row).toEqual({ taxReturnId: made.own, returnReceivedAt: null });
+  });
+
+  it("A9 on booking: the type's required form goes to the client's portal, linked to the appointment, once; a reschedule never sends it again; a lead's own appointment gets none", async () => {
+    const bo = { id: randomUUID(), email: `r55s-bo-${run}@r55.test` };
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: { id: bo.id, cognitoSub: bo.id, pool: 'CLIENT', email: bo.email, name: 'Fake Bo' },
+      }),
+    );
+    const made = await inFirm('a', async (tx) => {
+      const businessId = firms.a;
+      const client = await tx.client.create({
+        data: { businessId, displayName: 'Bo Booked (fake)', email: `bo-${run}@client.test` },
+        select: { id: true },
+      });
+      await tx.engagement.create({
+        data: { businessId, clientId: client.id, serviceId: ids.service!, title: 'Bo tax' },
+      });
+      await tx.clientAccount.create({
+        data: {
+          businessId,
+          userId: bo.id,
+          clientId: client.id,
+          email: bo.email,
+          portalRole: 'PRIMARY',
+          status: 'ACTIVE',
+        },
+      });
+      const type = await tx.appointmentType.create({
+        data: {
+          businessId,
+          name: `Fake A9 booked ${run}`,
+          durationMinutes: 30,
+          clientBookable: true,
+          requiredIntakeTemplateId: ids.template,
+        },
+        select: { id: true },
+      });
+      const lead = await tx.lead.create({
+        data: {
+          businessId,
+          serviceId: ids.service!,
+          status: 'SUBMITTED',
+          submittedAt: new Date(),
+          firstName: 'Lia',
+          lastName: 'Booked (fake)',
+          email: `lia-${run}@lead.test`,
+        },
+        select: { id: true },
+      });
+      return { client: client.id, type: type.id, lead: lead.id };
+    });
+    // Days in 2031 no other test of this file books at these hours.
+    const base = 400 + Math.floor(Math.random() * 300);
+    const on = (n: number, time: string) =>
+      zonedInstant(addDays('2031-01-01', base + n), time, NY).toISOString();
+    const schedule = (contact: object, n: number) =>
+      call('post', '/appointments/schedule', ownerA, {
+        idempotencyKey: randomUUID(),
+        contact,
+        typeId: made.type,
+        startsAt: on(n, '18:00'),
+        endsAt: on(n, '18:30'),
+        method: 'VIDEO',
+        staffUserIds: [ownerA.id],
+        overrideConflicts: { reason: 'Fake: outside working hours' },
+      });
+    const intakesOf = (appointmentId: string) =>
+      inFirm('a', (tx) =>
+        tx.intake.findMany({
+          where: { businessId: firms.a, appointmentId },
+          select: { id: true, status: true, deliveryChannel: true, createdByUserId: true },
+        }),
+      );
+    const notSent = (appointmentId: string) =>
+      inFirm('a', (tx) =>
+        tx.auditLog.findMany({
+          where: {
+            businessId: firms.a,
+            action: 'appointment.intake_not_sent',
+            entityType: 'appointment',
+            entityId: appointmentId,
+          },
+          select: { metadata: true },
+        }),
+      );
+    const bell = (intakeId: string) =>
+      inFirm('a', (tx) =>
+        tx.notification.count({ where: { entityId: intakeId, recipientUserId: bo.id } }),
+      );
+
+    // The firm books it: the form goes in the portal, linked, and the record shows it waiting.
+    const booked = AppointmentRecord.parse(
+      ok(await schedule({ kind: 'CLIENT', id: made.client }, 1)),
+    );
+    const [sent, ...more] = await intakesOf(booked.id);
+    expect(more).toEqual([]);
+    expect(sent).toMatchObject({
+      status: 'SENT',
+      deliveryChannel: 'PORTAL',
+      createdByUserId: ownerA.id,
+    });
+    expect(booked.related.intakeForm).toEqual({
+      id: sent!.id,
+      name: 'Annual Tax Intake',
+      completed: false,
+    });
+    expect(await bell(sent!.id)).toBe(1);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.auditLog.findFirst({
+          where: { businessId: firms.a, action: 'intake.sent', entityId: sent!.id },
+          select: { metadata: true },
+        }),
+      ),
+    ).toMatchObject({
+      metadata: { channel: 'PORTAL', appointmentId: booked.id, via: 'appointment' },
+    });
+
+    // A reschedule sends nothing more.
+    ok(
+      await call('post', `/appointments/${booked.id}/reschedule`, ownerA, {
+        startsAt: on(2, '18:00'),
+      }),
+    );
+    expect((await intakesOf(booked.id)).map((i) => i.id)).toEqual([sent!.id]);
+
+    // Another booking while the client still has the form open: no second copy, and why.
+    const again = AppointmentRecord.parse(
+      ok(await schedule({ kind: 'CLIENT', id: made.client }, 3)),
+    );
+    expect(again.related.intakeForm).toBeNull();
+    expect(again.intakeWarning).toBe('FORM_ALREADY_OPEN');
+    expect(await notSent(again.id)).toEqual([{ metadata: { reason: 'FORM_ALREADY_OPEN' } }]);
+
+    // Completed: the appointment records it.
+    await inFirm('a', (tx) =>
+      tx.intake.update({ where: { id: sent!.id }, data: { status: 'COMPLETED' } }),
+    );
+    const record = AppointmentRecord.parse(
+      ok(await call('get', `/appointments/${booked.id}/record`, ownerA)),
+    );
+    expect(record.related.intakeForm).toMatchObject({ id: sent!.id, completed: true });
+
+    // The client books in the portal: a new form for that appointment, with its portal notice.
+    ok(
+      await call('put', `/availability/${otherStaffA.id}/working-hours`, ownerA, {
+        hours: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          startsAt: '09:00',
+          endsAt: '12:00',
+        })),
+      }),
+    );
+    const mine = await request(app.getHttpServer())
+      .post(`/api/v1/portal/${slugs.a}/me/appointments`)
+      .set('authorization', `Bearer ${await tokenFor(bo.email)}`)
+      .set('x-forwarded-for', viewer())
+      .send({ typeId: made.type, startsAt: on(4, '10:00') });
+    expect(mine.status, JSON.stringify(mine.body)).toBe(201);
+    const portalId = (mine.body as { id: string }).id;
+    const [fromPortal, ...extra] = await intakesOf(portalId);
+    expect(extra).toEqual([]);
+    expect(fromPortal).toMatchObject({
+      status: 'SENT',
+      deliveryChannel: 'PORTAL',
+      createdByUserId: null,
+    });
+    // The client who booked still gets the portal notice of the form.
+    expect(await bell(fromPortal!.id)).toBe(1);
+
+    // A lead's own appointment: no form (a lead has no portal), and why.
+    const forLead = AppointmentRecord.parse(ok(await schedule({ kind: 'LEAD', id: made.lead }, 5)));
+    expect(await intakesOf(forLead.id)).toEqual([]);
+    expect(await notSent(forLead.id)).toEqual([{ metadata: { reason: 'LEAD_APPOINTMENT' } }]);
+
+    // Another firm reaches none of it.
+    expectError(
+      await call('get', `/appointments/${booked.id}/record`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
 });
 
 describe('send drafts', () => {
@@ -756,13 +1240,31 @@ describe('one form', () => {
     expectError(await call('get', '/intakes/nope/record', ownerA), 400, 'VALIDATION_FAILED');
   });
 
-  it('notes need their table: 503 after the checks', async () => {
-    expectError(
-      await call('post', `/intakes/${ids.sent}/notes`, ownerA, { text: 'Fake note' }),
-      503,
-      'NOTES_UNAVAILABLE',
+  it('24b-i: a staff note is kept on the form, newest first, its author and time; the audit has no text', async () => {
+    const first = FormNote.parse(
+      ok(await call('post', `/intakes/${ids.sent}/notes`, ownerA, { text: 'Fake note one' }), 201),
     );
+    expect(first).toMatchObject({ text: 'Fake note one', by: { userId: ownerA.id } });
+    const second = FormNote.parse(
+      ok(await call('post', `/intakes/${ids.sent}/notes`, adminA, { text: 'Fake note two' }), 201),
+    );
+    const record = AssignedFormRecord.parse(
+      ok(await call('get', `/intakes/${ids.sent}/record`, ownerA)),
+    );
+    expect(record.notes.map((n) => n.id).slice(0, 2)).toEqual([second.id, first.id]);
+    const audits = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: ids.sent, action: 'intake.note_added' },
+        select: { metadata: true },
+      }),
+    );
+    expect(audits.map((a) => a.metadata)).toEqual(
+      expect.arrayContaining([{ noteId: first.id }, { noteId: second.id }]),
+    );
+    expect(JSON.stringify(audits)).not.toContain('Fake note');
     expect((await call('post', `/intakes/${ids.sent}/notes`, ownerA, {})).status).toBe(400);
+    const long = { text: 'x'.repeat(2001) };
+    expect((await call('post', `/intakes/${ids.sent}/notes`, ownerA, long)).status).toBe(400);
     expectError(
       await call('post', `/intakes/${ids.sent}/notes`, otherStaffA, { text: 'x' }),
       404,
@@ -793,6 +1295,19 @@ describe('one form', () => {
       409,
       'NOT_A_MEMBER',
     );
+    // USABILITY-03: the row names the client's own staff member, the one Staff who can take it;
+    // any other Staff member is 409 CLIENT_NOT_ASSIGNED.
+    expect(r.recipient.assignedUserId).toBe(staffA.id);
+    expectError(
+      await call('patch', `/intakes/${ids.sent}`, ownerA, { assignedUserId: otherStaffA.id }),
+      409,
+      'CLIENT_NOT_ASSIGNED',
+    );
+    expect(
+      AssignedFormRecord.parse(
+        ok(await call('patch', `/intakes/${ids.sent}`, ownerA, { assignedUserId: staffA.id })),
+      ).assignedTo?.userId,
+    ).toBe(staffA.id);
     expect((await call('patch', `/intakes/${ids.sent}`, ownerA, {})).status).toBe(400);
     const reopened = AssignedFormRecord.parse(
       ok(await call('patch', `/intakes/${ids.expired}`, ownerA, { expiresOn: future(7) })),
@@ -891,8 +1406,10 @@ describe('one form', () => {
     const sent = AssignedFormRecord.parse(
       ok(await call('post', `/intakes/${ids.sent}/remind`, ownerA)),
     );
-    expect(sent.delivery).toEqual({ status: 'SENT', reason: null });
-    expect(sent.history.at(-1)?.label).toBe('Reminder sent');
+    expect(sent.delivery).toMatchObject({ status: 'SENT', reason: null });
+    expect(sent.history.at(-1)?.label).toBe(
+      'Reminder sent in the portal; this form is not emailed',
+    );
     // By email to a client with no portal login: nothing reached them, and both say why.
     for (const [path, label] of [
       ['remind', 'Reminder not delivered: the client has no portal sign-in'],
@@ -901,7 +1418,7 @@ describe('one form', () => {
       const missed = AssignedFormRecord.parse(
         ok(await call('post', `/intakes/${ids.emailed}/${path}`, ownerA)),
       );
-      expect(missed.delivery).toEqual({
+      expect(missed.delivery).toMatchObject({
         status: 'FAILED',
         reason: expect.stringContaining('no client portal login') as string,
       });
@@ -913,7 +1430,12 @@ describe('one form', () => {
         select: { metadata: true },
       }),
     );
-    expect(kept.metadata).toEqual({ delivered: false, status: 'FAILED', code: 'NO_PORTAL_LOGIN' });
+    expect(kept.metadata).toEqual({
+      delivered: false,
+      status: 'FAILED',
+      code: 'NO_PORTAL_LOGIN',
+      eventKey: expect.stringMatching(/^intake\.reminded:/) as string,
+    });
     // A record read later has no delivery: it belongs to the answer only.
     const later = AssignedFormRecord.parse(
       ok(await call('get', `/intakes/${ids.emailed}/record`, ownerA)),
@@ -948,6 +1470,21 @@ describe('one form', () => {
       'INVALID_STATUS',
     );
   });
+
+  it('Intake Forms Review 3 (R2-24c): Restore brings the same archived record back, once', async () => {
+    // Archived by the test above.
+    const restored = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${ids.emailed}/restore`, ownerA)),
+    );
+    // The same record (its id), back in an open status by its own facts, not a copy.
+    expect(restored.id).toBe(ids.emailed);
+    expect(['SENT', 'IN_PROGRESS', 'EXPIRED', 'SUBMITTED']).toContain(restored.status);
+    ok(await call('post', `/intakes/${ids.emailed}/restore`, ownerA));
+    expect(await auditCount('intake.restored', ids.emailed!)).toBe(1);
+    // It can be archived again, and that is in its history too.
+    ok(await call('post', `/intakes/${ids.emailed}/archive`, ownerA));
+    expect(await auditCount('intake.archived', ids.emailed!)).toBe(2);
+  });
 });
 
 const sections = [
@@ -963,10 +1500,11 @@ const sections = [
 
 describe('the form builder', () => {
   it('creates a draft, refuses an incomplete publish, then publishes it', async () => {
+    // R2-24c: Staff's grid gives Create on Intake Forms, so the request is let in and checked.
     expectError(
-      await call('post', '/intake-forms', staffA, { name: 'Nope', category: 'PERSONAL_TAX' }),
-      403,
-      'FORBIDDEN',
+      await call('post', '/intake-forms', staffA, { name: 'Nope', category: 'PAYROLL' }),
+      400,
+      'VALIDATION_FAILED',
     );
     expectError(
       await call('post', '/intake-forms', ownerA, { name: 'Nope', category: 'PAYROLL' }),
@@ -1029,6 +1567,25 @@ describe('the form builder', () => {
     ok(await call('post', `/intake-forms/${d.id}/publish`, ownerA));
   });
 
+  it("SH-02.1: a form keeps its own colours, goes back to the firm's, and refuses pale ones", async () => {
+    const colors = { main: '#14532D', accent: '#9d174d' };
+    const body = { name: 'Fake Colour Form', category: 'PERSONAL_TAX', sections };
+    const made = IntakeFormDetail.parse(
+      ok(await call('post', '/intake-forms', ownerA, { ...body, settings: { colors } }), 201),
+    );
+    const saved = { main: '#14532d', accent: '#9d174d' };
+    expect(made.settings.colors).toEqual(saved);
+    const save = (settings?: object) =>
+      call('put', `/intake-forms/${made.id}`, ownerA, {
+        ...body,
+        ...(settings ? { settings } : {}),
+      });
+    // A save without them keeps them.
+    expect(IntakeFormDetail.parse(ok(await save())).settings.colors).toEqual(saved);
+    expectError(await save({ colors: { ...saved, accent: '#fde68a' } }), 400, 'VALIDATION_FAILED');
+    expect(IntakeFormDetail.parse(ok(await save({ colors: null }))).settings.colors).toBeNull();
+  });
+
   it('saving a published form starts the next draft version; publishing retires the old one', async () => {
     const next = IntakeFormDetail.parse(
       ok(
@@ -1062,6 +1619,20 @@ describe('the form builder', () => {
       400,
       'VALIDATION_FAILED',
     );
+    // Intake guide A SH-02.2: nor by another service's category; the form keeps its service, so
+    // its clients keep signing that service's agreement.
+    const before = IntakeFormDetail.parse(
+      ok(await call('get', `/intake-forms/${ids.built}`, ownerA)),
+    );
+    expectError(
+      await call('put', `/intake-forms/${ids.built}`, ownerA, { name: 'x', category: 'PAYROLL' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    const after = IntakeFormDetail.parse(
+      ok(await call('get', `/intake-forms/${ids.built}`, ownerA)),
+    );
+    expect(after).toEqual(before);
   });
 
   it('starts a form from a template, duplicates and archives', async () => {
@@ -1121,6 +1692,31 @@ describe('the form builder', () => {
       'INVALID_STATUS',
     );
     expectError(await call('post', `/intake-forms/${copy.id}/archive`, staffA), 403, 'FORBIDDEN');
+    // Intake Review 2 24c-i: the Archived view lists it; Restore (Owner and Admin) brings it back
+    // as a draft, its content kept, ready to publish; audited once.
+    const archivedView = IntakeFormList.parse(
+      ok(await call('get', '/intake-forms?archived=true', ownerA)),
+    );
+    expect(archivedView.items.find((f) => f.id === ids.built)).toMatchObject({ archived: true });
+    expect(archivedView.items.every((f) => f.archived)).toBe(true);
+    expectError(await call('post', `/intake-forms/${ids.built}/restore`, staffA), 403, 'FORBIDDEN');
+    const back = IntakeFormDetail.parse(
+      ok(await call('post', `/intake-forms/${ids.built}/restore`, adminA)),
+    );
+    expect(back).toMatchObject({ status: 'DRAFT', archived: false, name: gone.name });
+    expect(back.sections).toEqual(gone.sections);
+    ok(await call('post', `/intake-forms/${ids.built}/restore`, adminA));
+    const live = IntakeFormList.parse(ok(await call('get', '/intake-forms', ownerA)));
+    expect(live.items.map((f) => f.id)).toContain(ids.built);
+    const restored = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({ where: { entityId: ids.built, action: 'intake_form.restored' } }),
+    );
+    expect(restored).toHaveLength(1);
+    // Published again, it can be sent.
+    expect(
+      IntakeFormDetail.parse(ok(await call('post', `/intake-forms/${ids.built}/publish`, ownerA)))
+        .status,
+    ).toBe('PUBLISHED');
   });
 
   it('18d: a copy keeps every question, the description, the settings, the notes and the default assignee, and stays its own form', async () => {
@@ -1243,6 +1839,7 @@ describe('another firm', () => {
       ['post', `/intake-forms/${ids.template}/publish`, undefined],
       ['post', `/intake-forms/${ids.template}/duplicate`, {}],
       ['post', `/intake-forms/${ids.template}/archive`, undefined],
+      ['post', `/intake-forms/${ids.template}/restore`, undefined],
     ] as const) {
       expectError(await call(method, path, ownerB, body, 'b'), 404, 'NOT_FOUND');
     }
@@ -1407,6 +2004,78 @@ describe('the intake schedule (Intake Forms Review Two 10c: reminders, the alert
     ).toEqual({ kind: 'FIRST', reason: 'PORTAL_LOCKED' });
   });
 
+  it('23-d to 23-f: one follow-up task per form, for its assignee, else the engagement staff (Route by service type), else the default owner', async () => {
+    const automations = app.get(IntakeAutomations);
+    const settings = (data: {
+      autoCreateFollowUpTask?: boolean;
+      routeByService?: boolean;
+      followUpOwnerUserId?: string | null;
+    }) =>
+      inFirm('a', (tx) =>
+        tx.intakeSettings.upsert({
+          where: { businessId: firms.a },
+          create: { businessId: firms.a, ...data },
+          update: data,
+        }),
+      );
+    const tasksOf = (intakeId: string) =>
+      inFirm('a', (tx) =>
+        tx.task.findMany({
+          where: { businessId: firms.a, idempotencyKey: intakeId },
+          select: { id: true, assignedUserId: true, clientId: true },
+        }),
+      );
+    const submitted = async (key: string, assignedUserId: string | null) => {
+      const f = await sentForm(key);
+      await inFirm('a', async (tx) => {
+        await tx.intake.update({
+          where: { id: f.id },
+          data: { assignedUserId, status: 'SUBMITTED' },
+        });
+        await tx.engagement.updateMany({
+          where: { businessId: firms.a, clientId: f.clientId },
+          data: { assignedUserId: staffA.id },
+        });
+      });
+      return f;
+    };
+    await settings({
+      autoCreateFollowUpTask: true,
+      routeByService: true,
+      followUpOwnerUserId: adminA.id,
+    });
+    // No assignee: the client's engagement staff, as Route by service type is on. Once only.
+    const routed = await submitted('auto-route', null);
+    const first = await automations.afterSubmit(firms.a, routed.id);
+    expect((await automations.afterSubmit(firms.a, routed.id)).taskId).toBeNull();
+    expect(await tasksOf(routed.id)).toEqual([
+      { id: first.taskId, assignedUserId: staffA.id, clientId: routed.clientId },
+    ]);
+    // The form's assignee comes first.
+    const assigned = await submitted('auto-assignee', otherStaffA.id);
+    await automations.afterSubmit(firms.a, assigned.id);
+    expect((await tasksOf(assigned.id)).map((t) => t.assignedUserId)).toEqual([otherStaffA.id]);
+    // Route by service type off: the default follow-up owner.
+    await settings({ routeByService: false });
+    const fallback = await submitted('auto-default', null);
+    await automations.afterSubmit(firms.a, fallback.id);
+    expect((await tasksOf(fallback.id)).map((t) => t.assignedUserId)).toEqual([adminA.id]);
+    // Off: nothing, as before.
+    await settings({ autoCreateFollowUpTask: false });
+    const off = await submitted('auto-off', null);
+    expect(await automations.afterSubmit(firms.a, off.id)).toEqual({
+      taskId: null,
+      clientId: null,
+    });
+    expect(await tasksOf(off.id)).toEqual([]);
+    const audits = await inFirm('a', (tx) =>
+      tx.auditLog.count({
+        where: { entityId: routed.id, action: 'intake.follow_up_task_created' },
+      }),
+    );
+    expect(audits).toBe(1);
+  });
+
   it('10c order: a first that would come after the final is skipped from the send, in History, and never sent', async () => {
     const jobs = app.get(IntakeScheduleJobs);
     // 9 days: the final (7 days before) comes on day 2, the first (3 days in) on day 3.
@@ -1437,6 +2106,59 @@ describe('the intake schedule (Intake Forms Review Two 10c: reminders, the alert
       ]),
     );
     expect(record.history.map((e) => e.label)).not.toContain('First reminder sent');
+  });
+
+  it("23-g: Auto-generate submission ID gives a sent form SUB-00012 on its record and in the client's completion; off, none", async () => {
+    const settings = async (autoSubmissionId: boolean) => {
+      const s = z
+        .object({ version: z.string() })
+        .parse(ok(await call('get', '/intake-settings', ownerA)));
+      ok(
+        await call('put', '/intake-settings', ownerA, {
+          version: s.version,
+          general: { autoSubmissionId },
+        }),
+      );
+    };
+    const recordOf = async (id: string) =>
+      AssignedFormRecord.parse(ok(await call('get', `/intakes/${id}/record`, ownerA)));
+    await settings(true);
+    const on = await sentForm('subid-on');
+    const record = await recordOf(on.id);
+    expect(record.submissionId).toMatch(/^SUB-\d{5}$/);
+    const mine = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${slugs.a}/me/intakes/${on.id}`)
+      .set('authorization', `Bearer ${await tokenFor(on.email)}`);
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    expect((mine.body as { completion: { submissionId: string | null } }).completion).toMatchObject(
+      {
+        submissionId: record.submissionId,
+      },
+    );
+    await settings(false);
+    const off = await sentForm('subid-off');
+    expect((await recordOf(off.id)).submissionId).toBeNull();
+  });
+
+  it('22: a submitted or completed form gets no reminder, even with one due', async () => {
+    const jobs = app.get(IntakeScheduleJobs);
+    const submitted = await sentForm('stop-sub');
+    const completed = await sentForm('stop-done');
+    await inFirm('a', async (tx) => {
+      await tx.intake.update({ where: { id: submitted.id }, data: { status: 'SUBMITTED' } });
+      await tx.intake.update({ where: { id: completed.id }, data: { status: 'COMPLETED' } });
+    });
+    const at = (ms: number) => ({ now: new Date(ms), businessIds: [firms.a] });
+    // Both reminders are due by then (first 3 days in, final 7 days before the expiry).
+    await jobs.run('intake-reminders', at(Date.now() + 4320 * MIN + MIN));
+    await jobs.run('intake-reminders', at(submitted.expiresAt - 10080 * MIN + MIN));
+    for (const f of [submitted, completed]) {
+      expect(reminders(f.email)).toEqual([]);
+      expect(await row(f.id)).toMatchObject({
+        firstReminderSentAt: null,
+        finalReminderSentAt: null,
+      });
+    }
   });
 
   it('10c order: when the final goes before a first that was due (the job was behind), the first is skipped, never marked sent', async () => {
@@ -1737,5 +2459,190 @@ describe("Clients Review Two N8-25: a sent form links the client's existing acti
       { id: f.otherService, status: 'ACTIVE' },
     ]);
     expect(after.requested).toBe(0);
+  });
+});
+
+// Last in the file: it adds services and forms to firm A that earlier tests assume are absent.
+describe('Review 2 (row 9): Send Intake Form Before Appointment', () => {
+  it("sends the form Schedule chose instead of the type's, none when it chose none; refuses another firm's, an unpublished form or a lead, booking nothing", async () => {
+    const cy = { id: randomUUID(), email: `r60-cy-${run}@r60.test` };
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: { id: cy.id, cognitoSub: cy.id, pool: 'CLIENT', email: cy.email, name: 'Fake Cy' },
+      }),
+    );
+    const def = INTAKE_FORMS.ANNUAL_TAX;
+    if (!def) throw new Error('the built-in annual tax form is missing');
+    const made = await inFirm('a', async (tx) => {
+      const businessId = firms.a;
+      const books = await tx.service.create({
+        data: { businessId, kind: 'BOOKKEEPING', name: `Row 9 books ${run}`, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      const form = (title: string, serviceId: string, status: 'PUBLISHED' | 'DRAFT') =>
+        tx.intakeForm.create({
+          data: {
+            businessId,
+            serviceId,
+            version: 1,
+            title,
+            definition: def as object,
+            status,
+            ...(status === 'PUBLISHED' ? { publishedAt: new Date() } : {}),
+          },
+          select: { templateId: true },
+        });
+      const booksForm = await form('Books Intake (fake)', books.id, 'PUBLISHED');
+      // The type's own required form, on a service of its own: no other test changes it.
+      const typeService = await tx.service.create({
+        data: { businessId, kind: 'OTHER', name: `Row 9 type form ${run}`, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      const typeForm = await form('Type Intake (fake)', typeService.id, 'PUBLISHED');
+      const draftService = await tx.service.create({
+        data: { businessId, kind: 'PAYROLL', name: `Row 9 payroll ${run}`, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      const draft = await form('Payroll Intake draft (fake)', draftService.id, 'DRAFT');
+      const client = await tx.client.create({
+        data: { businessId, displayName: 'Cy Chosen (fake)', email: `cy-${run}@client.test` },
+        select: { id: true },
+      });
+      for (const serviceId of [books.id, typeService.id]) {
+        await tx.engagement.create({
+          data: { businessId, clientId: client.id, serviceId, title: 'Cy work' },
+        });
+      }
+      await tx.clientAccount.create({
+        data: {
+          businessId,
+          userId: cy.id,
+          clientId: client.id,
+          email: cy.email,
+          portalRole: 'PRIMARY',
+          status: 'ACTIVE',
+        },
+      });
+      const type = await tx.appointmentType.create({
+        data: {
+          businessId,
+          name: `Fake row 9 ${run}`,
+          durationMinutes: 30,
+          requiredIntakeTemplateId: typeForm.templateId as string,
+        },
+        select: { id: true },
+      });
+      const lead = await tx.lead.create({
+        data: {
+          businessId,
+          serviceId: ids.service!,
+          status: 'SUBMITTED',
+          submittedAt: new Date(),
+          firstName: 'Lu',
+          lastName: 'Chosen (fake)',
+          email: `lu-${run}@lead.test`,
+        },
+        select: { id: true },
+      });
+      return {
+        client: client.id,
+        type: type.id,
+        lead: lead.id,
+        books: booksForm.templateId as string,
+        typeForm: typeForm.templateId as string,
+        draft: draft.templateId as string,
+      };
+    });
+    const theirs = await inFirm('b', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.b, kind: 'ANNUAL_TAX', name: `B tax ${run}`, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      const f = await tx.intakeForm.create({
+        data: {
+          businessId: firms.b,
+          serviceId: service.id,
+          version: 1,
+          title: 'B Intake (fake)',
+          definition: def as object,
+          status: 'PUBLISHED',
+          publishedAt: new Date(),
+        },
+        select: { templateId: true },
+      });
+      return f.templateId as string;
+    });
+    // The Schedule form lists the firm's published forms only, each with its service.
+    const options = SchedulingOptions.parse(ok(await call('get', '/appointments/options', ownerA)));
+    const listed = options.intakeForms.map((f) => f.id);
+    expect(listed).toEqual(expect.arrayContaining([made.typeForm, made.books]));
+    expect(listed).not.toContain(made.draft);
+    expect(listed).not.toContain(theirs);
+    expect(options.types.find((t) => t.id === made.type)?.requiredIntakeFormId).toBe(made.typeForm);
+
+    const base = 700 + Math.floor(Math.random() * 300);
+    const on = (n: number, time: string) =>
+      zonedInstant(addDays('2031-01-01', base + n), time, NY).toISOString();
+    const schedule = (contact: object, n: number, intakeFormId: string | null) =>
+      call('post', '/appointments/schedule', ownerA, {
+        idempotencyKey: randomUUID(),
+        contact,
+        typeId: made.type,
+        startsAt: on(n, '18:00'),
+        endsAt: on(n, '18:30'),
+        method: 'VIDEO',
+        staffUserIds: [ownerA.id],
+        overrideConflicts: { reason: 'Fake: outside working hours' },
+        related: { intakeFormId },
+      });
+    const client = { kind: 'CLIENT', id: made.client };
+    const booked = () =>
+      inFirm('a', (tx) =>
+        tx.appointment.count({ where: { businessId: firms.a, typeId: made.type } }),
+      );
+
+    // Refused before anything is booked.
+    expectError(await schedule(client, 1, theirs), 404, 'NOT_FOUND');
+    expectError(await schedule(client, 1, randomUUID()), 404, 'NOT_FOUND');
+    expectError(await schedule(client, 1, made.draft), 400, 'VALIDATION_FAILED');
+    expectError(
+      await schedule({ kind: 'LEAD', id: made.lead }, 1, made.books),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect(await booked()).toBe(0);
+
+    // The chosen form goes instead of the type's, linked to the appointment.
+    const chosen = AppointmentRecord.parse(ok(await schedule(client, 2, made.books)));
+    expect(chosen.related.intakeForm).toMatchObject({
+      name: 'Books Intake (fake)',
+      completed: false,
+    });
+    const sent = await inFirm('a', (tx) =>
+      tx.intake.findMany({
+        where: { businessId: firms.a, appointmentId: chosen.id },
+        select: { form: { select: { templateId: true } } },
+      }),
+    );
+    expect(sent.map((i) => i.form.templateId)).toEqual([made.books]);
+
+    // Unchecked: none, though the type asks for one.
+    const none = AppointmentRecord.parse(ok(await schedule(client, 3, null)));
+    expect(none.related.intakeForm).toBeNull();
+    expect(
+      await inFirm('a', (tx) =>
+        tx.intake.count({ where: { businessId: firms.a, appointmentId: none.id } }),
+      ),
+    ).toBe(0);
+
+    // Edit sends no form (400).
+    expectError(
+      await call('patch', `/appointments/${chosen.id}/details`, ownerA, {
+        version: chosen.version,
+        related: { intakeFormId: made.typeForm },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
   });
 });

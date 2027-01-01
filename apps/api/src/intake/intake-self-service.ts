@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  clientFormTitle,
   INTAKE_LINK_ERRORS,
   IntakeFormKey,
   type IntakeStatus,
@@ -29,6 +30,7 @@ import { DATABASE } from '../database/database.module.js';
 import { PortalTabRoute } from '../client-portal/portal-tabs.js';
 import { notFound } from '../workspaces/common.js';
 import { OPEN_STATUSES } from './intake-step.js';
+import { pickPortalForms } from './portal-form-pick.js';
 import { IntakesService, type PortalClient } from './intakes.service.js';
 
 /** A service has at most one live intake (as the firm's send keeps it). */
@@ -61,7 +63,7 @@ export class IntakeSelfService {
     return this.database.withScope({ kind: 'business', businessId }, fn);
   }
 
-  /** The firm's forms published in the client portal, with the client's open one of each. */
+  /** The firm's forms published in the client portal, one per service (R03), with the client's open one of each. */
   async forms(businessId: string, who: PortalClient): Promise<PortalIntakeForm[]> {
     return this.inFirm(businessId, async (tx) => {
       const templates = await tx.intakeTemplate.findMany({
@@ -76,12 +78,15 @@ export class IntakeSelfService {
         take: 100,
         select: {
           id: true,
+          serviceId: true,
+          serviceDefault: true,
+          createdAt: true,
           service: { select: { name: true, kind: true } },
           forms: {
             where: { status: 'PUBLISHED' },
             orderBy: { version: 'desc' },
             take: 1,
-            select: { title: true },
+            select: { title: true, publishedAt: true },
           },
         },
       });
@@ -95,14 +100,22 @@ export class IntakeSelfService {
         orderBy: { createdAt: 'desc' },
         select: { id: true, form: { select: { templateId: true } } },
       });
-      return templates.flatMap((t) => {
+      const shown = pickPortalForms(
+        templates.flatMap((t) => {
+          const live = t.forms[0];
+          if (!live || !IntakeFormKey.safeParse(t.service.kind).success) return [];
+          return [{ ...t, templateId: t.id, publishedAt: live.publishedAt }];
+        }),
+        new Set(open.map((i) => i.form.templateId).filter((id) => id !== null)),
+      );
+      return shown.flatMap((t) => {
         const form = IntakeFormKey.safeParse(t.service.kind);
         const live = t.forms[0];
         if (!form.success || !live) return [];
         return [
           PortalIntakeForm.parse({
             templateId: t.id,
-            title: live.title,
+            title: clientFormTitle(live.title, form.data),
             form: form.data,
             serviceName: t.service.name,
             intakeId: open.find((i) => i.form.templateId === t.id)?.id ?? null,

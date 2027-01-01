@@ -2,8 +2,11 @@ import type { TxClient } from '@firmivra/db';
 import {
   type InvoiceRecurrenceInput,
   type RecurrenceRule,
+  recurrenceProblem,
+  recurrenceWaiting,
   recurringPeriodOn,
 } from '@firmivra/types';
+import { BadRequestException } from '@nestjs/common';
 import type { AuditService } from '../../audit/audit.service.js';
 import { conflict, day, type InvoiceRow, titleOf, toDate } from './invoice-view.js';
 
@@ -12,7 +15,9 @@ import { conflict, day, type InvoiceRow, titleOf, toDate } from './invoice-view.
 // draft; sending the invoice starts it ACTIVE from the day the invoice opens, as its first
 // period. Recurrence never turns on auto-send or AutoPay (Octavia's IP-010): both are written off.
 // A schedule is never deleted (no DELETE grant): turning Recurring off, or canceling the draft,
-// ends it.
+// ends it. Once a schedule started, editing one of its invoices (the first, or a later one it made)
+// changes that invoice only (Invoices Review 3 R05): never the schedule, and never a second one. A
+// one-time invoice already scheduled or sent takes no schedule either: only sending a draft starts one.
 
 type RecurringRow = NonNullable<InvoiceRow['recurring']>;
 
@@ -23,8 +28,27 @@ export const endTooSoon = () =>
   );
 
 /** A schedule that only waits for its draft: it never made or sent anything. */
-const waiting = (r: RecurringRow | null): r is RecurringRow =>
-  r !== null && r.status === 'PAUSED' && r.occurrences === 0;
+const waiting = (r: RecurringRow | null): r is RecurringRow => r !== null && recurrenceWaiting(r);
+
+/** The invoice belongs to a schedule that already started (running, paused by the firm or over). */
+export const inStartedSchedule = (row: InvoiceRow): boolean =>
+  row.recurring !== null && !waiting(row.recurring);
+
+/** 400 on `recurring` when an edit would change what this invoice can no longer change. */
+export function checkRecurrence(
+  row: InvoiceRow,
+  input: InvoiceRecurrenceInput | null | undefined,
+): void {
+  const r = row.recurring;
+  const recurring = r && { ...r, frequency: ruleOf(r).frequency, endOn: day(r.endOn) };
+  const message = recurrenceProblem({ status: row.status, recurring }, input);
+  if (message === null) return;
+  throw new BadRequestException({
+    code: 'VALIDATION_FAILED',
+    message: 'The request is not valid',
+    details: [{ path: 'recurring', message }],
+  });
+}
 
 const ruleOf = (r: {
   frequency: string;
@@ -36,6 +60,10 @@ const ruleOf = (r: {
   intervalUnit: r.intervalUnit,
 });
 
+/** IP-F04: how a schedule's invoices reach the client, from an invoice's own email choice. */
+const deliveryOf = (emailClient: boolean) =>
+  emailClient ? ('EMAIL_AND_PORTAL' as const) : ('PORTAL' as const);
+
 /** The second invoice's day from `startOn`; 409 when the end date comes before it. */
 function nextAfter(startOn: string, rule: RecurrenceRule, endOn: string | null): string {
   const next = recurringPeriodOn(startOn, rule, 1);
@@ -45,7 +73,8 @@ function nextAfter(startOn: string, rule: RecurrenceRule, endOn: string | null):
 
 /**
  * After a draft's fields and lines are written (`row` read again): keeps its waiting schedule in
- * step with `input` (made, changed, or ended when Recurring is off). `today` is the firm's.
+ * step with `input` (made, changed, or ended when Recurring is off). `today` is the firm's. An
+ * invoice of a schedule that already started is left alone.
  */
 export async function syncDraftRecurrence(
   tx: TxClient,
@@ -56,7 +85,8 @@ export async function syncDraftRecurrence(
   input: InvoiceRecurrenceInput | null | undefined,
   today: string,
 ): Promise<void> {
-  const current = waiting(row.recurring) ? row.recurring : null;
+  if (inStartedSchedule(row)) return;
+  const current = row.recurring;
   const invoiceWhere = { businessId_id: { businessId, id: row.id } };
   if (!input) {
     if (!current) return;
@@ -90,13 +120,14 @@ export async function syncDraftRecurrence(
     maxOccurrences: endOn === null ? (input.maxOccurrences ?? null) : null,
     paymentTerms: row.paymentTerms,
     discountCents: row.discountCents,
+    discountReason: row.discountReason,
     notesToClient: row.notesToClient,
     // IP-F03: the same tax rate, staff and template as the invoice it starts from.
     taxRateId: row.taxRateId,
     assignedUserId: row.assignedTo?.userId ?? null,
     templateId: row.template?.id ?? null,
     // IP-F04: the later invoices reach the client the same way.
-    delivery: row.emailClient ? ('EMAIL_AND_PORTAL' as const) : ('PORTAL' as const),
+    delivery: deliveryOf(row.emailClient),
   };
   let id: string;
   if (current) {
@@ -125,6 +156,9 @@ export async function syncDraftRecurrence(
       quantity: l.quantity,
       unitAmountCents: l.unitAmountCents,
       taxable: l.taxable,
+      // R03: the package or plan the line bills goes on every invoice the schedule makes.
+      packageId: l.packageId,
+      itemName: l.packageId ? l.itemName : null,
       sortOrder: i,
     })),
   });
@@ -144,6 +178,9 @@ export async function syncDraftRecurrence(
       intervalUnit: rule.intervalUnit,
       endOn,
       maxOccurrences: data.maxOccurrences,
+      discountReasonChanged: current
+        ? current.discountReason !== data.discountReason
+        : data.discountReason !== null,
     },
   );
 }
@@ -151,7 +188,8 @@ export async function syncDraftRecurrence(
 /**
  * Sending the draft starts its waiting schedule: ACTIVE from `openOn` (the day the invoice opens),
  * which is its first period, so the next invoice is the one after. 409 RECURRING_END_TOO_SOON when
- * the end date now comes before that.
+ * the end date now comes before that. `emailClient` is the channel the send named: the schedule's
+ * later invoices go the same way (left out: the schedule keeps the draft's).
  */
 export async function startRecurrence(
   tx: TxClient,
@@ -159,6 +197,7 @@ export async function startRecurrence(
   businessId: string,
   row: InvoiceRow,
   openOn: string,
+  emailClient?: boolean,
 ): Promise<void> {
   const r = row.recurring;
   if (!waiting(r)) return;
@@ -171,6 +210,7 @@ export async function startRecurrence(
       startOn: toDate(openOn),
       nextSendOn: toDate(nextSendOn),
       occurrences: 1,
+      ...(emailClient === undefined ? {} : { delivery: deliveryOf(emailClient) }),
     },
   });
   await tx.invoice.update({

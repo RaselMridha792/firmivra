@@ -2,6 +2,7 @@
 
 import {
   CUSTOM_TERM_LIMITS,
+  invoiceNumber,
   offeredPaymentTerms,
   OVERDUE_REMINDER_MAX_LIMIT,
   PAYMENT_TERM_DAYS,
@@ -17,14 +18,17 @@ import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { useFirmZone, zonedDayKey } from '../../../../../../lib/firm-zone';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 
 // Settings > Payments' billing sections (Octavia's Invoices & Payments review of Oct 27, IP-F13):
 // Invoice Defaults, Reminders & Automations and Taxes & Fees, on the firm's canonical settings.
 // Every option is off until the firm turns it on; one Save Changes for the three sections.
 
 const KEY = ['payment-preferences'];
-const field = 'min-h-10 rounded-control border border-control-border bg-surface px-3 text-sm';
+const field =
+  'min-h-10 rounded-control border border-control-border bg-surface px-3 text-sm disabled:bg-disabled disabled:text-disabled-text';
 
 type Sections = Omit<PaymentPreferences, 'updatedAt'>;
 
@@ -55,6 +59,7 @@ function Switch({
   checked,
   onChange,
   notActive,
+  notActiveTestId,
 }: {
   label: string;
   hint: string;
@@ -62,6 +67,7 @@ function Switch({
   onChange: (on: boolean) => void;
   /** Saved, but not acted on yet: says so beside the label (as Intake's settings). */
   notActive?: string;
+  notActiveTestId?: string;
 }) {
   return (
     <div className="flex items-start justify-between gap-4 border-t border-divider pt-3">
@@ -76,7 +82,7 @@ function Switch({
         </p>
         <p className="text-xs text-muted">{hint}</p>
         {notActive ? (
-          <p className="text-xs text-muted" data-testid="tip-not-active">
+          <p className="text-xs text-muted" data-testid={notActiveTestId}>
             Not active yet: {notActive}
           </p>
         ) : null}
@@ -96,6 +102,7 @@ function NumberField({
   min,
   max,
   onChange,
+  disabled,
 }: {
   label: string;
   hint?: string;
@@ -103,6 +110,7 @@ function NumberField({
   min: number;
   max: number;
   onChange: (n: number) => void;
+  disabled?: boolean;
 }) {
   return (
     <Labelled label={label} hint={hint}>
@@ -113,6 +121,7 @@ function NumberField({
           min={min}
           max={max}
           value={value}
+          disabled={disabled}
           onChange={(e) => onChange(Number(e.target.value))}
           className={`${field} w-28`}
         />
@@ -127,17 +136,21 @@ function NumberField({
  */
 /**
  * I-N04: the days before the due date a reminder goes out, one to five (0: on the due date), the
- * earliest first. Saved with Save Changes.
+ * earliest first. Saved with Save Changes. `disabled` (reminders off): shown greyed, unchanged.
  */
 function ReminderDays({
   days,
   onChange,
+  disabled = false,
 }: {
   days: readonly number[];
   onChange: (days: number[]) => void;
+  disabled?: boolean;
 }) {
   const id = useId();
-  const [draft, setDraft] = useState('');
+  const [typed, setDraft] = useState('');
+  // A day typed before the switch went off is not offered while it is off.
+  const draft = disabled ? '' : typed;
   const n = Number(draft);
   const full = days.length >= REMINDER_DAYS_LIMITS.maxEntries;
   const problem = !draft
@@ -168,10 +181,12 @@ function ReminderDays({
         {days.map((d) => (
           <li
             key={d}
-            className="flex items-center gap-1 rounded-pill bg-info-soft py-1 pr-1 pl-3 text-sm text-heading"
+            className={`flex items-center gap-1 rounded-pill py-1 pr-1 pl-3 text-sm ${
+              disabled ? 'bg-disabled text-disabled-text' : 'bg-info-soft text-heading'
+            }`}
           >
             {label(d)}
-            {days.length > 1 ? (
+            {days.length > 1 && !disabled ? (
               <button
                 type="button"
                 aria-label={`Remove ${label(d)}`}
@@ -194,7 +209,7 @@ function ReminderDays({
               max={REMINDER_DAYS_LIMITS.maxDays}
               step={1}
               value={draft}
-              disabled={full}
+              disabled={full || disabled}
               aria-invalid={problem !== null}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -211,6 +226,9 @@ function ReminderDays({
           Add day
         </Button>
       </div>
+      {disabled ? (
+        <p className="text-xs text-muted">Turn on Payment reminders to change these days.</p>
+      ) : null}
       {problem ? (
         <p role="alert" className="text-sm text-danger">
           {problem}
@@ -360,6 +378,8 @@ function PreferencesForm({
     invalidate: KEY,
   });
   const dirty = JSON.stringify(form) !== JSON.stringify(start);
+  // Invoices Review 2 R1-2: unsaved changes ask before the page is left (PaymentsScreen's guard).
+  useUnsavedChanges(dirty);
   const check = UpdatePaymentPreferencesRequest.safeParse({ ...form, updatedAt });
   const problem = check.success
     ? null
@@ -369,6 +389,10 @@ function PreferencesForm({
     setForm({ ...form, [key]: { ...form[key], ...patch } });
   };
   const d = form.invoiceDefaults;
+  // R16: a new invoice's number, `{prefix}{year}-{4 digits}`, in the firm's calendar year.
+  const zone = useFirmZone();
+  const [now] = useState(() => new Date().toISOString());
+  const year = zonedDayKey(now, zone).slice(0, 4);
   const r = form.reminders;
   const f = form.taxesAndFees;
   const error = save.error ?? reset.error;
@@ -383,7 +407,7 @@ function PreferencesForm({
           <p className="text-sm text-text">What every new invoice starts with.</p>
           <Labelled
             label="Invoice number prefix"
-            hint={`Next numbers look like ${d.invoicePrefix || ''}001248.`}
+            hint={`New invoice numbers look like ${invoiceNumber(d.invoicePrefix, year, 1)}; invoices already issued keep theirs.`}
           >
             {(id) => (
               <input
@@ -417,7 +441,10 @@ function PreferencesForm({
             days={d.customTermDays}
             onChange={(customTermDays) => set('invoiceDefaults', { customTermDays })}
           />
-          <Labelled label="Default memo" hint="Printed on new invoices; up to 500 characters.">
+          <Labelled
+            label="Default memo"
+            hint="New invoices start with it as their Notes to Client, printed on the invoice, unless their template has its own memo; up to 500 characters."
+          >
             {(id) => (
               <textarea
                 id={id}
@@ -441,27 +468,45 @@ function PreferencesForm({
             label="Payment reminders"
             hint="Email the client before an invoice is due."
             checked={r.sendReminders}
-            onChange={(on) => set('reminders', { sendReminders: on })}
+            // Invoices Review 2 I-N04: off, the days show greyed with what is saved, so an edit
+            // made while on never goes with a save while off.
+            onChange={(on) =>
+              set('reminders', {
+                sendReminders: on,
+                ...(on ? {} : { reminderDaysBeforeList: start.reminders.reminderDaysBeforeList }),
+              })
+            }
           />
-          {r.sendReminders ? (
-            <ReminderDays
-              days={r.reminderDaysBeforeList}
-              onChange={(reminderDaysBeforeList) => set('reminders', { reminderDaysBeforeList })}
-            />
-          ) : null}
+          <ReminderDays
+            days={r.reminderDaysBeforeList}
+            disabled={!r.sendReminders}
+            onChange={(reminderDaysBeforeList) => set('reminders', { reminderDaysBeforeList })}
+          />
           <Switch
             label="Overdue notices"
             hint="Email the client when an invoice becomes overdue."
             checked={r.notifyOverdue}
-            onChange={(on) => set('reminders', { notifyOverdue: on })}
+            // I-N04: as the reminder days, greyed with what is saved while off.
+            onChange={(on) =>
+              set('reminders', {
+                notifyOverdue: on,
+                ...(on
+                  ? {}
+                  : {
+                      overdueReminderDays: start.reminders.overdueReminderDays,
+                      overdueReminderMax: start.reminders.overdueReminderMax,
+                    }),
+              })
+            }
           />
-          {r.notifyOverdue ? (
+          <div className="flex flex-col gap-1" data-testid="overdue-schedule">
             <div className="flex flex-wrap gap-4">
               <NumberField
                 label="Repeat every (days, 0 for once)"
                 value={r.overdueReminderDays}
                 min={0}
                 max={90}
+                disabled={!r.notifyOverdue}
                 onChange={(n) => set('reminders', { overdueReminderDays: n })}
               />
               {/* I-N04: the notices stop after this many. */}
@@ -471,10 +516,14 @@ function PreferencesForm({
                 value={r.overdueReminderMax}
                 min={1}
                 max={OVERDUE_REMINDER_MAX_LIMIT}
+                disabled={!r.notifyOverdue}
                 onChange={(n) => set('reminders', { overdueReminderMax: n })}
               />
             </div>
-          ) : null}
+            {r.notifyOverdue ? null : (
+              <p className="text-xs text-muted">Turn on Overdue notices to change these.</p>
+            )}
+          </div>
           <Switch
             label="Automatic receipts"
             hint="Send a receipt after each successful payment, once."
@@ -483,7 +532,10 @@ function PreferencesForm({
           />
           <Switch
             label="Auto-apply payments"
-            hint="A payment that names no invoice pays the client's oldest open invoice."
+            hint="Will apply a client's credit to their oldest open invoices."
+            // Invoices Review 2 I-C02 (the lead's choice a): saved, but nothing reads it yet.
+            notActive="it starts once client credit balances exist"
+            notActiveTestId="auto-apply-not-active"
             checked={r.autoApplyPayments}
             onChange={(on) => set('reminders', { autoApplyPayments: on })}
           />
@@ -513,89 +565,14 @@ function PreferencesForm({
         </h2>
         <p className="text-sm text-text">Configured here only: invoices never use a fixed rate.</p>
         <TaxRates />
-        <Switch
-          label="Late fee"
-          hint="Added to an overdue balance."
-          checked={f.lateFeeEnabled}
-          onChange={(on) =>
-            set('taxesAndFees', {
-              lateFeeEnabled: on,
-              lateFeeType: on ? (f.lateFeeType ?? 'PERCENT') : f.lateFeeType,
-            })
-          }
-        />
-        {f.lateFeeEnabled ? (
-          <div className="flex flex-wrap items-end gap-4">
-            <Labelled label="Late fee type">
-              {(id) => (
-                <select
-                  id={id}
-                  value={f.lateFeeType ?? 'PERCENT'}
-                  onChange={(e) =>
-                    set('taxesAndFees', { lateFeeType: e.target.value as 'PERCENT' | 'FIXED' })
-                  }
-                  className={`${field} w-40`}
-                >
-                  <option value="PERCENT">Percentage</option>
-                  <option value="FIXED">Fixed amount</option>
-                </select>
-              )}
-            </Labelled>
-            {f.lateFeeType === 'FIXED' ? (
-              <Labelled label="Amount ($)">
-                {(id) => (
-                  <input
-                    id={id}
-                    type="number"
-                    min={0.01}
-                    step={0.01}
-                    value={f.lateFeeCents === null ? '' : f.lateFeeCents / 100}
-                    onChange={(e) =>
-                      set('taxesAndFees', {
-                        lateFeeCents: e.target.value
-                          ? Math.round(Number(e.target.value) * 100)
-                          : null,
-                      })
-                    }
-                    className={`${field} w-32`}
-                  />
-                )}
-              </Labelled>
-            ) : (
-              <Labelled label="Percent of the balance">
-                {(id) => (
-                  <input
-                    id={id}
-                    type="number"
-                    min={0.01}
-                    max={100}
-                    step={0.01}
-                    value={f.lateFeePercent ?? ''}
-                    onChange={(e) =>
-                      set('taxesAndFees', {
-                        lateFeePercent: e.target.value ? Number(e.target.value) : null,
-                      })
-                    }
-                    className={`${field} w-32`}
-                  />
-                )}
-              </Labelled>
-            )}
-          </div>
-        ) : null}
+        {/* The late fee is not built yet, so it is not offered (#89, Dec 27). A stored one stays in
+            the form and goes back unchanged with every save. */}
         <Switch
           label="Tipping"
-          hint="Lets an invoice offer the client a tip."
-          // I-N05: saved, but Pay Now does not charge a tip yet (after Nov 17).
-          notActive="clients can't add a tip at Pay Now yet"
+          // Q22 (I-N05): on, an invoice that allows a tip offers one at the portal's Pay Now.
+          hint="Lets an invoice offer the client a tip at Pay Now. Tips go to your firm and do not count toward the invoice."
           checked={f.tippingEnabled}
           onChange={(on) => set('taxesAndFees', { tippingEnabled: on })}
-        />
-        <Switch
-          label="Payment before the due date"
-          hint="Lets an invoice ask for payment before it is due."
-          checked={f.requirePaymentBeforeDue}
-          onChange={(on) => set('taxesAndFees', { requirePaymentBeforeDue: on })}
         />
       </Card>
 
@@ -663,9 +640,8 @@ function PreferencesForm({
         }
       >
         <p className="text-sm text-text">
-          Invoice Defaults, Reminders & Automations and the late fee, tipping and early payment
-          options go back to their defaults, with every option off. Your tax rates and templates
-          stay.
+          Invoice Defaults, Reminders & Automations and tipping go back to their defaults, with
+          every option off except Automatic receipts. Your tax rates and templates stay.
         </p>
       </Modal>
     </div>

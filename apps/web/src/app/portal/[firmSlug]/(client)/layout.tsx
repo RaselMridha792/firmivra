@@ -4,18 +4,22 @@ import { ApiRequestError, type BusinessSummary } from '@firmivra/types';
 import {
   Calculator,
   CalendarDays,
+  CircleHelp,
   LogOut,
   ChartColumn,
   PenLine,
+  ClipboardList,
   CloudUpload,
   FileText,
   House,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Receipt,
   UserRound,
 } from 'lucide-react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from 'react';
 import { Button, Modal } from '@firmivra/ui';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -24,6 +28,7 @@ import lvpLogo from './_components/lvp-logo.png';
 import { usePortal } from '../layout';
 import { PortalFooter } from '../(public)/_components/portal-footer';
 import { taglineWords } from '../(public)/_components/tagline';
+import { HelpDialog } from './_components/help-dialog';
 import { PortalBell } from './_components/portal-bell';
 import { menuState } from './_components/portal-menu';
 import { usePortalTabs } from './_components/portal-tabs';
@@ -36,13 +41,15 @@ import { useApiQuery } from '../../../../lib/query';
 const DEFAULT_MOTTO = ['Plan', 'Prepare', 'Prosper'];
 
 // Client menu (docs/junior/PAGE-MAP.md). Messages shows the unread firm messages. "Signatures" shows
-// when the firm uses Firm Sign, "Tax Calculators" when the firm shares at least one calculator. A
+// when the firm uses Firm Sign, "Tax Calculators" when the firm shares at least one calculator,
+// "Tax Plans" once the firm sent the client a tax plan (P4-8). A
 // tab the firm turned off (Settings > Client Portal > Features) leaves the menu.
 const sections = (
   slug: string,
   extra: {
     signatures: boolean;
     calculators: boolean;
+    taxPlans: boolean;
     unread: number;
     tabOn: (page: string) => boolean;
   },
@@ -65,6 +72,10 @@ const sections = (
       : []),
     ...(extra.calculators
       ? [{ label: 'Tax Calculators', icon: Calculator, href: `/${slug}/calculator` }]
+      : []),
+    // P4-8: once the firm sent this client a tax plan.
+    ...(extra.taxPlans
+      ? [{ label: 'Tax Plans', icon: ClipboardList, href: `/${slug}/tax-plans` }]
       : []),
     { label: 'My Profile', icon: UserRound, href: `/${slug}/profile` },
   ].filter((item) => extra.tabOn(item.href.split('/')[2] ?? '')),
@@ -139,12 +150,25 @@ function ClientArea({ slug, children }: { slug: string; children: ReactNode }) {
   return <PortalShell slug={slug}>{children}</PortalShell>;
 }
 
+/** Client Portal Review 3 R01: where the desktop menu's folded state is kept, on this device. */
+const MENU_COLLAPSED_KEY = 'firmivra.portal.menu-collapsed';
+const menuListeners = new Set<() => void>();
+const subscribeMenu = (listener: () => void) => {
+  menuListeners.add(listener);
+  return () => menuListeners.delete(listener);
+};
+const readMenu = () => window.localStorage.getItem(MENU_COLLAPSED_KEY) === '1';
+const setMenuCollapsed = (next: boolean) => {
+  window.localStorage.setItem(MENU_COLLAPSED_KEY, next ? '1' : '0');
+  for (const listener of menuListeners) listener();
+};
+
 /**
  * docs/mockups/client-portal/My docs tab.png: a full-width header with the firm's logo, the menu
  * on the left (a drawer below 768 px), and a full-width footer.
  */
 function PortalShell({ children, slug }: { children: ReactNode; slug: string }) {
-  const { business, branding } = usePortal();
+  const { business, branding, timezone } = usePortal();
   const { me, signOut } = useMe();
   const pathname = usePathname();
   // The first name in the greeting: the firm's button blue on the Business, My Uploaded Documents,
@@ -153,11 +177,17 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
     (page) => pathname === `/${slug}/${page}`,
   );
   const [drawer, setDrawer] = useState(false);
+  const [help, setHelp] = useState(false);
+  // Client Portal Review 3 R01: the desktop menu folds to its icons; the choice is kept on this
+  // device. Every line keeps its name for screen readers and as a tooltip.
+  const collapsed = useSyncExternalStore(subscribeMenu, readMenu, () => false);
+  const toggleMenu = () => setMenuCollapsed(!collapsed);
   // A failed check only hides the menu line.
   const signatures = useApiQuery(['my-signatures-status', slug], () =>
     api.mySignatures(slug).status(),
   );
   const calculators = useApiQuery(['my-calculators', slug], () => api.myCalculators(slug).list());
+  const taxPlans = useApiQuery(['my-tax-plans', slug], () => api.myTaxPlans(slug).list());
   const unread = useApiQuery(['my-messages', slug, 'unread'], () =>
     api.myMessages(slug).unreadCount(),
   );
@@ -167,6 +197,7 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
   const nav = sections(slug, {
     signatures: signatures.data?.enabled === true,
     calculators: (calculators.data?.length ?? 0) > 0,
+    taxPlans: (taxPlans.data?.length ?? 0) > 0,
     unread: unread.data?.count ?? 0,
     tabOn,
   });
@@ -183,47 +214,86 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
       ))}
     </div>
   );
-  const menu = (inDrawer: boolean) => (
-    <nav
-      aria-label="Main"
-      className="flex h-full flex-col bg-firm-sidebar p-4 text-on-firm-sidebar"
-    >
-      {inDrawer ? <p className="text-xl font-bold">{business.name}</p> : null}
-      {nav.flat().map(({ label, icon: Icon, href, badge }) => {
-        const state = href ? menuState(pathname, slug, href) : undefined;
-        return (
-          <Link
-            key={label}
-            href={href ?? `/${business.slug}/home`}
-            onClick={() => setDrawer(false)}
-            aria-current={state === 'active' ? 'page' : undefined}
-            className={`flex items-center gap-4 rounded-control px-4 py-3 text-base ${MENU_LINE[state ?? 'plain']}`}
-          >
-            <Icon aria-hidden className="size-6 shrink-0" />
-            <span className="flex-1">{label}</span>
-            {badge ? (
-              <span
-                className={`flex size-6 items-center justify-center rounded-full text-xs font-bold ${state === 'active' ? 'bg-on-action text-action' : 'bg-action text-on-action'}`}
-              >
-                {badge}
-                <span className="sr-only"> unread</span>
-              </span>
-            ) : null}
-          </Link>
-        );
-      })}
-      <hr className="my-4 border-navigation-hover" />
-      <Button
-        variant="ghost"
-        className="justify-start gap-4 px-4 text-base! text-on-firm-sidebar hover:text-firm-text"
-        onClick={() => void signOut()}
+  const menu = (inDrawer: boolean) => {
+    const slim = !inDrawer && collapsed;
+    return (
+      <nav
+        aria-label="Main"
+        id={inDrawer ? undefined : 'portal-side-menu'}
+        className={`flex h-full flex-col bg-firm-sidebar text-on-firm-sidebar ${slim ? 'px-2 py-4' : 'p-4'}`}
       >
-        <LogOut aria-hidden className="size-6" />
-        Log Out
-      </Button>
-      {inDrawer ? mottoBlock : null}
-    </nav>
-  );
+        {inDrawer ? <p className="text-xl font-bold">{business.name}</p> : null}
+        {inDrawer ? null : (
+          <Button
+            variant="ghost"
+            className={`mb-2 gap-4 text-on-firm-sidebar hover:text-firm-text ${slim ? 'justify-center px-2' : 'justify-start px-4'}`}
+            aria-expanded={!slim}
+            aria-controls="portal-side-menu"
+            title={slim ? 'Expand menu' : 'Collapse menu'}
+            onClick={toggleMenu}
+          >
+            {slim ? (
+              <PanelLeftOpen aria-hidden className="size-6" />
+            ) : (
+              <PanelLeftClose aria-hidden className="size-6" />
+            )}
+            <span className={slim ? 'sr-only' : undefined}>
+              {slim ? 'Expand menu' : 'Collapse menu'}
+            </span>
+          </Button>
+        )}
+        {nav.flat().map(({ label, icon: Icon, href, badge }) => {
+          const state = href ? menuState(pathname, slug, href) : undefined;
+          return (
+            <Link
+              key={label}
+              href={href ?? `/${business.slug}/home`}
+              onClick={() => setDrawer(false)}
+              aria-current={state === 'active' ? 'page' : undefined}
+              data-menu-state={state ?? undefined}
+              title={slim ? label : undefined}
+              className={`relative flex items-center gap-4 rounded-control py-3 text-base ${slim ? 'justify-center px-2' : 'px-4'} ${MENU_LINE[state ?? 'plain']}`}
+            >
+              <Icon aria-hidden className="size-6 shrink-0" />
+              <span className={slim ? 'sr-only' : 'flex-1'}>{label}</span>
+              {badge ? (
+                <span
+                  className={`flex size-6 items-center justify-center rounded-full text-xs font-bold ${slim ? 'absolute top-0 right-0' : ''} ${state === 'active' ? 'bg-on-action text-action' : 'bg-action text-on-action'}`}
+                >
+                  {badge}
+                  <span className="sr-only"> unread</span>
+                </span>
+              ) : null}
+            </Link>
+          );
+        })}
+        <hr className="my-4 border-navigation-hover" />
+        {/* Client Portal Review 3 R13: Help sits with Log Out on every page. */}
+        <Button
+          variant="ghost"
+          className={`gap-4 text-base! text-on-firm-sidebar hover:text-firm-text ${slim ? 'justify-center px-2' : 'justify-start px-4'}`}
+          title={slim ? 'Help' : undefined}
+          onClick={() => {
+            setDrawer(false);
+            setHelp(true);
+          }}
+        >
+          <CircleHelp aria-hidden className="size-6" />
+          <span className={slim ? 'sr-only' : undefined}>Help</span>
+        </Button>
+        <Button
+          variant="ghost"
+          className={`gap-4 text-base! text-on-firm-sidebar hover:text-firm-text ${slim ? 'justify-center px-2' : 'justify-start px-4'}`}
+          title={slim ? 'Log Out' : undefined}
+          onClick={() => void signOut()}
+        >
+          <LogOut aria-hidden className="size-6" />
+          <span className={slim ? 'sr-only' : undefined}>Log Out</span>
+        </Button>
+        {inDrawer ? mottoBlock : null}
+      </nav>
+    );
+  };
   return (
     <div className="flex min-h-screen flex-col">
       <div className="flex items-stretch border-b border-border bg-surface print:hidden">
@@ -249,6 +319,9 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
           <Header
             roleLabel="Client"
             hideRole
+            // SM10: the date, time and the firm's time zone, as on every firm page.
+            clock
+            clockZone={timezone}
             onOpenMenu={() => setDrawer(true)}
             bell={<PortalBell slug={slug} />}
             greeting={
@@ -260,9 +333,7 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
                   </span>
                   !
                 </p>
-                <p className="hidden text-base font-normal md:block">
-                  Your documents. Your services. All in one place.
-                </p>
+                {/* Clients Review 3 R24: no slogan under the greeting at the top of the page. */}
               </>
             }
           />
@@ -270,9 +341,13 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
       </div>
       <div className="flex flex-1">
         {/* The menu stays at the top while the page scrolls, the motto at the bottom. */}
-        <aside className="hidden w-sidebar shrink-0 flex-col bg-firm-sidebar md:flex print:hidden">
+        <aside
+          data-testid="portal-sidebar"
+          data-collapsed={collapsed ? 'true' : 'false'}
+          className={`hidden shrink-0 flex-col bg-firm-sidebar md:flex print:hidden ${collapsed ? 'w-20' : 'w-sidebar'}`}
+        >
           <div className="sticky top-0">{menu(false)}</div>
-          <div className="sticky bottom-0 mt-auto">{mottoBlock}</div>
+          {collapsed ? null : <div className="sticky bottom-0 mt-auto">{mottoBlock}</div>}
         </aside>
         <main className="min-w-0 flex-1 p-4 md:p-6">{children}</main>
       </div>
@@ -284,6 +359,8 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
           {menu(true)}
         </Modal>
       </div>
+      {/* R13: outside the drawer's styles above, so it opens as a dialog, as from Home. */}
+      <HelpDialog slug={business.slug} open={help} onClose={() => setHelp(false)} />
     </div>
   );
 }

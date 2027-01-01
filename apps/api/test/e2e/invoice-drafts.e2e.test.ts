@@ -4,6 +4,7 @@
 // drafts. Changes are audited.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MyInvoiceDetail } from '@firmivra/types';
 import { codeOf, expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
 
 let t: Awaited<ReturnType<typeof startInvoiceApp>>;
@@ -81,6 +82,85 @@ describe('create and update a draft', () => {
       totalCents: 14_000,
       lines: 2,
     });
+  });
+
+  it('shows a trimmed discount reason to the client, preserves it for older callers, and clears it at zero', async () => {
+    const reason = 'Fake early-payment courtesy';
+    const draft = await create(t.ids.one, {
+      discountCents: 1_000,
+      discountReason: `  ${reason}  `,
+    });
+    expect(draft).toMatchObject({ discountCents: 1_000, discountReason: reason });
+
+    const legacyUpdate = Invoice.parse(
+      expectOk(
+        await t.firm('put', `/${draft.id}`, t.people.ownerA, {
+          lines: [{ description: 'Tax return', unitAmountCents: 50_000 }],
+          discountCents: 2_000,
+          dueOn: nyDay(30),
+        }),
+      ).body,
+    );
+    expect(legacyUpdate.discountReason).toBe(reason);
+
+    const changedReason = 'Fake loyalty credit';
+    const changed = Invoice.parse(
+      expectOk(
+        await t.firm('put', `/${draft.id}`, t.people.ownerA, {
+          lines: [{ description: 'Tax return', unitAmountCents: 50_000 }],
+          discountCents: 2_000,
+          discountReason: changedReason,
+          dueOn: nyDay(30),
+        }),
+      ).body,
+    );
+    expect(changed.discountReason).toBe(changedReason);
+    const updates = await t.inScope(t.ids.firmA, (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'invoice.updated', entityId: draft.id },
+        select: { metadata: true },
+      }),
+    );
+    const metadata = updates.map((item) => JSON.stringify(item.metadata));
+    expect(metadata.some((item) => item.includes('discountReasonChanged'))).toBe(true);
+    expect(metadata.every((item) => !item.includes(changedReason))).toBe(true);
+
+    const cleared = Invoice.parse(
+      expectOk(
+        await t.firm('put', `/${draft.id}`, t.people.ownerA, {
+          lines: [{ description: 'Tax return', unitAmountCents: 50_000 }],
+          discountCents: 0,
+          discountReason: changedReason,
+          dueOn: nyDay(30),
+        }),
+      ).body,
+    );
+    expect(cleared).toMatchObject({ discountCents: 0, discountReason: null });
+
+    const tooLong = await t.firm('post', '', t.people.ownerA, {
+      clientId: t.ids.one,
+      lines: [{ description: 'Tax return', unitAmountCents: 50_000 }],
+      dueOn: nyDay(30),
+      discountCents: 1_000,
+      discountReason: 'x'.repeat(201),
+    });
+    expect([tooLong.status, codeOf(tooLong)]).toEqual([400, 'VALIDATION_FAILED']);
+
+    const visible = await create(t.ids.one, {
+      discountCents: 1_000,
+      discountReason: reason,
+    });
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoice.update({
+        where: { businessId_id: { businessId: t.ids.firmA, id: visible.id } },
+        data: { status: 'OPEN', issuedAt: new Date() },
+      }),
+    );
+    expect(
+      MyInvoiceDetail.parse(
+        expectOk(await t.portal('get', `/${visible.id}`, t.people.primary)).body,
+      ).discountReason,
+    ).toBe(reason);
   });
 
   it('PUT replaces the whole draft, lines included', async () => {

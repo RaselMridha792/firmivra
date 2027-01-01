@@ -4,6 +4,7 @@ import {
   ActivateBookkeepingTermsRequest,
   BookkeepingPaymentSchedule,
   BookkeepingPaymentScheduleQuery,
+  BookkeepingServiceAgreements,
   BookkeepingTerms,
   BookkeepingTermsHistory,
   BookkeepingTermsHistoryQuery,
@@ -33,6 +34,12 @@ export function createBookkeepingTermsClient(request: ApiRequest) {
     /** The version in force, the open draft and every version. */
     page: async (id: string): Promise<BookkeepingTermsPage> =>
       request(BookkeepingTermsPage, client(id)),
+    /** Review 3 (Flow-N5/N6): the Services & Pricing agreements, the client's signatures and the delivery. */
+    agreement: async (id: string): Promise<BookkeepingServiceAgreements> =>
+      request(
+        BookkeepingServiceAgreements,
+        `${BASE}/clients/${parseInput(z.uuid(), id)}/agreement`,
+      ),
     /** New Terms: a DRAFT from the version in force (or the package). 409 TERMS_DRAFT_EXISTS. */
     create: async (
       id: string,

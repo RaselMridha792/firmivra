@@ -24,15 +24,19 @@ import {
 import {
   ArrowRight,
   DotsThreeVertical,
+  DownloadSimple,
+  ListChecks,
   MagnifyingGlass,
   PaperPlaneTilt,
   Plus,
+  Printer,
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedDay } from '../../../../../lib/firm-zone';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import {
@@ -41,6 +45,8 @@ import {
   emptyDraft,
   fieldsOf,
 } from './opportunity-fields';
+import { draftFromStrategy } from './opportunity-template';
+import { downloadResource, printResource } from './resource-files';
 import { Disclaimer, TpShell } from './tp-shell';
 import {
   CATEGORY_LABEL,
@@ -50,6 +56,7 @@ import {
   PLAN_STATUS,
   PRIORITY_LABEL,
   PlanPill,
+  StatusConflictFlag,
   PriorityPill,
   TP_ERRORS,
   TP_KEY,
@@ -118,6 +125,8 @@ const KPI_FILTERS: Record<string, string> = {
 /** /tax-planning/clients: every client with their current plan. */
 export function PlanningClients() {
   const router = useRouter();
+  // R03: the appointment's day in the firm's time zone, not UTC's or the device's.
+  const zone = useFirmZone();
   const pathname = usePathname();
   const params = useSearchParams();
   const year = new Date().getFullYear();
@@ -201,24 +210,55 @@ export function PlanningClients() {
     {
       id: 'plan',
       label: 'Plan',
-      cell: (r) =>
-        r.planId ? (
-          <Link
-            href={`/tax-planning/plans/${r.planId}/edit`}
-            className="font-medium text-link hover:underline"
-          >
-            {r.planName}
-          </Link>
-        ) : (
-          '—'
-        ),
+      // C22 (Review 3 R05): the row's plan is the one a search matched (the exact plan opens),
+      // and every plan of the client is listed with its year, status and version.
+      cell: (r) => {
+        if (!r.planId) return '—';
+        const all = r.plans ?? [];
+        return (
+          <span className="flex min-w-0 flex-col gap-1">
+            <Link
+              href={`/tax-planning/plans/${r.planId}/edit`}
+              className="font-medium text-link hover:underline"
+            >
+              {r.planName}
+            </Link>
+            {all.length > 1 ? (
+              <details data-testid="all-plans">
+                <summary className="cursor-pointer text-xs font-medium text-link select-none">
+                  All plans ({all.length})
+                </summary>
+                <ul className="mt-1 flex flex-col gap-0.5 text-xs text-muted">
+                  {all.map((p) => (
+                    <li key={p.id} className="wrap-anywhere">
+                      <Link
+                        href={`/tax-planning/plans/${p.id}/edit`}
+                        className="font-medium text-link hover:underline"
+                      >
+                        {p.name}
+                      </Link>{' '}
+                      · {p.planYear} · {PLAN_STATUS[p.status] ?? p.status} · v{p.version}{' '}
+                      <StatusConflictFlag conflict={p.statusConflict} />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </span>
+        );
+      },
     },
     { id: 'year', label: 'Year', cell: (r) => r.planYear ?? '—' },
-    { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      // Review 3 R10: the same "Check status" flag the plan and the Reports list show.
+      cell: (r) => <PlanPill status={r.status} conflict={r.statusConflict} />,
+    },
     {
       id: 'next',
       label: 'Next Appointment',
-      cell: (r) => (r.nextAppointmentAt ? dayText(r.nextAppointmentAt.slice(0, 10)) : '—'),
+      cell: (r) => (r.nextAppointmentAt ? zonedDay(r.nextAppointmentAt, zone) : '—'),
     },
     { id: 'opp', label: 'Open Opportunities', cell: (r) => r.openOpportunities },
     {
@@ -756,12 +796,27 @@ function AddOpportunity({
   const clients = useApiQuery([...TP_KEY, 'pick-clients'], () =>
     api.taxPlanning.clients({ pageSize: 100 }),
   );
+  // R13 (Review 3): an opportunity can start from a library strategy, its template, and stays
+  // linked to it.
+  const library = useApiQuery([...TP_KEY, 'library-pick'], () =>
+    api.taxPlanning.strategies({ pageSize: 100 }),
+  );
+  const templates = (library.data?.items ?? []).filter((s) => s.active && !s.archived);
   const [clientId, setClientId] = useState('');
+  const [strategyId, setStrategyId] = useState('');
   const [name, setName] = useState('');
   const [category, setCategory] = useState('DEDUCTIONS');
   const [savings, setSavings] = useState('');
   // C10 (Review 2): the reasoning is entered with the opportunity, not left blank.
   const [draft, setDraft] = useState<OpportunityDraft>(emptyDraft);
+  const applyTemplate = (id: string) => {
+    setStrategyId(id);
+    const s = templates.find((t) => t.id === id);
+    if (!s) return;
+    setName(s.name);
+    setCategory(s.category);
+    setDraft((d) => draftFromStrategy(s, d));
+  };
   return (
     <Modal
       open
@@ -779,6 +834,7 @@ function AddOpportunity({
               try {
                 await api.taxPlanning.createOpportunity({
                   clientId,
+                  ...(strategyId ? { strategyId } : {}),
                   name: name.trim(),
                   category: category as never,
                   taxYear: new Date().getFullYear(),
@@ -808,6 +864,16 @@ function AddOpportunity({
               value: c.client.id,
               label: c.client.name,
             })),
+          ]}
+        />
+        <Select
+          label="Strategy template"
+          value={strategyId}
+          hint="Starts the name, category, checks, actions and documents from a library strategy, and keeps the link."
+          onChange={(e) => applyTemplate(e.target.value)}
+          options={[
+            { value: '', label: 'No template (custom opportunity)' },
+            ...templates.map((s) => ({ value: s.id, label: s.name })),
           ]}
         />
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -1464,6 +1530,9 @@ export function PlanningResources() {
   const [sending, setSending] = useState<string>();
   const [viewing, setViewing] = useState<string>();
   const [editing, setEditing] = useState<string>();
+  // Tax Planning resources (audit, Nov 20): Add Resource and Create Checklist.
+  const [creating, setCreating] = useState<'GUIDE' | 'CHECKLIST'>();
+  const [categoryFilter, setCategoryFilter] = useState('');
   const term = useDeferredValue(search.trim());
   const q = useApiQuery([...TP_KEY, 'resources', term], () =>
     api.taxPlanning.resources({ ...(term ? { search: term } : {}) }),
@@ -1477,6 +1546,9 @@ export function PlanningResources() {
   const [channel, setChannel] = useState<'PORTAL_MESSAGE' | 'EMAIL'>('PORTAL_MESSAGE');
   const [note, setNote] = useState('');
   const presetName = clients.data?.items.find((c) => c.client.id === presetClient)?.client.name;
+  const allResources = q.data ?? [];
+  const categories = Array.from(new Set(allResources.map((r) => r.category))).sort();
+  const filtered = allResources.filter((r) => !categoryFilter || r.category === categoryFilter);
   return (
     <TpShell>
       {msg ? (
@@ -1492,6 +1564,33 @@ export function PlanningResources() {
             Planning Resources
           </h2>
           {searchBox(search, setSearch, 'Search resources')}
+          {categories.length > 0 ? (
+            <div className="w-48">
+              <Select
+                label="Category"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                options={[
+                  { value: '', label: 'All Categories' },
+                  ...categories.map((c) => ({ value: c, label: c })),
+                ]}
+              />
+            </div>
+          ) : null}
+          <button
+            type="button"
+            className={`${subtle} min-h-9`}
+            onClick={() => setCreating('GUIDE')}
+          >
+            <Plus aria-hidden weight="bold" className="size-4" /> Add Resource
+          </button>
+          <button
+            type="button"
+            className={`${subtle} min-h-9`}
+            onClick={() => setCreating('CHECKLIST')}
+          >
+            <ListChecks aria-hidden weight="bold" className="size-4" /> Create Checklist
+          </button>
         </div>
         {presetName ? (
           <p className="text-sm text-muted" data-testid="resource-for">
@@ -1499,9 +1598,9 @@ export function PlanningResources() {
             <span className="font-semibold text-heading">{presetName}</span>.
           </p>
         ) : null}
-        {q.data && q.data.length === 0 ? <p className={quiet}>No resources match.</p> : null}
+        {filtered.length === 0 ? <p className={quiet}>No resources match.</p> : null}
         <ul>
-          {(q.data ?? []).map((r) => (
+          {filtered.map((r) => (
             <li
               key={r.key}
               className="flex flex-wrap items-center gap-3 border-t border-divider py-2 first:border-t-0"
@@ -1526,6 +1625,23 @@ export function PlanningResources() {
                   Open
                 </a>
               ) : null}
+              {/* Tax Planning resources (audit, Nov 20): Download and Print, in the browser. */}
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-sm font-medium text-link"
+                aria-label={`Download ${r.title}`}
+                onClick={() => downloadResource(r)}
+              >
+                <DownloadSimple aria-hidden weight="bold" className="size-4" /> Download
+              </button>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-sm font-medium text-link"
+                aria-label={`Print ${r.title}`}
+                onClick={() => printResource(r)}
+              >
+                <Printer aria-hidden weight="bold" className="size-4" /> Print
+              </button>
               <button
                 type="button"
                 disabled={!r.clientFacing}
@@ -1558,6 +1674,18 @@ export function PlanningResources() {
           onClose={() => setEditing(undefined)}
           onSaved={(t) => {
             setEditing(undefined);
+            setMsg({ text: t, tone: 'success' });
+          }}
+          onError={(t) => setMsg({ text: t, tone: 'error' })}
+        />
+      ) : null}
+      {creating ? (
+        <ResourceEdit
+          resource={undefined}
+          preset={creating}
+          onClose={() => setCreating(undefined)}
+          onSaved={(t) => {
+            setCreating(undefined);
             setMsg({ text: t, tone: 'success' });
           }}
           onError={(t) => setMsg({ text: t, tone: 'error' })}
@@ -1658,9 +1786,17 @@ function ResourceView({
             Close
           </Button>
           {r ? (
-            <Button variant="secondary" onClick={onEdit}>
-              Edit
-            </Button>
+            <>
+              <Button variant="secondary" onClick={() => downloadResource(r)}>
+                Download
+              </Button>
+              <Button variant="secondary" onClick={() => printResource(r)}>
+                Print
+              </Button>
+              <Button variant="secondary" onClick={onEdit}>
+                Edit
+              </Button>
+            </>
           ) : null}
           {r?.clientFacing ? <Button onClick={onSend}>Send to Client</Button> : null}
         </>
@@ -1674,6 +1810,11 @@ function ResourceView({
             {r.clientFacing ? 'Client-facing' : 'Staff only: never sent to a client'}
           </span>
           <p className="text-text">{r.summary ?? 'No summary.'}</p>
+          {r.body ? (
+            <div className="rounded-control border border-divider bg-subtle p-3 text-xs whitespace-pre-wrap font-mono">
+              {r.body}
+            </div>
+          ) : null}
           {r.edited ? (
             <p className="text-xs text-muted">Edited by your firm; the built-in version is kept.</p>
           ) : null}
@@ -1697,28 +1838,37 @@ function ResourceView({
  */
 function ResourceEdit({
   resource: r,
+  preset,
   onClose,
   onSaved,
   onError,
 }: {
   resource: PlanningResource | undefined;
+  /** Tax Planning resources (audit, Nov 20): a new resource of the firm's own, of this kind. */
+  preset?: 'GUIDE' | 'CHECKLIST';
   onClose: () => void;
   onSaved: (t: string) => void;
   onError: (t: string) => void;
 }) {
   const qc = useQueryClient();
   const [title, setTitle] = useState(r?.title ?? '');
-  const [category, setCategory] = useState(r?.category ?? '');
-  const [kind, setKind] = useState<PlanningResource['kind']>(r?.kind ?? 'GUIDE');
+  const [category, setCategory] = useState(
+    r?.category ?? (preset === 'CHECKLIST' ? 'Checklists' : ''),
+  );
+  const [kind, setKind] = useState<PlanningResource['kind']>(r?.kind ?? preset ?? 'GUIDE');
   const [summary, setSummary] = useState(r?.summary ?? '');
+  const [content, setContent] = useState(r?.body ?? '');
   const [clientFacing, setClientFacing] = useState(r?.clientFacing ?? false);
   const [busy, setBusy] = useState(false);
-  if (!r) return null;
+  if (!r && !preset) return null;
+  const creating = !r;
   return (
     <Modal
       open
-      title="Edit Resource"
-      subtitle={r.title}
+      title={
+        creating ? (preset === 'CHECKLIST' ? 'Create Checklist' : 'Add Resource') : 'Edit Resource'
+      }
+      subtitle={r ? r.title : 'Your firm’s own; the built-in resources stay as they are.'}
       onClose={onClose}
       footer={
         <>
@@ -1730,15 +1880,18 @@ function ResourceEdit({
             onClick={async () => {
               setBusy(true);
               try {
-                await api.taxPlanning.updateResource(r.key, {
+                const body = {
                   title: title.trim(),
                   category: category.trim(),
                   kind,
                   summary: summary.trim() || null,
+                  body: content.trim() || null,
                   clientFacing,
-                });
+                };
+                if (r) await api.taxPlanning.updateResource(r.key, body);
+                else await api.taxPlanning.createResource(body);
                 await qc.invalidateQueries({ queryKey: [...TP_KEY] });
-                onSaved('Resource saved.');
+                onSaved(creating ? 'Resource added.' : 'Resource saved.');
               } catch (e) {
                 onError(errorMessage(e, TP_ERRORS));
               }
@@ -1779,6 +1932,20 @@ function ResourceEdit({
           value={summary}
           onChange={(e) => setSummary(e.target.value)}
         />
+        {/* Tax Planning resources (audit, Nov 20): what it contains; Download, Print and Send
+            use it. */}
+        <Textarea
+          label={kind === 'CHECKLIST' ? 'Checklist items' : 'Content'}
+          hint={
+            kind === 'CHECKLIST'
+              ? 'One item per line. Each prints as a box to tick.'
+              : 'What the resource says. Download, Print and Send to Client include it.'
+          }
+          rows={6}
+          maxLength={8000}
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+        />
         {/* C17 (Review 2): a staff reference is never sent to a client. */}
         {r?.staffOnly ? (
           <p className="text-sm text-text" data-testid="resource-staff-only">
@@ -1817,7 +1984,11 @@ export function PlanningReports() {
       ),
     },
     { id: 'year', label: 'Year', cell: (r) => r.planYear },
-    { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (r) => <PlanPill status={r.status} conflict={r.statusConflict} />,
+    },
     { id: 'strat', label: 'Strategies', cell: (r) => r.strategyCount },
     {
       id: 'sav',

@@ -1,7 +1,18 @@
 'use client';
 
 import type { AutomationModule, AutomationRuleRow, AutomationRulesQuery } from '@firmivra/types';
-import { type Column, KpiCard, Select, Table, Toast, Toggle } from '@firmivra/ui';
+import { keepPreviousData } from '@tanstack/react-query';
+import {
+  Callout,
+  type Column,
+  IconButton,
+  KpiCard,
+  Select,
+  Table,
+  Tabs,
+  Toast,
+  Toggle,
+} from '@firmivra/ui';
 import {
   ArrowLeft,
   CheckCircle,
@@ -18,27 +29,41 @@ import {
   Play,
   Plus,
   Lightning,
+  Question,
+  Warning,
   type Icon,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useDeferredValue, useState } from 'react';
+import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { BackToWorkflow } from '../../settings/workflow/_components/back-to-workflow';
 import { ConfirmEventDialog } from './confirm-event-dialog';
-import { DuplicateDialog, ImportDialog, RuleMenu, SettingsDialog } from './automation-dialogs';
+import { ConfirmedEvents } from './confirmed-events';
+import { ExplainDialog } from './explain-dialog';
+import {
+  DuplicateDialog,
+  ImportDialog,
+  ListActivateReview,
+  ResumeBacklogDialog,
+  RuleMenu,
+  SettingsDialog,
+  TemplatePreviewDialog,
+} from './automation-dialogs';
 import {
   AUTOMATIONS_KEY,
   AUTOMATION_ERRORS,
   MODULE_ICON,
   card,
-  dayText,
+  DayText,
   hoursText,
   linkBtn,
   outlined,
   quiet,
-  stamp,
+  Stamp,
 } from './automations-shared';
 import { useRouter } from 'next/navigation';
 
@@ -76,8 +101,16 @@ export function AutomationsScreen({
   const [status, setStatus] = useState('');
   const [category, setCategory] = useState<string>(initialCategory ?? '');
   const [page, setPage] = useState(1);
-  const [dialog, setDialog] = useState<'settings' | 'import' | 'duplicate' | 'confirm'>();
+  const [dialog, setDialog] = useState<
+    'settings' | 'import' | 'duplicate' | 'confirm' | 'resume'
+  >();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
+  // Automations Review 3 R27: switching a rule on goes through the same review as the builder.
+  const [reviewing, setReviewing] = useState<AutomationRuleRow>();
+  // Automations Review 3 R31: a popular template's preview before it is used.
+  const [previewing, setPreviewing] = useState<{ id: string; name: string }>();
+  // Automations Review 3 R28: "Why didn't it run?" for one rule and one client.
+  const [explaining, setExplaining] = useState<{ id: string; name: string }>();
   const term = useDeferredValue(search.trim());
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const size = tab === 'rules' ? 25 : 8;
@@ -94,13 +127,25 @@ export function AutomationsScreen({
   const all = useApiQuery([...AUTOMATIONS_KEY, 'rules', 'counts'], () =>
     api.automations.rules({ pageSize: 100 }),
   );
-  const rules = useApiQuery([...AUTOMATIONS_KEY, 'rules', query], () =>
-    api.automations.rules(query),
+  const rules = useApiQuery(
+    [...AUTOMATIONS_KEY, 'rules', query],
+    () => api.automations.rules(query),
+    { placeholderData: keepPreviousData },
   );
   const templates = useApiQuery([...AUTOMATIONS_KEY, 'templates', 'popular'], () =>
     api.automations.templates({ pageSize: 6 }),
   );
   const options = { invalidate: [...AUTOMATIONS_KEY] };
+  const firmSettings = useApiQuery([...AUTOMATIONS_KEY, 'settings'], () =>
+    api.automations.settings(),
+  );
+  const { role } = useFirm();
+  const canPauseFirm = role === 'OWNER' || role === 'ADMIN';
+  const pauseFirm = useApiMutation(() => api.automations.pauseFirm(), options);
+  const resumeFirm = useApiMutation(
+    (backlog: 'RUN_NOW' | 'SKIP_DUE') => api.automations.resumeFirm({ backlog }),
+    options,
+  );
   const toggle = useApiMutation(
     (r: AutomationRuleRow) =>
       r.status === 'ACTIVE' ? api.automations.pause(r.id) : api.automations.activate(r.id),
@@ -116,6 +161,8 @@ export function AutomationsScreen({
     (m) => counts.has(m.module) || m.module === category,
   );
   const canManage = o?.canManage ?? true;
+  // The API asks for Create here, then for Manage on the event's own module.
+  const canConfirm = useMyGrants()('AUTOMATIONS', 'CREATE');
   // Tasks A4: a task automation is the Owner's and Admins' to change; others see it.
   const managesRule = (r: { category: string }) =>
     canManage && (r.category !== 'TASKS' || (o?.canManageTasks ?? true));
@@ -176,7 +223,7 @@ export function AutomationsScreen({
       cell: (r) => <span className="block min-w-32">{r.triggerSummary}</span>,
     },
     {
-      id: 'actions',
+      id: 'action-summary',
       label: 'Action(s)',
       cell: (r) => <span className="block min-w-32">{r.actionsSummary}</span>,
     },
@@ -196,9 +243,11 @@ export function AutomationsScreen({
               checked={r.status === 'ACTIVE'}
               disabled={!managesRule(r) || toggle.isPending}
               onChange={() =>
-                toggle.mutate(r, {
-                  onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
-                })
+                r.status === 'ACTIVE'
+                  ? toggle.mutate(r, {
+                      onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
+                    })
+                  : setReviewing(r)
               }
             />
           ) : null}
@@ -215,13 +264,49 @@ export function AutomationsScreen({
       id: 'last',
       label: 'Last Run',
       cell: (r) => (
-        <span className="whitespace-nowrap">{r.lastRunAt ? stamp(r.lastRunAt) : '—'}</span>
+        <span className="whitespace-nowrap">{r.lastRunAt ? <Stamp iso={r.lastRunAt} /> : '—'}</span>
       ),
     },
   ];
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="automations-page">
+      {explaining ? (
+        <ExplainDialog row={explaining} onClose={() => setExplaining(undefined)} />
+      ) : null}
+      {reviewing ? (
+        <ListActivateReview
+          id={reviewing.id}
+          name={reviewing.name}
+          resuming={reviewing.status === 'PAUSED'}
+          onClose={() => setReviewing(undefined)}
+          onActivate={() => {
+            const r = reviewing;
+            setReviewing(undefined);
+            toggle.mutate(r, {
+              onSuccess: () => notice(`${r.name} is active.`, 'success'),
+              onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
+            });
+          }}
+        />
+      ) : null}
+      {previewing ? (
+        <TemplatePreviewDialog
+          id={previewing.id}
+          name={previewing.name}
+          pending={use.isPending}
+          onClose={() => setPreviewing(undefined)}
+          onUse={() =>
+            use.mutate(previewing.id, {
+              onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
+              onError: (e) => {
+                setPreviewing(undefined);
+                notice(errorMessage(e, AUTOMATION_ERRORS), 'error');
+              },
+            })
+          }
+        />
+      ) : null}
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
           <Link href="/" aria-label="Home" className="text-link">
@@ -266,6 +351,24 @@ export function AutomationsScreen({
           <Link href="/automations/templates" className={outlined}>
             <FileText aria-hidden weight="fill" className="size-4" /> Templates
           </Link>
+          {canPauseFirm && !firmSettings.data?.pausedAt ? (
+            <button
+              className={outlined}
+              onClick={() =>
+                pauseFirm.mutate(undefined, {
+                  onSuccess: () => notice('Automations paused.', 'success'),
+                  onError: (error) => notice(errorMessage(error, AUTOMATION_ERRORS), 'error'),
+                })
+              }
+            >
+              Pause automations
+            </button>
+          ) : null}
+          {canPauseFirm && firmSettings.data?.pausedAt ? (
+            <button className={outlined} onClick={() => setDialog('resume')}>
+              Resume automations
+            </button>
+          ) : null}
           {canManage ? (
             <Link
               href="/automations/new"
@@ -277,31 +380,33 @@ export function AutomationsScreen({
           ) : null}
         </div>
       </header>
+      {firmSettings.data?.pausedAt ? (
+        <div
+          role="status"
+          data-testid="firm-automation-pause-banner"
+          className="rounded-lg border border-warning bg-warning-soft p-4 text-sm text-text"
+        >
+          <strong>Automations are paused.</strong>{' '}
+          {firmSettings.data.pausedBy?.name ? `Paused by ${firmSettings.data.pausedBy.name}.` : ''}{' '}
+          Running actions can finish; no new actions will start until resumed.
+        </div>
+      ) : null}
       {message ? (
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
 
-      <nav
-        aria-label="Automation views"
-        role="tablist"
-        className="relative flex overflow-x-auto border-b border-divider"
-      >
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            onClick={() => {
-              setTab(t.id);
-              setPage(1);
-            }}
-            className={`-mb-px min-h-11 shrink-0 border-b-2 px-4 text-sm whitespace-nowrap ${tab === t.id ? 'border-action font-semibold text-action' : 'border-transparent font-medium text-heading hover:text-action'}`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </nav>
+      {/* Automations Review Two R10: the shared tabs: arrow keys, Home and End move between
+          them, with one tab in the Tab order and a visible focus. */}
+      <Tabs
+        label="Automation views"
+        variant="underline"
+        value={tab}
+        onChange={(id) => {
+          setTab(id as TabId);
+          setPage(1);
+        }}
+        items={TABS.map((t) => ({ id: t.id, label: t.label }))}
+      />
 
       <ul
         data-testid="automation-kpis"
@@ -368,6 +473,70 @@ export function AutomationsScreen({
           />
         </li>
       </ul>
+
+      {/* Automations Review 3 R23: the system itself first (urgent), apart from single failed runs. */}
+      {health && health.system.status !== 'OK' ? (
+        <div
+          role={health.system.status === 'BEHIND' ? 'alert' : 'status'}
+          data-testid="health-system"
+        >
+          <Callout
+            icon={Warning}
+            surface="warning"
+            tone={health.system.status === 'BEHIND' ? 'red' : 'amber'}
+            title={
+              health.system.status === 'BEHIND'
+                ? 'Urgent: automations are behind'
+                : 'Automations are paused for the firm'
+            }
+          >
+            <p>{health.system.affected}</p>
+            <p className="mt-1">
+              <strong>Next step:</strong> {health.system.nextStep}
+            </p>
+            {health.system.since ? (
+              <p className="mt-1 text-xs text-muted">
+                Since <Stamp iso={health.system.since} />
+              </p>
+            ) : null}
+          </Callout>
+        </div>
+      ) : null}
+      {health && health.failures.length > 0 ? (
+        <section
+          aria-labelledby="health-failures-title"
+          className={card}
+          data-testid="health-failures"
+        >
+          <h2
+            id="health-failures-title"
+            className="mb-2 font-display text-lg font-bold text-heading"
+          >
+            Failed Runs (Last 24 Hours)
+          </h2>
+          <ul className="flex flex-col divide-y divide-border">
+            {health.failures.map((f) => (
+              <li key={f.runId} className="flex flex-wrap items-start justify-between gap-2 py-2">
+                <span className="min-w-0 text-sm text-text">
+                  <span className="font-medium text-heading">{f.ruleName}</span>
+                  {f.status === 'PARTIAL_SUCCESS' ? ' (Partial)' : ''}: {f.affected}{' '}
+                  <span className="text-muted">{f.nextStep}</span>
+                  <span className="block text-xs text-muted">
+                    <Stamp iso={f.at} />
+                  </span>
+                </span>
+                <Link
+                  href={`/automations/logs?run=${f.runId}`}
+                  className="text-sm font-medium text-action hover:underline"
+                  data-testid="health-failure-link"
+                >
+                  Open Log
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <div className="grid items-start gap-4 xl:grid-cols-[15rem_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-4">
@@ -491,7 +660,7 @@ export function AutomationsScreen({
                 </div>
               </div>
             </header>
-            <div className="relative" data-testid="rules-table">
+            <div className="relative" data-testid="rules-table" aria-busy={rules.isFetching}>
               <Table
                 rows={rules.data?.items ?? []}
                 columns={columns}
@@ -518,7 +687,15 @@ export function AutomationsScreen({
                   ) : undefined
                 }
                 rowActions={(r) => (
-                  <RuleMenu row={r} onNotice={notice} canManage={managesRule(r)} />
+                  <span className="flex items-center gap-1">
+                    <IconButton
+                      icon={Question}
+                      label={`Why didn’t ${r.name} run?`}
+                      data-testid="explain-rule"
+                      onClick={() => setExplaining({ id: r.id, name: r.name })}
+                    />
+                    <RuleMenu row={r} onNotice={notice} canManage={managesRule(r)} />
+                  </span>
                 )}
                 server={{
                   page: rules.data?.page ?? 1,
@@ -621,16 +798,10 @@ export function AutomationsScreen({
                           </span>
                           <button
                             type="button"
-                            disabled={
-                              !canManage || use.isPending || t.integrationsMissing.length > 0
-                            }
+                            // R34: a missing connection is explained in the preview.
+                            disabled={!canManage || use.isPending}
                             aria-label={`Use template ${t.name}`}
-                            onClick={() =>
-                              use.mutate(t.id, {
-                                onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
-                                onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
-                              })
-                            }
+                            onClick={() => setPreviewing({ id: t.id, name: t.name })}
                             className="shrink-0 rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"
                           >
                             Use Template
@@ -689,11 +860,13 @@ export function AutomationsScreen({
                       <Gear aria-hidden weight="fill" className="size-4" /> Automation Settings
                     </button>
                   ) : null}
-                  {/* AU-F31: one known external outcome, confirmed by hand. */}
-                  <button type="button" className={outlined} onClick={() => setDialog('confirm')}>
-                    <CheckCircle aria-hidden weight="fill" className="size-4" /> Confirm an External
-                    Event
-                  </button>
+                  {/* AU-F31: one known external outcome, confirmed by hand (R33: not by a reader). */}
+                  {canConfirm ? (
+                    <button type="button" className={outlined} onClick={() => setDialog('confirm')}>
+                      <CheckCircle aria-hidden weight="fill" className="size-4" /> Confirm an
+                      External Event
+                    </button>
+                  ) : null}
                 </div>
               </section>
             </div>
@@ -722,7 +895,9 @@ export function AutomationsScreen({
                 key={r.id}
                 className="flex flex-wrap items-center justify-between gap-2 border-t border-divider py-2 text-sm first:border-t-0"
               >
-                <span className="text-muted">{dayText(r.createdAt)}</span>
+                <span className="text-muted">
+                  <DayText iso={r.createdAt} />
+                </span>
                 <span className="min-w-0 flex-1 truncate font-medium text-heading">
                   {r.rule.name}
                 </span>
@@ -735,6 +910,7 @@ export function AutomationsScreen({
           </ul>
         )}
       </section>
+      <ConfirmedEvents />
       {dialog === 'settings' ? (
         <SettingsDialog
           onClose={() => setDialog(undefined)}
@@ -742,6 +918,20 @@ export function AutomationsScreen({
             setDialog(undefined);
             notice('Settings saved.', 'success');
           }}
+        />
+      ) : null}
+      {dialog === 'resume' ? (
+        <ResumeBacklogDialog
+          onClose={() => setDialog(undefined)}
+          onResume={(backlog) =>
+            resumeFirm.mutate(backlog, {
+              onSuccess: () => {
+                setDialog(undefined);
+                notice('Automations resumed.', 'success');
+              },
+              onError: (error) => notice(errorMessage(error, AUTOMATION_ERRORS), 'error'),
+            })
+          }
         />
       ) : null}
       {dialog === 'confirm' && catalog.data ? (

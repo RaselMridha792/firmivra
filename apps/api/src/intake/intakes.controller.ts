@@ -31,7 +31,7 @@ import {
   type SavedIntakeStep,
   SaveIntakeStepRequest,
   SendIntakeRequest,
-  SubmitIntakeRequest,
+  PortalSubmitIntakeRequest,
   type UploadTicket,
   type AssignedFormPage,
   type AssignedFormRecord,
@@ -76,6 +76,7 @@ import { INTAKE_SIGNING, INTAKE_SIGNING_PROVIDER, type IntakeSigner } from './in
 import { type IntakeUploader, IntakeUploadsService } from './intake-uploads.service.js';
 import { type IntakeReach, IntakesService, type PortalClient } from './intakes.service.js';
 import { PortalTabRoute, PortalTabsModule } from '../client-portal/portal-tabs.js';
+import { IntakeAutomationsModule } from '../intake-workspace/intake-automations.js';
 import { IntakeSelfService, MyIntakeFormsController } from './intake-self-service.js';
 
 const idPipe = new ZodValidationPipe(IntakeId);
@@ -85,7 +86,7 @@ const uploadIdPipe = new ZodValidationPipe(IntakeUploadId);
 const stepPipe = new ZodValidationPipe(IntakeKey);
 /** Contract B's body; a portal signature carries no Terms and Privacy acceptance. */
 const submitPipe = new ZodValidationPipe(
-  SubmitIntakeRequest.refine((b) => b.signature.acceptLegal == null, {
+  PortalSubmitIntakeRequest.refine((b) => b.signature?.acceptLegal == null, {
     path: ['signature', 'acceptLegal'],
     message: 'A portal intake takes no Terms and Privacy acceptance',
   }),
@@ -163,7 +164,7 @@ export class MyIntakesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
-    @Body(submitPipe) body: z.output<typeof SubmitIntakeRequest>,
+    @Body(submitPipe) body: z.output<typeof PortalSubmitIntakeRequest>,
   ): Promise<MyIntake> {
     const who = await this.uploader(auth, tenant);
     const store = requestContext.getStore();
@@ -390,9 +391,9 @@ export class IntakesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
-    @Body(new ZodValidationPipe(NoteBody)) _body: z.output<typeof NoteBody>,
+    @Body(new ZodValidationPipe(NoteBody)) body: z.output<typeof NoteBody>,
   ): Promise<FormNote> {
-    return this.records.addNote(tenant, auth.userId, id);
+    return this.records.addNote(tenant, auth.userId, id, body.text);
   }
 
   @Patch(':id')
@@ -425,6 +426,18 @@ export class IntakesController {
     return this.records.remind(tenant, auth.userId, id);
   }
 
+  /** Intake Forms Review 3, R2-19b/21: the emailed secure link stops opening the form. */
+  @Post(':id/secure-link/turn-off')
+  @HttpCode(200)
+  @Access('INTAKE_FORMS', 'EDIT')
+  turnOffSecureLink(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<AssignedFormRecord> {
+    return this.records.turnOffLink(tenant, auth.userId, id);
+  }
+
   @Post(':id/archive')
   @HttpCode(200)
   archive(
@@ -433,6 +446,17 @@ export class IntakesController {
     @Param('id', idPipe) id: string,
   ): Promise<AssignedFormRecord> {
     return this.records.archive(tenant, auth.userId, id);
+  }
+
+  // Intake Forms Review 3 (R2-24c): an archived form back, as the same record.
+  @Post(':id/restore')
+  @HttpCode(200)
+  restore(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<AssignedFormRecord> {
+    return this.records.restore(tenant, auth.userId, id);
   }
 
   @Get(':id/pdf')
@@ -453,6 +477,7 @@ export class IntakesController {
     NotificationsModule,
     IntakeWorkspaceModule,
     PortalTabsModule,
+    IntakeAutomationsModule,
   ],
   controllers: [
     MyIntakesController,

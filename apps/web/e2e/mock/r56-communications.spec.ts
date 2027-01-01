@@ -103,9 +103,10 @@ test('Composer: send a test, an unknown field is flagged, a draft can use a temp
   await expect(page.getByTestId('template-list')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('button', { name: 'Send Test' }).first().click();
-  await page.getByRole('dialog').getByLabel('Send a test to').fill('owner@example.test');
+  // Communications Review 3 R01: it starts filled in with your own address, the only one allowed.
+  await expect(page.getByRole('dialog').getByLabel('Send a test to')).toHaveValue('owner@lvp.test');
   await page.getByRole('dialog').getByRole('button', { name: 'Send Test' }).click();
-  await expect(page.getByText('Test sent.')).toBeVisible();
+  await expect(page.getByText('Test sent to owner@lvp.test.')).toBeVisible();
 });
 
 test('Results: tabs, follow-up and duplicate make new drafts', async ({ page }) => {

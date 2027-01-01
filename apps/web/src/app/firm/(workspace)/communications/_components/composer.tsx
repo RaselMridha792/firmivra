@@ -7,6 +7,8 @@ import {
   TEMPLATE_ATTACHMENT_MAX_BYTES,
   type CommunicationDetail,
   type CommunicationRow,
+  smsCountText,
+  type MessageTemplateKind,
 } from '@firmivra/types';
 import {
   Button,
@@ -36,6 +38,7 @@ import { useEffect, useState, type MouseEvent } from 'react';
 import { useMe } from '../../../../../components/signed-in';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { zonedInputDateTime, zonedInputToIso } from '../../../../../lib/firm-zone';
 import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
@@ -80,12 +83,12 @@ interface Form {
   publishEndsAt: string;
   visibility: string;
 }
-const local = (iso: string | null) => {
-  if (!iso) return '';
-  const d = new Date(iso);
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
-};
+/**
+ * Communications follow-up R08: Show From and Show Until are the firm's wall clock, as the review
+ * shows them, whatever zone the browser is in.
+ */
+const local = (iso: string | null, zone: string) => (iso ? zonedInputDateTime(iso, zone) : '');
+const fromLocal = (value: string, zone: string) => (value ? zonedInputToIso(value, zone) : null);
 const formOf = (d: CommunicationDetail): Form => ({
   name: d.name,
   senderId: d.sender?.id ?? '',
@@ -93,8 +96,8 @@ const formOf = (d: CommunicationDetail): Form => ({
   subject: d.subject ?? '',
   previewText: d.previewText ?? '',
   body: d.body,
-  publishStartsAt: local(d.publishStartsAt),
-  publishEndsAt: local(d.publishEndsAt),
+  publishStartsAt: local(d.publishStartsAt, d.timezone),
+  publishEndsAt: local(d.publishEndsAt, d.timezone),
   visibility: d.visibility ?? '',
 });
 
@@ -151,6 +154,7 @@ const NEW_ID = 'new';
 function blankDetail(
   channel: CommunicationRow['channel'],
   me: { id: string; name: string },
+  timezone: string,
 ): CommunicationDetail {
   const now = new Date().toISOString();
   return {
@@ -183,7 +187,7 @@ function blankDetail(
     mergeFields: { used: [], unknown: [] },
     sms: channel === 'SMS' ? { characters: 0, parts: 0 } : null,
     audience: null,
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone,
     visibility: null,
     startedAt: null,
     cancelledAt: null,
@@ -203,8 +207,27 @@ function blankDetail(
  * Review & Send makes the draft first; leaving before then keeps nothing.
  */
 export function NewComposer({ channel }: { channel: CommunicationRow['channel'] }) {
+  // R08 follow-up: a new one is in the firm's time zone from the start, as a saved one is (the
+  // device's only when the firm's cannot be read).
+  const availability = useApiQuery(['availability'], () => api.availability.get());
+  if (availability.isPending) return <p className="text-sm text-muted">Loading…</p>;
+  return (
+    <NewComposerForm
+      channel={channel}
+      timezone={availability.data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone}
+    />
+  );
+}
+
+function NewComposerForm({
+  channel,
+  timezone,
+}: {
+  channel: CommunicationRow['channel'];
+  timezone: string;
+}) {
   const { me } = useMe();
-  const [initial] = useState(() => blankDetail(channel, me.user));
+  const [initial] = useState(() => blankDetail(channel, me.user, timezone));
   return <ComposerForm initial={initial} />;
 }
 
@@ -267,7 +290,10 @@ function ComposerForm({
   >(() => (chooseRecipients && initial.editable ? 'recipients' : undefined));
   const [mode, setMode] = useState<'NOW' | 'LATER'>(() => (initial.scheduledFor ? 'LATER' : 'NOW'));
   const [when, setWhen] = useState(
-    () => local(initial.scheduledFor) || local(new Date(Date.now() + 86_400_000).toISOString()),
+    // R08 follow-up: the schedule is the firm's wall clock too, as its Time Zone field says.
+    () =>
+      local(initial.scheduledFor, initial.timezone) ||
+      local(new Date(Date.now() + 86_400_000).toISOString(), initial.timezone),
   );
   const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [pendingChannel, setPendingChannel] = useState<CommunicationRow['channel']>();
@@ -283,6 +309,14 @@ function ComposerForm({
   const set = (p: Partial<Form>) => {
     setForm((f) => ({ ...f, ...p }));
     setFieldErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !(k in p))));
+    setSaveError(undefined);
+  };
+  const updateWhen = (value: string) => {
+    setWhen(value);
+    setFieldErrors((e) => {
+      const { when: _when, ...rest } = e;
+      return rest;
+    });
     setSaveError(undefined);
   };
   const senders = useApiQuery([...COMM_KEY, 'senders'], () => api.communications.senders());
@@ -314,6 +348,23 @@ function ComposerForm({
     form.publishEndsAt &&
     form.publishEndsAt <= form.publishStartsAt
       ? FIELD_ERRORS.publishEndsAt
+      : undefined;
+  const publishTimeErrors: Record<string, string> = {};
+  if (
+    channel === 'ANNOUNCEMENT' &&
+    form.publishStartsAt &&
+    !zonedInputToIso(form.publishStartsAt, d.timezone)
+  )
+    publishTimeErrors.publishStartsAt = FIELD_ERRORS.publishStartsAt!;
+  if (
+    channel === 'ANNOUNCEMENT' &&
+    form.publishEndsAt &&
+    !zonedInputToIso(form.publishEndsAt, d.timezone)
+  )
+    publishTimeErrors.publishEndsAt = FIELD_ERRORS.publishStartsAt!;
+  const scheduleProblem =
+    mode === 'LATER' && channel !== 'ANNOUNCEMENT' && !fromLocal(when, d.timezone)
+      ? FIELD_ERRORS.publishStartsAt
       : undefined;
 
   // CM-F06: the shared Back bar (SH1, a composer opened with ?from=) asks first too, and closing or
@@ -351,6 +402,13 @@ function ComposerForm({
    * names it, so a reload opens it.
    */
   const save = async (quiet = false): Promise<CommunicationDetail | undefined> => {
+    if (Object.keys(publishTimeErrors).length > 0) {
+      setFieldErrors(publishTimeErrors);
+      const text = Object.values(publishTimeErrors)[0]!;
+      setSaveError(text);
+      notice(text, 'error');
+      return undefined;
+    }
     if (!dirty && !isNew) return d;
     if (windowProblem) {
       setFieldErrors({ publishEndsAt: windowProblem });
@@ -387,17 +445,16 @@ function ComposerForm({
     const base = formOf(current);
     const patch: Record<string, unknown> = {};
     if (form.name !== base.name) patch.name = form.name.trim() || 'Untitled communication';
-    if (form.senderId !== base.senderId) patch.senderId = form.senderId || null;
+    // R01: a new draft keeps the sender the API gave it; From has no "none" to choose.
+    if (form.senderId && form.senderId !== base.senderId) patch.senderId = form.senderId;
     if (form.replyTo !== base.replyTo) patch.replyTo = form.replyTo.trim() || null;
     if (form.subject !== base.subject) patch.subject = form.subject.trim() || null;
     if (form.previewText !== base.previewText) patch.previewText = form.previewText.trim() || null;
     if (form.body !== base.body) patch.body = form.body;
     if (form.publishStartsAt !== base.publishStartsAt)
-      patch.publishStartsAt = form.publishStartsAt
-        ? new Date(form.publishStartsAt).toISOString()
-        : null;
+      patch.publishStartsAt = fromLocal(form.publishStartsAt, current.timezone);
     if (form.publishEndsAt !== base.publishEndsAt)
-      patch.publishEndsAt = form.publishEndsAt ? new Date(form.publishEndsAt).toISOString() : null;
+      patch.publishEndsAt = fromLocal(form.publishEndsAt, current.timezone);
     if (form.visibility !== base.visibility) patch.visibility = form.visibility || null;
     setSaving(true);
     try {
@@ -477,17 +534,25 @@ function ComposerForm({
       type="button"
       disabled={readOnly || saving || !d.canSend}
       className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-5 text-sm font-semibold text-on-action hover:opacity-90 disabled:opacity-50"
-      onClick={() =>
+      onClick={() => {
+        if (scheduleProblem) {
+          setFieldErrors((errors) => ({ ...errors, when: scheduleProblem }));
+          setSaveError(scheduleProblem);
+          notice(scheduleProblem, 'error');
+          return;
+        }
         void save(true).then((s) => {
           if (s) setDialog('review');
-        })
-      }
+        });
+      }}
     >
       Review &amp; {mode === 'LATER' && channel !== 'ANNOUNCEMENT' ? 'Schedule' : 'Send'}
     </button>
   );
   const typeLabel = { EMAIL: 'Email', SMS: 'Text Message (SMS)', ANNOUNCEMENT: 'Announcement' };
   const chips = d.audience?.chips.filter((c) => !c.kind.startsWith('EXCLUDE')) ?? [];
+  // C20: Add all eligible can name thousands one by one; the field shows the first few.
+  const CHIPS_SHOWN = 10;
   // CM-F07: only a confirmed save moves the time; a refused one says why.
   const saveState = saving
     ? 'Saving…'
@@ -507,7 +572,7 @@ function ComposerForm({
         {chips.length === 0 ? (
           <span className="px-1 text-sm text-muted">No recipients chosen yet</span>
         ) : null}
-        {chips.map((c) => (
+        {chips.slice(0, CHIPS_SHOWN).map((c) => (
           <span
             key={`${c.kind}${c.id}`}
             className="inline-flex items-center rounded-pill bg-info-soft px-3 py-1 text-xs font-medium text-info"
@@ -516,6 +581,11 @@ function ComposerForm({
             {c.count !== null && c.kind === 'SEGMENT' ? ` (${c.count})` : ''}
           </span>
         ))}
+        {chips.length > CHIPS_SHOWN ? (
+          <span className="px-1 text-xs font-medium text-muted" data-testid="more-recipients">
+            and {chips.length - CHIPS_SHOWN} more
+          </span>
+        ) : null}
         <button
           type="button"
           disabled={readOnly}
@@ -663,7 +733,14 @@ function ComposerForm({
                 onChange={(e) => set({ senderId: e.target.value })}
                 options={
                   mine.length
-                    ? mine.map((s) => ({ value: s.id, label: s.label }))
+                    ? [
+                        // R01: a saved draft with no sender says so instead of showing the first
+                        // one (a new one gets the firm's sender when it is first saved).
+                        ...(form.senderId || isNew
+                          ? []
+                          : [{ value: '', label: 'Choose a sender' }]),
+                        ...mine.map((s) => ({ value: s.id, label: s.label })),
+                      ]
                     : [{ value: '', label: 'No sender connected' }]
                 }
               />
@@ -714,9 +791,9 @@ function ComposerForm({
                 disabled={readOnly}
                 onChange={(e) => set({ body: e.target.value })}
               />
+              {/* Templates Review Two R02: parts as carriers count them, shared with the API. */}
               <p className="mt-1 text-xs text-muted" data-testid="sms-count">
-                {form.body.length} characters · {Math.max(1, Math.ceil(form.body.length / 160))}{' '}
-                text part(s). Plain text only.
+                {smsCountText(form.body)}. Plain text only.
               </p>
             </div>
           ) : (
@@ -806,7 +883,7 @@ function ComposerForm({
                 type="datetime-local"
                 value={form.publishStartsAt}
                 disabled={readOnly}
-                error={fieldErrors.publishStartsAt}
+                error={fieldErrors.publishStartsAt ?? publishTimeErrors.publishStartsAt}
                 onChange={(e) => set({ publishStartsAt: e.target.value })}
               />
               <Input
@@ -814,9 +891,18 @@ function ComposerForm({
                 type="datetime-local"
                 value={form.publishEndsAt}
                 disabled={readOnly}
-                error={fieldErrors.publishEndsAt ?? windowProblem}
+                error={
+                  fieldErrors.publishEndsAt ?? publishTimeErrors.publishEndsAt ?? windowProblem
+                }
                 onChange={(e) => set({ publishEndsAt: e.target.value })}
               />
+              <p
+                className="text-xs text-muted sm:col-span-4 sm:row-start-2"
+                data-testid="announcement-zone"
+              >
+                Show From and Show Until are in the firm&apos;s time zone,{' '}
+                {d.timezone.replace(/_/g, ' ')}.
+              </p>
               <Select
                 label="Where"
                 value={form.visibility}
@@ -883,6 +969,14 @@ function ComposerForm({
                       className="flex items-center justify-between gap-2 border-t border-divider py-1.5 text-sm first:border-t-0"
                     >
                       <span className="min-w-0 truncate text-heading">{a.fileName}</span>
+                      {/* The scan gap: nothing goes out until every file is checked clean. */}
+                      {a.scanStatus === 'INFECTED' || a.scanStatus === 'FAILED' ? (
+                        <span className="shrink-0 text-xs font-semibold text-danger">
+                          Blocked by the virus check: remove it
+                        </span>
+                      ) : a.scanStatus && a.scanStatus !== 'CLEAN' ? (
+                        <span className="shrink-0 text-xs text-muted">Checking for viruses…</span>
+                      ) : null}
                       <button
                         type="button"
                         aria-label={`Remove ${a.fileName}`}
@@ -946,14 +1040,18 @@ function ComposerForm({
                     type="date"
                     value={when.slice(0, 10)}
                     disabled={readOnly}
-                    onChange={(e) => setWhen(`${e.target.value}T${when.slice(11, 16) || '09:00'}`)}
+                    error={fieldErrors.when}
+                    onChange={(e) =>
+                      updateWhen(`${e.target.value}T${when.slice(11, 16) || '09:00'}`)
+                    }
                   />
                   <Input
                     label="Time"
                     type="time"
                     value={when.slice(11, 16)}
                     disabled={readOnly}
-                    onChange={(e) => setWhen(`${when.slice(0, 10)}T${e.target.value}`)}
+                    error={fieldErrors.when}
+                    onChange={(e) => updateWhen(`${when.slice(0, 10)}T${e.target.value}`)}
                   />
                 </div>
               ) : null}
@@ -1134,7 +1232,7 @@ function ComposerForm({
         <ReviewDialog
           detail={d}
           scheduledFor={
-            mode === 'LATER' && channel !== 'ANNOUNCEMENT' ? new Date(when).toISOString() : null
+            mode === 'LATER' && channel !== 'ANNOUNCEMENT' ? fromLocal(when, d.timezone) : null
           }
           onClose={() => setDialog(undefined)}
           onDone={(cid) => {
@@ -1237,6 +1335,24 @@ function ComposerForm({
   );
 }
 
+/**
+ * Communications Review 3 R01: why a test did not go, with the next step: another address than
+ * your own, no connected sender, or what the provider said.
+ */
+function testSendProblem(e: unknown, sms: boolean): string {
+  if (!(e instanceof ApiRequestError)) return errorMessage(e, COMM_ERRORS);
+  if (e.code === 'TEST_SEND_REFUSED')
+    return sms
+      ? // Follow-up of the lead's Dec 16 review: "add your number first" is said once.
+        /profile/i.test(e.message)
+        ? `${e.message}.`
+        : `${e.message}. Use the mobile number on your profile.`
+      : `${e.message}. Use your own sign-in address; to see it as a client would, use Preview.`;
+  // R01: the API says which next step (no sender chosen, sender not connected, provider refused).
+  if (e.code === 'PROVIDER_ERROR' || e.code === 'CHANNEL_UNAVAILABLE') return e.message;
+  return errorMessage(e, COMM_ERRORS);
+}
+
 function TestDialog({
   detail,
   onClose,
@@ -1246,9 +1362,14 @@ function TestDialog({
   onClose: () => void;
   onNotice: (t: string, tone: 'success' | 'error') => void;
 }) {
-  const [value, setValue] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { me } = useMe();
   const sms = detail.channel === 'SMS';
+  // Communications Review 3 R01: a test goes only to your own address or number, so it starts
+  // filled in with it.
+  const own = sms ? '' : me.user.email;
+  const [value, setValue] = useState(own);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
   return (
     <Modal
       open
@@ -1269,10 +1390,10 @@ function TestDialog({
                   detail.id,
                   sms ? { toPhone: value.trim() } : { toEmail: value.trim() },
                 );
-                onNotice('Test sent.', 'success');
+                onNotice(`Test sent to ${value.trim()}.`, 'success');
                 onClose();
               } catch (e) {
-                onNotice(errorMessage(e, COMM_ERRORS), 'error');
+                setProblem(testSendProblem(e, sms));
                 setBusy(false);
               }
             }}
@@ -1282,12 +1403,27 @@ function TestDialog({
         </>
       }
     >
-      <Input
-        label={sms ? 'Send a test to (+15551234567)' : 'Send a test to'}
-        type={sms ? 'text' : 'email'}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-      />
+      <div className="flex flex-col gap-2" data-testid="test-dialog">
+        <Input
+          label={sms ? 'Send a test to (+15551234567)' : 'Send a test to'}
+          type={sms ? 'text' : 'email'}
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setProblem(undefined);
+          }}
+        />
+        <p className="text-sm text-muted">
+          {sms
+            ? 'A test goes only to the mobile number on your own profile.'
+            : 'A test goes only to your own sign-in address, so a client never gets one.'}
+        </p>
+        {problem ? (
+          <p role="alert" className="text-sm text-danger" data-testid="test-problem">
+            {problem}
+          </p>
+        ) : null}
+      </div>
     </Modal>
   );
 }
@@ -1303,18 +1439,32 @@ function TemplateDialog({
   onUsed: (d: CommunicationDetail) => void;
   onNotice: (t: string, tone: 'success' | 'error') => void;
 }) {
-  const kinds: string[] =
+  const kinds: MessageTemplateKind[] =
     detail.channel === 'SMS'
       ? ['SMS']
       : detail.channel === 'ANNOUNCEMENT'
         ? ['ANNOUNCEMENT']
         : ['EMAIL', 'CAMPAIGN'];
-  const list = useApiQuery([...COMM_KEY, 'composer-templates', detail.channel], () =>
-    api.templates.list({ tab: 'all', page: 1, pageSize: 50 }),
+  // Templates Review Two P03: the server filters each kind (active only), not the first 50 of
+  // every kind filtered here, so no template of the channel is left out.
+  const list = useApiQuery([...COMM_KEY, 'composer-templates', detail.channel], async () =>
+    (
+      await Promise.all(
+        kinds.map((kind) =>
+          api.templates.list({
+            tab: 'all',
+            kind,
+            status: 'ACTIVE',
+            sort: 'name',
+            direction: 'asc',
+            page: 1,
+            pageSize: 100,
+          }),
+        ),
+      )
+    ).flatMap((page) => page.items),
   );
-  const items = (list.data?.items ?? []).filter(
-    (t) => kinds.includes(t.kind) && t.status === 'ACTIVE',
-  );
+  const items = list.data ?? [];
   return (
     <Modal
       open

@@ -125,6 +125,7 @@ export function SendIntakeScreen({
   initialLeadId = '',
   initialClientId = '',
   initialEngagementId = '',
+  initialTaxReturnId = '',
 }: {
   initialFormId: string;
   /** Leads R2 3: opened from this lead's profile; it is the recipient, and Back returns to it. */
@@ -136,6 +137,11 @@ export function SendIntakeScreen({
    * engagement when the form is for the same service; otherwise the API picks the open one.
    */
   initialEngagementId?: string;
+  /**
+   * Review 3 Missing 05: the tax return Send an Intake Form was opened from. The form is linked to
+   * it while that return's client is the recipient.
+   */
+  initialTaxReturnId?: string;
 }) {
   const { me } = useMe();
   const { firm } = useFirm();
@@ -261,6 +267,9 @@ export function SendIntakeScreen({
     const body = {
       ...sendBody(choices, recipient, key, timeZone),
       ...(boundEngagement ? { engagementId: boundEngagement.id } : {}),
+      ...(initialTaxReturnId && recipient.kind === 'CLIENT' && recipient.id === initialClientId
+        ? { taxReturnId: initialTaxReturnId }
+        : {}),
     };
     const parsed = SendIntakeFormRequest.safeParse(body);
     if (!parsed.success) {

@@ -10,6 +10,7 @@ import {
   CloudUpload,
   CreditCard,
   FileText,
+  Megaphone,
   MessageSquareText,
   NotebookPen,
   ShieldCheck,
@@ -18,10 +19,9 @@ import {
 import Link from 'next/link';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
-
-// The date over the time, at the row's right (Intake form tab.png).
-const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
+import { usePortalTimezone } from '../../appointments/_components/shared';
+import { usePortal } from '../../../layout';
+import { activityWhen } from './activity-time';
 
 type ActivityGlyph =
   | 'file'
@@ -34,7 +34,8 @@ type ActivityGlyph =
   | 'invoice'
   | 'service'
   | 'person'
-  | 'account';
+  | 'account'
+  | 'announcement';
 
 /**
  * Each event's icon and colour. Intake form tab.png and Messages and notes.png colour four of them
@@ -64,20 +65,38 @@ function activityIcon(item: NotificationItem): { glyph: ActivityGlyph; color: st
       return { glyph: 'invoice', color: 'text-success' };
     case 'tax_return':
       return { glyph: 'return', color: portalIconTones.orange };
-    // 'automation_run', 'project_deadline', 'task' and 'task_series' are staff-only (an
-    // automation's notice, a member's deadline, a task reminder, a series that failed): never in
-    // the portal.
+    // 'automation_run', 'project_deadline', 'task', 'task_series', 'tax_plan' and 'advisory_plan' are
+    // staff-only (an automation's notice, a member's deadline, a task reminder, a series that
+    // failed, a client's request or approval of a plan): never in the portal.
     case 'engagement':
     case 'automation_run':
     case 'project_deadline':
     case 'task':
     case 'task_series':
+    case 'tax_plan':
+    case 'advisory_plan':
       return { glyph: 'service', color: 'text-firm-text' };
+    // A completed signature request is the firm's: never in the portal. So is a firm's integration
+    // request (Integrations Review 3, R07); a scheduled report is the firm's too.
+    case 'esign_request':
+    case 'integration_request':
+    case 'report_run':
+      return { glyph: 'service', color: 'text-firm-text' };
+    // Compliance Review 3: a deadline's reminder from the firm.
+    case 'compliance_deadline':
+      return { glyph: 'service', color: 'text-firm-text' };
+    // 'bookkeeping_client' (BK-CP3: a client's answer to its terms) is the firm's: never here.
+    // R15: a client record (a client turned off their portal) is the firm's: never here.
+    case 'client':
     case 'client_account':
     case 'membership':
+    case 'bookkeeping_client':
       return { glyph: 'person', color: 'text-purple' };
     case 'user':
       return { glyph: 'account', color: 'text-firm-text' };
+    // CP-3d: the firm posted an announcement.
+    case 'announcement':
+      return { glyph: 'announcement', color: 'text-firm-text' };
   }
 }
 
@@ -107,6 +126,8 @@ function ActivityIcon({ item }: { item: NotificationItem }) {
       return <UserRound aria-hidden className={className} />;
     case 'account':
       return <ShieldCheck aria-hidden className={className} />;
+    case 'announcement':
+      return <Megaphone aria-hidden className={className} />;
   }
 }
 
@@ -125,6 +146,9 @@ export function RecentActivity({
     api.myNotifications(slug).list({ limit: 5 }),
   );
   const items = recent.data?.items ?? [];
+  // R16: the date over the time, at the row's right (Intake form tab.png), in the client's zone.
+  const portal = usePortal();
+  const { clientTimezone } = usePortalTimezone(slug, portal.timezone || undefined);
   return (
     <Card>
       <div className="mb-2 flex items-baseline gap-2">
@@ -141,6 +165,7 @@ export function RecentActivity({
       ) : (
         <ul aria-label="Recent activity" className="divide-y divide-border">
           {items.map((item) => {
+            const when = activityWhen(item.createdAt, clientTimezone);
             return (
               <li key={item.id}>
                 <Link
@@ -156,8 +181,8 @@ export function RecentActivity({
                     <span className="block truncate text-xs text-text">{item.body}</span>
                   </span>
                   <span className="shrink-0 text-right text-xs leading-tight text-text">
-                    <span className="block">{day.format(new Date(item.createdAt))}</span>
-                    <span className="block">{time.format(new Date(item.createdAt))}</span>
+                    <span className="block">{when.day}</span>
+                    <span className="block">{when.time}</span>
                   </span>
                 </Link>
               </li>

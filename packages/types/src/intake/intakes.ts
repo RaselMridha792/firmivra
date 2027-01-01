@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IntakeStatus, ScanStatus } from '../db-enums.js';
+import { IntakeStatus, ScanStatus, SignatureMethod } from '../db-enums.js';
 import { type ApiRequest, parseInput } from '../client.js';
 import { CalendarDate, ClientId } from '../clients/schemas.js';
 import { text } from '../clients/text.js';
@@ -48,6 +48,21 @@ export const IntakeSummary = z.object({
   correctionRequestedAt: DateTime.nullable(),
   /** When the last submitted version was sent, if any. */
   submittedAt: DateTime.nullable(),
+  /**
+   * Tax Returns Review 3 Missing 05: the client's tax return this intake is for, linked when it
+   * was sent from the return or at its first submission (the engagement's annual return, else the
+   * one of its tax year, when there is exactly one). Null: not linked.
+   */
+  taxReturn: z
+    .object({ id: z.uuid(), taxYear: z.number().int(), formType: z.string().nullable() })
+    .nullable()
+    .default(null),
+  /**
+   * When the first submission reached that return (its "intake received" step: the return's
+   * history and the client's notice). Set once: a draft save never sets it, a later version never
+   * sets it again.
+   */
+  returnReceivedAt: DateTime.nullable().default(null),
   createdAt: DateTime,
   updatedAt: DateTime,
 });
@@ -55,6 +70,11 @@ export type IntakeSummary = z.infer<typeof IntakeSummary>;
 
 /** One intake with its form and answers, as the firm reviews it (a full SSN or EIN fails to parse). */
 export const IntakeView = IntakeSummary.extend({
+  /**
+   * Intake Review 2 18d: null for a form sent to a lead, which has no engagement yet (`service`
+   * is then the form's service).
+   */
+  engagement: IntakeSummary.shape.engagement.nullable(),
   definition: IntakeFormDefinition,
   answers: IntakeAnswers,
   /** The steps saved at least once in this version: the stepper's ticks. */
@@ -62,6 +82,22 @@ export const IntakeView = IntakeSummary.extend({
   /** False while the client can change the answers (SENT, IN_PROGRESS, NEEDS_CORRECTION). */
   locked: z.boolean(),
   uploads: z.array(IntakeFile),
+  /**
+   * Intake guide A SH-04.1: how the latest submitted version was signed; null before that and when
+   * nothing was signed. `imagePng` is the drawing (PNG, base64) of a DRAWN signature.
+   */
+  signature: z
+    .object({
+      printedName: z.string(),
+      typedSignature: z.string(),
+      method: SignatureMethod,
+      title: z.string().nullable(),
+      signedAt: DateTime,
+      agreements: z.array(z.object({ title: z.string(), version: z.number().int() })),
+      imagePng: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
 }).superRefine(refuseFullNumbers);
 export type IntakeView = z.infer<typeof IntakeView>;
 

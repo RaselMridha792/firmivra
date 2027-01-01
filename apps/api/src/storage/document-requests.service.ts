@@ -17,6 +17,9 @@ import {
   forbidden,
   holdEngagement,
   isOpen,
+  LIVE_DOCUMENT,
+  documentSelect,
+  toMyDocument,
   lockClient,
   lockReachableClient,
   lockRequest,
@@ -307,8 +310,10 @@ export class DocumentRequestsService {
   // ---------- Portal ----------
 
   /**
-   * The client's requests, open ones first, then the newest; cancelled ones left out. An
-   * AUTHORIZED login sees only the open ones.
+   * The client's requests, open ones first, then the newest. An AUTHORIZED login sees only the
+   * open ones. Client Portal Review 3 R01 (the lead's Dec 16 review): a cancelled standalone
+   * request is listed too, so View Items' "Canceled or expired" can show it. A packet item the
+   * firm removed is cancelled as well, and is never listed (as in the client's packet).
    */
   async mine(caller: PortalCaller): Promise<MyDocumentRequest[]> {
     const { items, clientId } = await this.inFirm(caller.businessId, async (tx) => {
@@ -324,13 +329,46 @@ export class DocumentRequestsService {
       });
       const closed = login.household
         ? await tx.documentRequest.findMany({
-            where: { ...where, status: { notIn: [...OPEN_REQUEST, 'CANCELLED'] } },
+            where: {
+              ...where,
+              status: { notIn: [...OPEN_REQUEST] },
+              NOT: { status: 'CANCELLED', packetId: { not: null } },
+            },
             orderBy: [...order],
             take: MAX_REQUESTS - open.length,
             select: myRequestSelect,
           })
         : [];
-      return { items: [...open, ...closed].map(toMyRequest), clientId: login.clientId };
+      // R07: each request's own files, newest first (every replacement kept), for View.
+      const rows = [...open, ...closed];
+      const files = login.household
+        ? await tx.document.findMany({
+            where: {
+              businessId: caller.businessId,
+              clientId: login.clientId,
+              requestId: { in: rows.map((r) => r.id) },
+              direction: 'CLIENT_TO_FIRM',
+              ...LIVE_DOCUMENT,
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 500,
+            select: documentSelect,
+          })
+        : [];
+      const people = await peopleOf(
+        tx,
+        files.map((f) => f.uploadedByUserId),
+      );
+      return {
+        items: rows.map((r) => ({
+          ...toMyRequest(r),
+          files: files
+            .filter((f) => f.requestId === r.id)
+            .slice(0, 20)
+            .map((f) => toMyDocument(f, people)),
+        })),
+        clientId: login.clientId,
+      };
     });
     if (clientId) {
       await this.audit.log(

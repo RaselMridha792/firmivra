@@ -276,7 +276,11 @@ export interface ReadinessInput {
   clientId: string | null;
   engagementId: string | null;
   recipients: RuleRecipient[];
-  fields: Pick<EsignField, 'id' | 'recipientId' | 'type' | 'required' | 'mergeKey'>[];
+  fields: (Pick<EsignField, 'id' | 'recipientId' | 'type' | 'required' | 'mergeKey'> &
+    Partial<Pick<EsignField, 'pageIndex' | 'x' | 'y' | 'w' | 'h'>>)[];
+  /** FS-N07: each page of the packet in order, with its displayed width and height. Optional
+   * for callers that only check recipients; without it geometry problems are skipped. */
+  pages?: { width: number; height: number }[];
   /** EsignMergeValues.missing for this request's fields. */
   missingMergeKeys: EsignField['mergeKey'][];
   expiryDays: number;

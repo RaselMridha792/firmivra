@@ -11,10 +11,17 @@ import { AuditService } from '../audit/audit.service.js';
 import { InvitesService } from '../auth/invites.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE, OUTSIDE_CALL_LIMITS } from '../database/database.module.js';
+import { firmLock, settingLocked } from '../settings/setting-precedence.js';
 import { notFound, toDay } from '../workspaces/common.js';
 import type { CreateStaffBody, UpdateStaffBody } from './staff-input.js';
 import { writeMemberGrid } from './staff-permissions.service.js';
+import {
+  type DraftFileMove,
+  draftFilesToMove,
+  StaffDraftFilesService,
+} from './staff-draft-files.service.js';
 import { StaffReadService } from './staff-read.service.js';
+import { namesOf } from './staff-names.js';
 import { type NewAccountSecurity, newAccountSecurity } from './staff-security-defaults.service.js';
 import {
   assertActsOn,
@@ -58,12 +65,32 @@ const PROFILE_KEYS = [
   'acceptsNewClients',
 ] as const;
 
+/**
+ * SA-SYS-F8: while the firm locks the staff time zone (Settings, firm setting policies), a
+ * member's own zone can only be the locked one or cleared (the firm's then applies): any other
+ * zone is 409 SETTING_LOCKED, before anything is saved or an invite goes out.
+ */
+async function assertTimeZoneOpen(
+  tx: TxClient,
+  businessId: string,
+  details: Details | undefined,
+): Promise<void> {
+  const zone = details?.timeZone;
+  if (zone === undefined || zone === null) return;
+  const lock = await firmLock(tx, businessId, 'staff.time_zone');
+  if (lock && lock.value !== zone) throw settingLocked(lock.reason);
+}
+
 /** The staff_profiles columns a request sets (undefined: unchanged; null: cleared). */
 function profileData(
   account: Partial<Account> | undefined,
   details: Details | undefined,
 ): Prisma.StaffProfileUncheckedUpdateInput {
   const data: Prisma.StaffProfileUncheckedUpdateInput = {};
+  // SM20 (Staff Management Review 2): the first and last name as typed, kept apart (users.name
+  // holds them joined), so a compound first name survives import and edit.
+  if (account?.firstName !== undefined) data.firstName = account.firstName.trim() || null;
+  if (account?.lastName !== undefined) data.lastName = account.lastName.trim() || null;
   if (account?.serviceAreas !== undefined) data.serviceAreas = account.serviceAreas;
   if (account?.accessLevel !== undefined) data.accessLevel = account.accessLevel;
   if (account?.accessStartsOn !== undefined)
@@ -75,6 +102,27 @@ function profileData(
       DATE_KEYS.has(key) && typeof value === 'string' ? toDay(value) : value;
   }
   return data;
+}
+
+/**
+ * Staff Review 3 R06: the Workload Limit switch as the screen sent it. On needs a maximum (sent
+ * now, or the saved one), which is the database's rule too; left out, the switch stays as it is,
+ * except that removing the maximum turns it off. Undefined: nothing to change.
+ */
+export function workloadSwitch(
+  details: { maxWorkload?: number | null; workloadLimitEnabled?: boolean } | undefined,
+  saved: { maxWorkload: number | null; workloadLimitEnabled: boolean } | null,
+): boolean | undefined {
+  const max =
+    details?.maxWorkload !== undefined ? details.maxWorkload : (saved?.maxWorkload ?? null);
+  const asked = details?.workloadLimitEnabled;
+  if (asked === true && max === null)
+    throw invalid(
+      'details.workloadLimitEnabled',
+      'Enter the maximum active clients before turning the workload limit on',
+    );
+  if (asked !== undefined) return asked;
+  return max === null && saved?.workloadLimitEnabled ? false : undefined;
 }
 
 /** R2 NEW2 (Dashboard Review 2): only the firm's Owner sets or changes a member's phone. */
@@ -89,6 +137,17 @@ const keysOf = (group: string, value: object | undefined) =>
     : [];
 
 /**
+ * Staff Review 3 R08: the optional dates a save removed (sent as null), by name, so the audit row
+ * tells a date taken away from a date changed.
+ */
+const clearedDates = (details: Details | undefined) =>
+  details
+    ? [...DATE_KEYS]
+        .filter((k) => (details as Record<string, unknown>)[k] === null)
+        .map((k) => `details.${k}`)
+    : [];
+
+/**
  * Create Staff (Submit & Send Invitation) and Edit Staff (Save Changes), R55. The person is
  * invited through R2's InvitesService; the rest of the four steps is written in the same
  * request. Audit rows carry ids and field names only, never a name, email or pay value.
@@ -100,6 +159,7 @@ export class StaffWriteService {
     private readonly audit: AuditService,
     private readonly invites: InvitesService,
     private readonly read: StaffReadService,
+    private readonly draftFiles: StaffDraftFilesService,
   ) {}
 
   /**
@@ -115,7 +175,12 @@ export class StaffWriteService {
   ): Promise<CreateStaffResponse> {
     const { businessId } = actor;
     const a = body.account;
-    let made: { id: string; invitation: InvitationOutcome };
+    // SM17: the draft's files, read before the draft goes, move after the commit.
+    let made: {
+      id: string;
+      invitation: InvitationOutcome;
+      moving?: { by: string; files: DraftFileMove[] };
+    };
     try {
       made = await this.database.withScope(
         { kind: 'business', businessId, actorUserId: actor.userId },
@@ -135,9 +200,11 @@ export class StaffWriteService {
             departmentIds: a.departmentIds,
             details: body.details,
           });
+          await assertTimeZoneOpen(tx, businessId, body.details);
           if (body.draftId) {
+            // SM17: only the creator's own draft.
             const draft = await tx.staffDraft.findFirst({
-              where: { businessId, id: body.draftId },
+              where: { businessId, id: body.draftId, createdById: by },
               select: { id: true },
             });
             if (!draft) throw notFound();
@@ -150,6 +217,7 @@ export class StaffWriteService {
             acknowledged: true,
             updatedById: by,
             fresh: true,
+            grantedBy: actor,
           };
           // Checked before the invite commits: a refused grid leaves no member behind.
           if (body.permissions?.length)
@@ -187,6 +255,8 @@ export class StaffWriteService {
             skipDuplicates: true,
           });
           const profile = profileData(a, body.details);
+          const limitOn = workloadSwitch(body.details, null);
+          if (limitOn !== undefined) profile.workloadLimitEnabled = limitOn;
           await tx.staffProfile.upsert({
             where: { businessId_membershipId: { businessId, membershipId: id } },
             create: {
@@ -212,8 +282,11 @@ export class StaffWriteService {
           if (body.permissions?.length)
             // Create Staff's step 2 is the Owner or Admin choosing the grid: no second confirm.
             grid = await writeMemberGrid(tx, { ...gridInput, membershipId: id });
+          const files = body.draftId ? await draftFilesToMove(tx, businessId, body.draftId) : [];
           if (body.draftId)
-            await tx.staffDraft.deleteMany({ where: { businessId, id: body.draftId } });
+            await tx.staffDraft.deleteMany({
+              where: { businessId, id: body.draftId, createdById: by },
+            });
           await this.audit.logIn(
             tx,
             'staff.created',
@@ -232,11 +305,12 @@ export class StaffWriteService {
               permissionCells: grid.changedCells,
               escalated: grid.escalated,
               draftId: body.draftId ?? null,
+              draftFiles: files.length,
               invitation,
             },
             { businessId },
           );
-          return { id, invitation };
+          return { id, invitation, moving: { by, files } };
         },
         // The invite calls Cognito and the email sender inside this transaction's time.
         OUTSIDE_CALL_LIMITS,
@@ -244,6 +318,8 @@ export class StaffWriteService {
     } catch (e) {
       throw mapStaffDbError(e);
     }
+    if (made.moving?.files.length)
+      await this.draftFiles.moveToMember(actor, made.id, made.moving.by, made.moving.files);
     return {
       staff: await this.read.get(tenant, actor.userId, made.id),
       invitation: made.invitation,
@@ -337,6 +413,23 @@ export class StaffWriteService {
       if (!boss) throw notFound();
       if (boss.status !== 'ACTIVE')
         throw invalid('details.supervisorId', 'Choose an active member as supervisor');
+      // SM25 (Staff Management Review 2): never a loop of reporting lines. Up the supervisor's own
+      // chain, this member must not appear (a reports to b, b to a).
+      if (membershipId) {
+        let up: string | null = d.supervisorId;
+        for (let hops = 0; up && hops < 100; hops += 1) {
+          const next: { supervisorId: string | null } | null = await tx.staffProfile.findFirst({
+            where: { businessId, membershipId: up },
+            select: { supervisorId: true },
+          });
+          up = next?.supervisorId ?? null;
+          if (up === membershipId)
+            throw invalid(
+              'details.supervisorId',
+              'This member already supervises that person, directly or through others',
+            );
+        }
+      }
     }
     if (d.employeeId) {
       const taken = await tx.staffProfile.findFirst({
@@ -479,10 +572,15 @@ export class StaffWriteService {
             where: { id: target.userId },
             select: { name: true, email: true },
           });
-          const [first = '', ...rest] = (user?.name ?? '').trim().split(/\s+/);
-          if (a.firstName !== undefined && a.firstName !== first)
+          // SM20: the names as kept (or, before they were kept apart, as users.name splits).
+          const kept = await tx.staffProfile.findUnique({
+            where: { businessId_membershipId: { businessId, membershipId: id } },
+            select: { firstName: true, lastName: true },
+          });
+          const { firstName: first, lastName: last } = namesOf(user?.name ?? '', kept);
+          if (a.firstName !== undefined && a.firstName.trim() !== first)
             throw invalid('account.firstName', 'Only the person can change their name');
-          if (a.lastName !== undefined && a.lastName !== rest.join(' '))
+          if (a.lastName !== undefined && a.lastName.trim() !== last)
             throw invalid('account.lastName', 'Only the person can change their name');
           if (a.email !== undefined && a.email.toLowerCase() !== user?.email.toLowerCase())
             throw invalid(
@@ -537,11 +635,23 @@ export class StaffWriteService {
             skipDuplicates: true,
           });
         }
+        await assertTimeZoneOpen(tx, businessId, body.details);
         const data = profileData(a, body.details);
+        const savedLimit = await tx.staffProfile.findUnique({
+          where: { businessId_membershipId: { businessId, membershipId: id } },
+          select: { maxWorkload: true, workloadLimitEnabled: true },
+        });
+        const limitOn = workloadSwitch(body.details, savedLimit);
+        if (limitOn !== undefined) data.workloadLimitEnabled = limitOn;
         await tx.staffProfile.upsert({
           where: { businessId_membershipId: { businessId, membershipId: id } },
           create: {
             ...(data as Prisma.StaffProfileUncheckedCreateInput),
+            // The database checks the row an upsert offers even when the saved one is updated:
+            // a switch turned on carries the saved maximum with it.
+            ...(limitOn && data.maxWorkload === undefined
+              ? { maxWorkload: savedLimit?.maxWorkload }
+              : {}),
             businessId,
             membershipId: id,
           },
@@ -568,6 +678,7 @@ export class StaffWriteService {
           { type: 'membership', id },
           {
             fields: [...keysOf('account', a), ...keysOf('details', body.details)],
+            ...(clearedDates(body.details).length ? { cleared: clearedDates(body.details) } : {}),
             notifyMember: body.notifyMember ?? false,
           },
           { businessId },

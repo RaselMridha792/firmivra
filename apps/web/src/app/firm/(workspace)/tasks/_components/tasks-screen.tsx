@@ -22,6 +22,7 @@ import Link from 'next/link';
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { useClients, useMembers, useTypes } from './task-data';
 import { PriorityPill, StatusPill, TASKS_KEY, dueText } from './task-shared';
@@ -304,17 +305,10 @@ export function TasksScreen({
         </div>
       )}
       <header className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-4">
-          <span className="flex size-20 shrink-0 items-center justify-center rounded-xl bg-navigation text-on-action">
-            <CheckSquare aria-hidden weight="fill" className="size-10" />
-          </span>
-          <div className="min-w-0">
-            <h1 className="font-display text-4xl font-bold text-heading">Tasks</h1>
-            <p className="text-base text-muted">
-              Stay organized. Get things done. Deliver exceptional service.
-            </p>
-          </div>
-        </div>
+        {/* Tasks Review 3 R07: the plain title of the other pages, with no tile or slogan. */}
+        <h1 data-testid="page-title" className="font-display text-3xl font-bold text-heading">
+          Tasks
+        </h1>
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -522,6 +516,7 @@ export function TasksScreen({
 
 /** By Client and By Project: the same tasks, grouped under the client or the project they belong to. */
 function Grouped({ by, query }: { by: 'client' | 'project'; query: TaskOverviewQuery }) {
+  const zone = useFirmZone();
   const list = useApiQuery([...TASKS_KEY, 'grouped', query], () => api.taskWork.overview(query));
   const groups = new Map<string, TaskRow[]>();
   for (const t of list.data?.items ?? []) {
@@ -558,7 +553,7 @@ function Grouped({ by, query }: { by: 'client' | 'project'; query: TaskOverviewQ
                 >
                   {t.title}
                 </Link>
-                <span className={t.overdue ? 'text-danger' : 'text-text'}>{dueText(t)}</span>
+                <span className={t.overdue ? 'text-danger' : 'text-text'}>{dueText(t, zone)}</span>
                 <PriorityPill priority={t.priority} />
                 <StatusPill task={t} />
               </li>

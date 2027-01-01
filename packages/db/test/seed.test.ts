@@ -48,9 +48,27 @@ describe('seed', () => {
     // a missing row means no plan limits until stage B or the demo seed adds one. The seed also
     // gives the mapped CEO no individual permission override, so that table stays empty too.
     const knownEmpty = [
+      // Appointments Review 4 (R10): written only by a lead's unsigned submit for a service whose
+      // client agreement is off; the seed has none.
+      'intake_legal_acceptances',
+      // Bookkeeping Review 3 (N6): written only when a client acknowledges an agreement version from an
+      // announcement that links it; the seed has none.
+      'agreement_acknowledgments',
+      // Business entities are optional: an existing firm keeps its firm-level invoice identity
+      // until a manager creates a separate one.
+      'business_entities',
+      // Orders exist only after a client or staff member runs checkout; none is seeded.
+      'package_orders',
+      // Q35 Website Management: no embed origin until Super Admin authorizes one.
+      'platform_embed_origins',
+      // SA-SYS-F8 (Nov 29): no platform restriction or firm lock until someone sets one.
+      'platform_setting_restrictions',
+      'firm_setting_policies',
       // Tax Planning Review 2 (Nov 14): no plan history or firm resource until a firm acts.
       'tax_plan_events',
       'tax_planning_resources',
+      // Staff sign-off is recorded only after a member approves a finalized plan version.
+      'tax_plan_staff_approvals',
       'platform_firm_subscriptions',
       'platform_member_permission_overrides',
       // Stage B3: no subscription, so no subscription history (no backfill, change C).
@@ -59,6 +77,18 @@ describe('seed', () => {
       // with a processor connection; the sample client's settlement is matched to its bank deposit only.
       'bookkeeping_settlement_items',
       // Staff import previews live for an hour between an upload and its confirm; a seeded one
+      'staff_import_previews',
+      // Templates Review 3 (T75): tenant-scoped links/opt-outs/approvals; no rows until a firm acts.
+      'esign_template_links',
+      'communication_audience_groups',
+      'communication_opt_outs',
+      'announcement_unsubscribe_tokens',
+      'template_workflow_links',
+      'service_template_links',
+      'bookkeeping_draft_approvals',
+      'esign_folders',
+      // Firm Sign FS-N12: a row is written only when a sent request is corrected; the seed has none.
+      'esign_corrections',
       // would be gone (no longer read) within the hour.
       'staff_import_previews',
       // The daily MRR rollup is the platform job's to write; the regular seed has no subscriptions.
@@ -73,6 +103,10 @@ describe('seed', () => {
       'document_links',
       'document_link_codes',
       'firm_office_members',
+      // Client Portal Review 3 R16 and R10 (Dec 27): no staff chosen means every active member, and a
+      // pay link is made when an invoice's email goes out; neither is seeded.
+      'appointment_type_staff',
+      'invoice_pay_links',
       // r1_intake_staff_settings (Oct 24): R60's job titles start from the staff records'
       // titles when the migration runs (a fresh test database has none yet), and a firm's
       // security defaults row appears with its first save; seeding stays paused (Rasel).
@@ -99,6 +133,13 @@ describe('seed', () => {
       // Octavia's AU-F31 (Oct 29): none until a member confirms an external event by hand; the
       // synthetic QA seed on dev adds them (Rasel's card), not this local seed.
       'automation_event_confirmations',
+      // Automations Review 3 R03: custom fields and provider events appear only after a firm configures them.
+      'automation_custom_fields',
+      'automation_integration_events',
+      // Reports Review 3: the app writes a delivery when a schedule runs and a version when a report
+      // is saved; the seed does neither.
+      'report_deliveries',
+      'report_definition_versions',
       // PRT-3 (Nov 7): no row means the defaults, so a firm has none until it changes a switch.
       'client_portal_settings',
       // The Nov 7 batch: the client timeline, lead follow-ups and staff draft files start empty (the
@@ -112,13 +153,31 @@ describe('seed', () => {
       'firm_application_response_files',
       // Firm application response codes (Nov 10): none until an applicant opens a request's link.
       'firm_application_response_codes',
-      // Firm closure (Nov 10): no grant, log or exceptional-access request until a firm closes or a
-      // request is made.
+      // Firm closure (Nov 10) and Q32: no grant, code, log or exceptional-access request until a
+      // firm closes, a code is sent or a request is made.
       // Review 2 (R1's handoff, Nov 14): none until staff enter an account's opening balance.
       'bookkeeping_opening_balances',
       'firm_data_download_grants',
+      'firm_data_download_codes',
       'firm_data_download_log',
       'firm_exceptional_access_requests',
+      // Q36 task collaboration: acknowledgement and discussion rows appear only after task activity.
+      'task_acknowledgements',
+      'task_comments',
+      // SA-BIL-A2 / A2a: dispute and payment retry attempt rows appear only after billing failures/disputes.
+      'platform_disputes',
+      'platform_payment_attempts',
+      // Q35 CRM (Nov 25): no consent, journey, enrollment, step, demo request or appointment
+      // until the Super Admin team uses the CRM.
+      'sales_lead_consents',
+      'sales_nurture_journeys',
+      'sales_nurture_journey_versions',
+      'sales_nurture_enrollments',
+      'sales_nurture_executions',
+      'sales_demo_requests',
+      'sales_demo_appointments',
+      // FIR-70: a website inquiry exists only after a visitor sends one.
+      'website_inquiries',
     ];
     const empty: string[] = [];
     for (const t of tables) {

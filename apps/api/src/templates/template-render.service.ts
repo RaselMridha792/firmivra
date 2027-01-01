@@ -4,6 +4,7 @@ import type {
   MessageTemplateKind,
   PreviewTemplateRequest,
   RenderedTemplate,
+  TemplateBrandingView,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { ENV } from '../config/config.module.js';
@@ -13,6 +14,9 @@ import { notFound } from '../workspaces/common.js';
 import { sanitize, stripTags } from './html.js';
 import { BUILT_IN_FIELDS, fill, smsLength } from './merge-fields.js';
 import { PLAIN_KINDS } from './templates.common.js';
+import { withClient } from '../appointments/appointment-party.js';
+import { logoUrl } from '../settings/logo-checks.js';
+import { firmFooter } from './firm-footer.js';
 
 /** What a render needs from a template: the master text, never a client's data. */
 export interface Renderable {
@@ -51,6 +55,60 @@ const money = (cents: number, currency: string) =>
 @Injectable()
 export class TemplateRenderService {
   constructor(@Inject(ENV) private readonly env: Env) {}
+
+  /**
+   * Y10: the branding a template's output carries (see TemplateBrandingView): emails the footer
+   * and disclaimer; Letters and Notices also the letterhead (when on) and the firm signature.
+   */
+  async branding(
+    tx: TxClient,
+    businessId: string,
+    kind: MessageTemplateKind,
+  ): Promise<TemplateBrandingView | null> {
+    const letter = kind === 'LETTER_NOTICE';
+    if (!letter && kind !== 'EMAIL' && kind !== 'CAMPAIGN') return null;
+    const { footer, disclaimer } = await firmFooter(tx, businessId);
+    if (!letter) return { letterhead: null, signature: null, footer, disclaimer };
+    const b = await tx.templateBranding.findUnique({
+      where: { businessId },
+      select: { signatureText: true, letterheadEnabled: true },
+    });
+    const signature = b?.signatureText?.trim() || null;
+    if (b && !b.letterheadEnabled) return { letterhead: null, signature, footer, disclaimer };
+    const firm = await tx.business.findUniqueOrThrow({
+      where: { id: businessId },
+      select: { name: true, legalName: true, slug: true },
+    });
+    const s = await tx.businessSettings.findUnique({ where: { businessId } });
+    const place = [s?.city, [s?.state, s?.postalCode].filter(Boolean).join(' ')]
+      .filter(Boolean)
+      .join(', ');
+    const lines = [
+      s?.addressLine1,
+      s?.addressLine2,
+      place,
+      s?.contactPhone,
+      s?.contactEmail,
+      s?.website,
+    ]
+      .map((x) => x?.trim())
+      .filter((x): x is string => !!x);
+    return {
+      letterhead: {
+        name: firm.legalName?.trim() || firm.name,
+        logoUrl: logoUrl(
+          this.env.PORTAL_BASE_URL,
+          firm.slug,
+          s?.logoLightKey ?? s?.logoKey,
+          s?.logoLightKey ? 'light' : 'dark',
+        ),
+        lines,
+      },
+      signature,
+      footer,
+      disclaimer,
+    };
+  }
 
   private portal(slug: string, path = '') {
     return `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${slug}${path}`;
@@ -183,7 +241,8 @@ export class TemplateRenderService {
       },
     });
     if (!a) throw notFound();
-    await this.reachable(tx, businessId, actor, a.clientId);
+    // P4-1: a template's client fields need a client; a lead's own appointment is refused here.
+    await this.reachable(tx, businessId, actor, withClient(a).clientId);
     const at = a.timeZone ?? zone;
     put(values, 'Appointment Date', dateIn(at, a.startsAt, 'date'));
     put(values, 'Appointment Time', dateIn(at, a.startsAt, 'time'));
@@ -226,7 +285,8 @@ export class TemplateRenderService {
     // Money is the invoice's total while it is open and nothing once paid; partial payments are
     // not summed here, so a field this cannot be sure of stays unresolved.
     if (i.status === 'PAID') put(values, 'Balance Due', money(0, i.currency));
-    if (i.status === 'OPEN') put(values, 'Payment Link', this.portal(slug, `/invoices/${id}/pay`));
+    // Client Portal Review 3 R10: the invoice's own page, where Pay Now is.
+    if (i.status === 'OPEN') put(values, 'Payment Link', this.portal(slug, `/invoices/${id}`));
   }
 
   private async task(
@@ -272,6 +332,8 @@ export class TemplateRenderService {
       unresolved,
       sample: isSample,
       sms: t.kind === 'SMS' ? smsLength(text) : null,
+      // Y10: the preview adds the firm's branding (see branding()).
+      branding: null,
     };
   }
 }

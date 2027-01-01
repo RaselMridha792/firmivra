@@ -1,3 +1,4 @@
+import { isLiveDocument } from '../storage/document-records.js';
 import {
   BadRequestException,
   ConflictException,
@@ -32,6 +33,14 @@ export const returnLocked = () =>
   new ConflictException({
     code: 'RETURN_LOCKED',
     message: 'A return that was filed is never deleted',
+  });
+
+/** Client Portal Review 3 R09: files, requests or forms name this return, so it is kept. */
+export const returnInUse = () =>
+  new ConflictException({
+    code: 'RETURN_IN_USE',
+    message:
+      'Files, document requests or intake forms are filed under this return, so it cannot be deleted. Archive it instead.',
   });
 
 /** 400 VALIDATION_FAILED for one field, in the shape ZodValidationPipe answers with. */
@@ -163,14 +172,19 @@ interface LinkedDocument {
   clientId: string;
   direction: string;
   scanStatus: string;
+  trashedAt: Date | null;
+  archivedAt: Date | null;
+  supersededAt: Date | null;
 }
 
 /**
  * The PDF as the client sees it: only their own document, never an internal one, and only once
  * its virus scan is CLEAN. The database already refuses another client's or an internal one.
+ * CP-PT-03: never one the firm trashed, archived or replaced.
  */
 export function visibleDocument(doc: LinkedDocument | null, clientId: string): DocumentRef | null {
   if (!doc || doc.clientId !== clientId || doc.direction === 'INTERNAL') return null;
+  if (!isLiveDocument(doc)) return null;
   return doc.scanStatus === 'CLEAN' ? { id: doc.id, fileName: doc.fileName } : null;
 }
 

@@ -27,7 +27,7 @@ import {
   OpenIntakeLinkRequest,
   type SavedIntakeStep,
   SaveIntakeStepRequest,
-  SubmitIntakeRequest,
+  LinkSubmitIntakeRequest,
 } from '@firmivra/types';
 import { AgreementsModule } from '../agreements/agreements.controller.js';
 import { Public } from '../auth/decorators.js';
@@ -44,6 +44,7 @@ import { IntakesModule } from '../intake/intakes.controller.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
 import { IntakeLinkCookies } from './intake-link-cookies.js';
 import { IntakeLinkService } from './intake-link.service.js';
+import { IntakeAutomationsModule } from '../intake-workspace/intake-automations.js';
 import { LINK_UPLOAD_PROVIDERS, LinkUploadsService } from './link-uploads.service.js';
 
 /** An opening viewer's network (networkOf: /24 or /48), as Begin Online's resume link counts. */
@@ -114,14 +115,20 @@ export class IntakeLinkController {
     return this.links.saveStep(slug, req, step, body.answers);
   }
 
-  /** `submit(body)` */
+  /**
+   * `submit(body)`: a lead's link always signs (400 without one), unless the service's client
+   * agreement is off (Appointments Review 4, R10: then `acceptLegal` instead, when the firm asks
+   * for its Terms and Privacy); a client's form (R2-19b/21) is signed only when it has an agreement
+   * to sign, as in the portal.
+   */
   @Post('submit')
   @Public()
   @HttpCode(200)
   @Throttle(INTAKE_LINK_THROTTLE.submit)
   submit(
     @Param('firmSlug') slug: string,
-    @Body(new ZodValidationPipe(SubmitIntakeRequest)) body: z.output<typeof SubmitIntakeRequest>,
+    @Body(new ZodValidationPipe(LinkSubmitIntakeRequest))
+    body: z.output<typeof LinkSubmitIntakeRequest>,
     @Req() req: Request,
   ): Promise<LinkIntake> {
     const context = requestContext.getStore();
@@ -178,6 +185,7 @@ export class IntakeLinkController {
     IntakesModule,
     AgreementsModule,
     NotificationsModule,
+    IntakeAutomationsModule,
   ],
   controllers: [IntakeLinkController],
   providers: [

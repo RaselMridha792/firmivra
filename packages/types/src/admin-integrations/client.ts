@@ -61,12 +61,21 @@ import {
   RevokeAdminApiKeyRequest,
   UpdateAdminWebhookRequest,
 } from './operations.js';
+import {
+  AdminIntegrationRequestDetail,
+  AdminIntegrationRequestId,
+  ListAdminIntegrationRequestsQuery,
+  ListAdminIntegrationRequestsResponse,
+  UpdateAdminIntegrationRequest,
+} from './requests.js';
 
 const BASE = '/admin/integrations';
 const platform = (id: string) => `${BASE}/platform/${parseInput(AdminIntegrationId, id)}`;
 const catalog = (id: string) => `${BASE}/catalog/${parseInput(AdminCatalogItemId, id)}`;
 const apiKey = (id: string) => `${BASE}/api-keys/${parseInput(AdminApiKeyId, id)}`;
 const webhook = (id: string) => `${BASE}/webhooks/${parseInput(AdminWebhookId, id)}`;
+const integrationRequest = (id: string) =>
+  `${BASE}/requests/${parseInput(AdminIntegrationRequestId, id)}`;
 const Uuid = z.uuid();
 
 /**
@@ -330,6 +339,28 @@ export function createAdminIntegrationsClient(request: ApiRequest) {
         ListAdminIntegrationAuditResponse,
         `${BASE}/audit${toQuery(parseInput(ListAdminIntegrationAuditQuery, query))}`,
       ),
+
+    // ----- Integration requests from firms (Integrations Review 3: R07, B02, O13) -----
+    /** Every firm's requests, newest first. */
+    listRequests: async (
+      query: ListAdminIntegrationRequestsQuery = {},
+    ): Promise<ListAdminIntegrationRequestsResponse> =>
+      request(
+        ListAdminIntegrationRequestsResponse,
+        `${BASE}/requests${toQuery(parseInput(ListAdminIntegrationRequestsQuery, query))}`,
+      ),
+    /** One request with its internal note and history. */
+    getRequest: async (id: string): Promise<AdminIntegrationRequestDetail> =>
+      request(AdminIntegrationRequestDetail, integrationRequest(id)),
+    /** The status and/or internal note. Available or Declined tells the requester once. */
+    updateRequest: async (
+      id: string,
+      body: UpdateAdminIntegrationRequest,
+    ): Promise<AdminIntegrationRequestDetail> =>
+      request(AdminIntegrationRequestDetail, integrationRequest(id), {
+        method: 'PATCH',
+        body: parseInput(UpdateAdminIntegrationRequest, body),
+      }),
   };
 }
 

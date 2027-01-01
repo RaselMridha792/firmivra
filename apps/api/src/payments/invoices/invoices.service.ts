@@ -1,13 +1,15 @@
-import { randomUUID } from 'node:crypto';
-import { BadRequestException, HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import {
+  DEFAULT_INVOICE_PREFIX,
   INVOICE_ERRORS,
+  invoiceNumber,
   invoiceTotals,
   PaymentMethodKey,
   paymentTermDays,
   type RecurrenceRule,
   recurringPeriodOn,
   STANDARD_PAYMENT_TERMS,
+  type RevokedPayLinks,
 } from '@firmivra/types';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
@@ -18,7 +20,9 @@ import type {
   Invoice,
   InvoiceHistory,
   InvoiceHistoryItem,
+  InvoiceTimeline,
   InvoiceList,
+  InvoiceWorkQueue,
   InvoicePdfLink,
   ListPaymentsQuery,
   PaymentPage,
@@ -51,13 +55,29 @@ import {
 import { STRIPE_GATEWAY, type StripeGateway } from '../stripe/stripe-gateway.js';
 import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
-import { checkDraftExtras, writeAttachments } from './invoice-extras.js';
+import { checkDraftExtras, linePackages, writeAttachments } from './invoice-extras.js';
+import { invoiceTimeline, SEND_EVENT_TYPES } from './invoice-timeline.js';
+import { invoiceWorkQueue } from './invoice-work-queue.js';
 import { InvoiceNotices } from './invoice-notices.js';
-import { renderInvoicePdf } from './invoice-pdf.js';
-import { endDraftRecurrence, startRecurrence, syncDraftRecurrence } from './invoice-recurrence.js';
+import { revokePayLinks } from '../pay-link/pay-links.js';
+import {
+  INVOICE_LOGO_READER,
+  type InvoiceLogoReader,
+  pdfLogoKeys,
+  readPdfLogo,
+} from './invoice-logo.js';
+import { invoicePdfLink } from './invoice-pdf-link.js';
+import {
+  checkRecurrence,
+  endDraftRecurrence,
+  inStartedSchedule,
+  startRecurrence,
+  syncDraftRecurrence,
+} from './invoice-recurrence.js';
 import {
   conflict,
   dateIn,
+  defaultMemo,
   day,
   firmToday,
   holdsMoney,
@@ -96,12 +116,24 @@ function changesOf(before: InvoiceRow, after: InvoiceRow) {
 }
 
 /** I-N06: the history line of a correction: the total before and after, and the reason. */
-function editedText(before: InvoiceRow, after: InvoiceRow, reason: string): string {
+function editedText(
+  before: InvoiceRow,
+  after: InvoiceRow,
+  reason: string,
+  /** Invoices Review 3 R02: a sent invoice's history says whether the client was told. */
+  notified?: boolean,
+): string {
   const total =
     before.totalCents === after.totalCents
       ? ''
       : ` (total ${usd(before.totalCents)} to ${usd(after.totalCents)})`;
-  return `Invoice edited${total}: ${reason}`;
+  const told =
+    notified === undefined
+      ? ''
+      : notified
+        ? ' (saved and sent to the client)'
+        : ' (saved only, client not notified)';
+  return `Invoice edited${total}: ${reason}${told}`;
 }
 
 type ListQuery = z.output<typeof ListInvoicesQuery>;
@@ -111,7 +143,28 @@ type DraftBody = z.output<typeof UpdateInvoiceRequest>;
 export const archived = () => conflict('CLIENT_ARCHIVED', 'Restore the client first');
 /** IP-F10: an archived invoice changes only once restored. */
 const invoiceArchived = () => conflict('INVOICE_ARCHIVED', 'Restore this invoice first');
+const zeroTotal = () => conflict('ZERO_TOTAL', 'There is nothing to pay on this invoice');
 export const notDraft = () => conflict('NOT_DRAFT', 'Only a draft can be changed');
+
+/** `YYYY-MM-DD` as MM/DD/YYYY, the way the firm screens write dates. */
+const usDay = (on: string) => `${on.slice(5, 7)}/${on.slice(8, 10)}/${on.slice(0, 4)}`;
+
+/**
+ * Payroll Review 3 F13: the day the service a recurring invoice bills stops being billed (its
+ * Stop Future Billing in Service & Billing), or null while it is billed (or none is linked).
+ */
+export async function billingStopOf(
+  tx: TxClient,
+  businessId: string,
+  engagementId: string | null,
+): Promise<string | null> {
+  if (!engagementId) return null;
+  const e = await tx.engagement.findFirst({
+    where: { businessId, id: engagementId },
+    select: { stopFutureBilling: true, billingStopsOn: true },
+  });
+  return e?.stopFutureBilling ? day(e.billingStopsOn) : null;
+}
 
 const DAY = 86_400_000;
 
@@ -150,7 +203,10 @@ export class InvoicesService {
     private readonly notices: InvoiceNotices,
     @Inject(STRIPE_GATEWAY) private readonly stripe: StripeGateway | null,
     @Inject(REPORT_FILES) private readonly files: ReportFiles,
+    @Inject(INVOICE_LOGO_READER) private readonly readLogo: InvoiceLogoReader,
   ) {}
+
+  private readonly logger = new Logger(InvoicesService.name);
 
   inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
@@ -272,7 +328,9 @@ export class InvoicesService {
    * Stripe payments count once their webhook confirmed them, on the day paid; a confirmed refund
    * comes off on the day it is confirmed (Dashboard Review 2, as the dashboard and All Payments);
    * recorded payments count unless voided. `count` is the payments in the range; a method at or
-   * below zero is left out. Staff see only their clients' money.
+   * below zero is left out of `items` and `totalCents` (a chart has no slice for it). `months` is
+   * all of the money, as All Payments and the dashboard total it, so a refund counts there even
+   * when it leaves its method at or below zero. Staff see only their clients' money.
    */
   async paymentMethods(
     businessId: string,
@@ -311,24 +369,35 @@ export class InvoicesService {
           receivedOn: { gte: toDate(from), lte: toDate(to) },
           invoice: reach,
         },
-        select: { amountCents: true, method: true },
+        select: { amountCents: true, method: true, receivedOn: true },
       });
       const totals = new Map<PaymentMethodKey, { amountCents: number; count: number }>();
+      // R17: the money by the firm's month (YYYY-MM), every method together, those left out of
+      // `items` included.
+      const months = new Map<string, number>();
       // A payment adds its amount and one to the count; a refund only takes its amount off.
-      const add = (method: PaymentMethodKey, cents: number, payments: number) => {
+      const add = (method: PaymentMethodKey, cents: number, payments: number, onDay: string) => {
         const t = totals.get(method) ?? { amountCents: 0, count: 0 };
         totals.set(method, { amountCents: t.amountCents + cents, count: t.count + payments });
+        const month = onDay.slice(0, 7);
+        months.set(month, (months.get(month) ?? 0) + cents);
       };
       const methodOf = (type: string | null): PaymentMethodKey =>
         type === 'card' ? 'CARD' : type === 'us_bank_account' ? 'ACH' : 'OTHER';
-      const inRange = (at: Date | null) => {
+      /** The firm's day of `at`, when it falls in the range. */
+      const dayInRange = (at: Date | null) => {
         const onDay = at ? dateIn(timeZone, at) : null;
-        return onDay !== null && onDay >= from && onDay <= to;
+        return onDay !== null && onDay >= from && onDay <= to ? onDay : null;
       };
-      for (const p of online) if (inRange(p.paidAt)) add(methodOf(p.methodType), p.amountCents, 1);
-      for (const r of refunds)
-        if (inRange(r.refundedAt)) add(methodOf(r.payment.methodType), -r.amountCents, 0);
-      for (const p of recorded) add(p.method, p.amountCents, 1);
+      for (const p of online) {
+        const onDay = dayInRange(p.paidAt);
+        if (onDay) add(methodOf(p.methodType), p.amountCents, 1, onDay);
+      }
+      for (const r of refunds) {
+        const onDay = dayInRange(r.refundedAt);
+        if (onDay) add(methodOf(r.payment.methodType), -r.amountCents, 0, onDay);
+      }
+      for (const p of recorded) add(p.method, p.amountCents, 1, day(p.receivedOn)!);
       const items = PaymentMethodKey.options
         .filter((m) => (totals.get(m)?.amountCents ?? 0) > 0)
         .map((method) => ({ method, ...totals.get(method)! }));
@@ -337,6 +406,10 @@ export class InvoicesService {
         to,
         items,
         totalCents: items.reduce((s, i) => s + i.amountCents, 0),
+        months: [...months]
+          .filter(([, amountCents]) => amountCents !== 0)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([month, amountCents]) => ({ month, amountCents })),
       };
     });
     await this.audit.log(
@@ -419,14 +492,29 @@ export class InvoicesService {
     const current = await tx.invoice.findUniqueOrThrow({
       where,
       select: {
+        status: true,
+        entityId: true,
         clientId: true,
         taxRateId: true,
         templateId: true,
         allowTip: true,
-        requirePaymentBeforeDue: true,
+        discountReason: true,
+        assignedUserId: true,
+        attachments: { select: { documentId: true } },
       },
     });
-    await checkDraftExtras(tx, businessId, current, body);
+    const entityId =
+      current.status === 'DRAFT' || current.status === 'SCHEDULED'
+        ? await this.entityIdForDraft(tx, businessId, body)
+        : current.entityId;
+    await checkDraftExtras(
+      tx,
+      businessId,
+      { ...current, attachedDocumentIds: current.attachments.map((a) => a.documentId) },
+      body,
+    );
+    // R03: read before the lines are replaced, so a line keeps the package it already carries.
+    const packageNames = await linePackages(tx, businessId, id, body.lines);
     await tx.invoice.update({ where, data: { discountCents: 0 } });
     await tx.invoiceLine.deleteMany({ where: { businessId, invoiceId: id } });
     await tx.invoiceLine.createMany({
@@ -437,6 +525,9 @@ export class InvoicesService {
         quantity: l.quantity,
         unitAmountCents: l.unitAmountCents,
         taxable: l.taxable,
+        ...(l.packageId
+          ? { packageId: l.packageId, itemName: packageNames.get(l.packageId) ?? null }
+          : {}),
         sortOrder: i,
       })),
     });
@@ -444,21 +535,26 @@ export class InvoicesService {
       where,
       data: {
         engagementId: body.engagementId ?? null,
+        entityId,
         taxRateId: body.taxRateId ?? null,
         assignedUserId: body.assignedUserId ?? null,
         templateId: body.templateId ?? null,
         discountCents: body.discountCents,
+        discountReason:
+          body.discountCents === 0
+            ? null
+            : body.discountReason === undefined
+              ? current.discountReason
+              : body.discountReason,
         dueOn: toDate(body.dueOn),
         scheduledFor: body.scheduledFor ? toDate(body.scheduledFor) : null,
         paymentTerms: body.paymentTerms ?? null,
         notesToClient: body.notesToClient ?? null,
         internalNote: body.internalNote ?? null,
-        // IP-F04: left out, each stays as it is (the email's column default on create).
+        // IP-F04: left out, each stays as it is (the email's column default on create). I-D01:
+        // requirePaymentBeforeDue is never written (withdrawn): a stored one stays as it is.
         ...(body.emailClient === undefined ? {} : { emailClient: body.emailClient }),
         ...(body.allowTip === undefined ? {} : { allowTip: body.allowTip }),
-        ...(body.requirePaymentBeforeDue === undefined
-          ? {}
-          : { requirePaymentBeforeDue: body.requirePaymentBeforeDue }),
       },
     });
     await writeAttachments(tx, businessId, id, body.documentIds, actorUserId);
@@ -484,11 +580,20 @@ export class InvoicesService {
     });
     if (!service) throw notFound();
     if (body.engagementId) return body.engagementId;
-    const active = await tx.engagement.findFirst({
-      where: { businessId, clientId, serviceId: service.id, status: 'ACTIVE' },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { id: true },
-    });
+    // Payroll Review 3 F12: a plan (a Payroll or Bookkeeping service of Services & Pricing) bills
+    // the client's service that is on that plan (its `catalogServiceId`), not a new "(Requested)"
+    // one; failing that, the client's service of that kind by id.
+    const active =
+      (await tx.engagement.findFirst({
+        where: { businessId, clientId, catalogServiceId: service.id, status: 'ACTIVE' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true },
+      })) ??
+      (await tx.engagement.findFirst({
+        where: { businessId, clientId, serviceId: service.id, status: 'ACTIVE' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true },
+      }));
     if (active) return active.id;
     const requested = await requestedEngagement(tx, this.audit, {
       businessId,
@@ -503,6 +608,75 @@ export class InvoicesService {
     return requested.id;
   }
 
+  /** The legal identity follows the selected catalog service, never a client-supplied entity id. */
+  private async entityIdForDraft(
+    tx: TxClient,
+    businessId: string,
+    draft: { engagementId?: string | null; serviceId?: string },
+  ): Promise<string | null> {
+    return this.entityIdForReferences(
+      tx,
+      businessId,
+      draft.engagementId ?? null,
+      draft.engagementId ? [] : [draft.serviceId],
+    );
+  }
+
+  /** Recurring schedules may name services on several lines; one invoice must have one issuer. */
+  private async entityIdForReferences(
+    tx: TxClient,
+    businessId: string,
+    engagementId: string | null,
+    serviceIds: (string | null | undefined)[],
+  ): Promise<string | null> {
+    const ids = new Set(serviceIds.filter((id): id is string => Boolean(id)));
+    if (engagementId) {
+      const engagement = await tx.engagement.findFirst({
+        where: { businessId, id: engagementId },
+        select: { serviceId: true, catalogServiceId: true },
+      });
+      if (!engagement) throw notFound();
+      ids.add(engagement.catalogServiceId ?? engagement.serviceId);
+    }
+    if (ids.size === 0) return null;
+    const services = await tx.service.findMany({
+      where: { businessId, id: { in: [...ids] } },
+      select: { id: true, entityId: true },
+    });
+    if (services.length !== ids.size) throw notFound();
+    const entityIds = new Set(services.map((service) => service.entityId));
+    if (entityIds.size > 1) {
+      throw conflict('MIXED_ENTITIES', 'An invoice can include services from only one entity');
+    }
+    return services[0]?.entityId ?? null;
+  }
+
+  /** Recurring invoices use the engagement's legal issuer, then the firm's default, then none. */
+  private async entityIdForRecurring(
+    tx: TxClient,
+    businessId: string,
+    engagementId: string | null,
+  ): Promise<string | null> {
+    if (engagementId) {
+      const engagement = await tx.engagement.findFirst({
+        where: { businessId, id: engagementId },
+        select: { serviceId: true, catalogServiceId: true },
+      });
+      if (!engagement) throw notFound();
+      const service = await tx.service.findFirst({
+        where: { businessId, id: engagement.catalogServiceId ?? engagement.serviceId },
+        select: { entityId: true },
+      });
+      if (!service) throw notFound();
+      if (service.entityId) return service.entityId;
+    }
+    const defaultEntity = await tx.businessEntity.findFirst({
+      where: { businessId, isDefault: true, archivedAt: null },
+      select: { id: true },
+    });
+    return defaultEntity?.id ?? null;
+  }
+
   /** IP-F05: the draft's schedule follows its Recurring settings (see invoice-recurrence.ts). */
   private async writeRecurrence(
     tx: TxClient,
@@ -512,6 +686,12 @@ export class InvoicesService {
     body: DraftBody,
   ) {
     const row = await this.load(tx, businessId, actor, id);
+    if (inStartedSchedule(row)) return;
+    // Invoices Review 3 R05: a schedule that would bill $0 is never started. Thrown inside the
+    // save's transaction, so neither the invoice nor a waiting schedule is left behind.
+    if (body.recurring && row.totalCents <= 0) {
+      throw conflict('RECURRING_ZERO_TOTAL', INVOICE_ERRORS.RECURRING_ZERO_TOTAL);
+    }
     const { today } = await firmToday(tx, businessId);
     await syncDraftRecurrence(tx, this.audit, businessId, actor.userId, row, body.recurring, today);
   }
@@ -537,17 +717,26 @@ export class InvoicesService {
   }
 
   /**
-   * `INV-{year}-{4 digits}`: the next in the firm for the firm's calendar year. Creates in one
-   * firm take their numbers one at a time (a transaction-scoped advisory lock), so two at once
-   * never pick the same one.
+   * `{prefix}{year}-{4 digits}` (`INV-2026-0001`): the firm's invoice number prefix (Settings >
+   * Payments, Invoice Defaults; `INV-` until saved), its calendar year, and the next number of that
+   * prefix and year. Invoices Review 3 R16: numbers already issued keep theirs when the prefix
+   * changes, and a new prefix counts from 0001. Two prefixes never make the same number (the year
+   * and the digits after it end every number). Creates in one firm take their numbers one at a time
+   * (a transaction-scoped advisory lock), so two at once never pick the same one.
    */
-  private async nextNumber(tx: TxClient, businessId: string): Promise<string> {
+  async nextNumber(tx: TxClient, businessId: string): Promise<string> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`invoice-number:${businessId}`}, 0))`;
     const year = (await firmToday(tx, businessId)).today.slice(0, 4);
+    const settings = await tx.paymentSettings.findUnique({
+      where: { businessId },
+      select: { invoicePrefix: true },
+    });
+    // Letters, digits and hyphens only (the settings' check), so none is special in LIKE or a regex.
+    const prefix = settings?.invoicePrefix ?? DEFAULT_INVOICE_PREFIX;
     const [row] = await tx.$queryRaw<{ n: number | null }[]>`
-      SELECT max(substring(number from '^INV-[0-9]{4}-([0-9]+)$')::int) AS n
-        FROM invoices WHERE business_id = ${businessId}::uuid AND number LIKE ${`INV-${year}-%`}`;
-    return `INV-${year}-${String((row?.n ?? 0) + 1).padStart(4, '0')}`;
+      SELECT max(substring(number from ${`^${prefix}[0-9]{4}-([0-9]+)$`}::text)::int) AS n
+        FROM invoices WHERE business_id = ${businessId}::uuid AND number LIKE ${`${prefix}${year}-%`}`;
+    return invoiceNumber(prefix, year, (row?.n ?? 0) + 1);
   }
 
   async create(businessId: string, actor: ClientsActor, body: CreateBody): Promise<Invoice> {
@@ -559,9 +748,15 @@ export class InvoicesService {
           throw archived();
         }
         // I-N01: a catalog service the client isn't enrolled in becomes a Requested engagement.
+        // R16: left out, the note to the client is the firm's Default memo (printed on it), unless
+        // the chosen template prints a memo of its own.
         const draft = {
           ...body,
           engagementId: await this.engagementOf(tx, businessId, actor, body.clientId, body),
+          notesToClient:
+            body.notesToClient === undefined
+              ? await defaultMemo(tx, businessId, body.templateId)
+              : body.notesToClient,
         };
         const { id } = await tx.invoice.create({
           data: {
@@ -584,6 +779,7 @@ export class InvoicesService {
             number: row.number,
             totalCents: row.totalCents,
             lines: row.lines.length,
+            ...(row.discountReason ? { discountReasonSet: true } : {}),
           },
         );
         return await invoiceOf(tx, businessId, row, (await firmToday(tx, businessId)).today);
@@ -615,7 +811,11 @@ export class InvoicesService {
     const at = { businessId, ...(options.actorUserId ? { actorUserId: options.actorUserId } : {}) };
     const s = await tx.recurringInvoice.findFirst({
       where: { businessId, id: scheduleId, status: 'ACTIVE' },
-      include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      include: {
+        lines: { orderBy: { sortOrder: 'asc' } },
+        taxRate: { select: { archivedAt: true } },
+        template: { select: { archivedAt: true } },
+      },
     });
     if (!s || !s.nextSendOn) return null;
     const periodOn = day(s.nextSendOn)!;
@@ -623,10 +823,31 @@ export class InvoicesService {
       where: { businessId, recurringInvoiceId: s.id, recurringPeriodOn: s.nextSendOn },
       select: { id: true },
     });
+    // Payroll Review 3 F13: the service's Stop Future Billing (Service & Billing) holds the
+    // recurring invoices that bill it from its stop day. Send Now says so; the daily run passes
+    // the period by without an invoice (as a paused schedule does: a period missed while billing
+    // is stopped is not billed afterwards). Resume Billing lets the next period bill again.
+    const stopsOn = made ? null : await billingStopOf(tx, businessId, s.engagementId);
+    const billingStopped = stopsOn !== null && stopsOn <= periodOn;
+    if (billingStopped && options.send === 'now') {
+      throw conflict(
+        'BILLING_STOPPED',
+        `Billing for this service is stopped from ${usDay(stopsOn)}. Resume its billing first.`,
+      );
+    }
+    // R13: a tax rate removed since cannot go on a new invoice, and the tax is never dropped
+    // silently: Send Now says so, and the daily run makes a draft for the firm to complete.
+    const rateRemoved = !made && !!s.taxRate?.archivedAt;
+    if (rateRemoved && !billingStopped && options.send === 'now') {
+      throw conflict(
+        'TAX_RATE_REMOVED',
+        'The tax rate of this recurring invoice was removed. End it and start a new one with a current rate.',
+      );
+    }
     let invoiceId = made?.id ?? null;
     let opened = false;
     let held: string | null = null;
-    if (!invoiceId) {
+    if (!invoiceId && !billingStopped) {
       ({ id: invoiceId } = await tx.invoice.create({
         data: {
           businessId,
@@ -647,6 +868,8 @@ export class InvoicesService {
           unitAmountCents: l.unitAmountCents,
           taxable: l.taxable,
           serviceId: l.serviceId,
+          // R03: each invoice the schedule makes bills the same package.
+          packageId: l.packageId,
           itemName: l.itemName,
           sortOrder: i,
         })),
@@ -658,12 +881,15 @@ export class InvoicesService {
         where: { businessId_id: { businessId, id: invoiceId } },
         data: {
           engagementId: s.engagementId,
-          taxRateId: s.taxRateId,
+          entityId: await this.entityIdForRecurring(tx, businessId, s.engagementId),
+          taxRateId: rateRemoved ? null : s.taxRateId,
           assignedUserId: s.assignedUserId,
-          templateId: s.templateId,
+          // A removed template: the firm's default look, as an invoice without one.
+          templateId: s.template?.archivedAt ? null : s.templateId,
           discountType: s.discountType,
           discountPercent: s.discountPercent,
           discountCents: s.discountCents,
+          discountReason: s.discountReason,
           dueOn: due,
           paymentTerms: s.paymentTerms,
           notesToClient: s.notesToClient,
@@ -680,11 +906,13 @@ export class InvoicesService {
       held =
         totalCents <= 0
           ? 'nothing_to_pay'
-          : !ready
-            ? s.autoSend
-              ? 'payments_not_ready'
-              : 'review'
-            : null;
+          : rateRemoved
+            ? 'tax_rate_removed'
+            : !ready
+              ? s.autoSend
+                ? 'payments_not_ready'
+                : 'review'
+              : null;
       if (held === null) {
         await tx.invoice.update({
           where: { businessId_id: { businessId, id: invoiceId } },
@@ -696,7 +924,14 @@ export class InvoicesService {
         tx,
         'invoice.created',
         { type: 'invoice', id: invoiceId },
-        { clientId: s.clientId, number, totalCents, recurringInvoiceId: s.id, periodOn },
+        {
+          clientId: s.clientId,
+          number,
+          totalCents,
+          recurringInvoiceId: s.id,
+          periodOn,
+          discountReasonSet: s.discountReason !== null,
+        },
         at,
       );
     }
@@ -708,7 +943,7 @@ export class InvoicesService {
     };
     const startOn = day(s.startOn)!;
     const endOn = day(s.endOn);
-    const occurrences = s.occurrences + (made ? 0 : 1);
+    const occurrences = s.occurrences + (made || billingStopped ? 0 : 1);
     let next: string | null = null;
     for (let k = Math.max(1, s.occurrences); k < s.occurrences + 1_000; k += 1) {
       const on = recurringPeriodOn(startOn, rule, k);
@@ -729,19 +964,22 @@ export class InvoicesService {
     });
     await this.audit.logIn(
       tx,
-      made ? 'recurring_invoice.period_skipped' : 'recurring_invoice.invoice_made',
+      made || billingStopped
+        ? 'recurring_invoice.period_skipped'
+        : 'recurring_invoice.invoice_made',
       { type: 'recurring_invoice', id: s.id },
       {
         invoiceId,
         periodOn,
         opened,
+        ...(billingStopped ? { reason: 'billing_stopped', billingStopsOn: stopsOn } : {}),
         ...(held ? { held } : {}),
         ...(options.send === 'now' ? { sendNow: true } : {}),
         nextSendOn: next,
       },
       at,
     );
-    return made ? null : { invoiceId, opened };
+    return made || billingStopped ? null : { invoiceId: invoiceId!, opened };
   }
 
   /**
@@ -749,8 +987,8 @@ export class InvoicesService {
    * with nothing paid, on the same number. A scheduled or sent one needs a reason, kept in the
    * audit with the changed amounts and ids and in its history. A sent one: its open Pay Now
    * checkouts are ended at Stripe first (so the client pays the new amount; a completed one is 409
-   * PAYMENT_IN_PROGRESS), it must leave something to pay, and its update goes to the client unless
-   * `sendUpdate` is false. One at a time per invoice, as Pay Now and cancel are.
+   * PAYMENT_IN_PROGRESS), and its update goes to the client unless `sendUpdate` is false. Both must
+   * leave something to pay. One at a time per invoice, as Pay Now and cancel are.
    */
   async update(
     businessId: string,
@@ -799,6 +1037,9 @@ export class InvoicesService {
     ) {
       throw archived();
     }
+    // R05: an invoice of a schedule that already started changes alone, never its schedule, and a
+    // one-time invoice already scheduled or sent takes none.
+    checkRecurrence(current, body.recurring);
     const sent = current.status === 'OPEN';
     // I-N06: a scheduled or sent invoice changes only with a reason.
     if (current.status !== 'DRAFT' && !body.reason) {
@@ -851,12 +1092,17 @@ export class InvoicesService {
     if (!sent) await this.writeRecurrence(tx, businessId, actor, id, draft);
     const row = await this.load(tx, businessId, actor, id);
     // I-N06: a correction leaves something to pay (lines pass through zero while they change, so
-    // this is checked here, not by the database).
-    if (sent && row.totalCents <= 0) {
+    // this is checked here, not by the database). A scheduled one too: it could never open.
+    if (current.status !== 'DRAFT' && row.totalCents <= 0) {
       throw new BadRequestException({
         code: 'VALIDATION_FAILED',
         message: 'The request is not valid',
-        details: [{ path: 'lines', message: 'A sent invoice must leave something to pay' }],
+        details: [
+          {
+            path: 'lines',
+            message: `A ${sent ? 'sent' : 'scheduled'} invoice must leave something to pay`,
+          },
+        ],
       });
     }
     await this.audit.logIn(
@@ -867,6 +1113,8 @@ export class InvoicesService {
         clientId: row.clientId,
         totalCents: row.totalCents,
         lines: row.lines.length,
+        // The reason is client-visible free text; record a change without copying its contents.
+        ...(current.discountReason !== row.discountReason ? { discountReasonChanged: true } : {}),
         ...(current.status === 'DRAFT'
           ? {}
           : {
@@ -886,7 +1134,12 @@ export class InvoicesService {
           type: 'ACTIVITY_LOGGED',
           actorKind: 'STAFF',
           actorUserId: actor.userId,
-          body: editedText(current, row, body.reason ?? ''),
+          body: editedText(
+            current,
+            row,
+            body.reason ?? '',
+            sent ? body.sendUpdate !== false : undefined,
+          ),
         },
       });
     }
@@ -1053,6 +1306,18 @@ export class InvoicesService {
   }
 
   /** IP-F17: the recurring invoice schedules, the next to send first (read only; IP-F18 makes them). */
+  /**
+   * Invoices Review 3 R10: the billing work queue (drafts, scheduled invoices, overdue balances
+   * and failed sends), each row with its next action. Staff: their own clients only.
+   */
+  async workQueue(businessId: string, actor: ClientsActor): Promise<InvoiceWorkQueue> {
+    const queue = await this.inFirm(businessId, (tx) =>
+      invoiceWorkQueue(tx, businessId, this.reach(actor)),
+    );
+    await this.audit.log('invoices.work_queue_listed', { type: 'invoice' }, { ...queue.counts });
+    return queue;
+  }
+
   async recurring(businessId: string, actor: ClientsActor): Promise<RecurringInvoiceList> {
     const items = await this.inFirm(businessId, async (tx) => {
       const rows = await tx.recurringInvoice.findMany({
@@ -1067,6 +1332,7 @@ export class InvoicesService {
           intervalUnit: true,
           nextSendOn: true,
           status: true,
+          occurrences: true,
           autoSend: true,
           autopay: true,
           client: { select: { id: true, displayName: true } },
@@ -1091,6 +1357,8 @@ export class InvoicesService {
         amountCents: scheduleTotal(r),
         autoSend: r.autoSend,
         autopay: r.autopay,
+        // R05: only waiting for its draft to be sent.
+        waiting: r.status === 'PAUSED' && r.occurrences === 0,
       }));
     });
     await this.audit.log('invoices.recurring_listed', { type: 'invoice' }, { count: items.length });
@@ -1102,7 +1370,8 @@ export class InvoicesService {
     const items = await this.inFirm(businessId, async (tx) => {
       await this.load(tx, businessId, actor, id);
       const rows = await tx.invoiceEvent.findMany({
-        where: { businessId, invoiceId: id },
+        // R07: the sends themselves are on the activity timeline, with where they went.
+        where: { businessId, invoiceId: id, type: { notIn: [...SEND_EVENT_TYPES] } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 100,
         select: historySelect,
@@ -1115,6 +1384,28 @@ export class InvoicesService {
       { count: items.length },
     );
     return { items };
+  }
+
+  /**
+   * Invoices Review 3 R07: the invoice's activity timeline: each time the invoice, a reminder or a
+   * receipt went to the client, with who did it, when, where it went (a masked address) and what
+   * became of it. Staff reach their own clients' invoices only (404 otherwise); the read is audited.
+   */
+  async timeline(businessId: string, actor: ClientsActor, id: string): Promise<InvoiceTimeline> {
+    const timeline = await this.inFirm(businessId, async (tx) => {
+      const row = await this.load(tx, businessId, actor, id);
+      return invoiceTimeline(tx, businessId, {
+        id,
+        clientId: row.clientId,
+        emailClient: row.emailClient,
+      });
+    });
+    await this.audit.log(
+      'invoice.history_viewed',
+      { type: 'invoice', id },
+      { timeline: true, count: timeline.items.length },
+    );
+    return timeline;
   }
 
   /** IP-F09: Add Note or Log Activity: firm only, kept in the invoice's history and audited. */
@@ -1152,36 +1443,30 @@ export class InvoicesService {
    * client is billed only; the firm's notes and history never go on it.
    */
   async pdf(businessId: string, actor: ClientsActor, id: string): Promise<InvoicePdfLink> {
-    const { invoice, firm } = await this.inFirm(businessId, async (tx) => {
+    const { invoice, firm, logoKeys } = await this.inFirm(businessId, async (tx) => {
       const row = await this.load(tx, businessId, actor, id);
       const business = await tx.business.findUniqueOrThrow({
         where: { id: businessId },
         select: { name: true },
       });
       const { today } = await firmToday(tx, businessId);
-      return { invoice: await invoiceOf(tx, businessId, row, today), firm: business.name };
+      return {
+        invoice: await invoiceOf(tx, businessId, row, today),
+        firm: business.name,
+        // R04: none for a template set to "No logo", as on the invoice page.
+        logoKeys:
+          row.template?.showLogo === false ? [] : await pdfLogoKeys(tx, businessId, row.entityId),
+      };
     });
-    const bytes = await renderInvoicePdf(invoice, firm);
-    const key = `tenant/${businessId}/reports/invoice-${randomUUID()}.pdf`;
-    let url: string;
-    try {
-      await this.files.put(key, bytes, 'application/pdf');
-      url = await this.files.presignDownload({
-        key,
-        fileName: `${invoice.number.replace(/[^A-Za-z0-9-]+/g, '-')}.pdf`,
-        contentType: 'application/pdf',
-      });
-    } catch {
-      throw new HttpException(
-        {
-          code: 'FILE_STORE_UNAVAILABLE',
-          message: 'The file could not be saved. Try again shortly.',
-        },
-        HttpStatus.SERVICE_UNAVAILABLE,
-      );
-    }
+    const link = await invoicePdfLink(
+      this.files,
+      businessId,
+      invoice,
+      firm,
+      await readPdfLogo(this.readLogo, businessId, logoKeys, this.logger),
+    );
     await this.audit.log('invoice.pdf_exported', { type: 'invoice', id });
-    return { url, expiresAt: new Date(Date.now() + 300_000).toISOString() };
+    return link;
   }
 
   /**
@@ -1271,16 +1556,25 @@ export class InvoicesService {
 
   /**
    * A draft goes to the client: SCHEDULED when its scheduled day is after the firm's today (the
-   * daily job opens it then), otherwise OPEN now with `scheduled_for` cleared. Opening sends
-   * `invoice.sent` to the client after the change commits.
+   * daily job opens it then), otherwise OPEN now with `scheduled_for` cleared. Q24 (I-N03, Send
+   * Now): a SCHEDULED invoice opens now the same way (audited `invoice.sent` with `sentNow`). Opening
+   * sends `invoice.sent` to the client after the change commits.
    */
-  async send(businessId: string, actor: ClientsActor, id: string): Promise<Invoice> {
+  async send(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    /** Invoices Review 3 R08: the channel this send names (left out: the invoice's own). */
+    body: { emailClient?: boolean | undefined } = {},
+  ): Promise<Invoice> {
     const { invoice, opened } = await this.inFirm(businessId, async (tx) => {
+      const first = await this.load(tx, businessId, actor, id);
+      if (first.status === 'SCHEDULED') {
+        return this.sendNow(tx, businessId, actor, id, body.emailClient);
+      }
       const current = await this.loadDraft(tx, businessId, actor, id);
       if (await this.checkClient(tx, businessId, current.clientId, null)) throw archived();
-      if (current.totalCents === 0) {
-        throw conflict('ZERO_TOTAL', 'There is nothing to pay on this invoice');
-      }
+      if (current.totalCents <= 0) throw zeroTotal();
       const { today } = await firmToday(tx, businessId);
       const scheduledFor = day(current.scheduledFor);
       const later = scheduledFor !== null && scheduledFor > today;
@@ -1290,9 +1584,13 @@ export class InvoicesService {
       }
       await tx.invoice.update({
         where: { businessId_id: { businessId, id } },
-        data: later
-          ? { status: 'SCHEDULED' }
-          : { status: 'OPEN', issuedAt: new Date(), scheduledFor: null },
+        data: {
+          ...(later
+            ? { status: 'SCHEDULED' as const }
+            : { status: 'OPEN' as const, issuedAt: new Date(), scheduledFor: null }),
+          // R08: Send to Client (email too) or Publish to Portal (no email), kept on the invoice.
+          ...(body.emailClient === undefined ? {} : { emailClient: body.emailClient }),
+        },
       });
       await startRecurrence(
         tx,
@@ -1300,18 +1598,76 @@ export class InvoicesService {
         businessId,
         current,
         scheduledFor !== null && later ? scheduledFor : today,
+        body.emailClient,
       );
       const row = await this.load(tx, businessId, actor, id);
       await this.audit.logIn(
         tx,
         later ? 'invoice.scheduled' : 'invoice.sent',
         { type: 'invoice', id },
-        { clientId: row.clientId, number: row.number, totalCents: row.totalCents },
+        {
+          clientId: row.clientId,
+          number: row.number,
+          totalCents: row.totalCents,
+          // R08: how it goes: the email and the portal notice, or the portal notice only.
+          channel: row.emailClient ? 'EMAIL_AND_PORTAL' : 'PORTAL_ONLY',
+        },
       );
       return { invoice: await invoiceOf(tx, businessId, row, today), opened: !later };
     });
     if (opened) await this.notices.send('invoice.sent', businessId, id, actor.userId);
     return invoice;
+  }
+
+  /**
+   * Q24 (I-N03, the lead's (b)): Send Now on a SCHEDULED invoice. Under the invoice's lock it opens
+   * now as the daily job would (OPEN, `issued_at` now, `scheduled_for` cleared), audited
+   * `invoice.sent` with `sentNow` and the day it was scheduled for. A recurring schedule keeps the
+   * days it started with. One the job (or a cancel) changed meanwhile is answered as it is now.
+   */
+  private async sendNow(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    emailClient?: boolean,
+  ) {
+    await lockInvoice(tx, businessId, id);
+    const current = await this.load(tx, businessId, actor, id);
+    const { today } = await firmToday(tx, businessId);
+    if (current.status !== 'SCHEDULED') {
+      return { invoice: await invoiceOf(tx, businessId, current, today), opened: false };
+    }
+    if (await this.checkClient(tx, businessId, current.clientId, null)) throw archived();
+    if (current.totalCents <= 0) throw zeroTotal();
+    const dueOn = day(current.dueOn);
+    if (dueOn !== null && dueOn < today) {
+      throw conflict('DUE_DATE_PASSED', 'The due date has passed; change it first');
+    }
+    await tx.invoice.update({
+      where: { businessId_id: { businessId, id } },
+      data: {
+        status: 'OPEN',
+        issuedAt: new Date(),
+        scheduledFor: null,
+        ...(emailClient === undefined ? {} : { emailClient }),
+      },
+    });
+    await this.audit.logIn(
+      tx,
+      'invoice.sent',
+      { type: 'invoice', id },
+      {
+        clientId: current.clientId,
+        number: current.number,
+        totalCents: current.totalCents,
+        channel: (emailClient ?? current.emailClient) ? 'EMAIL_AND_PORTAL' : 'PORTAL_ONLY',
+        sentNow: true,
+        scheduledFor: day(current.scheduledFor),
+      },
+    );
+    const row = await this.load(tx, businessId, actor, id);
+    return { invoice: await invoiceOf(tx, businessId, row, today), opened: true };
   }
 
   /**
@@ -1342,6 +1698,30 @@ export class InvoicesService {
     });
     await this.notices.send('invoice.sent', businessId, id, actor.userId);
     return invoice;
+  }
+
+  /**
+   * Client Portal Review 3 R10: every View or Pay link emailed for the invoice that still works
+   * stops now. A checkout already open at Stripe stays; Resend emails a new link.
+   */
+  async revokePayLinks(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+  ): Promise<RevokedPayLinks> {
+    return this.inFirm(businessId, async (tx) => {
+      const row = await this.load(tx, businessId, actor, id);
+      const revoked = await revokePayLinks(tx, businessId, { invoiceId: id }, actor.userId);
+      if (revoked > 0) {
+        await this.audit.logIn(
+          tx,
+          'invoice.pay_links_revoked',
+          { type: 'invoice', id },
+          { clientId: row.clientId, number: row.number, revoked },
+        );
+      }
+      return { revoked };
+    });
   }
 
   /**

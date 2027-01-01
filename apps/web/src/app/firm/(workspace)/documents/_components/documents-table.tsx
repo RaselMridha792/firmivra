@@ -88,7 +88,7 @@ export function DocumentsTable({
           <span className="min-w-0">
             <Link
               href={`/documents/${row.id}`}
-              className="block truncate font-semibold text-heading hover:text-action hover:underline"
+              className="block truncate font-semibold text-heading hover:text-action hover:underline focus-visible:whitespace-normal focus-visible:wrap-anywhere"
               data-testid="document-name"
               title={row.fileName}
             >
@@ -104,6 +104,17 @@ export function DocumentsTable({
       label: 'Client / Folder',
       className: 'w-44',
       cell: () => <span className="text-text">{client.displayName}</span>,
+    },
+    // Client Portal Review 3 R06: the service (engagement) each file belongs to.
+    {
+      id: 'service',
+      label: 'Service',
+      className: 'w-48',
+      cell: (row) => (
+        <span className="block min-w-0 truncate text-text" title={row.service.title}>
+          {row.service.title}
+        </span>
+      ),
     },
     {
       id: 'type',
@@ -216,6 +227,10 @@ export function DocumentsTable({
               <div>
                 <dt className="text-muted">Client / Folder</dt>
                 <dd className="text-text">{client.displayName}</dd>
+              </div>
+              <div className="col-span-2 min-w-0">
+                <dt className="text-muted">Service</dt>
+                <dd className="text-text wrap-anywhere">{row.service.title}</dd>
               </div>
               <div>
                 <dt className="text-muted">Type</dt>

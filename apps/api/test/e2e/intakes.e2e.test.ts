@@ -232,7 +232,10 @@ const signAsOne = async (tx: TxClient, input: IntakeSignInput): Promise<SignedBy
       intakeId: input.intakeId,
       clientAccountId: input.signer.clientAccountId,
       printedName: input.signature.signer.printedName,
-      signatureText: input.signature.signer.typedSignature,
+      signatureText:
+        input.signature.signer.method === 'TYPED'
+          ? input.signature.signer.typedSignature
+          : input.signature.signer.printedName,
       acknowledgments: ACKS.map((a) => ({ agreementVersionId: firmWide.id, ...a, checked: true })),
       answersSha256: '0'.repeat(64), // replaced by the database
       evidenceSha256: sha256(Buffer.from(randomUUID())),
@@ -394,6 +397,10 @@ beforeAll(async () => {
     await tx.membership.create({
       data: { ...B, userId: people.ownerB.id, role: 'OWNER', status: 'ACTIVE' },
     });
+    // Intake guide A SH-06.5: firm B lists its own address; firm A's submits never reach it.
+    await tx.intakeSettings.create({
+      data: { ...B, notifyAdditionalEmails: ['office-b@r11.test'] },
+    });
     const client = await tx.client.create({ data: { ...B, displayName: 'B client' } });
     await tx.clientAccount.create({
       data: {
@@ -433,6 +440,8 @@ beforeAll(async () => {
     }
     if (message.template !== 'intake.submitted-notice') return realSend(message);
     notices.push(message as NotifyMessage);
+    // A send that went out has a result (#74: History counts only those).
+    return { providerMessageId: null };
   };
   const signatures = nest.get(IntakeSignaturesService);
   const sign = signatures.sign.bind(signatures);
@@ -502,6 +511,8 @@ describe('portal: list, read and autosave', () => {
       canSubmit: true,
     });
     expect(intake.definition.key).toBe('ANNUAL_TAX');
+    // Intake Review 2 23-h: the form keeps its progress bar (no setting turned it off).
+    expect(intake.showProgressBar).toBe(true);
     // The spouse's login reads the same intake but may not change it.
     const spouse = mine(await portal('get', `/${ids.intake}`, people.spouse));
     expect(spouse).toMatchObject({ id: ids.intake, canEdit: false, canSubmit: false });
@@ -1163,6 +1174,25 @@ describe('portal: submit', () => {
   const signaturesOf = (intakeId: string) =>
     inFirm((tx) => tx.intakeSignature.count({ where: { intakeId } }));
   const sent = { intakeId: '', spouseId: '' };
+  // Tax Returns Review 3 Missing 05: client One's annual return of the engagement submitted here.
+  let submitReturn = '';
+  beforeAll(async () => {
+    submitReturn = await inFirm((tx) =>
+      tx.taxReturn
+        .create({
+          data: {
+            businessId: ids.firmA,
+            clientId: ids.clientOne,
+            engagementId: ids.submitTax,
+            taxYear: 2025,
+            filingType: 'INDIVIDUAL',
+            formType: '1040',
+          },
+          select: { id: true },
+        })
+        .then((r) => r.id),
+    );
+  });
 
   it('checks the whole form; without a published firm-wide agreement 409 NO_INTAKE_AGREEMENT, nothing changed', async () => {
     const intake = await send(ids.submitTax);
@@ -1193,6 +1223,8 @@ describe('portal: submit', () => {
     await file(intake.id, 'governmentId');
     // Single now: the spouse's ID slot is hidden, so its file leaves the form on submit.
     await save(intake.id, 'personal', {
+      // Intake Review 3 AT: the tax year is required.
+      taxYear: 2025,
       firstName: 'One',
       lastName: 'Sample',
       dateOfBirth: '1985-04-12',
@@ -1213,6 +1245,8 @@ describe('portal: submit', () => {
     await save(intake.id, 'documents', {
       socialSecurityCard: { notAvailable: true, reason: 'Ordered a replacement card.' },
       certifyDocuments: true,
+      // Intake Review 3 AT: the documents step ends with this acknowledgement.
+      documentsAccountedFor: true,
     });
     await save(intake.id, 'review', { paymentPreference: 'PAY_AFTER' });
     sent.spouseId = spouseId;
@@ -1230,7 +1264,8 @@ describe('portal: submit', () => {
     expect(none.body).toMatchObject({
       error: {
         code: 'NO_INTAKE_AGREEMENT',
-        message: "This form can't be signed right now. Please contact the firm.",
+        message:
+          "This form can't be submitted yet: the firm hasn't published an agreement for this service. Please contact the firm.",
       },
     });
     // A firm-wide agreement with no published version is not one either.
@@ -1266,11 +1301,59 @@ describe('portal: submit', () => {
     await publishFirmWide();
   });
 
+  it('R3/Appt-R10: the block says whether the submit is signed (firm setting, agreements)', async () => {
+    const { intakeId } = sent;
+    const block = async () =>
+      (
+        await request(app.getHttpServer())
+          .get(`/api/v1/portal/${ids.slugA}/me/intakes/${intakeId}/agreements`)
+          .set('authorization', `Bearer ${await tokenFor(people.one.email)}`)
+          .expect(200)
+      ).body as { ready: boolean; signatureRequired?: boolean };
+    const setRequire = (on: boolean) =>
+      inFirm((tx) =>
+        tx.intakeSettings.upsert({
+          where: { businessId: ids.firmA },
+          create: { businessId: ids.firmA, requireSignature: on },
+          update: { requireSignature: on },
+        }),
+      );
+    const before = await inFirm((tx) =>
+      tx.intakeSettings.findUnique({ where: { businessId: ids.firmA } }),
+    );
+    // A published firm-wide agreement: always signed.
+    await setRequire(false);
+    expect(await block()).toMatchObject({ ready: true, signatureRequired: true });
+    // None published and Require Signature off: submitted without signing, no empty signature.
+    await inFirm((tx) =>
+      tx.firmAgreement.updateMany({
+        where: { businessId: ids.firmA, scope: 'ALL_INTAKES', archivedAt: null },
+        data: { archivedAt: new Date() },
+      }),
+    );
+    expect(await block()).toMatchObject({ ready: false, signatureRequired: false });
+    // Require Signature on: signed (and the submit says nothing is published to sign).
+    await setRequire(true);
+    expect(await block()).toMatchObject({ ready: false, signatureRequired: true });
+    await inFirm(async (tx) => {
+      if (before) {
+        await tx.intakeSettings.update({
+          where: { businessId: ids.firmA },
+          data: { requireSignature: before.requireSignature },
+        });
+      } else {
+        await tx.intakeSettings.deleteMany({ where: { businessId: ids.firmA } });
+      }
+    });
+    await publishFirmWide();
+  });
+
   it('refuses a body without a signature, and a portal signature with Terms and Privacy', async () => {
     const { intakeId } = sent;
     const missing = await submit(intakeId, {});
     expect(missing.status).toBe(400);
-    expect(codeOf(missing)).toBe('VALIDATION_FAILED');
+    // Intake Forms Review 3: a form with a published agreement must be signed.
+    expect(codeOf(missing)).toBe('SIGNATURE_REQUIRED');
     const legal = await submit(intakeId, {
       signature: { ...signature(), acceptLegal: { termsVersion: 1, privacyVersion: 1 } },
     });
@@ -1480,18 +1563,42 @@ describe('portal: submit', () => {
     expect(submitted.answers['ssn']).toEqual({ last4: '3456' });
     expect(submitted.answers['paymentPreference']).toBe('PAY_NOW_DISCOUNT');
     expect(submitted.uploads.map((u) => u.slot)).toEqual(['governmentId']);
+    // Intake guide A AT-07.4: the attachment path and the explained missing item both submit,
+    // and the reason is kept for the firm.
+    expect(submitted.answers['socialSecurityCard']).toEqual({
+      notAvailable: true,
+      reason: 'Ordered a replacement card.',
+    });
+    expect(submitted.answers['documentsAccountedFor']).toBe(true);
     expect(signed).toHaveLength(1);
     expect(landSaves).toBe(0);
     // Once, to each listed address: the form's title and the workspace link, nothing else.
     expect(notices.map((n) => n.to).sort()).toEqual(['office@r11.test', 'partner@r11.test']);
+    // SH-06.5: routing is per firm: firm B's listed address hears nothing of firm A's submit.
+    expect(notices.some((n) => n.to === 'office-b@r11.test')).toBe(false);
     // The firm turned the client confirmation off: none went out.
     expect(confirmations).toEqual([]);
     for (const n of notices) {
       expect(n.businessId).toBe(ids.firmA);
-      expect(Object.keys(n.data).sort()).toEqual(['formTitle', 'link']);
-      expect((n.data as { link: string }).link).toMatch(/\/intake-forms$/);
-      expect(JSON.stringify(n.data)).not.toMatch(/One|Sample|3456/);
+      // Intake guide A SH-05.1/SH-05.2: the client's name, the form and one link; nothing else.
+      expect(Object.keys(n.data).sort()).toEqual(['clientName', 'formTitle', 'link']);
+      expect((n.data as { clientName: string }).clientName).toBe('One');
+      // IF-N2: the exact record (behind sign-in), never answers.
+      expect((n.data as { link: string }).link).toMatch(/\/intake-forms\/[0-9a-f-]{36}$/);
+      // SH-05.3: no answers, signer, filenames or download links.
+      expect(JSON.stringify(n.data)).not.toMatch(/Sample|3456|PAY_NOW|governmentId|\.pdf|uploads/);
+      // SH-06.2: a reply goes to the client who submitted.
+      expect(n.replyTo).toBe(people.one.email);
     }
+    // SH-06.3: the send's result in the intake's audit log (counts only, no addresses).
+    const sentLog = await inFirm((tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { businessId: ids.firmA, entityId: intake.id, action: 'intake.office_notified' },
+        select: { metadata: true },
+      }),
+    );
+    expect(sentLog.metadata).toEqual({ sent: 2, skipped: 0, failed: 0, replyToClient: true });
+    expect(JSON.stringify(sentLog.metadata)).not.toContain('@');
     expect(codeOf(await confirming)).toBe('INTAKE_LOCKED');
     // Row 23: the client's assigned staff member hears nothing of the submit; the Owner does.
     const told = await inFirm((tx) =>
@@ -1522,6 +1629,10 @@ describe('portal: submit', () => {
     });
     expect(stored.version.submittedAt).not.toBeNull();
     expect(JSON.stringify(stored.version.answers)).not.toContain('900123456');
+    expect((stored.version.answers as Record<string, unknown>)['socialSecurityCard']).toEqual({
+      notAvailable: true,
+      reason: 'Ordered a replacement card.',
+    });
     expect(mine(await portal('get', `/${intake.id}`, people.one))).toEqual(submitted);
 
     // Locked: a second submit and a save are refused.
@@ -1529,5 +1640,65 @@ describe('portal: submit', () => {
     expect(
       codeOf(await portal('put', `/${intake.id}/steps/review`, people.one, { answers: {} })),
     ).toBe('INTAKE_LOCKED');
+  });
+
+  it("Missing 05: the submit linked the intake to its engagement's return and received it there once; the next version does not again", async () => {
+    const { intakeId } = sent;
+    const link = () =>
+      inFirm((tx) =>
+        tx.intake.findUniqueOrThrow({
+          where: { id: intakeId },
+          select: { taxReturnId: true, returnReceivedAt: true },
+        }),
+      );
+    const receipts = () =>
+      inFirm((tx) =>
+        tx.auditLog.findMany({
+          where: {
+            businessId: ids.firmA,
+            entityType: 'tax_return',
+            entityId: submitReturn,
+            action: 'tax_return.intake_received',
+          },
+          select: { metadata: true },
+        }),
+      );
+    const notices = () =>
+      inFirm((tx) =>
+        tx.notification.findMany({
+          where: { businessId: ids.firmA, eventKey: `tax-return:${submitReturn}:intake-received` },
+          select: { recipientUserId: true },
+        }),
+      );
+    const first = await link();
+    expect(first.taxReturnId).toBe(submitReturn);
+    expect(first.returnReceivedAt).not.toBeNull();
+    const audit = await receipts();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.metadata).toMatchObject({ intakeId, version: 1, linkedAt: 'submit' });
+    const told = await notices();
+    expect(told.length).toBeGreaterThan(0);
+    expect(told.map((n) => n.recipientUserId)).toContain(people.one.id);
+    // The firm's list says which return, and when it reached it.
+    const listed = IntakeList.parse(
+      ok(await firm('get', `/clients/${ids.clientOne}/intakes`, people.owner)).body,
+    ).items.find((i) => i.id === intakeId);
+    expect(listed).toMatchObject({
+      taxReturn: { id: submitReturn, taxYear: 2025, formType: '1040' },
+      returnReceivedAt: first.returnReceivedAt!.toISOString(),
+    });
+
+    // A correction, then version 2 submitted: the return keeps the first day, nothing new is sent.
+    view(
+      await firm('post', `/intakes/${intakeId}/request-correction`, people.owner, {
+        note: 'Please add the second W-2 (fake).',
+      }),
+    );
+    const again = await submit(intakeId);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(mine(again)).toMatchObject({ status: 'SUBMITTED', version: 2 });
+    expect(await link()).toEqual(first);
+    expect(await receipts()).toHaveLength(1);
+    expect(await notices()).toHaveLength(told.length);
   });
 });

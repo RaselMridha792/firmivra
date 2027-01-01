@@ -1,7 +1,10 @@
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import {
+  AutomationCustomFieldDefinition,
   ActivateAutomationRuleRequest,
   AutomationCatalog,
+  AutomationExplainQuery,
+  AutomationExplanation,
   AutomationLogExport,
   AutomationOverview,
   AutomationPreview,
@@ -22,6 +25,7 @@ import {
   AutomationTemplatePage,
   AutomationTemplatesQuery,
   AutomationVersionDetail,
+  CreateAutomationCustomFieldRequest,
   CreateAutomationRuleRequest,
   CreateAutomationTemplateRequest,
   ExportAutomationLogsRequest,
@@ -31,6 +35,7 @@ import {
   RerunAutomationRequest,
   SaveAutomationDefinitionRequest,
   SaveAutomationSettingsRequest,
+  ResumeAutomationsRequest,
   AutomationMatches,
   MatchAutomationRequest,
   AutomationConfirmationList,
@@ -65,6 +70,17 @@ export function createAutomationsClient(request: ApiRequest) {
     overview: async (): Promise<AutomationOverview> =>
       request(AutomationOverview, `${BASE}/overview`),
     catalog: async (): Promise<AutomationCatalog> => request(AutomationCatalog, `${BASE}/catalog`),
+    /** Client profile fields: read with Clients view; create with Clients edit. */
+    customFields: async (): Promise<AutomationCustomFieldDefinition[]> =>
+      request(AutomationCustomFieldDefinition.array(), `${BASE}/custom-fields`),
+    createCustomField: async (
+      body: CreateAutomationCustomFieldRequest,
+    ): Promise<AutomationCustomFieldDefinition> =>
+      request(
+        AutomationCustomFieldDefinition,
+        `${BASE}/custom-fields`,
+        post(parseInput(CreateAutomationCustomFieldRequest, body)),
+      ),
 
     // ----- Rules -----
     rules: async (query: AutomationRulesQuery = {}): Promise<AutomationRulePage> =>
@@ -208,6 +224,16 @@ export function createAutomationsClient(request: ApiRequest) {
     installStarters: async (): Promise<AutomationStartersResult> =>
       request(AutomationStartersResult, `${BASE}/templates/starters`, post()),
 
+    /**
+     * Automations Review 3 R28: why the rule did or didn't act for one client or record, as the
+     * engine decides it. 404 for another firm's rule.
+     */
+    explain: async (id: string, query: AutomationExplainQuery): Promise<AutomationExplanation> =>
+      request(
+        AutomationExplanation,
+        `${rule(id)}/explain${toQuery(parseInput(AutomationExplainQuery, query))}`,
+      ),
+
     // ----- Logs -----
     runs: async (query: AutomationRunsQuery = {}): Promise<AutomationRunPage> =>
       request(AutomationRunPage, `${BASE}/runs${toQuery(parseInput(AutomationRunsQuery, query))}`),
@@ -249,6 +275,13 @@ export function createAutomationsClient(request: ApiRequest) {
       request(AutomationSettingsView, `${BASE}/settings`, {
         method: 'PUT',
         body: parseInput(SaveAutomationSettingsRequest, body),
+      }),
+    pauseFirm: async (): Promise<AutomationSettingsView> =>
+      request(AutomationSettingsView, `${BASE}/settings/pause`, post()),
+    resumeFirm: async (body: ResumeAutomationsRequest): Promise<AutomationSettingsView> =>
+      request(AutomationSettingsView, `${BASE}/settings/resume`, {
+        ...post(),
+        body: parseInput(ResumeAutomationsRequest, body),
       }),
 
     // ----- Manual Event Confirmation (AU-F31) -----

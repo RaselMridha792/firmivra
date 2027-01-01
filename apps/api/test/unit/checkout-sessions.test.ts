@@ -48,6 +48,8 @@ describe('openCheckouts', () => {
       'payment.failed',
       { type: 'payment', id: w.pending.id },
       { invoiceId: INVOICE, failureCode: 'checkout_expired' },
+      // An emailed link's checkout (R10) has no session to name the firm.
+      { businessId: BUSINESS },
     );
   });
 
@@ -79,6 +81,8 @@ describe('openCheckouts', () => {
         paymentId: w.pending.id,
         description: 'Invoice 1',
         amountCents: 5_000,
+        tipCents: 0,
+        bankDebit: false,
         currency: 'usd',
         successUrl: 'https://portal.example.test/x',
         cancelUrl: 'https://portal.example.test/x',

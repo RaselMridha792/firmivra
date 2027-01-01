@@ -20,8 +20,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
+import { useOriginNavigate } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { zonedInputDateTime, zonedInputToIso } from '../../../../../lib/firm-zone';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { COMM_ERRORS, COMM_KEY, hrefOf } from './communications-shared';
 
 export type Notice = (text: string, tone: 'success' | 'error') => void;
@@ -42,13 +45,10 @@ export function useAct(onNotice: Notice) {
   };
 }
 
-const localInput = (iso: string | null) => {
-  const d = iso ? new Date(iso) : new Date(Date.now() + 86_400_000);
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
-};
-
-/** Move a scheduled communication to another time. */
+/**
+ * Move a scheduled communication to another time: the firm's wall clock, as the composer takes it,
+ * whatever zone the browser is in.
+ */
 export function RescheduleDialog({
   row,
   onClose,
@@ -59,7 +59,15 @@ export function RescheduleDialog({
   onNotice: Notice;
 }) {
   const act = useAct(onNotice);
-  const [when, setWhen] = useState(() => localInput(row.scheduledFor));
+  const zone = useFirmTimeZone();
+  // Tomorrow at this time, when it has no time yet.
+  const [from] = useState(
+    () => row.scheduledFor ?? new Date(Date.now() + 86_400_000).toISOString(),
+  );
+  // Until the member types, the field follows the firm's zone as it loads.
+  const [typed, setTyped] = useState<string>();
+  const when = typed ?? (zone ? zonedInputDateTime(from, zone) : '');
+  const at = when && zone ? zonedInputToIso(when, zone) : null;
   const [busy, setBusy] = useState(false);
   return (
     <Modal
@@ -73,14 +81,15 @@ export function RescheduleDialog({
             Cancel
           </Button>
           <Button
-            disabled={busy || !when}
+            disabled={busy || !at}
             onClick={async () => {
+              if (!at) return;
               setBusy(true);
               const current = await api.communications.get(row.id);
               const ok = await act(
                 () =>
                   api.communications.reschedule(row.id, {
-                    scheduledFor: new Date(when).toISOString(),
+                    scheduledFor: at,
                     etag: current.etag,
                   }),
                 'Rescheduled.',
@@ -98,7 +107,14 @@ export function RescheduleDialog({
         label="New send time"
         type="datetime-local"
         value={when}
-        onChange={(e) => setWhen(e.target.value)}
+        disabled={!zone}
+        hint={zone ? `In your firm's time zone (${zone.replace(/_/g, ' ')}).` : undefined}
+        error={
+          when && zone && !at
+            ? "This time does not exist on that day in your firm's time zone. Choose another."
+            : undefined
+        }
+        onChange={(e) => setTyped(e.target.value)}
       />
     </Modal>
   );
@@ -230,6 +246,7 @@ export function CommunicationMenu({
   canManage?: boolean;
 }) {
   const router = useRouter();
+  const openWithOrigin = useOriginNavigate();
   const act = useAct(onNotice);
   const [dialog, setDialog] = useState<'reschedule' | 'cancel' | 'archive' | 'template'>();
   const open: ActionMenuItem = {
@@ -240,7 +257,9 @@ export function CommunicationMenu({
           ? 'View Schedule'
           : 'View Results',
     icon: row.opens === 'COMPOSER' ? PencilSimple : Eye,
-    onSelect: () => router.push(hrefOf(row)),
+    // Communications Review 3 R07: results open with this list as their origin.
+    onSelect: () =>
+      row.opens === 'COMPOSER' ? router.push(hrefOf(row)) : openWithOrigin(hrefOf(row)),
   };
   const items: ActionMenuItem[] = [open];
   if (canManage) {

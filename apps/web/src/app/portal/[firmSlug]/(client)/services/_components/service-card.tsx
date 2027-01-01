@@ -20,6 +20,7 @@ import { useForm } from 'react-hook-form';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { BookkeepingTermsLink } from './bookkeeping-terms-link';
 
 const SERVICE_ERRORS = {
   TOO_LATE_TO_CANCEL: 'It is too late to cancel before the next billing date. Message the firm.',
@@ -90,9 +91,18 @@ const nextStepTarget = (stage: string) => {
 };
 
 /** One service card. The existing upload and cancellation actions stay attached to the service. */
-export function ServiceCard({ slug, service: s }: { slug: string; service: MyService }) {
+export function ServiceCard({
+  slug,
+  service: s,
+  focused = false,
+}: {
+  slug: string;
+  service: MyService;
+  /** Client Portal Review 3 R05: opened from a link to this service: marked, details open. */
+  focused?: boolean;
+}) {
   const [asking, setAsking] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(focused);
   const form = useForm<RequestCancellationRequest>({
     resolver: zodResolver(RequestCancellationRequest),
     defaultValues: { reason: '' },
@@ -108,9 +118,11 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
 
   return (
     <Card
+      id={'service-' + s.id}
       data-testid="service-card"
       variant="elevated"
-      className="flex h-full flex-col gap-3 border border-folder-border p-4! transition-shadow hover:shadow-md"
+      aria-current={focused ? 'true' : undefined}
+      className={`flex h-full flex-col gap-3 border p-4! transition-shadow hover:shadow-md ${focused ? 'border-action ring-2 ring-action' : 'border-folder-border'}`}
     >
       <div className="flex items-start gap-3">
         <span
@@ -124,6 +136,7 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
               {s.service.name}
             </h2>
             <Badge tone={tone}>{label}</Badge>
+            {focused ? <Badge tone="info">This service</Badge> : null}
           </div>
           <p className="mt-1 text-sm text-muted">
             {s.title}
@@ -134,6 +147,10 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
       </div>
 
       <p className="text-sm leading-5 text-muted">{SERVICE_DESCRIPTION[s.service.kind]}</p>
+      {/* BK-CP3: the bookkeeping terms the firm sent, once there are any. */}
+      {s.service.kind === 'BOOKKEEPING' ? (
+        <BookkeepingTermsLink slug={slug} serviceId={s.id} />
+      ) : null}
 
       {s.stage && nextStep ? (
         <Link
@@ -152,18 +169,32 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
         </Link>
       ) : null}
 
-      <div className="mt-auto flex gap-2">
+      {s.service.kind === 'BUSINESS_DEVELOPMENT' ? (
+        // BA-CP: the advisory engagement opens what the firm shares from Business Advisory.
+        <Link
+          href={'/' + slug + '/services/advisory'}
+          data-testid="service-advisory-link"
+          className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-link hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+        >
+          <Lightbulb aria-hidden className="size-4" />
+          Your plan, recommendations and resources
+          <ChevronRight aria-hidden className="size-4" />
+        </Link>
+      ) : null}
+
+      {/* Bookkeeping Review 3: room for each label; the buttons stack when the card is narrow. */}
+      <div className="mt-auto flex flex-wrap gap-2">
         <Button
           aria-expanded={detailsOpen}
           aria-controls={'service-details-' + s.id}
-          className="min-h-10 min-w-0 flex-1 cursor-pointer whitespace-nowrap px-2 text-xs"
+          className="min-h-10 min-w-36 flex-1 cursor-pointer whitespace-nowrap px-4 text-sm"
           onClick={() => setDetailsOpen((open) => !open)}
         >
           View Details
         </Button>
         <Link
-          href={'/' + slug + '/documents'}
-          className="inline-flex min-h-10 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-action bg-surface px-2 py-2 text-center text-xs font-semibold text-action hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          href={'/' + slug + '/documents?upload=1'}
+          className="inline-flex min-h-10 min-w-36 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-action bg-surface px-4 py-2 text-center text-sm font-semibold text-action hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         >
           <FileText aria-hidden className="size-4" />
           Upload Documents
@@ -191,6 +222,27 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
           ) : null}
         </dl>
 
+        {/* Client Portal Review 3 R12: how the service has moved, not only how it is billed. */}
+        {s.history.length > 0 ? (
+          <div data-testid="service-history">
+            <h3 className="text-xs font-semibold tracking-eyebrow text-muted uppercase">History</h3>
+            <ol className="mt-1 grid gap-1 text-sm">
+              {s.history.map((h) => (
+                <li
+                  key={h.changedAt + h.status + (h.stage ?? '')}
+                  className="flex flex-wrap justify-between gap-2"
+                >
+                  <span className="font-medium text-heading">
+                    {STATUS[h.status][0]}
+                    {h.stage ? `: ${h.stage}` : ''}
+                  </span>
+                  <span className="text-muted">{day(h.changedAt.slice(0, 10))}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
+
         {s.cancelRequestedAt && s.status !== 'CANCELLED' ? (
           <p
             role="status"
@@ -198,6 +250,16 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
           >
             Cancellation requested. The firm will confirm it.
           </p>
+        ) : null}
+
+        {/* R12: a service that can't take the cancellation form can still be asked about. */}
+        {!canAsk && !s.cancelRequestedAt && (s.status === 'ACTIVE' || s.status === 'PENDING') ? (
+          <Link
+            href={`/${slug}/messages?${new URLSearchParams({ support: '1', page: `My Services (${s.title})`, ref: 'cancellation request' }).toString()}`}
+            className="justify-self-start text-sm font-semibold text-link underline"
+          >
+            Ask about cancelling this service
+          </Link>
         ) : null}
 
         {canAsk && !asking ? (

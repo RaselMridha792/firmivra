@@ -4,14 +4,19 @@ import {
   ACTIONS,
   EVENTS,
   OPERATORS,
+  PROVIDER_EVENT,
   VARIABLE_KEYS,
   eventOf,
+  setProviderEventTypes,
 } from '../../src/automations/catalog.js';
 import { mayAct, permsOf } from '../../src/automations/automations.common.js';
 import { quietUntil } from '../../src/automations/engine.service.js';
 import {
   appliesTo,
   conditionHolds,
+  currentActionType,
+  currentOperator,
+  defOf,
   fill,
   forTemplate,
   loopProblems,
@@ -33,7 +38,7 @@ const def = (over: object = {}) =>
     ...over,
   });
 const staff = (role: string) =>
-  ({ kind: 'staff', businessId: 'b', role }) as unknown as Parameters<typeof permsOf>[0];
+  ({ kind: 'staff', businessId: 'b', role }) as unknown as Parameters<typeof permsOf>[1];
 
 describe('the catalog', () => {
   it('offers valid events and actions, and operators by field type', () => {
@@ -147,6 +152,14 @@ describe('words, conditions and timing', () => {
     expect(
       triggerSummary({
         event: 'client.created',
+        timing: 'BEFORE',
+        offsetValue: 2,
+        offsetUnit: 'BUSINESS_DAY',
+      }),
+    ).toBe('New client added: 2 business days before');
+    expect(
+      triggerSummary({
+        event: 'client.created',
         timing: 'IMMEDIATE',
         offsetValue: null,
         offsetUnit: null,
@@ -166,6 +179,28 @@ describe('words, conditions and timing', () => {
         'ANY',
       ),
     ).toBe('Client type is Business or Source is set');
+    // Money is kept in cents and reads as dollars.
+    expect(
+      appliesTo(
+        'invoice.overdue',
+        [
+          { field: 'totalCents', operator: 'IS', value: 11_117 },
+          { field: 'balanceCents', operator: 'GREATER_THAN', value: 100_000 },
+        ],
+        'ALL',
+      ),
+    ).toMatch(/^Invoice total is \$111\.17 and Balance due .*\$1,000\.00$/);
+    // Automations Review Two R05: a tag reads as its name, never its id; an unknown id stays hidden.
+    const tag = '01a14c08-b3bc-71b9-8871-3093128ae2be';
+    const gone = '01a14c08-b3bc-71b9-8871-3093128ae2bf';
+    const tagged = appliesTo(
+      'client.tags_changed',
+      [{ field: 'tags', operator: 'INCLUDES', value: [tag, gone] }],
+      'ALL',
+      new Map([[tag, 'VIP (fake)']]),
+    );
+    expect(tagged).toContain('VIP (fake), a removed choice');
+    expect(tagged).not.toContain(tag);
   });
 
   it('tests a record against conditions', () => {
@@ -426,9 +461,15 @@ describe('loops, stored shapes and templates', () => {
             config: { title: 'x', assigneeUserId: '01a14c08-b3bc-71b9-8871-3093128ae2be' },
           },
         ],
+        // Automations Review Two R04: a condition naming a tag or a person is left out.
+        conditions: [
+          { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+          { field: 'tags', operator: 'INCLUDES', value: ['01a14c08-b3bc-71b9-8871-3093128ae2be'] },
+        ],
         settings: { notifyOnFailureUserIds: ['01a14c08-b3bc-71b9-8871-3093128ae2be'] },
       }),
     );
+    expect(clean.conditions).toEqual([{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }]);
     expect(clean.actions[0]?.config).toEqual({ subject: 'Hi' });
     expect(clean.actions[1]?.config).toEqual({ title: 'x' });
     expect(clean.settings.notifyOnFailureUserIds).toEqual([]);
@@ -446,12 +487,44 @@ describe('loops, stored shapes and templates', () => {
       ),
     ).toThrow();
   });
+
+  it('leaves a firm’s own records out of an action’s Only if too', () => {
+    const id = '01a14c08-b3bc-71b9-8871-3093128ae2be';
+    const clean = forTemplate(
+      def({
+        actions: [
+          {
+            id: 'n',
+            type: 'ADD_CLIENT_NOTE',
+            config: { body: 'Hi' },
+            onlyIf: [
+              { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+              { field: 'tags', operator: 'INCLUDES', value: [id] },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(clean.actions[0]?.onlyIf).toEqual([
+      { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+    ]);
+    expect(JSON.stringify(clean)).not.toContain(id);
+  });
 });
 
 describe('who may do what', () => {
-  it('lets Owner and Admin do everything, the grid roles what their row gives, and Staff read', () => {
+  // The grants service as the role guard uses it: a member's own cell, then the role's.
+  const grants = (own?: boolean, role = false) =>
+    ({
+      memberCell: () => Promise.resolve(own),
+      canTenant: () => Promise.resolve(role),
+    }) as unknown as Parameters<typeof permsOf>[0];
+  const rights = (role: string, own?: boolean, row?: boolean) =>
+    permsOf(grants(own, row), staff(role), 'u');
+
+  it('lets Owner and Admin do everything, and the others what the guard gives them', async () => {
     for (const role of ['OWNER', 'ADMIN'])
-      expect(permsOf(staff(role))).toEqual({
+      expect(await rights(role)).toEqual({
         admin: true,
         write: true,
         activate: true,
@@ -459,17 +532,139 @@ describe('who may do what', () => {
         manage: true,
       });
     for (const role of ['STAFF', 'TAX_PREPARER', 'READ_ONLY'])
-      expect(permsOf(staff(role))).toEqual({
+      expect(await rights(role)).toEqual({
         admin: false,
         write: false,
         activate: false,
         export: false,
         manage: false,
       });
-    expect(permsOf(undefined).write).toBe(false);
+    // A custom role or the firm's own grid gives it; the member's own change wins over both.
+    expect(await rights('TAX_PREPARER', undefined, true)).toMatchObject({
+      admin: false,
+      write: true,
+      export: true,
+    });
+    expect((await rights('STAFF', true)).write).toBe(true);
+    expect((await rights('MANAGER', false, true)).write).toBe(false);
+    expect((await permsOf(grants(true, true), undefined, 'u')).write).toBe(false);
     expect(mayAct('OWNER', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'PAYROLL')).toBe(false);
     expect(mayAct('READ_ONLY', 'TASKS')).toBe(false);
+  });
+});
+
+describe('Automations Review 3 R06: rules saved in the first shape', () => {
+  it('reads lower-case action types and operators as the codes used today', () => {
+    expect(currentActionType('send_email')).toBe('SEND_CLIENT_EMAIL');
+    expect(currentActionType('create_task')).toBe('CREATE_TASK');
+    expect(currentActionType('ADD_CLIENT_NOTE')).toBe('ADD_CLIENT_NOTE');
+    expect(currentActionType('???')).toBe('UNKNOWN_ACTION');
+    expect(currentOperator('is')).toBe('IS');
+    expect(currentOperator('not_contains')).toBe('NOT_CONTAINS');
+    expect(currentOperator('equals')).toBe('IS');
+    expect(currentOperator('IS_NOT')).toBe('IS_NOT');
+  });
+
+  it('checks an older condition the same way as a new one', () => {
+    const fields = { 'client.type': 'BUSINESS' };
+    const old = { field: 'client.type', operator: 'is' as never, value: 'BUSINESS' };
+    expect(conditionHolds(fields, old)).toBe(true);
+    expect(conditionHolds(fields, { ...old, value: 'INDIVIDUAL' })).toBe(false);
+  });
+});
+
+describe('Automations Review 3 R24: a template saved in the first shape exports', () => {
+  // The first shape's Create task named its task template `templateId` (synthetic ids).
+  const first = {
+    triggerModule: 'COMPLIANCE_DEADLINES',
+    triggerEvent: 'deadline.approaching',
+    timing: 'BEFORE',
+    offsetValue: 14,
+    offsetUnit: 'DAY',
+    matchMode: 'ALL',
+    conditions: [{ field: 'client.type', operator: 'is', value: 'BUSINESS' }],
+    actions: [
+      {
+        id: 'a1',
+        type: 'create_task',
+        config: { templateId: '00000000-0000-4000-8000-0000000000a1' },
+      },
+      { id: 'a2', type: 'send_email', config: { template: 'Estimated Tax Reminder', old: 1 } },
+    ],
+    settings: { logAll: true, notifyOnFailure: true, preventDuplicatesDays: 7 },
+  } as unknown as Parameters<typeof viewOf>[0];
+
+  it('reads the task template under today’s name, so the engine still applies it', () => {
+    const view = viewOf(first);
+    expect(view.actions[0]).toMatchObject({
+      type: 'CREATE_TASK',
+      config: { taskTemplateId: '00000000-0000-4000-8000-0000000000a1' },
+    });
+    expect(view.actions[0]?.config).not.toHaveProperty('templateId');
+  });
+
+  it('leaves the firm’s task template and settings the action no longer has out of the file', () => {
+    const t = forTemplate(defOf(viewOf(first)));
+    expect(t.actions.map((a) => [a.type, a.config])).toEqual([
+      ['CREATE_TASK', {}],
+      ['SEND_CLIENT_EMAIL', {}],
+    ]);
+    expect(t.conditions).toEqual([{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }]);
+  });
+
+  it('still refuses a record id typed into an action’s own text', () => {
+    const typed = {
+      ...first,
+      actions: [
+        {
+          id: 'a1',
+          type: 'CREATE_TASK',
+          config: { title: 'Call 00000000-0000-4000-8000-0000000000a2' },
+        },
+      ],
+    } as unknown as Parameters<typeof viewOf>[0];
+    expect(() => forTemplate(defOf(viewOf(typed)))).toThrow();
+  });
+});
+
+describe('Automations Review 3 R03: provider events, QuickBooks first (#81, Dec 26)', () => {
+  const choices = () =>
+    eventOf(PROVIDER_EVENT)?.conditionFields.find((f) => f.field === 'providerEventType')?.options;
+
+  it('is hidden until an adapter lists an event, and names each provider as Integrations does', () => {
+    try {
+      setProviderEventTypes([]);
+      expect(eventOf(PROVIDER_EVENT)).toBeUndefined();
+      setProviderEventTypes([
+        { type: 'invoice.paid', label: 'Invoice paid', provider: 'quickbooks' },
+      ]);
+      expect(choices()).toEqual([
+        { value: 'invoice.paid', label: 'Invoice paid (QuickBooks Online)' },
+      ]);
+      // The same event from two apps is one choice naming both; a code it can't take is dropped.
+      setProviderEventTypes([
+        { type: 'invoice.paid', label: 'Invoice paid', provider: 'quickbooks' },
+        { type: 'invoice.paid', label: 'Paid', provider: 'xero' },
+        { type: 'Invoice Paid!', label: 'Not a code', provider: 'xero' },
+      ]);
+      expect(choices()).toEqual([
+        { value: 'invoice.paid', label: 'Invoice paid (QuickBooks Online, Xero)' },
+      ]);
+    } finally {
+      setProviderEventTypes([]);
+    }
+  });
+});
+
+describe('Automations Review 3 R03: the custom triggers under Custom too (#81, Dec 26)', () => {
+  it('offers the firm’s own triggers under Custom, keeping their own module, and no other', () => {
+    const also = EVENTS.filter((e) => e.alsoIn.length > 0);
+    expect(also.map((e) => [e.code, e.module, e.alsoIn])).toEqual([
+      ['client.on_date', 'CLIENTS', ['CUSTOM']],
+      ['client.custom_field_changed', 'CLIENTS', ['CUSTOM']],
+      ['client.custom_event', 'CLIENTS', ['CUSTOM']],
+    ]);
   });
 });

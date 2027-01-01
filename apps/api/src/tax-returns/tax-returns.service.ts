@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   CreateTaxReturnRequest,
@@ -10,6 +10,7 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { isForeignKeyViolation } from '../workspaces/common.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { ISSUES_BLOCK, openErrorIssues } from './issues.service.js';
@@ -27,6 +28,7 @@ import {
   needsFiledOn,
   notFound,
   refusalOf,
+  returnInUse,
   returnLocked,
   toMyTaxReturn,
   toTaxReturn,
@@ -68,7 +70,16 @@ const myReturnSelect = {
   status: true,
   filedOn: true,
   document: {
-    select: { id: true, fileName: true, clientId: true, direction: true, scanStatus: true },
+    select: {
+      id: true,
+      fileName: true,
+      clientId: true,
+      direction: true,
+      scanStatus: true,
+      trashedAt: true,
+      archivedAt: true,
+      supersededAt: true,
+    },
   },
 } satisfies Prisma.TaxReturnSelect;
 
@@ -207,6 +218,23 @@ export class TaxReturnsService {
           details: { blockers: ['VALIDATION_ISSUES_OPEN'] },
         });
       }
+      // Review 3 F16: this older route follows the workspace's rule for a filed return: its year,
+      // form and service are changed by its reviewer, or an Owner or Admin.
+      const identity = ['taxYear', 'formType', 'engagementId'].some((k) => k in changes);
+      if (identity && actor.role === 'STAFF' && current.reviewer?.userId !== actor.userId) {
+        const filed =
+          current.firstFiledAt !== null ||
+          (await tx.taxReturnFiling.count({
+            where: { businessId, taxReturnId: id, status: { not: 'NOT_FILED' } },
+          })) > 0;
+        if (filed) {
+          throw new ForbiddenException({
+            code: 'FORBIDDEN',
+            message:
+              "A filed return's year, form and service are changed by its reviewer, or an Owner or Admin who approves",
+          });
+        }
+      }
       if (changes.engagementId) {
         await this.checkEngagement(tx, businessId, current.clientId, changes.engagementId);
       }
@@ -237,13 +265,27 @@ export class TaxReturnsService {
     return toTaxReturn(row);
   }
 
-  /** Only a return that was never filed: 409 RETURN_LOCKED otherwise. */
+  /** Only a return that was never filed (409 RETURN_LOCKED) and nothing names (409 RETURN_IN_USE). */
   async remove(businessId: string, actor: ClientsActor, id: string): Promise<OkResponse> {
     const deleted = await this.write(businessId, async (tx) => {
       const current = await this.lockReturn(tx, businessId, actor, id);
       if (!canDelete(current)) throw returnLocked();
+      // Its filed return or acknowledgment stays linked (a database rule), so it keeps the return too.
+      const kept = await tx.taxReturnDocument.findFirst({
+        where: {
+          businessId,
+          taxReturnId: current.id,
+          kind: { in: ['FILED_RETURN', 'ACKNOWLEDGMENT'] },
+        },
+        select: { id: true },
+      });
+      if (kept) throw returnInUse();
       // The database's delete rule (never filed) is the last line: it removes nothing then.
-      const { count } = await tx.taxReturn.deleteMany({ where: { businessId, id: current.id } });
+      // R09: a file, request or form that names the return keeps it (their keys are RESTRICT).
+      const removal = tx.taxReturn.deleteMany({ where: { businessId, id: current.id } });
+      const { count } = await removal.catch((e: unknown) => {
+        throw isForeignKeyViolation(e) ? returnInUse() : e;
+      });
       if (count !== 1) throw returnLocked();
       return current;
     });

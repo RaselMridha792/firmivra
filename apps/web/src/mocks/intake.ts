@@ -18,6 +18,7 @@ import {
   type IntakeAnswers,
   type IntakeFormDefinition,
   type IntakeFormKey,
+  type IntakeSection,
   intakeFields,
   intakeFileSizeProblem,
   IntakeId,
@@ -35,6 +36,7 @@ import {
   restoreMaskedNumbers,
   SaveIntakeStepRequest,
   type ScanStatus,
+  PortalSubmitIntakeRequest,
   SubmitIntakeRequest,
   type UploadTicket,
 } from '@firmivra/types';
@@ -43,6 +45,7 @@ import { intakeBlockFixture } from './agreements';
 import { engagementFixtures } from './engagements';
 import { mockBusiness } from './me';
 import { mockUploadTicket } from './upload-ticket';
+import { appointmentIntakes } from './appointment-intakes';
 
 /**
  * Mock data for `api.myIntakes(slug)` (R11): the signed-in portal client's Intake Forms tab
@@ -110,11 +113,59 @@ const now = () => new Date().toISOString();
 export const MOCK_INTAKE_FILE_SIZE_MB = 10;
 
 // ---------- Shared by the intake and Begin Online mocks ----------
+/**
+ * A section the firm added in the form builder: a spec puts a built-in form's key in
+ * sessionStorage 'firmivra-mock:builder-section', and the form gets this optional question at the
+ * end of its first step. No review row of the form's look (begin/_blocks/looks.ts) names it.
+ */
+const MOCK_BUILDER_SECTION: IntakeSection = {
+  key: 'firmQuestions',
+  title: 'Questions From Your Firm',
+  fields: [
+    {
+      key: 'firmBank',
+      label: 'Which bank does the business use?',
+      type: 'text',
+      required: false,
+      maxLength: 200,
+    },
+  ],
+};
+
 /** A form the mock firm offers: 404 for one INTAKE_FORMS doesn't have. */
 export function mockForm(form: IntakeFormKey): IntakeFormDefinition {
   const definition = INTAKE_FORMS[form];
   if (!definition) throw notFound();
-  return definition;
+  const builder =
+    typeof window !== 'undefined' &&
+    sessionStorage.getItem('firmivra-mock:builder-section') === form;
+  // #74 review (Dec 17): sessionStorage 'firmivra-mock:builder-steps' set to a form's key gives it
+  // one step per section, as a firm's own form from the builder can have (up to 10 steps), so the
+  // stepper is seen with many steps.
+  const manySteps =
+    typeof window !== 'undefined' && sessionStorage.getItem('firmivra-mock:builder-steps') === form;
+  if (manySteps) {
+    const review = definition.steps.filter((s) => s.review);
+    const sections = definition.steps.filter((s) => !s.review).flatMap((s) => s.sections);
+    return {
+      ...definition,
+      steps: [
+        ...sections.slice(0, 10).map((section, i) => ({
+          key: `builder${String(i + 1)}`,
+          title: section.title || `Part ${String(i + 1)}`,
+          review: false,
+          sections: i === 9 ? sections.slice(9) : [section],
+        })),
+        ...review,
+      ],
+    };
+  }
+  const [first, ...rest] = definition.steps;
+  if (!builder || !first) return definition;
+  return {
+    ...definition,
+    steps: [{ ...first, sections: [...first.sections, MOCK_BUILDER_SECTION] }, ...rest],
+  };
 }
 
 /** 400 VALIDATION_FAILED with the first problem, as `parseInput` reports one. */
@@ -239,6 +290,34 @@ const postgresNameKey = (value: string) =>
     .toLowerCase();
 
 /**
+ * Begin Online's and a lead's Terms and Privacy acceptance against the block's `legal`, as the
+ * API: missing when it is set 400 VALIDATION_FAILED, other versions 409 TERMS_OUTDATED. Inside the
+ * signature, or on its own on an unsigned submit (Appointments Review 4, R10: the service's client
+ * agreement is off; there an acceptance the firm doesn't ask for is 400 too).
+ */
+export function checkMockLegal(
+  block: IntakeAgreementBlock,
+  acceptLegal: { termsVersion: number; privacyVersion: number } | null | undefined,
+  path: 'signature.acceptLegal' | 'acceptLegal',
+) {
+  const legal = block.legal;
+  const accepted = acceptLegal ?? null;
+  if (legal && !accepted) {
+    throw fail(400, 'VALIDATION_FAILED', `${path}: Accept the Terms and Privacy`);
+  }
+  if (!legal && accepted && path === 'acceptLegal') {
+    throw fail(400, 'VALIDATION_FAILED', `${path}: The firm asks for no Terms and Privacy`);
+  }
+  if (
+    accepted &&
+    (accepted.termsVersion !== legal?.terms.version ||
+      accepted.privacyVersion !== legal.privacy.version)
+  ) {
+    throw signingFail(409, 'TERMS_OUTDATED');
+  }
+}
+
+/**
  * A submit's signature checked against the current block, in the API's order: `acceptLegal` on a
  * portal submit (400 VALIDATION_FAILED), no published firm-wide agreement (409
  * NO_INTAKE_AGREEMENT), the agreements signed not exactly the block's at its versions and
@@ -249,9 +328,12 @@ const postgresNameKey = (value: string) =>
  */
 export function checkMockSignature(
   block: IntakeAgreementBlock,
-  signature: ReturnType<typeof SubmitIntakeRequest.parse>['signature'],
+  maybe: ReturnType<typeof SubmitIntakeRequest.parse>['signature'] | undefined,
   where: 'begin' | 'portal',
 ) {
+  // As the API: a submit that must be signed and came without a signature is 400.
+  if (!maybe) throw fail(400, 'SIGNATURE_REQUIRED', 'Sign the agreement to submit this form.');
+  const signature = maybe;
   if (where === 'portal' && signature.acceptLegal != null) {
     throw fail(400, 'VALIDATION_FAILED', 'signature.acceptLegal: Not accepted here');
   }
@@ -264,20 +346,7 @@ export function checkMockSignature(
       return s?.version === a.version && s.bodySha256 === a.bodySha256;
     });
   if (!current) throw signingFail(409, 'AGREEMENT_OUTDATED');
-  if (where === 'begin') {
-    const legal = block.legal;
-    const accepted = signature.acceptLegal ?? null;
-    if (legal && !accepted) {
-      throw fail(400, 'VALIDATION_FAILED', 'signature.acceptLegal: Accept the Terms and Privacy');
-    }
-    if (
-      accepted &&
-      (accepted.termsVersion !== legal?.terms.version ||
-        accepted.privacyVersion !== legal.privacy.version)
-    ) {
-      throw signingFail(409, 'TERMS_OUTDATED');
-    }
-  }
+  if (where === 'begin') checkMockLegal(block, signature.acceptLegal, 'signature.acceptLegal');
   const ticked = new Set(signature.acknowledgments.map((a) => `${a.agreementId}:${a.key}`));
   for (const a of signature.acknowledgments) {
     const agreement = block.agreements.find((x) => x.agreementId === a.agreementId);
@@ -289,7 +358,9 @@ export function checkMockSignature(
     a.acknowledgments.some((k) => k.required && !ticked.has(`${a.agreementId}:${k.key}`)),
   );
   if (missing) throw signingFail(400, 'ACKNOWLEDGMENT_REQUIRED');
-  const { printedName, typedSignature } = signature.signer;
+  const { signer } = signature;
+  const { printedName } = signer;
+  const typedSignature = signer.method === 'TYPED' ? signer.typedSignature : printedName;
   if (postgresNameKey(printedName) !== postgresNameKey(typedSignature)) {
     throw signingFail(400, 'SIGNATURE_MISMATCH');
   }
@@ -584,6 +655,7 @@ export function intakeFixtures(): readonly Row[] {
         startMonth: '2026-08',
         needsCatchUp: true,
         catchUpFrom: '2026-01',
+        needsCleanup: 'NO',
         hadBookkeeperBefore: false,
         checkingAccounts: 1,
         creditCards: 1,
@@ -614,6 +686,7 @@ export function intakeFixtures(): readonly Row[] {
         accountingMethod: 'CASH',
         reportingRequirements: 'None beyond the annual tax return.',
         businessGoals: 'Monthly statements and a clean year end.',
+        documentsTiming: 'NOW',
         lastYearReturn: { notAvailable: true, reason: 'My previous accountant is sending it.' },
         confirmAccurate: true,
         confirmDocuments: true,
@@ -636,6 +709,9 @@ export function intakeFixtures(): readonly Row[] {
       }),
       answers: {
         ...jamie,
+        // Intake Review 3 AT made Tax Year required: a submitted form has it, as its record does.
+        taxYear: 2024,
+        documentsAccountedFor: true,
         incomeWages: true,
         certifyDocuments: true,
         paymentPreference: 'PAY_AFTER',
@@ -736,6 +812,8 @@ let myMocks: Map<string, MyIntakesClient> | undefined;
 export const MOCK_INTAKE_COMPLETION = {
   message: 'Thank you! We have your form and will be in touch within two business days.',
   redirectUrl: null,
+  /** Intake Review 2 23-g: the mock firm numbers its forms. */
+  submissionId: 'SUB-00004',
 };
 
 export function myIntakesMock(firmSlug: string): MyIntakesClient {
@@ -813,6 +891,8 @@ export function createMyIntakesMock(
       // thanks the client in its own words; no redirect.
       consentRequired: true,
       completion: MOCK_INTAKE_COMPLETION,
+      // Intake Review 2 23-h, as the API: the mock's forms keep their progress bar.
+      showProgressBar: true,
     });
 
   return {
@@ -842,7 +922,7 @@ export function createMyIntakesMock(
     submit: async (id, body) => {
       await mockDelay();
       const iid = parseInput(IntakeId, id);
-      const { answers, signature, consent } = parseInput(SubmitIntakeRequest, body);
+      const { answers, signature, consent } = parseInput(PortalSubmitIntakeRequest, body);
       firm();
       const row = changeable(find(iid));
       const form = definition(row);
@@ -853,11 +933,11 @@ export function createMyIntakesMock(
       }
       const kept = keptFiles(form, row.answers, row.files);
       const clean = answersOrFail(form, row.answers, { mode: 'submit', uploads: slotCounts(kept) });
-      checkMockSignature(
-        mockSubmitBlock(firmSlug, row.item.form, 'portal', clean),
-        signature,
-        'portal',
-      );
+      // Intake Forms Review 3 (R3/Appt-R10), as the API: a form with no agreement published is
+      // submitted without a signature; one with an agreement is signed and checked.
+      const block = mockSubmitBlock(firmSlug, row.item.form, 'portal', clean);
+      const unsigned = !block.ready && !signature;
+      if (!unsigned) checkMockSignature(block, signature, 'portal');
       // As the API, in one transaction: the files of hidden slots leave the intake (they stay in
       // My Documents) while it is still open, then the version is locked with the answers of the
       // shown fields only, the status changes and the note is cleared.
@@ -870,7 +950,15 @@ export function createMyIntakesMock(
         correction: null,
         updatedAt: now(),
       };
-      row.signature = { printedName: signature.signer.printedName, signedAt: now() };
+      row.signature =
+        unsigned || !signature
+          ? null
+          : { printedName: signature.signer.printedName, signedAt: now() };
+      for (const entry of appointmentIntakes().values()) {
+        if (entry.id === row.item.id) {
+          entry.completed = true;
+        }
+      }
       return view(row);
     },
     createUpload: async (id, body) => {

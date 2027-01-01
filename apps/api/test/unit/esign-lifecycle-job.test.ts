@@ -101,9 +101,10 @@ describe('automatic reminders', () => {
     expect(await job.run(at(4))).toMatchObject({ reminded: 1 });
     expect(await job.run(at(7))).toMatchObject({ reminded: 1 });
     expect(await job.run(at(10))).toMatchObject({ reminded: 0 }); // max 3
-    expect(await timeline(w.a, id)).toEqual(
-      Array.from({ length: 3 }, () => ['REMINDER_SENT', 'SYSTEM', 'Firmivra']),
-    );
+    expect(await timeline(w.a, id)).toEqual([
+      ['CREATED', 'STAFF', 'owner-a'],
+      ...Array.from({ length: 3 }, () => ['REMINDER_SENT', 'SYSTEM', 'Firmivra']),
+    ]);
     expect(notify.sent.map((m) => [m.template, m.to])).toEqual(
       Array.from({ length: 3 }, () => ['esign.reminder', 'primary@client.test']),
     );
@@ -158,7 +159,10 @@ describe('expiry warning and expiry', () => {
     const q = (await w.repo.findRequest(w.a, id))!;
     expect((message?.data as { expiresAt: Date }).expiresAt).toEqual(q.expiresAt);
     expect(q.expiryWarnedAt).toEqual(at(1.5).now);
-    expect(await timeline(w.a, id)).toEqual([['EXPIRY_WARNING_SENT', 'SYSTEM', 'Firmivra']]);
+    expect(await timeline(w.a, id)).toEqual([
+      ['CREATED', 'STAFF', 'owner-a'],
+      ['EXPIRY_WARNING_SENT', 'SYSTEM', 'Firmivra'],
+    ]);
     expect(w.audit.entries.at(-1)).toMatchObject({ action: 'esign.request_expiry_warned' });
   });
 
@@ -176,7 +180,10 @@ describe('expiry warning and expiry', () => {
       ['DOWNLOAD'],
     ]);
     expect(lc.findLink(w.a, 'old-hash')).toBeNull();
-    expect(await timeline(w.a, id)).toEqual([['EXPIRED', 'SYSTEM', 'Firmivra']]);
+    expect(await timeline(w.a, id)).toEqual([
+      ['CREATED', 'STAFF', 'owner-a'],
+      ['EXPIRED', 'SYSTEM', 'Firmivra'],
+    ]);
     expect(notify.sent).toEqual([
       {
         template: 'esign.staff-update',
@@ -254,7 +261,8 @@ describe('the job run', () => {
     expect(await job.run({ ...at(0), businessIds: [w.a] })).toMatchObject({ expired: 1 });
     expect((await w.repo.findRequest(w.a, a.id))!.status).toBe('EXPIRED');
     expect(await w.repo.findRequest(w.b, b.id)).toEqual(before);
-    expect([w.repo.outbox.of(w.b).size, (await w.repo.events(w.b, b.id)).length]).toEqual([0, 0]);
+    // The untouched firm still has its own CREATED event from draft creation (FS-002).
+    expect([w.repo.outbox.of(w.b).size, (await w.repo.events(w.b, b.id)).length]).toEqual([0, 1]);
     expect(notify.sent.every((m) => m.businessId === w.a)).toBe(true);
     expect(w.audit.entries.some((e) => e.at?.businessId === w.b)).toBe(false);
   });

@@ -6,6 +6,7 @@ import {
   type StaffAccessLevel,
   StaffAccountInput,
   type StaffDraftData,
+  type StaffDraftSaved,
   type StaffEmploymentType,
 } from '@firmivra/types';
 import { Button, Callout, Checkbox, Input, Select, Skeleton } from '@firmivra/ui';
@@ -26,8 +27,12 @@ import { useFirm } from '../../../../../../components/firm-context';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { UnsavedDialog, useUnsavedGuard } from '../../../tasks/_components/unsaved-guard';
+
 import { MultiPick } from './multi-pick';
+import { type OwnDraft, ownDraftAfter } from './own-draft';
 import { SectionCard } from './section-card';
+import { savedSummary } from './with-draft';
 import { WizardHeader } from './wizard-header';
 import {
   ACCESS_LEVELS,
@@ -166,7 +171,26 @@ function check(f: Form): Record<string, string> {
  * Draft, Next (step 2 with the draft) and Create Account (the contract's step 1 variant).
  */
 export function AccountStep({ draftId }: { draftId?: string }) {
-  return draftId ? <DraftLoader draftId={draftId} /> : <AccountForm draftId={null} base={{}} />;
+  // The draft the form on screen saved itself: the address then gains `?draft=<id>`, and the
+  // form stays as it is (its "Draft saved" note, and what is typed next) instead of being
+  // loaded again from the draft. Leaving that address starts a fresh form (`round`).
+  const [own, setOwn] = useState<OwnDraft | null>(null);
+  const [round, setRound] = useState(0);
+  const next = ownDraftAfter(own, draftId);
+  if (next === 'left') {
+    setOwn(null);
+    setRound(round + 1);
+  } else if (next !== own) setOwn(next);
+  return draftId && draftId !== own?.id ? (
+    <DraftLoader draftId={draftId} />
+  ) : (
+    <AccountForm
+      key={round}
+      draftId={null}
+      base={{}}
+      onOwnDraft={(id) => setOwn({ id, shown: false })}
+    />
+  );
 }
 
 function DraftLoader({ draftId }: { draftId: string }) {
@@ -193,10 +217,13 @@ function AccountForm({
   draftId: startDraft,
   base,
   notice,
+  onOwnDraft,
 }: {
   draftId: string | null;
   base: StaffDraftData;
   notice?: string;
+  /** Save as Draft on a form opened without a draft: the draft it now saves into. */
+  onOwnDraft?: (id: string) => void;
 }) {
   const router = useRouter();
   const options = useApiQuery(['staff', 'options'], () => api.staff.options());
@@ -207,6 +234,7 @@ function AccountForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [draftId, setDraftId] = useState(startDraft);
   const [saved, setSaved] = useState(false);
+  const [holds, setHolds] = useState<StaffDraftSaved | null>(null);
   const [key] = useState(() => crypto.randomUUID());
   const set = <K extends keyof Form>(field: K, value: Form[K]) => {
     setForm((f) => ({ ...f, [field]: value }));
@@ -224,17 +252,24 @@ function AccountForm({
     { invalidate: ['staff'] },
   );
   const pending = saveDraft.isPending || create.isPending;
+  // SM18: leaving with unsaved changes asks Keep Editing, Discard Changes or Save Draft.
+  const guard = useUnsavedGuard(form);
 
   const draft = (then: (id: string) => void) =>
     saveDraft.mutate(toDraft(form, base), {
       onSuccess: (d) => {
         setDraftId(d.id);
+        setHolds(d.saved);
         setSaved(true);
         then(d.id);
       },
     });
   const onSaveDraft = () =>
-    draft((id) => router.replace(stepHref('account', id), { scroll: false }));
+    draft((id) => {
+      guard.rebase();
+      onOwnDraft?.(id);
+      router.replace(stepHref('account', id), { scroll: false });
+    });
   const onNext = () => {
     const found = check(form);
     setErrors(found);
@@ -252,7 +287,8 @@ function AccountForm({
         permissions: base.permissions,
         access: { ...base.access, requirePasswordChange: form.requirePasswordChange },
         details: { ...base.details, ...toDetails(form) },
-        sendWelcomeEmail: form.sendWelcomeEmail,
+        // R01: saving the record from step 1 never emails; Send Invitation asks first, later.
+        sendWelcomeEmail: false,
         ...(draftId ? { draftId } : {}),
       },
       { onSuccess: (res) => router.push(`/team/${res.staff.id}/created`) },
@@ -478,7 +514,7 @@ function AccountForm({
                   options={[
                     {
                       value: 'status',
-                      label: form.sendWelcomeEmail ? 'Pending Invite' : 'Not Invited',
+                      label: 'Invitation not sent',
                     },
                   ]}
                   value="status"
@@ -501,12 +537,10 @@ function AccountForm({
                   readOnly
                   className="text-sm"
                 />
-                <Checkbox
-                  label="Send welcome email with login instructions"
-                  checked={form.sendWelcomeEmail}
-                  onChange={(e) => set('sendWelcomeEmail', e.target.checked)}
-                  className="text-sm"
-                />
+                <p className="text-xs text-muted" data-testid="invite-later-note">
+                  Nothing is emailed from this step. On the last step you choose Save Staff Record
+                  (no email, no access) or Send Invitation.
+                </p>
               </div>
               <div className="flex min-w-0 flex-col gap-4">
                 <Input
@@ -600,9 +634,16 @@ function AccountForm({
             </Link>
             {saved ? (
               <span role="status" className="text-sm text-success" data-testid="draft-saved">
-                Draft saved
+                {savedSummary(holds)}
               </span>
-            ) : null}
+            ) : (
+              // SM16: Next keeps the progress as a draft before step 2 opens.
+              <span className="text-xs text-muted" data-testid="autosave-note">
+                {draftId
+                  ? 'Progress saved as a draft. Next saves this step too.'
+                  : 'Next saves your progress as a draft.'}
+              </span>
+            )}
             <div className="ml-auto flex flex-wrap gap-3">
               <Button variant="secondary" disabled={pending} onClick={onSaveDraft}>
                 Save as Draft
@@ -611,12 +652,24 @@ function AccountForm({
                 Next: Role &amp; Permissions
               </Button>
               <Button type="submit" disabled={pending}>
-                Create Account
+                Save Staff Record
                 <ArrowRight aria-hidden weight="bold" className="size-4" />
               </Button>
             </div>
           </div>
         </form>
+        <UnsavedDialog
+          guard={guard}
+          saveLabel="Save Draft"
+          saving={pending}
+          onSave={() => {
+            const to = guard.pending;
+            draft(() => {
+              guard.allow();
+              if (to) router.push(to);
+            });
+          }}
+        />
 
         <aside className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-2 min-[1440px]:grid-cols-1">
           <AccountPreview
@@ -631,7 +684,7 @@ function AccountForm({
                 .join(', '),
               role: nameOf(roles, form.role),
               employmentType: form.employmentType ? EMPLOYMENT_TYPES[form.employmentType] : '',
-              status: 'Not Invited',
+              status: 'Invitation not sent',
             }}
           />
           <WizardNotes />

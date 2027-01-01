@@ -41,6 +41,24 @@ export const storageUnavailable = () =>
 /** Requests the client can still answer: an upload for one makes it SUBMITTED. */
 export const OPEN_REQUEST: readonly DocumentRequestStatus[] = ['REQUESTED', 'REJECTED'];
 
+/**
+ * CP-PT-03: a document as the client's portal may show it: not in the firm's Trash, not archived,
+ * and the current version (an older version is superseded). The portal's reads and the firm's
+ * Client Portal counts use this one rule, so they never drift apart.
+ */
+export const LIVE_DOCUMENT = {
+  trashedAt: null,
+  archivedAt: null,
+  supersededAt: null,
+} as const satisfies Prisma.DocumentWhereInput;
+
+/** LIVE_DOCUMENT on a loaded row (select its trashedAt, archivedAt and supersededAt). */
+export const isLiveDocument = (d: {
+  trashedAt: Date | null;
+  archivedAt: Date | null;
+  supersededAt: Date | null;
+}) => d.trashedAt === null && d.archivedAt === null && d.supersededAt === null;
+
 /** Who acts on the firm side: the signed-in member and their role here (from TenantGuard). */
 export interface FirmActor {
   userId: string;
@@ -184,8 +202,18 @@ export const isOpen = (status: DocumentRequestStatus) => OPEN_REQUEST.includes(s
 const PACKET_UPLOADABLE: readonly DocumentRequestStatus[] = ['REQUESTED', 'REJECTED', 'SUBMITTED'];
 
 /**
- * Whether a request takes an upload now. A request on its own: while open (REQUESTED or
- * REJECTED). An item of a request packet (R55, Frame 7): while the packet is OPEN and not past
+ * A request on its own takes a file while open, and also once SUBMITTED, as a replacement while
+ * the firm hasn't reviewed it (Client Portal Review 3 R07); every file is kept as its history.
+ */
+const STANDALONE_UPLOADABLE: readonly DocumentRequestStatus[] = [
+  'REQUESTED',
+  'REJECTED',
+  'SUBMITTED',
+];
+
+/**
+ * Whether a request takes an upload now. A request on its own: REQUESTED, REJECTED or SUBMITTED
+ * (a replacement before review, R07). An item of a request packet (R55, Frame 7): while the packet is OPEN and not past
  * its expiry, and the item is not accepted or answered "I don't have this"; a submitted,
  * completed or expired packet takes none. The packet is read FOR SHARE after the item (lock
  * order: the item, then the packet; Submit for Review locks the packet first and reads items
@@ -196,7 +224,7 @@ async function takesUpload(
   businessId: string,
   request: { status: DocumentRequestStatus; packet_id: string | null },
 ): Promise<boolean> {
-  if (!request.packet_id) return isOpen(request.status);
+  if (!request.packet_id) return STANDALONE_UPLOADABLE.includes(request.status);
   const [packet] = await tx.$queryRaw<{ status: string; expired: boolean }[]>`
     SELECT status::text AS status, (expires_at IS NOT NULL AND expires_at <= now()) AS expired
     FROM document_request_packets
@@ -226,6 +254,11 @@ export const documentSelect = {
   createdAt: true,
   engagement: { select: { id: true, title: true } },
   category: { select: { id: true, name: true } },
+  // Client Portal Review 3 R06: the portal's file details (its request and version).
+  versionNo: true,
+  request: { select: { id: true, title: true } },
+  // R09: the return the client uploaded it for.
+  taxReturn: { select: { id: true, taxYear: true, formType: true, quarter: true } },
 } satisfies Prisma.DocumentSelect;
 export type DocumentRow = Prisma.DocumentGetPayload<{ select: typeof documentSelect }>;
 
@@ -249,6 +282,22 @@ const service = (row: { engagement: { id: string; title: string } }) => ({
 });
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
 
+/**
+ * "2025 1120 Return", or "2025 Tax Return Q2" for a quarterly estimate: a return as both sides
+ * name it (F10b requests, R09 uploads).
+ */
+export function returnLabel(r: {
+  taxYear: number;
+  formType: string | null;
+  quarter?: number | null;
+}) {
+  const base = `${r.taxYear} ${r.formType ?? 'Tax'} Return`;
+  return r.quarter ? `${base} Q${r.quarter}` : base;
+}
+
+const docReturn = (row: Pick<DocumentRow, 'taxReturn'>) =>
+  row.taxReturn ? { id: row.taxReturn.id, label: returnLabel(row.taxReturn) } : null;
+
 export function toFirmDocument(row: DocumentRow, people: People): FirmDocument {
   const by = row.uploadedByUserId ? people.get(row.uploadedByUserId) : undefined;
   return {
@@ -265,6 +314,7 @@ export function toFirmDocument(row: DocumentRow, people: People): FirmDocument {
     scanStatus: row.scanStatus,
     uploadedBy: by ? { name: by.name, byClient: by.byClient } : null,
     createdAt: row.createdAt.toISOString(),
+    taxReturn: docReturn(row),
   };
 }
 
@@ -300,6 +350,9 @@ export function toMyDocument(row: DocumentRow, people: People): MyDocument {
     status: PORTAL_STATUS[row.scanStatus],
     uploadedBy: by?.byClient ? { name: by.name } : null,
     uploadedAt: row.createdAt.toISOString(),
+    version: row.versionNo,
+    request: row.request ? { id: row.request.id, title: row.request.title } : null,
+    taxReturn: docReturn(row),
   };
 }
 
@@ -328,7 +381,7 @@ const returnOf = (row: Pick<RequestRow, 'taxReturn'>) =>
   row.taxReturn
     ? {
         id: row.taxReturn.id,
-        label: `${row.taxReturn.taxYear} ${row.taxReturn.formType ?? 'Tax'} Return`,
+        label: returnLabel(row.taxReturn),
       }
     : null;
 
@@ -362,6 +415,8 @@ export function toFirmRequest(row: RequestRow, people: People): FirmDocumentRequ
     statusNote: row.statusNote,
     taxYear: row.taxYear,
     taxReturn: returnOf(row),
+    // Payroll Review 3 (F02): the request page opens the packet, not the item.
+    packetId: row.packet?.id ?? null,
     documents: row.documents.map((d) => ({
       id: d.id,
       fileName: d.fileName,

@@ -134,6 +134,7 @@ describe('api.clients summary and bulk', () => {
   it('POSTs a bulk change and rejects a bad one before sending', async () => {
     const { fn, calls } = fakeFetch(200, {
       updated: 1,
+      unchanged: 0,
       skipped: [{ clientId: other, code: 'NOT_FOUND' }],
     });
     const clients = createClientsClient(createRequest({ baseUrl: '/api/v1', fetch: fn }));

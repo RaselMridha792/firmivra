@@ -23,7 +23,7 @@ import { pageOf, writeListQuery } from '../../../../../lib/list-query';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { TemplateMenu, UseTemplate } from './template-actions';
 import { LIBRARY_VIEW, UUID, viewOf } from './list-view';
-import { CategoriesDialog, ImportDialog, PreviewDialog } from './template-dialogs';
+import { CategoriesDialog, DialogLead, ImportDialog, PreviewDialog } from './template-dialogs';
 import { TemplateHelp } from './template-help';
 import {
   KindTile,
@@ -101,8 +101,9 @@ export function LibraryScreen({ slug }: { slug: string }) {
   const cats = useApiQuery([...TEMPLATES_KEY, 'categories', kind], () =>
     api.templates.categories({ kind }),
   );
-  const everything = useApiQuery([...TEMPLATES_KEY, 'library-tags', kind], () =>
-    api.templates.list({ kind, pageSize: 100 }),
+  // Y05: every tag of the kind, from the API (not only the tags of the first 100 templates).
+  const allTags = useApiQuery([...TEMPLATES_KEY, 'library-tags', kind], () =>
+    api.templates.tags({ kind }),
   );
   const team = useApiQuery([...TEMPLATES_KEY, 'members'], () => api.team.list());
   const summary = useApiQuery([...TEMPLATES_KEY, 'summary'], () => api.templates.summary());
@@ -146,7 +147,7 @@ export function LibraryScreen({ slug }: { slug: string }) {
       ? [{ id: NONE, name: 'Uncategorized', templateCount: uncategorized }]
       : []),
   ];
-  const tags = [...new Set((everything.data?.items ?? []).flatMap((r) => r.tags))].sort();
+  const tags = allTags.data ?? [];
   const rows = list.data?.items ?? [];
   const reset = () => {
     setSearch('');
@@ -492,8 +493,71 @@ export function LibraryScreen({ slug }: { slug: string }) {
               <TemplateHelp area="filters" />
             </span>
           </form>
+          {/* R3-R04: active filters and the result count stay next to the search box. */}
+          <div
+            data-testid="active-filters"
+            className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted"
+          >
+            <span data-testid="result-count">{list.data?.total ?? 0} templates</span>
+            {term && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPage(1);
+                }}
+              >
+                Search: {term} ×
+              </button>
+            )}
+            {categoryId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryId('');
+                  setPage(1);
+                }}
+              >
+                Category: {cats.data?.find((c) => c.id === categoryId)?.name ?? 'None'} ×
+              </button>
+            )}
+            {status && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatus('');
+                  setPage(1);
+                }}
+              >
+                Status: {status} ×
+              </button>
+            )}
+            {owner && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOwner('');
+                  setPage(1);
+                }}
+              >
+                Owner: {team.data?.find((m) => m.user.id === owner)?.user.name ?? 'None'} ×
+              </button>
+            )}
+            {tag && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTag('');
+                  setPage(1);
+                }}
+              >
+                Tag: {tag} ×
+              </button>
+            )}
+          </div>
           {selected.length > 0 ? (
-            <div className="mb-3">
+            <div className="mb-3 flex items-center gap-2">
+              <TemplateHelp area="bulk" />
               <BulkBar
                 count={selected.length}
                 noun="templates"
@@ -674,6 +738,7 @@ function PickDialog({
         </>
       }
     >
+      <DialogLead area="categories">Choose the category for the selected templates.</DialogLead>
       <Select label={label} value={v} onChange={(e) => setV(e.target.value)} options={options} />
     </Modal>
   );
@@ -696,6 +761,9 @@ function TagDialog({ onClose, onApply }: { onClose: () => void; onApply: (tag: s
         </>
       }
     >
+      <DialogLead area="tags">
+        Tags group templates across kinds. A tag is 1 to 40 characters.
+      </DialogLead>
       <Input label="Tag" value={v} maxLength={40} onChange={(e) => setV(e.target.value)} />
     </Modal>
   );

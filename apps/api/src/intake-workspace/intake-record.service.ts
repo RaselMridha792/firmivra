@@ -11,6 +11,8 @@ import {
   intakeFields,
   intakeReminderSkipWords,
   shownIntakeKeys,
+  submissionIdOf,
+  type FormNote,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -23,12 +25,21 @@ import { checkAssignee, conflict, memberNames, notFound, toDay } from '../worksp
 import { renderIntakePdf } from './intake-pdf.js';
 import {
   type DeliveryOutcome,
+  goesByEmail,
   IntakeSendService,
   LEAD_EMAIL_FAILED,
+  maskEmail,
 } from './intake-send.service.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { checkDue, chosenExpiry } from './intake-expiry.js';
 import { newLeadLink } from './lead-link.js';
+import { endClientLink, linkOpensIn } from '../intake-link/client-link.js';
+import {
+  bounceWords,
+  type EmailEventResult,
+  emailEventsOf,
+  eventKeyOf,
+} from '../notifications/email-events/email-outcomes.js';
 import { rowInclude, toRow } from './intake-workspace.service.js';
 import type { UpdateAssignedBody } from './workspace-input.js';
 import { day, iso, reachOf } from './workspace.common.js';
@@ -78,6 +89,8 @@ const EVENTS: Record<string, { kind: EventKind; label: string }> = {
   'intake.unlocked': { kind: 'REVISION_REQUESTED', label: 'Unlocked for changes' },
   'intake.completed': { kind: 'COMPLETED', label: 'Marked reviewed' },
   'intake.archived': { kind: 'ARCHIVED', label: 'Form archived' },
+  // Intake Forms Review 3, R2-19b/21.
+  'intake.link_turned_off': { kind: 'LINK_OFF', label: 'Secure link turned off' },
 };
 const COMMUNICATION: EventKind[] = ['SENT', 'RESENT', 'REMINDER'];
 
@@ -96,18 +109,87 @@ const UNDELIVERED: Record<string, string> = {
   NOT_OPEN: 'the form is no longer open',
   NO_EMAIL_ADDRESS: 'the portal login has no email address',
   LEAD_EMAIL_FAILED: 'the email could not be sent',
+  // Clients Review 3 R01: skipped on purpose.
+  EMAIL_OFF: 'the client turned off these emails',
+  EMAIL_LOG_ONLY: 'email is not switched on for this site',
 };
 
-/** A Resend or Remind in History, with its true result (19b). Older rows: delivered only. */
-function nudgeLabel(action: string, metadata: unknown): string {
-  const m = (metadata ?? {}) as { delivered?: boolean; status?: string; code?: string };
+/**
+ * Intake guide A SH-06.3: the office email's result after a submit, in History (counts only).
+ */
+export function officeNoticeLabel(metadata: unknown): string {
+  const m = (metadata ?? {}) as {
+    sent?: number;
+    skipped?: number;
+    failed?: number;
+    reason?: string;
+  };
+  const sent = m.sent ?? 0;
+  const skipped = m.skipped ?? 0;
+  const failed = m.failed ?? 0;
+  if (m.reason === 'NO_RECIPIENT') return 'Office email not sent: no notification address is set';
+  // #74: only an email that went out counts. A skipped one is said neutrally (#74 review, Dec 17):
+  // the recipient may have turned it off, or email sending is off (EMAIL_MODE=log).
+  if (sent === 0 && failed === 0 && skipped > 0) return 'Office email not sent: it was skipped';
+  if (failed > 0 && sent === 0) return 'Office email could not be sent';
+  const notSent = [
+    failed > 0 ? `not sent to ${failed}` : '',
+    skipped > 0 ? `skipped for ${skipped}` : '',
+  ].filter(Boolean);
+  if (notSent.length) return `Office email sent to ${sent}, ${notSent.join(', ')}`;
+  return sent === 1 ? 'Office notified by email' : `Office notified by email (${sent})`;
+}
+
+/**
+ * R2-19b/21: the form's emailed secure link as the record shows it: on while it opens the form
+ * (linkOpensIn, the rule IntakeLinkService applies: a client's only while the client can still
+ * act on it), the form and the link not expired. `expiresAt` while a link is kept (Turn off ends
+ * it).
+ */
+function secureLinkOf(row: {
+  status: IntakeStatus;
+  leadId: string | null;
+  expiresAt: Date | null;
+  accessTokenHash: string | null;
+  accessTokenExpiresAt: Date | null;
+}): AssignedFormRecord['secureLink'] {
+  const expiresAt = row.accessTokenHash ? row.accessTokenExpiresAt : null;
+  const now = Date.now();
+  const active =
+    expiresAt !== null &&
+    expiresAt.getTime() > now &&
+    linkOpensIn(row.status, row.leadId !== null) &&
+    (row.expiresAt === null || row.expiresAt.getTime() > now);
+  return { active, expiresAt: expiresAt?.toISOString() ?? null };
+}
+
+/**
+ * A Resend or Remind in History, with its true result (19b). Older rows: delivered only. Clients
+ * Review 3 R01: an email the mail service took says Delivered or Bounced once its event arrives
+ * (`event`); until then it says what the send said.
+ */
+function nudgeLabel(action: string, metadata: unknown, event?: EmailEventResult): string {
+  const m = (metadata ?? {}) as {
+    delivered?: boolean;
+    status?: string;
+    code?: string;
+    channel?: string;
+  };
   const what = action === 'intake.resent' ? 'Form resent' : 'Reminder sent';
   const which = action === 'intake.resent' ? 'Resend' : 'Reminder';
+  if (event?.status === 'BOUNCED') return `${which} email bounced: ${bounceWords(event.code)}`;
+  if (event?.status === 'DELIVERED') return `${what}: the email was delivered`;
   if (m.status === 'RETRYING') return `${what}: the email is being tried again`;
+  // R01: the portal notice is there, but no email went: never "Form resent" alone.
+  if (m.status === 'SKIPPED') {
+    const why = m.code ? UNDELIVERED[m.code] : undefined;
+    return `${what} in the portal; no email${why ? `: ${why}` : ''}`;
+  }
   if (m.status === 'FAILED' || m.delivered === false) {
     const why = m.code ? UNDELIVERED[m.code] : undefined;
     return `${which} not delivered${why ? `: ${why}` : ''}`;
   }
+  if (m.channel === 'PORTAL') return `${what} in the portal; this form is not emailed`;
   return what;
 }
 
@@ -131,11 +213,27 @@ function eventId(intakeId: string, kind: string, at: Date): string {
 const isEmpty = (v: unknown) =>
   v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 
+/** Intake Review 2 24b-i: a note as the record and the add answer show it. */
+const noteSelect = {
+  id: true,
+  body: true,
+  createdAt: true,
+  author: { select: { userId: true, user: { select: { name: true } } } },
+} satisfies Prisma.IntakeFormNoteSelect;
+const toFormNote = (
+  n: Prisma.IntakeFormNoteGetPayload<{ select: typeof noteSelect }>,
+): FormNote => ({
+  id: n.id,
+  text: n.body,
+  by: { userId: n.author.userId, name: n.author.user.name },
+  at: n.createdAt.toISOString(),
+});
+
 /**
  * One assigned form (Frame 3): the record (header, Submission Summary, documents, history), the
  * row More menu (assign, dates, resend, remind, archive) and Export PDF. Staff reach the forms of
- * their own clients and leads and those assigned to them (404 otherwise). Notes need a table
- * (FormNote): the list is empty and adding one answers 503 NOTES_UNAVAILABLE.
+ * their own clients and leads and those assigned to them (404 otherwise). Notes are staff-only
+ * (intake_form_notes, 24b-i).
  */
 @Injectable()
 export class IntakeRecordService {
@@ -239,6 +337,16 @@ export class IntakeRecordService {
     );
     const byOf = (userId: string | null) =>
       userId === null ? null : (names.get(userId) ?? 'Client');
+    // R01: the provider's delivered and bounced events of each Resend and Remind.
+    const emailEvents = await emailEventsOf(
+      tx,
+      businessId,
+      logs.flatMap((l) =>
+        l.action === 'intake.resent' || l.action === 'intake.reminded'
+          ? (eventKeyOf(l.metadata) ?? [])
+          : [],
+      ),
+    );
     const history: AssignedFormEvent[] = [];
     for (const l of logs) {
       const fieldsChanged = ((l.metadata as { fields?: unknown } | null)?.fields ?? []) as string[];
@@ -247,8 +355,14 @@ export class IntakeRecordService {
         event = { kind: 'OPENED', label: 'Opened by the recipient' };
       } else if (l.action === 'intake.reminder_skipped') {
         event = { kind: 'REMINDER', label: skippedLabel(l.metadata) };
+      } else if (l.action === 'intake.office_notified') {
+        event = { kind: 'SUBMITTED', label: officeNoticeLabel(l.metadata) };
       } else if (l.action === 'intake.resent' || l.action === 'intake.reminded') {
-        event = { ...event!, label: nudgeLabel(l.action, l.metadata) };
+        const key = eventKeyOf(l.metadata);
+        event = {
+          ...event!,
+          label: nudgeLabel(l.action, l.metadata, key ? emailEvents.get(key) : undefined),
+        };
       } else if (l.action === 'intake.updated') {
         if (fieldsChanged.includes('assignedUserId')) {
           history.push({
@@ -304,6 +418,8 @@ export class IntakeRecordService {
 
     const record: AssignedFormRecord = {
       ...toRow(row),
+      // Intake Review 2 23-g: the number Auto-generate submission ID gave it, as its Submission ID.
+      submissionId: submissionIdOf(row.referenceNumber),
       submittedAt: iso(row.submissions.find((s) => s.submittedAt)?.submittedAt),
       completedAt: iso(row.completedAt),
       completedBy: row.completedBy
@@ -320,15 +436,25 @@ export class IntakeRecordService {
         id: d.id,
         fileName: d.fileName,
         contentType: d.contentType,
+        slot: d.intakeSlot,
         questionLabel: d.intakeSlot ? (labelOf.get(d.intakeSlot) ?? null) : null,
         uploadedAt: d.createdAt.toISOString(),
         scanStatus: d.scanStatus,
       })),
-      notes: [],
+      // 24b-i: the firm's notes on this form, newest first.
+      notes: (
+        await tx.intakeFormNote.findMany({
+          where: { businessId, intakeId: row.id },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 200,
+          select: noteSelect,
+        })
+      ).map(toFormNote),
       history: history.slice(-200),
       communications: history.filter((e) => COMMUNICATION.includes(e.kind)),
       revisionNote: row.correctionNote,
       formVersionId: row.formId,
+      secureLink: secureLinkOf(row),
     };
     return record;
   }
@@ -346,16 +472,26 @@ export class IntakeRecordService {
     return record;
   }
 
-  /** POST /business/intakes/{id}/notes: no table keeps assigned-form notes yet. */
-  async addNote(tenant: TenantContext, userId: string, id: string): Promise<never> {
-    await this.inFirm(tenant, (tx) => this.find(tx, tenant, userId, id));
-    throw new HttpException(
-      {
-        code: 'NOTES_UNAVAILABLE',
-        message: 'Notes on a form are not available yet: add the note on the client instead',
-      },
-      HttpStatus.SERVICE_UNAVAILABLE,
-    );
+  /**
+   * POST /business/intakes/{id}/notes (Intake Review 2 24b-i): a staff note on the form, by any
+   * member who can open it. Staff only: never shown to the client, never in an email; the audit
+   * keeps that a note was added, never its text.
+   */
+  async addNote(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    text: string,
+  ): Promise<FormNote> {
+    const note = await this.inFirm(tenant, async (tx) => {
+      const row = await this.find(tx, tenant, userId, id);
+      return tx.intakeFormNote.create({
+        data: { businessId: tenant.businessId, intakeId: row.id, authorUserId: userId, body: text },
+        select: noteSelect,
+      });
+    });
+    await this.audit.log('intake.note_added', { type: 'intake', id }, { noteId: note.id });
+    return toFormNote(note);
   }
 
   /** PATCH /business/intakes/{id}: assignee, due date, expiration (an expired form reopens). */
@@ -399,8 +535,13 @@ export class IntakeRecordService {
       const chosen = chosenExpiry(body, timeZone);
       if (chosen !== undefined) {
         data.expiresAt = chosen;
-        // A lead's link follows the form's expiration (intakes_access_token: never past it).
-        if (chosen && row.accessTokenHash) data.accessTokenExpiresAt = chosen;
+        // A lead's link follows the form's expiration (intakes_access_token: never past it); a
+        // client's (R2-19b/21) keeps its own lifetime, never past the form's new expiration.
+        if (chosen && row.accessTokenHash) {
+          const own = row.accessTokenExpiresAt;
+          data.accessTokenExpiresAt =
+            row.leadId || !own || own.getTime() > chosen.getTime() ? chosen : own;
+        }
       }
       checkDue(dueOn, chosen === undefined ? row.expiresAt : chosen, timeZone);
       if (body.dueOn !== undefined) data.dueOn = body.dueOn ? toDay(body.dueOn) : null;
@@ -447,32 +588,48 @@ export class IntakeRecordService {
         where: { id: row.id },
         data: { lastActivityAt: new Date(), ...(link?.data ?? {}) },
       });
-      // 19b: a form sent by Email is resent or reminded by email too.
+      // 19b: a form that went by email is resent or reminded by email too.
       return { token: link?.token ?? null, channel: row.deliveryChannel };
     });
+    // R01: this send's notices and their email rows, so History can find its delivered or
+    // bounced event later (the key, never an address).
+    const eventKey = `${action}:${randomUUID()}`;
     // 19b: what really happened, shown to the member and kept in History (a code, no address).
-    const outcome: Pick<DeliveryOutcome, 'status' | 'reason' | 'code'> = token
+    const outcome: Pick<
+      DeliveryOutcome,
+      'status' | 'reason' | 'code' | 'acceptedAt' | 'providerRef'
+    > = token
       ? (await this.sender.emailLink(businessId, id, token))
         ? { status: 'SENT', reason: null }
         : { status: 'FAILED', reason: LEAD_EMAIL_FAILED, code: 'LEAD_EMAIL_FAILED' }
-      : await this.sender.deliver(
-          businessId,
-          id,
-          userId,
-          `${action}:${randomUUID()}`,
-          channel === 'EMAIL',
-        );
+      : await this.sender.deliver(businessId, id, userId, eventKey, goesByEmail(channel));
     await this.audit.log(
       action,
       { type: 'intake', id },
       {
-        delivered: outcome.status !== 'FAILED',
+        delivered: outcome.status !== 'FAILED' && outcome.status !== 'SKIPPED',
         status: outcome.status,
         ...(outcome.code ? { code: outcome.code } : {}),
+        ...(outcome.providerRef ? { providerRef: outcome.providerRef } : {}),
+        ...(token ? {} : { eventKey }),
+        // A form sent in the portal only: History says no email was part of it.
+        ...(token || goesByEmail(channel) ? {} : { channel: 'PORTAL' }),
       },
     );
     const record = await this.load(tenant, userId, id);
-    return { ...record, delivery: { status: outcome.status, reason: outcome.reason } };
+    // R01: the channel this went by, and to whom (masked), as a send's answer says it.
+    const byEmail = token !== null || goesByEmail(channel);
+    return {
+      ...record,
+      delivery: {
+        status: outcome.status,
+        reason: outcome.reason,
+        channel: byEmail ? 'EMAIL' : 'PORTAL',
+        to: byEmail ? maskEmail(record.recipient.email) : 'Client portal',
+        acceptedAt: outcome.acceptedAt?.toISOString() ?? null,
+        providerRef: outcome.providerRef ?? null,
+      },
+    };
   }
 
   /** POST /business/intakes/{id}/resend. */
@@ -485,15 +642,92 @@ export class IntakeRecordService {
     return this.nudge(tenant, userId, id, 'intake.reminded');
   }
 
-  /** POST /business/intakes/{id}/archive: hidden from the table; the record stays. */
+  /**
+   * POST /business/intakes/{id}/archive: hidden from the table; the record stays. A client's
+   * secure link (R2-19b/21) ends with it: a restore never opens an older email's link again.
+   */
   async archive(tenant: TenantContext, userId: string, id: string): Promise<AssignedFormRecord> {
     const changed = await this.inFirm(tenant, async (tx) => {
       const row = await this.find(tx, tenant, userId, id, true);
       if (row.status === 'ARCHIVED') return false;
       await tx.intake.update({ where: { id: row.id }, data: { status: 'ARCHIVED' } });
+      await endClientLink(tx, tenant.businessId, row.id);
       return true;
     });
     if (changed) await this.audit.log('intake.archived', { type: 'intake', id });
+    return this.load(tenant, userId, id);
+  }
+
+  /**
+   * POST /business/intakes/{id}/secure-link/turn-off (Intake Forms Review 3, R2-19b/21): the
+   * emailed no-login link of this form stops opening it at once (only its hash was kept, and it is
+   * cleared; a browser that opened it is refused on its next step). The portal still opens a
+   * client's form, and the next email (a resend or a reminder) carries a new link. Edit on Intake
+   * Forms; a form without a link answers as it is. Kept in History.
+   */
+  async turnOffLink(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<AssignedFormRecord> {
+    const changed = await this.inFirm(tenant, async (tx) => {
+      const row = await this.find(tx, tenant, userId, id, true);
+      if (!row.accessTokenHash) return false;
+      await tx.intake.update({
+        where: { id: row.id },
+        data: { accessTokenHash: null, accessTokenExpiresAt: null },
+      });
+      return true;
+    });
+    if (changed) await this.audit.log('intake.link_turned_off', { type: 'intake', id });
+    return this.load(tenant, userId, id);
+  }
+
+  /**
+   * POST /business/intakes/{id}/restore (Intake Forms Review 3, R2-24c "Archived intake library
+   * and Restore"): the same record back, never a copy, with its ID, answers, files and history.
+   * Its status is the one its own facts give: Completed once completed, Needs Correction while a
+   * correction note is open, Submitted once a version was submitted, Expired past its expiry,
+   * In Progress once answered, else Sent. Archiving and restoring are both in its history.
+   */
+  async restore(tenant: TenantContext, userId: string, id: string): Promise<AssignedFormRecord> {
+    const restored = await this.inFirm(tenant, async (tx) => {
+      const row = await this.find(tx, tenant, userId, id, true);
+      if (row.status !== 'ARCHIVED') return null;
+      const facts = await tx.intake.findUniqueOrThrow({
+        where: { id: row.id },
+        select: {
+          completedAt: true,
+          correctionNote: true,
+          expiresAt: true,
+          submissions: {
+            orderBy: { version: 'desc' },
+            take: 1,
+            select: { submittedAt: true, answers: true },
+          },
+        },
+      });
+      const last = facts.submissions[0];
+      const answered =
+        !!last?.answers &&
+        typeof last.answers === 'object' &&
+        Object.keys(last.answers as object).length > 0;
+      const status: IntakeStatus = facts.completedAt
+        ? 'COMPLETED'
+        : facts.correctionNote
+          ? 'NEEDS_CORRECTION'
+          : last?.submittedAt
+            ? 'SUBMITTED'
+            : facts.expiresAt && facts.expiresAt.getTime() <= Date.now()
+              ? 'EXPIRED'
+              : answered
+                ? 'IN_PROGRESS'
+                : 'SENT';
+      await tx.intake.update({ where: { id: row.id }, data: { status } });
+      return status;
+    });
+    if (restored)
+      await this.audit.log('intake.restored', { type: 'intake', id }, { status: restored });
     return this.load(tenant, userId, id);
   }
 
@@ -537,10 +771,13 @@ export class IntakeRecordService {
     let url: string;
     try {
       await this.files.put(key, bytes, 'application/pdf');
+      // Intake Forms Review 3 (R2-USABILITY-04): shown in the tab Export PDF opens; as an
+      // attachment the tab only downloaded the file and stayed blank.
       url = await this.files.presignDownload({
         key,
         fileName: `${name}.pdf`,
         contentType: 'application/pdf',
+        disposition: 'inline',
       });
     } catch {
       throw new HttpException(

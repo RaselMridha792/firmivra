@@ -16,7 +16,8 @@ test('loads existing service and saves to the same record', async ({ page }) => 
   const savedRow = page.getByRole('row').filter({ hasText: 'Personal Tax Review' });
   await expect(savedRow).toBeVisible();
   await savedRow.getByRole('button', { name: 'Edit', exact: true }).click();
-  await expect(page).toHaveURL(url);
+  // R6/SH1: Edit from the list carries the way back (`?from=`).
+  await expect(page).toHaveURL(`${url}?from=%2Fservices-pricing`);
   await expect(page.getByTestId('service-name')).toHaveValue('Personal Tax Review');
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });

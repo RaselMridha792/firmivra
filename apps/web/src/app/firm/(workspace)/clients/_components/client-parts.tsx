@@ -25,6 +25,20 @@ export function formatPhone(value: string | null | undefined) {
 export const dateText = (iso: string) =>
   new Date(iso).toLocaleDateString('en-US', { dateStyle: 'medium' });
 
+/**
+ * Clients Review 3 R06: a calendar day (YYYY-MM-DD) as chosen, never moved a day by the viewer's
+ * time zone.
+ */
+export const dayText = (day: string) =>
+  new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', {
+    dateStyle: 'medium',
+    timeZone: 'UTC',
+  });
+
+/** When a service started: its chosen start date, else when it was enrolled. */
+export const startedText = (s: { periodStart: string | null; since: string }) =>
+  s.periodStart ? dayText(s.periodStart) : dateText(s.since);
+
 const PORTAL: Record<
   ClientAccountStatus,
   { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' | 'info' }

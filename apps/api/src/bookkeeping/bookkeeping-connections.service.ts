@@ -30,6 +30,9 @@ import {
 } from './bookkeeping.mappers.js';
 import { errors, inFirm, mapBookkeepingDbError, providerLabel } from './bookkeeping.shared.js';
 import { BookkeepingStatusService, readSettings } from './bookkeeping-status.service.js';
+import { auditChanges } from '../audit/audit-changes.js';
+import { ProviderRegistry } from '../integrations/provider-registry.js';
+import { providerNotReady } from './provider-setup.js';
 
 /**
  * A client's accounting connections, their sync history and the bank and credit card accounts.
@@ -43,6 +46,7 @@ export class BookkeepingConnectionsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly status: BookkeepingStatusService,
+    private readonly providers: ProviderRegistry,
   ) {}
 
   /** The connection a request names, when the caller reaches its client; 404 otherwise. */
@@ -155,16 +159,20 @@ export class BookkeepingConnectionsService {
         if (isUniqueViolation(e)) throw errors.connectionExists();
         return mapBookkeepingDbError(e);
       }
-      // The first sync is the integration worker's: this records that it is wanted.
-      await tx.bookkeepingSyncRun.create({
-        data: {
-          businessId,
-          connectionId: connection.id,
-          trigger: 'INITIAL',
-          requestedByUserId: actor.userId,
-          startedAt: now,
-        },
-      });
+      // The first sync is the integration worker's: this records that it is wanted. Review 3
+      // follow-up (Dec 17): none is queued while the provider is not set up in Firmivra, as
+      // Sync Now refuses and Sync All passes it over.
+      if (!providerNotReady(this.providers, body.provider)) {
+        await tx.bookkeepingSyncRun.create({
+          data: {
+            businessId,
+            connectionId: connection.id,
+            trigger: 'INITIAL',
+            requestedByUserId: actor.userId,
+            startedAt: now,
+          },
+        });
+      }
       await addActivity(
         tx,
         businessId,
@@ -291,15 +299,18 @@ export class BookkeepingConnectionsService {
         where: { businessId, connectionId: id, archivedAt: null },
         data: { status: 'CONNECTED' },
       });
-      await tx.bookkeepingSyncRun.create({
-        data: {
-          businessId,
-          connectionId: id,
-          trigger: 'INITIAL',
-          requestedByUserId: actor.userId,
-          startedAt: now,
-        },
-      });
+      // Review 3 follow-up (Dec 17): as on connect, no sync while the provider is not set up.
+      if (!providerNotReady(this.providers, row.provider)) {
+        await tx.bookkeepingSyncRun.create({
+          data: {
+            businessId,
+            connectionId: id,
+            trigger: 'INITIAL',
+            requestedByUserId: actor.userId,
+            startedAt: now,
+          },
+        });
+      }
       await addActivity(
         tx,
         businessId,
@@ -467,7 +478,11 @@ export class BookkeepingConnectionsService {
         tx,
         'bookkeeping.account.updated',
         { type: 'bookkeeping_account', id },
-        { clientId: p.engagement.clientId, fields: Object.keys(body).sort() },
+        // Audit Log Review 2, R03: each changed field's old and new value.
+        {
+          clientId: p.engagement.clientId,
+          ...auditChanges(found, row, { fields: Object.keys(data) }),
+        },
       );
       return toAccount(row);
     });

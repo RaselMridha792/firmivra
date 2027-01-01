@@ -51,10 +51,11 @@ import {
 } from './template-dialogs';
 import { INTAKE_KEY, LIBRARY_KEY, LoadFailed, Quiet, TAB_CATEGORIES } from './template-look';
 import { TemplatePreview } from './template-preview';
+import { useIntakeGrants, useManager } from '../../_components/form-manage';
 import { RecentlyUsed, TemplateCategories, TemplatesProTip } from './template-side';
 
 type Sort = NonNullable<IntakeFormsQuery['sort']>;
-type Status = '' | 'DRAFT' | 'PUBLISHED';
+type Status = '' | 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
 interface Filters {
   sort: Sort;
   status: Status;
@@ -72,6 +73,8 @@ const STATUSES: { value: Status; label: string }[] = [
   { value: '', label: 'All statuses' },
   { value: 'PUBLISHED', label: 'Published' },
   { value: 'DRAFT', label: 'Draft' },
+  // Intake Review 2 24c-i: the Archived view, where Restore brings one back.
+  { value: 'ARCHIVED', label: 'Archived' },
 ];
 
 /** The four cards of form-templates-dashboard.jpg, from the library summary. */
@@ -132,6 +135,9 @@ export function TemplatesScreen() {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [draft, setDraft] = useState<Filters>(NO_FILTERS);
+  const manager = useManager();
+  // R2-24c: each action by its own Intake Forms permission, as the API checks it.
+  const may = useIntakeGrants();
   const [preview, setPreview] = useState<IntakeFormListItem | null>(null);
   const [archiving, setArchiving] = useState<IntakeFormListItem | null>(null);
   const [linking, setLinking] = useState<IntakeFormListItem | null>(null);
@@ -152,7 +158,8 @@ export function TemplatesScreen() {
     category: category ?? undefined,
     search: search || undefined,
     sort: filters.sort,
-    status: filters.status || undefined,
+    status: filters.status && filters.status !== 'ARCHIVED' ? filters.status : undefined,
+    ...(filters.status === 'ARCHIVED' ? { archived: 'true' as const } : {}),
   };
   const summary = useApiQuery([...LIBRARY_KEY, 'summary'], () => api.intakeForms.librarySummary());
   const list = useApiQuery([...LIBRARY_KEY, 'list', query], () => api.intakeForms.forms(query));
@@ -166,7 +173,8 @@ export function TemplatesScreen() {
   const create = useApiMutation(
     (service: NewTemplateService) =>
       api.intakeForms.createForm({
-        name: 'Untitled Form Template',
+        // R03: named for its service, never "Untitled".
+        name: `${service.name} Form Template`.slice(0, 120),
         category: service.category,
         serviceId: service.id,
         isTemplate: true,
@@ -180,6 +188,22 @@ export function TemplatesScreen() {
   const archive = useApiMutation((id: string) => api.intakeForms.archiveForm(id), {
     invalidate: INTAKE_KEY,
   });
+  const restore = useApiMutation((id: string) => api.intakeForms.restoreForm(id), {
+    invalidate: INTAKE_KEY,
+  });
+
+  /** 24c-i: back in the library as a draft, to publish again. */
+  function restoreTemplate(template: IntakeFormListItem) {
+    setNotice(null);
+    restore.mutate(template.id, {
+      onSuccess: () =>
+        setNotice({
+          message: `"${template.name}" was restored as a draft. Publish it to send it again.`,
+          tone: 'success',
+        }),
+      onError: failed,
+    });
+  }
   const failed = (error: unknown) => setNotice({ message: errorMessage(error), tone: 'error' });
 
   /** Create Template asks which service the template is for (every form belongs to one). */
@@ -228,17 +252,24 @@ export function TemplatesScreen() {
 
   const actions: TemplateActions = {
     onPreview: setPreview,
-    onEdit: (template) => router.push(`/intake-forms/builder/${template.id}`),
+    onEdit: may.edit
+      ? (template) => router.push(`/intake-forms/builder/${template.id}`)
+      : undefined,
     onUse: (template) =>
       router.push(`/intake-forms/send?formId=${encodeURIComponent(template.id)}`),
-    onDuplicate: duplicateTemplate,
-    onArchive: setArchiving,
+    onDuplicate: may.create ? duplicateTemplate : undefined,
+    onArchive: may.remove ? setArchiving : undefined,
+    onRestore: may.remove ? restoreTemplate : undefined,
     onLink: setLinking,
-    busy: duplicate.isPending || archive.isPending,
+    busy: duplicate.isPending || archive.isPending || restore.isPending,
   };
 
-  // Archived templates leave the library (the summary counts them out too).
-  const templates = (list.data ?? []).filter((template) => template.status !== 'RETIRED');
+  // Archived templates leave the library (the summary counts them out too); the Archived view
+  // (24c-i) lists only them.
+  const templates =
+    filters.status === 'ARCHIVED'
+      ? (list.data ?? [])
+      : (list.data ?? []).filter((template) => template.status !== 'RETIRED');
   const narrowed = category !== null || search !== '' || filters.status !== '';
   // The design's six category tabs; a category chosen in the sidebar outside them gets its own.
   const tabCategories =
@@ -274,14 +305,28 @@ export function TemplatesScreen() {
         }
         actions={
           <>
-            <Button variant="outline" onClick={() => setImporting(true)}>
-              <UploadSimple aria-hidden weight="fill" className="size-5" />
-              Import Template
-            </Button>
-            <Button disabled={create.isPending} onClick={createTemplate}>
-              <Plus aria-hidden weight="bold" className="size-5" />
-              Create Template
-            </Button>
+            {/* Intake Forms Review 3 (R2-18c): the templates' history, for Owners and Admins. */}
+            {manager ? (
+              <Link
+                href="/intake-forms/templates/history"
+                className="inline-flex min-h-10 items-center gap-2 rounded-control border border-divider bg-surface px-4 py-2 text-sm font-medium text-heading hover:bg-canvas"
+                data-testid="template-history-link"
+              >
+                History
+              </Link>
+            ) : null}
+            {may.create ? (
+              <>
+                <Button variant="outline" onClick={() => setImporting(true)}>
+                  <UploadSimple aria-hidden weight="fill" className="size-5" />
+                  Import Template
+                </Button>
+                <Button disabled={create.isPending} onClick={createTemplate}>
+                  <Plus aria-hidden weight="bold" className="size-5" />
+                  Create Template
+                </Button>
+              </>
+            ) : null}
           </>
         }
       />
@@ -409,7 +454,9 @@ export function TemplatesScreen() {
                 <Quiet>
                   {narrowed
                     ? 'No templates match this search or category.'
-                    : 'No templates yet. Create Template starts a new one.'}
+                    : may.create
+                      ? 'No templates yet. Create Template starts a new one.'
+                      : 'No templates yet.'}
                 </Quiet>
               </Card>
             ) : (
@@ -457,18 +504,22 @@ export function TemplatesScreen() {
           Quick Actions
         </h2>
         <div className="mt-1 grid grid-cols-1 divide-y divide-folder-border sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x">
-          <QuickAction
-            icon={PlusCircle}
-            label="Create Template"
-            disabled={create.isPending}
-            onClick={createTemplate}
-          />
+          {may.create ? (
+            <QuickAction
+              icon={PlusCircle}
+              label="Create Template"
+              disabled={create.isPending}
+              onClick={createTemplate}
+            />
+          ) : null}
           <QuickAction icon={Eye} label="Preview Template" onClick={() => setChoosing('preview')} />
-          <QuickAction
-            icon={Copy}
-            label="Duplicate Template"
-            onClick={() => setChoosing('duplicate')}
-          />
+          {may.create ? (
+            <QuickAction
+              icon={Copy}
+              label="Duplicate Template"
+              onClick={() => setChoosing('duplicate')}
+            />
+          ) : null}
           <QuickAction icon={GearSix} label="Template Settings" href="/intake-forms/settings" />
         </div>
       </section>
@@ -477,7 +528,7 @@ export function TemplatesScreen() {
         <TemplatePreview
           template={preview}
           onClose={() => setPreview(null)}
-          onEdit={() => actions.onEdit(preview)}
+          onEdit={actions.onEdit ? () => actions.onEdit?.(preview) : undefined}
           onUse={() => actions.onUse(preview)}
         />
       ) : null}
@@ -503,11 +554,17 @@ export function TemplatesScreen() {
         onClose={() => setArchiving(null)}
         onConfirm={archiveTemplate}
       />
-      <ImportTemplateDialog
-        open={importing}
-        onClose={() => setImporting(false)}
-        onCreate={createTemplate}
-      />
+      {importing ? (
+        <ImportTemplateDialog
+          open
+          library={library}
+          onClose={() => setImporting(false)}
+          onImported={(form) => {
+            setImporting(false);
+            router.push(`/intake-forms/builder/${form.id}`);
+          }}
+        />
+      ) : null}
       {creating ? (
         <CreateTemplateDialog
           library={library}

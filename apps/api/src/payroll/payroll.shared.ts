@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { Database, TxClient } from '@firmivra/db';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
+  MAX_LEAD_BUSINESS_DAYS,
   PAYROLL_PROVIDERS,
   type PayrollErrorCode,
   type PayrollIssueSeverity,
@@ -10,7 +11,9 @@ import {
   type PayrollWorkerStatus,
   type PayrollWorkerType,
 } from '@firmivra/types';
-import { notFound } from '../workspaces/common.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { todayIn } from '../reports/engine.js';
+import { notFound, toDay } from '../workspaces/common.js';
 
 export { day, notFound, toDay } from '../workspaces/common.js';
 
@@ -41,6 +44,35 @@ export const errors = {
   notThisClients: (what: string) =>
     conflict('NOT_THIS_CLIENTS', `The ${what} does not belong to this payroll client`),
   duplicate: (message: string) => conflict('DUPLICATE', message),
+  /** F01: a save with no plan never clears a saved one; Remove Plan does. */
+  planRemoveExplicit: () =>
+    conflict(
+      'PLAN_REMOVE_EXPLICIT',
+      'The client has a plan: choose a plan, or use Remove Plan to clear it',
+    ),
+  /** Flow-N8: Generate Payroll Report needs a completed, provider-confirmed run. */
+  runNotConfirmed: () =>
+    conflict(
+      'RUN_NOT_CONFIRMED',
+      'Generate the payroll report once the run is completed and confirmed by the provider',
+    ),
+  /** Flow-N8: a report is published to the client once. */
+  reportPublished: () =>
+    conflict('REPORT_PUBLISHED', 'This report is already published to the client'),
+  reportNoFile: (message: string) => conflict('REPORT_NO_FILE', message),
+  /** F01/B03: a provider connection is one company, and that company is another client's. */
+  providerCompanyInUse: () =>
+    conflict(
+      'PROVIDER_COMPANY_IN_USE',
+      'The connected company belongs to another payroll client, so it is not synced here',
+    ),
+  workerNotMatchable: () =>
+    conflict(
+      'WORKER_NOT_MATCHABLE',
+      'The last sync did not leave this worker to be matched. Sync again to see what is open.',
+    ),
+  reportNoRun: () =>
+    conflict('REPORT_NO_RUN', 'This report is not of a payroll run, so it has no lines to export'),
   /** A request that passed the contract but cannot be stored. */
   invalid: (path: string, message: string) =>
     new BadRequestException({
@@ -86,11 +118,27 @@ export function mapPayrollDbError(error: unknown): never {
       throw errors.notThisClients('run');
     case 'PAYROLL_REPORT_DOCUMENT':
       throw errors.notThisClients('document');
+    case 'PAYROLL_REPORT_STATUS':
+      throw errors.reportPublished();
     case 'PAYROLL_CONNECTION':
       throw errors.providerNotConnected();
     default:
       throw error;
   }
+}
+
+// ---------- Settings ----------
+
+/**
+ * Compliance Review 3, P18: the firm's payroll lead time in business days, from the settings JSON
+ * (`processingLeadBusinessDays`); 0 when it is not set or not usable.
+ */
+export function processingLeadOf(settings: unknown): number {
+  const n = (settings as { processingLeadBusinessDays?: unknown } | null | undefined)
+    ?.processingLeadBusinessDays;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= MAX_LEAD_BUSINESS_DAYS
+    ? n
+    : 0;
 }
 
 // ---------- Providers and sync ----------
@@ -100,13 +148,72 @@ export const providerLabel = (key: string | null): string =>
     ? 'Not connected'
     : ((PAYROLL_PROVIDERS as Record<string, string | undefined>)[key] ?? key);
 
+/**
+ * The connection states payroll counts as connected. Flow-N7: a sync turns the connection SYNCING
+ * while it runs, and the client stays connected meanwhile (a second sync is SYNC_IN_PROGRESS).
+ */
+export const LIVE_CONNECTION_STATUSES = ['CONNECTED', 'SYNCING'] as const;
+
+export function isLiveConnection(connection: { status: string } | null | undefined): boolean {
+  return (LIVE_CONNECTION_STATUSES as readonly string[]).includes(connection?.status ?? '');
+}
+
+/** Flow-N7: whether Firmivra has a connector that can sync a provider (the registry's adapter). */
+export type CanSync = (provider: string) => boolean;
+
+/**
+ * Flow-N7: a live connection whose provider Firmivra can sync. A connection on file with no
+ * connector (seeded, or before the connector ships) is connected but never syncable.
+ */
+export function isSyncable(
+  connection: { status: string; provider: string } | null | undefined,
+  canSync: CanSync,
+): boolean {
+  return !!connection && isLiveConnection(connection) && canSync(connection.provider);
+}
+
+/** What payroll reads of a client's Integrations connection (Flow-N7: its id and schedule too). */
+export const connectionSelect = {
+  id: true,
+  status: true,
+  provider: true,
+  syncMode: true,
+  nextSyncAt: true,
+} satisfies Prisma.IntegrationConnectionSelect;
+export type PayrollConnection = Prisma.IntegrationConnectionGetPayload<{
+  select: typeof connectionSelect;
+}>;
+
+/**
+ * Flow-N7: "Auto-sync Completed Payrolls" is on: the live connection syncs on a schedule (AUTO).
+ * Off is manual (staff use Sync Completed Payroll), and so is having no live connection.
+ */
+export const autoSyncOn = (connection: PayrollConnection | null | undefined): boolean =>
+  !!connection && isLiveConnection(connection) && connection.syncMode === 'AUTO';
+
+/** Flow-N7: auto-sync has a next sync scheduled (Integrations sets it once a first sync has run). */
+export const autoSyncScheduled = (
+  connection: PayrollConnection | null | undefined,
+  canSync: CanSync,
+): boolean => !!connection?.nextSyncAt && autoSyncOn(connection) && isSyncable(connection, canSync);
+
 export function providerRef(
   key: string | null,
-  connection: { status: string } | null,
+  connection: PayrollConnection | null,
+  canSync: CanSync,
 ): PayrollProviderRef | null {
+  const live = isLiveConnection(connection);
   return key === null
     ? null
-    : { key, label: providerLabel(key), connected: connection?.status === 'CONNECTED' };
+    : {
+        key,
+        label: providerLabel(key),
+        connected: live,
+        syncable: isSyncable(connection, canSync),
+        connectionId: live && connection ? connection.id : null,
+        autoSync: autoSyncOn(connection),
+        autoSyncScheduled: autoSyncScheduled(connection, canSync),
+      };
 }
 
 /** The sync status the list and the workspace show, from the connection and the last good sync. */
@@ -124,6 +231,15 @@ export function syncStatusOf(
 
 // ---------- Dates ----------
 
+/**
+ * Payroll Review 3 F06: the firm's calendar day (its time zone in business settings) as a date
+ * column value. Today, the overview's period and the Upcoming tab follow the firm's day, so a
+ * record dated the first or last day of a period stays in it near midnight, whatever UTC says.
+ */
+export async function firmDay(tx: TxClient, businessId: string, now: Date): Promise<Date> {
+  return toDay(todayIn(await firmTimeZone(tx, businessId), now));
+}
+
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d));
 
@@ -134,7 +250,10 @@ export interface PeriodRange {
   previousTo: string;
 }
 
-/** The overview's period and the period before it, as inclusive calendar days (UTC). */
+/**
+ * The overview's period and the period before it, as inclusive calendar days. `today` is the firm's
+ * day (`firmDay`), held at UTC midnight.
+ */
 export function periodRange(key: PayrollOverviewPeriod, today: Date): PeriodRange {
   const y = today.getUTCFullYear();
   const m = today.getUTCMonth();

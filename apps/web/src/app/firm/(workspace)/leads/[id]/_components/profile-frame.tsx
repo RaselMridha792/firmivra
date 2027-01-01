@@ -44,6 +44,7 @@ import {
   stageTone,
 } from '../../_components/lead-shared';
 import { useFirmTimeZone } from '../../../intake-forms/_components/expiry';
+import { NextActionPanel } from './next-action-panel';
 import { type LeadTab, TABS, dayText, profileKey, shortName, stamp } from './profile-shared';
 
 export type ProfileDialog = 'email' | 'sms' | 'appointment' | 'edit';
@@ -154,6 +155,12 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
                     <PencilSimple aria-hidden weight="fill" className="size-4" />
                   </button>
                 </div>
+                {/* Leads Review Two row 3: the business or company from Add New Lead. */}
+                {lead?.businessName ? (
+                  <p data-testid="lead-business" className="text-base font-medium text-text">
+                    {lead.businessName}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-text">
                   <span>Lead ID: {lead?.number ?? '—'}</span>
                   {lead ? (
@@ -173,7 +180,7 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
-                  <span>Added: {lead ? dayText(lead.createdAt) : '—'}</span>
+                  <span>Added: {lead ? dayText(lead.createdAt, timeZone) : '—'}</span>
                   <span aria-hidden>|</span>
                   <span>
                     Last Contact: {lead?.lastContact ? stamp(lead.lastContact.at, timeZone) : '—'}
@@ -200,6 +207,7 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
                     </button>
                   </span>
                 </div>
+                <NextActionPanel lead={lead} timeZone={timeZone} />
               </div>
             </div>
           </div>

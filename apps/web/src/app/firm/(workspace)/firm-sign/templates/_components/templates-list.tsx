@@ -53,6 +53,8 @@ export function TemplatesList() {
 function Templates() {
   const [q, setQ] = useState('');
   const [archived, setArchived] = useState(false);
+  // FS-R35: A-Z sorting on the template name (client-side; no contract change).
+  const [az, setAz] = useState(false);
   // Typing waits a moment before it searches.
   const [search, setSearch] = useState('');
   useEffect(() => {
@@ -90,6 +92,12 @@ function Templates() {
           checked={archived}
           onChange={(e) => setArchived(e.target.checked)}
         />
+        <Checkbox
+          label="Sort A-Z"
+          checked={az}
+          data-testid="templates-sort-az"
+          onChange={(e) => setAz(e.target.checked)}
+        />
       </div>
       {list.isError && !list.data ? (
         <p role="alert" className="text-danger">
@@ -98,7 +106,11 @@ function Templates() {
       ) : (
         <Table
           caption="Signing templates"
-          rows={list.data?.items ?? []}
+          rows={
+            az
+              ? [...(list.data?.items ?? [])].sort((a, b) => a.name.localeCompare(b.name))
+              : (list.data?.items ?? [])
+          }
           columns={COLUMNS}
           rowKey={(t) => t.id}
           loading={list.isPending}

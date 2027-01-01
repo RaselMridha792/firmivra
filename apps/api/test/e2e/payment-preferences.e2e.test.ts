@@ -79,7 +79,7 @@ describe('payment preferences (IP-F13)', () => {
         notifyOverdue: false,
         overdueReminderDays: 7,
         overdueReminderMax: 3,
-        autoReceipts: false,
+        autoReceipts: true,
         autoApplyPayments: false,
         retryAttempts: 0,
         retryIntervalDays: 3,
@@ -106,7 +106,7 @@ describe('payment preferences (IP-F13)', () => {
         defaultMemo: 'Thank you (fake)',
         customTermDays: [],
       },
-      reminders: { ...start.reminders, autoReceipts: true, sendReminders: true },
+      reminders: { ...start.reminders, autoReceipts: false, sendReminders: true },
       taxesAndFees: {
         ...start.taxesAndFees,
         lateFeeEnabled: true,
@@ -149,12 +149,54 @@ describe('payment preferences (IP-F13)', () => {
       ].sort(),
     );
 
-    // Reset to Default (after the screen's confirmation): every option off again.
+    // Reset to Default (after the screen's confirmation): every option off again, but receipts (R10).
     const reset = prefs(
       await call('post', '/reset', fx.users.ownerA, { updatedAt: saved.updatedAt }),
     );
-    expect(reset.reminders.autoReceipts).toBe(false);
+    expect(reset.reminders).toMatchObject({ autoReceipts: true, sendReminders: false });
     expect(reset.invoiceDefaults.invoicePrefix).toBe('INV-');
+  });
+
+  it('keeps a stored late fee, which the screen does not show, through a save and a reset', async () => {
+    const lateFee = {
+      lateFeeEnabled: true,
+      lateFeeType: 'FIXED' as const,
+      lateFeePercent: null,
+      lateFeeCents: 2500,
+    };
+    const start = prefs(await call('get', '', fx.users.ownerA));
+    const stored = prefs(
+      await call('patch', '', fx.users.ownerA, {
+        ...start,
+        taxesAndFees: { ...start.taxesAndFees, ...lateFee },
+      }),
+    );
+    // As the screen saves: everything it read, with only the field it changed.
+    const saved = prefs(
+      await call('patch', '', fx.users.ownerA, {
+        ...stored,
+        taxesAndFees: { ...stored.taxesAndFees, tippingEnabled: true },
+      }),
+    );
+    expect(saved.taxesAndFees).toMatchObject({ ...lateFee, tippingEnabled: true });
+    const reset = prefs(
+      await call('post', '/reset', fx.users.ownerA, { updatedAt: saved.updatedAt }),
+    );
+    expect(reset.taxesAndFees).toMatchObject({ ...lateFee, tippingEnabled: false });
+    // The firm's settings as the next tests expect them.
+    const off = {
+      lateFeeEnabled: false,
+      lateFeeType: null,
+      lateFeePercent: null,
+      lateFeeCents: null,
+    };
+    const last = prefs(
+      await call('patch', '', fx.users.ownerA, {
+        ...reset,
+        taxesAndFees: { ...reset.taxesAndFees, ...off },
+      }),
+    );
+    expect(last.taxesAndFees).toMatchObject(off);
   });
 
   it('I-N04: reminds on several days before the due date and stops overdue notices at a cap', async () => {
@@ -193,6 +235,36 @@ describe('payment preferences (IP-F13)', () => {
     );
     await db.$disconnect();
     expect(row.reminderDaysBefore).toBe(7);
+  });
+
+  it('I-D01: a save ignores payment before the due date (withdrawn); an older screen still saves', async () => {
+    const start = prefs(await call('get', '', fx.users.ownerA));
+    expect(start.taxesAndFees.requirePaymentBeforeDue).toBe(false);
+    const saved = prefs(
+      await call('patch', '', fx.users.ownerA, {
+        ...start,
+        taxesAndFees: {
+          ...start.taxesAndFees,
+          tippingEnabled: true,
+          requirePaymentBeforeDue: true,
+        },
+      }),
+    );
+    expect(saved.taxesAndFees).toMatchObject({
+      tippingEnabled: true,
+      requirePaymentBeforeDue: false,
+    });
+    const db = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+    const [log] = await runInScope(db, { kind: 'platform' }, (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: fx.firmA.id, action: 'payment_preferences.updated' },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+      }),
+    );
+    await db.$disconnect();
+    expect((log?.metadata as { fields: string[] }).fields).toEqual(['tippingEnabled']);
+    await call('post', '/reset', fx.users.ownerA, { updatedAt: saved.updatedAt });
   });
 
   it("keeps the firm's own terms beside the standard ones, offered as the default", async () => {

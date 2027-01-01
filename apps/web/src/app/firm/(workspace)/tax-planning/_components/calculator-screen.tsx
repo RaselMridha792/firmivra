@@ -9,6 +9,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { YearSelect } from '../../../../../components/year-select';
 import { useApiQuery } from '../../../../../lib/query';
 import { Disclaimer, TpShell } from './tp-shell';
 import {
@@ -218,15 +219,9 @@ export function SavingsCalculator() {
                 })),
               ]}
             />
-            <Select
-              label="Tax year"
-              value={taxYear}
-              onChange={(e) => setTaxYear(e.target.value)}
-              options={[year - 1, year, year + 1].map((y) => ({
-                value: String(y),
-                label: String(y),
-              }))}
-            />
+            {/* R13 (Review 3): any tax year can be typed (Custom year…), not only three choices;
+                a year without tax tables says so in the result. */}
+            <YearSelect label="Tax year" value={taxYear} onChange={setTaxYear} min={2000} />
             <Select
               label="Filing status"
               value={filing}
@@ -235,8 +230,9 @@ export function SavingsCalculator() {
             />
           </div>
           <fieldset>
-            <legend className="mb-2 text-sm font-semibold text-heading">
-              Baseline ($ per year)
+            {/* R13 (Review 3): financial headings are blue and say the currency and the year. */}
+            <legend className="mb-2 text-sm font-semibold text-action">
+              Baseline ({taxYear}, $ per year)
             </legend>
             <div className="grid gap-3 sm:grid-cols-3">
               {BASE.map(([k, l]) => (
@@ -250,7 +246,9 @@ export function SavingsCalculator() {
             </div>
           </fieldset>
           <fieldset>
-            <legend className="mb-2 text-sm font-semibold text-heading">Strategy ($)</legend>
+            <legend className="mb-2 text-sm font-semibold text-action">
+              Strategy ({taxYear}, $)
+            </legend>
             <div className="grid gap-3 sm:grid-cols-3">
               {STRAT.map(([k, l]) => (
                 <Input

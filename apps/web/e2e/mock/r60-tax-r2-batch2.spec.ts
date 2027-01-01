@@ -24,12 +24,15 @@ test('F03c: Full Review Create Task opens on the client, the service and the ret
   page,
 }) => {
   await openReview(page);
-  await expect(
-    page.getByTestId('review-actions').getByRole('link', { name: 'Create Task' }),
-  ).toHaveAttribute(
-    'href',
-    /^\/tasks\/new\?clientId=[0-9a-f-]+&engagementId=[0-9a-f-]+&period=Tax\+year\+\d{4}&from=/,
-  );
+  const link = page.getByTestId('review-actions').getByRole('link', { name: 'Create Task' });
+  await expect(link).toHaveAttribute('href', /^\/tasks\/new\?/);
+  // The client, the service, the year, this return and the way back, in any order.
+  const task = new URL((await link.getAttribute('href'))!, app('/')).searchParams;
+  expect(task.get('clientId')).toMatch(/^[0-9a-f-]{36}$/);
+  expect(task.get('engagementId')).toMatch(/^[0-9a-f-]{36}$/);
+  expect(task.get('period')).toMatch(/^Tax year \d{4}$/);
+  expect(task.get('taxReturnId')).toMatch(/^[0-9a-f-]{36}$/);
+  expect(task.get('from')).toMatch(/^\/tax-returns\//);
 });
 
 test("F03db: Send for signature from Full Review makes a request linked to the return's line", async ({
@@ -40,10 +43,12 @@ test("F03db: Send for signature from Full Review makes a request linked to the r
   const signatures = page.getByTestId('signatures');
   const line = signatures.getByRole('listitem').filter({ hasText: 'Not Sent' }).first();
   await line.getByRole('link', { name: 'Send for signature' }).click();
-  await expect(page).toHaveURL(
-    /\/firm-sign\/new\?clientId=[0-9a-f-]+(&engagementId=[0-9a-f-]+)?&taxReturnId=[0-9a-f-]+&authorizationId=[0-9a-f-]+/,
-    { timeout: 60_000 },
-  );
+  await expect(page).toHaveURL(/\/firm-sign\/new\?/, { timeout: 60_000 });
+  // The client, the return and its line, in any order.
+  const sent = new URL(page.url()).searchParams;
+  for (const key of ['clientId', 'taxReturnId', 'authorizationId']) {
+    expect(sent.get(key)).toMatch(/^[0-9a-f-]{36}$/);
+  }
   await page.getByLabel('Document name').fill('Form 8879 (fake)');
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page).toHaveURL(/\/firm-sign\/requests\/[0-9a-f-]+\/prepare/, { timeout: 60_000 });

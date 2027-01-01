@@ -46,7 +46,9 @@ test('§23 at 375 px: Documents, Messages and Notes fit, with their actions on s
   page,
 }) => {
   await phone(page, `/clients/${JAMIE}/documents`);
-  await onScreen(page.getByTestId('upload-document'));
+  // P4-7, TR Review 3 F10 (#1809): Request a document is the primary; Upload Document is beside it.
+  await onScreen(page.getByTestId('request-document-open'));
+  await onScreen(page.getByTestId('client-upload-document'));
   await noSidewaysScroll(page);
 
   await phone(page, `/clients/${JAMIE}/messages`);

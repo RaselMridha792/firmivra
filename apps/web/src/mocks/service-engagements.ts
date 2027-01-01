@@ -40,6 +40,9 @@ export const serviceEngagement = (clientId: string, id: string) => {
 export const serviceMockClient = (clientId: string) =>
   clients().has(clientId) || [...store().values()].some((e) => e.clientId === clientId);
 
+/** Every client id known to a service mock (payroll, bookkeeping, …). */
+export const serviceMockClientIds = () => [...clients()];
+
 /** A service mock client's engagements. */
 export const serviceMockEngagements = (clientId: string) =>
   [...store().values()].filter((e) => e.clientId === clientId);

@@ -82,6 +82,8 @@ export const cases: CaseModule['cases'] = {
     body: {},
     expect: 409,
   },
+  // Integrations Review 3 (R10): a provider with no adapter cannot preview: found, then refused.
+  [`GET ${BASE}/integrations/connections/:id/preview`]: { params: { id: 'intConn' }, expect: 409 },
   [`POST ${BASE}/integrations/connections/:id/pause`]: { params: { id: 'intConn' } },
   [`POST ${BASE}/integrations/connections/:id/resume`]: { params: { id: 'intConnPaused' } },
   [`POST ${BASE}/integrations/connections/:id/test`]: { params: { id: 'intConn' } },
@@ -97,6 +99,11 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/integrations/connections/:id/history`]: { params: { id: 'intConn' } },
   [`GET ${BASE}/integrations/connections/:id/history/:runId`]: {
     params: { id: 'intConn', runId: 'intRun' },
+  },
+  // Integrations Review 3 (R11): a provider with no adapter cannot retry: found, then refused.
+  [`POST ${BASE}/integrations/connections/:id/history/:runId/retry`]: {
+    params: { id: 'intConn', runId: 'intRun' },
+    expect: 409,
   },
   [`GET ${BASE}/integrations/connections/:id/mappings`]: { params: { id: 'intConn' } },
   // website_forms has no fields to map: the connection is found, the scope refused.

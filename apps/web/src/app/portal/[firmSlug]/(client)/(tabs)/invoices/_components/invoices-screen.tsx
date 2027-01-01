@@ -2,9 +2,13 @@
 
 import {
   CheckoutReturn,
-  MY_INVOICE_STATUS_LABELS,
+  type ListMyInvoicesQuery,
+  MY_INVOICE_SHOWN_STATUS_LABELS,
+  MyInvoiceShownStatus,
   MyInvoiceStatus,
+  myInvoiceShownStatus,
   type MyInvoice,
+  type MyInvoiceList,
   type MyInvoiceView,
   type MyInvoiceSection,
 } from '@firmivra/types';
@@ -17,6 +21,7 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
+import { useListParams, usePagedRows, useScrollRestore } from '../../../_components/list-state';
 import {
   InvoiceStatus,
   MakePaymentButton,
@@ -26,6 +31,34 @@ import {
   money,
   usePay,
 } from './invoice-parts';
+
+/**
+ * Client Portal Review 3 R10, Invoices Review 3 R01: each Status choice lists only the rows that
+ * show that status (`myInvoiceShownStatus`, the firm's due rule), so an overdue invoice is under
+ * Overdue and one due today under Due Today, never under Due Soon.
+ */
+function shown(rows: MyInvoice[], status: string): MyInvoice[] {
+  return status ? rows.filter((i) => myInvoiceShownStatus(i) === status) : rows;
+}
+
+/** The API's status that holds a shown status: the due states are all its open invoices. */
+const apiStatus = (status: string): MyInvoiceStatus | undefined =>
+  MyInvoiceStatus.safeParse(status).success && status !== 'PENDING' && status !== 'DUE_SOON'
+    ? MyInvoiceStatus.parse(status)
+    : undefined;
+
+/** Every invoice the filters match (R10): the API gives at most 100 at a time. */
+async function allInvoices(slug: string, query: ListMyInvoicesQuery): Promise<MyInvoiceList> {
+  const first = await api.myInvoices(slug).list(query);
+  const items = [...first.items];
+  let cursor = first.nextCursor;
+  while (cursor) {
+    const next = await api.myInvoices(slug).list({ ...query, cursor });
+    items.push(...next.items);
+    cursor = next.nextCursor;
+  }
+  return { ...first, items, nextCursor: null };
+}
 
 const VIEWS: [MyInvoiceView, string][] = [
   ['ALL', 'All Invoices'],
@@ -44,17 +77,32 @@ export function InvoicesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const { business } = usePortal();
   const back = CheckoutReturn.parse(Object.fromEntries(useSearchParams()));
-  const [view, setView] = useState<MyInvoiceView>('ALL');
-  const [status, setStatus] = useState('');
-  const [search, setSearch] = useState('');
+  // Client Portal Review 3 R02: Show, Status and Search are in the address, so Back from an
+  // invoice comes back to the same list.
+  const list$ = useListParams();
+  const shownView = list$.get('show');
+  const view: MyInvoiceView = VIEWS.some(([v]) => v === shownView)
+    ? (shownView as MyInvoiceView)
+    : 'ALL';
+  const setView = (next: MyInvoiceView) =>
+    list$.set({ show: next === 'ALL' ? null : next, page: null, pastPage: null });
+  const askedStatus = list$.get('status');
+  const status = MyInvoiceShownStatus.safeParse(askedStatus).success ? askedStatus : '';
+  const setStatus = (next: string) => list$.set({ status: next, page: null, pastPage: null });
+  const [search, setSearchText] = useState(() => list$.get('q'));
+  const setSearch = (next: string) => {
+    setSearchText(next);
+    list$.set({ q: next.trim() ? next : null, page: null, pastPage: null });
+  };
   const term = useDeferredValue(search.trim());
   const query = {
     view,
-    status: status ? MyInvoiceStatus.parse(status) : undefined,
+    status: apiStatus(status),
     search: term || undefined,
     limit: 100,
   };
-  const list = useApiQuery(['my-invoices', slug, query], () => api.myInvoices(slug).list(query));
+  const list = useApiQuery(['my-invoices', slug, query], () => allInvoices(slug, query));
+  useScrollRestore(list.isSuccess);
   const pay = usePay(slug);
   const { refetch } = list;
   useEffect(() => {
@@ -102,9 +150,9 @@ export function InvoicesScreen() {
           onChange={(e) => setStatus(e.target.value)}
           options={[
             { value: '', label: 'All Statuses' },
-            ...MyInvoiceStatus.options.map((s) => ({
+            ...MyInvoiceShownStatus.options.map((s) => ({
               value: s,
-              label: MY_INVOICE_STATUS_LABELS[s],
+              label: MY_INVOICE_SHOWN_STATUS_LABELS[s],
             })),
           ]}
         />
@@ -131,9 +179,22 @@ export function InvoicesScreen() {
                 Online payment is not available yet. Please contact {business.name} to pay.
               </p>
             )}
-            <InvoiceTable slug={slug} section="CURRENT" rows={data.items} pay={pay} />
+            {/* Q23 (IP-041): the firm takes a U.S. bank account too, with instant verification. */}
+            {data.paymentsEnabled && data.bankPayments ? (
+              <p className="text-sm text-muted" data-testid="bank-payments-note">
+                Pay Now takes a card or a U.S. bank account. A bank account is verified instantly by
+                signing in to your bank; if your bank is not listed, pay by card. A bank payment
+                shows as Processing for a few days until your bank completes it.
+              </p>
+            ) : null}
+            <InvoiceTable
+              slug={slug}
+              section="CURRENT"
+              rows={shown(data.items, status)}
+              pay={pay}
+            />
             <h2 className="font-display text-2xl font-bold text-heading">Past Invoices</h2>
-            <InvoiceTable slug={slug} section="PAST" rows={data.items} pay={pay} />
+            <InvoiceTable slug={slug} section="PAST" rows={shown(data.items, status)} pay={pay} />
           </>
         )}
       </PageState>
@@ -201,13 +262,21 @@ function InvoiceTable({
       ),
     },
   ];
+  // Client Portal Review 3 R02: each table's page is in the address, so Back and a reload keep it.
+  const paged = usePagedRows(
+    rows.filter((i) => i.section === section),
+    columns,
+    10,
+    current ? '' : 'past',
+  );
   return (
     <Table
       caption={current ? 'Current invoices' : 'Past invoices'}
-      rows={rows.filter((i) => i.section === section)}
+      rows={paged.rows}
       columns={columns}
       rowKey={(i) => i.id}
-      pageSize={10}
+      pageSize={paged.pageSize}
+      server={paged.server}
       tableClassName="text-firm-text"
       emptyTitle={current ? 'Nothing to pay' : 'No past invoices'}
       emptyText={

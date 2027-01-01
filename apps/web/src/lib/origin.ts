@@ -4,6 +4,8 @@
 // comes back too. Only a path on this site is ever followed: never another host or scheme.
 
 export const ORIGIN_PARAM = 'from';
+/** Bookkeeping Review 3 (N05): the recurring task a form just saved, on the page it returned to. */
+export const SAVED_SERIES_PARAM = 'savedSeries';
 const SCROLL_KEY = 'fv-origin-scroll';
 const MAX_LENGTH = 2000;
 
@@ -34,6 +36,15 @@ export function withOrigin(href: string, origin: string): string {
   return `${base}?${params.toString()}${hash === undefined ? '' : `#${hash}`}`;
 }
 
+/** The page a recurring form returns to, naming the series it saved (any hash kept last). */
+export function withSavedSeries(origin: string, id: string): string {
+  const [path = '', hash] = origin.split('#');
+  const [base = '', query = ''] = path.split('?');
+  const params = new URLSearchParams(query);
+  params.set(SAVED_SERIES_PARAM, id);
+  return `${base}?${params.toString()}${hash === undefined ? '' : `#${hash}`}`;
+}
+
 const LABELS: Record<string, string> = {
   payroll: 'Payroll',
   bookkeeping: 'Bookkeeping',
@@ -50,6 +61,18 @@ const LABELS: Record<string, string> = {
   reports: 'Reports',
   templates: 'Templates',
   invoices: 'Invoices & Payments',
+  // Services & Pricing Review Two R6: a service opened from the list goes back to its filters.
+  'services-pricing': 'Services & Pricing',
+  // SM01 (Staff Management Review 2): a report opened from Staff Management goes back to it.
+  team: 'Staff Management',
+};
+
+/** Communications' list tabs by their `?tab=` (R07). */
+const COMMS_TABS: Record<string, string> = {
+  campaigns: 'Bulk Campaigns',
+  announcements: 'Announcements',
+  scheduled: 'Scheduled',
+  sent: 'Sent History',
 };
 
 /** "Payroll", "Bookkeeping"…: the place the origin path belongs to. */
@@ -62,6 +85,10 @@ export function originLabel(origin: string): string {
   if (/^\/compliance\/recurring(?:[/?#]|$)/.test(origin)) return 'Recurring Deadline Setup';
   // TP-F01: a template opened from a library goes back to that library's filters and page.
   if (/^\/templates\/library\/[a-z-]+(?:[?#]|$)/.test(origin)) return 'Template Library';
+  // Communications Review 3 R07: a communication opened from a list goes back to that list.
+  const comms = /^\/communications(?:\?([^#]*))?(?:#|$)/.exec(origin);
+  if (comms)
+    return COMMS_TABS[new URLSearchParams(comms[1] ?? '').get('tab') ?? ''] ?? 'Communications';
   const first = origin.split(/[/?#]/)[1] ?? '';
   return LABELS[first] ?? 'Previous Page';
 }

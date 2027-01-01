@@ -31,6 +31,7 @@ import {
   IntegrationRequestRow,
   IntegrationsOverview,
   IntegrationSyncRun,
+  IntegrationSyncPreview,
   IntegrationSyncRunDetail,
   IntegrationTestResult,
 } from '@firmivra/types';
@@ -43,6 +44,12 @@ import {
   type AdapterCheck,
   type ProviderAdapter,
 } from '../../src/integrations/provider-adapter.js';
+import {
+  INTEGRATION_SYNC_LOCK_KEY,
+  IntegrationSyncJob,
+} from '../../src/integrations/integration-sync.job.js';
+import { IntegrationsService } from '../../src/integrations/integrations.service.js';
+import { ProviderRegistry } from '../../src/integrations/provider-registry.js';
 import { OUTBOUND_HTTP, type OutboundHttp } from '../../src/integrations/safe-http.js';
 import { MemorySecretStore, SECRET_STORE } from '../../src/integrations/secret-store.js';
 
@@ -57,6 +64,8 @@ const behavior = {
   syncFailed: 0,
   checks: null as AdapterCheck[] | null,
   revoked: 0,
+  syncs: 0,
+  previewError: null as AdapterError | null,
 };
 const quickbooks: ProviderAdapter = {
   provider: 'quickbooks',
@@ -79,6 +88,7 @@ const quickbooks: ProviderAdapter = {
       ],
     ),
   sync: async () => {
+    behavior.syncs += 1;
     if (behavior.syncGate) await behavior.syncGate;
     if (behavior.syncError) throw behavior.syncError;
     return { records: 42, failed: behavior.syncFailed };
@@ -87,6 +97,15 @@ const quickbooks: ProviderAdapter = {
     behavior.revoked += 1;
     return Promise.resolve();
   },
+  // Integrations Review 3 (R10): counts only; a preview never writes.
+  preview: ({ entity }) =>
+    behavior.previewError
+      ? Promise.reject(behavior.previewError)
+      : Promise.resolve(
+          entity === 'invoices'
+            ? { adds: 12, updates: 3, skips: 1, duplicates: 2 }
+            : { adds: 5, updates: 0, skips: 4, duplicates: 0 },
+        ),
 };
 const textmagic: ProviderAdapter = {
   provider: 'textmagic',
@@ -329,7 +348,10 @@ describe('the main page and marketplace', () => {
     const search = IntegrationsOverview.parse(
       ok(await call('get', '/integrations?search=quick', people.ownerA)),
     );
-    expect(search.items.map((c) => c.provider.provider)).toEqual(['quickbooks']);
+    expect(search.items.map((c) => c.provider.provider).sort()).toEqual([
+      'quickbooks',
+      'quickbooks_payroll',
+    ]);
     expect(
       IntegrationsOverview.parse(
         ok(await call('get', '/integrations?tab=attention', people.ownerA)),
@@ -386,6 +408,24 @@ describe('the main page and marketplace', () => {
     ).toBeGreaterThanOrEqual(3);
     expect(m.items[0]?.provider.popularity).toBeGreaterThanOrEqual(
       m.items.at(-1)?.provider.popularity ?? 0,
+    );
+    // I-UA05: each provider says how close it is to Connect and who acts next.
+    const provider = (key: string) => m.items.find((i) => i.provider.provider === key)?.provider;
+    expect(provider('website_forms')).toMatchObject({
+      readiness: 'READY',
+      nextStep: { who: 'FIRM' },
+    });
+    expect(provider('xero')).toMatchObject({
+      readiness: 'SETUP_PENDING',
+      nextStep: { who: 'FIRMIVRA' },
+    });
+    // This suite registers a QuickBooks adapter: that makes it Ready.
+    expect(provider('quickbooks')).toMatchObject({ readiness: 'READY', nextStep: { who: 'FIRM' } });
+    expect(m.items.every((i) => i.provider.readiness && i.provider.nextStep?.what)).toBe(true);
+    // The overview's cards carry them too.
+    const cards = IntegrationsOverview.parse(ok(await call('get', '/integrations', people.staffA)));
+    expect(cards.items.find((i) => i.provider.provider === 'xero')?.provider.readiness).toBe(
+      'SETUP_PENDING',
     );
     const byName = IntegrationMarketplace.parse(
       ok(await call('get', '/integrations/marketplace?sort=name&category=PAYMENTS', people.ownerA)),
@@ -485,7 +525,7 @@ describe('connecting', () => {
     // Nothing is connected yet.
     expect(
       await inFirm('a', (tx) =>
-        tx.integrationConnection.count({ where: { provider: 'quickbooks' } }),
+        tx.integrationConnection.count({ where: { businessId: firms.a, provider: 'quickbooks' } }),
       ),
     ).toBe(0);
 
@@ -518,7 +558,7 @@ describe('connecting', () => {
     ).toMatch(/setup\?result=failed$/);
     expect(
       await inFirm('a', (tx) =>
-        tx.integrationConnection.count({ where: { provider: 'quickbooks' } }),
+        tx.integrationConnection.count({ where: { businessId: firms.a, provider: 'quickbooks' } }),
       ),
     ).toBe(0);
 
@@ -539,10 +579,26 @@ describe('connecting', () => {
       connectedByUserId: people.ownerA.id,
     });
     expect(c.entities).toEqual(['invoices', 'customers']);
+    // Integrations Review 3 (R05): connecting queues no sync, not even on an hourly schedule.
+    expect([c.nextSyncAt, c.lastSyncAt]).toEqual([null, null]);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.integrationSyncRun.count({ where: { connectionId: c.id, entity: { notIn: ['test'] } } }),
+      ),
+    ).toBe(0);
     // The database holds a NAME for the secret, never the secret.
     expect(c.secretRef).toBe(`firmivra/tenant/${firms.a}/integrations/${c.id}`);
     expect(JSON.stringify(c)).not.toContain(SECRET);
     expect(await secrets.get(c.secretRef!)).toBe(SECRET);
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'integration.connected', entityId: c.id },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.metadata).toMatchObject({ provider: 'quickbooks', environment: 'LIVE' });
+    expect(JSON.stringify(audit)).not.toContain(SECRET);
     // A connect test ran after connecting.
     const runs = await inFirm('a', (tx) =>
       tx.integrationSyncRun.findMany({ where: { connectionId: c.id } }),
@@ -639,7 +695,8 @@ describe('settings', () => {
       direction: 'IMPORT',
       syncMode: 'AUTO',
     });
-    expect(saved.nextSyncAt).not.toBeNull();
+    // Integrations Review 3 (R05): saving settings queues no first sync; Run First Sync does.
+    expect(saved.nextSyncAt).toBeNull();
     const manual = IntegrationConnectionDetail.parse(ok(await patch({ syncMode: 'MANUAL' })));
     expect(manual).toMatchObject({ syncMode: 'MANUAL', syncEveryMinutes: null, nextSyncAt: null });
     ok(
@@ -765,6 +822,8 @@ describe('sync, pause, test and health', () => {
       ),
     ).toMatchObject({ status: 'PARTIAL', failedCount: 3 });
     await waitFor(async () => (await connectionOf('quickbooks')).status === 'CONNECTED');
+    // I-UA04: the last sync is the last one that worked; a failed attempt does not move it.
+    const lastWorked = (await connectionOf('quickbooks')).lastSyncAt;
 
     behavior.syncError = new AdapterError('authorization_expired');
     const failing = IntegrationSyncRun.parse(
@@ -791,7 +850,15 @@ describe('sync, pause, test and health', () => {
       issue: 'AUTHORIZATION_EXPIRED',
       statusMessage: 'Authorization expired',
       statusAction: 'RECONNECT',
+      // I-UA04: what it stops and what to do next.
+      statusImpact: 'Nothing syncs until you sign in again. What is already in Firmivra stays.',
+      statusNextStep: 'Choose Reconnect and sign in to the provider again.',
     });
+    expect((await connectionOf('quickbooks')).lastSyncAt).toEqual(lastWorked);
+    expect(summary.health.lastSuccessAt).not.toBeNull();
+    expect(Date.parse(summary.health.lastAttemptAt!)).toBeGreaterThan(
+      Date.parse(summary.health.lastSuccessAt!),
+    );
     const health = IntegrationConnectionHealth.parse(
       ok(await call('get', `/integrations/connections/${c.id}/health`, people.staffA)),
     );
@@ -920,6 +987,120 @@ describe('sync, pause, test and health', () => {
     expect(activity.items.some((a) => a.kind === 'TEST')).toBe(true);
     expect(activity.items.some((a) => a.kind === 'CONNECT')).toBe(true);
     expect(everywhere(activity)).not.toMatch(/SUPERSECRET/);
+  });
+});
+
+describe('Integrations Review 3 (R10): the first sync is previewed without moving data', () => {
+  /** Everything a preview must leave alone: runs, the connection, notices, other audit rows. */
+  const snapshot = async (id: string) =>
+    inFirm('a', async (tx) => ({
+      runs: await tx.integrationSyncRun.count({ where: { businessId: firms.a } }),
+      connection: await tx.integrationConnection.findFirstOrThrow({
+        where: { businessId: firms.a, id },
+        select: {
+          status: true,
+          statusReason: true,
+          lastSyncAt: true,
+          nextSyncAt: true,
+          lastCheckAt: true,
+          updatedAt: true,
+        },
+      }),
+      notifications: await tx.notification.count({ where: { businessId: firms.a } }),
+      audit: await tx.auditLog.count({
+        where: { businessId: firms.a, action: { not: 'integration.sync_previewed' } },
+      }),
+    }));
+
+  it('counts adds, updates, skips and possible duplicates per object, and writes nothing', async () => {
+    const c = await connectionOf('quickbooks');
+    const before = await snapshot(c.id);
+    const syncs = behavior.syncs;
+    const preview = IntegrationSyncPreview.parse(
+      ok(await call('get', `/integrations/connections/${c.id}/preview`, people.ownerA)),
+    );
+    expect(preview).toMatchObject({ environment: 'LIVE', direction: c.direction });
+    expect(preview.items.map((i) => [i.entity, i.adds, i.updates, i.skips, i.duplicates])).toEqual(
+      c.entities.map((e) => (e === 'invoices' ? [e, 12, 3, 1, 2] : [e, 5, 0, 4, 0])),
+    );
+    expect(preview.items.find((i) => i.entity === 'invoices')?.entityLabel).toBe('Invoices');
+    const others = c.entities.length - 1;
+    expect(preview.totals).toEqual({
+      adds: 12 + 5 * others,
+      updates: 3,
+      skips: 1 + 4 * others,
+      duplicates: 2,
+    });
+    noSecrets(preview);
+    // No sync ran, no job was queued, the connection is as it was and nobody was notified.
+    expect(behavior.syncs).toBe(syncs);
+    expect(await snapshot(c.id)).toEqual(before);
+    // Only the audit trail says who looked.
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { businessId: firms.a, action: 'integration.sync_previewed', entityId: c.id },
+        orderBy: { createdAt: 'desc' },
+        select: { actorUserId: true, metadata: true },
+      }),
+    );
+    expect(audit).toMatchObject({
+      actorUserId: people.ownerA.id,
+      metadata: { provider: 'quickbooks', entities: c.entities },
+    });
+    // Recent Activity lists changes: looking at a preview is not one ("settings changed").
+    const auditId = await inFirm('a', (tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { businessId: firms.a, action: 'integration.sync_previewed', entityId: c.id },
+        select: { id: true },
+      }),
+    );
+    const activity = IntegrationActivityPage.parse(
+      ok(await call('get', '/integrations/activity?provider=quickbooks', people.ownerA)),
+    );
+    const settingsChanges = await inFirm('a', (tx) =>
+      tx.auditLog.count({
+        where: {
+          businessId: firms.a,
+          entityId: c.id,
+          entityType: 'integration_connection',
+          action: {
+            startsWith: 'integration.',
+            notIn: [
+              'integration.sync_previewed',
+              'integration.connected',
+              'integration.reconnected',
+              'integration.disconnected',
+            ],
+          },
+        },
+      }),
+    );
+    expect(settingsChanges).toBeGreaterThan(0);
+    expect(activity.items.map((i) => i.id)).not.toContain(auditId.id);
+    expect(activity.items.filter((i) => i.kind === 'SETTINGS')).toHaveLength(settingsChanges);
+  });
+
+  it('is for those who manage integrations; a provider that cannot preview or answer says so', async () => {
+    const c = await connectionOf('quickbooks');
+    const path = `/integrations/connections/${c.id}/preview`;
+    expectError(await call('get', path, people.staffA), 403, 'FORBIDDEN');
+    const before = await snapshot(c.id);
+    behavior.previewError = new AdapterError('provider_outage');
+    expectError(await call('get', path, people.ownerA), 503, 'PROVIDER_UNAVAILABLE');
+    behavior.previewError = new AdapterError('authorization_expired');
+    expectError(await call('get', path, people.ownerA), 409, 'NOT_CONNECTED');
+    behavior.previewError = null;
+    // A refused preview changes nothing either: the connection does not even need attention.
+    expect(await snapshot(c.id)).toEqual(before);
+    // TextMagic's connector has no preview.
+    const text = await connectionOf('textmagic');
+    expectError(
+      await call('get', `/integrations/connections/${text.id}/preview`, people.ownerA),
+      409,
+      'NOT_SUPPORTED',
+    );
+    // Another firm's connection is unknown here.
+    expectError(await call('get', path, people.ownerB, undefined, 'b'), 404, 'NOT_FOUND');
   });
 });
 
@@ -1315,5 +1496,603 @@ describe('who may connect, configure and disconnect (IN-Y20)', () => {
       404,
       'NOT_FOUND',
     );
+  });
+});
+
+describe('the sync history (Integrations Review Two)', () => {
+  it('I-R2-04: runs are listed by when they ran, not when the row was written', async () => {
+    const c = await connectionOf('quickbooks');
+    const run = (startedAt: string) =>
+      inFirm('a', (tx) =>
+        tx.integrationSyncRun.create({
+          data: {
+            businessId: firms.a,
+            connectionId: c.id,
+            entity: 'customers',
+            status: 'SUCCEEDED',
+            startedAt: new Date(startedAt),
+            finishedAt: new Date(new Date(startedAt).getTime() + 60_000),
+          },
+          select: { id: true },
+        }),
+      );
+    // Both rows are written now; the earlier one ran later.
+    const ranLater = await run('2026-01-05T10:00:00.000Z');
+    const ranEarlier = await run('2026-01-02T10:00:00.000Z');
+    const page = ok(
+      await call('get', `/integrations/connections/${c.id}/history?pageSize=100`, people.ownerA),
+    ) as { items: { id: string; startedAt: string | null }[] };
+    const mine = page.items.filter((i) => [ranLater.id, ranEarlier.id].includes(i.id));
+    expect(mine.map((i) => i.id)).toEqual([ranLater.id, ranEarlier.id]);
+    expect(mine[0]!.startedAt).toBe('2026-01-05T10:00:00.000Z');
+  });
+
+  it('I-R2-05: an object the runs have stays a filter choice, even one the provider no longer lists', async () => {
+    const c = await connectionOf('quickbooks');
+    const legacy = await inFirm('a', (tx) =>
+      tx.integrationSyncRun.create({
+        data: {
+          businessId: firms.a,
+          connectionId: c.id,
+          entity: 'legacy_items',
+          status: 'FAILED',
+          startedAt: new Date('2026-01-03T10:00:00.000Z'),
+          finishedAt: new Date('2026-01-03T10:01:00.000Z'),
+        },
+        select: { id: true },
+      }),
+    );
+    const history = async (query: string) =>
+      ok(
+        await call('get', `/integrations/connections/${c.id}/history?${query}`, people.ownerA),
+      ) as { items: { id: string }[]; entities: { key: string; label: string }[] };
+    // Whatever the filter, the choices list every object the runs have (not tests or webhooks).
+    const filtered = await history('status=SUCCEEDED');
+    expect(filtered.entities).toEqual(
+      expect.arrayContaining([{ key: 'legacy_items', label: 'Legacy_items' }]),
+    );
+    expect(filtered.entities.map((e) => e.key)).not.toContain('test');
+    // Choosing it finds its run.
+    expect((await history('entity=legacy_items')).items.map((i) => i.id)).toEqual([legacy.id]);
+  });
+
+  it('I-R2-03: a mapping saved in an area the provider no longer offers is shown read-only', async () => {
+    const c = await connectionOf('quickbooks');
+    await inFirm('a', (tx) =>
+      tx.integrationFieldMapping.create({
+        data: {
+          businessId: firms.a,
+          connectionId: c.id,
+          scope: 'legacy_projects',
+          localField: 'title',
+          externalField: 'Name',
+        },
+      }),
+    );
+    const mappings = ok(
+      await call('get', `/integrations/connections/${c.id}/mappings`, people.ownerA),
+    ) as {
+      scopes: {
+        scope: string;
+        label: string;
+        readOnly: boolean;
+        pairs: { localField: string }[];
+      }[];
+    };
+    const legacy = mappings.scopes.find((s) => s.scope === 'legacy_projects');
+    expect(legacy).toMatchObject({ label: 'Legacy projects', readOnly: true });
+    expect(legacy!.pairs.map((p) => p.localField)).toEqual(['title']);
+    // The provider's own scopes stay editable.
+    expect(
+      mappings.scopes.filter((s) => s.scope !== 'legacy_projects').every((s) => !s.readOnly),
+    ).toBe(true);
+  });
+});
+
+describe('connection health, one state for the label, the checks and the advice (Integrations Review Two I-R2-01, I-F03)', () => {
+  type Health = {
+    ok: boolean;
+    state: string;
+    summary: string;
+    checks: { key: string; label: string; state: string }[];
+    suggestions: string[];
+    lastSuccessAt: string | null;
+    lastAttemptAt: string | null;
+    checkedAt: string | null;
+  };
+  const DAY_MS = 86_400_000;
+  const make = (
+    provider: string,
+    data: {
+      status?: 'CONNECTED' | 'NEEDS_ATTENTION' | 'DISCONNECTED';
+      statusReason?: string;
+      lastCheckAt?: Date;
+      disconnectedAt?: Date;
+      syncEveryMinutes?: number;
+    },
+    runs: { status: 'SUCCEEDED' | 'FAILED'; at: Date }[] = [],
+  ) =>
+    inFirm('b', async (tx) => {
+      const c = await tx.integrationConnection.create({
+        data: {
+          businessId: firms.b,
+          provider,
+          environment: 'LIVE',
+          entities: ['contacts'],
+          ...data,
+        },
+        select: { id: true },
+      });
+      for (const r of runs)
+        await tx.integrationSyncRun.create({
+          data: {
+            businessId: firms.b,
+            connectionId: c.id,
+            entity: 'contacts',
+            status: r.status,
+            startedAt: r.at,
+            finishedAt: r.at,
+            createdAt: r.at,
+          },
+        });
+      return c.id;
+    });
+  const health = async (id: string) =>
+    ok(
+      await call('get', `/integrations/connections/${id}/health`, people.ownerB, undefined, 'b'),
+    ) as Health;
+  const checkOf = (h: Health, key: string) => h.checks.find((c) => c.key === key)!;
+
+  it('never calls a connection working before a connection test, and says what to do in each state', async () => {
+    const now = Date.now();
+    const unknown = await health(await make('xero', {}));
+    expect([unknown.state, unknown.ok]).toEqual(['UNKNOWN', false]);
+    expect(unknown.summary).toMatch(/No connection test has run yet/);
+    expect(unknown.checks.map((c) => c.state)).not.toContain('OK');
+    expect(unknown.suggestions).toEqual(['Run a connection test to check it.']);
+    expect(unknown.checkedAt).toBeNull();
+
+    // I-R2-01 (R61 sweep): a finished sync shows data syncing, nothing more; the rest stays
+    // unknown and the page's "Last checked" stays empty until a test runs.
+    const synced = await health(
+      await make('square', {}, [{ status: 'SUCCEEDED', at: new Date(now - 60_000) }]),
+    );
+    expect([synced.state, synced.checkedAt]).toEqual(['UNKNOWN', null]);
+    expect(checkOf(synced, 'DATA_SYNC').state).toBe('OK');
+    expect(synced.checks.filter((c) => c.key !== 'DATA_SYNC').map((c) => c.state)).toEqual([
+      'UNKNOWN',
+      'UNKNOWN',
+      'UNKNOWN',
+      'UNKNOWN',
+    ]);
+
+    const failing = await health(
+      await make('hubspot', { status: 'NEEDS_ATTENTION', statusReason: 'sync_failed' }, [
+        { status: 'SUCCEEDED', at: new Date(now - 3 * DAY_MS) },
+        { status: 'FAILED', at: new Date(now - DAY_MS / 2) },
+      ]),
+    );
+    expect([failing.state, failing.ok]).toEqual(['FAILING', false]);
+    // The failing sync reads as failing, never "Data syncing as expected".
+    expect(checkOf(failing, 'DATA_SYNC')).toMatchObject({
+      state: 'FAIL',
+      label: 'Data sync is failing',
+    });
+    expect(failing.suggestions.length).toBeGreaterThan(0);
+    // The last success is told apart from the last (failed) attempt.
+    expect(Date.parse(failing.lastSuccessAt!)).toBeLessThan(Date.parse(failing.lastAttemptAt!));
+
+    const off = await health(
+      await make('mailchimp', { status: 'DISCONNECTED', disconnectedAt: new Date() }),
+    );
+    expect([off.state, off.ok]).toEqual(['DISCONNECTED', false]);
+    expect(checkOf(off, 'AUTHENTICATION')).toMatchObject({ state: 'FAIL', label: 'Disconnected' });
+    expect(off.suggestions).toEqual(['Reconnect this integration to sync again.']);
+
+    const stale = await health(await make('stripe', { lastCheckAt: new Date(now - 10 * DAY_MS) }));
+    expect([stale.state, stale.ok]).toEqual(['STALE', false]);
+    expect(stale.suggestions).toEqual(['Run a connection test to check it again.']);
+
+    const healthy = await health(
+      await make('plaid', { lastCheckAt: new Date(now - 60_000) }, [
+        { status: 'SUCCEEDED', at: new Date(now - 120_000) },
+      ]),
+    );
+    expect([healthy.state, healthy.ok]).toEqual(['HEALTHY', true]);
+    expect(healthy.summary).toBe('Connection is active and working properly.');
+    expect(healthy.checks.every((c) => c.state === 'OK')).toBe(true);
+    expect(healthy.suggestions).toEqual([]);
+  });
+
+  it('Review 3 (R01): an old successful sync is stale, never "Data syncing as expected"', async () => {
+    const now = Date.now();
+    const old = await health(
+      await make('quickbooks', { lastCheckAt: new Date(now - 60_000) }, [
+        { status: 'SUCCEEDED', at: new Date(now - 30 * DAY_MS) },
+      ]),
+    );
+    expect([old.state, old.ok]).toEqual(['STALE', false]);
+    const sync = checkOf(old, 'DATA_SYNC');
+    expect(sync.state).toBe('UNKNOWN');
+    expect(sync.label).toMatch(
+      /^Sync data is stale: the last successful sync was \d{4}-\d{2}-\d{2}$/,
+    );
+    expect(old.summary).toMatch(/^No recent sync/);
+    expect(old.suggestions[0]).toMatch(/Sync Now/);
+    // The last success stays apart from the last attempt.
+    expect(old.lastSuccessAt).not.toBeNull();
+    // Synced hourly: two days without a success is stale too.
+    const hourly = await health(
+      await make('calendly', { lastCheckAt: new Date(now - 60_000), syncEveryMinutes: 60 }, [
+        { status: 'SUCCEEDED', at: new Date(now - 2 * DAY_MS) },
+      ]),
+    );
+    expect(hourly.state).toBe('STALE');
+    expect(checkOf(hourly, 'DATA_SYNC').state).toBe('UNKNOWN');
+  });
+});
+
+describe('one environment at a time (Integrations Review Two I-R2-02)', () => {
+  it("counts, checks and lists only the chosen environment's connections, on the overview and the marketplace", async () => {
+    // A Test connection for a provider that offers Live only: no Test card shows it.
+    await inFirm('b', (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.b,
+          provider: 'hubspot',
+          environment: 'TEST',
+          status: 'CONNECTED',
+          lastSyncAt: new Date(),
+        },
+      }),
+    );
+    type Overview = {
+      summary: { connected: number; lastCheckAt: string | null };
+      items: { provider: { provider: string } }[];
+      health: { operational: number };
+    };
+    const test = ok(
+      await call('get', '/integrations?environment=TEST', people.ownerB, undefined, 'b'),
+    ) as Overview;
+    expect(test.items.map((i) => i.provider.provider)).not.toContain('hubspot');
+    // The health card counts what the cards count, and the last check is of a shown one.
+    expect(test.health.operational).toBe(test.summary.connected);
+    expect(test.summary.lastCheckAt).toBeNull();
+    // The marketplace shows Live connections unless asked for Test.
+    type Market = { items: { provider: { provider: string }; status: string }[] };
+    const card = (m: Market) => m.items.find((i) => i.provider.provider === 'hubspot')!;
+    const live = ok(
+      await call('get', '/integrations/marketplace', people.ownerB, undefined, 'b'),
+    ) as Market;
+    expect(card(live).status).toBe('NEEDS_ATTENTION');
+    const sandbox = ok(
+      await call(
+        'get',
+        '/integrations/marketplace?environment=TEST',
+        people.ownerB,
+        undefined,
+        'b',
+      ),
+    ) as Market;
+    expect(card(sandbox).status).toBe('CONNECTED');
+  });
+});
+
+describe('Integrations Review 3 (R02): connected is not "actively syncing" without a sync', () => {
+  it('counts a connection as syncing only once a sync has finished', async () => {
+    type Summary = { connected: number; activelySyncing: number; paused: number };
+    const summary = async () =>
+      (
+        ok(await call('get', '/integrations', people.ownerB, undefined, 'b')) as {
+          summary: Summary;
+        }
+      ).summary;
+    const before = await summary();
+    const id = await inFirm(
+      'b',
+      async (tx) =>
+        (
+          await tx.integrationConnection.create({
+            data: {
+              businessId: firms.b,
+              provider: 'zoom',
+              environment: 'LIVE',
+              entities: ['contacts'],
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+    const fresh = await summary();
+    expect(fresh.connected).toBe(before.connected + 1);
+    expect(fresh.activelySyncing).toBe(before.activelySyncing);
+    await inFirm('b', (tx) =>
+      tx.integrationConnection.update({ where: { id }, data: { lastSyncAt: new Date() } }),
+    );
+    const synced = await summary();
+    expect(synced.activelySyncing).toBe(before.activelySyncing + 1);
+    expect(synced.activelySyncing).toBeLessThanOrEqual(synced.connected);
+  });
+});
+
+describe('Integrations Review 3 (R08): Manage Integrations per staff member', () => {
+  it('Staff start without it; the Owner turns it on and off for one employee', async () => {
+    // Its own live connection (an earlier test disconnects QuickBooks).
+    const c = await inFirm('a', (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.a,
+          provider: 'calendly',
+          environment: 'LIVE',
+          entities: ['events'],
+          direction: 'IMPORT',
+        },
+        select: { id: true },
+      }),
+    );
+    const staffMember = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: people.staffA.id },
+        select: { id: true },
+      }),
+    );
+    // Staff Management gives View with Manage (PERMISSION_NEEDS_VIEW), as its grid does.
+    type Mode = 'ALLOW' | 'DENY' | 'INHERIT';
+    const grant = (manage: Mode, view: Mode = manage === 'DENY' ? 'ALLOW' : manage) =>
+      call('patch', `/staff/${staffMember.id}/permissions`, people.ownerA, {
+        overrides: [
+          { module: 'INTEGRATIONS', capability: 'VIEW', mode: view },
+          { module: 'INTEGRATIONS', capability: 'MANAGE', mode: manage },
+        ],
+        acknowledgeEscalation: true,
+      });
+    const manageFlag = async () =>
+      IntegrationsOverview.parse(ok(await call('get', '/integrations', people.staffA))).canManage;
+    const settings = () =>
+      call('patch', `/integrations/connections/${c.id}/settings`, people.staffA, {
+        syncMode: 'MANUAL',
+      });
+
+    // Off by default: Staff see, but cannot change.
+    expect(await manageFlag()).toBe(false);
+    expectError(await settings(), 403, 'FORBIDDEN');
+
+    // The Owner allows Manage Integrations for this employee only.
+    ok(await grant('ALLOW'));
+    expect(await manageFlag()).toBe(true);
+    expect(
+      IntegrationConnectionDetail.parse(
+        ok(await call('get', `/integrations/connections/${c.id}`, people.staffA)),
+      ).canManage,
+    ).toBe(true);
+    ok(await settings());
+
+    // Taken away again: refused at once.
+    ok(await grant('DENY'));
+    expect(await manageFlag()).toBe(false);
+    expectError(await settings(), 403, 'FORBIDDEN');
+    ok(await grant('INHERIT'));
+    expectError(await settings(), 403, 'FORBIDDEN');
+
+    // Owner and Admin keep it whatever the grid says.
+    expect(
+      IntegrationsOverview.parse(ok(await call('get', '/integrations', people.ownerA))).canManage,
+    ).toBe(true);
+  });
+});
+
+describe('automatic sync (Payroll Review 3 Flow-N7): the scheduler syncs what is due, nothing else', () => {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  let firmC = '';
+  const inC = <T>(work: Parameters<typeof runInScope<T>>[2]) =>
+    asOwner({ kind: 'business', businessId: firmC }, work);
+  const job = () => app.get(IntegrationSyncJob);
+  const runJob = () => job().run({ businessIds: [firmC], wait: true });
+
+  beforeAll(async () => {
+    // A firm of its own, so the earlier tests' connections do not matter.
+    firmC = await asOwner({ kind: 'platform' }, async (tx) => {
+      const slug = `r55i-c-${run}`;
+      return (
+        await tx.business.create({
+          data: { slug, name: `Firm ${slug}`, status: 'ACTIVE' },
+          select: { id: true },
+        })
+      ).id;
+    });
+  });
+
+  it('payroll connections start manual; the others keep a schedule', () => {
+    const integrations = app.get(IntegrationsService);
+    const registry = app.get(ProviderRegistry);
+    expect(integrations.resolveSettings(registry.get('payroll_providers')!, {}).syncMode).toBe(
+      'MANUAL',
+    );
+    expect(integrations.resolveSettings(registry.get('quickbooks')!, {}).syncMode).toBe('AUTO');
+    expect(
+      integrations.resolveSettings(registry.get('payroll_providers')!, {
+        syncMode: 'AUTO',
+        syncEveryMinutes: 60,
+      }),
+    ).toMatchObject({ syncMode: 'AUTO', syncEveryMinutes: 60 });
+  });
+
+  it('syncs an AUTO connection when it is due, as an automatic run; skips manual, paused, never-synced, busy and adapter-less ones', async () => {
+    Object.assign(behavior, { syncGate: null, syncError: null, syncFailed: 0 });
+    const due = await inC((tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firmC,
+          provider: 'quickbooks',
+          environment: 'LIVE',
+          entities: ['invoices'],
+          direction: 'IMPORT',
+          syncMode: 'AUTO',
+          syncEveryMinutes: 60,
+          lastSyncAt: ago(120),
+          nextSyncAt: ago(1),
+        },
+      }),
+    );
+    // TextMagic's adapter has no sync: it is never picked, due or not.
+    await inC((tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firmC,
+          provider: 'textmagic',
+          environment: 'LIVE',
+          entities: [],
+          syncMode: 'AUTO',
+          syncEveryMinutes: 60,
+          lastSyncAt: ago(120),
+          nextSyncAt: ago(1),
+        },
+      }),
+    );
+
+    expect(await runJob()).toEqual({ skipped: false, queued: 1 });
+    const runs = await inC((tx) =>
+      tx.integrationSyncRun.findMany({ where: { connectionId: due.id } }),
+    );
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      entity: 'invoices',
+      manual: false,
+      requestedByUserId: null,
+      status: 'SUCCEEDED',
+      recordCount: 42,
+    });
+    const after = await inC((tx) =>
+      tx.integrationConnection.findUniqueOrThrow({ where: { id: due.id } }),
+    );
+    expect(after.status).toBe('CONNECTED');
+    expect(after.lastSyncAt!.getTime()).toBeGreaterThan(ago(1).getTime());
+    expect(after.nextSyncAt!.getTime()).toBeGreaterThan(Date.now());
+    const audit = await inC((tx) =>
+      tx.auditLog.findMany({ where: { entityId: due.id, action: 'integration.sync_scheduled' } }),
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.actorUserId).toBeNull();
+    // Not due again until its next sync time.
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+
+    const setDue = (data: object) =>
+      inC((tx) =>
+        tx.integrationConnection.update({
+          where: { id: due.id },
+          data: {
+            status: 'CONNECTED',
+            statusReason: null,
+            syncMode: 'AUTO',
+            nextSyncAt: ago(1),
+            ...data,
+          },
+        }),
+      );
+    // Manual (Auto-sync Completed Payrolls off): staff sync by hand, the scheduler never does.
+    await setDue({ syncMode: 'MANUAL', syncEveryMinutes: null });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    // Paused, or needing attention.
+    await setDue({ syncEveryMinutes: 60, status: 'PAUSED' });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    await setDue({ status: 'NEEDS_ATTENTION', statusReason: 'authorization_expired' });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    // R05: nothing before the first sync (no next sync time yet).
+    await setDue({ nextSyncAt: null });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    // A run already queued: no second one.
+    await setDue({});
+    const busy = await inC((tx) =>
+      tx.integrationSyncRun.create({
+        data: { businessId: firmC, connectionId: due.id, entity: 'invoices', status: 'QUEUED' },
+      }),
+    );
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    await inC((tx) =>
+      tx.integrationSyncRun.update({
+        where: { id: busy.id },
+        data: { status: 'FAILED', errorCode: 'sync_failed', finishedAt: new Date() },
+      }),
+    );
+    expect(
+      await inC((tx) => tx.integrationSyncRun.count({ where: { connectionId: due.id } })),
+    ).toBe(2);
+    // Due again with nothing in the way: synced.
+    expect(await runJob()).toEqual({ skipped: false, queued: 1 });
+    expect(
+      await inC((tx) =>
+        tx.integrationSyncRun.count({
+          where: { connectionId: due.id, status: 'SUCCEEDED', manual: false },
+        }),
+      ),
+    ).toBe(2);
+  });
+
+  it('ends a sync with the settings changed while it ran: turned on, turned off, paused, disconnected', async () => {
+    const due = await inC((tx) =>
+      tx.integrationConnection.findFirstOrThrow({
+        where: { businessId: firmC, provider: 'quickbooks' },
+      }),
+    );
+    const during = async (data: object, change: object) => {
+      await inC((tx) =>
+        tx.integrationConnection.update({
+          where: { id: due.id },
+          data: { status: 'CONNECTED', statusReason: null, syncMode: 'AUTO', ...data },
+        }),
+      );
+      let release!: () => void;
+      behavior.syncGate = new Promise<void>((r) => (release = r));
+      const running = await inC((tx) =>
+        tx.integrationSyncRun.create({
+          data: { businessId: firmC, connectionId: due.id, entity: 'invoices', status: 'QUEUED' },
+          select: { id: true, entity: true },
+        }),
+      );
+      const sync = app.get(IntegrationsService).execute(firmC, due.id, [running]);
+      const current = () =>
+        inC((tx) => tx.integrationConnection.findUniqueOrThrow({ where: { id: due.id } }));
+      await waitFor(async () => (await current()).status === 'SYNCING');
+      await inC((tx) => tx.integrationConnection.update({ where: { id: due.id }, data: change }));
+      behavior.syncGate = null;
+      release();
+      await sync;
+      return current();
+    };
+    const manual = { syncMode: 'MANUAL', syncEveryMinutes: null, nextSyncAt: null };
+    // Turned on during the first sync (nothing scheduled yet): that sync starts the schedule.
+    const on = await during(
+      { ...manual, lastSyncAt: null },
+      { syncMode: 'AUTO', syncEveryMinutes: 60 },
+    );
+    expect(on.status).toBe('CONNECTED');
+    expect(on.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+    // Turned off during a sync: nothing is scheduled after it.
+    const off = await during({ syncEveryMinutes: 60 }, manual);
+    expect(off).toMatchObject({ status: 'CONNECTED', syncMode: 'MANUAL', nextSyncAt: null });
+    // Paused during a sync: it stays paused.
+    const paused = await during({ syncEveryMinutes: 60 }, { status: 'PAUSED', nextSyncAt: null });
+    expect(paused).toMatchObject({ status: 'PAUSED', nextSyncAt: null });
+    // Disconnected during a sync: it stays disconnected, and the end of the sync schedules nothing.
+    const gone = await during(
+      { syncEveryMinutes: 60 },
+      { status: 'DISCONNECTED', disconnectedAt: new Date(), nextSyncAt: null },
+    );
+    expect(gone).toMatchObject({ status: 'DISCONNECTED', nextSyncAt: null });
+    await inC((tx) =>
+      tx.integrationConnection.update({
+        where: { id: due.id },
+        data: { status: 'PAUSED', disconnectedAt: null },
+      }),
+    );
+  });
+
+  it('one API task at a time: a run that cannot take the lock skips', async () => {
+    await asOwner({ kind: 'platform' }, async (tx) => {
+      const [row] = await tx.$queryRaw<{ locked: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(${INTEGRATION_SYNC_LOCK_KEY}::bigint) AS locked`;
+      expect(row?.locked).toBe(true);
+      expect(await runJob()).toEqual({ skipped: true });
+    });
   });
 });

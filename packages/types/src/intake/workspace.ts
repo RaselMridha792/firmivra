@@ -4,6 +4,7 @@ import { CalendarDate, MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { IntakeFormStatus, IntakeStatus } from '../db-enums.js';
 import { UPLOAD_LIMITS } from '../documents/schemas.js';
+import { FormColors } from './definition.js';
 
 /** The most a firm may set as its intake files' size limit: the documents' limit, in MB. */
 export const INTAKE_MAX_FILE_SIZE_MB = UPLOAD_LIMITS.maxBytes / (1024 * 1024);
@@ -68,6 +69,11 @@ export const FormRecipient = z.object({
   name: z.string(),
   email: z.string().nullable(),
   phone: z.string().nullable(),
+  /**
+   * Intake Review 2 USABILITY-03: the client's or lead's assigned staff member. Assign Staff
+   * offers them and the Owner and Admins; anyone else is 409 CLIENT_NOT_ASSIGNED.
+   */
+  assignedUserId: z.uuid().nullable().default(null),
 });
 export type FormRecipient = z.infer<typeof FormRecipient>;
 
@@ -88,6 +94,12 @@ export const AssignedFormTab = z.enum([
   'open',
   /** Archived forms, outside "all" (Client Portal module item 1): listed only on their own. */
   'archived',
+  /**
+   * Intake Forms Review 3 (IF-N5): the staff queue. Submissions awaiting review (Submitted),
+   * revisions waiting on the client (Needs Correction), and requests past their due date (Sent or
+   * In Progress, due before today). Each form once.
+   */
+  'needs_attention',
 ]);
 export type AssignedFormTab = z.infer<typeof AssignedFormTab>;
 
@@ -214,10 +226,19 @@ export const FormSettingsInput = z.strictObject({
   requireAllQuestions: z.boolean().optional(),
   allowFileUploads: z.boolean().optional(),
   requireSignature: z.boolean().optional(),
+  /**
+   * Intake Forms Review 3 (R3/Appt-R10): "No agreement for this form". On, a client submits this
+   * form without signing (unless the firm's Require Signature setting is on). Off, the client
+   * signs the firm-wide and this service's published agreements, and submits without signing only
+   * when none is published.
+   */
+  noAgreement: z.boolean().optional(),
   showProgressBar: z.boolean().optional(),
   /** Days after sending; null = no expiration. */
   expiresAfterDays: z.number().int().min(1).max(365).nullable().optional(),
   successMessage: clearable(text(200, 'many')),
+  /** Intake guide A SH-02.1: the form's own colours; null = the firm's. */
+  colors: FormColors.nullable().optional(),
 });
 export type FormSettingsInput = z.input<typeof FormSettingsInput>;
 
@@ -225,9 +246,13 @@ export const FormSettings = z.object({
   requireAllQuestions: z.boolean(),
   allowFileUploads: z.boolean(),
   requireSignature: z.boolean(),
+  /** R3/Appt-R10: the form needs no agreement signature (see FormSettingsInput). */
+  noAgreement: z.boolean().optional(),
   showProgressBar: z.boolean(),
   expiresAfterDays: z.number().int().nullable(),
   successMessage: z.string().nullable(),
+  /** SH-02.1: the form's own colours; null = the firm's. */
+  colors: FormColors.nullable().optional(),
 });
 export type FormSettings = z.infer<typeof FormSettings>;
 
@@ -248,6 +273,8 @@ export const IntakeFormListItem = z.object({
   updatedAt: DateTime,
   /** The owner shown on the card (the last editor until Octavia says otherwise). */
   owner: MemberRef.nullable(),
+  /** Intake Review 2 24c-i: archived (listed only with `archived=true`); Restore brings it back. */
+  archived: z.boolean().default(false),
 });
 export type IntakeFormListItem = z.infer<typeof IntakeFormListItem>;
 
@@ -258,6 +285,8 @@ export const IntakeFormsQuery = z.strictObject({
   search: SearchText.optional(),
   status: IntakeFormStatus.optional(),
   sort: z.enum(['updated', 'name', 'used', 'recent']).optional().default('updated'),
+  /** Intake Review 2 24c-i: 'true' lists only the archived forms and templates (the Archived view). */
+  archived: z.enum(['true', 'false']).optional().default('false'),
 });
 export type IntakeFormsQuery = z.input<typeof IntakeFormsQuery>;
 
@@ -381,6 +410,11 @@ export const SendIntakeFormRequest = z.strictObject({
    * only; 409 APPOINTMENT_MISMATCH for another client's or a cancelled appointment.
    */
   appointmentId: z.uuid().optional(),
+  /**
+   * Tax Returns Review 3 Missing 05: the client's tax return this form is for (Send an Intake Form
+   * from the return). A client only, never archived; 400 (`taxReturnId`) for another client's.
+   */
+  taxReturnId: z.uuid().optional(),
   channel: FormDeliveryChannel,
   subject: text(200),
   message: text(500, 'many'),
@@ -421,15 +455,26 @@ export const SendIntakeFormResult = z.object({
      * By Email: SENT when the mail service accepted the email (not proof it reached the inbox),
      * RETRYING when the first attempt failed and the outbox tries again for about 25 minutes,
      * FAILED when no email could be sent (`reason` says why). In the portal: SENT when the portal
-     * notice was written. FAILED keeps the assigned form; offer Resend.
+     * notice was written. FAILED keeps the assigned form; offer Resend. SKIPPED (Clients Review 3
+     * R01): no email went out on purpose (the client turned these emails off, email is only
+     * written to the log, or the login has no address); the portal notice is there.
      */
-    status: z.enum(['SENT', 'RETRYING', 'FAILED']),
+    status: z.enum(['SENT', 'RETRYING', 'FAILED', 'SKIPPED']),
     /** Masked address: "d***@example.test". */
     to: z.string(),
     /** The client's portal notice (the bell item) was written. */
     portalNotice: z.boolean().default(false),
     /** Why the email was not sent (yet), in words for the member; null when it was. */
     reason: z.string().nullable().default(null),
+    /**
+     * Review Two 19b: when the mail service accepted the email, and its reference for it (the
+     * first 8 characters of the provider's message id). Both null when it was not accepted, or
+     * the send went through a path that keeps no provider answer. Accepted is not delivered:
+     * Clients Review 3 R01: the mail service's delivered and bounced events arrive later (where
+     * the event feed is set up) and show in the form's History, never in this answer.
+     */
+    acceptedAt: DateTime.nullable().default(null),
+    providerRef: z.string().nullable().default(null),
   }),
 });
 export type SendIntakeFormResult = z.infer<typeof SendIntakeFormResult>;
@@ -455,6 +500,8 @@ export const AssignedFormEvent = z.object({
     'ARCHIVED',
     // The schedule job set it Expired at its expiration.
     'EXPIRED',
+    // Intake Forms Review 3, R2-19b/21: a member turned the form's secure link off.
+    'LINK_OFF',
   ]),
   label: z.string(),
   by: z.string().nullable(),
@@ -467,6 +514,8 @@ export const FormDocument = z.object({
   contentType: z.string(),
   /** The upload question it answers. */
   questionLabel: z.string().nullable(),
+  /** That question's key; null for a file of no question (BK-02.2: what is still outstanding). */
+  slot: z.string().nullable().default(null),
   uploadedAt: DateTime,
   scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']),
 });
@@ -485,6 +534,8 @@ export type FormNote = z.infer<typeof FormNote>;
  * history. The answers themselves are R11's IntakeView (`api.intakeForms.responses`).
  */
 export const AssignedFormRecord = AssignedFormRow.extend({
+  /** Intake Review 2 23-g: "SUB-00012" (`submissionIdOf`); null when the form has no number. */
+  submissionId: z.string().nullable().default(null),
   submittedAt: DateTime.nullable(),
   completedAt: DateTime.nullable(),
   completedBy: MemberRef.nullable(),
@@ -505,15 +556,33 @@ export const AssignedFormRecord = AssignedFormRow.extend({
   /** USABILITY-03: the form version this one was sent with (Duplicate copies exactly it). */
   formVersionId: z.uuid().nullable().default(null),
   /**
+   * Intake Forms Review 3, R2-19b/21: the no-login secure link of a form sent by email (a
+   * lead's, or a client's). `active` while it opens the form (a client's only while the client
+   * can still act on it: Sent, In Progress, Needs Correction; the link not past `expiresAt`).
+   * `expiresAt` while a link is kept: Turn off secure link (`api.intakeForms.turnOffSecureLink`)
+   * ends it at once, offered while `expiresAt` is ahead. Each email of the form gives a new link
+   * that replaces the older one; a client's submit or completion ends it.
+   */
+  secureLink: z
+    .object({ active: z.boolean(), expiresAt: DateTime.nullable() })
+    .default({ active: false, expiresAt: null }),
+  /**
    * Review Two 19b: only in the answer to Resend or Remind, what really happened, as a send's
    * `delivery` says it (SENT: the mail service took the email or the portal notice was written;
-   * RETRYING: the outbox tries again; FAILED: nothing reached them, `reason` says why). History
-   * records the same. Absent everywhere else.
+   * RETRYING: the outbox tries again; FAILED: nothing reached them, `reason` says why; SKIPPED:
+   * no email went out on purpose, `reason` says why). History records the same. Absent
+   * everywhere else.
    */
   delivery: z
     .object({
-      status: z.enum(['SENT', 'RETRYING', 'FAILED']),
+      status: z.enum(['SENT', 'RETRYING', 'FAILED', 'SKIPPED']),
       reason: z.string().nullable(),
+      /** Clients Review 3 R01: how it went (EMAIL or PORTAL), and to whom: a masked address. */
+      channel: FormDeliveryChannel.optional(),
+      to: z.string().optional(),
+      /** As a send's `delivery` says (19b). */
+      acceptedAt: DateTime.nullable().default(null),
+      providerRef: z.string().nullable().default(null),
     })
     .optional(),
 });
@@ -854,3 +923,57 @@ export const IntakeWorkspaceErrorCode = z.enum([
   'NOTES_UNAVAILABLE',
 ]);
 export type IntakeWorkspaceErrorCode = z.infer<typeof IntakeWorkspaceErrorCode>;
+
+// ---------- Records check (Intake Forms Review Two 18c) ----------
+
+/**
+ * GET /business/intake-forms/records-check (Owner and Admin, read-only): the firm's own form
+ * templates, their versions and the forms assigned from each, counted from the database so the
+ * library cards and the assigned-form counts can be reconciled. Ids and counts only: no form
+ * content, no client name. `issues` lists, in words, every record whose identity does not hold
+ * together (a version number missing from a template's run, a version with no template, an
+ * assigned form on a version that does not exist). An empty list means none was found.
+ */
+export const IntakeRecordsCheck = z.object({
+  /** The time of the check (the counts are live). */
+  checkedAt: DateTime,
+  totals: z.object({
+    templates: z.number().int(),
+    liveTemplates: z.number().int(),
+    archivedTemplates: z.number().int(),
+    versions: z.number().int(),
+    /** Assigned forms, every status including drafts and archived ones. */
+    assignedForms: z.number().int(),
+    /** Assigned forms whose status is Archived. */
+    archivedAssignedForms: z.number().int(),
+    /** Null when the database has no deletion history to count. */
+    deleted: z.number().int().nullable(),
+    /** Whether the per-template assigned counts add up to `assignedForms`. */
+    reconciled: z.boolean(),
+  }),
+  templates: z.array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      archived: z.boolean(),
+      versions: z.array(
+        z.object({
+          id: z.uuid(),
+          version: z.number().int(),
+          status: z.string(),
+          assigned: z.number().int(),
+          submitted: z.number().int(),
+          archivedAssigned: z.number().int(),
+        }),
+      ),
+      assigned: z.number().int(),
+      submitted: z.number().int(),
+      /** Assigned forms whose status is Archived. */
+      archivedAssigned: z.number().int(),
+    }),
+  ),
+  /** Versions with no template (should be none). */
+  versionsWithoutTemplate: z.number().int(),
+  issues: z.array(z.string()),
+});
+export type IntakeRecordsCheck = z.infer<typeof IntakeRecordsCheck>;

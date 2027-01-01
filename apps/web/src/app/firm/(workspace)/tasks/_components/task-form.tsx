@@ -52,6 +52,7 @@ import {
   timeText,
 } from './task-shared';
 import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { recurringHref, relatedChoice, splitRelated } from './new-task-href';
 
 /** The page Create Task was opened from (SH1), if any. */
@@ -74,6 +75,10 @@ export interface TaskPrefill {
   period?: string;
   /** I-P01: "INV-2026-0106": a task opened from an invoice is named and described by it. */
   invoice?: string;
+  /** Invoices Review 3 R11: that invoice's id: the saved task keeps a link to it. */
+  invoiceId?: string;
+  /** Tax Returns Review Two F03 (R56): the exact tax return Create Task was opened from. */
+  taxReturnId?: string;
 }
 
 export function TaskFormScreen({
@@ -178,6 +183,17 @@ function Form({
 }) {
   const router = useRouter();
   const editing = !!task;
+  // Bookkeeping Review 3 (task past due dates): a new task is due today or later, in the firm's
+  // time zone (the API refuses an earlier day too); an edit may keep an earlier one.
+  const firmZone = useFirmTimeZone();
+  const today = firmZone
+    ? new Intl.DateTimeFormat('en-CA', {
+        timeZone: firmZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date())
+    : null;
   const seed: Seed | undefined =
     task ?? (draft ? { ...draft, engagementId: draft.engagement?.id ?? null } : undefined);
   const { members } = useMembers();
@@ -226,6 +242,23 @@ function Form({
   }));
   const [related, setRelated] = useState(saved.choice);
   const [note, setNote] = useState(saved.note);
+  // F03 (R56): the exact tax return, kept apart from Related To (a return and its service both).
+  const [taxReturnId, setTaxReturnId] = useState<string | null>(
+    seed?.taxReturn?.id ?? prefill?.taxReturnId ?? null,
+  );
+  const taxReturnName =
+    seed?.taxReturn?.name ?? (prefill?.period ? `Tax return, ${prefill.period}` : 'Tax return');
+  // Invoices Review 3 R11: the invoice the task is about (Create Task on an invoice), kept as a
+  // link that opens the invoice, apart from Related To.
+  const [invoiceId, setInvoiceId] = useState<string | null>(
+    seed ? (seed.invoice?.id ?? null) : (prefill?.invoiceId ?? null),
+  );
+  const invoiceName = seed?.invoice?.name ?? prefill?.invoice ?? 'the invoice';
+  /** Edit sends the return and the invoice only when they changed. */
+  const returnChange = () => ({
+    ...(taxReturnId !== (seed?.taxReturn?.id ?? null) ? { taxReturnId } : {}),
+    ...(invoiceId !== (seed?.invoice?.id ?? null) ? { invoiceId } : {}),
+  });
   // The note's box shows until its Save keeps it.
   const [noteOpen, setNoteOpen] = useState(!saved.note);
   const chosen = splitRelated(related);
@@ -505,6 +538,8 @@ function Form({
     engagementId: chosen.kind === 'engagement' ? chosen.id : null,
     taxPlanId: chosen.kind === 'taxPlan' ? chosen.id : null,
     deadlineId: chosen.kind === 'deadline' ? chosen.id : null,
+    taxReturnId,
+    invoiceId,
     relatedText: noteText || null,
   });
   /** Related To of a new task or draft: only what is chosen. */
@@ -512,6 +547,8 @@ function Form({
     ...(chosen.kind === 'engagement' ? { engagementId: chosen.id } : {}),
     ...(chosen.kind === 'taxPlan' ? { taxPlanId: chosen.id } : {}),
     ...(chosen.kind === 'deadline' ? { deadlineId: chosen.id } : {}),
+    ...(taxReturnId ? { taxReturnId } : {}),
+    ...(invoiceId ? { invoiceId } : {}),
     ...(noteText ? { relatedText: noteText } : {}),
   });
   /**
@@ -572,6 +609,7 @@ function Form({
         dueOn: dueOn || null,
         assignedUserId: assignee || null,
         ...relatedChange(),
+        ...returnChange(),
         ...common(),
         checklist: checklistBody,
       };
@@ -641,7 +679,7 @@ function Form({
    * the task); Edit Task saves it to the task at once and takes the task's new version.
    */
   const saveNoteNow = useApiMutation(
-    () => api.taskWork.update(task!.id, { version, ...relatedChange() }),
+    () => api.taskWork.update(task!.id, { version, ...relatedChange(), ...returnChange() }),
     options,
   );
   function saveNote() {
@@ -674,6 +712,8 @@ function Form({
       e['related'] = 'Type the custom note, or choose a record';
     if (!assignee && !byTeam) e['assignee'] = 'Choose who it is assigned to';
     if (!dueOn) e['due'] = 'Choose a due date';
+    else if (!editing && today && dueOn < today)
+      e['due'] = 'The due date is in the past: choose today or a later day';
     if (startOn && dueOn && startOn > dueOn) e['due'] = 'The due date is before the start';
     if (remind && reminders.length > 0) {
       const problem = reminderProblem(reminders, dueOn && !allDay ? dueTime : null);
@@ -709,9 +749,10 @@ function Form({
           onAnother(saved.title);
         } else {
           guard.allow();
-          // Opened from a service workspace (SH1): the new task's page keeps Back to it.
+          // Bookkeeping Review 2 (N05 original): opened from a service workspace (SH1), Save
+          // returns there, as Cancel does; otherwise the new task's page opens.
           const from = safeOrigin(new URLSearchParams(window.location.search).get(ORIGIN_PARAM));
-          router.push(from ? withOrigin(`/tasks/${saved.id}`, from) : `/tasks/${saved.id}`);
+          router.push(from ?? `/tasks/${saved.id}`);
         }
       },
       onError: (e) =>
@@ -897,11 +938,19 @@ function Form({
                     setClientNames((n) => ({ ...n, [c.id]: c.displayName }));
                     setClientId(c.id);
                     setRelated('');
+                    // F03: a return is its client's; another client drops it.
+                    if (c.id !== clientId) {
+                      setTaxReturnId(null);
+                      // R11: an invoice is its client's too.
+                      setInvoiceId(null);
+                    }
                     setClientSearch('');
                   }}
                   onClear={() => {
                     setClientId('');
                     setRelated('');
+                    setTaxReturnId(null);
+                    setInvoiceId(null);
                     setClientSearch('');
                   }}
                 />
@@ -997,6 +1046,47 @@ function Form({
                   </p>
                   {err('related')}
                 </div>
+              ) : null}
+              {/* Tax Returns Review Two F03 (R56): the exact return this task is about. */}
+              {taxReturnId ? (
+                <p
+                  className="flex flex-wrap items-center gap-2 text-sm text-text"
+                  data-testid="task-tax-return"
+                >
+                  <span>{taxReturnName}</span>
+                  <button
+                    type="button"
+                    className="font-medium text-link underline"
+                    onClick={() => setTaxReturnId(null)}
+                  >
+                    Remove
+                  </button>
+                </p>
+              ) : null}
+              {/* Invoices Review 3 R11: the invoice this task is about, kept as a link. */}
+              {invoiceId ? (
+                <p
+                  className="flex flex-wrap items-center gap-2 text-sm text-text"
+                  data-testid="task-invoice"
+                >
+                  <span>Invoice:</span>
+                  <a
+                    href={`/invoices/${invoiceId}`}
+                    target="_blank"
+                    rel="noopener"
+                    className="font-medium text-link underline"
+                  >
+                    {invoiceName}
+                  </a>
+                  <button
+                    type="button"
+                    className="font-medium text-link underline"
+                    onClick={() => setInvoiceId(null)}
+                    aria-label={`Remove the link to ${invoiceName}`}
+                  >
+                    Remove
+                  </button>
+                </p>
               ) : null}
             </div>
           </Section>
@@ -1102,7 +1192,10 @@ function Form({
                   id="tf-due"
                   type="date"
                   className={field}
-                  min={startOn || undefined}
+                  min={
+                    (!editing && today && (!startOn || startOn < today) ? today : startOn) ||
+                    undefined
+                  }
                   value={dueOn}
                   onChange={(e) => setDueOn(e.target.value)}
                 />
@@ -1292,10 +1385,17 @@ function Form({
           </Section>
         </aside>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Tasks Review 3 R08: Save Task / Save Changes is the one primary button, last; Save as Draft
+          and Save as Template sit together, set apart, as the secondary ways to save (the firm's
+          outline style), each as before; Cancel stands apart on the other side. */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-3"
+        data-testid="task-form-actions"
+      >
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="secondary"
+            data-testid="task-cancel"
             onClick={() =>
               guard.leave(
                 task
@@ -1308,19 +1408,6 @@ function Form({
           >
             Cancel
           </Button>
-          <Button variant="outline" onClick={() => setTpl(true)}>
-            <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save as Template
-          </Button>
-          {editing ? null : (
-            <Button
-              variant="outline"
-              disabled={saveDraft.isPending || save.isPending || !!loadNote}
-              onClick={keepDraft}
-              data-testid="task-save-draft"
-            >
-              Save as Draft
-            </Button>
-          )}
           {draft ? (
             <Button
               variant="danger"
@@ -1332,23 +1419,43 @@ function Form({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button
-            disabled={save.isPending || !!loadNote}
-            onClick={() => submit(false)}
-            data-testid="task-save"
+          <div
+            role="group"
+            aria-label="Other ways to save"
+            data-testid="task-secondary-saves"
+            className="flex flex-wrap items-center gap-2 sm:border-r sm:border-divider sm:pr-3"
           >
-            {editing ? 'Save Changes' : 'Save Task'}
-          </Button>
+            {editing ? null : (
+              <Button
+                variant="outline"
+                disabled={saveDraft.isPending || save.isPending || !!loadNote}
+                onClick={keepDraft}
+                data-testid="task-save-draft"
+              >
+                Save as Draft
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => setTpl(true)} data-testid="task-save-template">
+              <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save as Template
+            </Button>
+          </div>
           {editing || draft ? null : (
             <Button
               variant="outline"
-              disabled={save.isPending}
+              disabled={save.isPending || typeChoice.state === 'loading'}
               onClick={() => submit(true)}
               data-testid="task-save-another"
             >
               Save &amp; Create Another
             </Button>
           )}
+          <Button
+            disabled={save.isPending || !!loadNote || typeChoice.state === 'loading'}
+            onClick={() => submit(false)}
+            data-testid="task-save"
+          >
+            {editing ? 'Save Changes' : 'Save Task'}
+          </Button>
         </div>
       </div>
       {picking ? (

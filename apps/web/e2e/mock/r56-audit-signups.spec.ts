@@ -8,13 +8,13 @@ test('Audit log: an area chip filters by its action prefix', async ({ page }) =>
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(app('/audit-log'));
   const rows = page.getByRole('table', { name: 'Audit log' }).locator('tbody tr');
-  await expect(rows).toHaveCount(6);
+  await expect(rows).toHaveCount(9);
   await expect(rows.first()).toContainText('Appointment rescheduled');
   await page.getByRole('button', { name: 'Appointments', exact: true }).click();
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('appointment.rescheduled');
   await page.getByRole('button', { name: 'All activity' }).click();
-  await expect(rows).toHaveCount(6);
+  await expect(rows).toHaveCount(9);
 });
 
 test('Sign-ups: each tab shows its count', async ({ page }) => {

@@ -20,15 +20,19 @@ import {
   InvoiceId,
   type InvoiceHistory,
   type InvoiceHistoryItem,
+  type InvoiceTimeline,
   type InvoiceList,
   type InvoicePdfLink,
+  type InvoiceWorkQueue,
   ListInvoicesQuery,
   ListPaymentsQuery,
   type PaymentPage,
   PaymentMethodsQuery,
   type RecurringInvoiceList,
   type PaymentMethodsSummary,
+  type RevokedPayLinks,
   UpdateInvoiceRequest,
+  SendInvoiceRequest,
 } from '@firmivra/types';
 import {
   Access,
@@ -55,10 +59,13 @@ import { MyInvoicesService } from './my-invoices.service.js';
 import { RecurringSchedulesController, RecurringSchedulesService } from './recurring-schedules.js';
 import { PortalTabsModule } from '../../client-portal/portal-tabs.js';
 import { ReportsModule } from '../../reports/reports.module.js';
+import { INVOICE_LOGO_PROVIDERS } from './invoice-logo.js';
 
 const idPipe = new ZodValidationPipe(InvoiceId);
-/** send takes no fields at all. */
-const SendInvoiceRequest = z.strictObject({});
+/** Resend takes no choices: it goes the way the invoice was sent. */
+const ResendInvoiceRequest = z.strictObject({});
+/** Turning off the emailed links takes no fields. */
+const RevokePayLinksRequest = z.strictObject({});
 
 export function actorOf(auth: AuthContext, tenant: TenantContext): ClientsActor {
   if (tenant.kind !== 'staff') throw new Error('firm routes are for firm members');
@@ -92,6 +99,15 @@ export class InvoicesController {
     @Query(new ZodValidationPipe(ListPaymentsQuery)) q: z.output<typeof ListPaymentsQuery>,
   ): Promise<PaymentPage> {
     return this.invoices.payments(tenant.businessId, actorOf(auth, tenant), q);
+  }
+
+  /** Invoices Review 3 R10: the billing work queue (declared before `:id`). */
+  @Get('work-queue')
+  workQueue(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<InvoiceWorkQueue> {
+    return this.invoices.workQueue(tenant.businessId, actorOf(auth, tenant));
   }
 
   /** IP-F17: the recurring invoice schedules (declared before `:id`). */
@@ -140,9 +156,9 @@ export class InvoicesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
-    @Body(new ZodValidationPipe(SendInvoiceRequest)) _body: z.output<typeof SendInvoiceRequest>,
+    @Body(new ZodValidationPipe(SendInvoiceRequest)) body: z.output<typeof SendInvoiceRequest>,
   ): Promise<Invoice> {
-    return this.invoices.send(tenant.businessId, actorOf(auth, tenant), id);
+    return this.invoices.send(tenant.businessId, actorOf(auth, tenant), id, body);
   }
 
   /** IP-F10: the invoice's email to the client again (open, with something to pay). */
@@ -153,9 +169,24 @@ export class InvoicesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
-    @Body(new ZodValidationPipe(SendInvoiceRequest)) _body: z.output<typeof SendInvoiceRequest>,
+    @Body(new ZodValidationPipe(ResendInvoiceRequest))
+    _body: z.output<typeof ResendInvoiceRequest>,
   ): Promise<Invoice> {
     return this.invoices.resend(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Client Portal Review 3 R10: turns off the View or Pay links emailed for it. */
+  @Post(':id/pay-links/revoke')
+  @HttpCode(200)
+  @Roles(...FIRM_MANAGERS)
+  revokePayLinks(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(RevokePayLinksRequest))
+    _body: z.output<typeof RevokePayLinksRequest>,
+  ): Promise<RevokedPayLinks> {
+    return this.invoices.revokePayLinks(tenant.businessId, actorOf(auth, tenant), id);
   }
 
   /** IP-F10: archived, never deleted (a draft, paid or canceled invoice). */
@@ -202,6 +233,16 @@ export class InvoicesController {
     @Body(new ZodValidationPipe(CancelInvoiceRequest)) body: z.output<typeof CancelInvoiceRequest>,
   ): Promise<Invoice> {
     return this.invoices.cancel(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /** Invoices Review 3 R07: every invoice, reminder and receipt send, with its outcome. */
+  @Get(':id/timeline')
+  timeline(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<InvoiceTimeline> {
+    return this.invoices.timeline(tenant.businessId, actorOf(auth, tenant), id);
   }
 
   /** IP-F09: the invoice's history (notes and logged activity). */
@@ -274,6 +315,8 @@ export class InvoicesController {
     InvoiceReceipts,
     InvoiceJobs,
     RecurringSchedulesService,
+    // R10: the firm's logo on its invoice PDF, read from the documents bucket.
+    ...INVOICE_LOGO_PROVIDERS,
   ],
   exports: [InvoicesService, MyInvoicesService, InvoiceNotices, InvoiceReceipts, InvoiceJobs],
 })

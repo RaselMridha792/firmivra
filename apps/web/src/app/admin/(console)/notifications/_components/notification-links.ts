@@ -12,6 +12,7 @@ const RECORD_PATHS: Record<string, (id: string) => string> = {
   platform_integration: (id) => `/integrations/platform/${id}`,
   integration_catalog: (id) => `/integrations/catalog/${id}`,
   integration_log: (id) => `/integrations/logs?log=${id}`,
+  integration_request: (id) => `/integrations/requests?request=${id}`,
 };
 
 /**

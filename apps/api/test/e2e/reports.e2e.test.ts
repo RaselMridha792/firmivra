@@ -11,7 +11,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { PDFDocument } from 'pdf-lib';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
@@ -22,18 +22,32 @@ import {
   ReportDataSourceList,
   ReportLookupList,
   ReportResult,
+  ReportRunHistory,
   ReportRunStatusView,
+  ReportRecipientList,
   ReportScheduleDetail,
   ReportSchedulePage,
   ReportSettingsView,
   ReportsDashboard,
+  ReportVersionDetail,
+  ReportVersionPage,
   SavedReportDetail,
   SavedReportPage,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import {
+  NOTIFY_SERVICE,
+  type NotifyMessage,
+  type NotifyService,
+} from '../../src/notify/notify.types.js';
+import { PermissionGrantsService } from '../../src/roles/permission-grants.service.js';
 import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
+import {
+  REPORT_DELIVERY_ATTEMPTS,
+  ReportScheduleJob,
+} from '../../src/reports/report-schedule.job.js';
 
 class MemoryFiles implements ReportFiles {
   readonly objects = new Map<string, Buffer>();
@@ -50,6 +64,18 @@ class MemoryFiles implements ReportFiles {
   }
 }
 const files = new MemoryFiles();
+
+/** The emails the API would have sent; `mailFails` refuses them as a provider would. */
+const mails: NotifyMessage[] = [];
+let mailFails = false;
+const mailer: NotifyService = {
+  smsConfigured: false,
+  send: (message) => {
+    if (mailFails) return Promise.reject(new Error('refused (fake)'));
+    mails.push(message);
+    return Promise.resolve({ providerMessageId: `fake-${mails.length}` });
+  },
+};
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -130,6 +156,9 @@ const result = async (body: object, who: Who = people.ownerA) =>
   ReportResult.parse(ok(await runReport(body, who)));
 const quick = (key: string, extra: object = {}, who: Who = people.ownerA) =>
   result({ target: { kind: 'SYSTEM', key }, ...extra }, who);
+/** Last year and this one: holds what the fixtures made weeks ago, also in January. */
+const YEAR = new Date().getUTCFullYear();
+const TWO_YEARS = { from: `${YEAR - 1}-01-01`, to: `${YEAR}-12-31` };
 const def = (over: object = {}) => ({
   category: 'CLIENT',
   dataSource: 'clients',
@@ -348,6 +377,8 @@ beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
     .overrideProvider(REPORT_FILES)
     .useValue(files)
+    .overrideProvider(NOTIFY_SERVICE)
+    .useValue(mailer)
     .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
@@ -362,19 +393,25 @@ afterAll(async () => {
 describe('the dashboard', () => {
   it('shows the firm’s numbers, with money and team data only for those who may see them', async () => {
     const d = ReportsDashboard.parse(
-      ok(await call('get', '/reports?preset=this_year', people.ownerA)),
+      ok(await call('get', `/reports?from=${TWO_YEARS.from}&to=${TWO_YEARS.to}`, people.ownerA)),
     );
     const kpi = (key: string) => d.kpis.find((k) => k.key === key);
     expect(kpi('total_clients')?.value).toBe(3);
     expect(kpi('new_clients')?.value).toBe(3);
     expect(kpi('total_revenue')?.value).toBe(5_000);
     expect(kpi('returns_filed')?.value).toBe(2);
-    expect(d.range.label).toBe('This Year');
+    const year = ReportsDashboard.parse(
+      ok(await call('get', '/reports?preset=this_year', people.ownerA)),
+    );
+    expect(year.range.label).toBe('This Year');
     expect(d.categories.map((c) => c.category)).toEqual([
       'FINANCIAL',
       'CLIENT',
       'TAX',
+      'BOOKKEEPING',
+      'PAYROLL',
       'LEADS',
+      'COMMUNICATIONS',
       'TEAM_PRODUCTIVITY',
     ]);
     expect(d.categories.every((c) => c.allowed)).toBe(true);
@@ -452,9 +489,15 @@ describe('the dashboard', () => {
     );
     expect(staffSources.items.map((s) => s.key)).toEqual([
       'clients',
+      'client_retention',
+      'client_lifecycle',
+      'client_services',
       'leads',
       'tax_returns',
       'tax_plans',
+      'compliance_deadlines',
+      'bookkeeping_clients',
+      'campaigns',
     ]);
     // Sensitive fields (an email, a phone) are offered only to those who may see them.
     expect(
@@ -513,11 +556,16 @@ describe('quick reports and the run path', () => {
 
   it('days overdue and outstanding amounts', async () => {
     const r = await quick('outstanding_invoices');
-    expect(r.table.total).toBe(2);
-    expect(r.table.rows[0]!.cells).toMatchObject({ number: `INV-A-${run}-1` });
+    // INV-A-2 is paid in full: nothing is outstanding on it.
+    expect(r.table.total).toBe(1);
     const overdue = r.table.rows.find((x) => x.cells.number === `INV-A-${run}-1`)!;
     expect(overdue.cells.daysOverdue).toBeGreaterThanOrEqual(9);
-    expect(r.table.totals).toEqual({ total: 15_000 });
+    expect(r.table.totals).toEqual({
+      originalTotal: 10_000,
+      discount: 0,
+      paid: 0,
+      balanceDue: 10_000,
+    });
   });
 
   it('Staff see only their clients’ rows; money and team data are refused', async () => {
@@ -581,7 +629,7 @@ describe('quick reports and the run path', () => {
     expect(fixed.table.total).toBe(0);
     expect(fixed.range.label).toMatch(/2020/);
     const all = await quick('new_clients', {
-      date: { rule: 'ROLLING', preset: 'this_year' },
+      date: { rule: 'FIXED', ...TWO_YEARS },
       pageSize: 2,
       page: 2,
       sort: { field: 'name', descending: false },
@@ -667,6 +715,7 @@ describe('quick reports and the run path', () => {
       target: {
         kind: 'DEFINITION',
         definition: def({
+          date: { rule: 'FIXED', ...TWO_YEARS },
           columns: ['status'],
           groupBy: 'status',
           showTotals: true,
@@ -748,6 +797,14 @@ describe('quick reports and the run path', () => {
       definition: expect.stringContaining('Invoiced: the invoices issued'),
     });
     expect(searched.kpis.map((k) => k.label)).not.toContain('Total Total');
+    // Item 20: the search finds the status the table shows, as it shows it or in any case. Both
+    // invoices are open here, so a search for paid has none.
+    for (const search of ['OPEN', 'open']) {
+      const open = await result(invoices([], { search }));
+      expect(numbers(open)).toEqual(numbers(await result(invoices([]))));
+      expect(open.kpis.find((k) => k.key === 'count')?.value).toBe(2);
+    }
+    expect((await result(invoices([], { search: 'PAID' }))).table.total).toBe(0);
   });
 
   it('refuses a definition the data source does not allow, and a restricted one', async () => {
@@ -1045,6 +1102,22 @@ describe('saved reports', () => {
       expect.arrayContaining([priv.id, company.id]),
     );
     expect(await list('tab=shared', people.staffA)).toEqual(expect.arrayContaining([company.id]));
+    // Reports Review 3 R-N01: the sharing filter, on its own and with the ownership tabs.
+    const all = [priv.id, company.id, roles.id, people2.id];
+    const kept = async (qs: string, who?: Who) =>
+      (await list(qs, who)).filter((id) => all.includes(id)).sort();
+    expect(await kept('visibility=PRIVATE', people.ownerA)).toEqual([priv.id]);
+    expect(await kept('visibility=COMPANY', people.ownerA)).toEqual([company.id]);
+    expect(await kept('visibility=SELECTED', people.ownerA)).toEqual([roles.id, people2.id].sort());
+    expect(await kept('tab=mine&visibility=COMPANY', people.ownerA)).toEqual([company.id]);
+    // It narrows what the caller may see and never widens it.
+    expect(await kept('visibility=PRIVATE')).toEqual([]);
+    expect(await kept('visibility=COMPANY')).toEqual([company.id]);
+    expectError(
+      await call('get', '/reports/saved?visibility=NOBODY', people.ownerA),
+      400,
+      'VALIDATION_FAILED',
+    );
     expect(await list('search=nope-nothing', people.ownerA)).toEqual([]);
     // A staff-visible report of a restricted source is not opened by Staff.
     const money = await saveReport({
@@ -1060,6 +1133,45 @@ describe('saved reports', () => {
       403,
       'FIELD_NOT_ALLOWED',
     );
+    // Reports Review 3 R05: so it is not offered to them, while those who may see money open it.
+    const contacts = await saveReport({
+      visibility: 'COMPANY',
+      definition: def({ columns: ['name', 'email'] }),
+    });
+    for (const id of [money.id, contacts.id]) {
+      for (const who of [people.staffA, people.managerA])
+        expect(await list('tab=all', who)).not.toContain(id);
+      expectError(
+        await runReport({ target: { kind: 'SAVED', id } }, people.staffA),
+        403,
+        'FIELD_NOT_ALLOWED',
+      );
+      expect(await list('tab=all', people.adminA)).toContain(id);
+      expect((await runReport({ target: { kind: 'SAVED', id } }, people.adminA)).status).toBe(200);
+    }
+    // Every shared report a Manager is offered opens for them.
+    const offered = await list('tab=all', people.managerA);
+    expect(offered).toContain(company.id);
+    for (const id of offered)
+      expect((await runReport({ target: { kind: 'SAVED', id } }, people.managerA)).status).toBe(
+        200,
+      );
+    // Recent Reports drops one that stopped being shared.
+    const recentIds = async () =>
+      RecentReportPage.parse(
+        ok(await call('get', '/reports/recent?pageSize=100', people.staffA)),
+      ).items.map((i) => i.savedReportId);
+    expect(await recentIds()).toContain(company.id);
+    const now = SavedReportDetail.parse(
+      ok(await call('get', `/reports/saved/${company.id}`, people.ownerA)),
+    );
+    ok(
+      await call('patch', `/reports/saved/${company.id}`, people.ownerA, {
+        etag: now.etag,
+        visibility: 'PRIVATE',
+      }),
+    );
+    expect(await recentIds()).not.toContain(company.id);
     // Firm B sees none of it.
     expectError(
       await call('get', `/reports/saved/${company.id}`, people.ownerB, undefined, 'b'),
@@ -1282,7 +1394,7 @@ describe('exports', () => {
     const exp = await call('post', '/reports/exports', people.ownerA, {
       run: {
         target: { kind: 'SAVED', id: saved.id },
-        date: { rule: 'ROLLING', preset: 'this_year' },
+        date: { rule: 'FIXED', ...TWO_YEARS },
       },
       format: 'CSV',
       hiddenColumns: ['email', 'name'],
@@ -1386,6 +1498,549 @@ describe('Excel and PDF exports (IP-F23, Octavia Oct 27)', () => {
   });
 });
 
+describe('custom schedules (Reports Review 3 row 17)', () => {
+  const custom = {
+    frequency: 'CUSTOM',
+    intervalCount: 2,
+    intervalUnit: 'WEEK',
+    startsOn: '2099-01-05',
+  };
+  const body = (over: object = {}) => ({
+    target: { kind: 'SYSTEM', key: 'new_clients' },
+    name: mark('Two weeks'),
+    runTime: '08:00',
+    datePreset: 'last_30_days',
+    formats: ['CSV'],
+    recipientUserIds: [people.adminA.id],
+    ...custom,
+    ...over,
+  });
+  const path = (id: string, action = '') => `/reports/schedules/${id}${action}`;
+  const create = async (who: Who, over: object = {}) =>
+    ReportScheduleDetail.parse(ok(await call('post', '/reports/schedules', who, body(over)), 201));
+
+  it('an Owner and an Admin make, change, copy, pause and resume one', async () => {
+    const s = await create(people.adminA);
+    expect(s).toMatchObject({
+      ...custom,
+      weekday: null,
+      dayOfMonth: null,
+      monthOfYear: null,
+      description: 'Every 2 weeks on Monday at 8:00 AM',
+      // The first run is the first date itself, 8:00 AM in New York.
+      nextRunAt: '2099-01-05T13:00:00.000Z',
+    });
+    const patch = async (change: object) =>
+      ReportScheduleDetail.parse(ok(await call('patch', path(s.id), people.ownerA, change)));
+    // One field changes; the others stay.
+    expect(await patch({ intervalCount: 3 })).toMatchObject({ ...custom, intervalCount: 3 });
+    expect(await patch({ intervalUnit: 'MONTH', startsOn: '2099-01-31' })).toMatchObject({
+      description: 'Every 3 months on the 31st at 8:00 AM',
+      nextRunAt: '2099-01-31T13:00:00.000Z',
+    });
+    const copy = ReportScheduleDetail.parse(
+      ok(await call('post', path(s.id, '/duplicate'), people.ownerA), 201),
+    );
+    expect(copy).toMatchObject({ intervalUnit: 'MONTH', startsOn: '2099-01-31', active: false });
+    ok(await call('post', path(s.id, '/pause'), people.ownerA));
+    expect(
+      ReportScheduleDetail.parse(ok(await call('get', path(s.id), people.ownerA))),
+    ).toMatchObject({ active: false, nextRunAt: null });
+    ok(await call('post', path(s.id, '/resume'), people.ownerA));
+    // Back to a standard one: the interval is cleared. And from it, a custom one needs it again.
+    expect(await patch({ frequency: 'WEEKLY', weekday: 2 })).toMatchObject({
+      intervalCount: null,
+      intervalUnit: null,
+      startsOn: null,
+      description: 'Every Tuesday at 8:00 AM',
+    });
+    expectError(
+      await call('patch', path(s.id), people.ownerA, { frequency: 'CUSTOM' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
+  it('Staff and a Manager may not make or change one', async () => {
+    const s = await create(people.ownerA);
+    for (const who of [people.staffA, people.managerA]) {
+      expectError(await call('post', '/reports/schedules', who, body()), 403, 'FORBIDDEN');
+      expectError(await call('patch', path(s.id), who, { intervalCount: 4 }), 403, 'FORBIDDEN');
+      for (const action of ['/duplicate', '/pause', '/resume'])
+        expectError(await call('post', path(s.id, action), who), 403, 'FORBIDDEN');
+      expectError(await call('delete', path(s.id), who), 403, 'FORBIDDEN');
+    }
+    // Another firm's Owner does not find it.
+    expectError(
+      await call('patch', path(s.id), people.ownerB, { intervalCount: 4 }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      ReportScheduleDetail.parse(ok(await call('get', path(s.id), people.ownerA))),
+    ).toMatchObject({ ...custom, active: true });
+  });
+});
+
+describe('earlier versions of a saved report (Reports Review 3 row 14)', () => {
+  const path = (id: string, version?: number) =>
+    `/reports/saved/${id}/versions${version ? `/${version}` : ''}`;
+  const list = async (id: string, who: Who = people.ownerA) =>
+    ReportVersionPage.parse(ok(await call('get', path(id), who)));
+  const change = async (r: SavedReportDetail, body: object, who: Who = people.ownerA) =>
+    SavedReportDetail.parse(
+      ok(await call('patch', `/reports/saved/${r.id}`, who, { ...body, etag: r.etag })),
+    );
+  const restore = (id: string, version: number, etag: string, who: Who = people.ownerA) =>
+    call('post', `${path(id, version)}/restore`, who, { etag });
+
+  it('restores a definition on the same report; its schedule, sharing and name stay', async () => {
+    const first = await saveReport({
+      visibility: 'SELECTED',
+      sharedWithUserIds: [people.staffA.id],
+    });
+    const schedule = ReportScheduleDetail.parse(
+      ok(
+        await call('post', '/reports/schedules', people.ownerA, {
+          target: { kind: 'SAVED', id: first.id },
+          name: mark('Kept'),
+          frequency: 'DAILY',
+          runTime: '08:00',
+          datePreset: 'last_30_days',
+          formats: ['CSV'],
+          recipientUserIds: [people.adminA.id],
+          deliverInApp: true,
+          deliverEmail: false,
+        }),
+        201,
+      ),
+    );
+    const fixed = { rule: 'FIXED', from: '2026-01-01', to: '2026-03-31' };
+    const second = await change(
+      first,
+      { definition: def({ columns: ['name', 'status'], date: fixed }) },
+      people.adminA,
+    );
+    // A new name or description alone is no new definition.
+    const third = await change(second, { name: mark('New name'), description: 'Words' });
+    const before = await list(first.id);
+    expect(before.total).toBe(2);
+    expect(before.items).toMatchObject([
+      { version: 2, current: true, savedBy: { userId: people.adminA.id }, restoredFrom: null },
+      { version: 1, current: false, savedBy: { userId: people.ownerA.id }, restoredFrom: null },
+    ]);
+    const one = ReportVersionDetail.parse(ok(await call('get', path(first.id, 1), people.ownerA)));
+    expect(one.definition).toEqual(first.definition);
+
+    const back = SavedReportDetail.parse(ok(await restore(first.id, 1, third.etag)));
+    expect(back).toMatchObject({
+      id: first.id,
+      name: third.name,
+      description: 'Words',
+      visibility: 'SELECTED',
+      scheduleCount: 1,
+      definition: first.definition,
+    });
+    expect(back.sharedWith.map((p) => p.userId)).toEqual([people.staffA.id]);
+    const kept = ReportScheduleDetail.parse(
+      ok(await call('get', `/reports/schedules/${schedule.id}`, people.ownerA)),
+    );
+    expect(kept).toMatchObject({ active: true, nextRunAt: schedule.nextRunAt, recipientCount: 1 });
+    const after = await list(first.id);
+    expect(after.items.map((v) => [v.version, v.restoredFrom, v.current])).toEqual([
+      [3, 1, true],
+      [2, null, false],
+      [1, null, false],
+    ]);
+    // Dates and all, the other version comes back too; the same one again changes nothing.
+    const again = SavedReportDetail.parse(ok(await restore(first.id, 2, back.etag)));
+    expect(again.definition).toEqual(second.definition);
+    const same = SavedReportDetail.parse(ok(await restore(first.id, 2, again.etag)));
+    expect(same.etag).toBe(again.etag);
+    expect((await list(first.id)).total).toBe(4);
+    expect(
+      (await auditActions(first.id)).filter((a) => a.action === 'report.version_restored'),
+    ).toHaveLength(2);
+  });
+
+  it('is for whoever may change the report, and refuses a stale or archived one', async () => {
+    const r = await saveReport({ visibility: 'COMPANY' });
+    const next = await change(r, { definition: def({ columns: ['name'] }) });
+    expectError(await restore(r.id, 1, r.etag), 409, 'SAVE_CONFLICT');
+    expectError(await restore(r.id, 9, next.etag), 404, 'NOT_FOUND');
+    for (const who of [people.staffA, people.managerA]) {
+      expectError(await call('get', path(r.id), who), 403, 'FORBIDDEN');
+      expectError(await call('get', path(r.id, 1), who), 403, 'FORBIDDEN');
+      expectError(await restore(r.id, 1, next.etag, who), 403, 'FORBIDDEN');
+    }
+    for (const res of [
+      await call('get', path(r.id), people.ownerB, undefined, 'b'),
+      await call('get', path(r.id, 1), people.ownerB, undefined, 'b'),
+      await call('post', `${path(r.id, 1)}/restore`, people.ownerB, { etag: next.etag }, 'b'),
+    ])
+      expectError(res, 404, 'NOT_FOUND');
+    const archived = SavedReportDetail.parse(
+      ok(await call('post', `/reports/saved/${r.id}/archive`, people.ownerA)),
+    );
+    expectError(await restore(r.id, 1, archived.etag), 409, 'REPORT_ARCHIVED');
+  });
+
+  it('keeps a definition that was saved without a version before changing it', async () => {
+    const r = await saveReport();
+    // As an older release would have saved it.
+    await inFirm('a', (tx) =>
+      tx.reportDefinition.update({ where: { id: r.id }, data: { columns: ['name', 'status'] } }),
+    );
+    const now = SavedReportDetail.parse(
+      ok(await call('get', `/reports/saved/${r.id}`, people.ownerA)),
+    );
+    expect((await list(r.id)).items).toMatchObject([{ version: 1, current: false }]);
+    await change(now, { definition: def({ columns: ['name'] }) });
+    const { items } = await list(r.id);
+    expect(items.map((v) => [v.version, v.savedBy?.userId ?? null])).toEqual([
+      [3, people.ownerA.id],
+      [2, null],
+      [1, people.ownerA.id],
+    ]);
+    const kept = ReportVersionDetail.parse(ok(await call('get', path(r.id, 2), people.ownerA)));
+    expect(kept.definition).toEqual(now.definition);
+  });
+});
+
+describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', () => {
+  const MIN = 60_000;
+  const history = async (id: string, who: Who = people.ownerA) =>
+    ReportRunHistory.parse(ok(await call('get', `/reports/schedules/${id}/runs`, who)));
+  const create = async (over: object = {}) =>
+    ReportScheduleDetail.parse(
+      ok(
+        await call('post', '/reports/schedules', people.ownerA, {
+          target: { kind: 'SYSTEM', key: 'new_clients' },
+          name: mark('Daily'),
+          frequency: 'DAILY',
+          runTime: '08:00',
+          datePreset: 'last_30_days',
+          formats: ['CSV'],
+          recipientUserIds: [people.adminA.id],
+          deliverEmail: true,
+          deliverInApp: true,
+          ...over,
+        }),
+        201,
+      ),
+    );
+  /** Its next run was due so many minutes ago. */
+  const dueAgo = async (id: string, minutes: number) => {
+    const at = new Date(Math.floor(Date.now() / 1000) * 1000 - minutes * MIN);
+    await inFirm('a', (tx) => tx.reportSchedule.update({ where: { id }, data: { nextRunAt: at } }));
+    return at.toISOString();
+  };
+  const job = () => app.get(ReportScheduleJob);
+  const runJob = async (now = new Date()) => {
+    const out = await job().run({ now, businessIds: [firms.a] });
+    if (out.skipped) throw new Error('another run holds the lock');
+    return out;
+  };
+  const mailTo = (who: Who) =>
+    mails.filter((m) => m.template === 'report.scheduled' && m.to === who.email);
+  const setMember = (who: Who, data: object) =>
+    inFirm('a', (tx) =>
+      tx.membership.updateMany({ where: { businessId: firms.a, userId: who.id }, data }),
+    );
+
+  beforeEach(async () => {
+    mails.length = 0;
+    mailFails = false;
+    // Only the schedule under test is due.
+    await inFirm('a', (tx) =>
+      tx.reportSchedule.updateMany({
+        where: { businessId: firms.a },
+        data: { active: false, nextRunAt: null },
+      }),
+    );
+  });
+
+  it('makes a due report once and says what was delivered and what was only sent', async () => {
+    const s = await create({ formats: ['CSV', 'PDF'] });
+    const before = await history(s.id);
+    expect(before).toMatchObject({ total: 0 });
+    expect(before.items).toEqual([
+      expect.objectContaining({
+        runId: null,
+        scheduledFor: s.nextRunAt,
+        outcome: 'QUEUED',
+        canCancel: true,
+      }),
+    ]);
+    const at = await dueAgo(s.id, 2);
+    expect(await runJob()).toEqual({ skipped: false, made: 1, missed: 0, sent: 2 });
+    // The same time never runs or sends twice.
+    expect(await runJob()).toEqual({ skipped: false, made: 0, missed: 0, sent: 0 });
+
+    const after = await history(s.id);
+    expect(after.total).toBe(1);
+    const [next, ran] = after.items;
+    expect(Date.parse(next!.scheduledFor!)).toBeGreaterThan(Date.now());
+    expect(ran).toMatchObject({
+      scheduledFor: at,
+      status: 'SUCCEEDED',
+      // The email is not confirmed, so the run is Sent, not Delivered.
+      outcome: 'SENT',
+      reason: null,
+      formats: ['CSV', 'PDF'],
+      canCancel: false,
+    });
+    expect(ran!.deliveries.map((d) => [d.recipient.userId, d.channel, d.status]).sort()).toEqual([
+      [people.adminA.id, 'EMAIL', 'SENT'],
+      [people.adminA.id, 'IN_APP', 'DELIVERED'],
+    ]);
+    const detail = await call('get', `/reports/schedules/${s.id}`, people.ownerA);
+    expect(ReportScheduleDetail.parse(ok(detail))).toMatchObject({
+      lastStatus: 'SUCCEEDED',
+      consecutiveFailures: 0,
+    });
+
+    // The email has a link to the run and no figure, client or file.
+    const [mail, ...more] = mailTo(people.adminA);
+    expect(more).toEqual([]);
+    expect(mail!.attachments).toBeUndefined();
+    expect(Object.keys(mail!.data).sort()).toEqual(['from', 'link', 'name', 'title', 'to']);
+    expect((mail!.data as { link: string }).link).toMatch(
+      new RegExp(`/reports/runs/${ran!.runId}$`),
+    );
+    const bell = await inFirm('a', (tx) =>
+      tx.notification.findFirstOrThrow({ where: { entityId: ran!.runId! } }),
+    );
+    expect(bell).toMatchObject({
+      recipientUserId: people.adminA.id,
+      type: 'report.scheduled',
+      entityType: 'report_run',
+    });
+    // Both files download; a format it was not made in does not.
+    const link = async (format: string) =>
+      call('get', `/reports/runs/${ran!.runId}/download?format=${format}`, people.ownerA);
+    expect(DownloadLink.parse(ok(await link('CSV'))).url).toMatch(/\.csv$/);
+    expect(DownloadLink.parse(ok(await link('PDF'))).url).toMatch(/\.pdf$/);
+    expectError(await link('XLSX'), 409, 'RUN_NOT_READY');
+  });
+
+  it('skips a time missed while the job was off: recorded, never sent, and only once', async () => {
+    const s = await create();
+    // Off for ten days: ten daily reports would have been due.
+    const at = await dueAgo(s.id, 10 * 24 * 60);
+    expect(await runJob()).toEqual({ skipped: false, made: 0, missed: 1, sent: 0 });
+    expect(await runJob()).toEqual({ skipped: false, made: 0, missed: 0, sent: 0 });
+    const { items, total } = await history(s.id);
+    expect(total).toBe(1);
+    expect(items[1]).toMatchObject({ scheduledFor: at, status: 'FAILED', outcome: 'FAILED' });
+    expect(items[1]!.reason).toMatch(/skipped.*Run Now/);
+    expect(items[1]!.deliveries).toEqual([]);
+    expect(Date.parse(items[0]!.scheduledFor!)).toBeGreaterThan(Date.now());
+    expect(mails).toEqual([]);
+    // A short stop (a deploy) still sends the one report that was due.
+    await dueAgo(s.id, 30);
+    expect(await runJob()).toMatchObject({ made: 1, missed: 0, sent: 2 });
+  });
+
+  it('checks each recipient again just before the send', async () => {
+    // Money data: only an Owner or an Admin may get it.
+    const s = await create({ target: { kind: 'SYSTEM', key: 'revenue_summary' } });
+    try {
+      await setMember(people.adminA, { role: 'STAFF' });
+      // Not the same time as the second run below: one time never runs twice.
+      await dueAgo(s.id, 2);
+      expect(await runJob()).toMatchObject({ made: 1, sent: 0 });
+      const [, refused] = (await history(s.id)).items;
+      expect(refused).toMatchObject({ status: 'SUCCEEDED', outcome: 'FAILED' });
+      expect(refused!.deliveries.map((d) => d.status)).toEqual(['FAILED', 'FAILED']);
+      expect(refused!.deliveries[0]!.reason).toMatch(/may not open this report/);
+      // No access to the run either.
+      expectError(
+        await call('get', `/reports/runs/${refused!.runId}`, people.adminA),
+        404,
+        'NOT_FOUND',
+      );
+
+      await setMember(people.adminA, { role: 'ADMIN', status: 'DEACTIVATED' });
+      await dueAgo(s.id, 1);
+      expect(await runJob()).toMatchObject({ made: 1, sent: 0 });
+      const [, inactive] = (await history(s.id)).items;
+      expect(inactive!.deliveries[0]!.reason).toMatch(/not active/);
+    } finally {
+      await setMember(people.adminA, { role: 'ADMIN', status: 'ACTIVE' });
+    }
+    expect(mails).toEqual([]);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.notification.count({
+          where: {
+            type: 'report.scheduled',
+            payload: { path: ['title'], equals: 'Revenue Summary' },
+          },
+        }),
+      ),
+    ).toBe(0);
+  });
+
+  it('a Staff recipient opens what it is, never the file with other clients in it', async () => {
+    const s = await create({ recipientUserIds: [people.staffA.id] });
+    await dueAgo(s.id, 2);
+    expect(await runJob()).toMatchObject({ made: 1, sent: 2 });
+    const runId = (await history(s.id)).items[1]!.runId!;
+    const view = ReportRunStatusView.parse(
+      ok(await call('get', `/reports/runs/${runId}`, people.staffA)),
+    );
+    expect(view).toMatchObject({ systemKey: 'new_clients', ready: true, canDownload: false });
+    expect([view.rangeFrom, view.rangeTo].every(Boolean)).toBe(true);
+    expectError(
+      await call('get', `/reports/runs/${runId}/download`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    // Reports View taken away from this one member (Staff Management): not sent any more.
+    const cell = { businessId: firms.a, module: 'REPORTS', capability: 'VIEW' } as const;
+    const member = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({ where: { businessId: firms.a, userId: people.staffA.id } }),
+    );
+    const grants = app.get(PermissionGrantsService);
+    await inFirm('a', (tx) =>
+      tx.memberPermission.create({
+        data: { ...cell, membershipId: member.id, granted: false },
+      }),
+    );
+    grants.invalidateMember(firms.a);
+    try {
+      await dueAgo(s.id, 1);
+      expect(await runJob()).toMatchObject({ made: 1, sent: 0 });
+      expect((await history(s.id)).items[1]!.deliveries[0]!.reason).toMatch(/may not open/);
+    } finally {
+      await inFirm('a', (tx) => tx.memberPermission.deleteMany({ where: cell }));
+      grants.invalidateMember(firms.a);
+    }
+    // Someone it was not sent to, and another firm: nothing.
+    expectError(await call('get', `/reports/runs/${runId}`, people.managerA), 404, 'NOT_FOUND');
+    expectError(
+      await call('get', `/reports/runs/${runId}`, people.ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('tries a refused email again, then says so; the in-app notice is not sent twice', async () => {
+    const s = await create();
+    await dueAgo(s.id, 2);
+    mailFails = true;
+    const start = Date.now();
+    expect(await runJob()).toMatchObject({ made: 1, sent: 1 });
+    expect((await history(s.id)).items[1]).toMatchObject({ outcome: 'QUEUED' });
+    // Not before its wait is over.
+    expect(await runJob()).toMatchObject({ sent: 0 });
+    for (let i = 1; i < REPORT_DELIVERY_ATTEMPTS; i += 1)
+      expect(await runJob(new Date(start + i * 6 * MIN))).toMatchObject({ sent: 0 });
+    const [, ran] = (await history(s.id)).items;
+    expect(ran!.outcome).toBe('FAILED');
+    const email = ran!.deliveries.find((d) => d.channel === 'EMAIL')!;
+    expect(email).toMatchObject({ status: 'FAILED' });
+    expect(email.reason).toMatch(/email service/);
+    expect(
+      await inFirm('a', (tx) => tx.notification.count({ where: { entityId: ran!.runId! } })),
+    ).toBe(1);
+
+    // One still waiting long after its report was made is not sent late.
+    await dueAgo(s.id, 1);
+    await runJob();
+    const waiting = (await history(s.id)).items[1]!.runId;
+    mailFails = false;
+    // By its id: three hours on may be past the schedule's next time, which is then a newer run.
+    expect(await runJob(new Date(Date.now() + 3 * 60 * MIN))).toMatchObject({ sent: 0 });
+    const late = (await history(s.id)).items
+      .find((r) => r.runId === waiting)!
+      .deliveries.find((d) => d.channel === 'EMAIL')!;
+    expect(late.reason).toMatch(/not sent late/);
+    expect(mailTo(people.adminA)).toEqual([]);
+  });
+
+  it('says why a report was not made, and sends nothing', async () => {
+    const saved = await saveReport();
+    const s = await create({ target: { kind: 'SAVED', id: saved.id } });
+    ok(await call('post', `/reports/saved/${saved.id}/archive`, people.ownerA));
+    await dueAgo(s.id, 1);
+    expect(await runJob()).toMatchObject({ made: 0, sent: 0 });
+    const [, ran] = (await history(s.id)).items;
+    expect(ran).toMatchObject({ status: 'FAILED', outcome: 'FAILED', formats: [] });
+    expect(ran!.reason).toMatch(/archived/);
+    expect(ran!.deliveries.every((d) => d.status === 'FAILED')).toBe(true);
+    // A run cut off by a stopped task does not stay Queued for good.
+    const cut = await inFirm('a', (tx) =>
+      tx.reportRun.create({
+        data: {
+          businessId: firms.a,
+          systemKey: 'new_clients',
+          scheduleId: s.id,
+          kind: 'SCHEDULED',
+          status: 'RUNNING',
+          format: 'CSV',
+          createdAt: new Date(Date.now() - 20 * MIN),
+        },
+        select: { id: true },
+      }),
+    );
+    await runJob();
+    expect((await history(s.id)).items.find((r) => r.runId === cut.id)!.reason).toMatch(/stopped/);
+    expect(mails).toEqual([]);
+  });
+
+  it('cancels only the next run: later ones and the report stay, and saving does not bring it back', async () => {
+    const saved = await saveReport();
+    const s = await create({ target: { kind: 'SAVED', id: saved.id } });
+    const cancel = (scheduledFor: string, who: Who = people.ownerA, firm: 'a' | 'b' = 'a') =>
+      call('post', `/reports/schedules/${s.id}/cancel-run`, who, { scheduledFor }, firm);
+    const first = s.nextRunAt!;
+    for (const who of [people.staffA, people.managerA])
+      expectError(await cancel(first, who), 403, 'FORBIDDEN');
+    expectError(await cancel(first, people.ownerB, 'b'), 404, 'NOT_FOUND');
+    expectError(
+      await call('get', `/reports/schedules/${s.id}/runs`, people.ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(await cancel(ago(1).toISOString()), 409, 'RUN_NOT_PENDING');
+
+    const after = ReportScheduleDetail.parse(ok(await cancel(first, people.adminA)));
+    expect(after.active).toBe(true);
+    expect(Date.parse(after.nextRunAt!)).toBeGreaterThan(Date.parse(first));
+    // Again (a double click): the next one is not canceled by mistake.
+    expectError(await cancel(first), 409, 'RUN_NOT_PENDING');
+    const { items } = await history(s.id);
+    expect(items[1]).toMatchObject({
+      scheduledFor: first,
+      status: 'CANCELED',
+      outcome: 'CANCELED',
+      canceledBy: { userId: people.adminA.id },
+      canCancel: false,
+    });
+    expect(items[0]!.scheduledFor).toBe(after.nextRunAt);
+    // Saving, or pausing and resuming, keeps the canceled time canceled.
+    const path = `/reports/schedules/${s.id}`;
+    for (const res of [
+      await call('patch', path, people.ownerA, { name: mark('Renamed') }),
+      await call('post', `${path}/pause`, people.ownerA).then(() =>
+        call('post', `${path}/resume`, people.ownerA),
+      ),
+    ])
+      expect(ReportScheduleDetail.parse(ok(res)).nextRunAt).toBe(after.nextRunAt);
+    ok(await call('get', `/reports/saved/${saved.id}`, people.ownerA));
+    // The run after it still goes out; one that ran can no longer be canceled.
+    const at = await dueAgo(s.id, 1);
+    expect(await runJob()).toMatchObject({ made: 1 });
+    expectError(await cancel(at), 409, 'RUN_NOT_PENDING');
+    expect((await auditActions(s.id)).map((a) => a.action)).toContain(
+      'report_schedule.run_canceled',
+    );
+    expect(mailTo(people.adminA)).toHaveLength(1);
+  });
+});
+
 describe('scheduled reports', () => {
   const base = (target: object, over: object = {}) => ({
     target,
@@ -1397,6 +2052,54 @@ describe('scheduled reports', () => {
     formats: ['CSV'],
     recipientUserIds: [people.adminA.id],
     ...over,
+  });
+
+  it('Save on a scheduled report, under its own name, keeps its id and schedule; Save As makes another (Reports Review 3 Item 5)', async () => {
+    const saved = await saveReport({ visibility: 'COMPANY' });
+    const s = ReportScheduleDetail.parse(
+      ok(
+        await call(
+          'post',
+          '/reports/schedules',
+          people.ownerA,
+          base({ kind: 'SAVED', id: saved.id }),
+        ),
+        201,
+      ),
+    );
+    const changed = SavedReportDetail.parse(
+      ok(
+        await call('patch', `/reports/saved/${saved.id}`, people.ownerA, {
+          name: saved.name,
+          etag: saved.etag,
+          definition: def({ columns: ['name', 'status'], groupBy: 'status' }),
+        }),
+      ),
+    );
+    expect(changed).toMatchObject({
+      id: saved.id,
+      name: saved.name,
+      scheduleCount: 1,
+      visibility: 'COMPANY',
+    });
+    expect(changed.definition.groupBy).toBe('status');
+    const after = ReportScheduleDetail.parse(
+      ok(await call('get', `/reports/schedules/${s.id}`, people.ownerA)),
+    );
+    expect(after).toMatchObject({ target: { kind: 'SAVED', id: saved.id }, active: true });
+    expect(after.nextRunAt).toBe(s.nextRunAt);
+
+    const copy = await saveReport({ name: `${saved.name} (Copy)`, definition: changed.definition });
+    expect(copy.id).not.toBe(saved.id);
+    expect(copy.scheduleCount).toBe(0);
+    expectError(
+      await call('post', '/reports/saved', people.ownerA, {
+        name: saved.name,
+        definition: def(),
+      }),
+      409,
+      'DUPLICATE_NAME',
+    );
   });
 
   it('creates, changes, pauses, resumes, duplicates and deletes; the next run is in the firm’s zone', async () => {
@@ -1578,6 +2281,17 @@ describe('scheduled reports', () => {
       409,
       'NOT_A_MEMBER',
     );
+    // In the database already, but refused here until custom schedules have a screen.
+    expectError(
+      await call(
+        'post',
+        '/reports/schedules',
+        people.ownerA,
+        base(target, { frequency: 'CUSTOM', dayOfMonth: undefined }),
+      ),
+      400,
+      'VALIDATION_FAILED',
+    );
     expectError(
       await call('post', '/reports/schedules', people.ownerA, base(target, { formats: [] })),
       400,
@@ -1628,6 +2342,17 @@ describe('scheduled reports', () => {
       404,
       'NOT_FOUND',
     );
+    // A custom schedule without its interval.
+    expectError(
+      await call(
+        'post',
+        '/reports/schedules',
+        people.ownerA,
+        base(target, { frequency: 'CUSTOM', dayOfMonth: undefined, intervalCount: 2 }),
+      ),
+      400,
+      'VALIDATION_FAILED',
+    );
     // A built-in report and a restricted one to an Admin work.
     const sys = ReportScheduleDetail.parse(
       ok(
@@ -1666,6 +2391,164 @@ describe('scheduled reports', () => {
     expect(both.description).toBe('Quarterly on the 15th at 8:00 AM');
     const monthOfQuarter = new Date(both.nextRunAt!).getUTCMonth() + 1;
     expect([1, 4, 7, 10]).toContain(monthOfQuarter);
+  });
+
+  it('an edited schedule stays the same schedule; timing, range and recipients change, and only its owner, an Owner or an Admin may (Reports Review 3 row 04)', async () => {
+    const saved = await saveReport({ visibility: 'COMPANY' });
+    const made = ReportScheduleDetail.parse(
+      ok(
+        await call(
+          'post',
+          '/reports/schedules',
+          people.adminA,
+          base({ kind: 'SAVED', id: saved.id }),
+        ),
+        201,
+      ),
+    );
+    expect(made.dataSource).toBe(saved.dataSource);
+    const edit = {
+      name: made.name,
+      frequency: 'WEEKLY',
+      weekday: 5,
+      runTime: '16:45',
+      datePreset: 'last_30_days',
+      formats: ['PDF'],
+      recipientUserIds: [people.staffA.id, people.ownerA.id],
+      recipientEmails: [],
+      deliverEmail: false,
+      deliverInApp: true,
+    };
+    const changed = ReportScheduleDetail.parse(
+      ok(await call('patch', `/reports/schedules/${made.id}`, people.ownerA, edit)),
+    );
+    expect(changed).toMatchObject({
+      id: made.id,
+      target: made.target,
+      owner: made.owner,
+      createdAt: made.createdAt,
+      active: true,
+      description: 'Every Friday at 4:45 PM',
+      dayOfMonth: null,
+      datePreset: 'last_30_days',
+      formats: ['PDF'],
+      deliverEmail: false,
+      deliverInApp: true,
+      recipientCount: 2,
+    });
+    expect(changed.recipientUsers.map((u) => u.userId).sort()).toEqual(
+      [people.staffA.id, people.ownerA.id].sort(),
+    );
+    expect(changed.nextRunAt).not.toBe(made.nextRunAt);
+    expect(
+      SavedReportDetail.parse(ok(await call('get', `/reports/saved/${saved.id}`, people.ownerA)))
+        .scheduleCount,
+    ).toBe(1);
+
+    // Editing a paused schedule leaves it paused.
+    ok(await call('post', `/reports/schedules/${made.id}/pause`, people.ownerA));
+    const paused = ReportScheduleDetail.parse(
+      ok(await call('patch', `/reports/schedules/${made.id}`, people.ownerA, { runTime: '07:00' })),
+    );
+    expect(paused).toMatchObject({ active: false, nextRunAt: null, runTime: '07:00' });
+
+    // The overview shows Staff only their own schedules, as the list does.
+    const seen = async (who: Who) =>
+      ReportsDashboard.parse(ok(await call('get', '/reports', who))).scheduled.map(
+        (x) => x.owner.userId,
+      );
+    expect((await seen(people.ownerA)).length).toBeGreaterThan(0);
+    expect(await seen(people.staffA)).toEqual([]);
+  });
+
+  it('says who may receive a report and why not, by the rule saving applies; a typed address is a member or refused (Reports Review 3 row 05)', async () => {
+    const list = async (dataSource: string) =>
+      ReportRecipientList.parse(
+        ok(await call('get', `/reports/recipients?dataSource=${dataSource}`, people.ownerA)),
+      );
+    const reasonOf = (l: ReportRecipientList, who: Who) =>
+      l.items.find((m) => m.userId === who.id)?.reason;
+    const open = await list('leads');
+    expect(open.restricted).toBe(false);
+    expect([people.adminA, people.staffA].map((p) => reasonOf(open, p))).toEqual([null, null]);
+    const money = await list('invoices_payments');
+    expect(money.restricted).toBe(true);
+    expect(
+      [people.ownerA, people.adminA, people.staffA, people.managerA].map((p) => reasonOf(money, p)),
+    ).toEqual([null, null, 'DATA_NOT_ALLOWED', 'DATA_NOT_ALLOWED']);
+    // Firm A's members only, and who may receive it first.
+    expect(JSON.stringify(money)).not.toContain(people.ownerB.id);
+    expect(money.items.findIndex((m) => m.reason)).toBe(
+      money.items.filter((m) => !m.reason).length,
+    );
+    expectError(
+      await call('get', '/reports/recipients?dataSource=leads', people.staffA),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('get', '/reports/recipients?dataSource=planets', people.ownerA),
+      404,
+      'NOT_FOUND',
+    );
+
+    const emailOf = (who: Who) =>
+      inFirm('a', (tx) =>
+        tx.user.findFirstOrThrow({ where: { id: who.id }, select: { email: true } }),
+      ).then((u) => u.email);
+    const target = { kind: 'SYSTEM', key: 'revenue_summary' };
+    const send = (over: object) =>
+      call('post', '/reports/schedules', people.ownerA, base(target, over));
+    // An eligible member's own address is that member, once.
+    const made = ReportScheduleDetail.parse(
+      ok(
+        await send({
+          recipientUserIds: [people.adminA.id],
+          recipientEmails: [(await emailOf(people.adminA)).toUpperCase()],
+        }),
+        201,
+      ),
+    );
+    expect(made.recipientUsers.map((u) => u.userId)).toEqual([people.adminA.id]);
+    expect([made.recipientEmails, made.recipientCount]).toEqual([[], 1]);
+    // Typing an address is no way around the rule, here or on a change.
+    const staffEmail = await emailOf(people.staffA);
+    expectError(
+      await send({ recipientUserIds: [], recipientEmails: [staffEmail] }),
+      409,
+      'RECIPIENT_NOT_ALLOWED',
+    );
+    for (const email of [staffEmail, 'cfo@example.com']) {
+      expectError(
+        await call('patch', `/reports/schedules/${made.id}`, people.ownerA, {
+          recipientEmails: [email],
+        }),
+        409,
+        'RECIPIENT_NOT_ALLOWED',
+      );
+    }
+
+    // Someone deactivated can no longer be chosen.
+    const set = (status: 'ACTIVE' | 'DEACTIVATED') =>
+      inFirm('a', (tx) =>
+        tx.membership.updateMany({ where: { userId: people.readerA.id }, data: { status } }),
+      );
+    await set('DEACTIVATED');
+    try {
+      expect(reasonOf(await list('leads'), people.readerA)).toBe('NOT_ACTIVE');
+      expectError(
+        await call(
+          'post',
+          '/reports/schedules',
+          people.ownerA,
+          base({ kind: 'SYSTEM', key: 'new_clients' }, { recipientUserIds: [people.readerA.id] }),
+        ),
+        409,
+        'RECIPIENT_NOT_ALLOWED',
+      );
+    } finally {
+      await set('ACTIVE');
+    }
   });
 
   it('Run Now makes a snapshot of the current data under the schedule', async () => {
@@ -1752,6 +2635,9 @@ describe('settings and lookups', () => {
     );
     const invoiced = ReportsDashboard.parse(ok(await call('get', '/reports', people.ownerA)));
     expect(invoiced.kpis.find((k) => k.key === 'total_revenue')?.value).toBeNull();
+    // Its Financial card still draws what was invoiced in the range, paid or not.
+    const drawn = invoiced.categories.find((c) => c.category === 'FINANCIAL')?.chart;
+    expect(drawn?.series[0]?.values.reduce<number>((a, b) => a + (b ?? 0), 0)).toBe(15_000);
     ok(await call('put', '/reports/settings', people.ownerA, { revenueBasis: 'COLLECTED' }));
     expect((await auditActions(firms.a)).map((a) => a.action)).toContain('report_settings.updated');
     // Firm B's settings are its own.
@@ -1853,6 +2739,12 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
       { method: 'get', path: '/reports/catalog', staff: 'ok', manager: 'ok' },
       { method: 'get', path: '/reports/sources', staff: 'ok', manager: 'ok' },
       { method: 'get', path: '/reports/lookups?kind=CLIENT', staff: 'ok', manager: 'ok' },
+      {
+        method: 'get',
+        path: '/reports/recipients?dataSource=clients',
+        staff: 'FORBIDDEN',
+        manager: 'FORBIDDEN',
+      },
       { method: 'post', path: '/reports/run', staff: 'ok', manager: 'ok', body: system },
       { method: 'get', path: '/reports/recent', staff: 'ok', manager: 'ok' },
       { method: 'get', path: '/reports/settings', staff: 'ok', manager: 'ok' },
@@ -1885,6 +2777,15 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
         staff: 'FORBIDDEN',
         manager: 'FORBIDDEN',
         body: {},
+      },
+      { method: 'get', path: `${saved}/versions`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
+      { method: 'get', path: `${saved}/versions/1`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
+      {
+        method: 'post',
+        path: `${saved}/versions/1/restore`,
+        body: { etag: 'x' },
+        staff: 'FORBIDDEN',
+        manager: 'FORBIDDEN',
       },
       { method: 'post', path: `${saved}/archive`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
       { method: 'post', path: `${saved}/restore`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
@@ -1930,6 +2831,14 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
       { method: 'post', path: `${sch}/resume`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
       { method: 'post', path: `${sch}/duplicate`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
       { method: 'post', path: `${sch}/run-now`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
+      { method: 'get', path: `${sch}/runs`, staff: 'ok', manager: 'ok' },
+      {
+        method: 'post',
+        path: `${sch}/cancel-run`,
+        body: { scheduledFor: '2099-01-05T13:00:00.000Z' },
+        staff: 'FORBIDDEN',
+        manager: 'FORBIDDEN',
+      },
       { method: 'delete', path: sch, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
     ];
   };
@@ -1952,6 +2861,7 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
       '/reports/schedules',
       '/reports/lookups?kind=CLIENT&limit=50',
       '/reports/lookups?kind=TEAM_MEMBER&limit=50',
+      '/reports/recipients?dataSource=clients',
     ]) {
       const res = await call('get', path, people.ownerB, undefined, 'b');
       expect(res.status, path).toBe(200);
@@ -2091,6 +3001,16 @@ describe('payments recorded by hand (IP-F22, Octavia Oct 27)', () => {
       // Lines that came from no catalog service are custom items.
       const byService = await quick('revenue_summary', { breakdownBy: 'service' });
       expect(byService.breakdown?.labels).toEqual(['Custom items']);
+      // Reports Review 3 Item 9: the Service Type choice is a filter on the service's name.
+      const ofService = (value: string) =>
+        quick('revenue_summary', {
+          extraFilters: { conditions: [{ field: 'service', op: 'EQUALS', value }] },
+        });
+      const custom = await ofService('Custom items');
+      expect(custom.table.total).toBe(2);
+      expect(custom.kpis.find((k) => k.key === 'amount')?.value).toBe(7_500);
+      expect(custom.chips.map((c) => c.label)).toContain('Service');
+      expect((await ofService('Bookkeeping')).table.total).toBe(0);
       expectError(
         await runReport({
           target: { kind: 'SYSTEM', key: 'revenue_summary' },
@@ -2174,5 +3094,1005 @@ describe('Tax Planning in central Reports (Tax Planning Review 2 C18)', () => {
       ),
     );
     expect(planNames(other)).not.toContain(names.mine);
+  });
+});
+
+// Last: its open invoices would change the invoice reports above.
+describe('AR Aging (Reports Review 3 R04)', () => {
+  it('ages what is left to pay from the due date, on the page and in the file, for this firm and those who may see money', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(
+      new Date(),
+    );
+    const due = (daysLate: number) => new Date(Date.parse(today) - daysLate * DAY);
+    // INV-A-1 of the fixtures is $100.00, 10 days late; INV-A-2 is paid in full, so it is not here.
+    let partly = '';
+    await inFirm('a', async (tx) => {
+      for (const [n, cents, late, issuedAt] of [
+        ['A1', 8_000, 0, ago(30)],
+        // Invoiced long ago, not due yet: the invoice date does not age it.
+        ['A2', 4_000, -5, ago(400)],
+        ['A3', 7_000, null, ago(200)],
+        ['A4', 1_000, 30, ago(60)],
+        ['A5', 2_000, 31, ago(60)],
+        ['A6', 3_000, 60, ago(90)],
+        ['A7', 6_000, 61, ago(90)],
+        ['A8', 9_000, 90, ago(120)],
+        // Invoiced today, due long ago: aged by its due date.
+        ['A9', 11_000, 91, new Date()],
+      ] as const) {
+        const inv = await tx.invoice.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            number: `INV-${n}-${run}`,
+            ...(late === null ? {} : { dueOn: due(late) }),
+          },
+          select: { id: true },
+        });
+        if (n === 'A1') partly = inv.id;
+        await tx.invoiceLine.create({
+          data: {
+            businessId: firms.a,
+            invoiceId: inv.id,
+            description: 'Fake',
+            unitAmountCents: cents,
+          },
+        });
+        await tx.invoice.update({ where: { id: inv.id }, data: { status: 'OPEN', issuedAt } });
+      }
+    });
+    const recorded = ok(
+      await call('post', `/invoices/${partly}/offline-payments`, people.ownerA, {
+        method: 'CHECK',
+        amountCents: 3_000,
+        reference: 'CHK-1002',
+        receivedOn: today,
+        idempotencyKey: randomUUID(),
+      }),
+    ) as { offlinePayments: { id: string }[] };
+
+    const r = await quick('ar_aging');
+    const lines = (x: typeof r) =>
+      x.table.rows.map(({ cells: c }) => [c.agingBucket, c.count, c.balanceDue, c.total, c.paid]);
+    expect(lines(r)).toEqual([
+      ['Current', 3, 16_000, 19_000, 3_000],
+      ['1-30 days', 2, 11_000, 11_000, 0],
+      ['31-60 days', 2, 5_000, 5_000, 0],
+      ['61-90 days', 2, 15_000, 15_000, 0],
+      ['91+ days', 1, 11_000, 11_000, 0],
+    ]);
+    expect(r.table.totals).toEqual({ count: 10, balanceDue: 58_000, total: 61_000, paid: 3_000 });
+    expect(r.kpis.find((k) => k.key === 'balanceDue')?.value).toBe(58_000);
+    expect(r.range).toMatchObject({ from: today, to: today });
+    expect(r.notices.join(' ')).toMatch(/due date/);
+    expect(r.chart).toBeNull();
+    // What is owed does not depend on the range asked for.
+    const old = await quick('ar_aging', {
+      date: { rule: 'FIXED', from: '2020-01-01', to: '2020-01-31' },
+    });
+    expect(lines(old)).toEqual(lines(r));
+
+    // The invoices behind it: a report of its own on the same source.
+    const detail = await result({
+      target: {
+        kind: 'DEFINITION',
+        definition: def({
+          category: 'FINANCIAL',
+          dataSource: 'receivables',
+          columns: ['number', 'agingBucket', 'balanceDue'],
+          filters: { conditions: [{ field: 'agingBucket', op: 'IS', value: '91+ days' }] },
+        }),
+      },
+    });
+    expect(detail.table.rows.map((x) => x.cells)).toEqual([
+      { number: `INV-A9-${run}`, agingBucket: '91+ days', balanceDue: 11_000 },
+    ]);
+
+    // The file has the same rows and totals.
+    const made = ReportRunStatusView.parse(
+      ok(
+        await call('post', '/reports/exports', people.ownerA, {
+          run: { target: { kind: 'SYSTEM', key: 'ar_aging' } },
+          format: 'CSV',
+        }),
+      ),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Aging Bucket","Count","Balance Due","Invoice Total","Amount Paid"');
+    expect(csv).toContain('"Current","3","160.00","190.00","30.00"');
+    expect(csv.trim().split('\r\n').at(-1)).toBe('"Total","10","580.00","610.00","30.00"');
+
+    // Money: Staff and a Manager without Manage on Reports are refused; firm B has none of it.
+    for (const who of [people.staffA, people.managerA])
+      expectError(
+        await runReport({ target: { kind: 'SYSTEM', key: 'ar_aging' } }, who),
+        403,
+        'FIELD_NOT_ALLOWED',
+      );
+    const other = ReportResult.parse(
+      ok(await runReport({ target: { kind: 'SYSTEM', key: 'ar_aging' } }, people.ownerB, 'b')),
+    );
+    expect(other.table.rows).toEqual([]);
+
+    // A voided payment is owed again.
+    ok(
+      await call(
+        'post',
+        `/invoices/${partly}/offline-payments/${recorded.offlinePayments[0]!.id}/void`,
+        people.ownerA,
+        { reason: 'Fake: the test is over' },
+      ),
+    );
+    expect((await quick('ar_aging')).table.totals).toMatchObject({ balanceDue: 61_000, paid: 0 });
+  });
+});
+
+describe('Outstanding Invoices (Reports Review 3 R-N02)', () => {
+  it('shows the original total, the discount once and the balance; table, totals and file reconcile', async () => {
+    const ids: Record<string, string> = {};
+    await inFirm('a', async (tx) => {
+      const rate = await tx.invoiceTaxRate.create({
+        data: { businessId: firms.a, name: mark('Fake tax'), rateBps: 1_000 },
+        select: { id: true },
+      });
+      for (const [n, discountCents, taxed] of [
+        // The client's example: $500 invoiced, $200 paid, no adjustments.
+        ['1', 0, false],
+        ['2', 5_000, false],
+        // 10% tax on what is left after the discount: $45.
+        ['3', 5_000, true],
+      ] as const) {
+        const inv = await tx.invoice.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c2,
+            number: `INV-RN02-${n}-${run}`,
+            dueOn: new Date(Date.now() + 10 * DAY),
+            ...(taxed ? { taxRateId: rate.id } : {}),
+          },
+          select: { id: true },
+        });
+        ids[n] = inv.id;
+        await tx.invoiceLine.create({
+          data: {
+            businessId: firms.a,
+            invoiceId: inv.id,
+            description: 'Fake',
+            unitAmountCents: 50_000,
+            taxable: taxed,
+          },
+        });
+        if (discountCents)
+          await tx.invoice.update({ where: { id: inv.id }, data: { discountCents } });
+        await tx.invoice.update({
+          where: { id: inv.id },
+          data: { status: 'OPEN', issuedAt: new Date() },
+        });
+      }
+    });
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(
+      new Date(),
+    );
+    for (const id of Object.values(ids))
+      ok(
+        await call('post', `/invoices/${id}/offline-payments`, people.ownerA, {
+          method: 'CHECK',
+          amountCents: 20_000,
+          reference: 'CHK-2001',
+          receivedOn: today,
+          idempotencyKey: randomUUID(),
+        }),
+      );
+
+    const mine = { search: 'INV-RN02', sort: { field: 'number', descending: false } };
+    const r = await quick('outstanding_invoices', mine);
+    expect(
+      r.table.rows.map(({ cells: c }) => [c.originalTotal, c.discount, c.paid, c.balanceDue]),
+    ).toEqual([
+      [50_000, 0, 20_000, 30_000],
+      [50_000, 5_000, 20_000, 25_000],
+      [54_500, 5_000, 20_000, 29_500],
+    ]);
+    expect(r.table.totals).toEqual({
+      originalTotal: 154_500,
+      discount: 10_000,
+      paid: 60_000,
+      balanceDue: 84_500,
+    });
+    // The balance is the first money card.
+    expect(r.kpis[1]).toMatchObject({ key: 'balanceDue', value: 84_500 });
+    // The invoice's own page owes the same.
+    const invoice = ok(await call('get', `/invoices/${ids['3']}`, people.ownerA)) as {
+      balanceDueCents: number;
+    };
+    expect(invoice.balanceDueCents).toBe(29_500);
+    // Every balance here is in AR Aging too.
+    expect((await quick('ar_aging')).table.totals?.balanceDue).toBe(
+      (await quick('outstanding_invoices')).table.totals?.balanceDue,
+    );
+
+    const made = ReportRunStatusView.parse(
+      ok(
+        await call('post', '/reports/exports', people.ownerA, {
+          run: { target: { kind: 'SYSTEM', key: 'outstanding_invoices' }, ...mine },
+          format: 'CSV',
+        }),
+      ),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Original Invoice Total","Discount","Amount Paid","Balance Due"');
+    expect(csv).toContain('"500.00","0.00","200.00","300.00"');
+    expect(csv.trim().split('\r\n').at(-1)).toContain('"1545.00","100.00","600.00","845.00"');
+    // Another firm has none of these.
+    const other = ReportResult.parse(
+      ok(
+        await runReport(
+          { target: { kind: 'SYSTEM', key: 'outstanding_invoices' } },
+          people.ownerB,
+          'b',
+        ),
+      ),
+    );
+    expect(other.table.rows).toEqual([]);
+  });
+});
+
+describe('Task Age in the Team builder (Reports Review 3 R-N02)', () => {
+  it('counts from creation to today or completion, sorts, filters and is saved and exported; only for those who may see team data', async () => {
+    const tag = mark('Age');
+    await inFirm('a', async (tx) => {
+      for (const [name, status, created, completed] of [
+        ['open', 'OPEN', 12, null],
+        ['done', 'DONE', 30, 25],
+        ['canceled', 'CANCELLED', 20, null],
+      ] as const)
+        await tx.task.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            title: `${tag} ${name}`,
+            status,
+            assignedUserId: people.staffA.id,
+            createdAt: ago(created),
+            completedAt: completed === null ? null : ago(completed),
+          },
+        });
+    });
+    const definition = def({
+      category: 'TEAM_PRODUCTIVITY',
+      dataSource: 'tasks',
+      columns: ['title', 'status', 'taskAge'],
+      sortBy: 'taskAge',
+      sortDescending: true,
+    });
+    // A fixed range, so that January does not leave the older ones in last year.
+    const day = (n: number) =>
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(ago(n));
+    const date = { rule: 'FIXED', from: day(40), to: day(0) };
+    const target = { kind: 'DEFINITION', definition: { ...definition, date } };
+    const r = await result({ target, search: tag });
+    const ages = (x: typeof r) =>
+      Object.fromEntries(
+        x.table.rows.map(({ cells: c }) => [String(c.title).split(' ').at(-1), c.taskAge]),
+      );
+    expect(ages(r)).toEqual({ open: 12, done: 5, canceled: null });
+    expect(r.table.rows[0]!.cells.taskAge).toBe(12);
+    expect(r.notices.join(' ')).toMatch(/to today while it is open, or to the day it is completed/);
+    expect(
+      ages(
+        await result({
+          target,
+          search: tag,
+          extraFilters: { conditions: [{ field: 'taskAge', op: 'GREATER_THAN', value: 7 }] },
+        }),
+      ),
+    ).toEqual({ open: 12 });
+
+    // Saved (its name fits the database) and exported with the same ages.
+    const saved = await saveReport({ definition: { ...definition, date } });
+    expect(saved.definition.columns).toContain('taskAge');
+    const made = ReportRunStatusView.parse(
+      ok(
+        await call('post', '/reports/exports', people.ownerA, {
+          run: { target: { kind: 'SAVED', id: saved.id }, search: tag },
+          format: 'CSV',
+        }),
+      ),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Task","Status","Task Age (days)"');
+    expect(csv).toContain(`"${tag} open","OPEN","12"`);
+
+    for (const who of [people.staffA, people.managerA])
+      expectError(await runReport({ target }, who), 403, 'FIELD_NOT_ALLOWED');
+    const other = ReportResult.parse(ok(await runReport({ target }, people.ownerB, 'b')));
+    expect(other.table.rows).toEqual([]);
+  });
+});
+
+describe('Compliance & Deadlines (Reports Review 3 R-N02)', () => {
+  it('shows each deadline by its effective date and status, opens it, and Staff see only their clients', async () => {
+    const tag = mark('Deadline');
+    // The firm's day (New York), n days from today, as a date column holds it.
+    const on = (n: number) => {
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format();
+      return new Date(Date.parse(`${today}T00:00:00Z`) + n * DAY);
+    };
+    const iso = (n: number) => on(n).toISOString().slice(0, 10);
+    const add = (firm: 'a' | 'b', clientId: string, name: string, dueOn: Date, over: object = {}) =>
+      inFirm(firm, (tx) =>
+        tx.complianceDeadline.create({
+          data: {
+            businessId: firms[firm],
+            clientId,
+            name: `${tag} ${name}`,
+            type: 'TAX_FILING',
+            dueOn,
+            internalNotes: 'Not for a report',
+            ...over,
+          },
+          select: { id: true },
+        }),
+      );
+    const late = await add('a', clients.c1, 'late', on(-3));
+    // Its due date is past, but an extension was filed: judged by the extended date.
+    await add('a', clients.c1, 'extended', on(-10), {
+      extensionFiledOn: on(-12),
+      extendedDueOn: on(60),
+    });
+    await add('a', clients.c2, 'soon', on(5));
+    await add('a', clients.c2, 'done', on(-1), { status: 'COMPLETED', completedAt: ago(2) });
+    await add('a', clients.c2, 'archived', on(2), { archivedAt: new Date() });
+    await add('b', clients.cB, 'other firm', on(2));
+
+    const rowsOf = (r: ReportResult) =>
+      r.table.rows.map(({ cells: c }) => [
+        String(c.deadline).slice(tag.length + 1),
+        c.status,
+        c.effectiveDue,
+        c.daysLeft,
+      ]);
+    // The quick report: the open ones, soonest first, those still to come among them.
+    const open = await quick('compliance_deadlines', { search: tag });
+    expect(open.title).toBe('Compliance & Deadlines');
+    expect(rowsOf(open)).toEqual([
+      ['late', 'OVERDUE', iso(-3), -3],
+      ['soon', 'DUE_SOON', iso(5), 5],
+      ['extended', 'UPCOMING', iso(60), 60],
+    ]);
+    expect(open.kpis.map((k) => [k.label, k.value])).toEqual([['Total Deadlines', 3]]);
+    expect(open.range.label).toMatch(/^As of /);
+    expect(open.notices.join(' ')).toMatch(/the extended date when an extension was filed/);
+    expect(open.table.rows[0]!.links).toEqual([
+      { kind: 'DEADLINE', id: late.id },
+      { kind: 'CLIENT', id: clients.c1 },
+    ]);
+    expect(JSON.stringify(open)).not.toContain('Not for a report');
+
+    // By status: every live one, the completed too, never the archived.
+    const byStatus = await quick('deadlines_by_status', { search: tag });
+    expect(
+      Object.fromEntries(byStatus.table.rows.map(({ cells: c }) => [c.status, c.count])),
+    ).toEqual({ OVERDUE: 1, DUE_SOON: 1, UPCOMING: 1, COMPLETED: 1 });
+
+    // A custom report filters on the effective due date, and it saves.
+    const definition = def({
+      category: 'TAX',
+      dataSource: 'compliance_deadlines',
+      columns: ['deadline', 'status', 'effectiveDue', 'daysLeft'],
+      filters: {
+        logic: 'AND',
+        conditions: [
+          { field: 'effectiveDue', op: 'BETWEEN', value: { from: iso(0), to: iso(30) } },
+        ],
+        groups: [],
+      },
+    });
+    const custom = await result({ target: { kind: 'DEFINITION', definition }, search: tag });
+    expect(rowsOf(custom)).toEqual([['soon', 'DUE_SOON', iso(5), 5]]);
+    const saved = await saveReport({ definition });
+    expect(rowsOf(await result({ target: { kind: 'SAVED', id: saved.id }, search: tag }))).toEqual(
+      rowsOf(custom),
+    );
+
+    // The firm's own Due Soon days, as Compliance uses them.
+    await inFirm('a', (tx) =>
+      tx.complianceSettings.create({ data: { businessId: firms.a, dueSoonDays: 3 } }),
+    );
+    try {
+      const narrow = await quick('compliance_deadlines', { search: tag });
+      expect(rowsOf(narrow)[1]).toEqual(['soon', 'UPCOMING', iso(5), 5]);
+    } finally {
+      await inFirm('a', (tx) => tx.complianceSettings.deleteMany({}));
+    }
+
+    // Staff: only their own clients' deadlines (c1). Firm B: only its own.
+    const staff = await quick('compliance_deadlines', { search: tag }, people.staffA);
+    expect(rowsOf(staff).map(([name]) => name)).toEqual(['late', 'extended']);
+    const other = ReportResult.parse(
+      ok(
+        await runReport(
+          { target: { kind: 'SYSTEM', key: 'compliance_deadlines' }, search: tag },
+          people.ownerB,
+          'b',
+        ),
+      ),
+    );
+    expect(rowsOf(other).map(([name]) => name)).toEqual(['other firm']);
+  });
+});
+
+describe('Compliance & Deadlines on a weekend', () => {
+  it('uses the day Compliance judges an official date by, and leaves the firm’s own date', async () => {
+    const tag = `dl${randomUUID().slice(0, 6)}`;
+    // A Saturday about two months ahead.
+    const sat = new Date(`${new Date(Date.now() + 60 * DAY).toISOString().slice(0, 10)}T00:00:00Z`);
+    while (sat.getUTCDay() !== 6) sat.setTime(sat.getTime() + DAY);
+    for (const source of ['GOVERNMENT', 'FIRM'] as const)
+      await inFirm('a', (tx) =>
+        tx.complianceDeadline.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            name: `${tag} ${source}`,
+            type: 'TAX_FILING',
+            source,
+            dueOn: sat,
+          },
+        }),
+      );
+    const { table } = await quick('compliance_deadlines', { search: tag });
+    const due = Object.fromEntries(
+      table.rows.map(({ cells: c }) => [String(c.deadline).split(' ')[1], String(c.effectiveDue)]),
+    );
+    expect(due['FIRM']).toBe(sat.toISOString().slice(0, 10));
+    expect(Date.parse(due['GOVERNMENT']!)).toBeGreaterThanOrEqual(sat.getTime() + 2 * DAY);
+  });
+});
+
+describe('Bookkeeping, Payroll and Communications in the builder (Reports Review 3 R03)', () => {
+  const sourcesFor = async (who: Who, firm: 'a' | 'b' = 'a') =>
+    ReportDataSourceList.parse(ok(await call('get', '/reports/sources', who, undefined, firm)))
+      .items;
+  const cardOf = async (category: string, who: Who = people.ownerA) =>
+    ReportsDashboard.parse(ok(await call('get', '/reports?preset=this_year', who))).categories.find(
+      (c) => c.category === category,
+    )!;
+  const cellsOf = (r: ReportResult) => r.table.rows.map((x) => x.cells);
+
+  it('offers the three categories, says nothing is connected and invents no number', async () => {
+    const items = await sourcesFor(people.ownerA);
+    for (const [key, category] of [
+      ['bookkeeping_clients', 'BOOKKEEPING'],
+      ['payroll_runs', 'PAYROLL'],
+      ['campaigns', 'COMMUNICATIONS'],
+    ]) {
+      const source = items.find((s) => s.key === key)!;
+      expect(source.category).toBe(category);
+      expect(source.connection).toMatchObject({ connected: false });
+      const card = await cardOf(category!);
+      expect(card.connection?.connected).toBe(false);
+      expect(card.headline?.value).toBe(0);
+      const report = await result({
+        target: { kind: 'SYSTEM', key: card.reportKey },
+      });
+      expect(report.table.rows).toEqual([]);
+      expect(report.connection).toEqual(source.connection);
+    }
+    // A category that needs no outside service has no connection to speak of.
+    expect(items.find((s) => s.key === 'clients')!.connection).toBeNull();
+    // Payroll amounts are money data; the other two are for Staff as well.
+    const staff = (await sourcesFor(people.staffA)).map((s) => s.key);
+    expect(staff).toEqual(expect.arrayContaining(['bookkeeping_clients', 'campaigns']));
+    expect(staff).not.toContain('payroll_runs');
+    expect(await cardOf('PAYROLL', people.staffA)).toMatchObject({
+      allowed: false,
+      headline: null,
+      chart: null,
+    });
+  });
+
+  it('Bookkeeping lists the clients with their real software and sync, and Staff see only theirs', async () => {
+    const synced = ago(0);
+    const add = (firm: 'a' | 'b', clientId: string, service: string, over: object = {}) =>
+      inFirm(firm, async (tx) => {
+        const engagement = await tx.engagement.create({
+          data: { businessId: firms[firm], clientId, serviceId: service, title: 'Books (fake)' },
+        });
+        await tx.bookkeepingProfile.create({
+          data: { businessId: firms[firm], engagementId: engagement.id, ...over },
+        });
+        return engagement.id;
+      });
+    const connected = await add('a', clients.c1, serviceId, { status: 'ON_TRACK' });
+    await add('a', clients.c2, serviceId, { status: 'OVERDUE' });
+    await add('a', clients.c3, serviceId, { archivedAt: new Date() });
+    const serviceB = await inFirm('b', (tx) =>
+      tx.service.create({ data: { businessId: firms.b, kind: 'BOOKKEEPING', name: 'Books B' } }),
+    );
+    await add('b', clients.cB, serviceB.id);
+
+    // Clients but no software: the rows show, each saying it is not connected.
+    const before = await result({ target: { kind: 'SYSTEM', key: 'bookkeeping_status' } });
+    expect(before.connection?.connected).toBe(false);
+    expect(cellsOf(before)).toHaveLength(2);
+    for (const c of cellsOf(before))
+      expect(c).toMatchObject({
+        software: 'Not connected',
+        syncStatus: 'NOT_CONNECTED',
+        lastSyncOn: null,
+        nextReportDueOn: null,
+      });
+
+    await inFirm('a', (tx) =>
+      tx.bookkeepingConnection.create({
+        data: {
+          businessId: firms.a,
+          engagementId: connected,
+          provider: 'quickbooks',
+          providerCompanyId: `fake-${run}`,
+          lastSyncAt: synced,
+          lastSuccessfulSyncAt: synced,
+        },
+      }),
+    );
+    const after = await result({ target: { kind: 'SYSTEM', key: 'bookkeeping_status' } });
+    expect(after.connection?.connected).toBe(true);
+    expect(
+      cellsOf(after)
+        .map((c) => [c.status, c.software, c.syncStatus])
+        .sort(),
+    ).toEqual([
+      ['ON_TRACK', 'QuickBooks Online', 'SYNCED'],
+      ['OVERDUE', 'Not connected', 'NOT_CONNECTED'],
+    ]);
+    // The dashboard counts the same clients, by status.
+    const card = await cardOf('BOOKKEEPING');
+    expect(card.headline?.value).toBe(2);
+    expect(card.chart?.labels).toHaveLength(2);
+
+    const staff = await result(
+      { target: { kind: 'SYSTEM', key: 'bookkeeping_status' } },
+      people.staffA,
+    );
+    expect(staff.table.rows.map((r) => r.links[0]!.id)).toEqual([clients.c1]);
+    const other = ReportResult.parse(
+      ok(
+        await runReport(
+          { target: { kind: 'SYSTEM', key: 'bookkeeping_status' } },
+          people.ownerB,
+          'b',
+        ),
+      ),
+    );
+    expect(other.table.rows.map((r) => r.links[0]!.id)).toEqual([clients.cB]);
+    expect(other.connection?.connected).toBe(false);
+  });
+
+  it('Payroll shows only the confirmed amounts of submitted runs, by pay date', async () => {
+    const date = (d: string) => new Date(`${d}T00:00:00.000Z`);
+    const stamp = date('2026-01-05');
+    const figures = {
+      figuresConfirmed: true,
+      employeeCount: 4,
+      grossCents: 100_000,
+      netCents: 75_000,
+      totalCostCents: 110_000,
+    };
+    const addRuns = (firm: 'a' | 'b', clientId: string) =>
+      inFirm(firm, async (tx) => {
+        const businessId = firms[firm];
+        const service = await tx.service.create({
+          data: { businessId, kind: 'PAYROLL', name: 'Payroll' },
+        });
+        const engagement = await tx.engagement.create({
+          data: { businessId, clientId, serviceId: service.id, title: 'Payroll (fake)' },
+        });
+        const client = await tx.payrollClient.create({
+          data: {
+            businessId,
+            clientId,
+            engagementId: engagement.id,
+            status: 'ON_TRACK',
+            frequency: 'MONTHLY',
+            providerKey: 'gusto',
+          },
+        });
+        const add = (month: string, over: object) =>
+          tx.payrollRun.create({
+            data: {
+              businessId,
+              payrollClientId: client.id,
+              periodStart: date(`2026-${month}-01`),
+              periodEnd: date(`2026-${month}-15`),
+              payDate: date(`2026-${month}-20`),
+              frequency: 'MONTHLY',
+              ...over,
+            },
+          });
+        await add('01', {
+          ...figures,
+          status: 'COMPLETED',
+          readyAt: stamp,
+          approvedAt: stamp,
+          approvedByUserId: firm === 'a' ? people.ownerA.id : people.ownerB.id,
+          submittedAt: stamp,
+          completedAt: stamp,
+        });
+        // Figures typed in, but the run is still being prepared: they do not count yet.
+        await add('02', { ...figures, figuresConfirmed: false, status: 'IN_PROGRESS' });
+      });
+    await addRuns('a', clients.c2);
+    await addRuns('b', clients.cB);
+
+    const run2026 = {
+      target: { kind: 'SYSTEM', key: 'payroll_summary' },
+      date: { rule: 'FIXED', from: '2026-01-01', to: '2026-02-28' },
+    };
+    const r = await result(run2026);
+    expect(r.connection?.connected).toBe(false);
+    expect(cellsOf(r)).toEqual([
+      expect.objectContaining({
+        payDate: '2026-02-20',
+        status: 'IN_PROGRESS',
+        employees: null,
+        grossPay: null,
+        netPay: null,
+        totalCost: null,
+      }),
+      expect.objectContaining({
+        payDate: '2026-01-20',
+        status: 'COMPLETED',
+        employees: 4,
+        grossPay: 100_000,
+        netPay: 75_000,
+        totalCost: 110_000,
+      }),
+    ]);
+    expect(r.table.totals).toMatchObject({ grossPay: 100_000, totalCost: 110_000 });
+    expect(r.notices.join(' ')).toMatch(/confirmed figures of submitted runs only/);
+
+    for (const who of [people.staffA, people.managerA])
+      expectError(await runReport(run2026, who), 403, 'FIELD_NOT_ALLOWED');
+    const other = ReportResult.parse(ok(await runReport(run2026, people.ownerB, 'b')));
+    expect(new Set(other.table.rows.map((x) => x.links[0]!.id))).toEqual(new Set([clients.cB]));
+
+    await inFirm('a', (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.a,
+          provider: 'gusto',
+          status: 'CONNECTED',
+          secretRef: `fake/${run}`,
+        },
+      }),
+    );
+    expect((await cardOf('PAYROLL')).connection?.connected).toBe(true);
+    // Another firm's connection is never this firm's.
+    expect(
+      (await sourcesFor(people.ownerB, 'b')).find((s) => s.key === 'payroll_runs')!.connection
+        ?.connected,
+    ).toBe(false);
+  });
+
+  it('Communications counts what the channel proved, and Staff see their campaigns and the announcements', async () => {
+    const tag = mark('Campaign');
+    const send = async (
+      firm: 'a' | 'b',
+      name: string,
+      channel: 'EMAIL' | 'ANNOUNCEMENT',
+      by: string,
+      recipients: { clientId: string; data: object }[],
+    ) =>
+      inFirm(firm, async (tx) => {
+        const businessId = firms[firm];
+        const n = recipients.length;
+        const c = await tx.communication.create({
+          data: {
+            businessId,
+            name: `${tag} ${name}`,
+            channel,
+            ...(channel === 'EMAIL' ? { subject: 'Not for a report' } : {}),
+            body: 'Not for a report',
+            status: 'SENDING',
+            startedAt: new Date(),
+            selectedCount: n,
+            autoExcludedCount: 0,
+            manualExcludedCount: 0,
+            finalCount: n,
+            createdByUserId: by,
+          },
+        });
+        for (const r of recipients)
+          await tx.communicationRecipient.create({
+            data: {
+              businessId,
+              communicationId: c.id,
+              clientId: r.clientId,
+              addressMask: 'j***@report.test',
+              ...r.data,
+            },
+          });
+        await tx.communication.update({
+          where: { id: c.id },
+          data: { status: 'SENT', sentAt: new Date() },
+        });
+        return c.id;
+      });
+    const now = new Date();
+    const mail = await send('a', 'mail', 'EMAIL', people.ownerA.id, [
+      { clientId: clients.c1, data: { status: 'SENT', sentAt: now } },
+      { clientId: clients.c2, data: { status: 'DELIVERED', sentAt: now, deliveredAt: now } },
+      { clientId: clients.c3, data: { status: 'BOUNCED', failureCode: 'bounced_hard' } },
+    ]);
+    await send('a', 'notice', 'ANNOUNCEMENT', people.ownerA.id, [
+      {
+        clientId: clients.c1,
+        data: { status: 'OPENED', deliveredAt: now, firstOpenedAt: now, openCount: 3 },
+      },
+      { clientId: clients.c2, data: { status: 'NOT_SENT', failureCode: 'no_consent' } },
+    ]);
+    await send('a', 'mine', 'EMAIL', people.staffA.id, [
+      { clientId: clients.c1, data: { status: 'SENT', sentAt: now } },
+    ]);
+    await send('b', 'other firm', 'EMAIL', people.ownerB.id, [
+      { clientId: clients.cB, data: { status: 'SENT', sentAt: now } },
+    ]);
+
+    const target = {
+      target: { kind: 'SYSTEM', key: 'communication_performance' },
+      // The last days, so a run on January 1 still has them.
+      date: { rule: 'ROLLING', preset: 'last_7_days' },
+      search: tag,
+    };
+    const r = await result(target);
+    const by = (name: string) => cellsOf(r).find((c) => c.campaign === `${tag} ${name}`);
+    // Sent is not delivered; an email channel that reported no open leaves it blank, not zero.
+    expect(by('mail')).toMatchObject({
+      channel: 'EMAIL',
+      sent: 3,
+      delivered: 1,
+      failed: 1,
+      opened: null,
+      clicked: null,
+    });
+    // One recipient who opened three times is one open; one never sent is not sent.
+    expect(by('notice')).toMatchObject({ sent: 1, delivered: 1, failed: 0, opened: 1 });
+    expect(r.table.totals).toMatchObject({ sent: 5, delivered: 2, failed: 1 });
+    expect(r.table.rows.find((x) => x.cells.campaign === `${tag} mail`)!.links).toEqual([
+      { kind: 'CAMPAIGN', id: mail },
+    ]);
+    expect(JSON.stringify(r)).not.toMatch(/Not for a report|report\.test/);
+
+    const names = (x: ReportResult) =>
+      cellsOf(x)
+        .map((c) => String(c.campaign).slice(tag.length + 1))
+        .sort();
+    expect(names(await result(target, people.staffA))).toEqual(['mine', 'notice']);
+    const other = ReportResult.parse(ok(await runReport(target, people.ownerB, 'b')));
+    expect(names(other)).toEqual(['other firm']);
+  });
+
+  it('a custom report of a new category filters, groups, saves and exports', async () => {
+    const definition = def({
+      category: 'BOOKKEEPING',
+      dataSource: 'bookkeeping_clients',
+      columns: ['client', 'status', 'software'],
+      filters: {
+        logic: 'AND',
+        conditions: [{ field: 'status', op: 'IS_ANY_OF', value: ['OVERDUE'] }],
+        groups: [],
+      },
+    });
+    const saved = await saveReport({ definition });
+    const target = { kind: 'SAVED', id: saved.id };
+    expect((await result({ target })).table.rows.map((r) => r.cells.status)).toEqual(['OVERDUE']);
+    const made = ReportRunStatusView.parse(
+      ok(await call('post', '/reports/exports', people.ownerA, { run: { target }, format: 'CSV' })),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Client","Status","Accounting Software"');
+    expect(csv).toContain('"OVERDUE","Not connected"');
+  });
+});
+
+describe('Client Reports coverage (Reports Review 3 R04, Item 11)', () => {
+  const tag = mark('Coverage');
+  const made = {} as Record<string, string>;
+  const cellsOf = (r: ReportResult) => r.table.rows.map((x) => x.cells);
+  const year2020 = { date: { rule: 'FIXED', from: '2020-01-01', to: '2020-12-31' }, search: tag };
+  const byKey = (r: ReportResult, key: string) =>
+    Object.fromEntries(cellsOf(r).map((c) => [c[key], c.count]));
+  const fromB = async (body: object) =>
+    ReportResult.parse(ok(await runReport({ search: tag, ...body }, people.ownerB, 'b')));
+
+  beforeAll(async () => {
+    const add = (firm: 'a' | 'b', name: string, since: string | null, over: object = {}) =>
+      inFirm(firm, async (tx) => {
+        const c = await tx.client.create({
+          data: {
+            businessId: firms[firm],
+            displayName: `${tag} ${name}`,
+            clientSince: since ? new Date(`${since}T00:00:00.000Z`) : null,
+            ...over,
+          },
+          select: { id: true },
+        });
+        made[name] = c.id;
+      });
+    await add('a', 'kept', '2020-01-05', { assignedUserId: people.staffA.id });
+    await add('a', 'archived', '2020-01-31', { status: 'ACTIVE', archivedAt: ago(1) });
+    await add('a', 'inactive', '2020-02-01', { status: 'INACTIVE' });
+    await add('a', 'hold', '2020-02-29', { status: 'ON_HOLD' });
+    // No Client Since: the day it was added, today, so never in the 2020 cohorts.
+    await add('a', 'no date', null);
+    await add('b', 'other firm', '2020-01-05');
+    await inFirm('a', (tx) =>
+      tx.client.update({ where: { id: made.kept! }, data: { status: 'ACTIVE' } }),
+    );
+  });
+
+  it('all three are Quick Reports, under Client Reports, for Staff too', async () => {
+    for (const who of [people.ownerA, people.staffA]) {
+      const quickReports = ReportsDashboard.parse(
+        ok(await call('get', '/reports?preset=this_year', who)),
+      ).quickReports;
+      for (const name of ['Client Retention', 'Clients by Service', 'Client Lifecycle'])
+        expect(quickReports.find((q) => q.name === name)?.category).toBe('CLIENT');
+      const catalog = ReportCatalog.parse(ok(await call('get', '/reports/catalog', who)));
+      const names = catalog.categories
+        .find((c) => c.category === 'CLIENT')!
+        .reports.map((r) => r.name);
+      expect(names).toEqual(
+        expect.arrayContaining(['Client Retention', 'Clients by Service', 'Client Lifecycle']),
+      );
+    }
+  });
+
+  it('Retention: each month’s joiners, who stayed and the rate, with its rule; page and file agree', async () => {
+    const r = await quick('client_retention', year2020);
+    expect(cellsOf(r)).toEqual([
+      { cohort: '2020-01', count: 2, retained: 1, left: 1, retentionRate: 50 },
+      { cohort: '2020-02', count: 2, retained: 1, left: 1, retentionRate: 50 },
+    ]);
+    expect(r.table.totals).toMatchObject({ count: 4, retained: 2, left: 2, retentionRate: 50 });
+    expect(r.notices.join(' ')).toMatch(/Client Since, or the day they were added/);
+    expect(r.notices.join(' ')).toMatch(/not archived and not Inactive/);
+
+    const run = { target: { kind: 'SYSTEM', key: 'client_retention' }, ...year2020 };
+    const file = ReportRunStatusView.parse(
+      ok(await call('post', '/reports/exports', people.ownerA, { run, format: 'CSV' })),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: file.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Joined Month","Count","Retained","Left","Retention Rate"');
+    expect(csv).toContain('"2020-01","2","1","1","50"');
+
+    // Staff: only their own client. Firm B: only its own.
+    expect(cellsOf(await quick('client_retention', year2020, people.staffA))).toEqual([
+      { cohort: '2020-01', count: 1, retained: 1, left: 0, retentionRate: 100 },
+    ]);
+    const other = await fromB({ ...run });
+    expect(other.table.totals).toMatchObject({ count: 1, retained: 1 });
+  });
+
+  it('Lifecycle: every client at today’s stage, the archived too, in stage order; a list opens the client', async () => {
+    const r = await quick('client_lifecycle', { search: tag });
+    expect(cellsOf(r).map((c) => [c.stage, c.count])).toEqual([
+      ['NEW', 1],
+      ['ACTIVE', 1],
+      ['ON_HOLD', 1],
+      ['INACTIVE', 1],
+      ['ARCHIVED', 1],
+    ]);
+    expect(r.range.label).toMatch(/^As of /);
+    expect(r.notices.join(' ')).toMatch(/not limited to a date range/);
+
+    const definition = def({
+      dataSource: 'client_lifecycle',
+      columns: ['client', 'stage', 'stageSince', 'joinedOn'],
+      filters: {
+        logic: 'AND',
+        conditions: [{ field: 'stage', op: 'IS_ANY_OF', value: ['ARCHIVED', 'ACTIVE'] }],
+        groups: [],
+      },
+      sortBy: 'stage',
+    });
+    const list = await result({ target: { kind: 'DEFINITION', definition }, search: tag });
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: list.range.timezone });
+    expect(cellsOf(list)).toEqual([
+      {
+        client: `${tag} kept`,
+        stage: 'ACTIVE',
+        stageSince: today.format(new Date()),
+        joinedOn: '2020-01-05',
+      },
+      {
+        client: `${tag} archived`,
+        stage: 'ARCHIVED',
+        stageSince: today.format(ago(1)),
+        joinedOn: '2020-01-31',
+      },
+    ]);
+    expect(list.table.rows[0]!.links).toEqual([{ kind: 'CLIENT', id: made.kept }]);
+
+    expect(byKey(await quick('client_lifecycle', { search: tag }, people.staffA), 'stage')).toEqual(
+      { ACTIVE: 1 },
+    );
+    const other = await fromB({ target: { kind: 'SYSTEM', key: 'client_lifecycle' } });
+    expect(byKey(other, 'stage')).toEqual({ NEW: 1 });
+  });
+
+  it('Clients by Service: a client once for each active service, never twice for one, nor archived', async () => {
+    const services = await inFirm('a', async (tx) => {
+      const add = (name: string) =>
+        tx.service.create({
+          data: { businessId: firms.a, kind: 'OTHER', name: `${name} ${run}` },
+          select: { id: true, name: true },
+        });
+      const tax = await add('Fake tax');
+      const books = await add('Fake books');
+      const give = (client: string, serviceId: string, over: object = {}) =>
+        tx.engagement.create({
+          data: {
+            businessId: firms.a,
+            clientId: made[client]!,
+            serviceId,
+            title: 'Fake',
+            ...over,
+          },
+        });
+      // Two years of the same service, the older one done: one client of it, and active.
+      await give('kept', tax.id, { status: 'COMPLETED', completedAt: ago(300) });
+      await give('kept', tax.id);
+      await give('kept', books.id);
+      await give('hold', tax.id);
+      await give('inactive', books.id, { status: 'COMPLETED', completedAt: ago(30) });
+      await give('archived', books.id);
+      return { tax: tax.name, books: books.name };
+    });
+    const r = await quick('clients_by_service', { search: tag });
+    expect(byKey(r, 'service')).toEqual({ [services.tax]: 2, [services.books]: 1 });
+    expect(r.table.totals).toMatchObject({ count: 3 });
+    expect(r.notices.join(' ')).toMatch(/counts once in each/);
+    expect(
+      byKey(await quick('clients_by_service', { search: tag }, people.staffA), 'service'),
+    ).toEqual({ [services.tax]: 1, [services.books]: 1 });
+    const other = await fromB({ target: { kind: 'SYSTEM', key: 'clients_by_service' } });
+    expect(other.table.rows).toEqual([]);
+
+    // Saved from the builder, by service status, a completed one shows as completed.
+    const saved = await saveReport({
+      definition: def({
+        dataSource: 'client_services',
+        columns: ['client', 'service', 'serviceStatus', 'addedOn'],
+        sortBy: 'client',
+      }),
+    });
+    const all = await result({ target: { kind: 'SAVED', id: saved.id }, search: tag });
+    expect(
+      cellsOf(all)
+        .map((c) => [String(c.client).slice(tag.length + 1), c.service, c.serviceStatus])
+        .sort(),
+    ).toEqual([
+      ['hold', services.tax, 'ACTIVE'],
+      ['inactive', services.books, 'COMPLETED'],
+      ['kept', services.books, 'ACTIVE'],
+      ['kept', services.tax, 'ACTIVE'],
+    ]);
   });
 });

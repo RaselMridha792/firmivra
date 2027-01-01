@@ -17,6 +17,7 @@ import {
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { useFirmZone, zonedDay, zonedTime } from '../../../../../lib/firm-zone';
 import { errorCode, errorMessage } from '../../../../../lib/errors';
 
 /** Every query of the Business Advisory module starts here: a change in one view refreshes the others. */
@@ -86,6 +87,8 @@ export const PLAN_STATUS: Record<string, string> = {
   DRAFT: 'Draft',
   IN_REVIEW: 'In Review',
   FINALIZED: 'Finalized',
+  // B10: sent to the client for approval in the portal.
+  AWAITING_CLIENT_APPROVAL: 'Awaiting Client Approval',
   SENT: 'Sent',
   IN_PROGRESS: 'In Progress',
   COMPLETED: 'Completed',
@@ -95,6 +98,7 @@ export const PlanStatusPill = pill(PLAN_STATUS, {
   DRAFT: 'neutral',
   IN_REVIEW: 'warning',
   FINALIZED: 'info',
+  AWAITING_CLIENT_APPROVAL: 'warning',
   SENT: 'purple',
   IN_PROGRESS: 'success',
   COMPLETED: 'success',
@@ -263,6 +267,12 @@ export const BA_ERRORS: Record<string, string> = {
   NOT_A_MEMBER: 'That person is not an active member of the firm.',
   RESOURCE_NOT_CLIENT_FACING: 'This resource is for staff and cannot be sent.',
   NOT_THIS_CLIENT: 'That plan, goal or service belongs to another client.',
+  // B10 and B28.
+  CLIENT_APPROVAL_REQUIRED:
+    'The client approves this plan first. Send it for approval; their approval finalizes it.',
+  NO_PORTAL_LOGIN:
+    'The client has no active portal login, so the portal cannot reach them. Send them a portal invitation first.',
+  FORMAT_NOT_AVAILABLE: 'This resource is not offered in that format.',
   FORBIDDEN: 'Your role cannot do this.',
 };
 
@@ -340,14 +350,13 @@ export function SectionHead({
 
 /** "Oct 3, 2026" over "10:00 AM", as the tables show a meeting time. */
 export function DateTimeCell({ iso }: { iso: string | null }): ReactNode {
+  // Audit Log Review 2, R01: the firm's zone, named.
+  const zone = useFirmZone();
   if (!iso) return <span className="text-muted">—</span>;
-  const d = new Date(iso);
   return (
     <span className="flex flex-col leading-snug">
-      <span>
-        {d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-      </span>
-      <span>{d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+      <span>{zonedDay(iso, zone)}</span>
+      <span>{zonedTime(iso, zone)}</span>
     </span>
   );
 }

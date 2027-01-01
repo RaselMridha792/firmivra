@@ -32,16 +32,20 @@ import { useUrlTab } from '../../../../../lib/url-tab';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { ClientActionMenu } from './client-actions';
+import { providerState, stampOf, syncBlockedReason } from './payroll-shared';
 import {
   CardHead,
   ClientStatusPill,
   FREQUENCY_LABEL,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  ProviderStatePill,
   RunStatusPill,
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
   card,
+  currentPeriodOf,
+  stamp,
   dayText,
   initials,
   linkBtn,
@@ -50,9 +54,13 @@ import {
   periodText,
   quiet,
   subtle,
+  taskPeriod,
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
+import { LocationsTab } from './locations-tab';
+import { ProviderSyncTab, SyncAttention } from './provider-sync';
 import {
+  ChangesTab,
   DocumentsTab,
   EmployeesTab,
   FilingsTab,
@@ -70,12 +78,17 @@ import {
 } from '../../../../../components/service-documents';
 import { ServiceTasks } from '../../tasks/_components/service-tasks';
 import { newTaskHref } from '../../tasks/_components/new-task-href';
-import { describeConnection } from '../../../../../lib/connection-state';
+import { useFirmDay, useFirmDayText } from './firm-day';
+import { scheduleOf } from './schedule';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'employees', label: 'Employees' },
+  // Payroll Review 3 Flow-N4: the legal employer's work locations.
+  { id: 'locations', label: 'Locations' },
   { id: 'runs', label: 'Payroll Runs' },
+  // Payroll Review 3 F01/B03 and F09/B02/B03: what the provider sent, and the comparison with it.
+  { id: 'sync', label: 'Provider Sync' },
   { id: 'filings', label: 'Tax Filings' },
   { id: 'reports', label: 'Reports' },
   { id: 'documents', label: 'Documents' },
@@ -83,10 +96,11 @@ const TABS = [
   { id: 'notes', label: 'Notes' },
   { id: 'communications', label: 'Communications' },
   { id: 'settings', label: 'Settings' },
+  { id: 'changes', label: 'What Changed' },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
-/** /payroll/clients/[id]: one payroll client's workspace, in ten tabs. */
+/** /payroll/clients/[id]: one payroll client's workspace, in tabs. */
 export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | undefined }) {
   const router = useRouter();
   const ws = useApiQuery([...PAYROLL_KEY, 'client', id], () => api.payroll.getClient(id));
@@ -98,6 +112,9 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [adding, setAdding] = useState<'FULL_TIME' | 'CONTRACTOR'>();
   const w = ws.data;
+  // F04: a task made here is for the client's current pay period (the Runs tab offers each one).
+  const period = w ? currentPeriodOf(w) : null;
+  const taskFor = period ? taskPeriod(period) : undefined;
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const ids = (all.data?.items ?? []).map((c) => c.id);
   const at = ids.indexOf(id);
@@ -117,6 +134,24 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
       }),
     { invalidate: [...PAYROLL_KEY] },
   );
+  // Review 3 Flow-N7: with the provider connected, the header's main action syncs the completed
+  // payroll from it (the real sync, as on the run screen); opening the run stays beside it.
+  const syncCompleted = useApiMutation(() => api.payroll.sync(id), {
+    invalidate: [...PAYROLL_KEY],
+  });
+  const syncPayroll = () =>
+    syncCompleted.mutate(undefined, {
+      onSuccess: () =>
+        notice(
+          `Sync started with ${w?.provider?.label ?? 'the provider'}. The confirmed figures show here once it sends them.`,
+          'success',
+        ),
+      onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
+    });
+  // Flow-N7: Sync Completed Payroll leads only when a connector can sync the provider; a
+  // connection on file with no connector keeps Run/Continue Payroll first and says why.
+  const syncable = !!w?.provider?.syncable;
+  const syncBlocked = w?.provider?.connected ? syncBlockedReason(w.provider) : null;
   const runPayroll = () => {
     if (!w) return;
     if (w.currentRun) return router.push(`/payroll/runs/${w.currentRun.id}`);
@@ -161,7 +196,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
             ›
           </span>
           <Link href="/payroll" className="text-link">
-            Clients
+            {w?.mode === 'EMPLOYER' ? 'Legal Employers' : 'Clients'}
           </Link>
           <span aria-hidden className="text-muted">
             ›
@@ -185,12 +220,23 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                   {w?.client.displayName ?? 'Payroll client'}
                 </h1>
                 {w ? <ClientStatusPill status={w.status} /> : null}
+                {/* Payroll Review 3 Flow-N4: in employer mode this company is a legal employer. */}
+                {w?.mode === 'EMPLOYER' ? (
+                  <span data-testid="legal-employer-badge">
+                    <Badge tone="purple">Legal Employer</Badge>
+                  </span>
+                ) : null}
               </div>
               <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-text">
                 {w ? (
                   <>
                     {w.industry ? <span>{w.industry}</span> : null}
-                    <span>{w.employeeCount ?? '—'} Employees</span>
+                    {/* Review 3 UX04: the provider's own count, or plainly not synced (never 0). */}
+                    <span data-testid="header-workers">
+                      {w.employeeCount === null
+                        ? 'Worker count not synced yet'
+                        : `${w.employeeCount} ${w.employeeCount === 1 ? 'worker' : 'workers'} (provider count)`}
+                    </span>
                     <span>
                       {w.frequency
                         ? `${FREQUENCY_LABEL[w.frequency]} Payroll`
@@ -264,15 +310,52 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 disabled={Boolean(why) || create.isPending}
                 title={why || undefined}
                 onClick={runPayroll}
-                className="inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
+                className={
+                  syncable
+                    ? `${outlined} min-h-12!`
+                    : 'inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50'
+                }
               >
                 <Play aria-hidden weight="fill" className="size-5" />{' '}
-                {w.currentRun ? 'Continue Payroll' : 'Run Payroll'}
+                {w.currentRun
+                  ? w.currentRun.source === 'provider'
+                    ? 'Review Payroll'
+                    : 'Continue Payroll'
+                  : 'Run Payroll'}
               </button>
+              {syncable ? (
+                <button
+                  type="button"
+                  data-testid="sync-completed-payroll-header"
+                  disabled={syncCompleted.isPending || w.status === 'ON_HOLD'}
+                  onClick={syncPayroll}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
+                >
+                  <ArrowsClockwise aria-hidden weight="bold" className="size-5" />{' '}
+                  {syncCompleted.isPending ? 'Starting sync…' : 'Sync Completed Payroll'}
+                </button>
+              ) : syncBlocked ? (
+                <button
+                  type="button"
+                  data-testid="sync-completed-payroll-header"
+                  disabled
+                  title={syncBlocked}
+                  aria-describedby="sync-blocked"
+                  className={`${outlined} min-h-12!`}
+                >
+                  <ArrowsClockwise aria-hidden weight="bold" className="size-5" /> Sync Completed
+                  Payroll
+                </button>
+              ) : null}
             </div>
           ) : null}
         </header>
         {why ? <p className="text-right text-xs text-muted">{why}</p> : null}
+        {syncBlocked ? (
+          <p id="sync-blocked" className="text-right text-xs text-muted" data-testid="sync-blocked">
+            {syncBlocked}
+          </p>
+        ) : null}
         {/* PY-B02: the five steps on a synthetic run, to review them without running payroll. */}
         <p className="text-right text-xs">
           <Link
@@ -311,6 +394,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
           ))}
         </nav>
 
+        {current === 'overview' && w ? <AppointmentDrafts clientId={w.client.id} /> : null}
         {current === 'overview' ? (
           <Overview
             w={w}
@@ -322,20 +406,30 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
           />
         ) : null}
         {current === 'employees' ? (
-          <EmployeesTab id={id} onAdd={setAdding} notice={notice} />
+          <EmployeesTab id={id} provider={w?.provider?.key} onAdd={setAdding} notice={notice} />
         ) : null}
-        {current === 'runs' ? <RunsTab id={id} /> : null}
-        {current === 'filings' ? <FilingsTab id={id} /> : null}
+        {current === 'locations' && w ? <LocationsTab w={w} notice={notice} /> : null}
+        {current === 'runs' ? (
+          <RunsTab id={id} clientId={w?.client.id} engagementId={w?.engagementId} />
+        ) : null}
+        {current === 'sync' && w ? <ProviderSyncTab w={w} notice={notice} /> : null}
+        {current === 'sync' && !w ? (
+          <p className={`${card} text-center text-sm text-muted`}>
+            {ws.isError ? 'The provider sync is not available right now.' : 'Loading…'}
+          </p>
+        ) : null}
+        {current === 'filings' ? <FilingsTab id={id} provider={w?.provider?.key} /> : null}
         {current === 'reports' ? <ReportsTab id={id} /> : null}
         {current === 'documents' ? (
           <DocumentsTab clientId={w?.client.id} engagementId={w?.engagementId} />
         ) : null}
         {current === 'tasks' ? (
-          <TasksTab clientId={w?.client.id} engagementId={w?.engagementId} />
+          <TasksTab clientId={w?.client.id} engagementId={w?.engagementId} period={taskFor} />
         ) : null}
         {current === 'notes' ? <NotesTab id={id} notice={notice} /> : null}
         {current === 'communications' ? <CommunicationsTab clientId={w?.client.id} /> : null}
         {current === 'settings' && w ? <SettingsTab w={w} notice={notice} /> : null}
+        {current === 'changes' ? <ChangesTab id={id} /> : null}
         {adding ? (
           <WorkerDialog
             payrollClientId={id}
@@ -416,6 +510,11 @@ function Overview({
     invalidate: [...PAYROLL_KEY],
   });
   const note = pending ? 'Loading…' : failed ? 'This is not available right now.' : '';
+  // F06: the next pay date counts from the firm's day.
+  const firmDay = useFirmDay();
+  const upcoming = w ? scheduleOf(w, firmDay.today) : null;
+  // F04: the period the header shows is the one Create Task fills in.
+  const period = w ? currentPeriodOf(w) : null;
   const f = w?.latestRun?.figures;
   const ch = w?.latestRun?.changeVsPrevious;
   const runCols: Column<PayrollRunRow>[] = [
@@ -438,21 +537,38 @@ function Overview({
         <Stat icon={FileText} title="Payroll Provider" testId="stat-provider">
           {w ? (
             <>
-              <p className="flex items-center gap-2 font-display text-xl font-bold text-heading">
+              <p className="font-display text-xl font-bold text-heading">
                 {w.provider?.label ?? 'Not connected'}
+              </p>
+              {/* F01: the same words as the providers panel and Upcoming Payroll Runs. */}
+              <p className="flex flex-wrap items-center gap-1 text-xs" data-testid="provider-sync">
                 <Badge tone={providerState(w).tone}>{providerState(w).label}</Badge>
+                {w.syncStatus === 'STALE' && !providerState(w).failedAt ? (
+                  <span className="text-muted">(stale)</span>
+                ) : null}
+                {providerState(w).failedAt ? (
+                  <span className="text-danger">
+                    Last attempt failed {stampOf(providerState(w).failedAt!)}
+                  </span>
+                ) : null}
               </p>
-              <p className="text-xs text-muted" data-testid="provider-sync">
-                {providerState(w).sync.label}
-                {w.syncStatus === 'STALE' && !providerState(w).failedAt ? ' (stale)' : ''}
-              </p>
+              {/* Flow-N7: the connection's Auto-sync Completed Payrolls (changed in Settings). */}
+              {w.provider?.connectionId ? (
+                <p className="text-xs text-text" data-testid="provider-auto-sync">
+                  Auto-sync Completed Payrolls: {w.provider.autoSync ? 'On' : 'Off (manual)'}
+                </p>
+              ) : null}
+              {w.provider?.syncable ? (
+                <SyncAttention id={w.id} onOpen={() => onTab('sync')} />
+              ) : null}
               {w.provider ? (
                 <button
                   type="button"
-                  disabled={sync.isPending}
+                  disabled={sync.isPending || !w.provider.syncable}
+                  title={syncBlockedReason(w.provider) ?? undefined}
                   onClick={() =>
                     sync.mutate(undefined, {
-                      onSuccess: () => notice('Sync queued.', 'success'),
+                      onSuccess: () => notice('Sync started.', 'success'),
                       onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
                     })
                   }
@@ -478,40 +594,44 @@ function Overview({
           {w ? (
             <>
               <p className="text-sm font-semibold text-heading">
-                {w.currentRun
-                  ? periodText(w.currentRun.periodStart, w.currentRun.periodEnd)
-                  : w.upcomingRuns[0]
-                    ? periodText(w.upcomingRuns[0].periodStart, w.upcomingRuns[0].periodEnd)
-                    : 'No period yet'}
+                {period ? periodText(period.periodStart, period.periodEnd) : 'No period yet'}
               </p>
-              <p className="flex items-center gap-2 text-sm text-text">
+              <p className="flex flex-wrap items-center gap-2 text-sm text-text">
                 Status:{' '}
                 {w.currentRun ? (
-                  <RunStatusPill status={w.currentRun.status} />
+                  <>
+                    <RunStatusPill status={w.currentRun.status} />
+                    <ProviderStatePill run={w.currentRun} />
+                  </>
                 ) : (
                   <RunStatusPill status="NOT_STARTED" />
                 )}
               </p>
               <p className="text-sm text-text">
-                Pay Date:{' '}
-                {(w.currentRun ?? w.upcomingRuns[0])
-                  ? dayText((w.currentRun ?? w.upcomingRuns[0])!.payDate)
-                  : '—'}
+                Pay Date: {period ? dayText(period.payDate) : '—'}
               </p>
             </>
           ) : (
             <p className={quiet}>{note}</p>
           )}
         </Stat>
-        <Stat icon={Users} title="Total Employees" testId="stat-employees">
+        <Stat icon={Users} title="Workers" testId="stat-employees">
           {w ? (
             <>
+              {/* Review 3 UX04: who each count includes. The big number is what the payroll
+                  provider last reported; the line below is Firmivra's own worker list, which can
+                  differ until the next sync. Not synced is never shown as 0. */}
               <p className="font-display text-3xl font-bold text-heading">
-                {w.employeeCount ?? '—'}
+                {w.employeeCount ?? 'Not synced yet'}
+              </p>
+              <p className="text-xs text-muted">
+                {w.employeeCount === null
+                  ? 'The payroll provider has not reported a worker count yet.'
+                  : `Reported by the payroll provider${w.employeeCountAt ? ` on ${stamp(w.employeeCountAt)}` : ''}.`}
               </p>
               <p className="text-xs text-text">
-                {w.workers.fullTime} Full-Time · {w.workers.partTime} Part-Time ·{' '}
-                {w.workers.contractors} Contractors
+                In Firmivra's worker list: {w.workers.fullTime} Full-Time · {w.workers.partTime}{' '}
+                Part-Time · {w.workers.contractors} Contractors
               </p>
             </>
           ) : (
@@ -590,7 +710,11 @@ function Overview({
         </button>
         {w ? (
           <OriginLink
-            href={newTaskHref({ clientId: w.client.id, engagementId: w.engagementId })}
+            href={newTaskHref({
+              clientId: w.client.id,
+              engagementId: w.engagementId,
+              ...(period ? { period: taskPeriod(period) } : {}),
+            })}
             className={outlined}
           >
             <Plus aria-hidden weight="bold" className="size-4" /> Create Task
@@ -644,12 +768,18 @@ function Overview({
               dense
               noun="runs"
               pageSize={4}
-              loading={pending}
-              emptyTitle={failed ? 'Runs are not available' : 'No upcoming runs'}
+              loading={pending || (!firmDay.today && !firmDay.failed)}
+              emptyTitle={
+                failed
+                  ? 'Runs are not available'
+                  : upcoming?.on
+                    ? `Next payroll ${dayText(upcoming.on)}`
+                    : 'No upcoming runs'
+              }
               emptyText={
                 failed
                   ? 'We could not load the runs. Try again in a moment.'
-                  : 'Set a frequency and connect a provider to see the schedule.'
+                  : (upcoming?.text ?? '')
               }
               rowActions={(r) => (
                 <button
@@ -684,9 +814,10 @@ function Overview({
           />
           {w?.latestRun && f ? (
             <>
-              <p className="mb-2 flex items-center gap-2 text-sm text-text">
+              <p className="mb-2 flex flex-wrap items-center gap-2 text-sm text-text">
                 {periodText(w.latestRun.run.periodStart, w.latestRun.run.periodEnd)}{' '}
                 <RunStatusPill status={w.latestRun.run.status} />
+                <ProviderStatePill run={w.latestRun.run} />
               </p>
               <dl className="text-sm">
                 {(
@@ -727,6 +858,7 @@ function Overview({
         <OverviewTasks
           clientId={w?.client.id}
           engagementId={w?.engagementId}
+          period={period ? taskPeriod(period) : undefined}
           onAll={() => onTab('tasks')}
         />
       </div>
@@ -797,10 +929,13 @@ function Overview({
 function OverviewTasks({
   clientId,
   engagementId,
+  period,
   onAll,
 }: {
   clientId: string | undefined;
   engagementId: string | undefined;
+  /** F04: the current pay period, for Add Task. */
+  period: string | undefined;
   onAll: () => void;
 }) {
   return (
@@ -815,12 +950,20 @@ function OverviewTasks({
         }
       />
       {clientId ? (
-        <ServiceTasks clientId={clientId} engagementId={engagementId} caption="Payroll tasks" />
+        <ServiceTasks
+          clientId={clientId}
+          engagementId={engagementId}
+          period={period}
+          caption="Payroll tasks"
+        />
       ) : (
         <p className={quiet}>Loading…</p>
       )}
       {clientId ? (
-        <OriginLink href={newTaskHref({ clientId, engagementId })} className={`${outlined} mt-3`}>
+        <OriginLink
+          href={newTaskHref({ clientId, engagementId, period })}
+          className={`${outlined} mt-3`}
+        >
           <Plus aria-hidden weight="bold" className="size-4" /> Add Task
         </OriginLink>
       ) : null}
@@ -836,9 +979,23 @@ function OverviewDocuments({
   onAll: () => void;
 }) {
   const docs = useServiceDocuments();
+  const dayOf = useFirmDayText();
   const files = useApiQuery([...PAYROLL_KEY, 'documents', clientId ?? ''], async () =>
     clientId ? api.documents.list(clientId) : { items: [] },
   );
+  // F02: name the request a file answered, with a link to that exact request.
+  const requests = useApiQuery([...PAYROLL_KEY, 'document-requests', clientId ?? ''], async () =>
+    clientId ? api.documents.requests(clientId) : [],
+  );
+  const titleOf = new Map((requests.data ?? []).map((r) => [r.id, r.title]));
+  // Payroll Review 3 (F02): the link opens the request (packet) the file answered, as the
+  // Requests page knows it; a single item of its own opens the client's Documents.
+  const hrefOf = (requestId: string) => {
+    const packetId = (requests.data ?? []).find((r) => r.id === requestId)?.packetId;
+    return packetId
+      ? `/documents/requests/${packetId}`
+      : `/clients/${clientId}/documents?request=${requestId}`;
+  };
   const rows = (files.data?.items ?? []).slice(0, 5);
   return (
     <section className={card} data-testid="panel-documents" aria-label="Documents">
@@ -866,10 +1023,21 @@ function OverviewDocuments({
               key={d.id}
               className="flex items-center justify-between gap-2 border-t border-divider py-2 text-sm first:border-t-0"
             >
-              <span className="min-w-0 truncate text-heading">{d.fileName}</span>
-              <span className="shrink-0 text-xs text-muted">
-                {dayText(d.createdAt.slice(0, 10))}
+              <span className="min-w-0 truncate text-heading">
+                {d.fileName}
+                {d.requestId ? (
+                  <span className="block truncate text-xs text-text">
+                    For request:{' '}
+                    <OriginLink
+                      href={hrefOf(d.requestId)}
+                      className="font-medium text-link hover:underline"
+                    >
+                      {titleOf.get(d.requestId) ?? 'Open the request'}
+                    </OriginLink>
+                  </span>
+                ) : null}
               </span>
+              <span className="shrink-0 text-xs text-muted">{dayOf(d.createdAt)}</span>
             </li>
           ))}
         </ul>
@@ -884,6 +1052,7 @@ function OverviewDocuments({
 }
 
 function OverviewNotes({ id, onAll }: { id: string | undefined; onAll: () => void }) {
+  const dayOf = useFirmDayText();
   const acts = useApiQuery([...PAYROLL_KEY, 'activities', id ?? ''], async () =>
     id ? api.payroll.activities(id, { pageSize: 3 }) : { items: [] },
   );
@@ -912,7 +1081,7 @@ function OverviewNotes({ id, onAll }: { id: string | undefined; onAll: () => voi
           {rows.map((a) => (
             <li key={a.id} className="border-t border-divider py-2 text-sm first:border-t-0">
               <p className="text-xs text-muted">
-                {dayText(a.occurredAt.slice(0, 10))}
+                {dayOf(a.occurredAt)}
                 {a.loggedBy ? ` · ${a.loggedBy.name}` : ''}
               </p>
               <p className="text-heading">{a.summary}</p>
@@ -927,12 +1096,40 @@ function OverviewNotes({ id, onAll }: { id: string | undefined; onAll: () => voi
   );
 }
 
-/** SH7: the provider's connection apart from its sync, from the client's real sync times. */
-function providerState(w: PayrollClientWorkspace) {
-  return describeConnection({
-    provider: w.provider?.label ?? null,
-    status: w.provider ? (w.provider.connected ? 'CONNECTED' : 'NOT_AUTHORIZED') : null,
-    lastSuccessAt: w.lastSyncedAt,
-    lastAttemptAt: w.lastSyncAttemptAt,
-  });
+/**
+ * Payroll Review 3 (F11): the appointment drafts this member saved for this client (Schedule
+ * Appointment from here, then Save as Draft), each reopened in the form. A draft that saved is
+ * listed here, so staff can tell before trying again.
+ */
+function AppointmentDrafts({ clientId }: { clientId: string }) {
+  const drafts = useApiQuery([...PAYROLL_KEY, 'appointment-drafts', clientId], () =>
+    api.scheduling.drafts(),
+  );
+  const mine = (drafts.data ?? []).filter((d) => d.contact?.id === clientId);
+  if (!mine.length) return null;
+  return (
+    <section
+      className={card}
+      aria-label="Appointment drafts"
+      data-testid="payroll-appointment-drafts"
+    >
+      <h2 className="mb-2 font-display text-lg font-bold text-heading">Saved appointment drafts</h2>
+      <p className="mb-2 text-sm text-muted">
+        Nothing is booked or sent until a draft is scheduled.
+      </p>
+      <ul className="flex flex-col gap-1 text-sm">
+        {mine.map((d) => (
+          <li key={d.id} className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-text">Saved {stamp(d.updatedAt)}</span>
+            <Link
+              href={`/calendar/new?draft=${d.id}`}
+              className="font-semibold text-link hover:underline"
+            >
+              Reopen draft
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }

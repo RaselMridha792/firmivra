@@ -17,6 +17,8 @@ import type { SendIntakeFormResult } from '@firmivra/types';
 import { Button, Checkbox, tintTones } from '@firmivra/ui';
 import Link from 'next/link';
 import { type ReactNode, useId } from 'react';
+import { api } from '../../../../../../lib/api';
+import { useApiQuery } from '../../../../../../lib/query';
 import { Panel } from './panel';
 import { reminderSkips, useReminderPlan } from './schedule-modal';
 import {
@@ -75,6 +77,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** The time the mail service took the email, in the member's own time zone. */
+function acceptedTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 /** After Send Form: the delivery result, with the way to the sent form and back to the list. */
 function SentResult({
   result,
@@ -112,6 +119,19 @@ function SentResult({
             Client portal notice:{' '}
             <span className="font-semibold">{delivery.portalNotice ? 'Sent' : 'Not sent'}</span>
           </p>
+        ) : null}
+        {byEmail && sent ? (
+          <>
+            <p data-testid="send-accepted">
+              Accepted by the mail service
+              {delivery.acceptedAt ? ` at ${acceptedTime(delivery.acceptedAt)}` : ''}
+              {delivery.providerRef ? `. Mail service reference: ${delivery.providerRef}` : ''}
+            </p>
+            <p data-testid="send-delivered">
+              Delivered: not confirmed yet. The mail service has not reported delivery, so this is
+              not proof the email reached the inbox.
+            </p>
+          </>
         ) : null}
         {delivery.reason ? <p>{delivery.reason}</p> : null}
         <p>
@@ -191,9 +211,15 @@ export function ReviewPanel({
         </h3>
         <dl data-testid="send-summary">
           <Row label="Form Name">{formName ?? 'Not selected'}</Row>
+          {/* Intake Forms Review 3 (IF-N4): the exact published version and its agreement. */}
+          <FormFacts formId={c.formId} />
           <Row label="Recipient">{c.recipient?.name ?? 'Not selected'}</Row>
           <Row label="Delivery Method">{deliverySummary(c.recipient, c.channel)}</Row>
-          <Row label="Due Date">{c.dueOn ? formatDay(c.dueOn) : 'Not set'}</Row>
+          <Row label="Due Date">
+            {c.dueOn
+              ? `${formatDay(c.dueOn)}${timeZone ? ` (${zoneName(timeZone)})` : ''}`
+              : 'Not set'}
+          </Row>
           <Row label="Expiration">{expirySummary(c.expiry, timeZone)}</Row>
           <Row label="Assigned To">{c.assignee?.name ?? 'Not assigned'}</Row>
           <Row label="Reminders">
@@ -294,6 +320,88 @@ function ReminderSkips({ formId, expiry }: { formId: string; expiry: Expiry }) {
         </span>
       ))}
     </span>
+  );
+}
+
+/** The firm's zone as people read it ("Eastern Time"), else its IANA name. */
+function zoneName(timeZone: string): string {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longGeneric' })
+      .formatToParts(new Date())
+      .find((x) => x.type === 'timeZoneName');
+    return part?.value ?? timeZone;
+  } catch {
+    return timeZone;
+  }
+}
+
+/**
+ * IF-N4: the form's published version, and what the client will sign: "No agreement for this
+ * form", the firm-wide and this service's published agreements with their versions, or none
+ * published (the client then submits without signing).
+ */
+function FormFacts({ formId }: { formId: string | undefined }) {
+  const form = useApiQuery(['intake-forms', 'send', 'form', formId], () =>
+    formId ? api.intakeForms.form(formId) : Promise.resolve(null),
+  );
+  const agreements = useApiQuery(['intake-forms', 'send', 'agreements'], () =>
+    api.agreements.list(),
+  );
+  const settings = useApiQuery(['intake-forms', 'send', 'settings'], () =>
+    api.intakeForms.settings(),
+  );
+  if (!formId) return null;
+  // As the API decides it (portalSignatureRequired): the firm's Require Signature setting wins.
+  const firmRequires = settings.data?.general.requireSignature ?? true;
+  const f = form.data;
+  const serviceId = f?.service?.id ?? null;
+  const signed = (agreements.data?.items ?? []).filter(
+    (a) =>
+      !a.archivedAt &&
+      a.current &&
+      (a.scope === 'ALL_INTAKES' || (serviceId !== null && a.service?.id === serviceId)),
+  );
+  const firmWide = signed.some((a) => a.scope === 'ALL_INTAKES');
+  const listed = signed
+    .map((a) => `${a.current!.title} (version ${a.current!.version})`)
+    .join('; ');
+  // Appointments Review 4 (R10): the service's agreement is turned off, so nothing is signed.
+  const serviceOff = (agreements.data?.services ?? []).some(
+    (s) => s.id === serviceId && s.agreementOff,
+  );
+  // Intake Forms Review 3 / Appointments R10: staff are warned when signing is required but no
+  // agreement is published (the client could not submit).
+  const blocked = !!f && !serviceOff && firmRequires && !firmWide;
+  const agreementText =
+    !f || !settings.data
+      ? 'Loading…'
+      : serviceOff
+        ? 'Signing is off for this service: the client submits without signing'
+        : blocked
+          ? 'None published, and the firm requires a signature: the client cannot submit until an agreement is published (Settings › Agreements) or Require Signature is turned off.'
+          : firmWide && (firmRequires || !f.settings.noAgreement)
+            ? listed
+            : f.settings.noAgreement
+              ? 'No agreement for this form'
+              : 'None published: the client submits without signing';
+  return (
+    <>
+      <Row label="Form Version">
+        {!f
+          ? 'Loading…'
+          : f.publishedAt
+            ? `Version ${f.version}`
+            : `Version ${f.version} (not published)`}
+      </Row>
+      <Row label="Agreement">
+        <span
+          data-testid="send-summary-agreement"
+          className={blocked ? 'font-medium text-danger' : undefined}
+        >
+          {agreementText}
+        </span>
+      </Row>
+    </>
   );
 }
 

@@ -1,13 +1,17 @@
 // The payroll module's logic (R39 Payroll API): run figures from lines, the firm's run checks,
 // overview periods and percentages, sync status, CSV cells and the database rule mapping.
 import { describe, expect, it } from 'vitest';
+import type { TxClient } from '@firmivra/db';
 import {
+  autoSyncOn,
+  autoSyncScheduled,
   changePercent,
   checkLines,
   csvCell,
   csvRow,
   dollars,
   figuresFrom,
+  firmDay,
   linePay,
   mapPayrollDbError,
   payrollDbRule,
@@ -18,6 +22,7 @@ import {
   syncStatusOf,
   type CheckLine,
   type LineAmounts,
+  type PayrollConnection,
 } from '../../src/payroll/payroll.shared.js';
 
 const line = (over: Partial<LineAmounts> = {}): LineAmounts => ({
@@ -210,6 +215,59 @@ describe('periodRange', () => {
   });
 });
 
+// Payroll Review 3 F06: today and the overview's period are the firm's calendar day, so the first
+// and last day of a period hold near midnight, whatever the UTC day is.
+describe("F06: the firm's day", () => {
+  /** A transaction that only answers the firm's time zone, as business settings hold it. */
+  const zoned = (timezone: string | null) =>
+    ({
+      businessSettings: {
+        findUnique: () => Promise.resolve(timezone === null ? null : { timezone }),
+      },
+    }) as unknown as TxClient;
+  const firm = '00000000-0000-4000-8000-000000000001';
+
+  it('is the day in the firm time zone, on both sides of its midnight', async () => {
+    const ny = zoned('America/New_York');
+    // Jan 31 at 11:59 PM in New York is already Feb 1 in UTC.
+    expect(await firmDay(ny, firm, new Date('2027-02-01T04:59:00Z'))).toEqual(
+      new Date('2027-01-31T00:00:00Z'),
+    );
+    expect(await firmDay(ny, firm, new Date('2027-02-01T05:00:00Z'))).toEqual(
+      new Date('2027-02-01T00:00:00Z'),
+    );
+    // Jan 1 at 12:00 AM in New York; one minute earlier it is still Dec 31.
+    expect(await firmDay(ny, firm, new Date('2027-01-01T05:00:00Z'))).toEqual(
+      new Date('2027-01-01T00:00:00Z'),
+    );
+    expect(await firmDay(ny, firm, new Date('2027-01-01T04:59:00Z'))).toEqual(
+      new Date('2026-12-31T00:00:00Z'),
+    );
+    // A firm east of UTC is a day ahead late in the UTC evening.
+    expect(
+      await firmDay(zoned('Pacific/Auckland'), firm, new Date('2026-12-31T11:30:00Z')),
+    ).toEqual(new Date('2027-01-01T00:00:00Z'));
+  });
+
+  it("uses the firm's default zone when it has no settings row", async () => {
+    expect(await firmDay(zoned(null), firm, new Date('2027-02-01T04:59:00Z'))).toEqual(
+      new Date('2027-01-31T00:00:00Z'),
+    );
+  });
+
+  it("keeps This Month on the firm's month at the last minute of it", async () => {
+    const today = await firmDay(zoned('America/New_York'), firm, new Date('2027-02-01T04:59:00Z'));
+    expect(periodRange('THIS_MONTH', today)).toMatchObject({
+      from: '2027-01-01',
+      to: '2027-01-31',
+    });
+    expect(periodRange('LAST_MONTH', today)).toMatchObject({
+      from: '2026-12-01',
+      to: '2026-12-31',
+    });
+  });
+});
+
 describe('percentages', () => {
   it('changePercent is null when there is nothing to compare, else one decimal', () => {
     expect(changePercent(10, null)).toBeNull();
@@ -226,17 +284,80 @@ describe('percentages', () => {
 
 describe('providers and sync status', () => {
   const now = new Date('2026-10-17T12:00:00Z');
+  /** A client's Integrations connection as payroll reads it. */
+  const conn = (
+    status: PayrollConnection['status'],
+    provider: string,
+    syncMode: PayrollConnection['syncMode'] = 'MANUAL',
+    nextSyncAt: Date | null = null,
+  ): PayrollConnection => ({
+    id: '00000000-0000-4000-8000-0000000000c1',
+    status,
+    provider,
+    syncMode,
+    nextSyncAt,
+  });
   it('names known providers and falls back to the key', () => {
     expect(providerLabel('gusto')).toBe('Gusto');
     expect(providerLabel('some_new_one')).toBe('some_new_one');
     expect(providerLabel(null)).toBe('Not connected');
-    expect(providerRef(null, null)).toBeNull();
-    expect(providerRef('adp', { status: 'CONNECTED' })).toEqual({
+    const none = () => false;
+    expect(providerRef(null, null, none)).toBeNull();
+    expect(providerRef('adp', conn('CONNECTED', 'adp'), none)).toEqual({
       key: 'adp',
       label: 'ADP',
       connected: true,
+      syncable: false,
+      connectionId: '00000000-0000-4000-8000-0000000000c1',
+      autoSync: false,
+      autoSyncScheduled: false,
     });
-    expect(providerRef('adp', { status: 'EXPIRED' })?.connected).toBe(false);
+    expect(providerRef('adp', conn('NEEDS_ATTENTION', 'adp'), none)?.connected).toBe(false);
+  });
+
+  // Payroll Review 3 Flow-N7: connected is not syncable without a connector that syncs.
+  it('is syncable only when live and a connector syncs the provider', () => {
+    const adp = (provider: string) => provider === 'adp';
+    expect(providerRef('adp', conn('CONNECTED', 'adp'), adp)?.syncable).toBe(true);
+    expect(providerRef('adp', conn('SYNCING', 'adp'), adp)?.syncable).toBe(true);
+    expect(providerRef('adp', conn('PAUSED', 'adp'), adp)?.syncable).toBe(false);
+    expect(providerRef('gusto', conn('CONNECTED', 'gusto'), adp)?.syncable).toBe(false);
+    expect(providerRef('gusto', null, adp)?.syncable).toBe(false);
+  });
+
+  // Flow-N7: "Auto-sync Completed Payrolls" is the live connection's sync mode; off is manual.
+  it('auto-syncs only a live connection set to AUTO, and names only a live one', () => {
+    const none = () => false;
+    expect(autoSyncOn(conn('CONNECTED', 'gusto', 'AUTO'))).toBe(true);
+    expect(autoSyncOn(conn('SYNCING', 'gusto', 'AUTO'))).toBe(true);
+    expect(autoSyncOn(conn('CONNECTED', 'gusto', 'MANUAL'))).toBe(false);
+    expect(autoSyncOn(conn('PAUSED', 'gusto', 'AUTO'))).toBe(false);
+    expect(autoSyncOn(null)).toBe(false);
+    expect(providerRef('gusto', conn('CONNECTED', 'gusto', 'AUTO'), none)).toMatchObject({
+      autoSync: true,
+      connectionId: '00000000-0000-4000-8000-0000000000c1',
+    });
+    expect(providerRef('gusto', conn('DISCONNECTED', 'gusto', 'AUTO'), none)).toMatchObject({
+      autoSync: false,
+      connectionId: null,
+    });
+    expect(providerRef('gusto', null, none)).toMatchObject({ autoSync: false, connectionId: null });
+  });
+
+  it('is scheduled only when on, syncable and a next sync is set', () => {
+    const adp = (provider: string) => provider === 'adp';
+    const next = new Date('2027-01-05T10:00:00Z');
+    expect(autoSyncScheduled(conn('CONNECTED', 'adp', 'AUTO', next), adp)).toBe(true);
+    expect(providerRef('adp', conn('CONNECTED', 'adp', 'AUTO', next), adp)).toMatchObject({
+      autoSync: true,
+      autoSyncScheduled: true,
+    });
+    // Before the first sync there is no next one; no connector, off, paused or none: never.
+    expect(autoSyncScheduled(conn('CONNECTED', 'adp', 'AUTO'), adp)).toBe(false);
+    expect(autoSyncScheduled(conn('CONNECTED', 'gusto', 'AUTO', next), adp)).toBe(false);
+    expect(autoSyncScheduled(conn('CONNECTED', 'adp', 'MANUAL', next), adp)).toBe(false);
+    expect(autoSyncScheduled(conn('PAUSED', 'adp', 'AUTO', next), adp)).toBe(false);
+    expect(autoSyncScheduled(null, adp)).toBe(false);
   });
 
   it("is never synced without a connection, stale after the firm's hours", () => {

@@ -21,6 +21,7 @@ import {
   iso,
   mask,
   permsOf,
+  readCriteria,
   summarize,
   validateCriteria,
   whereFor,
@@ -52,9 +53,20 @@ export interface SegCtx {
 const notFound = () =>
   new NotFoundException({ code: 'NOT_FOUND', message: 'This segment was not found' });
 
-const asCriteria = (json: unknown): Criteria => {
-  const c = (json ?? {}) as Partial<Criteria>;
-  return { logic: c.logic ?? 'AND', conditions: c.conditions ?? [], groups: c.groups ?? [] };
+/**
+ * R03: a rule that cannot be read matches nobody, never everyone: its members, count and the
+ * people a campaign takes from it are empty until its rules are set again.
+ */
+const NOBODY = { id: { in: [] as string[] } };
+
+/** R03: a dynamic segment's summary from its rule as read now, else the one it was saved with. */
+const summaryOf = (s: {
+  criteria: unknown;
+  audience: SegmentAudience;
+  criteriaSummary: string | null;
+}): string | null => {
+  const read = readCriteria(s.criteria, s.audience);
+  return read ? summarize(read) : s.criteriaSummary;
 };
 
 /** Segments, static lists and consent: who a campaign can reach, and who must be left out. */
@@ -130,7 +142,11 @@ export class CommunicationSegmentsService {
         leadIds: l.map((m) => m.leadId as string),
       };
     }
-    const { clientWhere, leadWhere } = await this.matches(ctx, s.audience, asCriteria(s.criteria));
+    const { clientWhere, leadWhere } = await this.matches(
+      ctx,
+      s.audience,
+      readCriteria(s.criteria, s.audience),
+    );
     const [c, l] = await Promise.all([
       s.audience === 'LEADS'
         ? []
@@ -159,12 +175,12 @@ export class CommunicationSegmentsService {
   }
 
   /** The people the criteria match now, within the caller's reach. */
-  private async matches(ctx: SegCtx, audience: SegmentAudience, criteria: Criteria) {
+  private async matches(ctx: SegCtx, audience: SegmentAudience, criteria: Criteria | null) {
     const clientWhere: Prisma.ClientWhereInput = {
-      AND: [this.clientReach(ctx), whereFor(criteria, 'client', audience)],
+      AND: [this.clientReach(ctx), criteria ? whereFor(criteria, 'client', audience) : NOBODY],
     };
     const leadWhere: Prisma.LeadWhereInput = {
-      AND: [this.leadReach(ctx), whereFor(criteria, 'lead', audience)],
+      AND: [this.leadReach(ctx), criteria ? whereFor(criteria, 'lead', audience) : NOBODY],
     };
     return { clientWhere, leadWhere };
   }
@@ -185,7 +201,7 @@ export class CommunicationSegmentsService {
       ]);
       return c + l;
     }
-    const criteria = asCriteria(row.criteria);
+    const criteria = readCriteria(row.criteria, row.audience);
     const { clientWhere, leadWhere } = await this.matches(ctx, row.audience, criteria);
     const [c, l] = await Promise.all([
       row.audience === 'LEADS' ? 0 : ctx.tx.client.count({ where: clientWhere }),
@@ -228,7 +244,10 @@ export class CommunicationSegmentsService {
       description: s.description,
       type: s.type,
       audience: s.audience,
-      criteriaSummary: s.type === 'DYNAMIC' ? (s.criteriaSummary ?? null) : null,
+      // R03: the summary of the rule as it is read now; a rule that cannot be read keeps the
+      // summary it was saved with and says so.
+      criteriaSummary: s.type === 'DYNAMIC' ? summaryOf(s) : null,
+      criteriaUnreadable: s.type === 'DYNAMIC' && readCriteria(s.criteria, s.audience) === null,
       memberCount: counts[i] as number,
       lastRefreshedAt: iso(s.lastRefreshedAt),
       usedBy: used.get(s.id) ?? 0,
@@ -242,7 +261,14 @@ export class CommunicationSegmentsService {
     const [row] = await this.rows(ctx, [s]);
     return {
       ...(row as NonNullable<typeof row>),
-      criteria: s.type === 'DYNAMIC' ? (asCriteria(s.criteria) as SegmentDetail['criteria']) : null,
+      criteria:
+        s.type === 'DYNAMIC'
+          ? ((readCriteria(s.criteria, s.audience) ?? {
+              logic: 'AND',
+              conditions: [],
+              groups: [],
+            }) as SegmentDetail['criteria'])
+          : null,
       etag: s.updatedAt.toISOString(),
     };
   }
@@ -463,7 +489,7 @@ export class CommunicationSegmentsService {
         const { clientWhere, leadWhere } = await this.matches(
           ctx,
           s.audience,
-          asCriteria(s.criteria),
+          readCriteria(s.criteria, s.audience),
         );
         const [cs, ls] = await Promise.all([
           s.audience === 'LEADS'
@@ -665,10 +691,29 @@ export class CommunicationSegmentsService {
         });
         if (held) throw comErrors.invalid('audience', 'The list holds people of the other kind');
       }
+      // R03: a rule that cannot be read is never saved as "everyone": its audience changes only
+      // with new rules.
+      const stored = s.type === 'DYNAMIC' ? readCriteria(s.criteria, s.audience) : null;
+      if (
+        s.type === 'DYNAMIC' &&
+        stored === null &&
+        body.criteria === undefined &&
+        body.audience !== undefined &&
+        body.audience !== s.audience
+      )
+        throw comErrors.criteriaUnreadable();
+      // Nor does an empty rule replace it: `{ logic: 'OR' }` with no conditions and no groups would
+      // save the segment as everyone in the audience.
+      if (
+        s.type === 'DYNAMIC' &&
+        stored === null &&
+        body.criteria !== undefined &&
+        body.criteria.conditions.length === 0 &&
+        body.criteria.groups.length === 0
+      )
+        throw comErrors.criteriaUnreadable();
       const criteria =
-        s.type === 'DYNAMIC'
-          ? ((body.criteria as Criteria | undefined) ?? asCriteria(s.criteria))
-          : null;
+        s.type === 'DYNAMIC' ? ((body.criteria as Criteria | undefined) ?? stored) : null;
       if (criteria) validateCriteria(criteria, audience);
       const changed = Object.keys(body).filter((k) => k !== 'etag');
       // CM-F13: Last Refreshed moves only when who belongs is evaluated again (its rules or its

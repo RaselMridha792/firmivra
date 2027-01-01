@@ -89,6 +89,41 @@ describe('billing helpers', () => {
     expect(templates.ESTIMATE.name).toBe('Estimate');
   });
 
+  it('SA-BIL-R2: normalizes double-brace and legacy tokens to unified single-brace placeholders', () => {
+    const legacy = {
+      INVOICE: {
+        name: 'Invoice',
+        subject: 'Invoice {{number}} from Firmivra',
+        body: 'Hello {{contact}},\n\nYour invoice {{number}} for {{amount}} is due on {{dueDate}}.\n\nThank you,\nFirmivra',
+      },
+      ESTIMATE: {
+        name: 'Estimate',
+        subject: 'Estimate {{number}} from Firmivra',
+        body: 'Hello {{contact}},\n\nHere is estimate {{number}} for {{amount}}, valid until {{expirationDate}}.\n\nFirmivra',
+      },
+    };
+    const normalized = templatesOf(legacy);
+    expect(normalized.INVOICE.subject).toBe('Invoice {invoice_number} from Firmivra');
+    expect(normalized.INVOICE.body).toContain('{client_name}');
+    expect(normalized.INVOICE.body).toContain('{invoice_number}');
+    expect(normalized.INVOICE.body).toContain('{amount}');
+    expect(normalized.INVOICE.body).toContain('{due_date}');
+    expect(normalized.INVOICE.body).not.toContain('{{');
+    expect(normalized.ESTIMATE.body).toContain('{expirationDate}');
+
+    // All 6 template families are verified to use clean single braces without stray {{
+    for (const key of [
+      'INVOICE',
+      'ESTIMATE',
+      'RECEIPT',
+      'CREDIT_NOTE',
+      'PAYMENT_REMINDER',
+      'REFUND_CONFIRMATION',
+    ] as const) {
+      expect(normalized[key].body).not.toMatch(/\{\{/);
+    }
+  });
+
   it('keeps list paging, sorting, search and trends in one place', () => {
     expect(pageOf([1, 2, 3, 4, 5], 2, 2)).toEqual({
       items: [3, 4],

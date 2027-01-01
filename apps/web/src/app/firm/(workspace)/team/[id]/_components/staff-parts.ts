@@ -15,9 +15,10 @@ export const STATUS_LOOKS: Record<
 /** Owner and Admin change a member; everyone else with the page reads it. */
 export const canManage = (role: MembershipRole | undefined) => role === 'OWNER' || role === 'ADMIN';
 
-/** "Sep 28, 2026 8:14 AM". */
-export const dateTime = (iso: string) =>
+/** "Sep 28, 2026 8:14 AM", in the firm's time zone when given (SM38). */
+export const dateTime = (iso: string, timeZone?: string) =>
   new Date(iso).toLocaleString('en-US', {
+    timeZone,
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -43,3 +44,19 @@ export const MEMBER_ERRORS: Record<string, string> = {
   NOT_LOCKED: 'This account is not locked.',
   FORBIDDEN: 'Only an Owner or an Admin can change staff accounts.',
 };
+
+/**
+ * Staff Review 3 R05: someone added without a job title or a department (an import's update, an
+ * invitation) can still be edited. Edit Staff asks for the two only when a save changes them, as
+ * the API checks only the fields it is sent; every other field is checked as before.
+ */
+export const ASKED_WHEN_CHANGED = ['jobTitle', 'departmentIds'] as const;
+
+/** The `fields` whose value this save leaves as it was. */
+export function sameAsBefore<T extends object>(
+  next: T,
+  before: T,
+  fields: readonly (keyof T & string)[],
+): Set<string> {
+  return new Set(fields.filter((k) => JSON.stringify(next[k]) === JSON.stringify(before[k])));
+}

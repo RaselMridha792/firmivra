@@ -1,5 +1,6 @@
 import {
   ApiRequestError,
+  asksTaxYear,
   checkIntakeAnswers,
   type IntakeAnswers,
   type IntakeAnswerValue,
@@ -9,14 +10,18 @@ import {
   type IntakeScalarField,
   type IntakeStep,
   type IntakeUpload,
-  intakeConditionHolds,
+  intakeFields,
   intakeFileSizeProblem,
+  intakeRowConditionHolds,
+  intakeRowsFrom,
   INTAKE_MAX_FILE_SIZE_MB,
   intakeStepFields,
   intakeUploadCounts,
   type MaskedNumber,
   type ScanStatus,
   shownIntakeKeys,
+  shownIntakeOptions,
+  UNCHOSEN_TAX_YEAR,
 } from '@firmivra/types';
 
 // What the screen holds for each answer while the person types, and the conversion to and from
@@ -135,8 +140,59 @@ function scalarToAnswer(f: IntakeScalarField, v: ScreenValue | undefined): unkno
   return null;
 }
 
-/** One field's answer as the API takes it (`null` is "no answer"). */
-export function toAnswer(f: IntakeField, v: ScreenValue | undefined): unknown {
+/**
+ * Intake guide A QT-02.4: a choice's answer without the options the form's earlier answers hide
+ * ("Yes, to a state" once no state agency is chosen on Step 1). Other fields are kept as they are.
+ */
+export function withoutHiddenOptions(
+  f: IntakeField,
+  v: ScreenValue | undefined,
+  earlier: Readonly<Record<string, unknown>>,
+): ScreenValue | undefined {
+  if (f.type !== 'radio' && f.type !== 'select' && f.type !== 'checkboxes') return v;
+  if (!f.options.some((o) => o.showIf)) return v;
+  const offered = new Set(shownIntakeOptions(f.options, earlier).map((o) => o.value));
+  if (Array.isArray(v))
+    return (v as unknown[]).filter((c): c is string => offered.has(c as string));
+  return typeof v === 'string' && v !== '' && !offered.has(v) ? '' : v;
+}
+
+/**
+ * QT-02.4: a `rowsFrom` group's screen rows for the form's earlier answers, one per state chosen
+ * there, in that order (a new state gets an empty row with its state filled in).
+ */
+export function rowsForStates(
+  f: Extract<IntakeField, { type: 'group' }>,
+  rows: readonly ScreenRow[],
+  earlier: Readonly<Record<string, unknown>>,
+): ScreenRow[] {
+  const key = f.rowsFrom?.key;
+  if (!key) return [...rows];
+  return intakeRowsFrom(f, rows, earlier, (state) => ({ ...emptyRow(f.fields), [key]: state }));
+}
+
+/**
+ * The screen values a group row's condition reads from the rest of the form: the shown fields'
+ * when `shown` is known (a condition reading a hidden field does not hold), otherwise all of them.
+ */
+export function earlierValues(
+  values: ScreenValues,
+  shown?: ReadonlySet<string>,
+): Record<string, unknown> {
+  return shown
+    ? Object.fromEntries(Object.entries(values).filter(([key]) => shown.has(key)))
+    : values;
+}
+
+/**
+ * One field's answer as the API takes it (`null` is "no answer"). `earlier` is what a group row's
+ * condition reads from the rest of the form (`earlierValues`).
+ */
+export function toAnswer(
+  f: IntakeField,
+  v: ScreenValue | undefined,
+  earlier: Readonly<Record<string, unknown>> = {},
+): unknown {
   switch (f.type) {
     case 'info':
       return undefined;
@@ -160,12 +216,15 @@ export function toAnswer(f: IntakeField, v: ScreenValue | undefined): unknown {
       return Object.keys(out).length ? out : null;
     }
     case 'group': {
-      const rows = Array.isArray(v) ? (v as ScreenRow[]) : [];
+      const typed = Array.isArray(v) ? (v as ScreenRow[]) : [];
+      // QT-02.4: rows follow the states chosen earlier; a dropped state's row is not sent.
+      const rows = f.rowsFrom ? rowsForStates(f, typed, earlier) : typed;
       const out = rows.map((row) => {
         const answer: Record<string, unknown> = { id: row.id };
         for (const sub of f.fields) {
-          // A row's field its own answers hide is not sent (a leftover would fail the save).
-          if (!intakeConditionHolds(sub.showIf, row)) continue;
+          // A row's field its own (or the form's earlier) answers hide is not sent (a leftover
+          // would fail the save).
+          if (!intakeRowConditionHolds(f, sub, row, earlier)) continue;
           const value = scalarToAnswer(sub, row[sub.key]);
           if (value !== null) answer[sub.key] = value;
         }
@@ -174,7 +233,7 @@ export function toAnswer(f: IntakeField, v: ScreenValue | undefined): unknown {
       return out.length ? out : null;
     }
     default:
-      return scalarToAnswer(f, v);
+      return scalarToAnswer(f, withoutHiddenOptions(f, v, earlier));
   }
 }
 
@@ -188,12 +247,13 @@ export function stepAnswers(
   shown?: ReadonlySet<string>,
 ): IntakeAnswers {
   const out: Record<string, unknown> = {};
+  const earlier = earlierValues(values, shown);
   for (const f of intakeStepFields(step)) {
     if (shown && !shown.has(f.key)) {
       if (f.type !== 'info') out[f.key] = null;
       continue;
     }
-    const v = toAnswer(f, values[f.key]);
+    const v = toAnswer(f, values[f.key], earlier);
     if (v !== undefined) out[f.key] = v;
   }
   return out as IntakeAnswers;
@@ -210,22 +270,108 @@ export function clearHidden(
   values: ScreenValues,
 ): ScreenValues {
   const shown = shownIntakeKeys(definition, allAnswers(definition, values)).fields;
+  const earlier = earlierValues(values, shown);
   const out: ScreenValues = { ...values };
   for (const f of intakeStepFields(step)) {
     if (!shown.has(f.key)) {
       out[f.key] = toScreen(f, undefined);
     } else if (f.type === 'group' && Array.isArray(values[f.key])) {
-      out[f.key] = (values[f.key] as ScreenRow[]).map((row) => {
+      const rows = values[f.key] as ScreenRow[];
+      out[f.key] = (f.rowsFrom ? rowsForStates(f, rows, earlier) : rows).map((row) => {
         const next: ScreenRow = { ...row };
         for (const sub of f.fields) {
-          if (!intakeConditionHolds(sub.showIf, row)) next[sub.key] = emptyScalar(sub);
+          if (!intakeRowConditionHolds(f, sub, row, earlier)) next[sub.key] = emptyScalar(sub);
         }
         return next;
       });
+    } else {
+      const kept = withoutHiddenOptions(f, values[f.key], earlier);
+      if (kept !== undefined) out[f.key] = kept;
     }
   }
   return out;
 }
+
+/**
+ * The screen values with each group row's fields that the form's answers hide emptied: what the
+ * review lists (submit drops them too). A row field can hang on an earlier step's answer (QT-02.2),
+ * so a change there leaves values the row's own step has not cleared yet.
+ */
+export function shownRowValues(
+  definition: IntakeFormDefinition,
+  values: ScreenValues,
+  shown: ReadonlySet<string>,
+): ScreenValues {
+  const earlier = earlierValues(values, shown);
+  const out: ScreenValues = { ...values };
+  for (const f of intakeFields(definition)) {
+    if (f.type !== 'group') {
+      // QT-02.4: an option the earlier answers hide is not listed (submit refuses it).
+      const kept = withoutHiddenOptions(f, values[f.key], earlier);
+      if (kept !== undefined) out[f.key] = kept;
+      continue;
+    }
+    if (!Array.isArray(values[f.key])) continue;
+    const rows = values[f.key] as ScreenRow[];
+    out[f.key] = (f.rowsFrom ? rowsForStates(f, rows, earlier) : rows).map((row) => {
+      const next: ScreenRow = { ...row };
+      for (const sub of f.fields) {
+        if (!intakeRowConditionHolds(f, sub, row, earlier)) next[sub.key] = emptyScalar(sub);
+      }
+      return next;
+    });
+  }
+  return out;
+}
+
+/** The key of the review step the screen adds to a form that has none (never sent to the API). */
+export const ADDED_REVIEW_KEY = 'reviewAndSubmitScreen';
+
+/**
+ * Client Portal Review 3 R03: a form made in the form builder has no review step (each of its
+ * steps is `review: false`), so Continue on its last step saved and then had nowhere to go: no
+ * review, no agreement, no Submit Intake Form. Such a form gets a "Review and Submit" step of the
+ * screen's own at the end. It has no fields, is never saved as a step, and the submit sends no
+ * answers for it (the last real step was saved by its Continue).
+ */
+export function withReviewStep(definition: IntakeFormDefinition): IntakeFormDefinition {
+  const last = definition?.steps?.at(-1);
+  if (!last || last.review) return definition;
+  const review: IntakeStep = {
+    key: ADDED_REVIEW_KEY,
+    title: 'Review and Submit',
+    review: true,
+    sections: [],
+  };
+  return { ...definition, steps: [...definition.steps, review] };
+}
+
+/**
+ * Intake guide A SH-04.2: the last step's name in the progress steps, the step line and its heading
+ * is one title. When the service's agreement is off nothing is signed, so a step named "Review &
+ * Sign Agreement" reads "Review & Submit" in all of them, and its subtitle doesn't mention signing.
+ */
+export function withoutSigning(definition: IntakeFormDefinition): IntakeFormDefinition {
+  const signs = /\bsign(ing)?\b/i;
+  return {
+    ...definition,
+    steps: definition.steps.map((s) =>
+      s.review
+        ? {
+            ...s,
+            title: signs.test(s.title) ? 'Review & Submit' : s.title,
+            ...(s.subtitle && signs.test(s.subtitle)
+              ? { subtitle: 'Please review your information before you submit.' }
+              : {}),
+          }
+        : s,
+    ),
+  };
+}
+
+/** The review step the screen added (no fields, nothing to save). */
+export const isAddedReview = (step: Pick<IntakeStep, 'key'> | undefined) =>
+  step?.key === ADDED_REVIEW_KEY;
 
 /** Every answer of the form, for the condition checks and the submit check. */
 export function allAnswers(definition: IntakeFormDefinition, values: ScreenValues) {
@@ -256,6 +402,24 @@ export function stepIssues(
     today: localToday(),
   });
   return issues.filter((issue) => issue.step === step.key);
+}
+
+/**
+ * Where a form left earlier opens again: the first step not saved yet, or saved with something
+ * still missing (Back and Save and Continue Later save a step as it is). The last one when every
+ * step is done.
+ */
+export function resumeStep(
+  definition: IntakeFormDefinition,
+  steps: readonly IntakeStep[],
+  savedSteps: readonly string[],
+  values: ScreenValues,
+  uploads: readonly IntakeUpload[],
+): string {
+  const open = steps.find(
+    (s) => !savedSteps.includes(s.key) || stepIssues(definition, s, values, uploads).length > 0,
+  );
+  return (open ?? steps.at(-1))?.key ?? '';
 }
 
 /** The problems a save of this step would find (formats and limits; nothing is required). */
@@ -302,3 +466,25 @@ export function checkFirmFileSize(file: { size: number }, maxFileSizeMb: number)
     ]);
   }
 }
+
+/**
+ * Intake Review 3 AT and QT: the tax year the person chose on the form, once it is a whole year,
+ * so "{taxYear}" says their year on every later step (`shownTaxYear` for before that).
+ */
+export function answeredTaxYear(values: ScreenValues): number | undefined {
+  const raw = values['taxYear'];
+  const year = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  return Number.isInteger(year) && year >= 1900 && year <= 2100 ? year : undefined;
+}
+
+/**
+ * What "{taxYear}" says on the open form. Intake guide A AT-06.3: a form that asks the tax year says
+ * "the tax year" until the person gives one, never a year they did not choose; a form that does not
+ * ask it says the firm's year for the service.
+ */
+export const shownTaxYear = (
+  definition: IntakeFormDefinition,
+  values: ScreenValues,
+  firmYear: number,
+): number | string =>
+  answeredTaxYear(values) ?? (asksTaxYear(definition) ? UNCHOSEN_TAX_YEAR : firmYear);

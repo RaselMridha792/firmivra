@@ -134,6 +134,7 @@ const occurrences = (id: string, q = '') =>
 /** A job run as of noon UTC that day: the same calendar date in any US time zone. */
 const runJob = (date: string, businessIds = [firms.a]) =>
   job.run({ now: new Date(`${date}T16:00:00Z`), businessIds });
+const runJobAt = (instant: string) => job.run({ now: new Date(instant), businessIds: [firms.a] });
 const tasksOf = (seriesId: string) =>
   inFirm('a', async (tx) => {
     const occ = await tx.taskOccurrence.findMany({
@@ -720,6 +721,27 @@ describe('recurring series: preview and create', () => {
 });
 
 describe('the generation job', () => {
+  it('uses the firm date at 23:59 and 00:01 in America/New_York, exactly once', async () => {
+    const s = await mkSeries({
+      title: mark('Midnight boundary'),
+      recurrence: { unit: 'DAY', startOn: '2030-01-15' },
+    });
+
+    // Jan 15 23:59 EST and Jan 16 00:01 EST. Repeated runs are idempotent.
+    await runJobAt('2030-01-16T04:59:00.000Z');
+    await runJobAt('2030-01-16T04:59:00.000Z');
+    expect((await tasksOf(s.id)).map((task) => task.dueOn?.toISOString().slice(0, 10))).toEqual([
+      '2030-01-15',
+    ]);
+
+    await runJobAt('2030-01-16T05:01:00.000Z');
+    await runJobAt('2030-01-16T05:01:00.000Z');
+    expect((await tasksOf(s.id)).map((task) => task.dueOn?.toISOString().slice(0, 10))).toEqual([
+      '2030-01-15',
+      '2030-01-16',
+    ]);
+  });
+
   it('makes one task per due occurrence, a snapshot, and never twice', async () => {
     const s = await mkSeries({
       title: mark('Daily'),
@@ -784,6 +806,24 @@ describe('the generation job', () => {
     expect(audit).toHaveLength(3);
     expect(audit[0]?.actorUserId).toBeNull();
     expect(JSON.stringify(audit.map((a) => a.metadata))).not.toContain('Snapshot details');
+  });
+
+  it('Next Occurrences leaves out a date already made (Bookkeeping Review 2, N05)', async () => {
+    const day = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const s = await mkSeries({
+      title: mark('Daily upcoming'),
+      recurrence: { unit: 'DAY', startOn: day(-2) },
+    });
+    // A run as of today makes today's task; the series' preview then starts after it.
+    await runJob(day(0));
+    const made = await occurrences(s.id, '&state=GENERATED');
+    expect(made.items.length).toBeGreaterThan(0);
+    const detail = series(await call('get', `/task-series/${s.id}`, people.ownerA));
+    const madeDates = new Set(made.items.map((o) => o.scheduledOn));
+    expect(detail.upcoming.length).toBeGreaterThan(0);
+    expect(detail.upcoming.some((u) => madeDates.has(u.scheduledOn))).toBe(false);
+    expect(detail.upcoming).toHaveLength(6);
   });
 
   it('is the same however the occurrence is reached: two at once make one task', async () => {
@@ -910,6 +950,39 @@ describe('the generation job', () => {
     expect(done.endedAt).not.toBeNull();
     expect((await occurrences(s.id)).total).toBe(2);
   });
+
+  it('Tasks Review 3 R04: Completed lists the made tasks staff finished, apart from Made', async () => {
+    const s = await mkSeries({
+      title: mark('Completed filter'),
+      recurrence: { unit: 'DAY', startOn: '2030-04-01' },
+    });
+    // One run a day: each makes that day's task.
+    for (const day of ['2030-04-01', '2030-04-02', '2030-04-03']) await runJob(day);
+    const made = await occurrences(s.id, '&state=GENERATED');
+    expect(made.total).toBe(3);
+    const finished = made.items[0]!;
+    ok(await call('post', `/tasks/${finished.taskId}/complete`, people.ownerA));
+
+    const completed = await occurrences(s.id, '&completed=true');
+    expect(completed.items.map((o) => [o.taskId, o.state, o.task?.status])).toEqual([
+      [finished.taskId, 'GENERATED', 'DONE'],
+    ]);
+    // Made stays every made one; Completed's opposite is the made ones still open.
+    expect((await occurrences(s.id, '&state=GENERATED')).total).toBe(3);
+    const open = await occurrences(s.id, '&completed=false');
+    expect(open.total).toBe(2);
+    expect(open.items.every((o) => o.state === 'GENERATED' && o.task?.status === 'OPEN')).toBe(
+      true,
+    );
+    // Upcoming, Skipped and Failed stay as they were; with Completed, Upcoming lists none.
+    expect((await occurrences(s.id, '&state=SCHEDULED')).total).toBeGreaterThan(0);
+    expect((await occurrences(s.id, '&state=SCHEDULED&completed=true')).total).toBe(0);
+    expectError(
+      await call('get', `/task-series/${s.id}/occurrences?completed=maybe`, people.ownerA),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
 });
 
 describe('a failed occurrence (Tasks Review Two T-D15)', () => {
@@ -1019,6 +1092,45 @@ describe('editing and controlling a series', () => {
       403,
       'FORBIDDEN',
     );
+  });
+
+  it('editing This occurrence changes only that task, not its series or other tasks', async () => {
+    const s = await mkSeries({
+      title: mark('Occurrence only'),
+      recurrence: { unit: 'DAY', startOn: '2030-12-01' },
+    });
+    for (const date of ['2030-12-01', '2030-12-02', '2030-12-03']) await runJob(date);
+    const before = await tasksOf(s.id);
+    expect(before).toHaveLength(3);
+
+    const target = before[1]!;
+    const detail = TaskDetail.parse(ok(await call('get', `/tasks/${target.id}`, people.ownerA)));
+    const changedTitle = mark('This occurrence only');
+    const changed = TaskDetail.parse(
+      ok(
+        await call('patch', `/tasks/${target.id}`, people.ownerA, {
+          version: detail.version,
+          title: changedTitle,
+        }),
+      ),
+    );
+    expect(changed.title).toBe(changedTitle);
+
+    expect((await tasksOf(s.id)).map((task) => task.title)).toEqual([
+      s.title,
+      changedTitle,
+      s.title,
+    ]);
+    const unchangedSeries = series(await call('get', `/task-series/${s.id}`, people.ownerA));
+    expect(unchangedSeries).toMatchObject({ title: s.title, version: s.version });
+
+    await runJob('2030-12-04');
+    expect((await tasksOf(s.id)).map((task) => task.title)).toEqual([
+      s.title,
+      changedTitle,
+      s.title,
+      s.title,
+    ]);
   });
 
   it('a new recurrence replaces the occurrences not made, and keeps the made ones', async () => {
@@ -1474,6 +1586,75 @@ describe('Custom reminders on templates and series', () => {
       [2, '08:00', null, null],
       [0, null, 3, 'HOURS'],
     ]);
+  });
+
+  it('carries the tax plan and the custom note into the series and each task it makes (Tasks Review 3 R03)', async () => {
+    const plan = await inFirm('a', (tx) =>
+      tx.taxPlan.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          name: mark('Series plan'),
+          planYear: 2031,
+          status: 'IN_PROGRESS',
+        },
+        select: { id: true, name: true },
+      }),
+    );
+    const task = async (body: object) =>
+      TaskDetail.parse(
+        ok(
+          await call('post', '/tasks', people.ownerA, {
+            clientId: clients.c1,
+            title: mark('Related one-off'),
+            dueOn: '2031-04-10',
+            ...body,
+          }),
+          201,
+        ),
+      );
+    const convert = async (id: string) =>
+      series(
+        await call('post', `/tasks/${id}/convert-to-recurring`, people.ownerA, {
+          recurrence: { unit: 'MONTH' },
+        }),
+        201,
+      );
+    const withPlan = await convert((await task({ taxPlanId: plan.id })).id);
+    const withNote = await convert((await task({ relatedText: 'Quarterly estimate letter' })).id);
+    toStop.push(withPlan.id, withNote.id);
+    expect(withPlan).toMatchObject({ taxPlan: plan, relatedText: null });
+    expect(withNote).toMatchObject({ taxPlan: null, relatedText: 'Quarterly estimate letter' });
+
+    // The next month's task starts with them.
+    await runJob('2031-05-10');
+    expect((await tasksOf(withPlan.id)).map((t) => [t.taxPlanId, t.relatedText])).toEqual([
+      [plan.id, null],
+      [plan.id, null],
+    ]);
+    expect((await tasksOf(withNote.id)).map((t) => [t.taxPlanId, t.relatedText])).toEqual([
+      [null, 'Quarterly estimate letter'],
+      [null, 'Quarterly estimate letter'],
+    ]);
+
+    // A closed plan is never given to a new task, as a task refuses one; the task is still made.
+    await inFirm('a', (tx) =>
+      tx.taxPlan.update({ where: { id: plan.id }, data: { status: 'CLOSED' } }),
+    );
+    await runJob('2031-06-10');
+    const made = await tasksOf(withPlan.id);
+    expect(made).toHaveLength(3);
+    expect(made[2]).toMatchObject({ taxPlanId: null, title: withPlan.title });
+
+    // A service chosen for the series replaces the note: an engagement or a note, never both.
+    const edited = series(
+      await call('patch', `/task-series/${withNote.id}`, people.ownerA, {
+        scope: 'FUTURE',
+        version: withNote.version,
+        engagementId: engagements.e1,
+      }),
+    );
+    expect(edited).toMatchObject({ engagementId: engagements.e1, relatedText: null });
   });
 
   it('a template keeps them; a series from it leaves out the ones that do not fit', async () => {

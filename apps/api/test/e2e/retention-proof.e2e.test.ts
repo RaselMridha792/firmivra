@@ -34,22 +34,29 @@ import { createPrismaClient, runInScope, type TxClient } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { ANNUAL_TAX_FORM, type UploadTicket } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { SubscriptionTrialExpiryJob } from '../../src/admin-subscriptions/subscription-trial-expiry.job.js';
 import { WaitlistJob } from '../../src/appointments/waitlist.job.js';
 import { AutomationJob } from '../../src/automations/automation.job.js';
 import { BeginOnlineSweep } from '../../src/begin-online/begin-online-sweep.js';
 import { CommunicationDelivery } from '../../src/communications/communications-delivery.service.js';
+import { ComplianceReminderJob } from '../../src/compliance/compliance-reminder.job.js';
 import { loadEnv } from '../../src/config/env.js';
 import { configureApp } from '../../src/configure-app.js';
+import { CrmNurtureSender } from '../../src/crm/crm-nurture.job.js';
 import { EsignBulkJob } from '../../src/esign/bulk/bulk.job.js';
 import { EsignCompletionJob } from '../../src/esign/completion/completion.job.js';
 import { EsignLifecycleJob } from '../../src/esign/lifecycle/lifecycle.job.js';
 import { FirmKeyJob } from '../../src/firm-applications/firm-key-job.js';
+import { IntegrationRequestNoticeJob } from '../../src/integrations/integration-request-notice.job.js';
+import { IntegrationSyncJob } from '../../src/integrations/integration-sync.job.js';
 import {
   INTAKE_JOB_LOCK_KEYS,
   type IntakeJob,
   IntakeScheduleJobs,
 } from '../../src/intake-workspace/intake-schedule.jobs.js';
 import { LocationActionsJob } from '../../src/locations/location-actions.job.js';
+import { ReportScheduleJob } from '../../src/reports/report-schedule.job.js';
+import { TaskAckReminderJob } from '../../src/tasks/task-ack-reminder.job.js';
 import { OutboundMessagesJob } from '../../src/messages/outbound.job.js';
 import {
   JOB_LOCK_KEYS,
@@ -635,26 +642,47 @@ function timedJobs(businessIds: string[]): [string, () => Promise<unknown>][] {
     ['e-sign lifecycle', () => job(EsignLifecycleJob).run({ now, businessIds })],
     ['location actions', () => job(LocationActionsJob).run({ businessIds })],
     ['platform rollups', () => job(PlatformRollupJob).run({ now, businessIds })],
+    // Q36: it only marks an acknowledgment's reminder sent; nothing is removed.
+    ['task acknowledgment reminders', () => job(TaskAckReminderJob).run({ now, businessIds })],
+    ['subscription trial expiry', () => job(SubscriptionTrialExpiryJob).run({ now })],
     ['firm keys', () => job(FirmKeyJob).sweep()],
+    // Payroll Review 3 Flow-N7: it only queues due syncs; nothing is removed.
+    ['integration auto-sync', () => job(IntegrationSyncJob).run({ now, businessIds, wait: true })],
+    // Integrations Review 3 (R07, O13): it only reads the Super Admin's decisions in the audit
+    // trail and sends the requester's notice; nothing is removed. Decisions it would still answer
+    // are at most 7 days old, so at LATER it finds none of another test file's.
+    ['integration request notices', () => job(IntegrationRequestNoticeJob).run({ now })],
+    // Reports Review 3 (rows 02, 03): it makes and sends due reports; nothing is removed.
+    ['compliance reminders', () => job(ComplianceReminderJob).run({ now, businessIds })],
+    ['scheduled reports', () => job(ReportScheduleJob).run({ now, businessIds })],
+    // Q35: platform CRM steps only (no firm data); none of another test file's journeys.
+    ['CRM nurture sender', () => job(CrmNurtureSender).run({ now, journeyIds: [] })],
   ];
 }
 
 /** The source files of every timed job this proof runs (relative to apps/api/src). */
 const JOB_FILES = [
+  'admin-subscriptions/subscription-trial-expiry.job.ts',
   'appointments/waitlist.job.ts',
   'automations/automation.job.ts',
   'begin-online/begin-online-sweep.ts',
   'communications/communications-delivery.service.ts',
+  'compliance/compliance-reminder.job.ts',
+  'crm/crm-nurture.job.ts',
   'esign/bulk/bulk.job.ts',
   'esign/completion/completion.job.ts',
   'esign/lifecycle/lifecycle.job.ts',
   'firm-applications/firm-key-job.ts',
   'intake-workspace/intake-schedule.jobs.ts',
+  'integrations/integration-request-notice.job.ts',
+  'integrations/integration-sync.job.ts',
   'locations/location-actions.job.ts',
   'messages/outbound.job.ts',
   'notifications/reminder-jobs.ts',
   'payments/invoices/invoice-jobs.ts',
   'platform-rollups/rollups.job.ts',
+  'reports/report-schedule.job.ts',
+  'tasks/task-ack-reminder.job.ts',
   'tasks/task-series.job.ts',
 ];
 

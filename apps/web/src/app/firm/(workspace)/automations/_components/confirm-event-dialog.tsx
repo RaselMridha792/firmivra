@@ -7,10 +7,14 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { AUTOMATIONS_KEY, AUTOMATION_ERRORS } from './automations-shared';
+import { AutomationClientPicker } from './automation-client-picker';
 
 // AU-F31 to F33 (Octavia's Oct 28 review): a member confirms one known external outcome for one
 // record and occurrence: never in bulk, only while Manual Event Confirmation is on. It records the
 // fact and nothing else. The record comes from its module's own list.
+
+/** The most documents one request lists, newest first. */
+const EVIDENCE_LIMIT = 100;
 
 interface Choice {
   id: string;
@@ -35,10 +39,12 @@ export function ConfirmEventDialog({
   const [occurrence, setOccurrence] = useState('');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
+  const [evidence, setEvidence] = useState('');
   const kind = events.find((e) => e.code === event)?.recordKind ?? '';
+  // Automations Review 3 R03: a custom event is about the client itself, named by its reference.
+  const isClient = kind === 'client';
   const settings = useApiQuery([...AUTOMATIONS_KEY, 'settings'], () => api.automations.settings());
   const off = settings.data ? !settings.data.manualConfirmationEnabled : false;
-  const clients = useApiQuery(['clients', 'confirm-event'], () => api.clients.list({ limit: 100 }));
   const records = useApiQuery(
     [...AUTOMATIONS_KEY, 'confirm-records', kind, clientId],
     async (): Promise<Choice[]> => {
@@ -70,6 +76,14 @@ export function ConfirmEventDialog({
       return [];
     },
   );
+  // Automations Review 3 R34 (#81, Dec 26): one of the client's own documents may be kept as
+  // evidence (the API refuses another client's). A payroll run's row does not say which client it
+  // is about, so none is offered there.
+  const documents = useApiQuery([...AUTOMATIONS_KEY, 'confirm-evidence', clientId], async () => {
+    if (!clientId) return { items: [], more: false };
+    const page = await api.documents.list(clientId, { limit: EVIDENCE_LIMIT });
+    return { items: page.items, more: page.nextCursor !== null };
+  });
   const pick = (id: string) => {
     setRecordId(id);
     setOccurrence(records.data?.find((r) => r.id === id)?.occurrence ?? '');
@@ -78,14 +92,20 @@ export function ConfirmEventDialog({
     () =>
       api.automations.confirmEvent({
         event,
-        recordId,
+        recordId: isClient ? clientId : recordId,
         occurrence,
         ...(reference.trim() ? { reference: reference.trim() } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
+        ...(evidence ? { evidenceDocumentId: evidence } : {}),
       }),
     { invalidate: [...AUTOMATIONS_KEY] },
   );
-  const ready = !off && event && recordId && occurrence.trim() && !confirm.isPending;
+  const ready =
+    !off &&
+    event &&
+    (isClient ? clientId && reference.trim() : recordId) &&
+    occurrence.trim() &&
+    !confirm.isPending;
 
   return (
     <Modal
@@ -125,42 +145,42 @@ export function ConfirmEventDialog({
           value={event}
           onChange={(e) => {
             setEvent(e.target.value);
+            setClientId('');
             setRecordId('');
             setOccurrence('');
+            setEvidence('');
           }}
           options={events.map((e) => ({ value: e.code, label: e.label }))}
         />
         {kind !== 'payroll_run' ? (
-          <Select
-            label="Client *"
+          <AutomationClientPicker
             value={clientId}
-            onChange={(e) => {
-              setClientId(e.target.value);
+            onChange={(id) => {
+              setClientId(id);
               setRecordId('');
               setOccurrence('');
+              setEvidence('');
             }}
-            options={[
-              { value: '', label: 'Choose a client' },
-              ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
-            ]}
           />
         ) : null}
-        <Select
-          label="Record *"
-          value={recordId}
-          onChange={(e) => pick(e.target.value)}
-          options={[
-            {
-              value: '',
-              label: records.isPending
-                ? 'Loading…'
-                : (records.data?.length ?? 0) === 0
-                  ? 'No records to choose'
-                  : 'Choose a record',
-            },
-            ...(records.data ?? []).map((r) => ({ value: r.id, label: r.label })),
-          ]}
-        />
+        {isClient ? null : (
+          <Select
+            label="Record *"
+            value={recordId}
+            onChange={(e) => pick(e.target.value)}
+            options={[
+              {
+                value: '',
+                label: records.isPending
+                  ? 'Loading…'
+                  : (records.data?.length ?? 0) === 0
+                    ? 'No records to choose'
+                    : 'Choose a record',
+              },
+              ...(records.data ?? []).map((r) => ({ value: r.id, label: r.label })),
+            ]}
+          />
+        )}
         <div>
           <Input
             label="Occurrence *"
@@ -168,17 +188,23 @@ export function ConfirmEventDialog({
             maxLength={60}
             onChange={(e) => setOccurrence(e.target.value)}
           />
-          <p className="mt-1 text-xs text-muted">The year, period or date this outcome is for.</p>
+          <p className="mt-1 text-xs text-muted">
+            {isClient
+              ? 'The date or period this event is for; each one is confirmed once.'
+              : 'The year, period or date this outcome is for.'}
+          </p>
         </div>
         <div>
           <Input
-            label="Reference"
+            label={isClient ? 'Event name *' : 'Reference'}
             value={reference}
             maxLength={200}
             onChange={(e) => setReference(e.target.value)}
           />
           <p className="mt-1 text-xs text-muted">
-            An acknowledgment or confirmation number; never a password.
+            {isClient
+              ? 'The name rules look for, for example "Signed in person"; never a password.'
+              : 'An acknowledgment or confirmation number; never a password.'}
           </p>
         </div>
         <Input
@@ -187,6 +213,44 @@ export function ConfirmEventDialog({
           maxLength={500}
           onChange={(e) => setNote(e.target.value)}
         />
+        {clientId ? (
+          <div>
+            <Select
+              label="Evidence document"
+              value={evidence}
+              onChange={(e) => setEvidence(e.target.value)}
+              options={[
+                {
+                  value: '',
+                  label: documents.isPending
+                    ? 'Loading…'
+                    : documents.isError
+                      ? 'Documents are not available'
+                      : documents.data.items.length === 0
+                        ? 'This client has no documents'
+                        : 'No document',
+                },
+                ...(documents.data?.items ?? []).map((d) => ({ value: d.id, label: d.fileName })),
+              ]}
+            />
+            {documents.isError ? (
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <p role="alert" className="text-sm text-danger">
+                  We could not load this client&apos;s documents.
+                </p>
+                <Button variant="secondary" onClick={() => void documents.refetch()}>
+                  Try Again
+                </Button>
+              </div>
+            ) : null}
+            <p className="mt-1 text-xs text-muted">
+              {documents.data?.more
+                ? `Only this client's newest ${EVIDENCE_LIMIT} documents are listed. `
+                : ''}
+              The confirmation links to the document you choose, also if it is moved to Trash later.
+            </p>
+          </div>
+        ) : null}
         {confirm.error ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(confirm.error, AUTOMATION_ERRORS)}

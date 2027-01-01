@@ -1,6 +1,11 @@
-import { ApiRequestError } from '@firmivra/types';
+import {
+  ApiRequestError,
+  STRATEGY_CATEGORY_LABELS,
+  TAX_PLAN_ENTITY_PRESETS,
+} from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 
 /** Every query of the Tax Planning module starts here: a change in one view refreshes the others. */
 export const TP_KEY = ['tax-planning'] as const;
@@ -32,9 +37,36 @@ const PLAN_TONE: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'neu
   IMPLEMENTED: 'success',
   CLOSED: 'neutral',
 };
-export function PlanPill({ status }: { status: string | null }) {
+/**
+ * Review 3 R10: "Check status" beside a plan's status wherever it is listed (the Tax Planning
+ * lists, the Clients tab, and the client's Services tab), with the plan's own note as its title
+ * and for screen readers. Nothing when the status and the record agree.
+ */
+export function StatusConflictFlag({ conflict }: { conflict?: string | null | undefined }) {
+  return conflict ? (
+    <span title={conflict} data-testid="status-conflict-flag">
+      <Badge tone="warning">Check status</Badge>
+      <span className="sr-only">{conflict}</span>
+    </span>
+  ) : null;
+}
+
+/**
+ * A plan's status. Review 3 R10: when the status and the plan's record disagree, the same note
+ * the plan shows stands beside it (`conflict`), so no list reads the status at its word.
+ */
+export function PlanPill({
+  status,
+  conflict,
+}: {
+  status: string | null;
+  conflict?: string | null;
+}) {
   return status ? (
-    <Badge tone={PLAN_TONE[status] ?? 'neutral'}>{PLAN_STATUS[status] ?? status}</Badge>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Badge tone={PLAN_TONE[status] ?? 'neutral'}>{PLAN_STATUS[status] ?? status}</Badge>
+      <StatusConflictFlag conflict={conflict} />
+    </span>
   ) : (
     <span className="text-muted">No plan</span>
   );
@@ -66,16 +98,7 @@ export function OppPill({ status }: { status: string }) {
   return <Badge tone={tone}>{OPP_STATUS[status] ?? status}</Badge>;
 }
 
-export const CATEGORY_LABEL: Record<string, string> = {
-  RETIREMENT: 'Retirement',
-  DEDUCTIONS: 'Deductions',
-  BUSINESS: 'Business',
-  CREDITS: 'Credits',
-  ENTITY: 'Entity',
-  TIMING: 'Timing',
-  INVESTMENT: 'Investment',
-  ESTATE_OTHER: 'Estate & Other',
-};
+export const CATEGORY_LABEL: Record<string, string> = STRATEGY_CATEGORY_LABELS;
 export const PRIORITY_LABEL: Record<string, string> = {
   HIGH: 'High',
   MEDIUM: 'Medium',
@@ -122,14 +145,15 @@ export const dayText = (d: string) =>
     day: 'numeric',
     year: 'numeric',
   });
-export const dateTimeText = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+/**
+ * Review 3 R03 (the lead's live check, Dec 25): every moment in Tax Planning is shown in the firm's
+ * time zone with the zone named, like the header ("Dec 24, 2026, 12:36 PM CST"), never in the
+ * zone of the device that opened it. Stored times stay UTC.
+ */
+export function useWhen(): (iso: string) => string {
+  const zone = useFirmZone();
+  return (iso) => zonedWhen(iso, zone);
+}
 export const dollars = (v: string) => Math.round(Number(v.replace(/[$,\s]/g, '')) * 100);
 export const toDollars = (c: number | null | undefined) =>
   c === null || c === undefined ? '' : (c / 100).toFixed(0);
@@ -148,6 +172,8 @@ export const TP_ERRORS: Record<string, string> = {
   DOCUMENT_NOT_ALLOWED: 'That document does not belong to this client.',
   CALCULATION_UNAVAILABLE: 'The estimate could not be calculated now.',
   FORBIDDEN: 'Your role cannot do this.',
+  LAYOUT_TOO_LARGE:
+    'The document is too large to save (at most 256 KB). Shorten the text or remove some text boxes.',
 };
 
 /**
@@ -159,6 +185,29 @@ export function planError(e: unknown): string {
     return `Not ready yet. ${e.details.map((d) => d.message).join(' ')}`;
   return errorMessage(e, TP_ERRORS);
 }
+
+const TASK_FIELDS: Record<string, string> = {
+  title: 'Task',
+  assignedUserId: 'Owner',
+  dueOn: 'Due date',
+};
+
+/**
+ * A refused Add Implementation Task. The dialog highlights no field, so a VALIDATION_FAILED names
+ * each field with the API's own message instead of "Check the highlighted fields."
+ */
+export function taskError(e: unknown): string {
+  if (!(e instanceof ApiRequestError) || e.code !== 'VALIDATION_FAILED') return planError(e);
+  const lines = e.details?.length
+    ? e.details.map(({ path, message }) =>
+        TASK_FIELDS[path] ? `${TASK_FIELDS[path]}: ${message}` : message,
+      )
+    : [e.message];
+  return lines.map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(' ');
+}
+
+/** The note for the client is at most this long, wherever it is written. */
+export const CLIENT_NOTE_MAX = 2000;
 
 /** C06 (Review 2): where a figure came from, kept with each one. */
 export const FIGURE_SOURCES = [
@@ -182,14 +231,7 @@ export const customKey = (name: string): string | null => {
 };
 
 /** C24 (Review 2): the entity presets; a custom entity can still be typed. */
-export const ENTITY_PRESETS = [
-  'Individual',
-  'Sole Proprietor',
-  'LLC',
-  'S Corp',
-  'C Corp',
-  'Partnership',
-] as const;
+export const ENTITY_PRESETS = TAX_PLAN_ENTITY_PRESETS;
 
 /**
  * C02 (Review 2): New Appointment with the firm's Tax Planning service chosen, and the client when

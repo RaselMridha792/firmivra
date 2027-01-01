@@ -114,7 +114,7 @@ export const ESIGN_ERRORS = {
     "A request's files can be at most 100 MB in all. Remove a file, or send the rest in another request.",
   SCAN_PENDING: 'This file is still being checked. Try again in a moment.',
   FILE_BLOCKED: "This file couldn't be checked, so it can't be used.",
-  FILE_TYPE_NOT_ALLOWED: 'Only PDF, JPG and PNG files can be sent for signature.',
+  FILE_TYPE_NOT_ALLOWED: 'Only PDF, JPG, PNG and Word (.docx) files can be sent for signature.',
   UPLOAD_EXPIRED: 'This upload has expired. Please try again.',
   UPLOAD_MISMATCH: "The uploaded file doesn't match what was expected. Upload it again.",
   ENGAGEMENT_MISMATCH: 'Choose one of this client’s open services.',

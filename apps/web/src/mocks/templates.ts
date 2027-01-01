@@ -37,7 +37,10 @@ import {
   type LinkedModuleTemplate,
   TaxWorkflowStructure,
   TemplateStructureOptionsQuery,
+  TemplateTagsQuery,
   SetLinkedTemplateRequest,
+  smsSegments,
+  AUTOMATION_TEMPLATE_KINDS,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
@@ -76,18 +79,8 @@ const memberOf = (userId: string): MemberRef | undefined => {
 };
 
 const NEEDS_SUBJECT: MessageTemplateKind[] = ['EMAIL', 'CAMPAIGN', 'LETTER_NOTICE', 'ANNOUNCEMENT'];
-const AUTOMATION_KINDS: MessageTemplateKind[] = [
-  'EMAIL',
-  'SMS',
-  'PORTAL_MESSAGE',
-  'DOCUMENT_REQUEST',
-  'APPOINTMENT',
-  'INVOICE_PAYMENT',
-  'LEAD_FOLLOW_UP',
-  'BOOKKEEPING',
-  'PAYROLL',
-  'TASK',
-];
+/** The kinds Automations may use, as the API (packages/types, P03, P04). */
+const AUTOMATION_KINDS: readonly MessageTemplateKind[] = AUTOMATION_TEMPLATE_KINDS;
 
 const FIELD_DEFS: [MergeField['group'], string, string, string][] = [
   ['CLIENT', 'Client First Name', 'First name of client', 'Jamie'],
@@ -153,6 +146,14 @@ interface Custom extends MergeField {
 
 const TOKEN = /\[([^\]\n]{1,60})\]/g;
 
+/**
+ * Communications Review 3 R04, `?mockState=no-automation-templates` (browser checks only): no
+ * active template has "Include in Automations" on, so the automation's template picker is empty.
+ */
+const noneInAutomations = () =>
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('mockState') === 'no-automation-templates';
+
 export function createTemplatesMock({
   role = 'OWNER',
   empty = false,
@@ -178,6 +179,27 @@ export function createTemplatesMock({
     businessName: 'LVP Accounting & Taxes',
     logoUrl: null,
     updatedAt: null,
+  };
+  // Y10, as the API: an email gets the footer and disclaimer; a letter also the letterhead (when
+  // on) and the firm signature; other kinds none.
+  const brandingView = (kind: MessageTemplateKind) => {
+    const letter = kind === 'LETTER_NOTICE';
+    if (!letter && kind !== 'EMAIL' && kind !== 'CAMPAIGN') return null;
+    const footer = branding.footerText?.trim() || null;
+    const disclaimer = branding.disclaimer?.trim() || null;
+    if (!letter) return { letterhead: null, signature: null, footer, disclaimer };
+    return {
+      letterhead: branding.letterheadEnabled
+        ? {
+            name: branding.businessName ?? 'LVP Accounting & Taxes',
+            logoUrl: branding.logoUrl,
+            lines: ['100 Main Street', 'Auburn, AL 36830', '(334) 555-0100'],
+          }
+        : null,
+      signature: branding.signatureText?.trim() || null,
+      footer,
+      disclaimer,
+    };
   };
   const pending = new Map<
     string,
@@ -265,6 +287,13 @@ export function createTemplatesMock({
       mergeFields: analyze(`${v.subject ?? ''} ${v.body}`),
       automationCount: v.automationCount ?? 0,
       lastUsedAt: v.uses ? at : null,
+      // Y04/Y09: the latest uses (as the API: up to 10, newest first).
+      recentUses: Array.from({ length: Math.min(v.uses ?? 0, 3) }, (_, i) => ({
+        version: 1,
+        purpose: (['COMMUNICATION', 'MESSAGE', 'AUTOMATION'] as const)[i % 3]!,
+        usedBy: i % 3 === 2 ? null : owner,
+        usedAt: at,
+      })),
       createdAt: at,
       etag: `e${next++}`,
       linkedTemplate: null,
@@ -424,6 +453,7 @@ export function createTemplatesMock({
       mergeFields,
       automationCount,
       lastUsedAt,
+      recentUses,
       createdAt,
       etag,
       ...row
@@ -435,6 +465,7 @@ export function createTemplatesMock({
     void mergeFields;
     void automationCount;
     void lastUsedAt;
+    void recentUses;
     void createdAt;
     void etag;
     return { ...row, favorite: r.favorite };
@@ -651,7 +682,9 @@ export function createTemplatesMock({
             (query.uncategorized !== true || !r.d.category) &&
             (!query.ownerUserId || r.d.owner.userId === query.ownerUserId) &&
             (!query.tag || r.d.tags.some((t) => t.toLowerCase() === query.tag!.toLowerCase())) &&
-            (query.automations === undefined || r.d.includeInAutomations === query.automations) &&
+            (query.automations === undefined ||
+              (r.d.includeInAutomations === query.automations &&
+                !(query.automations && noneInAutomations()))) &&
             (!term ||
               [r.d.name, r.d.description ?? '', r.d.subject ?? '', ...r.d.tags].some((v) =>
                 v.toLowerCase().includes(term),
@@ -945,11 +978,9 @@ export function createTemplatesMock({
           sample: true,
           sms:
             r.d.kind === 'SMS'
-              ? {
-                  characters: plainText.length,
-                  parts: Math.max(1, Math.ceil(plainText.length / 160)),
-                }
+              ? (({ characters, parts }) => ({ characters, parts }))(smsSegments(plainText))
               : null,
+          branding: brandingView(r.d.kind),
         };
       }),
     testSend: (templateId, body) =>
@@ -1045,10 +1076,12 @@ export function createTemplatesMock({
         const r = find(templateId);
         if (!r.d.attachments.some((a) => a.id === attachmentId))
           throw fail(404, 'NOT_FOUND', 'That attachment was not found.');
-        return {
-          url: `mock:download/${attachmentId}`,
-          expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-        };
+        // As the API (the scan gap): no download until the file's virus check is recorded.
+        throw fail(
+          409,
+          'SCAN_PENDING',
+          'This file is waiting for its virus check. It can be downloaded once it is checked.',
+        );
       }),
     removeAttachment: (templateId, attachmentId) =>
       run(() => {
@@ -1133,6 +1166,20 @@ export function createTemplatesMock({
             usedByTemplateId: recs.find((r) => r.d.linkedTemplate?.id === m.id)?.d.id ?? null,
           })),
         };
+      }),
+    // Y05, as the API: every tag on the templates the caller can see (not archived), sorted.
+    tags: (q = {}) =>
+      run(() => {
+        const { kind } = parseInput(TemplateTagsQuery, q);
+        return [
+          ...new Set(
+            recs
+              .filter(
+                (r) => visible(r) && r.d.status !== 'ARCHIVED' && (!kind || r.d.kind === kind),
+              )
+              .flatMap((r) => r.d.tags),
+          ),
+        ].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
       }),
     starters: () =>
       run(() => ({
@@ -1235,6 +1282,16 @@ export function createTemplatesMock({
         manage();
         const c = categories.find((x) => x.id === categoryId);
         if (!c) throw fail(404, 'NOT_FOUND', 'That category was not found.');
+        // Y05, as the API: a category with templates is not archived (Merge moves them first).
+        const inUse = recs.filter(
+          (r) => r.d.category?.id === c.id && r.d.status !== 'ARCHIVED',
+        ).length;
+        if (!c.archivedAt && inUse > 0)
+          throw fail(
+            409,
+            'CATEGORY_IN_USE',
+            `${inUse} template${inUse === 1 ? ' is' : 's are'} in this category.`,
+          );
         c.archivedAt = nowIso();
         return c;
       }),

@@ -390,6 +390,20 @@ async function seedClient(
     });
   }
 
+  // Payroll R3 Flow-N4: the employer's work locations. Both belong to this legal employer and its
+  // provider account; neither is an employer of its own. The roster is split between them.
+  const locationIds: string[] = [];
+  for (const [i, l] of [
+    { name: 'Main Office', state: 'TX', city: 'Austin' },
+    { name: 'Second Site', state: 'TX', city: 'Round Rock' },
+  ].entries()) {
+    const id = key(`location:${i}`);
+    locationIds.push(id);
+    await tx.payrollLocation.create({
+      data: { id, ...link, ...l, assignedUserId: user('bookkeeper') },
+    });
+  }
+
   // The roster.
   const workerIds: string[] = [];
   for (const [i, w] of p.workers.entries()) {
@@ -399,6 +413,7 @@ async function seedClient(
       data: {
         id,
         ...link,
+        locationId: locationIds[i % locationIds.length],
         externalId: `${p.provider}-${clientKey}-${i + 1}`,
         displayName: w.name,
         workerType: w.type,
@@ -540,6 +555,26 @@ async function seedClient(
         providerStatus: 'processing',
       });
     }
+
+    // Payroll R3 N3: the client confirms each pay period from the portal. Paid periods were
+    // confirmed with no changes; the current one is awaiting the client's answer.
+    const requestedAt = new Date(dates.periodEnd.getTime() - 2 * DAY_MS);
+    await tx.payrollPeriodConfirmation.create({
+      data: {
+        id: key(`run:${k}:confirmation`),
+        ...link,
+        runId,
+        requestedByUserId: user('bookkeeper'),
+        requestedAt,
+        ...(done
+          ? {
+              status: 'NO_CHANGES',
+              respondedByName: 'Client contact',
+              respondedAt: new Date(requestedAt.getTime() + DAY_MS),
+            }
+          : {}),
+      },
+    });
   }
 
   // Filings: last quarter filed and paid (confirmed by the provider), this quarter's coming up,

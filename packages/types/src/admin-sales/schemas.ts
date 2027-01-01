@@ -452,10 +452,95 @@ export const SalesPlan = z.object({
   active: z.boolean(),
   /** Every feature included at this tier. */
   features: z.array(SalesPlanFeature),
+  /**
+   * Firms on this plan (not cancelled or expired) at its base price, with no negotiated price:
+   * Edit Plan shows how many firms a price change concerns.
+   */
+  firmsOnPrice: z.number().int(),
 });
 export type SalesPlan = z.infer<typeof SalesPlan>;
 export const SalesPlanList = z.object({ items: z.array(SalesPlan) });
 export type SalesPlanList = z.infer<typeof SalesPlanList>;
+
+const PlanCents = (what: string) =>
+  z
+    .number()
+    .int(`Enter the ${what} in dollars and cents`)
+    .min(0, `The ${what} can't be negative`)
+    .max(10_000_000, `Keep the ${what} under $100,000`);
+const PlanCount = (what: string, min: number, max: number) =>
+  z
+    .number()
+    .int(`Enter a whole number of ${what}`)
+    .min(min, `Use ${min} to ${max.toLocaleString('en-US')} ${what}`)
+    .max(max, `Use ${min} to ${max.toLocaleString('en-US')} ${what}`);
+
+/**
+ * Edit Plan (Super Admin, Sales Center): the plan's name, price, limits and the feature lines every
+ * plan screen shows (Sales Center, Subscriptions, the firm's Billing page). The plan code, billing
+ * cycle and order stay as they are. Users and locations included apply to new subscriptions; a
+ * firm's subscription keeps the counts it started with.
+ */
+export const UpdateSalesPlanRequest = z
+  .strictObject({
+    name: platformText(60, 'one', 'Enter the plan name.'),
+    /** The base price per billing cycle. */
+    priceCents: PlanCents('price'),
+    includedSeats: PlanCount('users', 1, 10_000),
+    /** null: no fixed ceiling. */
+    maxSeats: PlanCount('users', 1, 10_000).nullable(),
+    /** Each user above the included ones; null: the plan sells no extra users. */
+    seatPriceCents: PlanCents('price per extra user').nullable(),
+    includedLocations: PlanCount('locations', 1, 1_000),
+    /** Each location above the included ones; null: the plan sells none. */
+    locationPriceCents: PlanCents('price per extra location').nullable(),
+    /**
+     * Every feature line, in the order shown. Every saved line comes back with its key (the label
+     * may change; a saved line is never removed); a new line sends key null and gets one.
+     */
+    features: z
+      .array(
+        z.strictObject({
+          key: z
+            .string()
+            .regex(/^[a-z][a-z0-9_]{0,79}$/, 'That feature is no longer on the plan. Refresh.')
+            .nullable(),
+          label: platformText(160, 'one', 'Enter the feature, or remove the line.'),
+        }),
+      )
+      .min(1, 'Keep at least one feature on the plan.')
+      .max(80, 'Keep the plan to 80 features.'),
+  })
+  .superRefine((body, ctx) => {
+    if (body.maxSeats !== null && body.maxSeats < body.includedSeats)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['maxSeats'],
+        message: 'The maximum users must be at least the users included.',
+      });
+    const labels = new Set<string>();
+    const keys = new Set<string>();
+    body.features.forEach((feature, i) => {
+      const label = feature.label.trim().toLowerCase();
+      if (labels.has(label))
+        ctx.addIssue({
+          code: 'custom',
+          path: ['features', i, 'label'],
+          message: 'This feature is listed twice.',
+        });
+      labels.add(label);
+      if (feature.key !== null) {
+        if (keys.has(feature.key))
+          ctx.addIssue({
+            code: 'custom',
+            path: ['features', i, 'key'],
+            message: 'This feature is listed twice.',
+          });
+        keys.add(feature.key);
+      }
+    });
+  });
+export type UpdateSalesPlanRequest = z.input<typeof UpdateSalesPlanRequest>;
 
 /** Extra seats a plan sells: 0 when it sells none, null when it has no ceiling. */
 export function salesPlanMaxExtraSeats(

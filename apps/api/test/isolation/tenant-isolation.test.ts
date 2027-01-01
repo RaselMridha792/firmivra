@@ -121,7 +121,7 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
   {
     param: 'version',
     value: '1',
-    routes: /\/bookkeeping\/reports\/:id\/versions\/:version\/csv$/,
+    routes: /\/bookkeeping\/reports\/:id\/versions\/:version\/(csv|xlsx|pdf)$/,
   },
   // Each automation rule record has a version 1 (cases/automations.ts).
   { param: 'version', value: '1', routes: /\/automations\/rules\/:id\/versions\/:version$/ },
@@ -135,10 +135,20 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
   {
     param: 'provider',
     value: 'quickbooks',
-    routes: /\/business\/integrations\/providers\/:provider(\/connect)?$/,
+    routes: /\/business\/integrations\/providers\/:provider(\/connect|\/companies)?$/,
+  },
+  // Each saved report record has version 1 (cases/report-builder.ts).
+  {
+    param: 'version',
+    value: '1',
+    routes: /\/business\/reports\/saved\/:id\/versions\/:version(\/restore)?$/,
   },
   // Each tax plan record has a version 1 (cases/tax-planning.ts).
-  { param: 'version', value: '1', routes: /\/tax-planning\/plans\/:id\/versions\/:version$/ },
+  {
+    param: 'version',
+    value: '1',
+    routes: /\/tax-planning\/plans\/:id\/versions\/:version(\/(pdf|document|docx|layout))?$/,
+  },
   // A resource of the approved catalog (kept in code), not a record.
   {
     param: 'key',
@@ -154,7 +164,23 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
   {
     param: 'key',
     value: 'funding-readiness-checklist',
-    routes: /\/advisory\/resources\/:key\/send$/,
+    // B28: its preview too.
+    routes: /\/business\/advisory\/resources\/:key\/(send|preview)$/,
+  },
+  // A-X10 (Q28): a library resource's edit, archive and file (another one than Send's, so the
+  // edit's file, still being checked, never holds Send back). A firm's own resource's key is "r-"
+  // and its id: firm Q's is not found at firm P either way.
+  {
+    param: 'key',
+    value: 'brand-basics-guide',
+    routes: /\/business\/advisory\/resources\/:key(\/(archive|file))?$/,
+  },
+  // B28: the PDF of a library resource the firm sent a client (kept in code), not a record;
+  // A-X10: its file (a firm's own resource's key names its id: firm Q's is not found at firm P).
+  {
+    param: 'key',
+    value: 'cash-flow-basics',
+    routes: /\/me\/advisory\/resources\/:key\/(pdf|file)$/,
   },
 ];
 const fixedOf = (path: string): Record<string, string> =>
@@ -216,6 +242,7 @@ async function call(route: ApiRoute, path: string, actor: Actor, body?: object):
   const method = route.method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete';
   let req = request(app.getHttpServer())
     [method](path)
+    .query(CASES[keyOf(route)]?.query ?? {})
     .set('authorization', `Bearer ${await tokenFor(actor.who, actor.pool)}`);
   if (actor.firmId) req = req.set('x-business-id', actor.firmId);
   return route.method === 'GET' || route.method === 'DELETE' ? req : req.send(body ?? {});
@@ -515,7 +542,8 @@ describe('tenant isolation (R8 step 2)', () => {
       for (const f of fields.filter((f) => f.includes('*')))
         problems.push(`${key}: ${f}: body ids under a record's keys aren't swept yet`);
       if (params.length === 0 && fields.length === 0) {
-        if (c) problems.push(`${key} (${c.file}): has no record param or body id, so no case`);
+        // A case can still exercise a tenant-context-only read route's positive control. There
+        // are no record identifiers to attack, so the general firm-list sweep checks its boundary.
         continue;
       }
       if (!c) {
@@ -560,37 +588,46 @@ describe('tenant isolation (R8 step 2)', () => {
       before = await fingerprint();
     });
 
-    it('a member of firm Q gets 404 naming firm P, on every firm route', async () => {
-      const failures: string[] = [];
-      for (const route of routes.filter(isFirmRoute).filter(ready)) {
-        const c = CASES[keyOf(route)];
-        const path = fill(route, firms.p.slug, c ? recordsOf(c, base) : {});
-        const res = await call(
-          route,
-          path,
-          as.firm(people.ownerQ, firms.p.id),
-          bodyOf(route, own.p, base),
-        );
-        if (res.status !== 404) failures.push(`${keyOf(route)}: ${show(res)}`);
-      }
-      expect(failures).toEqual([]);
-    });
+    // One request per firm route, one after another: as many as the sweeps, so their time.
+    it(
+      'a member of firm Q gets 404 naming firm P, on every firm route',
+      async () => {
+        const failures: string[] = [];
+        for (const route of routes.filter(isFirmRoute).filter(ready)) {
+          const c = CASES[keyOf(route)];
+          const path = fill(route, firms.p.slug, c ? recordsOf(c, base) : {});
+          const res = await call(
+            route,
+            path,
+            as.firm(people.ownerQ, firms.p.id),
+            bodyOf(route, own.p, base),
+          );
+          if (res.status !== 404) failures.push(`${keyOf(route)}: ${show(res)}`);
+        }
+        expect(failures).toEqual([]);
+      },
+      SWEEP_MS,
+    );
 
-    it("a member of firm Q gets 404 on firm P's records by id, in firm Q", async () => {
-      const failures: string[] = [];
-      for (const route of routes.filter(isFirmRoute).filter(ready)) {
-        const c = CASES[keyOf(route)];
-        if (!c || recordParams(route).length === 0) continue;
-        const res = await call(
-          route,
-          fill(route, firms.q.slug, recordsOf(c, base)),
-          as.firm(people.ownerQ, firms.q.id),
-          bodyOf(route, own.q, q),
-        );
-        if (res.status !== 404) failures.push(`${keyOf(route)}: ${show(res)}`);
-      }
-      expect(failures).toEqual([]);
-    });
+    it(
+      "a member of firm Q gets 404 on firm P's records by id, in firm Q",
+      async () => {
+        const failures: string[] = [];
+        for (const route of routes.filter(isFirmRoute).filter(ready)) {
+          const c = CASES[keyOf(route)];
+          if (!c || recordParams(route).length === 0) continue;
+          const res = await call(
+            route,
+            fill(route, firms.q.slug, recordsOf(c, base)),
+            as.firm(people.ownerQ, firms.q.id),
+            bodyOf(route, own.q, q),
+          );
+          if (res.status !== 404) failures.push(`${keyOf(route)}: ${show(res)}`);
+        }
+        expect(failures).toEqual([]);
+      },
+      SWEEP_MS,
+    );
 
     it(
       "a member of firm Q is refused firm P's records named in a body, in firm Q",

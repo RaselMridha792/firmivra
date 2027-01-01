@@ -56,8 +56,8 @@ describe('reportFigures', () => {
       ['Expenses', 37_000],
     ]);
     expect(f.sections[2]!.rows).toEqual([
-      { label: 'Fake Rent', amountCents: 35_000 },
-      { label: 'Fake Supplies', amountCents: 2_000 },
+      { label: 'Fake Rent', amountCents: 35_000, source: { categoryId: 'c3' } },
+      { label: 'Fake Supplies', amountCents: 2_000, source: { categoryId: 'c4' } },
     ]);
     expect(f.totals.netIncomeCents).toBe(43_000);
     // Excluded lines never count.
@@ -81,7 +81,12 @@ describe('reportFigures', () => {
     const u = reportFigures('UNCATEGORIZED', 'ACCRUAL', lines);
     expect(u.lineCount).toBe(1);
     expect(u.sections[0]!.rows).toEqual([
-      { label: 'Uncategorized', amountCents: -4_500, count: 1 },
+      {
+        label: 'Uncategorized',
+        amountCents: -4_500,
+        count: 1,
+        source: { status: 'UNCATEGORIZED' },
+      },
     ]);
     expect(u.basisNote).toMatch(/cash basis/);
     const d = reportFigures('TRANSACTION_DETAIL', 'CASH', lines);
@@ -91,6 +96,21 @@ describe('reportFigures', () => {
       count: 1,
     });
     expect(d.totals).toMatchObject({ inCents: 151_000, outCents: 112_500 });
+  });
+
+  it('Review 3 (Flow-N11): each row keeps the lines it is made of; a split has none', () => {
+    const tb = reportFigures('TRIAL_BALANCE', 'CASH', lines).sections[0]!.rows;
+    const source = (label: string) => tb.find((r) => r.label === label)?.source;
+    expect(source('Fake Checking')).toEqual({ accountId: 'a1' });
+    expect(source('Fake Rent')).toEqual({ categoryId: 'c3' });
+    expect(source('Uncategorized')).toEqual({ status: 'UNCATEGORIZED' });
+    expect(source('Transfers between accounts')).toEqual({ kind: 'TRANSFER' });
+    const d = reportFigures('TRANSACTION_DETAIL', 'CASH', lines).sections[0]!.rows;
+    expect(d.find((r) => r.label === 'Fake Sales')?.source).toEqual({ categoryId: 'c1' });
+    expect(d.find((r) => r.label === 'Transfers between accounts')?.source).toEqual({
+      kind: 'TRANSFER',
+    });
+    expect(d.find((r) => r.label === 'Split')).not.toHaveProperty('source');
   });
 
   it('the CSV has every row and the totals, and quotes what it is given', () => {

@@ -21,6 +21,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
+import { EditScheduleDialog, useMayChange } from './report-dialogs';
 import { CustomRangeDialog } from './report-date-controls';
 import { type DateState, datesFrom, withDates } from './report-dates';
 import {
@@ -29,9 +30,10 @@ import {
   PRESETS,
   RP_ERRORS,
   RP_KEY,
+  connectOf,
   ringOf,
   card,
-  dateTimeText,
+  useReportTime,
   kpiMoney,
   kpiTrend,
   linkBtn,
@@ -49,7 +51,9 @@ const hrefOf = (i: ReportInsight, dates: DateState) =>
 
 /** /reports: the dashboard: range, KPI cards, report categories, quick reports, recent, scheduled and insights. */
 export function ReportsDashboard() {
+  const timeText = useReportTime();
   const qc = useQueryClient();
+  const may = useMayChange();
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
@@ -71,6 +75,7 @@ export function ReportsDashboard() {
   /** A report opened from here: with the overview's dates, and Back to here. */
   const open = (href: string) => withOrigin(withDates(href, dates), here);
   const [custom, setCustom] = useState(false);
+  const [editing, setEditing] = useState<string>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const q = useApiQuery([...RP_KEY, 'dashboard', JSON.stringify(dates)], () =>
     api.reports.dashboard({
@@ -193,10 +198,15 @@ export function ReportsDashboard() {
                     />
                   );
                   // RP-F08 (Octavia, Oct 28): each card opens its report, on the overview's
-                  // range and comparison, and says what it counts.
+                  // range and comparison, and says what it counts; Total Clients reproduces its all-time roster (R02).
+                  const isTotalClients = k?.key === 'total-clients' || k?.key === 'total_clients';
                   return k ? (
                     <Link
-                      href={open(`/reports/${k.reportKey}`)}
+                      href={
+                        isTotalClients
+                          ? withOrigin(`/reports/${k.reportKey}?range=this_year`, here)
+                          : open(`/reports/${k.reportKey}`)
+                      }
                       aria-label={`${k.label}: open the report`}
                       className="block rounded-xl hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus"
                       data-testid="kpi-link"
@@ -217,56 +227,90 @@ export function ReportsDashboard() {
             className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3"
             data-testid="category-cards"
           >
-            {(d?.categories ?? []).map((c) => (
-              <li key={c.category}>
-                <section className={`${card} flex h-full flex-col gap-2`} aria-label={c.label}>
-                  <div className="flex items-start gap-3">
-                    <CategoryTile category={c.category} />
-                    <div className="min-w-0">
-                      <h2 className="font-display text-lg font-bold text-heading">{c.label}</h2>
-                      {c.headline ? (
-                        <p className="text-sm text-muted">
-                          {c.headline.label}:{' '}
-                          <span className="font-semibold text-heading">{kpiMoney(c.headline)}</span>
-                        </p>
-                      ) : null}
+            {(d?.categories ?? []).map((c) => {
+              // R03: no provider and nothing of the firm's own to show yet.
+              const isDisconnected =
+                c.allowed && c.connection?.connected === false && !c.headline?.value;
+              return (
+                <li key={c.category}>
+                  <section className={`${card} flex h-full flex-col gap-2`} aria-label={c.label}>
+                    <div className="flex items-start gap-3">
+                      <CategoryTile category={c.category} />
+                      <div className="min-w-0">
+                        <h2 className="font-display text-lg font-bold text-heading">{c.label}</h2>
+                        {c.headline && !isDisconnected ? (
+                          <p className="text-sm text-muted">
+                            {c.headline.label}:{' '}
+                            <span className="font-semibold text-heading">
+                              {kpiMoney(c.headline)}
+                            </span>
+                          </p>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                  {c.chart && c.allowed ? (
-                    <DonutChart
-                      size="sm"
-                      legend
-                      segments={ringOf(c.chart).segments}
-                      centerValue={ringOf(c.chart).center}
-                    />
-                  ) : (
-                    <p className={quiet}>
-                      {c.allowed
-                        ? 'No data in this range.'
-                        : 'You do not have access to this report.'}
-                    </p>
-                  )}
-                  {c.allowed ? (
-                    <Link
-                      href={open(`/reports/${c.reportKey}`)}
-                      className="mt-auto inline-flex min-h-10 items-center justify-center gap-2 rounded-control bg-info-soft px-4 text-sm font-medium text-action hover:bg-accent-soft"
-                    >
-                      View Report <ArrowRight aria-hidden weight="bold" className="size-4" />
-                    </Link>
-                  ) : null}
-                  {/* Leads R2 18: the funnel and aging report (Reports > Leads). */}
-                  {c.category === 'LEADS' ? (
-                    <Link
-                      href="/reports/leads"
-                      data-testid="leads-funnel-link"
-                      className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-border px-4 text-sm font-medium text-action hover:bg-canvas"
-                    >
-                      Funnel &amp; Aging <ArrowRight aria-hidden weight="bold" className="size-4" />
-                    </Link>
-                  ) : null}
-                </section>
-              </li>
-            ))}
+                    {isDisconnected ? (
+                      <div
+                        className="flex flex-col gap-1 py-1"
+                        data-testid={`not-connected-${c.category.toLowerCase()}`}
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted">
+                          <span className="size-2 rounded-full bg-border" /> Not Connected
+                        </span>
+                        <p className="text-xs text-muted">{c.connection?.message}</p>
+                      </div>
+                    ) : c.chart && c.allowed ? (
+                      <DonutChart
+                        size="sm"
+                        legend
+                        segments={ringOf(c.chart).segments}
+                        centerValue={ringOf(c.chart).center}
+                      />
+                    ) : (
+                      <p className={quiet}>
+                        {c.allowed
+                          ? 'No data in this range.'
+                          : 'You do not have access to this report.'}
+                      </p>
+                    )}
+                    {isDisconnected ? (
+                      <div className="mt-auto flex flex-col gap-2">
+                        <Link
+                          href={connectOf(c.category).href}
+                          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-border px-4 text-sm font-medium text-action hover:bg-canvas"
+                        >
+                          {connectOf(c.category).label}{' '}
+                          <ArrowRight aria-hidden weight="bold" className="size-4" />
+                        </Link>
+                        <Link
+                          href={open(`/reports/${c.reportKey}`)}
+                          className="text-center text-xs font-medium text-muted hover:text-heading"
+                        >
+                          View Report Layout
+                        </Link>
+                      </div>
+                    ) : c.allowed ? (
+                      <Link
+                        href={open(`/reports/${c.reportKey}`)}
+                        className="mt-auto inline-flex min-h-10 items-center justify-center gap-2 rounded-control bg-info-soft px-4 text-sm font-medium text-action hover:bg-accent-soft"
+                      >
+                        View Report <ArrowRight aria-hidden weight="bold" className="size-4" />
+                      </Link>
+                    ) : null}
+                    {/* Leads R2 18: the funnel and aging report (Reports > Leads). */}
+                    {c.category === 'LEADS' ? (
+                      <Link
+                        href="/reports/leads"
+                        data-testid="leads-funnel-link"
+                        className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-border px-4 text-sm font-medium text-action hover:bg-canvas"
+                      >
+                        Funnel &amp; Aging{' '}
+                        <ArrowRight aria-hidden weight="bold" className="size-4" />
+                      </Link>
+                    ) : null}
+                  </section>
+                </li>
+              );
+            })}
           </ul>
         </div>
         <aside className="flex min-w-0 flex-col gap-4" aria-label="Report tools">
@@ -340,9 +384,7 @@ export function ReportsDashboard() {
                 <CategoryTile category={r.category} size="sm" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-heading">{r.name}</span>
-                  <span className="block text-xs text-muted">
-                    Generated on {dateTimeText(r.at)}
-                  </span>
+                  <span className="block text-xs text-muted">Generated on {timeText(r.at)}</span>
                 </span>
                 <Link
                   href={withOrigin(
@@ -382,8 +424,19 @@ export function ReportsDashboard() {
                   <span className="block truncate text-sm font-medium text-heading">{s.name}</span>
                   <span className="block text-xs text-muted">{s.description}</span>
                 </span>
+                {d?.canCreate && may.schedule(s) ? (
+                  <button
+                    type="button"
+                    aria-label={`Edit ${s.name}`}
+                    className={linkBtn}
+                    onClick={() => setEditing(s.id)}
+                  >
+                    Edit
+                  </button>
+                ) : null}
                 <span className="flex items-center gap-2 text-xs font-medium text-success">
                   <Toggle
+                    disabled={!may.schedule(s)}
                     label={`${s.name} ${s.active ? 'on' : 'off'}`}
                     checked={s.active}
                     onChange={() => void toggle(s.id, s.active)}
@@ -425,6 +478,13 @@ export function ReportsDashboard() {
           </ul>
         </section>
       </div>
+      {editing ? (
+        <EditScheduleDialog
+          id={editing}
+          onClose={() => setEditing(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
       {custom ? (
         <CustomRangeDialog
           initial={chosen.rule === 'FIXED' ? chosen : undefined}

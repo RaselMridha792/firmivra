@@ -19,6 +19,14 @@ type Kind = 'tax' | 'business';
 export interface Preset {
   serviceId: string;
   requestId: string;
+  /**
+   * Client Portal Review 3 R07: the request the file answers, named in the form from the request
+   * itself. Upload targets list only some requests (open ones), so a dropdown could fall back to
+   * "No request" (the lead's Dec 13 review); a request's own Upload never asks again.
+   */
+  request: { title: string; serviceTitle: string; taxYear: number | null };
+  /** R07: Replace file on a request the firm hasn't reviewed yet (SUBMITTED). */
+  replacing?: boolean;
 }
 
 const ACCEPT = Object.entries(UPLOAD_LIMITS.types)
@@ -34,12 +42,15 @@ export function UploadDialog({
   slug,
   open,
   preset,
+  portalTabId,
   onClose,
   onUploaded,
 }: {
   slug: string;
   open: boolean;
   preset?: Preset;
+  /** CP-5d: an upload through one of the firm's custom document tabs; the file keeps the tab. */
+  portalTabId?: string;
   onClose: () => void;
   onUploaded: (fileName: string) => void;
 }) {
@@ -49,8 +60,8 @@ export function UploadDialog({
   const [kind, setKind] = useState<Kind | null>(null);
   const kindOf = (t: UploadTargets): Kind | null => {
     if (!preset) return kind;
-    if (t.tax.some((s) => s.serviceId === preset.serviceId)) return 'tax';
-    return t.business.some((s) => s.serviceId === preset.serviceId) ? 'business' : null;
+    // A request's Upload skips the reason: its one service comes from the request (requestTarget).
+    return t.tax.some((s) => s.serviceId === preset.serviceId) ? 'tax' : 'business';
   };
   const close = () => {
     setKind(null);
@@ -62,7 +73,7 @@ export function UploadDialog({
       className={`[&>dialog]:w-11/12 [&>dialog]:p-8 md:[&>dialog]:w-3/4 md:[&>dialog]:max-w-4xl ${customTitleVisible ? '[&>dialog>div:first-child]:mb-0 [&>dialog>div:first-child]:justify-end [&>dialog>div:first-child>h2]:sr-only [&>dialog>div:first-child>button]:text-firm-text' : ''}`}
     >
       <Modal open={open} title="Upload Documents" onClose={close}>
-        <div className="grid gap-4">
+        <div className="grid grid-cols-1 gap-4">
           <PageState query={targets}>
             {(t) => {
               const chosen = kindOf(t);
@@ -70,9 +81,11 @@ export function UploadDialog({
                 <UploadForm
                   key={`${chosen}-${preset?.requestId ?? ''}`}
                   slug={slug}
-                  targets={t[chosen]}
+                  targets={preset ? requestTarget(t, preset) : t[chosen]}
+                  taxReturns={!preset && chosen === 'tax' ? (t.taxReturns ?? []) : []}
                   maxBytes={documentMaxBytes(t.maxFileSizeMb)}
                   preset={preset}
+                  portalTabId={portalTabId}
                   onBack={preset ? close : () => setKind(null)}
                   onUploaded={(name) => {
                     close();
@@ -88,6 +101,19 @@ export function UploadDialog({
       </Modal>
     </div>
   );
+}
+
+/** The one service a request's file goes to: as listed when it is, else named from the request. */
+function requestTarget(t: UploadTargets, preset: Preset): UploadTargets[Kind] {
+  const listed = [...t.tax, ...t.business].find((s) => s.serviceId === preset.serviceId);
+  return [
+    {
+      serviceId: preset.serviceId,
+      title: listed?.title ?? preset.request.serviceTitle,
+      taxYear: listed?.taxYear ?? preset.request.taxYear,
+      openRequests: [],
+    },
+  ];
 }
 
 function Reasons({
@@ -198,28 +224,35 @@ function Reasons({
 function UploadForm({
   slug,
   targets,
+  taxReturns,
   maxBytes,
   preset,
+  portalTabId,
   onBack,
   onUploaded,
 }: {
   slug: string;
   targets: UploadTargets[Kind];
+  /** Client Portal Review 3 R09: the client's own returns a tax upload may name. */
+  taxReturns: NonNullable<UploadTargets['taxReturns']>;
   /** DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB. */
   maxBytes: number;
   preset?: Preset;
+  portalTabId?: string;
   onBack: () => void;
   onUploaded: (fileName: string) => void;
 }) {
   const [serviceId, setServiceId] = useState(preset?.serviceId ?? targets[0]?.serviceId ?? '');
   const [requestId, setRequestId] = useState(preset?.requestId ?? '');
   const [categoryId, setCategoryId] = useState('');
+  const [taxReturnId, setTaxReturnId] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [percent, setPercent] = useState(0);
   const categories = useApiQuery(['my-document-categories', slug], () =>
     api.myDocuments(slug).categories(),
   );
   const service = targets.find((t) => t.serviceId === serviceId);
+  const taxReturn = taxReturns.find((r) => r.id === taxReturnId);
   const upload = useApiMutation(
     (picked: File) =>
       uploadFile(picked, {
@@ -228,7 +261,10 @@ function UploadForm({
             serviceId,
             requestId: requestId || null,
             categoryId: categoryId || null,
-            taxYear: service?.taxYear ?? null,
+            // R09: the file keeps the return the client picked, and takes its year.
+            taxYear: taxReturn?.taxYear ?? service?.taxYear ?? null,
+            ...(taxReturn ? { taxReturnId: taxReturn.id } : {}),
+            ...(portalTabId ? { portalTabId } : {}),
             ...facts,
           }),
         finish: (uploadToken) => api.myDocuments(slug).confirmUpload({ uploadToken }),
@@ -242,28 +278,60 @@ function UploadForm({
     if (file) upload.mutate(file, { onSuccess: (doc) => onUploaded(doc.fileName) });
   };
   return (
-    <form noValidate onSubmit={submit} className="grid gap-4" data-testid="upload-form">
+    <form noValidate onSubmit={submit} className="grid grid-cols-1 gap-4" data-testid="upload-form">
       <fieldset className="contents" disabled={upload.isPending}>
-        <Select
-          label="Service"
-          value={serviceId}
-          onChange={(e) => {
-            setServiceId(e.target.value);
-            setRequestId('');
-          }}
-          options={targets.map((t) => ({ value: t.serviceId, label: t.title }))}
-        />
-        {service && service.openRequests.length > 0 ? (
-          <Select
-            label="For a document request (optional)"
-            value={requestId}
-            onChange={(e) => setRequestId(e.target.value)}
-            options={[
-              { value: '', label: 'No request' },
-              ...service.openRequests.map((r) => ({ value: r.id, label: r.title })),
-            ]}
-          />
-        ) : null}
+        {preset ? (
+          <p
+            className="text-sm text-text"
+            data-testid={preset.replacing ? 'upload-replacing' : 'upload-for-request'}
+          >
+            <span className="font-medium">
+              {preset.replacing ? 'Replacing your file for: ' : 'For your document request: '}
+            </span>
+            <span className="wrap-anywhere">
+              {preset.request.title} ({preset.request.serviceTitle})
+            </span>
+            {preset.replacing ? (
+              <span className="block text-xs text-muted">
+                Your earlier file is kept. Your firm reviews the new one.
+              </span>
+            ) : null}
+          </p>
+        ) : (
+          <>
+            <Select
+              label="Service"
+              value={serviceId}
+              onChange={(e) => {
+                setServiceId(e.target.value);
+                setRequestId('');
+              }}
+              options={targets.map((t) => ({ value: t.serviceId, label: t.title }))}
+            />
+            {service && service.openRequests.length > 0 ? (
+              <Select
+                label="For a document request (optional)"
+                value={requestId}
+                onChange={(e) => setRequestId(e.target.value)}
+                options={[
+                  { value: '', label: 'No request' },
+                  ...service.openRequests.map((r) => ({ value: r.id, label: r.title })),
+                ]}
+              />
+            ) : null}
+            {taxReturns.length > 0 ? (
+              <Select
+                label="For a tax return (optional)"
+                value={taxReturnId}
+                onChange={(e) => setTaxReturnId(e.target.value)}
+                options={[
+                  { value: '', label: 'Not for one return' },
+                  ...taxReturns.map((r) => ({ value: r.id, label: r.label })),
+                ]}
+              />
+            ) : null}
+          </>
+        )}
         <Select
           label="Category"
           value={categoryId}
@@ -273,13 +341,13 @@ function UploadForm({
             ...(categories.data ?? []).map((c) => ({ value: c.id, label: c.name })),
           ]}
         />
-        <label className="grid gap-1 text-sm font-medium text-text">
+        <label className="grid grid-cols-1 gap-1 text-sm font-medium text-text">
           File
           <input
             type="file"
             accept={ACCEPT}
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="rounded-control border border-border p-2 text-base"
+            className="w-full min-w-0 rounded-control border border-border p-2 text-base"
           />
           <span className="text-xs font-normal text-muted">
             {UPLOAD_LIMITS.typeNames}, up to {megabytes(maxBytes)}.

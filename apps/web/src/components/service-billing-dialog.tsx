@@ -2,12 +2,14 @@
 
 import { Button, Checkbox, Input, Modal, Radio, Textarea } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
+import Link from 'next/link';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { useApiQuery } from '../lib/query';
 import {
   billingBlocked,
+  dayText,
   planOf,
   stateText,
   type Scope,
@@ -63,6 +65,11 @@ export function ServiceBillingDialog({
     api.engagements.get(engagementId),
   );
   const e = engagement.data;
+  // Payroll Review 3 F13: a service billed by a recurring invoice is billed again and again, from
+  // that invoice's next send day when the service has no next billing date of its own.
+  const schedule = e?.billingSchedule ?? null;
+  const recurring = !!e && (e.recurring || !!schedule);
+  const nextBillingOn = e ? (e.nextBillingOn ?? schedule?.nextSendOn ?? null) : null;
   const [today] = useState(() => new Date().toISOString().slice(0, 10));
   const pausable = !!pauseService && !!resumeService;
   const [scope, setScope] = useState<Scope>(pausable ? initialScope : 'billing');
@@ -76,15 +83,15 @@ export function ServiceBillingDialog({
     servicePaused,
     billing: e
       ? {
-          recurring: e.recurring,
+          recurring,
           stopped: e.stopFutureBilling,
-          nextBillingOn: e.nextBillingOn,
+          nextBillingOn,
           stopsOn: e.billingStopsOn,
         }
       : null,
     canChangeBilling: canStopBilling(role),
   };
-  const stopsOn = date ?? e?.nextBillingOn ?? '';
+  const stopsOn = date ?? nextBillingOn ?? '';
   const blocked = engagement.isPending ? null : billingBlocked(state);
   const plan = planOf(state, scope, {
     reason,
@@ -94,7 +101,7 @@ export function ServiceBillingDialog({
   });
   const words = stateText(state);
   const pausingService = scope !== 'billing' && !servicePaused;
-  const stoppingBilling = scope !== 'service' && !!e?.recurring && !e.stopFutureBilling;
+  const stoppingBilling = scope !== 'service' && recurring && !e?.stopFutureBilling;
 
   const run = async (step: Step) => {
     if (step.kind === 'pause-service') return pauseService?.(step.reason);
@@ -161,6 +168,29 @@ export function ServiceBillingDialog({
           <dd className="text-text">{words.service}</dd>
           <dt className="font-semibold text-heading">Billing</dt>
           <dd className="text-text">{engagement.isPending ? 'Loading…' : words.billing}</dd>
+          {e ? (
+            <>
+              <dt className="font-semibold text-heading">Invoices</dt>
+              <dd className="text-text" data-testid="service-billing-schedule">
+                {schedule ? (
+                  <Link
+                    href={`/invoices/recurring/${schedule.id}`}
+                    className="font-semibold text-primary underline"
+                  >
+                    {schedule.status === 'PAUSED'
+                      ? 'Recurring invoice (paused)'
+                      : schedule.nextSendOn
+                        ? `Recurring invoice · next ${dayText(schedule.nextSendOn)}`
+                        : 'Recurring invoice'}
+                  </Link>
+                ) : recurring ? (
+                  'No recurring invoice bills this service yet.'
+                ) : (
+                  'Billed once'
+                )}
+              </dd>
+            </>
+          ) : null}
         </dl>
         <fieldset className="flex flex-col">
           <legend className="font-semibold text-heading">What to change</legend>

@@ -25,9 +25,11 @@ describe('sendSummary', () => {
     );
   });
 
-  it('names the lead and says plainly when texts are not set up', () => {
+  it('names the lead and says plainly when texts are not available yet', () => {
     expect(lead('x', null).name).toBe('Fake Lead x');
-    expect(MESSAGE_ERRORS['SMS_UNAVAILABLE']).toMatch(/not set up for this firm yet/);
+    expect(MESSAGE_ERRORS['SMS_UNAVAILABLE']).toMatch(
+      /^Text messages are not available yet: the toll-free number .* Nothing was sent/,
+    );
   });
 });
 

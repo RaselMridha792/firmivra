@@ -354,17 +354,27 @@ export class SchedulingConfigService {
     const fields = Object.entries({
       copyMasterOnChanges: body.copyMasterOnChanges,
       copyMasterOnReminders: body.copyMasterOnReminders,
+      blockSameDayReschedule: body.blockSameDayReschedule,
     })
       .filter(([, v]) => v !== undefined)
       .map(([k]) => k)
       .sort();
     const result = await this.inFirm(businessId, async (tx) => {
-      const data: { copyEnabled?: boolean; copyReminders?: boolean; copyEmail?: string } = {
+      const data: {
+        copyEnabled?: boolean;
+        copyReminders?: boolean;
+        copyEmail?: string;
+        blockSameDayReschedule?: boolean;
+      } = {
         ...(body.copyMasterOnChanges !== undefined
           ? { copyEnabled: body.copyMasterOnChanges }
           : {}),
         ...(body.copyMasterOnReminders !== undefined
           ? { copyReminders: body.copyMasterOnReminders }
+          : {}),
+        // R13: whether clients may move an appointment to another time on the same day.
+        ...(body.blockSameDayReschedule !== undefined
+          ? { blockSameDayReschedule: body.blockSameDayReschedule }
           : {}),
       };
       if (body.copyMasterOnReminders === true) {
@@ -397,6 +407,7 @@ export class SchedulingConfigService {
   /**
    * The master email is the one set in Settings > Company Profile (the firm's contact email), and
    * the copy rules are the firm's own settings row (no row: copies of changes on, of reminders off).
+   * R13's same-day reschedule block is on the same row (no row: off).
    */
   private async settingsIn(tx: TxClient, businessId: string): Promise<AppointmentNoticeSettings> {
     const settings = await tx.appointmentSettings.findUnique({ where: { businessId } });
@@ -409,6 +420,7 @@ export class SchedulingConfigService {
       copyMasterOnChanges: settings?.copyEnabled ?? true,
       copyMasterOnReminders: settings?.copyReminders ?? false,
       defaultReminders: [],
+      blockSameDayReschedule: settings?.blockSameDayReschedule ?? false,
     };
   }
 }

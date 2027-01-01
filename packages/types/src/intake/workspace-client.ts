@@ -92,6 +92,12 @@ export function createIntakeFormsClient(request: ApiRequest) {
     remind: async (id: string): Promise<AssignedFormRecord> =>
       request(AssignedFormRecord, `${intake(id)}/remind`, post()),
     /**
+     * Intake Forms Review 3, R2-19b/21: Turn off secure link (Edit on Intake Forms). The emailed
+     * link stops opening the form at once; the portal and the next email's new link still work.
+     */
+    turnOffSecureLink: async (id: string): Promise<AssignedFormRecord> =>
+      request(AssignedFormRecord, `${intake(id)}/secure-link/turn-off`, post()),
+    /**
      * Clients Review Two N8-17: Accept (SUBMITTED or UNDER_REVIEW to COMPLETED, as Mark Reviewed),
      * and the form's client New → Active (a client past New stays as it is).
      */
@@ -112,6 +118,9 @@ export function createIntakeFormsClient(request: ApiRequest) {
       ),
     archive: async (id: string): Promise<AssignedFormRecord> =>
       request(AssignedFormRecord, `${intake(id)}/archive`, post()),
+    /** Intake Forms Review 3 (R2-24c): an archived form back, as the same record. */
+    restore: async (id: string): Promise<AssignedFormRecord> =>
+      request(AssignedFormRecord, `${intake(id)}/restore`, post()),
     /** Export PDF: a short-lived link to the submission as a PDF. */
     exportPdf: async (id: string): Promise<FormFileLink> =>
       request(FormFileLink, `${intake(id)}/pdf`),
@@ -149,6 +158,9 @@ export function createIntakeFormsClient(request: ApiRequest) {
       ),
     archiveForm: async (id: string): Promise<IntakeFormDetail> =>
       request(IntakeFormDetail, `${form(id)}/archive`, post()),
+    /** Intake Review 2 24c-i: Owner and Admin bring an archived form back, as a draft. */
+    restoreForm: async (id: string): Promise<IntakeFormDetail> =>
+      request(IntakeFormDetail, `${form(id)}/restore`, post()),
     /** The main form's link and website button: its Begin Online page. 404 for any other form. */
     publicLink: async (id: string): Promise<PublicLink> =>
       request(PublicLink, `${form(id)}/public-link`),
@@ -160,6 +172,9 @@ export function createIntakeFormsClient(request: ApiRequest) {
         method: 'PUT',
         body: parseInput(SaveIntakeShareRequest, body),
       }),
+    /** Intake Review 2 P4-16: Owner and Admin make a new share link; the old one stops at once. */
+    rotateShare: async (id: string): Promise<IntakeShare> =>
+      request(IntakeShare, `${form(id)}/share/rotate`, post()),
 
     // Settings
     settings: async (): Promise<IntakeSettings> => request(IntakeSettings, SETTINGS),

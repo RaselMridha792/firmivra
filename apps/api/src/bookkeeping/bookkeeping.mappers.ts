@@ -11,6 +11,7 @@ import type {
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { lockClient } from '../workspaces/common.js';
+import { customDefinitionOf } from './report-custom.js';
 import { day, errors, providerLabel, REPORT_NAMES, syncStatusOf } from './bookkeeping.shared.js';
 
 export type BookkeepingActor = ClientsActor;
@@ -195,6 +196,7 @@ export const reportSelect = {
   periodId: true,
   reportType: true,
   customName: true,
+  customDefinition: true,
   periodLabel: true,
   basis: true,
   dueOn: true,
@@ -204,16 +206,57 @@ export const reportSelect = {
   reviewedAt: true,
   reviewedByUserId: true,
   reviewNote: true,
+  preparerNote: true,
   deliveredAt: true,
   deliveredByUserId: true,
   engagementReportId: true,
+  reviewRouting: true,
+  reviewerUserId: true,
   engagement: {
     select: { bookkeepingProfile: { select: { id: true } }, client: { select: clientRefSelect } },
   },
 } satisfies Prisma.BookkeepingReportSelect;
 
+/** Review 3 (Flow-N4): the end of a report's "sent back" activity summary. */
+export const SENT_BACK_SUMMARY = ' sent back for changes';
+
+/** Who sent a report back and when. */
+export type SentBack = { userId: string | null; at: Date };
+
+/**
+ * Review 3 (Flow-N4): who sent each report back and when, read from its latest "sent back"
+ * activity. The database clears the review columns when a report goes back, so they can't say it.
+ * Only a report in progress with a reason is looked up; one query for the whole list.
+ */
+export async function withSentBack<
+  T extends { id: string; status: string; reviewNote: string | null },
+>(tx: TxClient, businessId: string, rows: T[]): Promise<(T & { sent: SentBack | null })[]> {
+  const ids = rows.filter((r) => r.status === 'IN_PROGRESS' && r.reviewNote).map((r) => r.id);
+  const found = new Map<string, SentBack>();
+  if (ids.length) {
+    const acts = await tx.bookkeepingActivity.findMany({
+      where: {
+        businessId,
+        kind: 'REPORT',
+        summary: { endsWith: SENT_BACK_SUMMARY },
+        OR: ids.map((id) => ({ details: { path: ['reportId'], equals: id } })),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { details: true, actorUserId: true, createdAt: true },
+    });
+    for (const a of acts) {
+      const id = (a.details as { reportId?: unknown }).reportId;
+      if (typeof id === 'string' && !found.has(id))
+        found.set(id, { userId: a.actorUserId, at: a.createdAt });
+    }
+  }
+  return rows.map((r) => ({ ...r, sent: found.get(r.id) ?? null }));
+}
+
 export function toReport(
-  r: Prisma.BookkeepingReportGetPayload<{ select: typeof reportSelect }>,
+  r: Prisma.BookkeepingReportGetPayload<{ select: typeof reportSelect }> & {
+    sent?: SentBack | null;
+  },
   names: Map<string, string>,
   today: string,
 ): BookkeepingReportRow {
@@ -226,6 +269,7 @@ export function toReport(
     reportType: r.reportType,
     name: r.customName ?? REPORT_NAMES[r.reportType],
     customName: r.customName,
+    customDefinition: customDefinitionOf(r.customDefinition),
     periodLabel: r.periodLabel,
     basis: r.basis,
     dueOn: due,
@@ -236,9 +280,21 @@ export function toReport(
     reviewedAt: iso(r.reviewedAt),
     reviewedBy: memberRefOf(names, r.reviewedByUserId),
     reviewNote: r.reviewNote,
+    preparerNote: r.preparerNote,
+    // Flow-N4: a report back in progress after a review carries the reviewer's reason.
+    sentBack:
+      r.status === 'IN_PROGRESS' && r.reviewNote && r.sent
+        ? {
+            by: memberRefOf(names, r.sent.userId),
+            at: r.sent.at.toISOString(),
+            reason: r.reviewNote,
+          }
+        : null,
     deliveredAt: iso(r.deliveredAt),
     deliveredBy: memberRefOf(names, r.deliveredByUserId),
     engagementReportId: r.engagementReportId,
+    reviewRouting: r.reviewRouting,
+    reviewer: memberRefOf(names, r.reviewerUserId),
   };
 }
 
@@ -247,8 +303,17 @@ export const reportMemberIds = (
     generatedByUserId: string | null;
     reviewedByUserId: string | null;
     deliveredByUserId: string | null;
+    reviewerUserId?: string | null;
+    sent?: SentBack | null;
   }[],
-) => rows.flatMap((r) => [r.generatedByUserId, r.reviewedByUserId, r.deliveredByUserId]);
+) =>
+  rows.flatMap((r) => [
+    r.generatedByUserId,
+    r.reviewedByUserId,
+    r.deliveredByUserId,
+    r.reviewerUserId ?? null,
+    r.sent?.userId ?? null,
+  ]);
 
 export const reconSelect = {
   id: true,
@@ -272,6 +337,8 @@ export const reconSelect = {
   discrepancyNote: true,
   discrepancyNoteBy: true,
   discrepancyNoteAt: true,
+  reviewRouting: true,
+  reviewerUserId: true,
   updatedAt: true,
   account: { select: { id: true, name: true, type: true, mask: true } },
 } satisfies Prisma.BookkeepingReconciliationSelect;
@@ -309,8 +376,32 @@ export const toReconciliation = (
           at: r.discrepancyNoteAt.toISOString(),
         }
       : null,
+  reviewRouting: r.reviewRouting,
+  reviewer: memberRefOf(names, r.reviewerUserId),
   updatedAt: r.updatedAt.toISOString(),
 });
+
+/** Review 2 (E01a A01): a bookkeeping status in words, never its code. */
+const STATUS_TEXT: Record<string, string> = {
+  ON_TRACK: 'On track',
+  NEEDS_ATTENTION: 'Needs attention',
+  MISSING_DOCUMENTS: 'Missing documents',
+  OVERDUE: 'Overdue',
+  NOT_STARTED: 'Not started',
+};
+
+/** "Status changed from Not started to Overdue". */
+export const statusChangeText = (from: string, to: string) =>
+  `Status changed from ${STATUS_TEXT[from] ?? from} to ${STATUS_TEXT[to] ?? to}`;
+
+/**
+ * An activity line as shown. Lines written before the labels ("Status changed from NOT_STARTED to
+ * OVERDUE") read in words too.
+ */
+export function activityText(summary: string): string {
+  const old = /^Status changed from ([A-Z_]+) to ([A-Z_]+)$/.exec(summary);
+  return old ? statusChangeText(old[1]!, old[2]!) : summary;
+}
 
 export const toActivity = (
   a: {
@@ -324,7 +415,7 @@ export const toActivity = (
 ): BookkeepingActivity => ({
   id: a.id,
   kind: a.kind,
-  summary: a.summary,
+  summary: activityText(a.summary),
   actor: memberRefOf(names, a.actorUserId),
   createdAt: a.createdAt.toISOString(),
 });

@@ -109,6 +109,14 @@ function MembersForm({
             <li className="p-3 text-sm text-muted">No staff match the search.</li>
           ) : null}
         </ul>
+        {/* Staff Review 3 R09: why Total assigned can be more than this list. */}
+        {department.assigned.inactive > 0 ? (
+          <p className="text-xs text-muted" data-testid="department-members-inactive">
+            {department.assigned.inactive === 1
+              ? '1 inactive staff member still holds this department and counts in Total assigned. Inactive staff are not listed here; reactivate them in the Staff Directory to change it.'
+              : `${department.assigned.inactive} inactive staff members still hold this department and count in Total assigned. Inactive staff are not listed here; reactivate them in the Staff Directory to change it.`}
+          </p>
+        ) : null}
         {problem ? (
           <p role="alert" className="text-sm text-danger">
             {problem}

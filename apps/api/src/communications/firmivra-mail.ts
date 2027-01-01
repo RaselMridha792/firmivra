@@ -23,8 +23,25 @@ export const FIRMIVRA_MAIL = 'firmivra_mail';
 export const FIRMIVRA_MAIL_LABEL = 'Firmivra Mail';
 /** A held recipient's failure code (the results say "Held on this test site"). */
 export const HELD_ON_DEV = 'held_on_dev';
-/** What the builder and the results say while the channel holds. */
-export const HOLD_NOTE = 'On this test site, emails go only to your firm’s own team addresses.';
+/**
+ * What the builder and the results say while the channel holds. Leads Review 3, Original 14: it
+ * also says who turns client email on (Firmivra's administrators, for the live site).
+ */
+export const HOLD_NOTE =
+  'On this test site, emails go only to your firm’s own team addresses. Firmivra’s administrators turn client email on for the live site.';
+
+/**
+ * Leads Review 3, Original 14: the Review & Send check while client email is off. Nobody in the
+ * audience would get it: the send is blocked, with where client email is turned on.
+ */
+export const clientEmailOff = (n: number): string =>
+  `Client email is off on this test site, so none of the ${n} ${n === 1 ? 'recipient' : 'recipients'} would get this. ` +
+  'Here emails go only to your firm’s own team addresses; Firmivra’s administrators turn client email on for the live site.';
+
+/** Some of the audience would be held: they are recorded as not sent, the rest get it. */
+export const clientEmailHeld = (held: number, total: number): string =>
+  `Client email is off on this test site: ${held} of ${total} recipients will be held and recorded as not sent. ` +
+  'Only your firm’s own team addresses get it here.';
 
 /** What the builder and the results say about a connection's emails: the note while it holds. */
 export function holdNoteOf(
@@ -108,8 +125,9 @@ export class FirmivraMailProvider implements CommunicationProvider {
       this.logger.log(`campaign email for firm ${message.businessId} (EMAIL_MODE=log, not sent)`);
       return { messageId };
     }
+    let accepted: string | void;
     try {
-      await this.mail.transport.send({
+      accepted = await this.mail.transport.send({
         // The firm's name on the platform's own address.
         from: { name: message.fromName, address: this.mail.from.address },
         to: message.to,
@@ -118,10 +136,16 @@ export class FirmivraMailProvider implements CommunicationProvider {
         html: message.body,
         text: textOf(message.body),
       });
-    } catch {
+    } catch (error) {
+      // Communications Review 3 R01: the provider's refusal is logged by its kind only (never the
+      // address or the content), so a failed send can be traced.
+      this.logger.warn(
+        `campaign email for firm ${message.businessId} refused by the provider (${(error as Error).name})`,
+      );
       throw new DeliveryError('provider_error', true);
     }
-    return { messageId };
+    // The provider's own id when it gives one (SES's MessageId): its acceptance, traceable there.
+    return { messageId: accepted ? accepted : messageId };
   }
 
   /** The firm's own team (an ACTIVE member's login, exactly), or a listed test address. */
@@ -137,5 +161,22 @@ export class FirmivraMailProvider implements CommunicationProvider {
       select: { userId: true },
     });
     return member !== null;
+  }
+
+  /**
+   * Leads Review 3, Original 14: how many of these addresses `send` would hold (0 when the
+   * channel is live). The same rule as `send`, with the team read once for the whole audience.
+   */
+  async heldCount(businessId: string, addresses: string[]): Promise<number> {
+    if (this.mode === 'live' || !addresses.length) return 0;
+    const members = await this.database.forBusiness(businessId).membership.findMany({
+      where: { businessId, status: 'ACTIVE' },
+      select: { user: { select: { email: true } } },
+    });
+    const team = new Set(members.map((m) => m.user.email.trim().toLowerCase()));
+    return addresses.filter((a) => {
+      const email = a.trim().toLowerCase();
+      return !this.allowList.has(email) && !team.has(email);
+    }).length;
   }
 }

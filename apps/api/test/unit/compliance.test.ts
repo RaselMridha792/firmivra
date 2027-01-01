@@ -15,6 +15,7 @@ import {
   csvCell,
   csvRow,
   displayStatusOf,
+  effectiveDue,
   federalHolidays,
   isoDay,
   occurrences,
@@ -44,6 +45,9 @@ describe('displayStatusOf', () => {
     status,
     dueOn: d(dueOn),
     extendedDueOn: extendedDueOn ? d(extendedDueOn) : null,
+    statutoryDueOn: null,
+    source: 'GOVERNMENT' as const,
+    recurrence: null,
   });
 
   it('derives Overdue and Due Soon from the date and the threshold, never from storage', () => {
@@ -288,6 +292,107 @@ describe('decide (applicability)', () => {
     expect(decide({ ...rule, criteria: { election: 'S' } }, client()).kind).toBe('REVIEW');
   });
 
+  it('R09: evaluates prior-year tax liability and distinguishes $0 from unknown', () => {
+    const liabilityRule = { ...rule, priorYearLiabilityOverCents: 100_000 };
+    // Unknown (no complianceFacts or priorYearTaxLiabilityCents is null) -> REVIEW
+    expect(decide(liabilityRule, client()).kind).toBe('REVIEW');
+    expect(
+      decide(
+        liabilityRule,
+        client({
+          complianceFacts: {
+            fiscalYearEndMonth: null,
+            fiscalYearEndDay: null,
+            priorYearTaxLiabilityCents: null,
+            priorYearTaxYear: null,
+          },
+        }),
+      ).kind,
+    ).toBe('REVIEW');
+
+    // Known $0 liability -> NO_MATCH (since $0 <= $1,000 threshold, not REVIEW)
+    expect(
+      decide(
+        liabilityRule,
+        client({
+          complianceFacts: {
+            fiscalYearEndMonth: null,
+            fiscalYearEndDay: null,
+            priorYearTaxLiabilityCents: 0,
+            priorYearTaxYear: 2025,
+          },
+        }),
+      ).kind,
+    ).toBe('NO_MATCH');
+
+    // Below threshold -> NO_MATCH
+    expect(
+      decide(
+        liabilityRule,
+        client({
+          complianceFacts: {
+            fiscalYearEndMonth: null,
+            fiscalYearEndDay: null,
+            priorYearTaxLiabilityCents: 50_000,
+            priorYearTaxYear: 2025,
+          },
+        }),
+      ).kind,
+    ).toBe('NO_MATCH');
+
+    // Above threshold ($5,000 > $1,000) -> MATCH
+    const match = decide(
+      liabilityRule,
+      client({
+        complianceFacts: {
+          fiscalYearEndMonth: null,
+          fiscalYearEndDay: null,
+          priorYearTaxLiabilityCents: 500_000,
+          priorYearTaxYear: 2025,
+        },
+      }),
+    );
+    expect(match.kind).toBe('MATCH');
+    expect(match.kind === 'MATCH' && match.reason).toContain('prior-year liability');
+  });
+
+  it('R08: evaluates fiscal-year criteria against client compliance facts', () => {
+    const fiscalRule = { ...rule, criteria: { fiscalYearEndMonth: 6 } };
+    // Unknown fiscal year -> REVIEW
+    const unk = decide(fiscalRule, client());
+    expect(unk.kind).toBe('REVIEW');
+    expect(unk.kind === 'REVIEW' && unk.reason).toContain('fiscal year end is not recorded');
+
+    // Matching fiscal year (Month 6) -> MATCH
+    const match = decide(
+      fiscalRule,
+      client({
+        complianceFacts: {
+          fiscalYearEndMonth: 6,
+          fiscalYearEndDay: 30,
+          priorYearTaxLiabilityCents: null,
+          priorYearTaxYear: null,
+        },
+      }),
+    );
+    expect(match.kind).toBe('MATCH');
+    expect(match.kind === 'MATCH' && match.reason).toContain('fiscal year end month 6');
+
+    // Non-matching fiscal year (Month 12 / Calendar Year) -> NO_MATCH
+    const diff = decide(
+      fiscalRule,
+      client({
+        complianceFacts: {
+          fiscalYearEndMonth: 12,
+          fiscalYearEndDay: 31,
+          priorYearTaxLiabilityCents: null,
+          priorYearTaxYear: null,
+        },
+      }),
+    );
+    expect(diff.kind).toBe('NO_MATCH');
+  });
+
   it("reads the client's typed entity type, and taxes an LLC by its election (CD-F14)", () => {
     const typed = (entityType: string | null, state = 'GA') =>
       client({ profile: { entityType, state } });
@@ -326,6 +431,59 @@ describe('decide (applicability)', () => {
   });
 });
 
+// Compliance Review 3: a date moved off a weekend or holiday is judged by the moved date.
+describe('the date a deadline is judged by', () => {
+  // Saturday 2031-03-15 is officially due Monday the 17th.
+  const saturday = {
+    status: 'UPCOMING',
+    dueOn: d('2031-03-15'),
+    extendedDueOn: null,
+    statutoryDueOn: null,
+    source: 'GOVERNMENT' as const,
+    recurrence: null,
+  };
+  const on = (row: Parameters<typeof displayStatusOf>[0], day: string) =>
+    displayStatusOf(row, d(day), 14);
+
+  it('is not past due on Saturday, Sunday or Monday, and is from Tuesday', () => {
+    expect(isoDay(effectiveDue(saturday))).toBe('2031-03-17');
+    for (const day of ['2031-03-15', '2031-03-16', '2031-03-17']) {
+      expect(on(saturday, day), day).toBe('DUE_SOON');
+      expect(on({ ...saturday, status: 'IN_PROGRESS' }, day), day).toBe('IN_PROGRESS');
+    }
+    expect(on(saturday, '2031-03-18')).toBe('OVERDUE');
+  });
+
+  it('counts the at-risk clients from the same date', () => {
+    const client = { id: 'a', displayName: 'A', clientNumber: 1, accountType: 'BUSINESS' as const };
+    const at = (day: string) =>
+      atRiskClients([{ ...saturday, clientId: 'a', client, priority: 'HIGH' }], d(day), 7)[0];
+    expect(at('2031-03-16')).toMatchObject({ overdueCount: 0, nextDueOn: '2031-03-17' });
+    expect(at('2031-03-18')).toMatchObject({ overdueCount: 1, nextDueOn: null });
+  });
+
+  it('moves over a holiday next to a weekend', () => {
+    // Saturday 2031-08-30, then Sunday, then Labor Day: Tuesday 2031-09-02.
+    expect(isoDay(effectiveDue({ ...saturday, dueOn: d('2031-08-30') }))).toBe('2031-09-02');
+    // New Year's Day 2028 is a Saturday, observed on Friday 2027-12-31.
+    expect(isoDay(effectiveDue({ ...saturday, dueOn: d('2027-12-31') }))).toBe('2028-01-03');
+  });
+
+  it('leaves an extended date, a date the firm set, and a schedule that never moves', () => {
+    const judged = (change: Partial<typeof saturday> | object) =>
+      isoDay(effectiveDue({ ...saturday, ...change }));
+    // Saturday 2031-10-11, extended to: kept as filed.
+    expect(judged({ extendedDueOn: d('2031-10-11') })).toBe('2031-10-11');
+    expect(judged({ statutoryDueOn: d('2031-03-20') })).toBe('2031-03-15');
+    expect(judged({ statutoryDueOn: d('2031-03-15') })).toBe('2031-03-17');
+    expect(judged({ source: 'FIRM' })).toBe('2031-03-15');
+    expect(judged({ recurrence: { holidayRule: 'NONE' } })).toBe('2031-03-15');
+    expect(judged({ source: 'FIRM', recurrence: { holidayRule: 'NEXT_BUSINESS_DAY' } })).toBe(
+      '2031-03-17',
+    );
+  });
+});
+
 describe('atRiskClients', () => {
   const today = d('2026-10-15');
   const ref = (id: string) => ({
@@ -341,6 +499,9 @@ describe('atRiskClients', () => {
     priority,
     dueOn: d(dueOn),
     extendedDueOn: null,
+    statutoryDueOn: null,
+    source: 'FIRM' as const,
+    recurrence: null,
   });
 
   it('counts overdue, high-priority soon and waiting-on-client work, and ignores the rest', () => {

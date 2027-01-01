@@ -93,6 +93,12 @@ export function integrationsWrites(fx: Fixtures): Record<string, IntegrationWrit
     },
     [`${BASE}/deliveries/:id/redeliver`]: { body: {}, record: 'delivery' },
     [`${BASE}/logs/export`]: { body: { query: { platformOnly: true } } },
+    // Integrations Review 3 (R07): a firm's request reviewed in admin scope; its notice is the
+    // platform job's (in the firm's own scope), never the admin route's.
+    'PATCH /api/v1/admin/integrations/requests/:id': {
+      body: { status: 'AVAILABLE', internalNote: 'Fake scope note' },
+      record: 'int-request',
+    },
   };
 }
 
@@ -195,6 +201,19 @@ export async function prepareIntegrations(fx: Fixtures): Promise<void> {
         data: { status: 'DISABLED' },
       }),
     );
+    // R07: a request firm A's Owner sent, for the review above.
+    const sent = await runInScope(owner, { kind: 'business', businessId: fx.firmA.id }, (tx) =>
+      tx.integrationRequest.create({
+        data: {
+          businessId: fx.firmA.id,
+          requestedByUserId: fx.users.ownerA.id,
+          providerName: `Fake Scope Request ${tag}`,
+          connectTo: 'Fake scope contacts',
+        },
+        select: { id: true },
+      }),
+    );
+    records['int-request'] = sent.id;
   } finally {
     await owner.$disconnect();
   }

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ChartLineUp,
   ArrowCounterClockwise,
   Buildings,
   CalendarCheck,
@@ -11,6 +12,7 @@ import {
   Receipt,
   Ticket,
   Wallet,
+  WarningCircle,
   type Icon,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
@@ -107,6 +109,8 @@ export type BillingTabId =
   | 'estimates'
   | 'credit-notes'
   | 'payments'
+  | 'revenue'
+  | 'payment-issues'
   | 'settings';
 export const BILLING_TABS: { id: BillingTabId; label: string; href: string; icon: Icon }[] = [
   { id: 'invoices', label: 'Invoices', href: '/billing', icon: FileText },
@@ -115,6 +119,15 @@ export const BILLING_TABS: { id: BillingTabId; label: string; href: string; icon
   { id: 'estimates', label: 'Estimates', href: '/billing/estimates', icon: Ticket },
   { id: 'credit-notes', label: 'Credit Notes', href: '/billing/credit-notes', icon: Receipt },
   { id: 'payments', label: 'Payments', href: '/billing/payments', icon: Wallet },
+  // SA-BIL-A1: its own tab, apart from Recurring.
+  { id: 'revenue', label: 'Revenue', href: '/billing/revenue', icon: ChartLineUp },
+  // SA-BIL-A2: Payment issues, retry engine & disputes lifecycle.
+  {
+    id: 'payment-issues',
+    label: 'Payment Issues',
+    href: '/billing/payment-issues',
+    icon: WarningCircle,
+  },
   { id: 'settings', label: 'Settings', href: '/billing/settings', icon: GearSix },
 ];
 
@@ -129,8 +142,8 @@ export function billingTabOf(pathname: string): BillingTabId {
 /**
  * The Billing tab bar: links to each section's page, the current one underlined in blue.
  * `icons={false}` for the designs that draw the tabs as text only (Estimates). `compact` draws
- * smaller tabs (text-sm, tighter padding, size-4 icons) for a narrower column, so all seven
- * fit beside the Payments details panel at 1440 px.
+ * smaller tabs (text-sm, tighter padding) for a narrower column, so all nine fit beside the
+ * Payments details panel at 1440 px: their size-4 icons show only from 1920 px, where they fit.
  */
 export function BillingTabs({
   active,
@@ -143,7 +156,7 @@ export function BillingTabs({
 }) {
   const pathname = usePathname();
   const current = active ?? billingTabOf(pathname);
-  const size = compact ? 'gap-1.5 px-2.5 text-sm 2xl:px-3' : 'gap-2 px-3 text-base md:px-4';
+  const size = compact ? 'gap-1 px-2 text-sm 2xl:px-3' : 'gap-2 px-3 text-base md:px-4';
   return (
     <nav aria-label="Billing sections" className="border-b border-divider">
       <ul className="-mb-px flex gap-1 overflow-x-auto">
@@ -157,7 +170,11 @@ export function BillingTabs({
                 className={`inline-flex min-h-12 items-center border-b-2 font-medium whitespace-nowrap ${size} ${on ? 'border-action text-action' : 'border-transparent text-muted hover:text-heading'}`}
               >
                 {icons ? (
-                  <Glyph aria-hidden weight="fill" className={compact ? 'size-4' : 'size-5'} />
+                  <Glyph
+                    aria-hidden
+                    weight="fill"
+                    className={compact ? 'hidden size-4 min-[120rem]:block' : 'size-5'}
+                  />
                 ) : null}
                 {label}
               </Link>

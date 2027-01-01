@@ -2,6 +2,7 @@
 
 import {
   TEMPLATE_ATTACHMENT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_BYTES,
   TEMPLATE_DOCX_TYPE,
   type MergeField,
   type MessageTemplateKind,
@@ -16,7 +17,7 @@ import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { uploadFile } from '../../../../../lib/upload';
 import { KINDS, TEMPLATES_KEY, TEMPLATE_ERRORS, kindOf, quiet } from './templates-shared';
 import { StructurePreview } from './structure-panel';
-import { HtmlFrame } from './html-preview';
+import { brandedHtml, HtmlFrame, printHtml } from './html-preview';
 import { type TemplateHelpArea, TemplateHelp } from './template-help';
 
 const GROUP_LABEL: Record<MergeField['group'], string> = {
@@ -31,7 +32,7 @@ const GROUP_LABEL: Record<MergeField['group'], string> = {
 };
 
 /** A tool dialog's line under its title, with the Help icon of its area (TP-F02). */
-function DialogLead({ area, children }: { area: TemplateHelpArea; children: string }) {
+export function DialogLead({ area, children }: { area: TemplateHelpArea; children: string }) {
   return (
     <p className="-mt-5 mb-4 flex items-center gap-2 text-sm text-muted">
       {children} <TemplateHelp area={area} />
@@ -50,9 +51,25 @@ export function PreviewDialog({
   draft?: { subject: string | null; body: string };
   onClose: () => void;
 }) {
+  // R3-R03: a selected client is a live preview; no client is sample data.
+  const [clientId, setClientId] = useState('');
+  const [clientSearch, setClientSearch] = useState('');
+  const clients = useApiQuery(['clients', 'list', 'template-preview', clientSearch.trim()], () =>
+    api.clients.list({ limit: 20, ...(clientSearch.trim() && { search: clientSearch.trim() }) }),
+  );
   const preview = useApiQuery(
-    [...TEMPLATES_KEY, 'preview', template.id, draft ? JSON.stringify(draft) : 'saved'],
-    () => api.templates.preview(template.id, draft ? { draft } : {}),
+    [
+      ...TEMPLATES_KEY,
+      'preview',
+      template.id,
+      clientId || 'sample',
+      draft ? JSON.stringify(draft) : 'saved',
+    ],
+    () =>
+      api.templates.preview(template.id, {
+        ...(clientId && { clientId }),
+        ...(draft && { draft }),
+      }),
   );
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -71,7 +88,7 @@ export function PreviewDialog({
     <Modal
       open
       title="Preview"
-      subtitle={`${template.name} · ${draft ? 'your unsaved changes, ' : ''}sample data`}
+      subtitle={`${template.name} · ${draft ? 'your unsaved changes, ' : ''}${clientId ? 'selected client' : 'sample data'}`}
       onClose={onClose}
       footer={
         <Button variant="secondary" onClick={onClose}>
@@ -79,7 +96,34 @@ export function PreviewDialog({
         </Button>
       }
     >
+      <DialogLead area="preview">
+        {clientId
+          ? 'Live values for the selected client. Preview sends nothing.'
+          : 'Sample data only. Preview sends nothing.'}
+      </DialogLead>
       <div className="flex flex-col gap-3" data-testid="preview-dialog">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <Input
+              label="Find a client"
+              type="search"
+              value={clientSearch}
+              onChange={(e) => setClientSearch(e.target.value)}
+              placeholder="Name, email or phone"
+            />
+          </div>
+          <div className="sm:w-64">
+            <Select
+              label="Preview data"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              options={[
+                { value: '', label: 'Sample data' },
+                ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
+              ]}
+            />
+          </div>
+        </div>
         {!p ? (
           <p className={quiet}>
             {preview.isError ? 'The preview is not available right now.' : 'Loading…'}
@@ -113,8 +157,27 @@ export function PreviewDialog({
             ) : (
               // TP-F07: as an email shows it (images, alignment, the button), in a frame that runs
               // nothing (sandbox); the API cleaned the HTML already.
-              <HtmlFrame html={p.body} title={`Content of ${template.name}`} />
+              // Y10: with the firm's branding as it goes out (a letter's letterhead too).
+              <HtmlFrame
+                html={p.branding ? brandedHtml(p.body, p.branding) : p.body}
+                title={`Content of ${template.name}`}
+              />
             )}
+            {template.kind === 'LETTER_NOTICE' ? (
+              <div>
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    printHtml(
+                      p.branding ? brandedHtml(p.body, p.branding) : p.body,
+                      `Print ${template.name}`,
+                    )
+                  }
+                >
+                  Print Letter
+                </Button>
+              </div>
+            ) : null}
             {p.sms ? (
               <p className="text-xs text-muted">
                 {p.sms.characters} characters, {p.sms.parts} text{' '}
@@ -218,7 +281,7 @@ export function ImportDialog({
         });
       if (!file) throw new Error('Choose a Word document');
       return uploadFile(file, {
-        maxBytes: TEMPLATE_ATTACHMENT_MAX_BYTES,
+        maxBytes: TEMPLATE_IMPORT_MAX_BYTES,
         start: (facts) => api.templates.startImport({ ...facts, contentType: TEMPLATE_DOCX_TYPE }),
         finish: (uploadToken) =>
           api.templates.importTemplate({ kind, name: name.trim(), format: 'DOCX', uploadToken }),
@@ -601,6 +664,7 @@ function BrandingForm({
         </p>
         <Textarea
           label="Footer text"
+          hint="Added once to emails sent from a template, and to letters and notices."
           value={f.footer}
           rows={2}
           maxLength={1000}
@@ -608,6 +672,7 @@ function BrandingForm({
         />
         <Textarea
           label="Disclaimer"
+          hint="Added once to emails sent from a template, and to letters and notices."
           value={f.disclaimer}
           rows={2}
           maxLength={2000}
@@ -615,6 +680,7 @@ function BrandingForm({
         />
         <Textarea
           label="Signature"
+          hint="On letters and notices only. Emails keep the sender’s own My Signature."
           value={f.signature}
           rows={2}
           maxLength={1000}

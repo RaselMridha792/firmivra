@@ -102,7 +102,7 @@ export function ActionItems({ slug }: { slug: string }) {
                       {/* A button, as Business Tab.png draws each action item's step (R61). */}
                       <Link
                         className="rounded-control bg-firm-button px-3 py-1 text-xs font-semibold text-on-firm-button hover:bg-firm-button-hover"
-                        href={`/${slug}/documents`}
+                        href={`/${slug}/documents?request=${r.id}`}
                       >
                         Upload Now
                       </Link>
@@ -139,7 +139,8 @@ export function BusinessServices({ slug }: { slug: string }) {
                 return (
                   <li key={s.id}>
                     <Link
-                      href={`/${slug}/services`}
+                      // Client Portal Review 3 R05: opens My Services on this service.
+                      href={`/${slug}/services?service=${s.id}`}
                       className="flex flex-wrap items-center gap-2 rounded-control p-1 hover:bg-folder-hover"
                     >
                       <span className="flex-1 text-sm font-medium text-heading">{s.title}</span>

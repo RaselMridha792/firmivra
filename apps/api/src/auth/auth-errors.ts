@@ -39,6 +39,17 @@ const HTTP_ERRORS: Record<AuthFlowErrorCode, () => HttpException> = {
     ),
 };
 
+/** R15: the portal login is turned off; said only after the password was right. */
+export const portalTurnedOff = (): HttpException =>
+  new HttpException(
+    {
+      code: 'PORTAL_TURNED_OFF',
+      message:
+        'Your client portal account is turned off. Your records are kept. To turn it back on, contact your firm.',
+    },
+    HttpStatus.FORBIDDEN,
+  );
+
 export const httpError = (code: AuthFlowErrorCode): HttpException => HTTP_ERRORS[code]();
 
 /**

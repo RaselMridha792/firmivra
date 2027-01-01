@@ -17,6 +17,22 @@ export const StaffTeamId = z.uuid();
 export const GroupStatusFilter = z.enum(['all', 'active', 'inactive', 'archived']);
 export type GroupStatusFilter = z.infer<typeof GroupStatusFilter>;
 
+/**
+ * Staff Review 3 R09: the staff assigned to a department or team, by account status. Active is
+ * who can work today; `total` is everyone who holds the assignment (active, invited, locked and
+ * inactive added up), the people the Staff Directory lists for it. The two are never shown as one
+ * number.
+ */
+export const StaffAssignedCounts = z.object({
+  active: z.number().int(),
+  invited: z.number().int(),
+  locked: z.number().int(),
+  /** Deactivated staff: they keep the assignment until someone changes it. */
+  inactive: z.number().int(),
+  total: z.number().int(),
+});
+export type StaffAssignedCounts = z.infer<typeof StaffAssignedCounts>;
+
 /** One Department List row. */
 export const Department = z.object({
   id: z.uuid(),
@@ -24,7 +40,12 @@ export const Department = z.object({
   description: z.string().nullable(),
   head: StaffRef.nullable(),
   teamCount: z.number().int(),
+  /** Active staff assigned to it (SM15: shown as "4 active · 5 assigned"). */
   staffCount: z.number().int(),
+  /** Everyone assigned to it but the deactivated (active, invited, locked). */
+  assignedCount: z.number().int(),
+  /** R09: every status apart, and their total (shown as "2 active · 4 total assigned"). */
+  assigned: StaffAssignedCounts,
   status: StaffGroupStatus,
   createdAt: DateTime,
 });
@@ -47,12 +68,20 @@ export const DepartmentListResponse = z.object({
 });
 export type DepartmentListResponse = z.infer<typeof DepartmentListResponse>;
 
-/** GET /business/departments/summary: Total Departments, Total Teams, Total Staff, Active Staff. */
+/**
+ * GET /business/departments/summary: Total Departments, Total Teams, Total Staff, Active Staff.
+ * Staff Review 3 R09 (owner decision, Dec 23): Total Staff follows the rule of "Total assigned",
+ * so it counts every staff account in the firm, inactive ones included, and `staffCounts` names
+ * each part of it ("12 total · 9 active · 2 invited · 1 inactive").
+ */
 export const DepartmentSummary = z.object({
   departments: z.number().int(),
   teams: z.number().int(),
+  /** Every staff account, whatever its status: the same number as `staffCounts.total`. */
   staff: z.number().int(),
+  /** Active accounts only: the same number as `staffCounts.active`. */
   activeStaff: z.number().int(),
+  staffCounts: StaffAssignedCounts,
 });
 export type DepartmentSummary = z.infer<typeof DepartmentSummary>;
 
@@ -63,7 +92,12 @@ export const StaffTeam = z.object({
   description: z.string().nullable(),
   department: NamedRef,
   lead: StaffRef.nullable(),
+  /** Active members (SM15: shown as "4 active · 5 assigned"). */
   memberCount: z.number().int(),
+  /** Every member but the deactivated (active, invited, locked). */
+  assignedCount: z.number().int(),
+  /** R09: every status apart, and their total. */
+  assigned: StaffAssignedCounts,
   status: StaffGroupStatus,
   createdAt: DateTime,
 });

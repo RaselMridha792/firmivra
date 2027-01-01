@@ -1,3 +1,4 @@
+import { PortalInvitationsModule } from '../client-invitations/portal-invitations.controller.js';
 import { Body, Controller, Get, HttpCode, Module, Param, Post, Query } from '@nestjs/common';
 import type { z } from 'zod';
 import {
@@ -129,7 +130,8 @@ export class LeadsController {
 
 @Module({
   // ReportsModule: the export's file store (R2 16).
-  imports: [PortalInfoModule, CommunicationsModule, ReportsModule],
+  // PortalInvitationsModule: a conversion's portal invitation (Leads Review 3, Original 17).
+  imports: [PortalInfoModule, CommunicationsModule, ReportsModule, PortalInvitationsModule],
   // The pipeline and email controllers first: their static paths must match before
   // LeadsController's `:id`.
   controllers: [
@@ -176,7 +178,8 @@ export class LeadsController {
     },
   ],
   // Automations' Schedule lead follow-up (R55, the lead's one-off exception): Leads' own
-  // follow-up, with every Leads rule.
-  exports: [LeadFollowUpsService],
+  // follow-up, with every Leads rule. Intake Review 2 23-c: an intake's Auto-create client record
+  // converts the lead through Leads' own conversion.
+  exports: [LeadFollowUpsService, LeadConvertService],
 })
 export class LeadsModule {}

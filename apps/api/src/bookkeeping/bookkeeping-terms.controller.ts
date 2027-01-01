@@ -3,6 +3,7 @@ import {
   ActivateBookkeepingTermsRequest,
   BookkeepingClientId,
   type BookkeepingPaymentSchedule,
+  type BookkeepingServiceAgreements,
   BookkeepingPaymentScheduleQuery,
   type BookkeepingTerms,
   type BookkeepingTermsEvent,
@@ -54,6 +55,16 @@ export class BookkeepingTermsController {
     @Param('id', clientId) id: string,
   ): Promise<BookkeepingTermsPage> {
     return this.terms.page(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Review 3 (Flow-N5/N6): the Services & Pricing agreement, the client's signature and delivery. */
+  @Get('clients/:id/agreement')
+  agreement(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+  ): Promise<BookkeepingServiceAgreements> {
+    return this.terms.agreement(tenant.businessId, actorOf(auth, tenant), id);
   }
 
   @Get('clients/:id/terms/history')

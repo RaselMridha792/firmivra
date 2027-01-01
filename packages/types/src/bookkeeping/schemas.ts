@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
+import { IntegrationNextStep, IntegrationReadiness } from '../integrations/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import {
   AccountingBasis,
@@ -15,6 +16,7 @@ import {
   ReconciliationStatus,
   ReportCadence,
   ReportReviewStatus,
+  ReviewRouting,
   StatusSource,
   SyncOutcome,
   SyncTrigger,
@@ -50,6 +52,7 @@ export {
   ReconciliationStatus,
   ReportCadence,
   ReportReviewStatus,
+  ReviewRouting,
   StatusSource,
   SyncOutcome,
   SyncTrigger,
@@ -89,6 +92,8 @@ export const BookkeepingErrorCode = z.enum([
   'RECON_STATE',
   'RECON_DIFFERENCE',
   'REPORT_STATE',
+  // Review 3 (Flow-N4): the reviewer chosen is the work's preparer.
+  'REVIEWER_IS_PREPARER',
   'REPORT_NOT_PUBLISHED',
   'NOT_THIS_CLIENTS',
   // BK-T01 engines.
@@ -104,6 +109,12 @@ export const BookkeepingErrorCode = z.enum([
   // Review 2 (RP03): a P&L waits for its source, and a MANUAL one for the period's figures.
   'PNL_SOURCE_NOT_SET',
   'PNL_FIGURES_MISSING',
+  // Review 3 (I01): the provider is not set up in Firmivra yet, so no client of it can sync.
+  'PROVIDER_SETUP_PENDING',
+  // Review 3 (Flow-N10): a draft with no figures, or a P&L from entered figures.
+  'NOT_ADJUSTABLE',
+  // Review 3 (Flow-N11): a definition sent for a report that is not a Custom one.
+  'NOT_CUSTOM',
 ]);
 export type BookkeepingErrorCode = z.infer<typeof BookkeepingErrorCode>;
 
@@ -342,7 +353,11 @@ export type BookkeepingClientTab = z.infer<typeof BookkeepingClientTab>;
 
 export const BookkeepingClientSort = z.enum(['clientName', 'plan', 'status', 'nextReportDueOn']);
 
-/** GET /business/bookkeeping/clients (and /clients/export without the paging). Archived clients are left out. */
+/**
+ * GET /business/bookkeeping/clients (and /clients/export without the paging). Archived clients are
+ * left out, unless `archived=true` (Review 3, L02: Owner and Admin find an archived client to
+ * restore), which lists only the archived ones.
+ */
 export const BookkeepingClientsQuery = z.strictObject({
   tab: BookkeepingClientTab.optional().default('ALL'),
   /** On top of the tab; a tab and a different status together find nothing. */
@@ -355,6 +370,7 @@ export const BookkeepingClientsQuery = z.strictObject({
   software: z.union([BookkeepingProviderKey, z.literal('NOT_CONNECTED')]).optional(),
   assignedUserId: z.uuid().optional(),
   paused: z.enum(['true', 'false']).optional(),
+  archived: z.enum(['true', 'false']).optional(),
   reportDueFrom: CalendarDate.optional(),
   reportDueTo: CalendarDate.optional(),
   sort: BookkeepingClientSort.optional().default('clientName'),
@@ -415,6 +431,13 @@ export type BookkeepingClientPage = z.infer<typeof BookkeepingClientPage>;
 
 // ---------- Client workspace ----------
 
+/**
+ * "Shown in the client portal" (Settings): what the portal shows of this Bookkeeping service
+ * (Client Portal BK-CP4). Reports: its published reports, their files and the new-report notice;
+ * Tasks: its tasks in the portal's task list; Documents: the firm's documents of the service (the
+ * client's own uploads always show); Notes: Share with Client of a note of the service. A default
+ * never saved is shown; the workspace returns all four as they apply.
+ */
 export const PortalDefaults = z.strictObject({
   reports: z.boolean().optional(),
   tasks: z.boolean().optional(),
@@ -503,6 +526,70 @@ export const BookkeepingPeriodSummary = z.object({
 });
 export type BookkeepingPeriodSummary = z.infer<typeof BookkeepingPeriodSummary>;
 
+/**
+ * Review 3 (Flow-N11, option B, approved by Rasel Dec 17): what a Custom report shows, from the
+ * client's ledger lines for its period.
+ * - INCOME, COST_OF_GOODS, EXPENSES: the P&L's sections (each with its total);
+ * - BY_CATEGORY: every line by category (Transaction Detail);
+ * - BY_ACCOUNT: money in and out per bank or card account;
+ * - UNCATEGORIZED: the lines still waiting for a category.
+ */
+export const BookkeepingCustomSection = z.enum([
+  'INCOME',
+  'COST_OF_GOODS',
+  'EXPENSES',
+  'BY_CATEGORY',
+  'BY_ACCOUNT',
+  'UNCATEGORIZED',
+]);
+export type BookkeepingCustomSection = z.infer<typeof BookkeepingCustomSection>;
+
+/**
+ * A Custom report's definition: its sections in order, filters (no ids = every account or
+ * category) and notes printed with the figures. Saved on the report; generating stores a new
+ * version from it.
+ */
+export const BookkeepingCustomDefinition = z.object({
+  sections: z
+    .array(BookkeepingCustomSection)
+    .min(1, 'Choose at least one section')
+    .refine((s) => new Set(s).size === s.length, 'Choose each section once'),
+  filters: z.object({
+    accountIds: z.array(z.uuid()).max(50).default([]),
+    categoryIds: z.array(z.uuid()).max(200).default([]),
+  }),
+  notes: z.string().nullable().default(null),
+});
+export type BookkeepingCustomDefinition = z.infer<typeof BookkeepingCustomDefinition>;
+
+/**
+ * PUT /business/bookkeeping/reports/{id}/definition (Flow-N11): a Custom report's title, sections,
+ * filters and notes. Only a Custom report, and only before it goes for review (409 REPORT_STATE in
+ * review, approved or delivered; 409 NOT_CUSTOM for another type). Every account and category is
+ * the report's client's (404 when not this firm's, 409 NOT_THIS_CLIENTS for another client's);
+ * 409 DUPLICATE when the client already has a Custom report of that title for the period.
+ */
+export const SaveBookkeepingCustomDefinitionRequest = z.strictObject({
+  name: text(120, 'one', 'Enter a title'),
+  sections: BookkeepingCustomDefinition.shape.sections,
+  filters: z.strictObject({
+    accountIds: z
+      .array(z.uuid())
+      .max(50)
+      .refine((a) => new Set(a).size === a.length, 'Choose each account once')
+      .default([]),
+    categoryIds: z
+      .array(z.uuid())
+      .max(200)
+      .refine((a) => new Set(a).size === a.length, 'Choose each category once')
+      .default([]),
+  }),
+  notes: optionalText(2000, 'many'),
+});
+export type SaveBookkeepingCustomDefinitionRequest = z.input<
+  typeof SaveBookkeepingCustomDefinitionRequest
+>;
+
 export const BookkeepingReportRow = z.object({
   id: z.uuid(),
   bookkeepingClientId: z.uuid(),
@@ -522,11 +609,27 @@ export const BookkeepingReportRow = z.object({
   generatedBy: MemberRef.nullable(),
   reviewedAt: DateTime.nullable(),
   reviewedBy: MemberRef.nullable(),
+  /** The reviewer's reason the last time the report was sent back. */
   reviewNote: z.string().nullable(),
+  /** Review 3 (Flow-N4): the preparer's own note for the reviewer, kept apart from the reason. */
+  preparerNote: z.string().nullable().default(null),
+  /**
+   * Review 3 (Flow-N4): set while a report that was sent back is being worked again: who sent it
+   * back, when, and why. Null once it goes for review again.
+   */
+  sentBack: z
+    .object({ by: MemberRef.nullable(), at: DateTime, reason: z.string() })
+    .nullable()
+    .default(null),
+  /** Review 3 (Flow-N11): a Custom report's definition; null for other types or before setup. */
+  customDefinition: BookkeepingCustomDefinition.nullable().default(null),
   deliveredAt: DateTime.nullable(),
   deliveredBy: MemberRef.nullable(),
   /** The published engagement report the client sees. */
   engagementReportId: z.uuid().nullable(),
+  /** Review 3 (Flow-N4): who reviews it (see SetBookkeepingReviewRequest). */
+  reviewRouting: ReviewRouting.nullable().default(null),
+  reviewer: MemberRef.nullable().default(null),
 });
 export type BookkeepingReportRow = z.infer<typeof BookkeepingReportRow>;
 
@@ -580,6 +683,16 @@ export const BookkeepingClientWorkspace = z.object({
   documentChecklist: z.array(DocumentChecklistItem).nullable(),
   categorizationRules: z.array(CategorizationRule),
   connections: z.array(BookkeepingConnection),
+  /**
+   * Bookkeeping Review 3 (I01): each connected provider's setup in Firmivra, by provider key, as
+   * Integrations shows it. A client's connection is usable only while its provider is READY.
+   */
+  providerSetup: z
+    .record(
+      z.string(),
+      z.object({ readiness: IntegrationReadiness, nextStep: IntegrationNextStep }),
+    )
+    .default({}),
   accounts: z.array(BookkeepingAccount),
   /** The period being worked: the newest one not closed, else the newest. null before the first. */
   currentPeriod: BookkeepingPeriodSummary.nullable(),
@@ -868,6 +981,9 @@ export const BookkeepingReconciliation = z.object({
     .object({ text: z.string(), by: MemberRef.nullable(), at: DateTime })
     .nullable()
     .default(null),
+  /** Review 3 (Flow-N4): who reviews it (see SetBookkeepingReviewRequest). */
+  reviewRouting: ReviewRouting.nullable().default(null),
+  reviewer: MemberRef.nullable().default(null),
   updatedAt: DateTime,
 });
 export type BookkeepingReconciliation = z.infer<typeof BookkeepingReconciliation>;
@@ -884,6 +1000,14 @@ export const BookkeepingPeriod = BookkeepingPeriodSummary.extend({
   reopenedAt: DateTime.nullable(),
   reopenedBy: MemberRef.nullable(),
   reopenReason: z.string().nullable(),
+  /**
+   * Review 3 (Flow-N4): set while a period sent back from review is being worked again: who sent
+   * it back, when, and why. Null once it goes for review again.
+   */
+  sentBack: z
+    .object({ by: MemberRef.nullable(), at: DateTime, reason: z.string() })
+    .nullable()
+    .default(null),
   /** The period's checklist, in order. */
   closeItems: z.array(BookkeepingCloseItem),
   reconciliations: z.array(BookkeepingReconciliation),
@@ -904,8 +1028,20 @@ export type UpdateBookkeepingCloseItemRequest = z.input<typeof UpdateBookkeeping
 export const BookkeepingReopenRequest = z.strictObject({ reason: text(500) });
 export type BookkeepingReopenRequest = z.input<typeof BookkeepingReopenRequest>;
 
-export const BookkeepingSendBackRequest = z.strictObject({ note: optionalText(1000) });
+/**
+ * Review 3 (Flow-N4): sending a report back needs its reason (Octavia: "return with reason"). The
+ * reason is the reviewer's own and never overwrites the preparer's note.
+ */
+export const BookkeepingSendBackRequest = z.strictObject({
+  note: text(1000, 'many', 'Say why the report goes back'),
+});
 export type BookkeepingSendBackRequest = z.input<typeof BookkeepingSendBackRequest>;
+
+/** Review 3 (Flow-N4): a period sent back from review needs its reason too. */
+export const SendBookkeepingPeriodBackRequest = z.strictObject({
+  reason: text(500, 'many', 'Say why the period goes back'),
+});
+export type SendBookkeepingPeriodBackRequest = z.input<typeof SendBookkeepingPeriodBackRequest>;
 
 // ---------- Reconciliations ----------
 
@@ -981,21 +1117,76 @@ export const AddBookkeepingReportRequest = z
     periodId: z.uuid().nullable().optional(),
     basis: AccountingBasis.nullable().optional(),
     dueOn: CalendarDate.nullable().optional(),
+    /**
+     * Review 3 (Flow-N3): who reviews it, chosen when it is set up, with the rules of
+     * SetBookkeepingReviewRequest. Left out: the client's reviewer, or no review without one.
+     */
+    reviewRouting: ReviewRouting.optional(),
+    reviewerUserId: z.uuid().nullable().optional(),
   })
   .refine((b) => (b.reportType === 'CUSTOM') === !!b.customName, {
     message: 'Only a custom report has a name of its own, and it needs one',
     path: ['customName'],
-  });
+  })
+  .refine(
+    (b) =>
+      b.reviewRouting === undefined
+        ? b.reviewerUserId === undefined
+        : (b.reviewRouting === 'ASSIGNED') === (b.reviewerUserId != null),
+    {
+      message: 'Choose a reviewer for an assigned review, and none otherwise',
+      path: ['reviewerUserId'],
+    },
+  );
 export type AddBookkeepingReportRequest = z.input<typeof AddBookkeepingReportRequest>;
 
 export const UpdateBookkeepingReportRequest = z
   .strictObject({
     dueOn: CalendarDate.nullable().optional(),
     basis: AccountingBasis.nullable().optional(),
-    reviewNote: optionalText(1000),
+    /** Review 3 (Flow-N4): the preparer's own note for the reviewer. */
+    preparerNote: optionalText(1000, 'many'),
   })
   .refine((b) => Object.values(b).some((v) => v !== undefined), 'Send at least one field');
 export type UpdateBookkeepingReportRequest = z.input<typeof UpdateBookkeepingReportRequest>;
+
+/**
+ * Review 3 (Flow-N4): who reviews a report or reconciliation, chosen before it is sent for review.
+ * PUT .../reports/{id}/review and .../reconciliations/{id}/review.
+ * - ASSIGNED: an active, joined member whose role may review (not Read Only or Client Support), who
+ *   is not the preparer and who can open the client's work: an Owner or Admin, or the member the
+ *   client is assigned to. That reviewer, or an Owner or Admin, approves or sends it back.
+ * - SELF: the preparer approves their own work. Owner and Admin only.
+ * - NONE: no review step: sending it for review approves it. Owner and Admin only (the preparer and
+ *   a report's sender alike), audited as approved too.
+ * 403 FORBIDDEN for SELF or NONE from Staff; 409 REVIEWER_IS_PREPARER (also when Staff work is
+ * sent with SELF or NONE); 409 NOT_A_MEMBER for a reviewer who is not an active member;
+ * 409 CLIENT_NOT_ASSIGNED for a reviewer who can't open the client's work (checked again when it
+ * is sent for review); 409 REPORT_STATE / RECON_STATE once it is in review or approved.
+ */
+export const SetBookkeepingReviewRequest = z
+  .strictObject({
+    reviewRouting: ReviewRouting,
+    reviewerUserId: z.uuid().nullable(),
+  })
+  .refine((b) => (b.reviewRouting === 'ASSIGNED') === (b.reviewerUserId !== null), {
+    message: 'Choose a reviewer for an assigned review, and none otherwise',
+    path: ['reviewerUserId'],
+  });
+export type SetBookkeepingReviewRequest = z.input<typeof SetBookkeepingReviewRequest>;
+
+/**
+ * GET /business/bookkeeping/reviewers: the members Choose Reviewer offers, by name. Active, joined
+ * members except Read Only and Client Support (view-only on Bookkeeping), the same rule the
+ * reviewer endpoints and the client's reviewer check (409 NOT_A_MEMBER otherwise). With
+ * `clientId` (a bookkeeping client), only those who can open that client's work: Owners, Admins
+ * and the member the client is assigned to. Any member reads it.
+ */
+export const BookkeepingReviewersQuery = z.object({ clientId: z.uuid().optional() });
+export type BookkeepingReviewersQuery = z.input<typeof BookkeepingReviewersQuery>;
+
+export const BookkeepingReviewerList = z.object({ items: z.array(MemberRef) });
+export type BookkeepingReviewerList = z.infer<typeof BookkeepingReviewerList>;
 
 /** Delivery links the published engagement report the client sees (`api.workspaces` reports). */
 export const DeliverBookkeepingReportRequest = z.strictObject({ engagementReportId: z.uuid() });

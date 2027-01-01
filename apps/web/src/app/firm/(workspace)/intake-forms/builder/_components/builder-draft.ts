@@ -2,6 +2,7 @@
 
 import {
   type FormCategory,
+  type FormColors,
   type IntakeFormDetail,
   type QuestionType,
   SaveIntakeFormRequest,
@@ -38,10 +39,14 @@ export interface DraftSettings {
   requireAllQuestions: boolean;
   allowFileUploads: boolean;
   requireSignature: boolean;
+  /** Intake Forms Review 3 (R3/Appt-R10): "No agreement for this form". */
+  noAgreement: boolean;
   showProgressBar: boolean;
   expires: boolean;
   expiresAfterDays: number;
   successMessage: string;
+  /** Intake guide A SH-02.1: the form's own colours; null = the firm's. */
+  colors: FormColors | null;
 }
 
 export type StartFrom = 'SCRATCH' | 'TEMPLATE' | 'DUPLICATE';
@@ -100,10 +105,12 @@ export function fromDetail(form: IntakeFormDetail): FormDraft {
       requireAllQuestions: form.settings.requireAllQuestions,
       allowFileUploads: form.settings.allowFileUploads,
       requireSignature: form.settings.requireSignature,
+      noAgreement: form.settings.noAgreement ?? false,
       showProgressBar: form.settings.showProgressBar,
       expires: form.settings.expiresAfterDays !== null,
       expiresAfterDays: form.settings.expiresAfterDays ?? DEFAULT_EXPIRY_DAYS,
       successMessage: form.settings.successMessage ?? '',
+      colors: form.settings.colors ?? null,
     },
   };
 }
@@ -146,9 +153,11 @@ export function toRequest(d: FormDraft): SaveIntakeFormRequest {
       requireAllQuestions: d.settings.requireAllQuestions,
       allowFileUploads: d.settings.allowFileUploads,
       requireSignature: d.settings.requireSignature,
+      noAgreement: d.settings.noAgreement,
       showProgressBar: d.settings.showProgressBar,
       expiresAfterDays: d.settings.expires ? d.settings.expiresAfterDays : null,
       successMessage: d.settings.successMessage,
+      colors: d.settings.colors,
     },
   };
 }
@@ -173,7 +182,7 @@ export function checkDraft(d: FormDraft, publishing: boolean): Record<string, st
             ? `question:${question.key}`
             : `section:${section?.key ?? ''}`;
       } else if (head === 'settings') {
-        at = String(a ?? 'settings');
+        at = a === 'colors' && b ? `colors.${String(b)}` : String(a ?? 'settings');
       }
       found[at] ??= issue.message;
     }
@@ -248,6 +257,8 @@ const FIELD_PLACES: Record<string, string> = {
   internalNotes: 'Internal notes',
   expiresAfterDays: 'Expires after',
   successMessage: 'Success message',
+  'colors.main': 'Headings and banner color',
+  'colors.accent': 'Buttons and accents color',
 };
 
 /** Questions that take an answer (counts leave out Section Break and Instruction Text). */

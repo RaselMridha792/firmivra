@@ -25,6 +25,7 @@ beforeAll(async () => {
     AUTH_MODE: 'local',
     LOG_LEVEL: 'silent',
     DATABASE_URL_APP: fx.appUrl,
+    WEBSITE_BASE_URL: 'https://website.example.test',
   });
   site = {
     app: new URL(env.APP_BASE_URL).origin,
@@ -87,6 +88,27 @@ describe('login CSRF: only JSON from the site itself', () => {
       const res = await request(app.getHttpServer()).post(path).set('origin', origin).send(mfaBody);
       expect([path, origin, codeOf(res)]).toEqual([path, origin, 'CHALLENGE_EXPIRED']);
     }
+  });
+
+  it('lets the public website reach the /public/ routes only', async () => {
+    const website = new URL(env.WEBSITE_BASE_URL!).origin;
+    const post = (path: string, origin: string) =>
+      request(app.getHttpServer()).post(path).set('origin', origin).send(mfaBody);
+    // No such route: past the guard it answers 404.
+    for (const origin of [website, site.app, site.portal]) {
+      expect([origin, (await post('/api/v1/public/none', origin)).status]).toEqual([origin, 404]);
+    }
+    for (const path of [
+      '/api/v1/auth/mfa',
+      '/api/v1/admin/auth/mfa',
+      '/api/v1/portal/lvp/auth/mfa',
+      '/api/v1/publicity',
+    ]) {
+      expect([path, codeOf(await post(path, website))]).toEqual([path, 'ORIGIN_NOT_ALLOWED']);
+    }
+    expect(codeOf(await post('/api/v1/public/none', 'https://attacker.example'))).toBe(
+      'ORIGIN_NOT_ALLOWED',
+    );
   });
 
   it('keeps the firm site off the Super Admin API', async () => {

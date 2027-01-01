@@ -59,8 +59,18 @@ export const offeredPaymentTerms = (customTermDays: readonly number[]): PaymentT
   ...[...customTermDays].sort((a, b) => a - b).map((d): PaymentTerm => `net_${d}`),
 ];
 
+/** The invoice number prefix of a firm that never saved Invoice Defaults. */
+export const DEFAULT_INVOICE_PREFIX = 'INV-';
+
+/**
+ * Invoices Review 3 R16: an invoice number, `{prefix}{year}-{4 digits}` (`INV-2026-0042`): the
+ * firm's prefix, its calendar year and the count of that prefix and year.
+ */
+export const invoiceNumber = (prefix: string, year: string, sequence: number): string =>
+  `${prefix}${year}-${String(sequence).padStart(4, '0')}`;
+
 const InvoiceDefaults = z.object({
-  /** "INV-": letters, digits and hyphens, up to 10. */
+  /** "INV-": letters, digits and hyphens, up to 10; new invoice numbers start with it. */
   invoicePrefix: z
     .string()
     .regex(/^[A-Za-z0-9-]{0,10}$/, 'Use up to 10 letters, digits or hyphens'),
@@ -107,7 +117,10 @@ const Reminders = z.object({
   overdueReminderMax: z.number().int().min(1).max(OVERDUE_REMINDER_MAX_LIMIT),
   /** A receipt goes out by itself after each successful payment (IP-F12). */
   autoReceipts: z.boolean(),
-  /** A client's payment pays their oldest open invoice first when it names none. */
+  /**
+   * Will apply a client's credit to their oldest open invoices. Invoices Review 2 I-C02: saved
+   * only, and shown as Not active yet: nothing reads it until client credit balances exist.
+   */
   autoApplyPayments: z.boolean(),
   /** AutoPay retries after a failed charge, where the provider supports them. */
   retryAttempts: z.number().int().min(0).max(10),
@@ -122,7 +135,11 @@ const TaxesAndFees = z.object({
   lateFeeCents: z.number().int().positive().max(100_000_00).nullable(),
   /** Clients may add a tip, on invoices that allow it. */
   tippingEnabled: z.boolean(),
-  /** Invoices may require payment before the due date. */
+  /**
+   * Invoices Review 2 I-D01: withdrawn (no invoice asks for payment before its due date). GET
+   * still answers the stored value and a save still takes the field, so older screens keep
+   * saving, but the save never writes it and nothing else uses it.
+   */
   requirePaymentBeforeDue: z.boolean(),
 });
 

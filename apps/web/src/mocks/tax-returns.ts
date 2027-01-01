@@ -12,6 +12,7 @@ import {
   UpdateTaxReturnRequest,
 } from '@firmivra/types';
 import { clientFixtures, firstClientId, mockStaff, type MockFirmRole } from './clients';
+import { releaseWorkspaceCopy } from './tax-return-workspace';
 
 /**
  * Mock data for `api.taxReturns` and `api.myTaxReturns(slug)` (R10), shaped like the Taxes tab
@@ -162,6 +163,11 @@ export function createTaxReturnsMock(options: { role?: MockFirmRole } = {}): Tax
       await pause();
       const rid = parseInput(TaxReturnId, id);
       const { documentId, ...data } = parseInput(UpdateTaxReturnRequest, body);
+      // Client Portal Review 3 R09: Release to Client on a return the workspace mock holds.
+      if (!rows.some((r) => r.id === rid) && documentId !== undefined) {
+        const released = releaseWorkspaceCopy(rid, documentId);
+        if (released) return released;
+      }
       const row = find(rid);
       notArchived(row.clientId);
       if (

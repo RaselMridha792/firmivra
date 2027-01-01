@@ -18,6 +18,7 @@ import {
   BeginReceived,
   BeginSubmitted,
   INTAKE_FORMS,
+  IntakeAgreementBlock,
   IntakeUpload,
   INTAKE_LIMITS,
   IntakeUploadList,
@@ -82,6 +83,11 @@ class MemoryStorage implements DocumentStorage {
 }
 const storage = new MemoryStorage();
 const outbox: NotifyMessage[] = [];
+/**
+ * Addresses whose messages the fake skips: it resolves with no result, as NotifyService does for
+ * someone who switched that category off (#74 review: a skipped office email).
+ */
+const skipTo = new Set<string>();
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -254,8 +260,10 @@ beforeAll(async () => {
     .overrideProvider(NOTIFY_SERVICE)
     .useValue({
       send: (message: NotifyMessage) => {
+        if (skipTo.has(message.to)) return Promise.resolve(undefined);
         outbox.push(message);
-        return Promise.resolve();
+        // A send that went out has a result (#74: History counts only those).
+        return Promise.resolve({ providerMessageId: null });
       },
     })
     .overrideProvider(DOCUMENT_STORAGE)
@@ -1196,6 +1204,8 @@ describe('Begin Online: an expired draft (R0 refuses new data)', () => {
 describe('Begin Online submit', () => {
   /** A complete Annual Tax (single filer, personal return), as in the contract's tests. */
   const complete: Record<string, unknown> = {
+    // Intake Review 3 AT: the tax year is required.
+    taxYear: 2025,
     firstName: 'Avery',
     lastName: 'Example',
     dateOfBirth: '1985-04-12',
@@ -1214,6 +1224,8 @@ describe('Begin Online submit', () => {
     hasDependents: false,
     socialSecurityCard: { notAvailable: true, reason: 'Ordered a replacement card.' },
     certifyDocuments: true,
+    // Intake Review 3 AT: the documents step ends with this acknowledgement.
+    documentsAccountedFor: true,
     paymentPreference: 'PAY_AFTER',
   };
   /** The complete answers of one step. */
@@ -1316,7 +1328,7 @@ describe('Begin Online submit', () => {
     const res = await v.post(`${D}/submit`, nothingToSign);
     expect([res.status, codeOf(res)]).toEqual([409, 'NO_INTAKE_AGREEMENT']);
     expect(res.body.error.message).toBe(
-      "This form can't be signed right now. Please contact the firm.",
+      "This form can't be submitted yet: the firm hasn't published an agreement for this service. Please contact the firm.",
     );
     expect(res.headers['set-cookie']).toBeUndefined();
 
@@ -1469,14 +1481,35 @@ describe('Begin Online submit', () => {
         ['lead.received', team.owner.email],
       ].sort(),
     );
+    // Intake guide A SH-05.1 / SH-06.2: the office email names the client (their only detail)
+    // and replies go to the client; the visitor's confirmation echoes nothing of theirs.
+    const named = await asOwner(firms.a.id, (tx) =>
+      tx.lead.findUniqueOrThrow({
+        where: { id: leadId },
+        select: { firstName: true, lastName: true },
+      }),
+    );
     const received = mails.find((m) => m.template === 'lead.received')!;
     expect(received.data).toEqual({
       serviceName: expect.any(String),
       link: expect.stringMatching(new RegExp(`/leads/${leadId}$`)),
+      clientName: `${named.firstName} ${named.lastName}`,
     });
-    expect(JSON.stringify(mails.map((m) => m.data))).not.toMatch(
-      /Avery|Example|3456|Atlanta|30301/,
-    );
+    expect(received.replyTo).toBe(email);
+    const confirmation = mails.find((m) => m.template === 'lead.confirmation')!;
+    expect(confirmation.replyTo).toBeUndefined();
+    expect(JSON.stringify(confirmation.data)).not.toMatch(/Avery|Example|Sample/);
+    expect(JSON.stringify(mails.map((m) => m.data))).not.toMatch(/3456|6789|Atlanta|30301/);
+    const notified = await asOwner(firms.a.id, async (tx) => {
+      const submitted = await tx.auditLog.findFirstOrThrow({
+        where: { entityId: leadId, action: 'begin_online.submitted' },
+      });
+      const { intakeId } = submitted.metadata as { intakeId: string };
+      return tx.auditLog.findFirstOrThrow({
+        where: { entityType: 'intake', entityId: intakeId, action: 'intake.office_notified' },
+      });
+    });
+    expect(notified.metadata).toEqual({ sent: 1, skipped: 0, failed: 0, replyToClient: true });
 
     const audit = await asOwner(firms.a.id, (tx) =>
       tx.auditLog.findFirstOrThrow({
@@ -1503,5 +1536,177 @@ describe('Begin Online submit', () => {
     }
     await start(v);
     expect((await v.get(D)).status).toBe(200);
+  });
+
+  it("Appointments Review 4 (R10): with the service's agreement turned off, it submits without a signature", async () => {
+    // Firm B has nothing to sign (no agreement, Terms or Privacy): with the agreement on, a submit
+    // without a signature is refused before anything is saved, as before.
+    const setOff = (agreementOff: boolean) =>
+      asOwner(firms.b.id, (tx) =>
+        tx.service.update({ where: { id: services.b }, data: { agreementOff } }),
+      );
+    const v = visitor(firms.b.slug);
+    const { leadId } = await filled(v, firms.b);
+    await addFile(leadId, 'governmentId', firms.b);
+    for (const step of ['documents', 'review']) {
+      expect((await v.put(`${D}/steps/${step}`, { answers: stepAnswers(step) })).status).toBe(200);
+    }
+    const on = await v.post(`${D}/submit`, { answers: stepAnswers('review') });
+    expect([on.status, codeOf(on)], JSON.stringify(on.body)).toEqual([400, 'VALIDATION_FAILED']);
+    expect(
+      IntakeAgreementBlock.parse((await v.get(`${D}/agreements`)).body).signatureRequired,
+    ).toBeUndefined();
+
+    await setOff(true);
+    try {
+      const block = await v.get(`${D}/agreements`);
+      expect(block.status, JSON.stringify(block.body)).toBe(200);
+      expect(IntakeAgreementBlock.parse(block.body)).toMatchObject({ signatureRequired: false });
+      const res = await v.post(`${D}/submit`, { answers: stepAnswers('review') });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(BeginSubmitted.parse(res.body)).toMatchObject({ received: true, form: 'ANNUAL_TAX' });
+      const lead = await asOwner(firms.b.id, (tx) =>
+        tx.lead.findUniqueOrThrow({
+          where: { id: leadId },
+          include: { intakes: { include: { submissions: true, signatures: true } } },
+        }),
+      );
+      expect(lead.status).toBe('SUBMITTED');
+      expect(lead.intakes[0]?.status).toBe('SUBMITTED');
+      expect(lead.intakes[0]?.signatures).toEqual([]);
+      const version = lead.intakes[0]!.submissions[0]!;
+      expect(version.submittedAt).not.toBeNull();
+      expect(version).toMatchObject({ signerName: null, signedAt: null });
+    } finally {
+      await setOff(false);
+    }
+  });
+
+  it("Appointments Review 4 (R10): turned off, a firm with Terms and Privacy still keeps the lead's acceptance", async () => {
+    // Firm A has published Terms and Privacy version 1: without a signature the lead accepts them
+    // on their own (`acceptLegal`): 400 without it, 409 for older versions, then two rows.
+    const setOff = (agreementOff: boolean) =>
+      asOwner(firms.a.id, (tx) =>
+        tx.service.update({ where: { id: services.annual }, data: { agreementOff } }),
+      );
+    const v = visitor(firms.a.slug);
+    const { leadId } = await filled(v, firms.a);
+    await addFile(leadId, 'governmentId');
+    for (const step of ['documents', 'review']) {
+      expect((await v.put(`${D}/steps/${step}`, { answers: stepAnswers(step) })).status).toBe(200);
+    }
+    const acceptances = () =>
+      asOwner(firms.a.id, (tx) =>
+        tx.intakeLegalAcceptance.findMany({
+          where: { submission: { intake: { leadId } } },
+          include: { legalDocument: { select: { kind: true, version: true } } },
+          orderBy: { legalDocument: { kind: 'asc' } },
+        }),
+      );
+    await setOff(true);
+    try {
+      const block = await v.get(`${D}/agreements`);
+      expect(block.status, JSON.stringify(block.body)).toBe(200);
+      expect(IntakeAgreementBlock.parse(block.body)).toMatchObject({
+        signatureRequired: false,
+        legal: { terms: { version: 1 }, privacy: { version: 1 } },
+      });
+      const refusals: [object, number, string][] = [
+        [{}, 400, 'VALIDATION_FAILED'],
+        [{ acceptLegal: null }, 400, 'VALIDATION_FAILED'],
+        [{ acceptLegal: { termsVersion: 2, privacyVersion: 1 } }, 409, 'TERMS_OUTDATED'],
+        [{ acceptLegal: { termsVersion: 1, privacyVersion: 2 } }, 409, 'TERMS_OUTDATED'],
+        // A signed submit sends it inside the signature.
+        [
+          { ...signature, acceptLegal: { termsVersion: 1, privacyVersion: 1 } },
+          400,
+          'VALIDATION_FAILED',
+        ],
+      ];
+      for (const [body, status, code] of refusals) {
+        // Each from its own IP (5 submits a minute per IP), with this draft's cookie.
+        const same = visitor(firms.a.slug);
+        for (const [k, val] of v.jar) same.jar.set(k, val);
+        const res = await same.post(`${D}/submit`, { ...body, answers: stepAnswers('review') });
+        expect([res.status, codeOf(res)], JSON.stringify(body)).toEqual([status, code]);
+      }
+      expect(await acceptances()).toEqual([]);
+
+      const ip = newViewer();
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/portal/${firms.a.slug}/begin${D}/submit`)
+        .set('x-forwarded-for', `${ip}, 10.0.0.5`)
+        .set('cookie', [...v.jar].map(([k, val]) => `${k}=${val}`).join('; '))
+        .set('origin', portalOrigin)
+        .set('user-agent', 'R10 synthetic browser')
+        .send({
+          answers: stepAnswers('review'),
+          acceptLegal: { termsVersion: 1, privacyVersion: 1 },
+        });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(BeginSubmitted.parse(res.body)).toMatchObject({ received: true, form: 'ANNUAL_TAX' });
+      const lead = await asOwner(firms.a.id, (tx) =>
+        tx.lead.findUniqueOrThrow({
+          where: { id: leadId },
+          include: { intakes: { include: { submissions: true, signatures: true } } },
+        }),
+      );
+      expect(lead.status).toBe('SUBMITTED');
+      expect(lead.intakes[0]?.signatures).toEqual([]);
+      const version = lead.intakes[0]!.submissions[0]!;
+      expect(version).toMatchObject({ signerName: null, signedAt: null });
+      const rows = await acceptances();
+      // LegalDocumentKind's order: TERMS, then PRIVACY.
+      expect(rows.map((r) => r.legalDocument)).toEqual([
+        { kind: 'TERMS', version: 1 },
+        { kind: 'PRIVACY', version: 1 },
+      ]);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          submissionId: version.id,
+          ip,
+          userAgent: 'R10 synthetic browser',
+        });
+        expect(row.acceptedAt.getTime()).toBe(version.submittedAt!.getTime());
+      }
+    } finally {
+      await setOff(false);
+    }
+  });
+
+  // #74 review (Dec 17): an owner who switched Intake emails off gets none (NotifyService resolves
+  // with no result, as the fake does here), and the history counts it as skipped ("Office email
+  // not sent: it was skipped").
+  it('counts the office email as skipped when the owner switched Intake emails off', async () => {
+    skipTo.add(team.owner.email);
+    try {
+      const v = visitor(firms.a.slug);
+      const { leadId, email } = await filled(v);
+      await addFile(leadId, 'governmentId');
+      const personal = { ...stepAnswers('personal'), ssn: { last4: '3456' } };
+      expect((await v.put(`${D}/steps/personal`, { answers: personal })).status).toBe(200);
+      expect(
+        (await v.put(`${D}/steps/documents`, { answers: stepAnswers('documents') })).status,
+      ).toBe(200);
+      const sentBefore = outbox.length;
+      const res = await v.post(`${D}/submit`, { ...signature, answers: stepAnswers('review') });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      // The visitor's confirmation still goes; the owner's office email does not.
+      expect(outbox.slice(sentBefore).map((m) => [m.template, m.to])).toEqual([
+        ['lead.confirmation', email],
+      ]);
+      const notified = await asOwner(firms.a.id, async (tx) => {
+        const submitted = await tx.auditLog.findFirstOrThrow({
+          where: { entityId: leadId, action: 'begin_online.submitted' },
+        });
+        const { intakeId } = submitted.metadata as { intakeId: string };
+        return tx.auditLog.findFirstOrThrow({
+          where: { entityType: 'intake', entityId: intakeId, action: 'intake.office_notified' },
+        });
+      });
+      expect(notified.metadata).toEqual({ sent: 0, skipped: 1, failed: 0, replyToClient: true });
+    } finally {
+      skipTo.delete(team.owner.email);
+    }
   });
 });

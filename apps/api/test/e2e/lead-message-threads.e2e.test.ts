@@ -41,7 +41,16 @@ const people = {
   staffA: person('staff-a'),
   ownerB: person('owner-b'),
 };
-const ids = { firmA: '', firmB: '', mine: '', other: '', optedOut: '', leadB: '', client: '' };
+const ids = {
+  firmA: '',
+  firmB: '',
+  mine: '',
+  other: '',
+  optedOut: '',
+  changedBounce: '',
+  leadB: '',
+  client: '',
+};
 const MINE_EMAIL = `mine-${run}@example.test`;
 
 let app: INestApplication;
@@ -149,8 +158,18 @@ beforeAll(async () => {
     ).id;
     ids.other = (await tx.lead.create({ data: lead(ids.firmA, service.id, 'Other') })).id;
     ids.optedOut = (await tx.lead.create({ data: lead(ids.firmA, service.id, 'Optout') })).id;
+    ids.changedBounce = (await tx.lead.create({ data: lead(ids.firmA, service.id, 'Changed') })).id;
     await tx.communicationConsent.create({
       data: { ...A, leadId: ids.optedOut, channel: 'EMAIL', status: 'OPTED_OUT', source: 'fake' },
+    });
+    await tx.communicationConsent.create({
+      data: {
+        ...A,
+        leadId: ids.changedBounce,
+        channel: 'EMAIL',
+        status: 'BOUNCED',
+        source: 'address_changed',
+      },
     });
     ids.client = (await tx.client.create({ data: { ...A, displayName: 'Fake Client' } })).id;
   });
@@ -192,6 +211,14 @@ afterAll(async () => {
 });
 
 describe("New Message's email to a lead is kept in the lead's own thread", () => {
+  it('lets Messages send after a bounce was cleared for an address change', async () => {
+    const sent = await email('A new address', `Hello ${run}`, [ids.changedBounce]);
+    expect(sent.status).toBe('SENT');
+    expect(sent.recipients).toEqual([
+      expect.objectContaining({ id: ids.changedBounce, status: 'SENT' }),
+    ]);
+  });
+
   it('one thread per lead and subject; the delivery links it; the Leads list shows it', async () => {
     const first = await email('Your consultation', `Hello ${run}`, [ids.mine, ids.other]);
     expect(first.status).toBe('SENT');

@@ -1,6 +1,7 @@
 // Business Advisory (R55): advisory clients and their services, business plans and versions,
 // financial snapshots, goals and milestones, recommendations, action items, resources and
-// settings. A write case runs in a fresh world, so one record serves them all.
+// settings; BA-CP, the client's own read-only view in the portal, and B10, the client's approval
+// of a plan sent for it. A write case runs in a fresh world, so one record serves them all.
 import { randomUUID } from 'node:crypto';
 import type { CaseModule } from '../world.js';
 
@@ -128,6 +129,139 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /**
+   * B10: a plan in staff review, ready to go for the client's approval (a goal, current figures;
+   * the world's client has a portal login).
+   */
+  advisoryPlanInReview: {
+    async create({ tx, businessId, owner, get }) {
+      const advisoryClientId = await get('advisoryClient');
+      const row = await tx.advisoryPlan.create({
+        data: {
+          businessId,
+          advisoryClientId,
+          name: `Fake plan in review ${tag()}`,
+          targetYear: 2026,
+          planType: 'growth',
+          status: 'IN_REVIEW',
+          step: 5,
+          profile: PLAN_PROFILE,
+          strategy: { ...PLAN_STRATEGY, noFocusArea: true },
+          createdByUserId: owner.id,
+          updatedAt: STAMP,
+        },
+      });
+      await tx.advisoryGoal.create({
+        data: { businessId, advisoryClientId, planId: row.id, title: `Fake goal ${tag()}` },
+      });
+      await tx.advisoryFinancialSnapshot.create({
+        data: {
+          businessId,
+          advisoryClientId,
+          periodStart: new Date('2025-01-01T00:00:00Z'),
+          periodEnd: new Date('2025-12-31T00:00:00Z'),
+          revenueCents: 1_000_000,
+          asOf: new Date(),
+          createdByUserId: owner.id,
+        },
+      });
+      // The goal's insert must not move the plan's version (etag).
+      await tx.advisoryPlan.update({
+        where: { businessId_id: { businessId, id: row.id } },
+        data: { updatedAt: STAMP },
+      });
+      return row.id;
+    },
+  },
+  /** B10: a plan whose version 1 waits for the world's client's approval in their portal. */
+  advisoryPlanAwaiting: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const name = `Fake plan awaiting approval ${tag()}`;
+      const row = await tx.advisoryPlan.create({
+        data: {
+          businessId,
+          advisoryClientId: await get('advisoryClient'),
+          name,
+          targetYear: 2026,
+          status: 'AWAITING_CLIENT_APPROVAL',
+          step: 5,
+          profile: PLAN_PROFILE,
+          strategy: PLAN_STRATEGY,
+          sentAt: STAMP,
+          createdByUserId: owner.id,
+          updatedAt: STAMP,
+        },
+      });
+      await tx.advisoryPlanVersion.create({
+        data: {
+          businessId,
+          planId: row.id,
+          versionNo: 1,
+          createdByUserId: owner.id,
+          content: { planName: name, targetYear: 2026, disclaimer: 'Fake' },
+          deliveredAt: STAMP,
+          deliveredChannel: 'portal',
+          deliveredByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
+  /** BA-CP: a plan whose version 1 was delivered to the world's client (their portal reads it). */
+  advisoryPlanDelivered: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const name = `Fake delivered plan ${tag()}`;
+      const row = await tx.advisoryPlan.create({
+        data: {
+          businessId,
+          advisoryClientId: await get('advisoryClient'),
+          name,
+          targetYear: 2026,
+          status: 'SENT',
+          step: 5,
+          currentVersion: 1,
+          profile: PLAN_PROFILE,
+          strategy: PLAN_STRATEGY,
+          finalizedAt: STAMP,
+          sentAt: STAMP,
+          createdByUserId: owner.id,
+          updatedAt: STAMP,
+        },
+      });
+      await tx.advisoryPlanVersion.create({
+        data: {
+          businessId,
+          planId: row.id,
+          versionNo: 1,
+          createdByUserId: owner.id,
+          content: { planName: name, targetYear: 2026, disclaimer: 'Fake' },
+          deliveredAt: STAMP,
+          deliveredChannel: 'portal',
+          deliveredByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
+  /** A-X09: a financial snapshot of the world's advisory client (2025), to correct. */
+  advisoryFinancialSnapshot: {
+    async create({ tx, businessId, owner, get }) {
+      const row = await tx.advisoryFinancialSnapshot.create({
+        data: {
+          businessId,
+          advisoryClientId: await get('advisoryClient'),
+          periodStart: new Date('2025-01-01T00:00:00Z'),
+          periodEnd: new Date('2025-12-31T00:00:00Z'),
+          revenueCents: 900_000,
+          asOf: new Date(),
+          createdByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   advisoryGoal: {
     async create({ tx, businessId, get }) {
       const row = await tx.advisoryGoal.create({
@@ -164,6 +298,32 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** A-X10 (Q28): a file uploaded for an advisory resource, not on any resource yet. */
+  advisoryResourceFile: {
+    async create({ tx, businessId, owner }) {
+      const row = await tx.advisoryResourceFile.create({
+        data: {
+          businessId,
+          fileName: 'Fake checklist.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 10,
+          sha256: '0'.repeat(64),
+          s3Key: `tenant/${businessId}/advisory-resources/${randomUUID()}`,
+          uploadedByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
+  /** A-X02: one of the firm's own industries. */
+  advisoryIndustry: {
+    async create({ tx, businessId }) {
+      const row = await tx.advisoryIndustry.create({
+        data: { businessId, name: `Fake industry ${tag()}` },
+      });
+      return row.id;
+    },
+  },
   advisoryActionItem: {
     async create({ tx, businessId, owner, get }) {
       const row = await tx.advisoryActionItem.create({
@@ -181,6 +341,14 @@ export const records: CaseModule['records'] = {
 };
 
 export const cases: CaseModule['cases'] = {
+  // ---------- BA-CP: the portal's Business Advisory, client X's own delivered plan ----------
+  'GET /api/v1/portal/:firmSlug/me/advisory/plans/:id': { params: { id: 'advisoryPlanDelivered' } },
+  // B10: client X approves the version awaiting their approval.
+  'POST /api/v1/portal/:firmSlug/me/advisory/plans/:id/approve': {
+    params: { id: 'advisoryPlanAwaiting' },
+    body: { version: 1 },
+  },
+
   [`POST ${BASE}/clients`]: {
     params: {},
     bodyIds: {
@@ -217,15 +385,19 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'advisoryClient', workstreamId: 'advisoryWorkstreamStarted' },
   },
   [`GET ${BASE}/clients/:id/activity`]: { params: { id: 'advisoryClient' } },
+  // A-X14: the client's Services & Deliverables.
+  [`GET ${BASE}/clients/:id/deliverables`]: { params: { id: 'advisoryClient' } },
   [`POST ${BASE}/clients/:id/financials`]: {
     params: { id: 'advisoryClient' },
-    bodyIds: { planId: 'advisoryPlan' },
+    // A-X09: the row a correction corrects is the client's own.
+    bodyIds: { planId: 'advisoryPlan', 'corrects.snapshotId': 'advisoryFinancialSnapshot' },
     body: {
       planId: PLACEHOLDER,
       periodStart: '2025-01-01',
       periodEnd: '2025-12-31',
       revenueCents: 1_000_000,
       asOf: '2026-01-01',
+      corrects: { snapshotId: PLACEHOLDER, reason: 'Fake correction' },
     },
   },
 
@@ -257,6 +429,16 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/plans/:id/send`]: {
     params: { id: 'advisoryPlan' },
     body: { channel: 'DOWNLOAD' },
+  },
+  // A-X13: the preview of a send (nothing is sent).
+  [`POST ${BASE}/plans/:id/send-preview`]: {
+    params: { id: 'advisoryPlan' },
+    body: { channel: 'PORTAL' },
+  },
+  // B10: a plan in staff review goes to the client for approval.
+  [`POST ${BASE}/plans/:id/request-approval`]: {
+    params: { id: 'advisoryPlanInReview' },
+    body: { etag: ETAG },
   },
   [`POST ${BASE}/plans/:id/archive`]: { params: { id: 'advisoryPlan' } },
   [`POST ${BASE}/plans/:id/restore`]: { params: { id: 'advisoryPlan' } },
@@ -365,11 +547,54 @@ export const cases: CaseModule['cases'] = {
       title: 'Fake renamed action',
     },
   },
+  // A-X02: the industry list; each item's id is one of the firm's.
+  [`PUT ${BASE}/industries`]: {
+    params: {},
+    bodyIds: { 'items.id': 'advisoryIndustry' },
+    body: { items: [{ id: PLACEHOLDER, name: 'Fake renamed industry' }] },
+  },
+  // A-X11: progress notes.
+  [`GET ${BASE}/action-items/:id/notes`]: { params: { id: 'advisoryActionItem' } },
+  [`POST ${BASE}/action-items/:id/notes`]: {
+    params: { id: 'advisoryActionItem' },
+    body: { body: 'Fake progress note' },
+  },
 
+  // A-X10 (Q28): a resource takes one of the firm's own uploaded files.
+  [`POST ${BASE}/resources`]: {
+    params: {},
+    bodyIds: { fileId: 'advisoryResourceFile' },
+    body: {
+      title: 'Fake resource',
+      category: 'Banking',
+      kind: 'PDF',
+      summary: 'Fake summary',
+      clientFacing: true,
+      fileId: PLACEHOLDER,
+    },
+  },
+  [`PUT ${BASE}/resources/:key`]: {
+    params: {},
+    bodyIds: { fileId: 'advisoryResourceFile' },
+    body: {
+      title: 'Fake edited resource',
+      category: 'Funding',
+      kind: 'CHECKLIST',
+      summary: 'Fake summary',
+      clientFacing: true,
+      fileId: PLACEHOLDER,
+    },
+  },
   [`POST ${BASE}/resources/:key/send`]: {
     params: {},
     bodyIds: { advisoryClientId: 'advisoryClient' },
     body: { advisoryClientId: PLACEHOLDER, channel: 'EMAIL' },
+  },
+  // B28: the preview names the client as Send does.
+  [`POST ${BASE}/resources/:key/preview`]: {
+    params: {},
+    bodyIds: { advisoryClientId: 'advisoryClient' },
+    body: { advisoryClientId: PLACEHOLDER, channel: 'EMAIL', format: 'PDF' },
   },
   [`PUT ${BASE}/settings`]: {
     params: {},

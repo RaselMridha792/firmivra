@@ -1,21 +1,34 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
-import type {
-  AdvisoryKpi,
-  AdvisoryMeetingPage,
-  AdvisoryMeetingRow,
-  AdvisoryOverview,
-  AdvisoryResource,
-  AdvisoryServiceOption,
-  AdvisorySettingsView,
-  OkResponse,
+import {
+  ADVISORY_INDUSTRY_DEFAULTS,
+  ADVISORY_RESOURCE_FORMAT_LABELS,
+  type AdvisoryIndustryList,
+  type AdvisoryKpi,
+  type AdvisoryMeetingPage,
+  type AdvisoryMeetingRow,
+  type AdvisoryOverview,
+  type AdvisoryResource,
+  type AdvisoryResourcePreview,
+  type AdvisoryServiceOption,
+  type AdvisorySettingsView,
+  type OkResponse,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { MessagesService } from '../messages/messages.service.js';
-import { memberNames, memberRef, notAMember, notFound } from '../workspaces/common.js';
+import {
+  conflict,
+  isUniqueViolation,
+  memberNames,
+  memberRef,
+  notAMember,
+  notFound,
+} from '../workspaces/common.js';
 import {
   type AdvisoryCtx,
   AdvisoryReadService,
@@ -23,21 +36,32 @@ import {
   clientInclude,
 } from './advisory-read.service.js';
 import type {
+  IndustriesBody,
   MeetingsQuery,
   ResourcesQuery,
   SendResourceBody,
   SettingsBody,
 } from './advisory-input.js';
-import { RESOURCES, resourceOf, toResource } from './catalog.js';
+import { AdvisoryResourcesService } from './advisory-resources.service.js';
+import { RESOURCES, toResource } from './catalog.js';
 import { advErrors, clientRef, clientRefSelect, DISCLAIMER, iso } from './advisory.common.js';
 import { FACTORS, FACTOR_KEYS } from './health.js';
+import { withClient } from '../appointments/appointment-party.js';
+import { auditChanges } from '../audit/audit-changes.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
 const DAY = 86_400_000;
 const delta = (now: number, before: number): number | null =>
   before > 0 ? Math.round(((now - before) / before) * 100) : null;
-const ACTIVE_PLAN_STATUSES = ['DRAFT', 'IN_REVIEW', 'FINALIZED', 'SENT', 'IN_PROGRESS'] as const;
+const ACTIVE_PLAN_STATUSES = [
+  'DRAFT',
+  'IN_REVIEW',
+  'FINALIZED',
+  'AWAITING_CLIENT_APPROVAL',
+  'SENT',
+  'IN_PROGRESS',
+] as const;
 
 /** The overview, services, meetings, resources and the firm's advisory settings. */
 @Injectable()
@@ -47,6 +71,8 @@ export class AdvisoryOverviewService {
     private readonly read: AdvisoryReadService,
     private readonly audit: AuditService,
     private readonly messages: MessagesService,
+    @Inject(ENV) private readonly env: Env,
+    private readonly library: AdvisoryResourcesService,
   ) {}
 
   private run<T>(
@@ -67,7 +93,13 @@ export class AdvisoryOverviewService {
     const services = await tx.service.findMany({
       where: { businessId, kind: 'BUSINESS_DEVELOPMENT', archivedAt: null, status: 'ACTIVE' },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
-      select: { id: true, name: true, description: true },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        // A-X14: its primary focus category, the firm's own (Services & Pricing).
+        category: { select: { id: true, name: true, archivedAt: true } },
+      },
     });
     const items = await tx.servicePackageItem.findMany({
       where: {
@@ -88,6 +120,8 @@ export class AdvisoryOverviewService {
       packages: [...new Set(byService.get(s.id) ?? [])].sort(),
       // Nothing in the catalog marks a regulated need yet (see the notes).
       referralOnly: false,
+      category:
+        s.category && !s.category.archivedAt ? { id: s.category.id, name: s.category.name } : null,
     }));
   }
 
@@ -145,16 +179,18 @@ export class AdvisoryOverviewService {
       appts.map((a) => a.staffUserId),
     );
     const rows = appts.map((a) => {
+      // P4-1: an advisory meeting is a client's (the query reads advisory clients only).
+      const { client } = withClient(a);
       const details = a.locationDetails;
       const isUrl = details !== null && /^https?:\/\//i.test(details);
       return {
         appointmentId: a.id,
         startsAt: a.startsAt.toISOString(),
         endsAt: a.endsAt.toISOString(),
-        client: clientRef(a.client),
+        client: clientRef(client),
         businessName:
-          a.client.profile?.businessName ??
-          (a.client.accountType === 'BUSINESS' ? a.client.displayName : null),
+          client.profile?.businessName ??
+          (client.accountType === 'BUSINESS' ? client.displayName : null),
         meetingType: a.type?.name ?? null,
         joinUrl: a.locationKind === 'VIDEO' && isUrl ? details : null,
         location: isUrl ? null : details,
@@ -295,20 +331,108 @@ export class AdvisoryOverviewService {
         canCreatePlan: ctx.perms.createPlans,
         canManageGoals: ctx.perms.manageGoals,
         canSend: ctx.perms.send,
+        canManageResources: ctx.perms.advisoryAdmin,
       };
     });
   }
 
   // ---------- Resources ----------
 
-  resources(q: Out<typeof ResourcesQuery>): AdvisoryResource[] {
-    const search = q.search?.toLowerCase();
-    return RESOURCES.filter(
-      (r) =>
-        (!search || r.title.toLowerCase().includes(search)) &&
-        (!q.category || r.category.toLowerCase() === q.category.toLowerCase()) &&
-        (q.clientFacing === undefined || r.clientFacing === q.clientFacing),
-    ).map(toResource);
+  /** A-X10: the built-in library with the firm's edits, then the firm's own (AdvisoryResourcesService). */
+  resources(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    q: Out<typeof ResourcesQuery>,
+  ): Promise<AdvisoryResource[]> {
+    return this.library.list(businessId, tenant, userId, q);
+  }
+
+  /**
+   * B28 (Business Advisory review §18): what the client would receive, and every check that
+   * refuses it, in the order Send answers them: the client archived, a staff-only resource, a
+   * format the resource doesn't offer, no active portal login (both formats open in the portal
+   * after sign-in, and the email goes to the login's address).
+   */
+  private async compose(ctx: AdvisoryCtx, key: string, body: Out<typeof SendResourceBody>) {
+    if (!ctx.perms.send) throw advErrors.forbidden();
+    // A-X10: a built-in resource (with the firm's edits) or the firm's own.
+    const resource = await this.library.resolve(ctx.tx, ctx.businessId, key);
+    if (!resource) throw notFound();
+    const c = await this.read.loadClient(ctx, body.advisoryClientId);
+    const format = body.format ?? 'SECURE_LINK';
+    const [login, firm] = await Promise.all([
+      ctx.tx.clientAccount.findFirst({
+        where: {
+          businessId: ctx.businessId,
+          clientId: c.clientId,
+          status: 'ACTIVE',
+          portalRole: 'PRIMARY',
+        },
+        select: { email: true },
+      }),
+      ctx.tx.business.findFirst({ where: { id: ctx.businessId }, select: { slug: true } }),
+    ]);
+    const name = c.client.displayName;
+    const problems: AdvisoryResourcePreview['problems'] = [];
+    if (c.archivedAt)
+      problems.push({ code: 'CLIENT_ARCHIVED', message: 'Restore the advisory client first.' });
+    if (!resource.clientFacing)
+      problems.push({
+        code: 'RESOURCE_NOT_CLIENT_FACING',
+        message: 'This resource is for staff and cannot be sent.',
+      });
+    if (!resource.formats.includes(format))
+      problems.push({
+        code: 'FORMAT_NOT_AVAILABLE',
+        message: `This resource can't be sent as ${ADVISORY_RESOURCE_FORMAT_LABELS[format]}: choose ${resource.formats.map((f) => ADVISORY_RESOURCE_FORMAT_LABELS[f]).join(' or ')}.`,
+      });
+    // A-X10: a resource's file goes out only once its virus check passed.
+    if (resource.file && resource.file.status !== 'READY')
+      problems.push({
+        code: 'FILE_NOT_READY',
+        message:
+          resource.file.status === 'CHECKING'
+            ? "This resource's file is still being checked for viruses. Try again in a moment."
+            : "This resource's file failed its security check. Upload another file first.",
+      });
+    if (!login)
+      problems.push({
+        code: 'NO_PORTAL_LOGIN',
+        message: `${name} has no active portal login yet, so the resource would not reach them: it opens only after they sign in to the portal. Send them a portal invitation first.`,
+      });
+    const link = `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm?.slug ?? ''}/services/advisory#${key}`;
+    const text = [
+      resource.summary,
+      '',
+      format === 'PDF'
+        ? `A PDF copy is ready to download in your portal (sign in first): ${link}`
+        : `Open it in your portal (sign in first): ${link}`,
+      ...(body.message ? ['', body.message] : []),
+    ].join('\n');
+    return { resource, client: c, format, login, problems, subject: resource.title, text };
+  }
+
+  /** B28: the preview of a send; nothing is sent, so nothing is audited. */
+  previewResource(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    key: string,
+    body: Out<typeof SendResourceBody>,
+  ): Promise<AdvisoryResourcePreview> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      const m = await this.compose(ctx, key, body);
+      return {
+        channel: body.channel,
+        format: m.format,
+        to: { name: m.client.client.displayName, email: m.login?.email ?? null },
+        subject: m.subject,
+        body: m.text,
+        eligible: m.problems.length === 0,
+        problems: m.problems,
+      };
+    });
   }
 
   sendResource(
@@ -319,22 +443,30 @@ export class AdvisoryOverviewService {
     body: Out<typeof SendResourceBody>,
   ): Promise<OkResponse> {
     return this.run(businessId, tenant, userId, async (ctx) => {
-      if (!ctx.perms.send) throw advErrors.forbidden();
-      const resource = resourceOf(key);
-      if (!resource) throw notFound();
-      const c = await this.read.loadClient(ctx, body.advisoryClientId);
-      if (c.archivedAt) throw advErrors.clientArchived();
-      if (!resource.clientFacing) throw advErrors.notClientFacing();
-      await this.messages.create(businessId, ctx.actor, c.clientId, {
-        subject: resource.title,
-        body: [resource.summary, ...(body.message ? ['', body.message] : [])].join('\n'),
+      const m = await this.compose(ctx, key, body);
+      const first = m.problems[0];
+      if (first?.code === 'CLIENT_ARCHIVED') throw advErrors.clientArchived();
+      if (first?.code === 'RESOURCE_NOT_CLIENT_FACING') throw advErrors.notClientFacing();
+      if (first?.code === 'FORMAT_NOT_AVAILABLE') throw advErrors.formatNotAvailable(first.message);
+      if (first?.code === 'FILE_NOT_READY') throw advErrors.fileNotReady(first.message);
+      if (first) throw advErrors.noPortalLogin(first.message);
+      await this.messages.create(businessId, ctx.actor, m.client.clientId, {
+        subject: m.subject,
+        body: m.text,
         repliesEnabled: true,
+        // B28: by email, the email carries the text (where the platform allows message text).
+        ...(body.channel === 'EMAIL' ? { delivery: { emailIncludesBody: true } } : {}),
       });
       await this.audit.logIn(
         ctx.tx,
         'advisory_resource.sent',
-        { type: 'advisory_client', id: c.id },
-        { advisoryClientId: c.id, resourceKey: key, channel: body.channel },
+        { type: 'advisory_client', id: m.client.id },
+        {
+          advisoryClientId: m.client.id,
+          resourceKey: key,
+          channel: body.channel,
+          format: m.format,
+        },
       );
       return { ok: true };
     });
@@ -413,18 +545,127 @@ export class AdvisoryOverviewService {
           : {}),
         updatedByUserId: userId,
       };
-      await tx.advisorySettings.upsert({
+      const before = await tx.advisorySettings.findUnique({ where: { businessId } });
+      const after = await tx.advisorySettings.upsert({
         where: { businessId },
         create: { businessId, ...data },
         update: data,
       });
+      // Audit Log Review 2, R03: each changed setting's old and new value.
       await this.audit.logIn(
         tx,
         'advisory_settings.updated',
         { type: 'advisory_settings' },
-        { fields: Object.keys(body).sort() },
+        auditChanges(before ?? {}, after, { fields: Object.keys(data), skip: ['updatedByUserId'] }),
       );
       return this.settingsView(await this.read.ctx(tx, businessId, tenant, userId));
+    });
+  }
+
+  // ---------- Industries (A-X02) ----------
+
+  private async industryList(ctx: AdvisoryCtx): Promise<AdvisoryIndustryList> {
+    const rows = await ctx.tx.advisoryIndustry.findMany({
+      where: { businessId: ctx.businessId },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true, archivedAt: true },
+    });
+    return {
+      items: rows.length
+        ? rows.map((r) => ({ id: r.id, name: r.name, archived: r.archivedAt !== null }))
+        : ADVISORY_INDUSTRY_DEFAULTS.map((name) => ({ id: null, name, archived: false })),
+      custom: rows.length > 0,
+      canManage: ctx.perms.advisoryAdmin,
+    };
+  }
+
+  /**
+   * A-X02 (Business Advisory Review Two, B16): the firm's industry choices, in its order with the
+   * archived ones marked; the built-in list until it saves its own.
+   */
+  industries(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+  ): Promise<AdvisoryIndustryList> {
+    return this.run(businessId, tenant, userId, (ctx) => this.industryList(ctx));
+  }
+
+  /**
+   * A-X02: saves the whole list in its order (Advisory Admin). An item with an id is one of the
+   * firm's (404 otherwise): renamed, archived or restored; one without is added; a saved one left
+   * out is archived, never deleted. Archiving goes first, so a live name can move to another row.
+   * Audited (`advisory_industries.updated`) with counts only.
+   */
+  saveIndustries(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    body: Out<typeof IndustriesBody>,
+  ): Promise<AdvisoryIndustryList> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      if (!ctx.perms.advisoryAdmin) throw advErrors.forbidden();
+      const { tx } = ctx;
+      const existing = await tx.advisoryIndustry.findMany({
+        where: { businessId },
+        select: { id: true, name: true, archivedAt: true },
+      });
+      const byId = new Map(existing.map((r) => [r.id, r]));
+      for (const item of body.items) if (item.id && !byId.has(item.id)) throw notFound();
+      const wanted = new Map(body.items.flatMap((i) => (i.id ? [[i.id, i] as const] : [])));
+      const now = new Date();
+      const counts = { added: 0, renamed: 0, archived: 0, restored: 0 };
+      try {
+        for (const r of existing) {
+          const item = wanted.get(r.id);
+          if ((!item || item.archived) && r.archivedAt === null) {
+            await tx.advisoryIndustry.update({
+              where: { id: r.id },
+              data: { archivedAt: now, updatedByUserId: userId },
+            });
+            counts.archived += 1;
+          }
+        }
+        for (const [index, item] of body.items.entries()) {
+          const name = item.name.trim();
+          const r = item.id ? byId.get(item.id) : undefined;
+          if (r) {
+            if (r.name !== name) counts.renamed += 1;
+            if (!item.archived && r.archivedAt !== null) counts.restored += 1;
+            await tx.advisoryIndustry.update({
+              where: { id: r.id },
+              data: {
+                name,
+                sortOrder: index,
+                archivedAt: item.archived ? (r.archivedAt ?? now) : null,
+                updatedByUserId: userId,
+              },
+            });
+          } else {
+            await tx.advisoryIndustry.create({
+              data: {
+                businessId,
+                name,
+                sortOrder: index,
+                archivedAt: item.archived ? now : null,
+                updatedByUserId: userId,
+              },
+            });
+            counts.added += 1;
+          }
+        }
+      } catch (error) {
+        if (isUniqueViolation(error))
+          throw conflict('DUPLICATE_INDUSTRY', 'Each industry is in the list once.');
+        throw error;
+      }
+      await this.audit.logIn(
+        tx,
+        'advisory_industries.updated',
+        { type: 'advisory_settings' },
+        counts,
+      );
+      return this.industryList(ctx);
     });
   }
 }

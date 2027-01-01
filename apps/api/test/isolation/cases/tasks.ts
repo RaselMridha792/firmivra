@@ -81,6 +81,8 @@ const series = (extra: Record<string, unknown> = {}): RecordDef => ({
 
 export const records: CaseModule['records'] = {
   task: task(),
+  /** Client Portal Review One T16: a task the firm shows client X in the portal. */
+  taskClientVisible: task(() => ({ clientVisible: true })),
   taskProgress: task(),
   taskComplete: task(),
   taskReopen: task(),
@@ -125,6 +127,56 @@ export const records: CaseModule['records'] = {
           businessId,
           taskId: await get('taskWithAttachmentDelete'),
           documentId: await get('document'),
+        },
+      });
+      return row.id;
+    },
+  },
+  /**
+   * Q36 T-C01: a task the firm's Owner must acknowledge (the positive control acknowledges it),
+   * and T-C02: a task with a comment of the Owner's to change and one to delete.
+   */
+  taskAckOwner: task(({ owner }) => ({ assignedUserId: owner.id })),
+  taskAckRow: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const taskId = await get('taskAckOwner');
+      await tx.taskAcknowledgement.create({
+        data: {
+          businessId,
+          taskId,
+          assigneeUserId: owner.id,
+          required: true,
+          dueAt: new Date(Date.now() + 86_400_000),
+        },
+      });
+      return taskId;
+    },
+  },
+  taskWithComment: task(),
+  taskCommentEdit: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const row = await tx.taskComment.create({
+        data: {
+          businessId,
+          taskId: await get('taskWithComment'),
+          authorUserId: owner.id,
+          body: 'Fake comment',
+        },
+      });
+      return row.id;
+    },
+  },
+  taskCommentDelete: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const row = await tx.taskComment.create({
+        data: {
+          businessId,
+          taskId: await get('taskWithComment'),
+          authorUserId: owner.id,
+          body: 'Fake comment to delete',
         },
       });
       return row.id;
@@ -199,6 +251,10 @@ const NEW_TASK_IDS = {
   // C15 (Tax Planning Review 2) and T-C10: Related To's plan and deadline of the client.
   taxPlanId: 'taxPlan',
   deadlineId: 'complianceDeadline',
+  // F03 (R56): the exact tax return, one of the client's.
+  taxReturnId: 'taxReturn',
+  // Invoices Review 3 R11: the invoice it is about, one of the client's.
+  invoiceId: 'invoice',
   assignedUserId: 'adminUser',
   typeId: 'taskType',
   serviceId: 'service',
@@ -215,6 +271,10 @@ const draftChangeIds = (step: string) => ({
   engagementId: 'engagement',
   taxPlanId: 'taxPlan',
   deadlineId: 'complianceDeadline',
+  // F03 (R56): the exact tax return, one of the client's.
+  taxReturnId: 'taxReturn',
+  // Invoices Review 3 R11: the invoice it is about, one of the client's.
+  invoiceId: 'invoice',
   assignedUserId: 'adminUser',
   typeId: 'taskType',
   serviceId: 'service',
@@ -231,6 +291,8 @@ const draftChange = {
 };
 
 export const cases: CaseModule['cases'] = {
+  // T16: client X's visible task in the portal (client Y and firm Q's clients get 404).
+  'GET /api/v1/portal/:firmSlug/me/tasks/:id': { params: { id: 'taskClientVisible' } },
   [`POST ${BASE}/tasks`]: {
     params: {},
     bodyIds: NEW_TASK_IDS,
@@ -247,6 +309,8 @@ export const cases: CaseModule['cases'] = {
       engagementId: 'engagement',
       taxPlanId: 'taxPlan',
       deadlineId: 'complianceDeadline',
+      taxReturnId: 'taxReturn',
+      invoiceId: 'invoice',
       assignedUserId: 'adminUser',
       typeId: 'taskType',
       serviceId: 'service',
@@ -261,6 +325,8 @@ export const cases: CaseModule['cases'] = {
     },
   },
   [`GET ${BASE}/tasks/:id`]: { params: { id: 'task' } },
+  // Dashboard Review Two §9: the task's reminder history.
+  [`GET ${BASE}/tasks/:id/notices`]: { params: { id: 'task' } },
   [`POST ${BASE}/tasks/:id/complete`]: { params: { id: 'taskComplete' } },
   [`POST ${BASE}/tasks/:id/reopen`]: { params: { id: 'taskReopen' } },
   [`POST ${BASE}/tasks/:id/cancel`]: { params: { id: 'taskCancel' } },
@@ -291,6 +357,24 @@ export const cases: CaseModule['cases'] = {
   },
   [`DELETE ${BASE}/tasks/:id/attachments/:attachmentId`]: {
     params: { id: 'taskWithAttachmentDelete', attachmentId: 'taskAttachmentDelete' },
+  },
+  // Q36 T-C01 acknowledgment and T-C02 discussion.
+  [`GET ${BASE}/tasks/acknowledgements/pending`]: { params: {} },
+  [`GET ${BASE}/tasks/:id/acknowledgements`]: { params: { id: 'task' } },
+  [`POST ${BASE}/tasks/:id/acknowledge`]: { params: { id: 'taskAckRow' } },
+  [`GET ${BASE}/tasks/:id/comments`]: { params: { id: 'taskWithComment' } },
+  [`POST ${BASE}/tasks/:id/comments`]: {
+    params: { id: 'taskWithComment' },
+    // The staff a comment mentions: members of the firm the case acts in.
+    bodyIds: { mentionUserIds: 'adminUser' },
+    body: { body: 'Fake comment from the case' },
+  },
+  [`PATCH ${BASE}/tasks/:id/comments/:commentId`]: {
+    params: { id: 'taskWithComment', commentId: 'taskCommentEdit' },
+    body: { body: 'Fake comment, changed' },
+  },
+  [`DELETE ${BASE}/tasks/:id/comments/:commentId`]: {
+    params: { id: 'taskWithComment', commentId: 'taskCommentDelete' },
   },
   [`POST ${BASE}/tasks/bulk`]: {
     params: {},

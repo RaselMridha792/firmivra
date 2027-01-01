@@ -4,6 +4,7 @@ import type { Database, TxClient } from '@firmivra/db';
 import {
   type DeliveryChannel,
   type MarkAllNotificationsReadResponse,
+  type PortalAnnouncementSettings,
   NotificationCategory,
   type NotificationItem,
   type NotificationList,
@@ -14,7 +15,9 @@ import {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { announcementSettingsOf } from '../client-portal/announcement-policy.js';
 import { DATABASE } from '../database/database.module.js';
+import { platformRestriction, settingLocked } from '../settings/setting-precedence.js';
 import {
   DEFAULT_CHOICE,
   isLockedCategory,
@@ -96,6 +99,14 @@ const CLIENT_OF: Partial<Record<NotificationTargetKind, ClientIds>> = {
         select: { id: true, clientId: true },
       }),
     ),
+  // BK-CP3: a bookkeeping client, by its engagement's client.
+  bookkeeping_client: async (tx, businessId, ids) => {
+    const rows = await tx.bookkeepingProfile.findMany({
+      where: { businessId, id: { in: ids } },
+      select: { id: true, engagement: { select: { clientId: true } } },
+    });
+    return new Map(rows.map((r) => [r.id, r.engagement.clientId]));
+  },
   tax_return: async (tx, businessId, ids) =>
     byId(
       await tx.taxReturn.findMany({
@@ -115,10 +126,12 @@ const CLIENT_OF: Partial<Record<NotificationTargetKind, ClientIds>> = {
     ),
   appointment: async (tx, businessId, ids) =>
     byId(
-      await tx.appointment.findMany({
-        where: { businessId, id: { in: ids } },
-        select: { id: true, clientId: true },
-      }),
+      (
+        await tx.appointment.findMany({
+          where: { businessId, id: { in: ids } },
+          select: { id: true, clientId: true },
+        })
+      ).flatMap((a) => (a.clientId ? [{ id: a.id, clientId: a.clientId }] : [])),
     ),
   invoice: async (tx, businessId, ids) =>
     byId(
@@ -223,7 +236,22 @@ export class NotificationsService {
   }
 
   async getPreferences(me: Me): Promise<NotificationPreferences> {
-    return this.answer(me, await this.texts(me));
+    return this.answer(
+      me,
+      await this.texts(me),
+      await this.announcements(me),
+      await platformRestriction(this.database, 'notifications.sms'),
+    );
+  }
+
+  /**
+   * CP-3d: the firm's announcement policy, for a client while the firm's announcements are on;
+   * null otherwise (the firm's staff never get announcements, so their preferences omit them).
+   */
+  private async announcements(me: Me): Promise<PortalAnnouncementSettings | null> {
+    if (me.side === 'staff') return null;
+    const policy = await announcementSettingsOf(this.database, me.businessId);
+    return policy.enabled ? policy : null;
   }
 
   /**
@@ -231,10 +259,34 @@ export class NotificationsService {
    * the change: the categories and switches only (consent to texts). `sms: true` while SMS is not
    * offered is 400, and so is `email: false`: every notice is about the person's own account or
    * services, so its email is always on (staff: Octavia's review of Oct 18; clients: Client
-   * Portal guide 9.2).
+   * Portal guide 9.2). CP-3d: a client's ANNOUNCEMENTS follow the firm's policy instead: email
+   * off only while the firm leaves it to them, a locked channel 400 CHANNEL_LOCKED; staff, or a
+   * client while the firm's announcements are off, can't choose them (400).
    */
   async updatePreferences(me: Me, body: UpdateBody): Promise<NotificationPreferences> {
-    if (body.items.some((i) => i.email === false)) {
+    // CP-3d: a client's announcements follow the firm's policy for each channel.
+    const policy = await this.announcements(me);
+    const announcement = body.items.find((i) => i.category === 'ANNOUNCEMENTS');
+    if (announcement && !policy) {
+      throw new BadRequestException({
+        code: 'VALIDATION_FAILED',
+        message: 'Announcements are not sent to you',
+        details: [{ path: 'items', message: 'No announcement notices to choose' }],
+      });
+    }
+    if (
+      announcement &&
+      policy &&
+      ((announcement.email !== undefined && policy.emailPolicy !== 'CLIENT_CHOICE') ||
+        (announcement.sms === true && policy.smsPolicy === 'OFF'))
+    ) {
+      throw new BadRequestException({
+        code: 'CHANNEL_LOCKED',
+        message: 'Your firm sets how announcements reach you on this channel',
+        details: [{ path: 'items', message: 'Set by the firm' }],
+      });
+    }
+    if (body.items.some((i) => i.email === false && i.category !== 'ANNOUNCEMENTS')) {
       throw new BadRequestException({
         code: 'EMAIL_ALWAYS_ON',
         message:
@@ -244,6 +296,10 @@ export class NotificationsService {
         details: [{ path: 'items', message: 'Email cannot be switched off' }],
       });
     }
+    // SA-SYS-F8: while Firmivra restricts texts for everyone, no one turns them on.
+    const smsRestriction = await platformRestriction(this.database, 'notifications.sms');
+    if (smsRestriction && body.items.some((i) => i.sms === true))
+      throw settingLocked(smsRestriction.reason);
     const texts = await this.texts(me);
     if (!texts.offered && body.items.some((i) => i.sms === true)) {
       throw new BadRequestException({
@@ -291,7 +347,7 @@ export class NotificationsService {
         { businessId: me.businessId, actorUserId: me.userId },
       );
     });
-    return this.answer(me, texts);
+    return this.answer(me, texts, policy, smsRestriction);
   }
 
   /**
@@ -322,25 +378,68 @@ export class NotificationsService {
   private async answer(
     me: Me,
     texts: { offered: boolean; stopped: boolean },
+    policy: PortalAnnouncementSettings | null,
+    /** SA-SYS-F8: a platform restriction on texts: every SMS switch shows off and locked. */
+    smsRestriction: { reason: string } | null = null,
   ): Promise<NotificationPreferences> {
+    const restricted = smsRestriction !== null;
     const saved = await this.preferences.choices(me.businessId, me.userId);
     const channels: DeliveryChannel[] = texts.offered ? ['EMAIL', 'SMS'] : ['EMAIL'];
     return {
       channels,
       smsStopped: texts.stopped,
-      items: NotificationCategory.options.map((category) => {
-        const locked = isLockedCategory(category);
-        const choice = locked ? DEFAULT_CHOICE : (saved.get(category) ?? DEFAULT_CHOICE);
-        // Email always goes: a row stored off before this rule reads as on.
-        return {
-          category,
-          email: true,
-          sms: texts.offered && choice.sms,
-          locked,
-          emailLocked: true,
-        };
-      }),
+      items: NotificationCategory.options
+        // CP-3d: announcements only for a client, while the firm's are on.
+        .filter((category) => category !== 'ANNOUNCEMENTS' || policy !== null)
+        .map((category) => {
+          const locked = isLockedCategory(category);
+          const choice = locked ? DEFAULT_CHOICE : (saved.get(category) ?? DEFAULT_CHOICE);
+          if (category === 'ANNOUNCEMENTS' && policy) {
+            const smsOff = policy.smsPolicy === 'OFF';
+            return {
+              category,
+              email:
+                policy.emailPolicy === 'CLIENT_CHOICE'
+                  ? choice.email
+                  : policy.emailPolicy === 'REQUIRED',
+              sms: !restricted && !smsOff && texts.offered && choice.sms,
+              locked,
+              emailLocked: policy.emailPolicy !== 'CLIENT_CHOICE',
+              smsLocked: restricted || smsOff,
+            };
+          }
+          // Email always goes: a row stored off before this rule reads as on.
+          return {
+            category,
+            email: true,
+            sms: !restricted && texts.offered && choice.sms,
+            locked,
+            emailLocked: true,
+            smsLocked: restricted,
+          };
+        }),
     };
+  }
+
+  /**
+   * Compliance Review 3: a client's reminders of deadlines the firm has since hidden from them (or
+   * archived): the item stays, without the deadline's name or date.
+   */
+  private async hiddenDeadlines(tx: TxClient, me: Me, rows: Row[]): Promise<Set<string>> {
+    const about =
+      me.side === 'staff' ? [] : rows.filter((r) => r.entityType === 'compliance_deadline');
+    if (about.length === 0) return new Set();
+    const shown = await tx.complianceDeadline.findMany({
+      where: {
+        businessId: me.businessId,
+        id: { in: about.map((r) => r.entityId) },
+        clientVisible: true,
+        archivedAt: null,
+      },
+      select: { id: true },
+    });
+    const visible = new Set(shown.map((d) => d.id));
+    return new Set(about.filter((r) => !visible.has(r.entityId)).map((r) => r.id));
   }
 
   /** Rows as items: text made per event and side; the firm site's clientId from the record. */
@@ -357,6 +456,7 @@ export class NotificationsService {
         for (const [id, clientId] of found ?? []) clients.set(`${kind}:${id}`, clientId);
       }
     }
+    const hidden = await this.hiddenDeadlines(tx, me, rows);
     return rows.flatMap((row) => {
       const kind = TargetKind.safeParse(row.entityType);
       if (!kind.success) return [];
@@ -364,7 +464,12 @@ export class NotificationsService {
         {
           id: row.id,
           category: row.category,
-          ...notificationText(row.type, row.category, row.payload, me.side),
+          ...notificationText(
+            row.type,
+            row.category,
+            hidden.has(row.id) ? {} : row.payload,
+            me.side,
+          ),
           target: {
             kind: kind.data,
             id: row.entityId,

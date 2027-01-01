@@ -13,7 +13,7 @@ import {
   MyIntakeList,
   SavedIntakeStep,
   SaveIntakeStepRequest,
-  SubmitIntakeRequest,
+  PortalSubmitIntakeRequest,
 } from './schemas.js';
 import { PortalIntakeForm, PortalIntakeFormList } from './portal-forms.js';
 import { IntakeShareToken } from './share.js';
@@ -59,10 +59,10 @@ export function createMyIntakesClient(request: ApiRequest, firmSlug: string) {
      * ENCRYPTION_UNAVAILABLE for a new SSN or EIN the firm's key can't seal now. The body needs
      * `signature` for the block from `api.myIntakeAgreements(slug).block(id)`.
      */
-    submit: async (id: string, body: SubmitIntakeRequest): Promise<MyIntake> =>
+    submit: async (id: string, body: PortalSubmitIntakeRequest): Promise<MyIntake> =>
       request(MyIntake, `${one(id)}/submit`, {
         method: 'POST',
-        body: parseInput(SubmitIntakeRequest, body),
+        body: parseInput(PortalSubmitIntakeRequest, body),
       }),
     /** Step 1 of a slot's upload. 409 TOO_MANY_FILES or NO_OPEN_SERVICE. */
     createUpload: async (id: string, body: CreateIntakeUploadRequest): Promise<UploadTicket> =>

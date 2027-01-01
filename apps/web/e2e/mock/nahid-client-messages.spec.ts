@@ -47,3 +47,16 @@ test('an owner reads, replies, starts a thread and keeps a note', async ({ page 
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
   ).toBeTruthy();
 });
+
+// Client Portal Review 3 R11: the staff notice email links to the exact thread on the client's
+// record (/clients/{id}/messages?thread={threadId}); the tab opens it.
+test("R11: a notice email's link opens that thread on the client's record", async ({ page }) => {
+  await routeClientRecord(page, record(1, { id: JAMIE, displayName: 'Jamie Sample' }));
+  await page.goto(app(`/clients/${JAMIE}/messages?thread=0199b6e1-0000-7000-8000-000000000005`));
+  const dialog = page.getByRole('dialog', { name: 'Tax Return Update' });
+  await expect(dialog.getByRole('list', { name: 'Conversation' })).toBeVisible({ timeout: 60_000 });
+  // A made-up value opens nothing.
+  await page.goto(app(`/clients/${JAMIE}/messages?thread=not-a-thread`));
+  await expect(page.getByRole('heading', { name: 'Messages and Notes' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});

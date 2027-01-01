@@ -15,6 +15,8 @@ const badge = (list: Locator, label: string) =>
     .locator('span.rounded-pill')
     .filter({ hasText: new RegExp(`^${label}$`) })
     .first();
+/** A badge's background class, as a whole class name (`bg-navy`, never `bg-navy-soft`). */
+const tone = (cls: string) => new RegExp(`(^|\\s)${cls}(\\s|$)`);
 
 test('I-N07: Overdue and Canceled, Due Today and Partially Paid, Scheduled and Sent read apart', async ({
   page,
@@ -24,15 +26,21 @@ test('I-N07: Overdue and Canceled, Due Today and Partially Paid, Scheduled and S
   const main = page.locator('main');
   const table = main.getByRole('table');
   await expect(badge(table, 'Scheduled')).toBeVisible({ timeout: 60_000 });
+  // Review Two: each pair differs in colour (R55, the two new tones), and by icon too.
+  await expect(badge(table, 'Scheduled')).toHaveClass(tone('bg-teal-soft'));
+  await expect(badge(table, 'Sent')).toHaveClass(tone('bg-info-soft'));
   await expect(badge(table, 'Scheduled').locator('svg')).toHaveCount(1);
   await expect(badge(table, 'Sent').locator('svg')).toHaveCount(1);
   // The status filter shows the others.
   const status = main.getByLabel('Status', { exact: true });
   await status.selectOption({ label: 'Overdue' });
-  await expect(badge(table, 'Overdue')).toHaveClass(/bg-danger-soft/);
+  await expect(badge(table, 'Overdue')).toHaveClass(tone('bg-danger-soft'));
   await status.selectOption({ label: 'Canceled' });
-  await expect(badge(table, 'Canceled')).not.toHaveClass(/bg-danger-soft/);
+  // Solid navy: apart from Overdue's red and Draft's grey (I-C11).
+  await expect(badge(table, 'Canceled')).toHaveClass(tone('bg-navy'));
   await expect(badge(table, 'Canceled').locator('svg')).toHaveCount(1);
+  await status.selectOption({ label: 'Draft' });
+  await expect(badge(table, 'Draft')).toHaveClass(tone('bg-disabled'));
 });
 
 test('I-P03: Record Payment starts with Send receipt ticked, and it can be unticked', async ({
@@ -122,13 +130,17 @@ test('I-N10: the Payment Method filter lists the invoices paid that way (a voide
   await expect(page.locator('main').getByRole('link', { name: 'INV-2026-0095' })).toHaveCount(0);
 });
 
-test('I-N05: the Tipping setting says tips are not active yet at Pay Now', async ({ page }) => {
+test('I-N05 (Q22): the Tipping setting says what it does at Pay Now, no longer "not active yet"', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(app('/settings/payments'));
-  await expect(page.getByTestId('tip-not-active').first()).toHaveText(
-    "Not active yet: clients can't add a tip at Pay Now yet",
-    { timeout: 60_000 },
-  );
+  await expect(
+    page.getByText('Lets an invoice offer the client a tip at Pay Now.', { exact: false }),
+  ).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(page.getByTestId('tip-not-active')).toHaveCount(0);
 });
 
 test('I-N01: the header Service lists the whole catalog; one the client lacks is added as Requested, with its plans', async ({

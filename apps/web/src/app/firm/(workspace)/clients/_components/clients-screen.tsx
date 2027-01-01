@@ -32,7 +32,13 @@ import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { TEAM } from '../../../setup/_components/shared';
 import { BulkRequestDocumentDialog, BulkSendIntakeDialog, bulkMessageHref } from './bulk-outreach';
-import { AddClientDialog, BulkDialog, type BulkKind, ExportDialog } from './clients-dialogs';
+import {
+  AddClientDialog,
+  type BulkClient,
+  BulkDialog,
+  type BulkKind,
+  ExportDialog,
+} from './clients-dialogs';
 import { ClientsFilterRow } from './clients-filters';
 import { ClientsKpis } from './clients-kpis';
 import { ClientCards, ClientsTable, type RowAction } from './clients-table';
@@ -66,6 +72,7 @@ function listQuery(filters: ClientFilters, search: string, manager: boolean) {
     status: filters.records,
     ...(search ? { search } : {}),
     ...(filters.serviceId ? { serviceId: filters.serviceId } : {}),
+    ...(!filters.serviceId && filters.serviceIds ? { serviceIds: filters.serviceIds } : {}),
     ...(filters.clientStatus ? { clientStatus: filters.clientStatus } : {}),
     ...(manager && filters.assignedUserId ? { assignedUserId: filters.assignedUserId } : {}),
     ...(range?.from ? { lastActivityFrom: range.from } : {}),
@@ -111,7 +118,7 @@ const SORTS: { value: ClientSort; label: string }[] = [
 
 type Pending = {
   kind: BulkKind;
-  clients: { id: string; displayName: string }[];
+  clients: BulkClient[];
   /** Mark Inactive: Change Status with Inactive chosen. */
   status?: 'INACTIVE';
 } | null;
@@ -153,7 +160,7 @@ export function ClientsScreen({
   );
   const [filters, setFilters] = useState<ClientFilters>(() => {
     if (!start) return { ...NO_FILTERS, search: initialSearch };
-    const { page: _page, limit: _limit, ...place } = start;
+    const { page: _page, limit: _limit, sort: _sort, ...place } = start;
     return {
       ...NO_FILTERS,
       ...place,
@@ -181,8 +188,9 @@ export function ClientsScreen({
 
   // The API refuses control characters and more than 100 characters (SearchText).
   const search = useSettled(filters.search.replace(/[\p{Cc}\p{Cs}]/gu, ' ').trim());
-  // Clients Review 2 (G12): the order, for the table and the cards alike.
-  const [sort, setSort] = useState<ClientSort>('NEWEST');
+  // Clients Review 2 (G12): the order, for the table and the cards alike. It is part of the list's
+  // place too, so Back and Return to Clients bring the same order back (Clients §6).
+  const [sort, setSort] = useState<ClientSort>(start?.sort || 'NEWEST');
   const query = useMemo<ListClientsQuery>(
     () => ({
       ...listQuery(filters, search, manager),
@@ -194,15 +202,24 @@ export function ClientsScreen({
   );
   const summary = useApiQuery(CLIENTS_SUMMARY, () => api.clients.summary());
   const list = useApiQuery(clientsListKey(query), () => api.clients.list(query));
-  useListPlace({ ...filters, search, page, limit }, fromDashboard, Boolean(list.data));
+  useListPlace(
+    { ...filters, search, sort: sort === 'NEWEST' ? '' : sort, page, limit },
+    fromDashboard,
+    Boolean(list.data),
+  );
   // The firm's people for the staff filter and Assign: Owner and Admin only (403 for Staff).
   const team = useApiQuery(
     manager ? TEAM : [...TEAM, 'not-a-manager'],
     (): Promise<TeamMember[]> => (manager ? api.team.list() : Promise.resolve([])),
   );
+  // SM08: with their workload, for Assign's advisory warning.
   const members = (team.data ?? [])
     .filter((m) => m.status === 'ACTIVE')
-    .map((m) => ({ userId: m.user.id, name: m.user.name }));
+    .map((m) => ({
+      userId: m.user.id,
+      name: m.user.name,
+      ...(m.workload ? { workload: m.workload } : {}),
+    }));
   const services = summary.data?.counts.byService ?? [];
 
   // After an archive empties the last page, step back to the new last page.
@@ -245,11 +262,31 @@ export function ClientsScreen({
 
   const rows = list.data?.items ?? [];
   const chosen = (ids: string[]) =>
-    rows.filter((r) => ids.includes(r.id)).map((r) => ({ id: r.id, displayName: r.displayName }));
+    rows
+      .filter((r) => ids.includes(r.id))
+      .map((r) => ({
+        id: r.id,
+        displayName: r.displayName,
+        assignedUserId: r.assignedTo?.userId ?? null,
+        // R18: the dialog's preview of what will change.
+        archived: !!r.archivedAt,
+        status: r.status,
+      }));
   const openBulk = (kind: BulkKind, status?: 'INACTIVE') =>
     setPending({ kind, clients: chosen(selected), ...(status ? { status } : {}) });
   const onRowAction = (client: ClientListRow, action: RowAction) =>
-    setPending({ kind: action, clients: [{ id: client.id, displayName: client.displayName }] });
+    setPending({
+      kind: action,
+      clients: [
+        {
+          id: client.id,
+          displayName: client.displayName,
+          assignedUserId: client.assignedTo?.userId ?? null,
+          archived: !!client.archivedAt,
+          status: client.status,
+        },
+      ],
+    });
 
   return (
     <div className="flex min-w-0 flex-col gap-4">

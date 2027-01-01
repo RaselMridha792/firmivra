@@ -12,16 +12,20 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
   CreateStaffResponse,
+  PermissionCapability,
   StaffActionResult,
   StaffCompensation,
   StaffDetail,
   StaffDraft,
+  StaffActivityPage,
   StaffPermissions,
+  staffInvitationState,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { ACTIVATION_MAILER, type ActivationEmail } from '../../src/auth/activation-mailer.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { jsonWithoutIds } from '../without-ids.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -396,6 +400,77 @@ describe('Create Staff', () => {
     expect(await membersWith(FAILING)).toBe(1);
   });
 
+  it('SM20 and SM21: a compound first name stays whole, and an invitation reads as sent only once emailed', async () => {
+    const create = async (key: string, over: object, sendWelcomeEmail: boolean) =>
+      CreateStaffResponse.parse(
+        ok(
+          await call('post', '/staff', ownerA, {
+            idempotencyKey: randomUUID(),
+            account: account(key, over),
+            sendWelcomeEmail,
+          }),
+          201,
+        ),
+      ).staff.id;
+    const detail = async (id: string) =>
+      StaffDetail.parse(ok(await call('get', `/staff/${id}`, ownerA)));
+    const labels = async (id: string) =>
+      StaffActivityPage.parse(ok(await call('get', `/staff/${id}/activity`, ownerA))).items.map(
+        (i) => i.action,
+      );
+    // SM20: "Fake Mary Ann" + "Smith" comes back as typed, and Edit accepts it unchanged.
+    const quiet = await create('sm20', { firstName: 'Fake Mary Ann', lastName: 'Smith' }, false);
+    const d = await detail(quiet);
+    expect([d.firstName, d.lastName]).toEqual(['Fake Mary Ann', 'Smith']);
+    ok(
+      await call('patch', `/staff/${quiet}`, ownerA, {
+        version: d.version,
+        account: { firstName: 'Fake Mary Ann', lastName: 'Smith', jobTitle: 'Bookkeeper' },
+      }),
+    );
+    // SM21: Send Welcome Email off: an invite, never emailed, and no "emailed" activity.
+    expect(d.invite?.sentAt ?? null).toBeNull();
+    expect(await labels(quiet)).not.toContain('membership.invite_emailed');
+    // Sent: emailed, with its time and the activity row.
+    const sent = await create('sm21', {}, true);
+    expect((await detail(sent)).invite?.sentAt).not.toBeNull();
+    expect(await labels(sent)).toContain('membership.invite_emailed');
+  });
+
+  it('SM04: Create Staff gives Export like any other column, and the new member keeps it', async () => {
+    const create = async (key: string, permissions?: object[]) =>
+      CreateStaffResponse.parse(
+        ok(
+          await call('post', '/staff', ownerA, {
+            idempotencyKey: randomUUID(),
+            account: account(key),
+            sendWelcomeEmail: false,
+            ...(permissions ? { permissions } : {}),
+          }),
+          201,
+        ),
+      ).staff.id;
+    const gridOf = async (id: string) =>
+      StaffPermissions.parse(ok(await call('get', `/staff/${id}/permissions`, ownerA))).cells;
+    // A module the role lets them view but not export.
+    const roleCells = await gridOf(await create('sm04-role'));
+    const has = (module: string, capability: string) =>
+      roleCells.some((c) => c.module === module && c.capability === capability && c.granted);
+    const module = roleCells.find(
+      (c) => c.capability === 'VIEW' && c.granted && !has(c.module, 'EXPORT'),
+    )?.module;
+    expect(module).toBeTruthy();
+    const cells = await gridOf(
+      await create('sm04', [
+        { module: module!, capability: 'VIEW', granted: true },
+        { module: module!, capability: 'EXPORT', granted: true },
+      ]),
+    );
+    expect(cells.find((c) => c.module === module && c.capability === 'EXPORT')).toMatchObject({
+      granted: true,
+    });
+  });
+
   it('refuses an email someone here already has', async () => {
     for (const email of [staffA.email, invitedA.email.toUpperCase(), gonerA.email])
       expectError(
@@ -532,6 +607,92 @@ describe('Edit Staff', () => {
       400,
       'VALIDATION_FAILED',
     );
+  });
+
+  it('Review 3 R08: the start, hire and end dates clear together and stay cleared', async () => {
+    const get = async () =>
+      StaffDetail.parse(ok(await call('get', `/staff/${member.staffA}`, ownerA)));
+    const before = await get();
+    const dated = StaffDetail.parse(
+      ok(
+        await call('patch', `/staff/${member.staffA}`, ownerA, {
+          version: before.version,
+          details: { workStartDate: '2026-11-16', hireDate: '2026-11-01', endDate: '2026-12-31' },
+        }),
+      ),
+    );
+    expect(dated.profile).toMatchObject({
+      workStartDate: '2026-11-16',
+      hireDate: '2026-11-01',
+      endDate: '2026-12-31',
+    });
+    const cleared = StaffDetail.parse(
+      ok(
+        await call('patch', `/staff/${member.staffA}`, ownerA, {
+          version: dated.version,
+          details: { workStartDate: null, hireDate: null, endDate: null },
+        }),
+      ),
+    );
+    expect(cleared.profile).toMatchObject({ workStartDate: null, hireDate: null, endDate: null });
+    // A fresh read, and a later save of something else, keep them empty.
+    expect((await get()).profile).toMatchObject({
+      workStartDate: null,
+      hireDate: null,
+      endDate: null,
+    });
+    const later = StaffDetail.parse(
+      ok(
+        await call('patch', `/staff/${member.staffA}`, ownerA, {
+          version: cleared.version,
+          details: { office: `East ${run}` },
+        }),
+      ),
+    );
+    expect(later.profile).toMatchObject({ workStartDate: null, hireDate: null, endDate: null });
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a, entityId: member.staffA, action: 'staff.updated' },
+        orderBy: { createdAt: 'desc' },
+        take: 2,
+      }),
+    );
+    // The clearing save is audited by field name, never a date.
+    expect(audit[1]?.metadata).toMatchObject({
+      cleared: ['details.hireDate', 'details.workStartDate', 'details.endDate'],
+    });
+    expect(JSON.stringify(audit[1]?.metadata)).not.toContain('2026-12-31');
+    // A save that removes no date says nothing about one.
+    expect(audit[0]?.metadata).not.toHaveProperty('cleared');
+  });
+
+  it('SM06 and SM25: keeps the work schedule and both teams, and refuses a loop of supervisors', async () => {
+    const detail = async (id: string) =>
+      StaffDetail.parse(ok(await call('get', `/staff/${id}`, ownerA)));
+    const patch = async (id: string, details: object) =>
+      call('patch', `/staff/${id}`, ownerA, { version: (await detail(id)).version, details });
+    const saved = StaffDetail.parse(
+      ok(
+        await patch(member.managerA, {
+          workSchedule: `Mon-Thu 7-5 ${run}`,
+          primaryTeamId: team.evening,
+          backupTeamId: team.morning,
+        }),
+      ),
+    );
+    expect(saved.profile).toMatchObject({
+      workSchedule: `Mon-Thu 7-5 ${run}`,
+      primaryTeam: { id: team.evening },
+      backupTeam: { id: team.morning },
+    });
+    // The manager supervises the staff member; the staff member may not then supervise them.
+    ok(await patch(member.staffA, { supervisorId: member.managerA }));
+    expectError(
+      await patch(member.managerA, { supervisorId: member.staffA }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect((await detail(member.managerA)).profile.supervisor?.id).not.toBe(member.staffA);
   });
 
   it("keeps the member's phone as the firm's own number, set by the Owner only (Dashboard Review 2, R2 NEW2)", async () => {
@@ -922,6 +1083,85 @@ describe("a member's permissions", () => {
       p.cells.filter((c) => c.granted).map((c) => `${c.module}:${c.capability}`);
     expect(granted(copied)).toEqual(granted(manager));
   });
+
+  it('SM02: an Admin gives no cell they lack themselves; one the member already has is kept', async () => {
+    const integrations = (mode: 'DENY' | 'INHERIT') =>
+      PermissionCapability.options.map((capability) => ({
+        module: 'INTEGRATIONS',
+        capability,
+        mode,
+      }));
+    const give = { module: 'INTEGRATIONS', capability: 'VIEW', granted: true };
+    const refused = (res: Response) => {
+      expectError(res, 403, 'CANNOT_GRANT');
+      expect((res.body as { error: { details: object[] } }).error.details).toContainEqual(
+        expect.objectContaining({ module: 'INTEGRATIONS', capability: 'VIEW' }),
+      );
+    };
+    // The Owner takes Integrations from this Admin alone.
+    ok(
+      await call('patch', `/staff/${member.adminA}/permissions`, ownerA, {
+        overrides: integrations('DENY'),
+      }),
+    );
+    try {
+      refused(
+        await call('put', `/staff/${member.staffA}/permissions`, adminA, {
+          grants: [give],
+          acknowledgeEscalation: true,
+        }),
+      );
+      refused(
+        await call('patch', `/staff/${member.staffA}/permissions`, adminA, {
+          overrides: [{ module: 'INTEGRATIONS', capability: 'VIEW', mode: 'ALLOW' }],
+          acknowledgeEscalation: true,
+        }),
+      );
+      // Create Staff: refused before anyone is invited.
+      refused(
+        await call('post', '/staff', adminA, {
+          idempotencyKey: randomUUID(),
+          account: account('sm02'),
+          permissions: [give],
+        }),
+      );
+      expect(await membersWith(newEmail('sm02'))).toBe(0);
+      // The Owner gives it; the Admin's later save keeps it: only a cell newly given is checked.
+      ok(
+        await call('put', `/staff/${member.staffA}/permissions`, ownerA, {
+          grants: [give],
+          acknowledgeEscalation: true,
+        }),
+      );
+      const kept = StaffPermissions.parse(
+        ok(
+          await call('put', `/staff/${member.staffA}/permissions`, adminA, {
+            grants: [give, { module: 'TASKS', capability: 'EDIT', granted: false }],
+            acknowledgeEscalation: true,
+          }),
+        ),
+      );
+      const at = (module: string, capability: string) =>
+        kept.cells.find((c) => c.module === module && c.capability === capability)?.granted;
+      expect([at('INTEGRATIONS', 'VIEW'), at('TASKS', 'EDIT')]).toEqual([true, false]);
+    } finally {
+      ok(
+        await call('patch', `/staff/${member.adminA}/permissions`, ownerA, {
+          overrides: integrations('INHERIT'),
+        }),
+      );
+      ok(
+        await call('put', `/staff/${member.staffA}/permissions`, ownerA, {
+          grants: [
+            { ...give, granted: false },
+            { module: 'TASKS', capability: 'EDIT', granted: true },
+          ],
+          // An earlier test's Allow beyond the role is still theirs.
+          acknowledgeEscalation: true,
+        }),
+      );
+    }
+  });
 });
 
 describe('notes and pay', () => {
@@ -987,20 +1227,307 @@ describe('drafts', () => {
       ),
     );
     expect(draft).toMatchObject({ step: 1, createdBy: 'Fake R55w adminA' });
-    const list = ok(await call('get', '/staff-drafts', ownerA)) as { items: StaffDraft[] };
+    const list = ok(await call('get', '/staff-drafts', adminA)) as { items: StaffDraft[] };
     expect(list.items.map((d) => d.id)).toContain(draft.id);
     const saved = StaffDraft.parse(
-      ok(await call('put', `/staff-drafts/${draft.id}`, ownerA, { step: 3, data: {} })),
+      ok(await call('put', `/staff-drafts/${draft.id}`, adminA, { step: 3, data: {} })),
     );
     expect(saved.step).toBe(3);
+    // Pay is never part of the form data (it travels beside it, sealed: Review 3, R07).
     expectError(
       await call('post', '/staff-drafts', ownerA, { step: 1, data: { compensation: {} } }),
       400,
       'VALIDATION_FAILED',
     );
     expectError(await call('get', '/staff-drafts', staffA), 403, 'FORBIDDEN');
-    expect(ok(await call('delete', `/staff-drafts/${draft.id}`, ownerA))).toEqual({ ok: true });
+    expect(ok(await call('delete', `/staff-drafts/${draft.id}`, adminA))).toEqual({ ok: true });
+    expectError(await call('get', `/staff-drafts/${draft.id}`, adminA), 404, 'NOT_FOUND');
+  });
+
+  it("SM17: a draft is its creator's own: another Owner or Admin never lists, opens, saves, uses or deletes it", async () => {
+    const draft = StaffDraft.parse(
+      ok(
+        await call('post', '/staff-drafts', adminA, {
+          step: 1,
+          data: { account: { firstName: 'Fake', lastName: 'Private' } },
+        }),
+        201,
+      ),
+    );
+    const owners = ok(await call('get', '/staff-drafts', ownerA)) as { items: StaffDraft[] };
+    expect(owners.items.map((d) => d.id)).not.toContain(draft.id);
     expectError(await call('get', `/staff-drafts/${draft.id}`, ownerA), 404, 'NOT_FOUND');
+    expectError(
+      await call('put', `/staff-drafts/${draft.id}`, ownerA, { step: 2, data: {} }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(await call('delete', `/staff-drafts/${draft.id}`, ownerA), 404, 'NOT_FOUND');
+    expectError(
+      await call('post', '/staff', ownerA, {
+        idempotencyKey: randomUUID(),
+        account: account('not-mine'),
+        draftId: draft.id,
+        sendWelcomeEmail: false,
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(await membersWith(newEmail('not-mine'))).toBe(0);
+    // Its creator still has it, as saved.
+    expect(StaffDraft.parse(ok(await call('get', `/staff-drafts/${draft.id}`, adminA))).step).toBe(
+      1,
+    );
+    expect(ok(await call('delete', `/staff-drafts/${draft.id}`, adminA))).toEqual({ ok: true });
+  });
+
+  it('SM16: a draft keeps a changed permission grid and custom security settings as saved', async () => {
+    const data = {
+      account: { firstName: 'Fake', lastName: 'Roundtrip', role: 'TAX_PREPARER' },
+      permissions: [
+        { module: 'CLIENTS', capability: 'VIEW', granted: true },
+        { module: 'CLIENTS', capability: 'EXPORT', granted: true },
+        { module: 'SETTINGS', capability: 'VIEW', granted: false },
+      ],
+      access: {
+        autoLogoutMinutes: 45,
+        maxConcurrentSessions: 2,
+        notices: {
+          newDeviceLogin: false,
+          failedLogins: true,
+          passwordChanges: true,
+          securityAlerts: false,
+          lockouts: true,
+        },
+      },
+      sendWelcomeEmail: false,
+    };
+    const draft = StaffDraft.parse(
+      ok(await call('post', '/staff-drafts', ownerA, { step: 3, data }), 201),
+    );
+    const read = StaffDraft.parse(ok(await call('get', `/staff-drafts/${draft.id}`, ownerA)));
+    expect(read.step).toBe(3);
+    expect(read.data).toMatchObject(data);
+    expect(ok(await call('delete', `/staff-drafts/${draft.id}`, ownerA))).toEqual({ ok: true });
+  });
+});
+
+describe('Staff Review 3: invitations (R01)', () => {
+  it('Save Staff Record sends nothing and gives no access; Send Invitation needs the confirmed recipient', async () => {
+    const email = newEmail('r01-save');
+    const saved = CreateStaffResponse.parse(
+      ok(
+        await call('post', '/staff', ownerA, {
+          idempotencyKey: randomUUID(),
+          account: account('r01-save'),
+          sendWelcomeEmail: false,
+        }),
+        201,
+      ),
+    );
+    const id = saved.staff.id;
+    // Saved, not sent: no email, not active, no session, and the state reads NOT_SENT.
+    expect(saved.invitation).toEqual({ status: 'NOT_SENT', sentAt: null, expiresAt: null });
+    expect(saved.staff.status).toBe('INVITED');
+    expect(saved.staff.invite?.sentAt).toBeNull();
+    expect(staffInvitationState(saved.staff)).toBe('NOT_SENT');
+    expect(sent).not.toContain(email);
+    const stored = await inFirm('a', async (tx) => ({
+      member: await tx.membership.findUniqueOrThrow({
+        where: { id },
+        select: { status: true, joinedAt: true },
+      }),
+      sessions: await tx.staffSession.count({ where: { businessId: firms.a, membershipId: id } }),
+      emailed: await tx.auditLog.count({
+        where: { businessId: firms.a, action: 'membership.invite_emailed', entityId: id },
+      }),
+    }));
+    expect(stored).toEqual({
+      member: { status: 'INVITED', joinedAt: null },
+      sessions: 0,
+      emailed: 0,
+    });
+    const row = (
+      ok(await call('get', `/staff?search=${encodeURIComponent(email)}`, ownerA)) as {
+        items: StaffDetail[];
+      }
+    ).items.find((m) => m.id === id);
+    expect(row && staffInvitationState(row)).toBe('NOT_SENT');
+
+    // The wrong recipient sends nothing.
+    expectError(
+      await call('post', `/staff/${id}/invite/send`, ownerA, {
+        confirmEmail: newEmail('r01-someone-else'),
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', `/staff/${id}/invite/send`, ownerA, {}),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect(sent).not.toContain(email);
+
+    // Confirmed: the email goes out once and the state moves to SENT.
+    const result = StaffActionResult.parse(
+      ok(await call('post', `/staff/${id}/invite/send`, ownerA, { confirmEmail: email })),
+    );
+    expect(result).toMatchObject({ status: 'INVITED', invitation: { status: 'SENT' } });
+    expect(sent.filter((to) => to === email)).toHaveLength(1);
+    const after = StaffDetail.parse(ok(await call('get', `/staff/${id}`, ownerA)));
+    expect(staffInvitationState(after)).toBe('SENT');
+    expect(after.invite?.sentAt).not.toBeNull();
+    // Still one member and one open invite: sending never makes a second of either.
+    expect(await membersWith(email)).toBe(1);
+    const open = await inFirm('a', (tx) =>
+      tx.invite.count({
+        where: { businessId: firms.a, membershipId: id, revokedAt: null, acceptedAt: null },
+      }),
+    );
+    expect(open).toBe(1);
+  });
+
+  it('Send Invitation is for an Owner or Admin, an invited member, and this firm only', async () => {
+    const body = { confirmEmail: staffA.email };
+    expectError(
+      await call('post', `/staff/${member.staffA}/invite/send`, ownerA, body),
+      409,
+      'NOT_INVITED',
+    );
+    expectError(
+      await call('post', `/staff/${member.staffA}/invite/send`, managerA, body),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('post', `/staff/${member.staffA}/invite/send`, ownerB, body, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
+});
+
+describe('Staff Review 3: drafts (R04, R07)', () => {
+  const pay = { payType: 'HOURLY', rateCents: 4250, payFrequency: 'BIWEEKLY', payrollId: 'P-77' };
+
+  it('says which sections and files a draft holds, and keeps pay for its creator only', async () => {
+    const email = newEmail('r07-draft');
+    const draft = StaffDraft.parse(
+      ok(
+        await call('post', '/staff-drafts', adminA, {
+          step: 4,
+          data: {
+            account: { firstName: 'Fake', lastName: 'Drafted', email },
+            details: { office: 'Main' },
+          },
+          compensation: pay,
+        }),
+        201,
+      ),
+    );
+    expect(draft.saved).toEqual({ sections: ['account', 'details', 'compensation'], files: 0 });
+    // The answer to a save and the list never carry the pay, sealed or open.
+    expect(jsonWithoutIds(draft)).not.toContain('4250');
+    expect(JSON.stringify(draft)).not.toContain('sealedPay');
+    const list = ok(await call('get', '/staff-drafts', adminA)) as { items: StaffDraft[] };
+    const listed = list.items.find((d) => d.id === draft.id);
+    expect(listed?.saved.sections).toContain('compensation');
+    expect(jsonWithoutIds(list)).not.toContain('4250');
+    expect(JSON.stringify(list)).not.toContain('sealedPay');
+
+    // Reopened by its creator: pay and the other fields are back.
+    const reopened = StaffDraft.parse(ok(await call('get', `/staff-drafts/${draft.id}`, adminA)));
+    expect(reopened.compensation).toEqual(pay);
+    expect(reopened.data).toEqual({
+      account: { firstName: 'Fake', lastName: 'Drafted', email },
+      details: { office: 'Main' },
+    });
+
+    // Nobody else: another Admin's or the Owner's read is 404, Manager and Staff are 403.
+    expectError(await call('get', `/staff-drafts/${draft.id}`, ownerA), 404, 'NOT_FOUND');
+    expectError(await call('get', `/staff-drafts/${draft.id}`, people.admin2A), 404, 'NOT_FOUND');
+    expectError(await call('get', `/staff-drafts/${draft.id}`, managerA), 403, 'FORBIDDEN');
+    expectError(await call('get', `/staff-drafts/${draft.id}`, staffA), 403, 'FORBIDDEN');
+    expectError(
+      await call('get', `/staff-drafts/${draft.id}`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+
+    // At rest the amount is not readable, and no audit row holds it.
+    const stored = await inFirm('a', async (tx) => ({
+      row: await tx.staffDraft.findUniqueOrThrow({
+        where: { id: draft.id },
+        select: { data: true },
+      }),
+      audit: await tx.auditLog.findMany({
+        where: { businessId: firms.a, entityId: draft.id },
+        select: { action: true, metadata: true },
+      }),
+    }));
+    expect(JSON.stringify(stored.row.data)).not.toContain('4250');
+    expect(JSON.stringify(stored.row.data)).not.toContain('P-77');
+    expect(stored.audit.map((a) => a.action)).toEqual(['staff.draft_created']);
+    expect(stored.audit[0]?.metadata).toEqual({
+      step: 4,
+      sections: ['account', 'details', 'compensation'],
+      files: 0,
+    });
+
+    // A save from another step leaves the pay; null removes it.
+    const again = StaffDraft.parse(
+      ok(
+        await call('put', `/staff-drafts/${draft.id}`, adminA, {
+          step: 1,
+          data: { account: { firstName: 'Fake', lastName: 'Drafted', email } },
+        }),
+      ),
+    );
+    expect(again.saved.sections).toEqual(['account', 'compensation']);
+    expect(
+      StaffDraft.parse(ok(await call('get', `/staff-drafts/${draft.id}`, adminA))).compensation,
+    ).toEqual(pay);
+
+    // A draft makes no account, no invite and no email, with or without pay.
+    expect(await membersWith(email)).toBe(0);
+    expect(sent).not.toContain(email);
+    const invites = await inFirm('a', (tx) =>
+      tx.invite.count({ where: { businessId: firms.a, email } }),
+    );
+    expect(invites).toBe(0);
+
+    const cleared = StaffDraft.parse(
+      ok(
+        await call('put', `/staff-drafts/${draft.id}`, adminA, {
+          step: 4,
+          data: { account: { firstName: 'Fake', lastName: 'Drafted', email } },
+          compensation: null,
+        }),
+      ),
+    );
+    expect(cleared.saved.sections).toEqual(['account']);
+    expect(
+      StaffDraft.parse(ok(await call('get', `/staff-drafts/${draft.id}`, adminA))).compensation,
+    ).toBeNull();
+    expect(ok(await call('delete', `/staff-drafts/${draft.id}`, adminA))).toEqual({ ok: true });
+  });
+
+  it('refuses pay that is not valid, and pay from anyone but an Owner or Admin', async () => {
+    expectError(
+      await call('post', '/staff-drafts', ownerA, {
+        step: 4,
+        data: {},
+        compensation: { rateCents: -1 },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', '/staff-drafts', managerA, { step: 4, data: {}, compensation: pay }),
+      403,
+      'FORBIDDEN',
+    );
   });
 });
 

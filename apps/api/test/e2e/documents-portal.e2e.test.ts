@@ -14,6 +14,9 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
+  ClientPortalDocumentsSummary,
+  DOCUMENT_ERRORS,
+  DownloadLink,
   FirmDocument,
   FirmDocumentRequest,
   FirmDocumentRequestList,
@@ -24,6 +27,8 @@ import {
   MyDocumentRequestList,
   type NotificationEvent,
   PORTAL_BLOCKED_TEXT,
+  PortalCustomTab,
+  PortalCustomTabList,
   UploadTargets,
   UploadPutTicket,
   UploadTicket,
@@ -72,8 +77,11 @@ class MemoryStorage implements DocumentStorage {
     this.objects.delete(key);
     return Promise.resolve();
   }
-  presignDownload(file: { key: string }) {
-    return Promise.resolve(`memory:${file.key}?download`);
+  presignDownload(file: { key: string; disposition?: 'attachment' | 'inline' }) {
+    // R07 View: the link says whether the browser opens the file in the tab.
+    return Promise.resolve(
+      `memory:${file.key}?${file.disposition === 'inline' ? 'inline' : 'download'}`,
+    );
   }
 }
 const storage = new MemoryStorage();
@@ -491,6 +499,72 @@ describe('portal uploads (household rules, q12)', () => {
     expectError(await start({ businessId: firms.b.id }), 400, 'VALIDATION_FAILED');
   });
 
+  it("Client Portal Review 3 R09: a tax upload keeps the client's return it is for, and takes its year", async () => {
+    const newReturn = (clientId: string, data: { archivedAt?: Date } = {}) =>
+      asOwner(firms.a.id, async (tx) => {
+        const r = await tx.taxReturn.create({
+          data: {
+            businessId: firms.a.id,
+            clientId,
+            taxYear: 2024,
+            filingType: 'INDIVIDUAL',
+            formType: '1040',
+            ...data,
+          },
+        });
+        return r.id;
+      });
+    const own = await newReturn(ids.c1);
+    const theirs = await newReturn(ids.c2);
+    const archived = await newReturn(ids.c1, { archivedAt: new Date() });
+
+    // The pop-up offers the household the client's own returns only, and AUTHORIZED none.
+    const targets = exact(
+      UploadTargets,
+      await call('get', '/me/documents/upload-targets', people.primary),
+    );
+    expect(targets.taxReturns).toContainEqual({
+      id: own,
+      label: '2024 1040 Return',
+      taxYear: 2024,
+    });
+    expect(targets.taxReturns?.map((r) => r.id)).not.toContain(theirs);
+    expect(targets.taxReturns?.map((r) => r.id)).not.toContain(archived);
+    expect(
+      exact(UploadTargets, await call('get', '/me/documents/upload-targets', people.authorized))
+        .taxReturns,
+    ).toEqual([]);
+
+    // The file keeps the return and takes its year (the service's is 2025).
+    const doc = await mine(people.primary, { taxReturnId: own });
+    expect([doc.taxYear, doc.taxReturn]).toEqual([2024, { id: own, label: '2024 1040 Return' }]);
+    const row = await asOwner(firms.a.id, (tx) =>
+      tx.document.findUniqueOrThrow({ where: { id: doc.id }, select: { taxReturnId: true } }),
+    );
+    expect(row.taxReturnId).toBe(own);
+    // The firm sees it on the client's documents, and the spouse in the portal.
+    const firmList = await call('get', `/clients/${ids.c1}/documents`, people.ownerA);
+    const listed = (firmList.body as { items: FirmDocument[] }).items.find((d) => d.id === doc.id);
+    expect(listed?.taxReturn).toEqual({ id: own, label: '2024 1040 Return' });
+    expect(
+      exact(MyDocument, await call('get', `/me/documents/${doc.id}`, people.spouse)).taxReturn,
+    ).toEqual({ id: own, label: '2024 1040 Return' });
+    // A file with no return says so.
+    expect((await mine(people.primary, {})).taxReturn).toBeNull();
+
+    // 404 for another client's return, an archived one, an unknown one, and for AUTHORIZED.
+    const start = (body: Record<string, unknown>, who: Person = people.primary) =>
+      call('post', '/me/documents/uploads', who, { ...facts(pdf()), serviceId: ids.e1, ...body });
+    for (const taxReturnId of [theirs, archived, randomUUID()])
+      expectError(await start({ taxReturnId }), 404, 'NOT_FOUND');
+    const r = await newRequest({ title: 'For the R09 check' });
+    expectError(
+      await start({ requestId: r.id, taxReturnId: own }, people.authorized),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
   it('DOCUMENTS-LIMIT-01: refuses a file over the firm’s largest document, in the portal and on the client’s page', async () => {
     const MB = 1024 * 1024;
     const limit = (maxFileSizeMb: number) =>
@@ -546,10 +620,45 @@ describe('portal uploads (household rules, q12)', () => {
       return [d?.x, q?.x];
     });
     expect(docXmin).toBe(reqXmin);
-    const again = await upload(people.primary, { serviceId: ids.e1, requestId: r.id });
-    expectError(again.res, 409, 'REQUEST_CLOSED');
+    // Client Portal Review 3 R07: before the firm reviews it, a replacement goes on the same
+    // request; both files are kept, and the history says it came after a submit.
+    const again = await mine(people.primary, { requestId: r.id }, pdf('replacement'));
+    expect(again.requestId).toBe(r.id);
+    expect((await requestRow(r.id)).status).toBe('SUBMITTED');
+    const answers = (await auditOf(r.id)).filter((a) => a.action === 'document_request.submitted');
+    expect(answers.map((a) => (a.metadata as { from: string }).from).sort()).toEqual([
+      'REQUESTED',
+      'SUBMITTED',
+    ]);
+    expect(
+      await asOwner(firms.a.id, (tx) => tx.document.count({ where: { requestId: r.id } })),
+    ).toBe(2);
     // The AUTHORIZED login sees its own upload.
     expect((await myList(people.authorized)).items.map((d) => d.id)).toContain(doc.id);
+    // R07 (the lead's Dec 13 review): the client's request list carries the files sent for it,
+    // newest first, so View opens each one.
+    const listed = exact(
+      MyDocumentRequestList,
+      await call('get', '/me/document-requests', people.primary),
+    ).items.find((i) => i.id === r.id);
+    expect(listed?.files?.map((f) => f.id)).toEqual([again.id, doc.id]);
+    // R06: a file's details name the request it answers and its version, as stored.
+    const versions = await asOwner(firms.a.id, (tx) =>
+      tx.document.findMany({ where: { requestId: r.id }, select: { id: true, versionNo: true } }),
+    );
+    for (const file of [doc, again]) {
+      const details = exact(
+        MyDocument,
+        await call('get', `/me/documents/${file.id}`, people.primary),
+      );
+      expect(details.request).toEqual({ id: r.id, title: 'W-2 from your employer' });
+      expect(details.version).toBe(versions.find((v) => v.id === file.id)?.versionNo);
+    }
+    // A file sent without a request has none.
+    const loose = await mine(people.primary, { fileName: 'Loose.pdf' });
+    expect(
+      exact(MyDocument, await call('get', `/me/documents/${loose.id}`, people.primary)).request,
+    ).toBeNull();
   });
 
   it('refuses at confirm a request closed after the ticket, deleting and auditing the upload', async () => {
@@ -711,6 +820,64 @@ describe('portal lists, views and downloads', () => {
     expect((await call('get', `/clients/${ids.c1}/documents`, people.primary)).status).toBe(403);
   });
 
+  it("CP-PT-03: a file the firm trashed or archived leaves the client's portal and its counts, and comes back when restored", async () => {
+    const shared = await firmFile({ shareWithClient: true, fileName: 'Trash_Me.pdf' });
+    const firmShared = async () =>
+      ClientPortalDocumentsSummary.parse(
+        (await call('get', `/client-portal/clients/${ids.c1}/documents/summary`, people.ownerA))
+          .body,
+      ).firmShared;
+    const listed = async () =>
+      (await myList(people.primary, '?source=FIRM')).items.map((d) => d.id).includes(shared.id);
+    const seen = async () => {
+      const view = await call('get', `/me/documents/${shared.id}`, people.primary);
+      const download = await call('get', `/me/documents/${shared.id}/download`, people.primary);
+      return [await listed(), view.status, download.status];
+    };
+    const move = async (action: 'trash' | 'untrash' | 'archive' | 'restore') =>
+      expect((await call('post', `/documents/${shared.id}/${action}`, people.ownerA)).status).toBe(
+        200,
+      );
+    expect(await seen()).toEqual([true, 200, 200]);
+    const counted = await firmShared();
+
+    await move('trash');
+    expect(await seen()).toEqual([false, 404, 404]);
+    expect(await firmShared()).toBe(counted - 1);
+    await move('untrash');
+    expect(await seen()).toEqual([true, 200, 200]);
+    expect(await firmShared()).toBe(counted);
+
+    await move('archive');
+    expect(await seen()).toEqual([false, 404, 404]);
+    expect(await firmShared()).toBe(counted - 1);
+    await move('restore');
+    expect(await seen()).toEqual([true, 200, 200]);
+
+    // A new version supersedes it: the client sees the current one only, the count stays.
+    const bytes = pdf(randomUUID());
+    const start = await call('post', '/documents/uploads', people.ownerA, {
+      clientId: ids.c1,
+      serviceId: ids.e1,
+      ...facts(bytes, 'Trash_Me_v2.pdf'),
+      shareWithClient: true,
+      replacesId: shared.id,
+    });
+    expect([200, 201], JSON.stringify(start.body)).toContain(start.status);
+    const ticket = UploadTicket.parse(start.body);
+    storage.uploads.send(ticket, bytes);
+    const v2 = exact(
+      FirmDocument,
+      await call('post', '/documents/uploads/confirm', people.ownerA, {
+        uploadToken: ticket.uploadToken,
+      }),
+    );
+    expect(await seen()).toEqual([false, 404, 404]);
+    const current = await call('get', `/me/documents/${v2.id}`, people.primary);
+    expect(current.status, JSON.stringify(current.body)).toBe(200);
+    expect(await firmShared()).toBe(counted);
+  });
+
   it('downloads a CLEAN file with the login in the audit, and refuses a pending or changed one', async () => {
     const pending = await scanned(() => mine(people.primary, { fileName: 'Waiting.pdf' }));
     expect(pending.status).toBe('CHECKING');
@@ -738,6 +905,179 @@ describe('portal lists, views and downloads', () => {
       clientId: ids.c1,
       clientAccountId: accounts.spouse,
     });
+  });
+
+  describe("Clients Review 3 R20: once a login has a grant on the firm's file, the grant decides", () => {
+    type Login = 'primary' | 'spouse' | 'authorized';
+    const grant = (documentId: string, to: Login, data: { canDownload?: boolean } = {}) =>
+      asOwner(firms.a.id, (tx) =>
+        tx.documentShare.create({
+          data: {
+            businessId: firms.a.id,
+            documentId,
+            recipientKind: 'CLIENT',
+            clientAccountId: accounts[to],
+            grantedByUserId: people.ownerA.id,
+            ...data,
+          },
+        }),
+      );
+    const revoke = (id: string) =>
+      asOwner(firms.a.id, (tx) =>
+        tx.documentShare.update({
+          where: { id },
+          data: { revokedAt: new Date(), revokedByUserId: people.ownerA.id },
+        }),
+      );
+    /** A grant whose end date has passed (it can only be granted with one ahead). */
+    const ended = async (documentId: string, to: Login) => {
+      const g = await asOwner(firms.a.id, (tx) =>
+        tx.documentShare.create({
+          data: {
+            businessId: firms.a.id,
+            documentId,
+            recipientKind: 'CLIENT',
+            clientAccountId: accounts[to],
+            grantedByUserId: people.ownerA.id,
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        }),
+      );
+      await asOwner(firms.a.id, (tx) =>
+        tx.documentShare.update({
+          where: { id: g.id },
+          data: { expiresAt: new Date(Date.now() - 60_000) },
+        }),
+      );
+    };
+    const listed = async (who: Person, id: string) =>
+      (await myList(who, '?source=FIRM')).items.find((d) => d.id === id);
+    /** The list, the view and the download all agree whether this login reaches the file. */
+    const reaches = async (who: Person, id: string) => {
+      const [inList, one, link] = await Promise.all([
+        listed(who, id),
+        call('get', `/me/documents/${id}`, who),
+        call('get', `/me/documents/${id}/download`, who),
+      ]);
+      expect(one.status === 200, 'view').toBe(!!inList);
+      expect(link.status === 200 || link.status === 403, 'download').toBe(!!inList);
+      if (!inList) {
+        expectError(one, 404, 'NOT_FOUND');
+        expectError(link, 404, 'NOT_FOUND');
+      }
+      return !!inList;
+    };
+
+    it('no grant: the household sees it as before, an AUTHORIZED login does not', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_none.pdf' });
+      expect(await reaches(people.primary, f.id)).toBe(true);
+      expect(await reaches(people.spouse, f.id)).toBe(true);
+      expect(await reaches(people.authorized, f.id)).toBe(false);
+      expect((await listed(people.primary, f.id))?.viewOnly).toBe(false);
+    });
+
+    it('a live grant: that login sees and downloads it, an AUTHORIZED one too', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_live.pdf' });
+      await grant(f.id, 'authorized');
+      expect(await reaches(people.authorized, f.id)).toBe(true);
+      const link = await call('get', `/me/documents/${f.id}/download`, people.authorized);
+      expect(link.status, JSON.stringify(link.body)).toBe(200);
+      exact(DownloadLink, link);
+      // The rest of the household has no grant on it and still sees it.
+      expect(await reaches(people.primary, f.id)).toBe(true);
+      // Rasel, Dec 29: the grant opens that file only. The same login still sees no other firm
+      // file: every firm file in its list is one it holds a live grant on.
+      const other = await firmFile({ shareWithClient: true, fileName: 'R20_other.pdf' });
+      expect(await reaches(people.authorized, other.id)).toBe(false);
+      const granted = new Set(
+        (
+          await asOwner(firms.a.id, (tx) =>
+            tx.documentShare.findMany({
+              where: {
+                clientAccountId: accounts.authorized,
+                revokedAt: null,
+                OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+              },
+              select: { documentId: true },
+            }),
+          )
+        ).map((g) => g.documentId),
+      );
+      const mine = (await myList(people.authorized, '?source=FIRM')).items.map((d) => d.id);
+      expect(mine).toContain(f.id);
+      expect(mine.filter((id) => !granted.has(id))).toEqual([]);
+    });
+
+    it('an ended grant hides it from that login only', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_ended.pdf' });
+      await ended(f.id, 'spouse');
+      expect(await reaches(people.spouse, f.id)).toBe(false);
+      expect(await reaches(people.primary, f.id)).toBe(true);
+    });
+
+    it('a revoked grant hides it from that login, in the list, the view and the download', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_revoked.pdf' });
+      const g = await grant(f.id, 'primary');
+      expect(await reaches(people.primary, f.id)).toBe(true);
+      await revoke(g.id);
+      expect(await reaches(people.primary, f.id)).toBe(false);
+      // A second login in the same household, with no grant of its own, still sees it.
+      expect(await reaches(people.spouse, f.id)).toBe(true);
+    });
+
+    it('view only: it opens to view, and a download is refused (403 VIEW_ONLY)', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_view_only.pdf' });
+      await grant(f.id, 'spouse', { canDownload: false });
+      expect((await listed(people.spouse, f.id))?.viewOnly).toBe(true);
+      expect(
+        exact(MyDocument, await call('get', `/me/documents/${f.id}`, people.spouse)).viewOnly,
+      ).toBe(true);
+      const view = await call('get', `/me/documents/${f.id}/download?view=1`, people.spouse);
+      expect(view.status, JSON.stringify(view.body)).toBe(200);
+      const refused = await call('get', `/me/documents/${f.id}/download`, people.spouse);
+      expectError(refused, 403, 'VIEW_ONLY');
+      expect(codeOf(refused)?.message).toBe(DOCUMENT_ERRORS.VIEW_ONLY);
+      // The other household login has no grant on it: it downloads as before.
+      expect((await listed(people.primary, f.id))?.viewOnly).toBe(false);
+      const link = await call('get', `/me/documents/${f.id}/download`, people.primary);
+      expect(link.status, JSON.stringify(link.body)).toBe(200);
+    });
+
+    it('several grants on one file (one live at a time): the live one decides', async () => {
+      const f = await firmFile({ shareWithClient: true, fileName: 'R20_several.pdf' });
+      const old = await grant(f.id, 'spouse');
+      await revoke(old.id);
+      expect(await reaches(people.spouse, f.id)).toBe(false);
+      await grant(f.id, 'spouse', { canDownload: false });
+      expect(await reaches(people.spouse, f.id)).toBe(true);
+      expect((await listed(people.spouse, f.id))?.viewOnly).toBe(true);
+      // The view-only grant revoked and one with Download given: the live one decides.
+      const g = await asOwner(firms.a.id, (tx) =>
+        tx.documentShare.findFirstOrThrow({
+          where: { documentId: f.id, clientAccountId: accounts.spouse, revokedAt: null },
+        }),
+      );
+      await revoke(g.id);
+      await grant(f.id, 'spouse', { canDownload: true });
+      expect((await listed(people.spouse, f.id))?.viewOnly).toBe(false);
+      const link = await call('get', `/me/documents/${f.id}/download`, people.spouse);
+      expect(link.status, JSON.stringify(link.body)).toBe(200);
+    });
+  });
+
+  it('R07: View (?view=1) opens a PDF in the tab; any other type still downloads', async () => {
+    const shown = await mine(people.primary, { fileName: 'Shown.pdf' });
+    const lease = await mine(
+      people.primary,
+      { fileName: 'Lease.docx', contentType: DOCX },
+      office('docx'),
+    );
+    const link = async (id: string, query = '') =>
+      exact(DownloadLink, await call('get', `/me/documents/${id}/download${query}`, people.primary))
+        .url;
+    expect(await link(shown.id, '?view=1')).toMatch(/\?inline$/);
+    expect(await link(shown.id)).toMatch(/\?download$/);
+    expect(await link(lease.id, '?view=1')).toMatch(/\?download$/);
   });
 
   it('downloads only CLEAN files and says BLOCKED in the words the client may see', async () => {
@@ -862,7 +1202,7 @@ describe('portal lists, views and downloads', () => {
     ]);
     expect(
       exact(UploadTargets, await call('get', '/me/documents/upload-targets', people.stop)),
-    ).toEqual({ tax: [], business: [], maxFileSizeMb: 100 });
+    ).toEqual({ tax: [], business: [], maxFileSizeMb: 100, taxReturns: [] });
     expectError(
       await call('post', '/me/documents/uploads', people.authorized, {
         ...facts(pdf()),
@@ -1053,12 +1393,22 @@ describe('document requests', () => {
     const cancelled = exact(FirmDocumentRequest, await decide(r.id, 'cancel'));
     expect(cancelled.status).toBe('CANCELLED');
     expectError(await decide(r.id, 'cancel'), 409, 'REQUEST_CLOSED');
+    // Client Portal Review 3 R01: the client still sees it, as cancelled (View Items' "Canceled
+    // or expired"); nothing on it can be answered any more.
     expect(
       exact(
         MyDocumentRequestList,
         await call('get', '/me/document-requests', people.primary),
-      ).items.map((i) => i.id),
-    ).not.toContain(r.id);
+      ).items.find((i) => i.id === r.id)?.status,
+    ).toBe('CANCELLED');
+    // Only the household: an AUTHORIZED login (open requests only) and another client never get it.
+    for (const who of [people.authorized, people.other]) {
+      expect(
+        exact(MyDocumentRequestList, await call('get', '/me/document-requests', who)).items.map(
+          (i) => i.id,
+        ),
+      ).not.toContain(r.id);
+    }
     const actions = (await auditOf(r.id)).map((a) => a.action);
     expect(actions).toEqual([
       'document_request.created',
@@ -1153,7 +1503,17 @@ describe('document requests', () => {
     ).items;
     const open = items.map((i) => ['REQUESTED', 'REJECTED'].includes(i.status));
     expect(open).toEqual([...open].sort((a, b) => Number(b) - Number(a)));
-    expect(items.some((i) => i.status === 'CANCELLED')).toBe(false);
+    // Client Portal Review 3 R01: a request the firm cancelled is listed too (closed, after the
+    // open ones), for View Items' "Canceled or expired".
+    const cancelled = await newRequest();
+    exact(FirmDocumentRequest, await decide(cancelled.id, 'cancel'));
+    const after = exact(
+      MyDocumentRequestList,
+      await call('get', '/me/document-requests', people.primary),
+    ).items;
+    const at = after.findIndex((i) => i.id === cancelled.id);
+    expect(after[at]?.status).toBe('CANCELLED');
+    expect(after.slice(at).every((i) => !['REQUESTED', 'REJECTED'].includes(i.status))).toBe(true);
   });
 
   it('takes no "I don\'t have this" from an archived client: 404 first, then NO_OPEN_SERVICE', async () => {
@@ -1185,7 +1545,7 @@ describe('document requests', () => {
     expect(exact(MyDocumentRequest, await answer(r.id)).status).toBe('NOT_AVAILABLE');
   });
 
-  it('takes one answer per request when two logins confirm at once (the request lock)', async () => {
+  it("puts two logins' answers to one request in order when they confirm at once (the request lock; R07 keeps both)", async () => {
     const r = await newRequest();
     const ticketOf = async (who: Person, label: string) => {
       const bytes = pdf(label);
@@ -1212,20 +1572,22 @@ describe('document requests', () => {
         ),
       ),
     );
-    expect(results.map((res) => res.status).sort()).toEqual([200, 409]);
-    const refused = results.findIndex((res) => res.status === 409);
-    expectError(results[refused]!, 409, 'REQUEST_CLOSED');
-    expect(storage.objects.has(tickets[refused]!.key)).toBe(false);
-    expect(storage.objects.has(tickets[1 - refused]!.key)).toBe(true);
+    // R07: the second is a replacement, so both are taken; the lock still puts them in order,
+    // so exactly one answers the open request and the other follows it.
+    expect(results.map((res) => res.status)).toEqual([200, 200]);
+    for (const t of tickets) expect(storage.objects.has(t.key)).toBe(true);
     const submitted = (await auditOf(r.id)).filter(
       (a) => a.action === 'document_request.submitted',
     );
-    expect(submitted).toHaveLength(1);
+    expect(submitted.map((a) => (a.metadata as { from: string }).from).sort()).toEqual([
+      'REQUESTED',
+      'SUBMITTED',
+    ]);
     expect((await requestRow(r.id)).status).toBe('SUBMITTED');
     const saved = await asOwner(firms.a.id, (tx) =>
       tx.document.count({ where: { requestId: r.id } }),
     );
-    expect(saved).toBe(1);
+    expect(saved).toBe(2);
   });
 
   it('keeps a cancel and a confirm at once consistent', async () => {
@@ -1451,8 +1813,17 @@ describe('scan results (q22, q24)', () => {
     for (const d of [infected, failed, internal, internalScanned, theirs]) {
       expect(await bellsOf(d.id, 'document.shared')).toEqual([]);
     }
-    // No email copy: the catalog has no template for document.shared.
-    expect(outbox).toEqual([]);
+    // Client Portal Review 3 R08: one email copy per file told (local, waiting, locked), to the
+    // PRIMARY login's own email, never naming the file; none for the rest.
+    expect(outbox.map((m) => [m.template, m.to])).toEqual([
+      ['document.shared', people.primary.email],
+      ['document.shared', people.primary.email],
+      ['document.shared', people.primary.email],
+    ]);
+    expect(JSON.stringify(outbox)).not.toContain('W-2_2025');
+    // Its own data (the lead's Dec 13 review): the client's name and the link, nothing of an
+    // appointment's (no Invalid Date startsAt).
+    for (const m of outbox) expect(Object.keys(m.data).sort()).toEqual(['link', 'name']);
   });
 
   it('C2-055: a firm file made client-visible later tells the PRIMARY login: at once when clean, by its scan result while checked', async () => {
@@ -1579,5 +1950,114 @@ describe('Tax Returns Review 2 (TR-2): a request made from a tax return', () => 
     // A request made anywhere else names neither.
     const plain = await newRequest();
     expect(await requestRow(plain.id)).toMatchObject({ taxReturnId: null, taxYear: null });
+  });
+});
+
+describe('a portal upload to a Bookkeeping service (Bookkeeping Review 2, A01)', () => {
+  it("shows in that client's Bookkeeping Activity as the client's, with no staff author", async () => {
+    const businessId = firms.a.id;
+    // A Bookkeeping service of its own, so the other tests' lists stay as they are.
+    const books = await asOwner(businessId, async (tx) => {
+      const { serviceId } = await tx.engagement.findUniqueOrThrow({ where: { id: ids.e1b } });
+      const data = { businessId, clientId: ids.c1, serviceId, title: 'R60 books (fake)' };
+      const e = await tx.engagement.create({ data: { ...data, status: 'ACTIVE' } });
+      await tx.bookkeepingProfile.create({ data: { businessId, engagementId: e.id } });
+      return e.id;
+    });
+    const doc = await mine(people.primary, {
+      serviceId: books,
+      fileName: 'Fake client bank statement.pdf',
+    });
+    const feed = await asOwner(businessId, (tx) =>
+      tx.bookkeepingActivity.findMany({
+        where: { businessId, engagementId: books },
+        select: { kind: true, summary: true, actorUserId: true, details: true },
+      }),
+    );
+    try {
+      expect(feed).toEqual([
+        {
+          kind: 'OTHER',
+          summary: 'The client uploaded Fake client bank statement.pdf',
+          actorUserId: null,
+          details: { documentId: doc.id },
+        },
+      ]);
+    } finally {
+      // Closed again, so no other test lists it among the client's open services.
+      await asOwner(businessId, (tx) =>
+        tx.engagement.update({
+          where: { id: books },
+          data: { status: 'COMPLETED', completedAt: new Date() },
+        }),
+      );
+    }
+  });
+});
+
+describe('CP-5d: a custom document tab (Client Portal Review One)', () => {
+  it('keeps the tab on a file uploaded through it, lists only its files, and keeps them once archived', async () => {
+    const businessId = firms.a.id;
+    // Custom tabs show only in a business portal (guide 9.3).
+    await asOwner(businessId, (tx) =>
+      tx.client.update({ where: { id: ids.c1 }, data: { accountType: 'BUSINESS' } }),
+    );
+    try {
+      const made = await call('post', '/settings/portal-tabs/custom', people.ownerA, {
+        label: 'Fake receipts',
+        module: 'DOCUMENTS',
+      });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const tab = PortalCustomTab.parse(made.body);
+      const through = await mine(people.primary, {
+        portalTabId: tab.id,
+        fileName: 'Fake receipt.pdf',
+      });
+      const plain = await mine(people.primary, { fileName: 'Fake statement.pdf' });
+      const tabOf = async (id: string) =>
+        (
+          await asOwner(businessId, (tx) =>
+            tx.document.findUniqueOrThrow({ where: { id }, select: { portalTabId: true } }),
+          )
+        ).portalTabId;
+      expect([await tabOf(through.id), await tabOf(plain.id)]).toEqual([tab.id, null]);
+      const tabList = (who: Person) => call('get', `/me/documents?portalTabId=${tab.id}`, who);
+      expect(exact(MyDocumentList, await tabList(people.primary)).items.map((d) => d.id)).toEqual([
+        through.id,
+      ]);
+      // The tab is the client's: the household's other logins see it too.
+      expect(exact(MyDocumentList, await tabList(people.spouse)).items.map((d) => d.id)).toEqual([
+        through.id,
+      ]);
+      // My Uploads keeps every file the client sent, through a tab or not.
+      const all = exact(MyDocumentList, await call('get', '/me/documents', people.primary));
+      expect(all.items.map((d) => d.id)).toEqual(expect.arrayContaining([through.id, plain.id]));
+      // A client of the firm with a Personal portal never sees it, by list or by upload.
+      expectError(await tabList(people.other), 404, 'NOT_FOUND');
+      expectError(
+        (await upload(people.other, { serviceId: ids.e2, portalTabId: tab.id })).res,
+        404,
+        'NOT_FOUND',
+      );
+      // Archived: gone by id; the file stays with its client and keeps the tab.
+      exact(
+        PortalCustomTabList,
+        await call('post', `/settings/portal-tabs/custom/${tab.id}/archive`, people.ownerA, {}),
+      );
+      expectError(await tabList(people.primary), 404, 'NOT_FOUND');
+      expectError(
+        (await upload(people.primary, { serviceId: ids.e1, portalTabId: tab.id })).res,
+        404,
+        'NOT_FOUND',
+      );
+      expect(await tabOf(through.id)).toBe(tab.id);
+      const after = exact(MyDocumentList, await call('get', '/me/documents', people.primary));
+      expect(after.items.map((d) => d.id)).toContain(through.id);
+    } finally {
+      // A Personal portal again, as the other tests expect.
+      await asOwner(businessId, (tx) =>
+        tx.client.update({ where: { id: ids.c1 }, data: { accountType: 'INDIVIDUAL' } }),
+      );
+    }
   });
 });

@@ -135,6 +135,15 @@ export const records: CaseModule['records'] = {
 };
 
 export const cases: CaseModule['cases'] = {
+  [`GET ${BASE}/custom-fields`]: { params: {} },
+  [`POST ${BASE}/custom-fields`]: {
+    params: {},
+    body: () => ({
+      key: `isolated${randomUUID().replaceAll('-', '').slice(0, 8)}`,
+      label: 'Isolation custom field',
+      valueType: 'TEXT',
+    }),
+  },
   [`POST ${BASE}/rules`]: {
     params: {},
     bodyIds: { ownerUserId: 'adminUser', [NOTIFY]: 'adminUser' },
@@ -151,6 +160,8 @@ export const cases: CaseModule['cases'] = {
     body: { definition: definition([PLACEHOLDER]) },
   },
   [`GET ${BASE}/rules/:id`]: { params: { id: 'automationRule' } },
+  // Automations Review 3 R28: with no client or record, the rule's own state.
+  [`GET ${BASE}/rules/:id/explain`]: { params: { id: 'automationRule' } },
   [`PATCH ${BASE}/rules/:id`]: {
     params: { id: 'automationRule' },
     bodyIds: { ownerUserId: 'adminUser' },

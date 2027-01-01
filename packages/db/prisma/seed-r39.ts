@@ -108,7 +108,7 @@ async function seedIntegrations(tx: TxClient, businessId: string) {
     data: { ...link, scope: 'client', localField: 'client.name', externalField: 'Customer Name' },
   });
   const now = new Date();
-  await tx.integrationSyncRun.create({
+  const run = await tx.integrationSyncRun.create({
     data: {
       ...link,
       entity: 'invoices',
@@ -116,6 +116,16 @@ async function seedIntegrations(tx: TxClient, businessId: string) {
       recordCount: 42,
       startedAt: now,
       finishedAt: now,
+    },
+  });
+  await tx.integrationSyncRecord.create({
+    data: {
+      ...link,
+      runId: run.id,
+      entity: 'invoices',
+      externalId: 'QB-INV-1001',
+      action: 'UPDATE',
+      status: 'SUCCEEDED',
     },
   });
 }
@@ -347,10 +357,15 @@ async function seedPayroll(tx: TxClient, businessId: string) {
       changedByUserId: SEED_USERS.lvpOwner.id,
     },
   });
+  // Flow-N4: one work location of this legal employer; the first worker works there.
+  const location = await tx.payrollLocation.create({
+    data: { ...link, name: 'Main Office', state: 'GA', city: 'Atlanta' },
+  });
   const worker = { ...link, source: 'import', workerType: 'FULL_TIME' as const };
   await tx.payrollWorker.create({
     data: {
       ...worker,
+      locationId: location.id,
       displayName: 'Jasmine Smith',
       payType: 'HOURLY',
       rateCents: 1800,
@@ -440,6 +455,16 @@ async function seedPayroll(tx: TxClient, businessId: string) {
       message: 'Two workers have overtime hours. Review for accuracy.',
     },
   });
+  // Payroll R3 Flow-N3: the firm asked the client to confirm the current pay period from the
+  // portal; the client has not answered yet.
+  await tx.payrollPeriodConfirmation.create({
+    data: {
+      ...link,
+      runId: current.id,
+      requestedByUserId: SEED_USERS.lvpOwner.id,
+      requestedAt: new Date('2026-09-13T15:00:00Z'),
+    },
+  });
   await tx.payrollFiling.create({
     data: {
       ...link,
@@ -462,6 +487,8 @@ async function seedPayroll(tx: TxClient, businessId: string) {
       periodStart: new Date('2026-08-16'),
       periodEnd: new Date('2026-08-31'),
       source: 'import',
+      // Payroll Review 3 Flow-N8: an imported report stays the firm's until it is published.
+      status: 'DRAFT',
     },
   });
   await tx.payrollYearEnd.create({
@@ -559,6 +586,19 @@ async function seedAdvisory(tx: TxClient, businessId: string) {
       content: { goals: ['Increase annual revenue by 25%'] },
       sourceDataAsOf: new Date('2026-09-28'),
       createdByUserId: SEED_USERS.lvpOwner.id,
+    },
+  });
+  // BA-13: a change the client asked for on version 1, already resolved by the owner.
+  await tx.advisoryPlanChangeRequest.create({
+    data: {
+      businessId,
+      planId: plan.id,
+      versionNo: 1,
+      requestedByUserId: SEED_USERS.lvpClient.id,
+      comment: 'Please move the second-location goal to next year.',
+      status: 'RESOLVED',
+      resolvedAt: new Date(),
+      resolvedByUserId: SEED_USERS.lvpOwner.id,
     },
   });
   const goal = await tx.advisoryGoal.create({

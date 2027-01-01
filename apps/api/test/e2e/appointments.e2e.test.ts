@@ -18,6 +18,7 @@ import {
   Appointment,
   AppointmentDetail,
   AppointmentList,
+  AppointmentRecord,
   AppointmentType,
   AppointmentTypeList,
   Availability,
@@ -153,6 +154,8 @@ const book = async (body: object, who: Who = people.ownerA) =>
   exact(Appointment, await call('post', '/appointments', who, body), 201);
 const detail = async (id: string, who: Who = people.ownerA) =>
   exact(AppointmentDetail, await call('get', `/appointments/${id}`, who));
+const record = async (id: string, who: Who = people.ownerA) =>
+  exact(AppointmentRecord, await call('get', `/appointments/${id}/record`, who));
 /**
  * A scheduled appointment written straight to the database: booking through the API comes in
  * part B. The database's own rules (no double booking, no blocked time) still apply.
@@ -356,12 +359,12 @@ afterAll(async () => {
 });
 
 describe('appointment types', () => {
-  it('Owner and Admin create (defaults: video, not bookable, 24 h); Staff read but cannot change', async () => {
+  it('Owner and Admin create (defaults: video, not bookable, until the start); Staff read but cannot change', async () => {
     expect(consult).toMatchObject({
       durationMinutes: 30,
       locationKind: 'VIDEO',
       clientBookable: false,
-      cancelCutoffHours: 24,
+      rescheduleCutoffHours: 0,
       archivedAt: null,
     });
     const byAdmin = await createType(
@@ -414,14 +417,110 @@ describe('appointment types', () => {
     expect(other.name).toBe(consult.name);
   });
 
-  it('updates only what is sent; a cutoff other than 24 hours is refused for now; bad input is 400', async () => {
+  it('R17: Owner and Admin set the reschedule cutoff and notice (0 to 720 hours); Staff cannot', async () => {
+    const t = await createType({
+      name: `Reschedule rule ${run}`,
+      durationMinutes: 30,
+      rescheduleCutoffHours: 24,
+    });
+    expect(t).toMatchObject({
+      rescheduleCutoffHours: 24,
+      rescheduleNoticeHours: 0,
+    });
+    const path = `/appointment-types/${t.id}`;
+    const updated = exact(
+      AppointmentType,
+      await call('patch', path, people.adminA, { rescheduleNoticeHours: 720 }),
+    );
+    expect(updated).toMatchObject({ rescheduleCutoffHours: 24, rescheduleNoticeHours: 720 });
+    expectError(
+      await call('patch', path, people.staffA, { rescheduleCutoffHours: 0 }),
+      403,
+      'FORBIDDEN',
+    );
+    // Another firm's Owner never reaches it.
+    expectError(
+      await call('patch', path, people.ownerB, { rescheduleCutoffHours: 0 }, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    for (const bad of [-1, 721, 1.5]) {
+      for (const key of ['rescheduleCutoffHours', 'rescheduleNoticeHours']) {
+        const res = await call('patch', path, people.ownerA, { [key]: bad });
+        expectError(res, 400, 'VALIDATION_FAILED');
+      }
+    }
+    const listed = exact(
+      AppointmentTypeList,
+      await call('get', '/appointment-types', people.staffA),
+    ).items.find((x) => x.id === t.id);
+    expect(listed).toEqual(updated);
+  });
+
+  it('R16: Owner and Admin choose a type’s staff among the firm’s active members', async () => {
+    const [a, a2] = [people.staffA.id, people.staffA2.id];
+    const member = (key: 'staffA' | 'staffA2', active = true) => ({
+      userId: people[key].id,
+      name: names[key],
+      active,
+    });
+    const t = await createType({
+      name: `Staffed ${run}`,
+      durationMinutes: 30,
+      staffUserIds: [a2, a, a2.toUpperCase()],
+    });
+    expect(t.staff).toEqual([member('staffA'), member('staffA2')]);
+    const path = `/appointment-types/${t.id}`;
+    const set = (staffUserIds: string[], who: Who = people.adminA) =>
+      call('patch', path, who, { staffUserIds });
+    const audits = () =>
+      asOwner(ids.firmA, (tx) =>
+        tx.auditLog.findMany({
+          where: { action: 'appointment_type.updated', entityId: t.id },
+          select: { metadata: true },
+        }),
+      );
+    expect(exact(AppointmentType, await set([a])).staff).toEqual([member('staffA')]);
+    // The same again changes and records nothing; the audit names the field only.
+    exact(AppointmentType, await set([a]));
+    expect((await audits()).map((r) => r.metadata)).toEqual([{ fields: ['staffUserIds'] }]);
+
+    // Staff cannot, and another firm's Owner never reaches it.
+    expectError(await set([], people.staffA), 403, 'FORBIDDEN');
+    expectError(
+      await call('patch', path, people.ownerB, { staffUserIds: [] }, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    // A former member, another firm's member, or no one at all: 400, and nothing is kept.
+    for (const id of [people.formerA.id, people.ownerB.id, randomUUID()]) {
+      expectError(await set([a, a2, id]), 400, 'VALIDATION_FAILED');
+      expectError(
+        await call('post', '/appointment-types', people.ownerA, {
+          name: `Refused ${run}`,
+          durationMinutes: 30,
+          staffUserIds: [id],
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    const all = exact(
+      AppointmentTypeList,
+      await call('get', '/appointment-types?status=all', people.staffA),
+    ).items;
+    expect(all.find((x) => x.id === t.id)?.staff).toEqual([member('staffA')]);
+    expect(all.some((x) => x.name === `Refused ${run}`)).toBe(false);
+    await call('post', `${path}/archive`, people.ownerA, {});
+  });
+
+  it('updates only what is sent; a type has no cancel cutoff (R17); bad input is 400', async () => {
     const t = await createType({ name: `Editable ${run}`, durationMinutes: 30 });
     const updated = exact(
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.adminA, {
         durationMinutes: 90,
         clientBookable: true,
-        cancelCutoffHours: 24,
       }),
     );
     expect(updated).toMatchObject({ name: t.name, durationMinutes: 90, clientBookable: true });
@@ -434,23 +533,19 @@ describe('appointment types', () => {
         }),
       ).name,
     ).toBe(t.name.toUpperCase());
-    // Until R0 adds appointment_types.cancel_cutoff_hours, every type has the 24-hour window.
+    // R17: the old cancelCutoffHours is gone (clients cancel until the start): 400, even 0.
     for (const [method, path, body] of [
       [
         'post',
         '/appointment-types',
-        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 48 },
+        { name: `Cutoff ${run}`, durationMinutes: 30, rescheduleCutoffHours: 721 },
+      ],
+      [
+        'post',
+        '/appointment-types',
+        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 0 },
       ],
       ['patch', `/appointment-types/${t.id}`, { cancelCutoffHours: 0 }],
-    ] as const) {
-      expectError(await call(method, path, people.ownerA, body), 409, 'CUTOFF_NOT_SUPPORTED');
-    }
-    for (const [method, path, body] of [
-      [
-        'post',
-        '/appointment-types',
-        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 721 },
-      ],
       ['patch', `/appointment-types/${t.id}`, {}],
       ['patch', `/appointment-types/${t.id}`, { durationMinutes: 20 }],
       ['patch', `/appointment-types/${t.id}`, { businessId: ids.firmB }],
@@ -506,7 +601,7 @@ describe('appointment type audit (#102 review)', () => {
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.ownerA, {
         durationMinutes: 30,
-        cancelCutoffHours: 24,
+        rescheduleCutoffHours: 0,
       }),
     );
     exact(
@@ -1496,6 +1591,16 @@ describe('changes and their history', () => {
         await call('post', `/appointments/${missed.id}/no-show`, people.adminA, {}),
       ).status,
     ).toBe('NO_SHOW');
+    expect((await record(done.id)).notices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'COMPLETED', channel: 'EMAIL', status: 'FAILED' }),
+      ]),
+    );
+    expect((await record(missed.id)).notices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'NO_SHOW', channel: 'EMAIL', status: 'FAILED' }),
+      ]),
+    );
     // No body at all reads as no reason.
     const res = await request(app.getHttpServer())
       .post(`/api/v1/business/appointments/${dropped.id}/cancel`)
@@ -2289,17 +2394,27 @@ describe('appointment audit and notices', () => {
     const mine = rows.filter((r) => r.entityId === a.id);
     expect(mine.map((r) => r.action)).toEqual([
       'appointment.booked',
+      // Review 2 (B8): the confirmation it sent, for the notice history.
+      'appointment.confirmation_sent',
       'appointment.rescheduled',
+      'appointment.notice_sent',
       'appointment.cancelled',
       'appointment.viewed',
     ]);
-    expect(mine[1]?.metadata).toEqual({
+    expect(mine[1]?.metadata).toMatchObject({ channels: ['EMAIL'], delivered: true });
+    expect(mine[2]?.metadata).toEqual({
       by: 'STAFF',
       clientId: ids.c1,
       from: { startsAt: at(17, '09:00'), endsAt: at(17, '09:30'), staffUserId: people.staffA.id },
       to: { startsAt: at(17, '10:00'), endsAt: at(17, '10:30'), staffUserId: people.staffA.id },
     });
-    expect(mine[2]?.metadata).toMatchObject({ to: null, reasonGiven: true });
+    expect(mine[3]?.metadata).toMatchObject({
+      kind: 'RESCHEDULE',
+      channels: ['EMAIL'],
+      delivered: true,
+      count: 1,
+    });
+    expect(mine[4]?.metadata).toMatchObject({ to: null, reasonGiven: true });
     expect(mine.every((r) => r.actorUserId === people.ownerA.id)).toBe(true);
     expect(
       rows.some((r) => r.action === 'appointments.listed' && r.actorUserId === people.staffA.id),
@@ -2345,6 +2460,12 @@ describe('appointment audit and notices', () => {
     await call('post', `/appointments/${a.id}/reschedule`, people.ownerA, {
       startsAt: at(18, '10:00'),
     });
+    const rescheduled = await record(a.id);
+    expect(rescheduled.notices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'RESCHEDULE', channel: 'EMAIL', status: 'SENT' }),
+      ]),
+    );
     await call('post', `/appointments/${a.id}/cancel`, people.ownerA, {
       reason: 'The office is closed that day.',
     });
@@ -2367,7 +2488,10 @@ describe('appointment audit and notices', () => {
       startsAt: new Date(at(18, '10:00')),
       timeZone: TZ,
       reason: 'The office is closed that day.',
-      link: expect.stringMatching(/\/r12a-firma-[0-9a-f]+\/appointments$/),
+      // Client Portal Review 3 R02: the notice opens that appointment.
+      link: expect.stringMatching(
+        new RegExp(`/r12a-firma-[0-9a-f]+/appointments\\?action=view&id=${a.id}$`),
+      ),
     });
     // And a bell item in the client's portal.
     const bell = await asOwner(ids.firmA, (tx) =>
@@ -2384,11 +2508,15 @@ describe('appointment audit and notices', () => {
       businessId: ids.firmA,
       recipient: { clientAccountId: expect.any(String) },
       data: {
+        noticeKind: 'RESCHEDULE',
         name: names.clientA,
         title: review.name,
         startsAt: new Date(at(18, '10:00')),
         timeZone: TZ,
-        link: expect.stringMatching(/\/r12a-firma-[0-9a-f]+\/appointments$/),
+        // Client Portal Review 3 R02: the notice opens that appointment.
+        link: expect.stringMatching(
+          new RegExp(`/r12a-firma-[0-9a-f]+/appointments\\?action=view&id=${a.id}$`),
+        ),
       },
     });
   });

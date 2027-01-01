@@ -56,10 +56,14 @@ test('Upload and Request open here; tasks and Create Task stay on this return', 
   // SH4: the shared task list, and Create Task on this client, return and year, with Back here.
   const tasks = page.getByTestId('upcoming-tasks');
   const create = tasks.getByRole('link', { name: 'Create Task' });
-  await expect(create).toHaveAttribute(
-    'href',
-    /^\/tasks\/new\?clientId=[0-9a-f-]+&engagementId=[0-9a-f-]+&period=Tax\+year\+\d{4}&from=/,
-  );
+  await expect(create).toHaveAttribute('href', /^\/tasks\/new\?/);
+  // The client, the service, the year, this return and the way back, in any order.
+  const task = new URL((await create.getAttribute('href'))!, 'http://x').searchParams;
+  expect(task.get('clientId')).toMatch(/^[0-9a-f-]{36}$/);
+  expect(task.get('engagementId')).toMatch(/^[0-9a-f-]{36}$/);
+  expect(task.get('period')).toMatch(/^Tax year \d{4}$/);
+  expect(task.get('taxReturnId')).toMatch(/^[0-9a-f-]{36}$/);
+  expect(task.get('from')).toMatch(/^\/tax-returns\//);
   await expect(tasks.getByRole('link', { name: 'View All' })).toHaveAttribute(
     'href',
     /^\/tasks\?clientId=[0-9a-f-]+&from=/,

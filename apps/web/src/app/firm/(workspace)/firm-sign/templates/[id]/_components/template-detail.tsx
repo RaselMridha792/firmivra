@@ -81,6 +81,18 @@ function Template({ t, canUse }: { t: EsignTemplateDetail; canUse: boolean }) {
             {canUse && <DuplicateTemplate t={t} />}
             {editable && (
               <>
+                {/* FS-R36: editing content goes through Use template (the client and who fills
+                    each role are chosen there, as the API needs them), then opens the draft on
+                    its fields step; that request's Save as template publishes it as this
+                    template's next version. Existing requests keep the version they used. */}
+                {canUse && (
+                  <Link
+                    href={`/firm-sign/new?templateId=${t.id}&step=fields`}
+                    className="inline-flex min-h-11 items-center justify-center rounded-control border border-border bg-surface px-4 py-2 text-sm font-medium text-text hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  >
+                    Edit content and publish version
+                  </Link>
+                )}
                 <Button variant="secondary" onClick={() => setEditing(true)}>
                   Edit details
                 </Button>

@@ -165,6 +165,12 @@ export function createMyDocumentsClient(request: ApiRequest, firmSlug: string) {
      */
     download: async (id: string): Promise<DownloadLink> =>
       request(DownloadLink, `${one(id)}/download`),
+    /**
+     * Client Portal Review 3 R07 (View): as download, but a PDF or an image opens in the browser
+     * tab; any other type still downloads.
+     */
+    view: async (id: string): Promise<DownloadLink> =>
+      request(DownloadLink, `${one(id)}/download?view=1`),
     /** The firm's active categories, for the upload pop-up and the filter. */
     categories: async (): Promise<MyDocumentCategory[]> =>
       (await request(MyDocumentCategoryList, `${portalMe(firmSlug)}/document-categories`)).items,

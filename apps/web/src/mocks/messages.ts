@@ -8,6 +8,9 @@ import {
   type OutboundMessage,
   type OutboundMessageList,
   type OutboundReview,
+  OutboundReviewQuery,
+  type OutboundSendResult,
+  reviewChannels,
   SaveOutboundRequest,
   ScheduleOutboundRequest,
   SendOutboundRequest,
@@ -38,6 +41,7 @@ import {
   type MessageThreadDetail,
   type MyMessage,
   type MyMessageFrom,
+  type MyDocumentsClient,
   type MyMessagesClient,
   type MyMessageThread,
   type MyMessageThreadDetail,
@@ -51,6 +55,8 @@ import {
   type MessageAttachment,
   SetNoteReminderRequest,
   UpdateInternalNoteRequest,
+  SHARED_NOTE_SUBJECT,
+  ShareNoteRequest,
   UpdateMessageSettingsRequest,
   SetMessageThreadAssigneeRequest,
   UpdateMessageThreadRequest,
@@ -77,10 +83,10 @@ import {
   mockStaff,
 } from './clients';
 import { createLeadPipelineMock } from './leads-pipeline';
-import { documentFixtures } from './documents';
+import { documentFixtures, myDocumentsMock } from './documents';
 import { invoiceFixtures } from './invoices';
 import { BOOKKEEPING_ENGAGEMENT, taskFixtures } from './tasks';
-import { addTimelineEntry } from './client-timeline';
+import { addTimelineEntry, setTimelineSource } from './client-timeline';
 import { serviceMockClient } from './service-engagements';
 import { taxReturnMockClient } from './tax-return-workspace';
 import { teamFixtures } from './team';
@@ -138,6 +144,8 @@ interface LeadThreadRow {
 interface SavedEmailPreference {
   emailIncludesBody: boolean | null;
   emailIncludesDocuments: boolean | null;
+  /** Review 3 F05: the protected PDFs (null: the firm's). */
+  emailAttachesDocuments: boolean | null;
   updatedAt: string;
 }
 interface Store {
@@ -336,6 +344,7 @@ const addMessage = (
   sender: MessageSender,
   body: string,
   attachments: MessageAttachment[] = [],
+  channel?: Message['channel'],
 ): Message => {
   const m: Message = {
     id: id('0199b6e2', next()),
@@ -343,6 +352,7 @@ const addMessage = (
     direction: sender.kind === 'STAFF' ? 'FIRM_TO_CLIENT' : 'CLIENT_TO_FIRM',
     sender,
     body,
+    channel,
     readAt: null,
     attachments,
     createdAt: now(),
@@ -725,11 +735,21 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
     if (r.updatedAt !== version)
       throw fail(409, 'STALE_VERSION', 'This message changed since you opened it.');
   };
-  const ready = async (r: OutboundRow) => {
+  /** M22: the text each person gets: the message's own, or the files line for files alone. */
+  const textFor = (r: OutboundRow, p: MockPerson) =>
+    r.body ? fillFor(p, r.body).text : filesOnlyBody(r.files.map((f) => f.fileName));
+  const ready = async (r: OutboundRow, multi = false) => {
+    if (!r.body && r.files.length === 0) throw bodyRequired();
     if (r.channel === 'EMAIL' && !r.subject?.trim())
       throw fail(400, 'SUBJECT_REQUIRED', 'An email needs a subject');
     if ((await shape(r)).counts.canReceive === 0)
-      throw fail(409, 'NO_RECIPIENTS', 'Nobody you chose can receive it on this channel.');
+      throw fail(
+        409,
+        'NO_RECIPIENTS',
+        multi
+          ? `Nobody you chose can receive it ${HOW[r.channel]}. Leave that channel out.`
+          : 'Nobody you chose can receive it on this channel.',
+      );
     if (r.files.length > 0 && r.channel !== 'PORTAL')
       throw fail(409, 'FILES_NEED_PORTAL', FILES_NEED_PORTAL);
   };
@@ -769,10 +789,150 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
     if (!confirm && (await unresolvedOf(r)).length > 0)
       throw fail(409, 'UNRESOLVED_FIELDS', 'Some merge fields cannot be filled.');
   };
+  /** M19: the channels a Send, Schedule or review covers, as the API: the draft's own first. */
+  const channelsFor = (r: OutboundRow, channels?: readonly OutboundMessage['channel'][]) => {
+    if (!channels) return [r.channel];
+    if (!channels.includes(r.channel))
+      throw fail(400, 'VALIDATION_FAILED', 'Include the channel the message is saved on');
+    return [r.channel, ...channels.filter((c) => c !== r.channel)];
+  };
+  /** M19: files alone need Portal alone; a text is at most 1,600 characters (400, as the API). */
+  const fanOutProblem = (r: OutboundRow, list: readonly OutboundMessage['channel'][]) =>
+    !r.body && r.files.length > 0 && list.some((c) => c !== 'PORTAL')
+      ? {
+          code: 'TEXT_REQUIRED' as const,
+          message:
+            'Email and text carry the words: write a message. Only a portal message can go with files alone',
+        }
+      : list.includes('SMS') && r.body.length > 1600
+        ? {
+            code: 'SMS_TOO_LONG' as const,
+            message: 'A text message is at most 1,600 characters. Shorten it, or leave Text out',
+          }
+        : null;
+  /**
+   * M19: the messages a Send or Schedule takes, as the API: the draft, and from a draft a copy for
+   * each other channel named (the same people and text, no subject on a text, the files with the
+   * Portal one). Each is checked; on a refusal nothing is kept.
+   */
+  const takeAll = async (
+    r: OutboundRow,
+    channels: readonly OutboundMessage['channel'][] | undefined,
+    confirm: boolean | undefined,
+  ): Promise<OutboundRow[]> => {
+    const list = channelsFor(r, channels);
+    const multi = list.length > 1;
+    if (multi && r.status !== 'DRAFT')
+      throw fail(
+        409,
+        'CHANNELS_FIXED',
+        'A scheduled message stays on its channel. Send it as it is, or cancel it and start a new one.',
+      );
+    const problem = multi ? fanOutProblem(r, list) : null;
+    if (problem) throw fail(400, problem.code, problem.message);
+    const rows = list.map((channel): OutboundRow => {
+      if (channel === r.channel) return r;
+      const at = stamp();
+      return {
+        ...r,
+        id: id('0199b6e4', next()),
+        channel,
+        subject: channel === 'SMS' ? null : r.subject,
+        clientIds: [...r.clientIds],
+        leadIds: [...r.leadIds],
+        files: [],
+        results: new Map(),
+        createdAt: at,
+        updatedAt: at,
+      };
+    });
+    const portal = rows[list.indexOf('PORTAL')];
+    const files = r.files;
+    if (portal && portal !== r) {
+      portal.files = files;
+      r.files = [];
+    }
+    try {
+      for (const x of rows) {
+        await ready(x, multi);
+        await confirmed(x, confirm);
+      }
+    } catch (e) {
+      r.files = files;
+      throw e;
+    }
+    for (const x of rows) if (x !== r) outboundRows.push(x);
+    return rows;
+  };
+  /** Sends one message to each person its channel reaches; the others are skipped. */
+  const deliverRow = async (r: OutboundRow) => {
+    for (const p of await people(r.clientIds, r.leadIds)) {
+      const reason = mockExclusion(p, r.channel);
+      if (reason) {
+        r.results.set(p.id, { status: 'SKIPPED', reason, threadId: null });
+        continue;
+      }
+      let threadId: string | null = null;
+      if (p.kind === 'CLIENT') {
+        const t: ThreadRow = {
+          id: id('0199b6e1', next()),
+          clientId: p.id,
+          engagementId: null,
+          subject: r.subject?.trim() || 'A message from your firm',
+          related: r.related ? { type: r.related.type, id: r.related.id } : null,
+          repliesEnabled: true,
+          automated: false,
+          archivedAt: null,
+          createdAt: now(),
+        };
+        s().threads.push(t);
+        addMessage(
+          t,
+          staff(me),
+          textFor(r, p),
+          r.files.map((f) => ({
+            kind: 'FILE' as const,
+            id: f.id,
+            fileName: f.fileName,
+            contentType: f.contentType,
+            sizeBytes: f.sizeBytes,
+            status: f.status,
+          })),
+          r.channel,
+        );
+        threadId = t.id;
+      } else if (r.channel !== 'PORTAL') {
+        // A lead's email or text is kept in the lead's own thread (the Leads tab).
+        threadId = leadCopy(p, r.subject, fillFor(p, r.body).text, r.channel, staff(me));
+      }
+      r.results.set(p.id, { status: 'SENT', reason: null, threadId });
+      // MSG-F16: the client's own timeline, never the body or file names.
+      if (r.addToTimeline && p.kind === 'CLIENT') {
+        const title = { PORTAL: 'Portal message', EMAIL: 'Email', SMS: 'Text message' };
+        const how = { PORTAL: 'through the client portal', EMAIL: 'by email', SMS: 'by text' };
+        addTimelineEntry(p.id, {
+          id: id('0199b6e7', next()),
+          kind: r.channel === 'PORTAL' ? 'MESSAGE' : r.channel,
+          title: r.subject?.trim() || title[r.channel],
+          summary: `Sent ${how[r.channel]} by ${me.name}`,
+          occurredAt: now(),
+          href:
+            threadId && r.channel === 'PORTAL'
+              ? `/messages?thread=${threadId}`
+              : `/messages/new?id=${r.id}`,
+          createdBy: { userId: me.userId, name: me.name },
+        });
+      }
+    }
+    r.status = 'SENT';
+    r.completedAt = now();
+    r.updatedAt = stamp();
+  };
   const insert = async (b: {
     channel: OutboundMessage['channel'];
     subject?: string | null;
-    body: string;
+    /** M22: left out for a Portal message of files alone. */
+    body?: string;
     templateId?: string | null;
     related?: { type: OutboundRelated['type']; id: string } | null;
     assignedUserId?: string | null;
@@ -788,7 +948,7 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
       status: 'DRAFT',
       channel: b.channel,
       subject: b.subject ?? null,
-      body: b.body,
+      body: b.body ?? '',
       templateId: b.templateId ?? null,
       scheduledFor: null,
       clientIds: [...new Set(b.clientIds)],
@@ -844,11 +1004,34 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
       return { items: await Promise.all(rows.map(shape)) };
     },
     get: async (outboundId: string) => (await mockDelay(), shape(find(outboundId))),
-    review: async (outboundId: string): Promise<OutboundReview> => {
+    review: async (
+      outboundId: string,
+      query: OutboundReviewQuery = {},
+    ): Promise<OutboundReview> => {
       await mockDelay();
+      const named = reviewChannels(parseInput(OutboundReviewQuery, query));
       const r = find(outboundId);
       const m = await shape(r);
       const found = await people(r.clientIds, r.leadIds);
+      // M19: each channel's reach, as the API.
+      const list = channelsFor(r, named);
+      const multi = list.length > 1;
+      const reach = list.map((channel) => {
+        const out = found.flatMap((p) => {
+          const reason =
+            channel === r.channel
+              ? m.recipients.find((x) => x.id === p.id)?.reason
+              : mockExclusion(p, channel);
+          return reason ? [{ kind: p.kind, id: p.id, name: p.name, reason }] : [];
+        });
+        return {
+          channel,
+          total: found.length,
+          canReceive: found.length - out.length,
+          cannotReceive: out,
+        };
+      });
+      const on = (c: OutboundMessage['channel']) => (multi ? HOW[c] : 'on this channel');
       const recipients = m.recipients.map((x) => {
         const p = found.find((y) => y.id === x.id)!;
         const subject = r.subject ? fillFor(p, r.subject) : null;
@@ -860,37 +1043,48 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
           canReceive: x.canReceive,
           reason: x.reason,
           subject: subject?.text ?? null,
-          body: body.text,
+          body: textFor(r, p),
           unresolved: [...new Set([...(subject?.unresolved ?? []), ...body.unresolved])],
         };
       });
       const unresolved = await unresolvedOf(r);
       const checks: OutboundReview['checks'] = [];
-      if (m.counts.canReceive === 0)
+      const nobody = reach.filter((c) => c.canReceive === 0);
+      if (nobody.length > 0)
         checks.push({
           code: 'NO_RECIPIENTS',
           severity: 'BLOCK',
-          message: 'Nobody you chose can receive it on this channel.',
+          message: `Nobody you chose can receive it ${nobody.map((c) => on(c.channel)).join(' or ')}.`,
         });
-      if (m.channel === 'EMAIL' && !m.subject?.trim())
+      if (list.includes('EMAIL') && !m.subject?.trim())
         checks.push({
           code: 'SUBJECT_REQUIRED',
           severity: 'BLOCK',
           message: 'An email needs a subject.',
         });
+      if (!r.body && r.files.length === 0)
+        checks.push({
+          code: 'BODY_REQUIRED',
+          severity: 'BLOCK',
+          message: 'Write a message or attach a file.',
+        });
+      const problem = fanOutProblem(r, list);
+      if (problem)
+        checks.push({ code: problem.code, severity: 'BLOCK', message: `${problem.message}.` });
       if (unresolved.length > 0)
         checks.push({
           code: 'UNRESOLVED_FIELDS',
           severity: 'WARN',
           message: `Some fields cannot be filled for everyone: ${unresolved.map((u) => `[${u}]`).join(', ')}. They would go as written.`,
         });
-      if (m.counts.cannotReceive > 0)
+      const some = reach.filter((c) => c.cannotReceive.length > 0);
+      if (some.length > 0)
         checks.push({
           code: 'SOME_SKIPPED',
           severity: 'WARN',
-          message: `${m.counts.cannotReceive} of ${m.counts.total} cannot receive it on this channel and will be skipped.`,
+          message: `${some.map((c) => `${c.cannotReceive.length} of ${c.total} cannot receive it ${on(c.channel)}`).join('; ')} and will be skipped.`,
         });
-      if (m.files.length > 0 && m.channel !== 'PORTAL')
+      if (m.files.length > 0 && !list.includes('PORTAL'))
         checks.push({
           code: 'FILES_NEED_PORTAL',
           severity: 'BLOCK',
@@ -908,6 +1102,7 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
         recipients,
         unresolved,
         checks,
+        ...(named ? { channels: reach } : {}),
       };
     },
     create: async (body: SaveOutboundRequest) => {
@@ -926,8 +1121,10 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
         b.channel === r.channel &&
         key(r.clientIds, r.leadIds) === key([...new Set(b.clientIds)], [...new Set(b.leadIds)])
       ) {
+        if (r.status === 'SCHEDULED' && b.body === undefined && r.files.length === 0)
+          throw bodyRequired();
         r.subject = b.subject ?? null;
-        r.body = b.body;
+        r.body = b.body ?? '';
         r.templateId = b.templateId ?? null;
         Object.assign(r, extrasOf(b));
         r.updatedAt = stamp();
@@ -941,90 +1138,39 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
       r.updatedAt = stamp();
       return shape(next);
     },
-    send: async (outboundId: string, body: SendOutboundRequest) => {
+    send: async (outboundId: string, body: SendOutboundRequest): Promise<OutboundSendResult> => {
       await mockDelay();
-      const { version, confirmUnresolved } = parseInput(SendOutboundRequest, body);
+      const { version, confirmUnresolved, channels } = parseInput(SendOutboundRequest, body);
       const r = find(outboundId);
       if (r.status === 'CANCELED') throw fail(409, 'CANCELED', 'This message was canceled.');
-      if (r.status !== 'DRAFT' && r.status !== 'SCHEDULED') return shape(r);
+      if (r.status !== 'DRAFT' && r.status !== 'SCHEDULED')
+        return channels ? { ...(await shape(r)), others: [] } : await shape(r);
       editable(r, version);
-      await ready(r);
-      await confirmed(r, confirmUnresolved);
-      for (const p of await people(r.clientIds, r.leadIds)) {
-        const reason = mockExclusion(p, r.channel);
-        if (reason) {
-          r.results.set(p.id, { status: 'SKIPPED', reason, threadId: null });
-          continue;
-        }
-        let threadId: string | null = null;
-        if (p.kind === 'CLIENT') {
-          const t: ThreadRow = {
-            id: id('0199b6e1', next()),
-            clientId: p.id,
-            engagementId: null,
-            subject: r.subject?.trim() || 'A message from your firm',
-            related: r.related ? { type: r.related.type, id: r.related.id } : null,
-            repliesEnabled: true,
-            automated: false,
-            archivedAt: null,
-            createdAt: now(),
-          };
-          s().threads.push(t);
-          addMessage(
-            t,
-            staff(me),
-            fillFor(p, r.body).text,
-            r.files.map((f) => ({
-              kind: 'FILE' as const,
-              id: f.id,
-              fileName: f.fileName,
-              contentType: f.contentType,
-              sizeBytes: f.sizeBytes,
-              status: f.status,
-            })),
-          );
-          threadId = t.id;
-        } else if (r.channel !== 'PORTAL') {
-          // A lead's email or text is kept in the lead's own thread (the Leads tab).
-          threadId = leadCopy(p, r.subject, fillFor(p, r.body).text, r.channel, staff(me));
-        }
-        r.results.set(p.id, { status: 'SENT', reason: null, threadId });
-        // MSG-F16: the client's own timeline, never the body or file names.
-        if (r.addToTimeline && p.kind === 'CLIENT') {
-          const title = { PORTAL: 'Portal message', EMAIL: 'Email', SMS: 'Text message' };
-          const how = { PORTAL: 'through the client portal', EMAIL: 'by email', SMS: 'by text' };
-          addTimelineEntry(p.id, {
-            id: id('0199b6e7', next()),
-            kind: r.channel === 'PORTAL' ? 'MESSAGE' : r.channel,
-            title: r.subject?.trim() || title[r.channel],
-            summary: `Sent ${how[r.channel]} by ${me.name}`,
-            occurredAt: now(),
-            href:
-              threadId && r.channel === 'PORTAL'
-                ? `/messages?thread=${threadId}`
-                : `/messages/new?id=${r.id}`,
-            createdBy: { userId: me.userId, name: me.name },
-          });
-        }
-      }
-      r.status = 'SENT';
-      r.completedAt = now();
-      r.updatedAt = stamp();
-      return shape(r);
+      // M19: one message per channel named, each sent on its own.
+      const rows = await takeAll(r, channels, confirmUnresolved);
+      for (const x of rows) await deliverRow(x);
+      const own = await shape(r);
+      return channels ? { ...own, others: await Promise.all(rows.slice(1).map(shape)) } : own;
     },
-    schedule: async (outboundId: string, body: ScheduleOutboundRequest) => {
+    schedule: async (
+      outboundId: string,
+      body: ScheduleOutboundRequest,
+    ): Promise<OutboundSendResult> => {
       await mockDelay();
       const b = parseInput(ScheduleOutboundRequest, body);
       if (new Date(b.scheduledFor).getTime() < Date.now() + 60_000)
         throw fail(400, 'SCHEDULE_IN_PAST', 'Choose a time at least a minute from now');
       const r = find(outboundId);
       editable(r, b.version);
-      await ready(r);
-      await confirmed(r, b.confirmUnresolved);
-      r.status = 'SCHEDULED';
-      r.scheduledFor = new Date(b.scheduledFor).toISOString();
-      r.updatedAt = stamp();
-      return shape(r);
+      // M19: one message per channel named, each scheduled for the same time.
+      const rows = await takeAll(r, b.channels, b.confirmUnresolved);
+      for (const x of rows) {
+        x.status = 'SCHEDULED';
+        x.scheduledFor = new Date(b.scheduledFor).toISOString();
+        x.updatedAt = stamp();
+      }
+      const own = await shape(r);
+      return b.channels ? { ...own, others: await Promise.all(rows.slice(1).map(shape)) } : own;
     },
     relatedOptions: async (query: OutboundRelatedOptionsQuery) => {
       await mockDelay();
@@ -1085,6 +1231,11 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
       if (r.status !== 'DRAFT' && r.status !== 'SCHEDULED')
         throw fail(409, 'NOT_EDITABLE', 'This message was already sent or canceled.');
       if (!r.files.some((f) => f.id === fileId)) throw notFound();
+      // M22: a scheduled message of files alone keeps its last file.
+      if (r.status === 'SCHEDULED' && !r.body && r.files.length === 1)
+        throw bodyRequired(
+          'A scheduled message needs a message or a file. Write a message first, or cancel it',
+        );
       r.files = r.files.filter((f) => f.id !== fileId);
       r.updatedAt = stamp();
       return { ok: true as const };
@@ -1105,6 +1256,15 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
 
 const FILES_NEED_PORTAL =
   'Files go to clients through their portal. Choose Portal, or remove the files';
+/** M19: how each channel reaches a person, in a review or a refusal (the API's words). */
+const HOW = {
+  PORTAL: 'through the client portal',
+  EMAIL: 'by email',
+  SMS: 'by text',
+} as const;
+/** M22: Send and Schedule need a text or a file, as the API (400). */
+const bodyRequired = (message = 'Write a message or attach a file') =>
+  fail(400, 'BODY_REQUIRED', message);
 
 /** A file New Message sent (MSG-F12), as the API links it: only once it reached a client. */
 function sentFileLink(fileId: string) {
@@ -1142,6 +1302,8 @@ const firmEmail = () => {
     emailNotice: true,
     emailIncludesBody: s.clientEmailIncludesBody,
     emailIncludesDocuments: s.clientEmailIncludesDocuments,
+    // Review 3 F05: only with the links.
+    emailAttachesDocuments: s.clientEmailIncludesDocuments && s.clientEmailAttachesDocuments,
   };
 };
 const preferenceOf = (clientId: string): ClientMessagePreference => {
@@ -1151,14 +1313,16 @@ const preferenceOf = (clientId: string): ClientMessagePreference => {
     saved: saved ? { ...saved, updatedBy: { ...mockMe } } : null,
     effective: resolveEmailChoices(firmEmail(), saved),
     bodyAllowed: true,
+    attachmentMaxMb: settingsOf().attachmentMaxMb,
   };
 };
 /** As the API: the send, else the saved preference, else the firm; Save keeps it. */
 const deliver = (clientId: string, delivery: MessageDelivery | undefined) => {
   if (!delivery) return;
-  const { saveForClient, ...send } = delivery;
+  // Review 3 F05: the password locks this send's PDFs only; it is never saved.
+  const { saveForClient, documentPassword: _password, ...send } = delivery;
   if (!saveForClient) return;
-  const { emailIncludesBody, emailIncludesDocuments } = resolveEmailChoices(
+  const { emailIncludesBody, emailIncludesDocuments, emailAttachesDocuments } = resolveEmailChoices(
     firmEmail(),
     prefs().get(clientId) ?? null,
     send,
@@ -1166,6 +1330,7 @@ const deliver = (clientId: string, delivery: MessageDelivery | undefined) => {
   prefs().set(clientId, {
     emailIncludesBody,
     emailIncludesDocuments,
+    emailAttachesDocuments,
     updatedAt: new Date().toISOString(),
   });
 };
@@ -1299,7 +1464,12 @@ export function createMessagesMock(
       const cid = parseInput(ClientId, clientId);
       const b = parseInput(SetClientMessagePreferenceRequest, body);
       if (!reaches(cid)) throw notFound();
-      if (b.emailIncludesBody === null && b.emailIncludesDocuments === null) prefs().delete(cid);
+      if (
+        b.emailIncludesBody === null &&
+        b.emailIncludesDocuments === null &&
+        b.emailAttachesDocuments === null
+      )
+        prefs().delete(cid);
       else prefs().set(cid, { ...b, updatedAt: new Date().toISOString() });
       return preferenceOf(cid);
     },
@@ -1341,7 +1511,6 @@ export function createMessagesMock(
       await mockDelay();
       const t = find(threadId);
       const b = parseInput(SendFirmMessageRequest, body);
-      deliver(t.clientId, b.delivery);
       // MSG-F12: the thread client's documents the client can see, within Messages Settings.
       const files: MessageAttachment[] = [];
       for (const documentId of b.documentIds ?? []) {
@@ -1366,6 +1535,16 @@ export function createMessagesMock(
           status: d.scanStatus === 'CLEAN' ? 'READY' : 'CHECKING',
         });
       }
+      // As the API (Review 3 F05): PDFs going out locked need this send's password.
+      const { saveForClient: _save, documentPassword, ...send } = b.delivery ?? {};
+      const chosen = resolveEmailChoices(firmEmail(), prefs().get(t.clientId) ?? null, send);
+      if (
+        chosen.emailAttachesDocuments &&
+        files.some((f) => f.contentType === 'application/pdf') &&
+        !documentPassword
+      )
+        throw fail(400, 'VALIDATION_FAILED', 'Enter the password that will lock the PDFs');
+      deliver(t.clientId, b.delivery);
       // As the API (M22): files with no text say what was sent.
       const sent = addMessage(
         t,
@@ -1460,6 +1639,9 @@ export function createMessagesMock(
         await mockDelay();
         const q = parseInput(ListLeadMessageThreadsQuery, query);
         const reach = await leadReach();
+        // P4-1: a client's own view (its converted leads' threads): the mock has no lead that
+        // converted with threads, so it lists none, as the API would.
+        if (q.clientId) return page([], q.cursor, q.limit);
         const kept = s()
           .leadThreads.filter((t) => reach.has(t.lead.id))
           .filter((t) => (q.archived ? t.archivedAt !== null : t.archivedAt === null))
@@ -1507,6 +1689,16 @@ export function createMessagesMock(
       if (assignee === undefined) throw notFound();
       if (version !== undefined && version !== current.updatedAt)
         throw fail(409, 'STALE_VERSION', 'Someone saved these settings since you opened them.');
+      // As the API (Review 3 F05): the protected PDFs go only with their links.
+      const links = change.clientEmailIncludesDocuments ?? current.clientEmailIncludesDocuments;
+      if (change.clientEmailAttachesDocuments === true && !links)
+        throw fail(
+          400,
+          'VALIDATION_FAILED',
+          'Turn on the document links before attaching the PDFs',
+        );
+      if (change.clientEmailIncludesDocuments === false)
+        change.clientEmailAttachesDocuments = false;
       const set = Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined));
       s().settings = {
         ...current,
@@ -1522,12 +1714,26 @@ export function createMessagesMock(
   };
 }
 
+const NOTE_TYPE_WORDS: Record<string, string> = {
+  GENERAL: 'General note',
+  CALL: 'Call note',
+  MEETING: 'Meeting note',
+  FOLLOW_UP: 'Follow-up note',
+  DOCUMENT: 'Document note',
+  BILLING: 'Billing note',
+};
+
 /** An in-memory `api.clientNotes`. */
 export function createClientNotesMock(options: { role?: MockFirmRole } = {}): ClientNotesClient {
   const role = options.role ?? 'OWNER';
   const me = role === 'STAFF' ? mockStaff : mockMe;
+  // As `api.messages`: a service mock's client (Bookkeeping, Payroll, Business Advisory, a tax
+  // return) is the firm's too, so its notes are kept and shared (B32) as the API does.
   const reaches = (clientId: string) =>
-    (clientId in CLIENTS || ARCHIVED.includes(clientId)) &&
+    (clientId in CLIENTS ||
+      ARCHIVED.includes(clientId) ||
+      serviceMockClient(clientId) ||
+      taxReturnMockClient(clientId)) &&
     (role !== 'STAFF' || STAFF_CLIENTS.includes(clientId));
   const view = (n: InternalNote): InternalNote => ({
     ...n,
@@ -1540,6 +1746,20 @@ export function createClientNotesMock(options: { role?: MockFirmRole } = {}): Cl
     if (!view(n).canEdit) throw fail(403, 'FORBIDDEN', 'This action is not permitted');
     return n;
   };
+  // As the API: a client's notes are in its Activity page, their type in words ("General note").
+  setTimelineSource('notes', (clientId) =>
+    s()
+      .notes.filter((n) => n.clientId === clientId)
+      .map((n) => ({
+        id: n.id,
+        kind: 'NOTE' as const,
+        title: 'Note added',
+        summary: n.noteType ? (NOTE_TYPE_WORDS[n.noteType] ?? 'Note') : null,
+        occurredAt: n.createdAt,
+        href: `/clients/${clientId}/notes`,
+        createdBy: { userId: n.author.userId, name: n.author.name },
+      })),
+  );
   return {
     list: async (clientId, query = {}) => {
       await mockDelay();
@@ -1589,6 +1809,38 @@ export function createClientNotesMock(options: { role?: MockFirmRole } = {}): Cl
       s().notes = s().notes.filter((x) => x !== n);
       return { ok: true };
     },
+    // B32, as the API: whoever sees the note shares the version they previewed (409 NOTE_CHANGED
+    // otherwise), never an archived client's (409), as a new portal message; the note is untouched.
+    share: async (noteId, body) => {
+      await mockDelay();
+      const b = parseInput(ShareNoteRequest, body);
+      const n = s().notes.find((x) => x.id === parseInput(InternalNoteId, noteId));
+      if (!n || !reaches(n.clientId)) throw notFound();
+      if (Date.parse(n.updatedAt) !== Date.parse(b.updatedAt)) {
+        throw fail(
+          409,
+          'NOTE_CHANGED',
+          'This note changed since you opened the preview. Review it again before sharing.',
+        );
+      }
+      if (ARCHIVED.includes(n.clientId)) {
+        throw fail(409, 'CLIENT_ARCHIVED', 'Restore the client first');
+      }
+      const t: ThreadRow = {
+        id: id('0199b6e1', next()),
+        clientId: n.clientId,
+        engagementId: n.engagementId,
+        subject: SHARED_NOTE_SUBJECT,
+        related: null,
+        repliesEnabled: true,
+        automated: false,
+        archivedAt: null,
+        createdAt: now(),
+      };
+      s().threads.push(t);
+      const m = addMessage(t, staff(me), n.body);
+      return { threadId: t.id, messageId: m.id };
+    },
   };
 }
 
@@ -1624,8 +1876,43 @@ function myThread(t: ThreadRow): MyMessageThread {
   };
 }
 
-/** An in-memory `api.myMessages(slug)`. */
-export function createMyMessagesMock(): MyMessagesClient {
+/**
+ * R11: 'firmivra-mock:portal-messages' = 'many' lists 120 older conversations after the usual ones
+ * (the firm started them), so a spec can go past the API's 100 at a time.
+ */
+function olderThreads(like: MyMessageThread | undefined): MyMessageThread[] {
+  try {
+    if (!like || sessionStorage.getItem('firmivra-mock:portal-messages') !== 'many') return [];
+  } catch {
+    return [];
+  }
+  return Array.from({ length: 120 }, (_, n) => ({
+    ...like,
+    id: id('0199b6e9', n + 1),
+    subject: `Older conversation ${n + 1}`,
+    from: 'FIRM' as const,
+    senderName: null,
+    unreadCount: 0,
+  }));
+}
+
+/** An in-memory `api.myMessages(slug)`; `documents` is the same firm's `api.myDocuments`. */
+export function createMyMessagesMock(documents?: MyDocumentsClient): MyMessagesClient {
+  /** The client's own files a message names, as its attachments. */
+  const filesOf = async (ids: readonly string[] | undefined): Promise<MessageAttachment[]> => {
+    if (!ids?.length || !documents) return [];
+    const { items } = await documents.list({ source: 'MINE', limit: 100 });
+    return items
+      .filter((d) => ids.includes(d.id))
+      .map((d) => ({
+        kind: 'DOCUMENT',
+        id: d.id,
+        fileName: d.fileName,
+        contentType: d.contentType,
+        sizeBytes: d.sizeBytes,
+        status: d.status,
+      }));
+  };
   const mine = () => s().threads.filter((t) => t.clientId === firstClientId);
   const find = (threadId: string) => {
     const t = mine().find((x) => x.id === parseInput(MessageThreadId, threadId));
@@ -1642,18 +1929,22 @@ export function createMyMessagesMock(): MyMessagesClient {
       const q = parseInput(ListMyMessagesQuery, query);
       const rows = mine()
         .filter((t) => matches(t, q.search))
-        .sort(newestFirst)
-        .map(myThread)
+        // As the API (R11): by who sent any message in the conversation, not who started it.
         .filter(
           (t) =>
-            q.filter === 'all' || (q.filter === 'from-firm' ? t.from === 'FIRM' : t.from === 'ME'),
-        );
+            q.filter === 'all' ||
+            inThread(t.id).some((m) => fromOf(m).from === (q.filter === 'sent' ? 'ME' : 'FIRM')),
+        )
+        .sort(newestFirst)
+        .map(myThread);
+      if (q.filter !== 'sent' && !q.search) rows.push(...olderThreads(rows[0]));
       return page(rows, q.cursor, q.limit);
     },
     get: async (threadId) => (await mockDelay(), detail(find(threadId))),
     create: async (body) => {
       await mockDelay();
       const b = parseInput(CreateMyMessageThreadRequest, body);
+      const files = await filesOf(b.documentIds);
       const t: ThreadRow = {
         id: id('0199b6e1', next()),
         clientId: firstClientId,
@@ -1666,7 +1957,7 @@ export function createMyMessagesMock(): MyMessagesClient {
         createdAt: now(),
       };
       s().threads.push(t);
-      addMessage(t, client(JAMIE), b.body);
+      addMessage(t, client(JAMIE), b.body, files);
       return detail(t);
     },
     reply: async (threadId, body) => {
@@ -1674,9 +1965,10 @@ export function createMyMessagesMock(): MyMessagesClient {
       const b = parseInput(SendMessageRequest, body);
       const t = find(threadId);
       if (!t.repliesEnabled) throw fail(409, 'REPLIES_CLOSED', 'Replies are closed on this thread');
+      const files = await filesOf(b.documentIds);
       // MSG-F22: the client wrote again, so an archived conversation is back in the inbox.
       t.archivedAt = null;
-      return toMine(addMessage(t, client(JAMIE), b.body));
+      return toMine(addMessage(t, client(JAMIE), b.body, files));
     },
     markRead: async (threadId) => {
       await mockDelay();
@@ -1749,7 +2041,7 @@ export function myMessagesMock(firmSlug: string): MyMessagesClient {
   myMessagesMocks ??= new Map();
   const slug = firmSlug.toLowerCase();
   let mock = myMessagesMocks.get(slug);
-  if (!mock) myMessagesMocks.set(slug, (mock = createMyMessagesMock()));
+  if (!mock) myMessagesMocks.set(slug, (mock = createMyMessagesMock(myDocumentsMock(slug))));
   return mock;
 }
 

@@ -1,16 +1,11 @@
 'use client';
 
-import {
-  DOCUMENT_ERRORS,
-  UPLOAD_LIMITS,
-  uploadBatchProblem,
-  uploadContentTypeFor,
-} from '@firmivra/types';
+import { UPLOAD_LIMITS, uploadContentTypeFor } from '@firmivra/types';
 import { CloudArrowUp, X } from '@phosphor-icons/react';
 import { useId, useState, type DragEvent } from 'react';
 import { useFirmDocumentMaxBytes } from '../../../../../../lib/document-limit';
 import { FileIcon } from '../../_components/file-icon';
-import { sizeText, type QueuedFile } from './upload-state';
+import { checkPicked, sizeText, type QueuedFile } from './upload-state';
 
 const ACCEPT = Object.entries(UPLOAD_LIMITS.types)
   .flatMap(([type, endings]) => [type, ...endings])
@@ -26,16 +21,19 @@ export function FilePicker({
   onRemove,
   onClear,
   disabled,
+  initialProblem = null,
 }: {
   files: QueuedFile[];
   onAdd: (files: File[]) => void;
   onRemove: (key: string) => void;
   onClear: () => void;
   disabled: boolean;
+  /** R06: what Quick Upload refused of the files dropped on it. */
+  initialProblem?: string | null;
 }) {
   const inputId = useId();
   const [over, setOver] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(initialProblem);
   // DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB.
   const maxBytes = useFirmDocumentMaxBytes();
   const maxMb = Math.floor(maxBytes / (1024 * 1024));
@@ -43,22 +41,13 @@ export function FilePicker({
   function take(list: FileList | null) {
     const picked = [...(list ?? [])];
     if (!picked.length) return;
-    const all = [...files.map((f) => f.file), ...picked];
-    const batch = uploadBatchProblem(all);
-    if (batch) {
-      setProblem(DOCUMENT_ERRORS[batch]);
-      return;
-    }
-    const refused = picked.filter(
-      (f) => !uploadContentTypeFor(f.name, f.type) || f.size > maxBytes || !f.size,
+    const checked = checkPicked(
+      picked,
+      files.map((f) => f.file),
+      maxBytes,
     );
-    setProblem(
-      refused.length
-        ? `${refused.map((f) => f.name).join(', ')}: use ${UPLOAD_LIMITS.typeNames} up to ${maxMb} MB.`
-        : null,
-    );
-    const accepted = picked.filter((f) => !refused.includes(f));
-    if (accepted.length) onAdd(accepted);
+    setProblem(checked.problem);
+    if (checked.accepted.length) onAdd(checked.accepted);
   }
 
   function drop(event: DragEvent<HTMLLabelElement>) {

@@ -4,8 +4,8 @@
 // test/e2e/dashboard.e2e.test.ts checks that each firm's numbers are its own.
 //
 // D4, Settings > Dashboard Cards: a card names one of the firm's services (`serviceId`), and the
-// order names the firm's cards (`ids`). test/e2e/dashboard-cards.e2e.test.ts checks firm B against
-// firm A's cards and services.
+// order names the firm's cards (`ids`), and Remove (Review 3 R04) one card by its id.
+// test/e2e/dashboard-cards.e2e.test.ts checks firm B against firm A's cards and services.
 import type { CaseModule } from '../world.js';
 
 export const records: CaseModule['records'] = {
@@ -65,6 +65,13 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'dashboardCard' },
     bodyIds: { serviceId: 'service' },
     body: { ...taxCard, enabled: true, version: 999 },
+    expect: 409,
+  },
+  // Review 3 R04: the same for Remove; a stale version removes nothing. Restore Defaults names no
+  // record (only the signed-in firm's cards), so the firm sweep covers it.
+  'POST /api/v1/business/settings/dashboard-cards/:id/remove': {
+    params: { id: 'dashboardCard' },
+    body: { version: 999 },
     expect: 409,
   },
 };

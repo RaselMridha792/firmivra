@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { Prisma } from '@firmivra/db';
+import type { ConsentStatus, Prisma, TxClient } from '@firmivra/db';
 import {
   isGridFirmRole,
   roleCan,
@@ -17,6 +17,11 @@ export const comErrors = {
   saveConflict: () =>
     refusal('SAVE_CONFLICT', 'Someone saved this after you opened it. Reload and try again.'),
   duplicateName: () => refusal('DUPLICATE_NAME', 'A segment or list with this name exists'),
+  criteriaUnreadable: () =>
+    refusal(
+      'CRITERIA_UNREADABLE',
+      "This segment's saved rule cannot be read. Set its rules again before changing who it is for.",
+    ),
   segmentInUse: (n: number) =>
     refusal('SEGMENT_IN_USE', `${n} scheduled communication(s) use this segment`),
   forbidden: () =>
@@ -272,11 +277,13 @@ export function validateCriteria(criteria: Criteria, audience: SegmentAudience):
 export function summarize(criteria: Criteria): string {
   const label = (c: Cond) => {
     const f = SEGMENT_FIELDS.find((x) => x.field === c.field);
+    // Communications follow-up R03: a choice reads as its label ("Active"), not its code.
+    const word = (x: unknown) => f?.options.find((o) => o.value === x)?.label ?? String(x ?? '');
     const v = Array.isArray(c.value)
-      ? c.value.join(', ')
+      ? c.value.map(word).join(', ')
       : typeof c.value === 'object' && c.value !== null
         ? `${c.value.from} to ${c.value.to}`
-        : String(c.value ?? '');
+        : word(c.value);
     return `${f?.label ?? c.field} ${c.op.toLowerCase().replace(/_/g, ' ')} ${v}`.trim();
   };
   const parts = [
@@ -288,6 +295,152 @@ export function summarize(criteria: Criteria): string {
   return parts.length
     ? parts.join(criteria.logic === 'AND' ? ' and ' : ' or ').slice(0, 500)
     : 'Everyone';
+}
+
+/**
+ * Communications Review 3 R09: a bounce's kind, from the provider's detail (SES's bounce type
+ * "Permanent" or "Transient", or a reason such as "mailbox_full"), in the recipient's failure
+ * code: `bounced_soft` (temporary: Resend may try it again), `bounced_hard` (the address does not
+ * work: never retried, fix the address first), `bounced` when the provider does not say (treated
+ * as permanent).
+ */
+export const BOUNCED_SOFT = 'bounced_soft';
+export const BOUNCED_HARD = 'bounced_hard';
+export function bounceCode(detail: string | null | undefined): string {
+  const d = (detail ?? '').toLowerCase();
+  if (/transient|soft|temporar|mailbox.?full|quota|throttl|defer/.test(d)) return BOUNCED_SOFT;
+  if (/permanent|hard|no.?such|unknown.?user|invalid|not.?exist|suppress/.test(d))
+    return BOUNCED_HARD;
+  return 'bounced';
+}
+
+/** R09: the source a bounce takes once the person's address has changed since. */
+export const ADDRESS_CHANGED = 'address_changed';
+
+/**
+ * R09: a person's email address or mobile number changed, so a bounce on the old one no longer
+ * leaves them out. The record stays (it did bounce) with its source set to `address_changed`,
+ * which the audience reads as "try the new address". An opt-out or a complaint stays as it is,
+ * and a new bounce on the new address counts again. Returns whether one was changed.
+ */
+export async function addressChanged(
+  tx: TxClient,
+  businessId: string,
+  who: { clientId: string } | { leadId: string },
+  channel: 'EMAIL' | 'SMS',
+  userId: string,
+): Promise<boolean> {
+  const changed = await tx.communicationConsent.updateMany({
+    where: {
+      businessId,
+      channel,
+      ...who,
+      status: { in: ['BOUNCED', 'INVALID'] },
+      source: { not: ADDRESS_CHANGED },
+    },
+    data: { source: ADDRESS_CHANGED, changedByUserId: userId },
+  });
+  return changed.count > 0;
+}
+
+/** How strict a standing is: a person asked to stop (or complained) outranks a dead address. */
+const STRICTNESS: Record<ConsentStatus, number> = {
+  OPTED_IN: 0,
+  INVALID: 1,
+  BOUNCED: 1,
+  OPTED_OUT: 2,
+  COMPLAINED: 3,
+};
+
+/**
+ * Two leads merged and the kept one now uses the other's address: what stops messages to that
+ * address (an opt-out, a complaint, a bounce) comes with it, with where it came from. An opt-in
+ * is never carried, a standing as strict or stricter stays, and a bounce the other lead already
+ * cleared (`address_changed`) stays behind. The other lead keeps its own record. Returns the
+ * status carried, or null.
+ */
+export async function carryConsent(
+  tx: TxClient,
+  businessId: string,
+  leads: { fromLeadId: string; toLeadId: string },
+  channel: 'EMAIL' | 'SMS',
+  userId: string,
+): Promise<ConsentStatus | null> {
+  const rows = await tx.communicationConsent.findMany({
+    where: { businessId, channel, leadId: { in: [leads.fromLeadId, leads.toLeadId] } },
+  });
+  const strictness = (row: (typeof rows)[number] | undefined) =>
+    !row || (STRICTNESS[row.status] === 1 && row.source === ADDRESS_CHANGED)
+      ? 0
+      : STRICTNESS[row.status];
+  const from = rows.find((r) => r.leadId === leads.fromLeadId);
+  const to = rows.find((r) => r.leadId === leads.toLeadId);
+  if (!from || strictness(from) <= strictness(to)) return null;
+  const data = {
+    status: from.status,
+    source: from.source,
+    sourceCommunicationId: from.sourceCommunicationId,
+    changedByUserId: userId,
+  };
+  if (to) await tx.communicationConsent.update({ where: { id: to.id }, data });
+  else
+    await tx.communicationConsent.create({
+      data: { businessId, leadId: leads.toLeadId, channel, ...data },
+    });
+  return from.status;
+}
+
+/** R09: who Resend to Failed takes again: a send that failed, or a temporary bounce. */
+export const RETRYABLE = {
+  OR: [{ status: 'FAILED' as const }, { status: 'BOUNCED' as const, failureCode: BOUNCED_SOFT }],
+};
+
+const EMPTY_CRITERIA: Criteria = { logic: 'AND', conditions: [], groups: [] };
+/** The older seeded rule's fields (`{ all: [{ field: 'status', is: 'ACTIVE' }] }`), as the catalog's. */
+const OLDER_FIELDS: Record<string, string> = {
+  status: 'client.status',
+  type: 'client.accountType',
+};
+
+/**
+ * Communications Review 3 R03: a segment's saved rule as the editor and the counts read it. The
+ * current shape as it is; the older `{ all | any: [{ field, is }] }` shape as the same rule in the
+ * current one; an empty object as no rule (everyone, as it was made). Anything else, or a rule
+ * the catalog no longer offers for the audience, is null: it cannot be read, and it is never
+ * taken as "everyone".
+ */
+export function readCriteria(json: unknown, audience: SegmentAudience): Criteria | null {
+  if (json === null || json === undefined) return EMPTY_CRITERIA;
+  if (typeof json !== 'object' || Array.isArray(json)) return null;
+  const o = json as Record<string, unknown>;
+  const keys = Object.keys(o);
+  if (keys.length === 0) return EMPTY_CRITERIA;
+  let read: Criteria | null = null;
+  if (keys.every((k) => k === 'logic' || k === 'conditions' || k === 'groups')) {
+    const c = o as Partial<Criteria>;
+    if (
+      (c.logic === undefined || c.logic === 'AND' || c.logic === 'OR') &&
+      (c.conditions === undefined || Array.isArray(c.conditions)) &&
+      (c.groups === undefined || Array.isArray(c.groups))
+    )
+      read = { logic: c.logic ?? 'AND', conditions: c.conditions ?? [], groups: c.groups ?? [] };
+  } else if (keys.length === 1 && (Array.isArray(o['all']) || Array.isArray(o['any']))) {
+    const list = (o['all'] ?? o['any']) as unknown[];
+    const conditions = list.map((x) => {
+      const r = (x ?? {}) as { field?: unknown; is?: unknown };
+      const field = typeof r.field === 'string' ? OLDER_FIELDS[r.field] : undefined;
+      return field && typeof r.is === 'string' ? { field, op: 'IS', value: r.is } : null;
+    });
+    if (conditions.length && conditions.every((c) => c !== null))
+      read = { logic: o['all'] ? 'AND' : 'OR', conditions: conditions as Cond[], groups: [] };
+  }
+  if (!read) return null;
+  try {
+    validateCriteria(read, audience);
+    return read;
+  } catch {
+    return null;
+  }
 }
 
 /** "j***@example.com" or "***-***-1234". */

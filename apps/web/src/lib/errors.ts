@@ -24,12 +24,26 @@ const MESSAGES: Record<string, string> = {
   INVITE_INVALID: 'This invitation link is not valid. Ask for a new invite.',
   INVITE_EXPIRED: 'This invitation has expired. Ask for a new invite.',
   ALREADY_MEMBER: 'This person is already on the team.',
+  // Client Portal Review 3 R15: a turned-off portal login, after the right password.
+  PORTAL_TURNED_OFF:
+    'Your client portal account is turned off. Your records are kept. To turn it back on, contact your firm.',
+  // R15: the verified email change.
+  EMAIL_TAKEN: 'Another login already uses this email. Choose a different email.',
+  SAME_EMAIL: 'This is already your sign-in email.',
+  CODE_WAIT: 'A code was just sent. Wait a minute before asking for another one.',
+  CODE_INVALID: 'That code is not right or has expired.',
+  EMAIL_CHANGE_FAILED:
+    'We could not change your sign-in email. Nothing was changed. Try again later.',
   // Access
   FORBIDDEN: "You don't have permission to do this.",
   BUSINESS_INACTIVE: 'This firm is not active right now. Contact Firmivra support.',
   BUSINESS_SETUP_REQUIRED: 'Your firm needs to finish setup first.',
   BUSINESS_REQUIRED: 'Choose a firm first.',
   NOT_FOUND: "We couldn't find that. It may have been removed.",
+  // Assignees (Intake Review 2 USABILITY-03; a screen may say it its own way)
+  CLIENT_NOT_ASSIGNED: "This staff member isn't assigned to this client.",
+  NOT_A_MEMBER: "That person isn't an active member of your firm.",
+  INVALID_STATUS: "This can't be done in its current status.",
   // Firm Sign in-person signing: every firm call while this device is handed to a signer.
   KIOSK_LOCKED: 'An in-person signing is open. Enter your password to return.',
   // Input and conflicts
@@ -37,6 +51,9 @@ const MESSAGES: Record<string, string> = {
   BAD_REQUEST: 'Something in this request is not right. Check it and try again.',
   UNPROCESSABLE: "This can't be done right now. Check the details and try again.",
   CONFLICT: 'This was changed somewhere else. Reload and try again.',
+  // R03: a form still called "Untitled Intake Form"
+  FORM_UNTITLED:
+    'Give this form its own name first. Clients never see a form called "Untitled Intake Form".',
   // Limits and failures
   RATE_LIMITED: 'Too many attempts. Wait a few minutes and try again.',
   ORIGIN_NOT_ALLOWED: 'Something went wrong. Reload the page and try again.',

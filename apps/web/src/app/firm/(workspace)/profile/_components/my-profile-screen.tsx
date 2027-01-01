@@ -1,10 +1,11 @@
 'use client';
 
 import { FIRM_ROLE_LABELS, type UpdateStaffMyProfileRequest } from '@firmivra/types';
-import { Avatar, Button, Card, Input, PageHeader, Skeleton } from '@firmivra/ui';
-import { UserCircle } from '@phosphor-icons/react';
+import { Button, Input, Skeleton } from '@firmivra/ui';
+import { Briefcase, FileText, LockSimple, User, UserCircle } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { type FormEvent, useState } from 'react';
+import { employmentRows } from './my-employment';
 import { MyPhone } from './my-phone';
 import { useFirm } from '../../../../../components/firm-context';
 import { useMe } from '../../../../../components/signed-in';
@@ -13,16 +14,29 @@ import { ApiRequestError } from '@firmivra/types';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
+import { StaffDocuments } from '../../team/[id]/_components/staff-documents';
+import { canManage } from '../../team/[id]/_components/staff-parts';
 import { MySecurityCard } from '../../team/_components/my-security-card';
+import { StaffPhotoControl } from '../../team/_components/staff-photo';
+import {
+  FactList,
+  ProfileHeader,
+  ProfileSectionNav,
+} from '../../team/_components/profile-sections';
+import { SectionCard } from '../../team/new/_components/section-card';
 
 const PROFILE = ['staff-profile'] as const;
 
 /**
- * My Profile (Settings review, Overview items 9 and 20; Dashboard Review 2, R2 NEW2): the
- * signed-in person's own details at this firm. The firm's Owner edits their own name and job title
- * here (Edit Profile, Save or Cancel, audited); every other role reads them, and the Owner changes
- * an employee's details in Staff Management. The work email and the role are never changed here.
- * Never the company profile.
+ * My Profile (Settings review, Overview items 9 and 20; Dashboard Review 2, R2 NEW2; Staff Review
+ * 3 R03): the signed-in person's own record at this firm, in the same four sections and under the
+ * same plain header as Edit Staff. Profile: the firm's Owner edits their own name and job title
+ * (Edit Profile, Save or Cancel, audited) and everyone changes their own mobile number; every
+ * other role reads the rest. Employment & Workload is read here and changed in Staff Management;
+ * pay is never shown. Access & Security holds the role and the person's own security actions,
+ * apart from the profile edit. Documents: staff documents are the Owner's and Admins', who see
+ * their own files here. The work email and the role are never changed here. Never the company
+ * profile.
  */
 export function MyProfileScreen() {
   const { me } = useMe();
@@ -35,15 +49,37 @@ export function MyProfileScreen() {
     ['Name', name],
     ['Work email', p?.email ?? me.user.email],
     ['Job title', p?.jobTitle ?? '—'],
-    ['Role', role ? FIRM_ROLE_LABELS[role] : 'Staff'],
     ['Firm', firm.name],
   ];
+  const quiet = 'rounded-lg bg-subtle p-4 text-sm text-muted';
   return (
-    <div className="flex max-w-3xl flex-col gap-6">
-      <PageHeader icon={UserCircle} title="My Profile" subtitle="Your own details at this firm." />
-      <Card variant="elevated" className="flex flex-col gap-5">
-        <div className="flex flex-wrap items-center gap-4">
-          <Avatar name={name} size="lg" />
+    <div className="flex max-w-4xl flex-col gap-4">
+      <ProfileHeader
+        icon={UserCircle}
+        title="My Profile"
+        subtitle="Your own details at this firm."
+      />
+      <ProfileSectionNav />
+      <SectionCard
+        id="profile"
+        number={1}
+        title="Profile"
+        subtitle="Your name, contact details and job title."
+        icon={User}
+      >
+        {/* R05: everyone changes their own photo; the initials show when there is none. */}
+        <StaffPhotoControl
+          name={name}
+          avatarUrl={p?.avatarUrl ?? null}
+          mayChange={!!p}
+          calls={{
+            start: (facts) => api.staffProfile.createPhotoUpload(facts as never),
+            finish: (uploadToken) => api.staffProfile.confirmPhotoUpload({ uploadToken }),
+            remove: () => api.staffProfile.removePhoto(),
+          }}
+          invalidate={PROFILE}
+        />
+        <div className="flex flex-wrap items-center gap-4 border-t border-divider pt-4">
           <div className="min-w-0 flex-1">
             <p className="truncate text-lg font-semibold text-heading">{name}</p>
             <p className="truncate text-sm text-muted">{p?.email ?? me.user.email}</p>
@@ -62,17 +98,9 @@ export function MyProfileScreen() {
             onDone={() => setEditing(false)}
           />
         ) : (
-          <dl
-            data-testid="my-profile"
-            className="grid gap-x-6 gap-y-3 border-t border-divider pt-5 sm:grid-cols-[10rem_minmax(0,1fr)]"
-          >
-            {rows.map(([label, value]) => (
-              <div key={label} className="contents">
-                <dt className="text-sm font-semibold text-heading">{label}</dt>
-                <dd className="mb-2 break-words text-sm text-text sm:mb-0">{value}</dd>
-              </div>
-            ))}
-          </dl>
+          <div className="border-t border-divider pt-4">
+            <FactList testId="my-profile" rows={rows} />
+          </div>
         )}
         <MyPhone />
         <p className="text-sm text-muted">
@@ -87,15 +115,77 @@ export function MyProfileScreen() {
             </>
           ) : (
             <>Your details are managed by your firm&apos;s Owner.</>
-          )}{' '}
-          Choose which notices reach you in{' '}
+          )}
+        </p>
+      </SectionCard>
+
+      <SectionCard
+        id="employment-workload"
+        number={2}
+        title="Employment & Workload"
+        subtitle="Your employment details, teams and client workload at this firm."
+        icon={Briefcase}
+      >
+        {profile.isPending ? (
+          <Skeleton className="h-40" />
+        ) : p ? (
+          <FactList testId="my-employment" rows={employmentRows(p.employment)} />
+        ) : (
+          <p className={quiet}>Not available right now. It shows once the data loads.</p>
+        )}
+        {/* R06: the Workload Limit On/Off state goes here, beside the maximum. */}
+        <p className="text-sm text-muted" data-testid="my-employment-note">
+          Your firm&apos;s Owner or an Admin changes these in Staff Management. Pay details are not
+          shown here.
+        </p>
+      </SectionCard>
+
+      <SectionCard
+        id="access-security"
+        number={3}
+        title="Access & Security"
+        subtitle="Your role and your own sign-in security, apart from your profile details."
+        icon={LockSimple}
+      >
+        <FactList
+          testId="my-access"
+          rows={[
+            ['Role', role ? FIRM_ROLE_LABELS[role] : 'Staff'],
+            ['Sign-in email', p?.email ?? me.user.email],
+          ]}
+        />
+        <p className="text-sm text-muted">
+          Another Owner or Admin changes your role and access. Choose which notices reach you in{' '}
           <Link href="/settings/notifications" className="font-medium text-link hover:underline">
             My Settings
           </Link>
           .
         </p>
-      </Card>
-      <MySecurityCard />
+        <MySecurityCard />
+      </SectionCard>
+
+      <SectionCard
+        id="documents"
+        number={4}
+        title="Documents"
+        subtitle="Staff documents your firm keeps for you."
+        icon={FileText}
+      >
+        {canManage(role) && p?.id ? (
+          <>
+            {/* Owners and Admins read staff documents; nobody adds to or archives their own. */}
+            <StaffDocuments id={p.id} mayChange={false} />
+            <p className="text-sm text-muted">
+              Another Owner or Admin adds or archives your documents in Staff Management.
+            </p>
+          </>
+        ) : (
+          <p className={quiet} data-testid="documents-restricted">
+            Staff documents are kept by your firm&apos;s Owner and Admins. Ask them for a copy of
+            anything you need.
+          </p>
+        )}
+      </SectionCard>
     </div>
   );
 }
@@ -169,7 +259,8 @@ function EditProfile({ initial, onDone }: { initial: Form; onDone: () => void })
           {errorMessage(save.error)}
         </p>
       ) : null}
-      <div className="flex flex-wrap gap-3">
+      {/* R03: Save and Cancel stay in view on a small screen. */}
+      <div className="sticky bottom-0 z-10 flex flex-wrap gap-3 bg-surface py-3">
         <Button
           type="submit"
           disabled={save.isPending || !dirty || !form.firstName.trim() || !form.lastName.trim()}

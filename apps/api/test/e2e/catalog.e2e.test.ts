@@ -11,19 +11,24 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
+import { DOCUMENT_STORAGE } from '../../src/storage/document-storage.js';
 import type { z } from 'zod';
 import {
+  BusinessEntity,
+  BusinessEntityList,
   CatalogService,
   CatalogServicePage,
   CatalogSummary,
   OkResponse,
   PackagePricing,
   Promotion,
+  PromotionCodeCheck,
   PromotionList,
   ServiceCategory,
   ServiceCategoryList,
   ServicePackage,
   ServicePackageList,
+  ServicePackageUsage,
   ServiceUsage,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
@@ -41,7 +46,8 @@ const people = {
   ownerB: person('owner-b'),
 };
 type Who = { email: string };
-const ids = { firmA: '', firmB: '' };
+const ids = { firmA: '', firmB: '', slugA: '', slugB: '' };
+const logoObjects = new Map<string, Uint8Array>();
 
 let app: INestApplication;
 const tokens = new Map<string, string>();
@@ -80,6 +86,21 @@ async function call(
   return body === undefined ? req : req.send(body);
 }
 
+async function entityCall(
+  method: 'get' | 'post' | 'patch' | 'delete',
+  path: string,
+  who: Who | undefined,
+  body?: object,
+  businessId = ids.firmA,
+): Promise<Response> {
+  let req = request(app.getHttpServer())
+    [method](`/api/v1/business/entities${path}`)
+    .set('x-business-id', businessId)
+    .set('x-forwarded-for', viewer());
+  if (who) req = req.set('authorization', `Bearer ${await tokenFor(who.email)}`);
+  return body === undefined ? req : req.send(body);
+}
+
 const codeOf = (res: Response) => (res.body as { error?: { code: string } }).error?.code;
 const expectError = (res: Response, status: number, code: string) =>
   expect([res.status, codeOf(res)], JSON.stringify(res.body)).toEqual([status, code]);
@@ -101,6 +122,15 @@ async function asOwner<T>(
     return await runInScope(owner, { kind: 'business', businessId }, work);
   } finally {
     await owner.$disconnect();
+  }
+}
+
+async function asApp<T>(businessId: string, work: Parameters<typeof runInScope<T>>[2]): Promise<T> {
+  const client = createPrismaClient(fx.appUrl, TEST_CLIENT_OPTIONS);
+  try {
+    return await runInScope(client, { kind: 'business', businessId }, work);
+  } finally {
+    await client.$disconnect();
   }
 }
 
@@ -170,6 +200,8 @@ beforeAll(async () => {
     }
     for (const key of ['firmA', 'firmB'] as const) {
       const slug = `r55c-${key.toLowerCase()}-${run}`;
+      if (key === 'firmA') ids.slugA = slug;
+      else ids.slugB = slug;
       ids[key] = (
         await tx.business.create({
           data: { slug, name: slug, status: 'ACTIVE' },
@@ -210,7 +242,10 @@ beforeAll(async () => {
   });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.forRoot(env)],
-  }).compile();
+  })
+    .overrideProvider(DOCUMENT_STORAGE)
+    .useValue({ read: async (key: string) => logoObjects.get(key) ?? null })
+    .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
   await nest.listen(0, '127.0.0.1');
@@ -658,6 +693,82 @@ describe('services', () => {
     expect(JSON.stringify(audit[0]?.metadata)).not.toContain('Older');
   });
 
+  it('Appointments Review 4 R10: Owner and Admin turn a service’s client agreement off and on; staff only read it', async () => {
+    const cat = await mkCategory();
+    const s = await mkService(cat.id);
+    // Off by default: clients sign the agreements that apply.
+    expect(s.agreementOff).toBe(false);
+    const off = exact(
+      CatalogService,
+      await call('patch', `/services/${s.id}`, people.ownerA, {
+        version: s.version,
+        agreementOff: true,
+      }),
+    );
+    expect(off.agreementOff).toBe(true);
+    expect(
+      exact(CatalogService, await call('get', `/services/${s.id}`, people.staffA)).agreementOff,
+    ).toBe(true);
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.service.findUniqueOrThrow({ where: { id: s.id }, select: { agreementOff: true } }),
+      ),
+    ).toEqual({ agreementOff: true });
+    // Staff may not change it (403); nothing changes.
+    expectError(
+      await call('patch', `/services/${s.id}`, people.staffA, {
+        version: off.version,
+        agreementOff: false,
+      }),
+      403,
+      'FORBIDDEN',
+    );
+    const on = exact(
+      CatalogService,
+      await call('patch', `/services/${s.id}`, people.adminA, {
+        version: off.version,
+        agreementOff: false,
+      }),
+    );
+    expect(on.agreementOff).toBe(false);
+    // Each change is audited with its old and new value.
+    const audit = await asOwner(ids.firmA, (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: s.id, action: 'catalog.service.updated' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+    expect(audit).toHaveLength(2);
+    expect(audit[0]?.metadata).toMatchObject({
+      fields: ['agreementOff'],
+      from: { agreementOff: false },
+      to: { agreementOff: true },
+    });
+    expect(audit[1]?.metadata).toMatchObject({
+      fields: ['agreementOff'],
+      from: { agreementOff: true },
+      to: { agreementOff: false },
+    });
+    // A new service can start with it off; a copy keeps it.
+    const created = await mkService(cat.id, { agreementOff: true });
+    expect(created.agreementOff).toBe(true);
+    const copy = exact(
+      CatalogService,
+      await call('post', `/services/${created.id}/duplicate`, people.ownerA),
+      201,
+    );
+    expect(copy.agreementOff).toBe(true);
+    // Not a boolean: 400.
+    expectError(
+      await call('patch', `/services/${s.id}`, people.ownerA, {
+        version: on.version,
+        agreementOff: 'yes',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
   it('lists with the Active and Inactive tabs, search, sort and pages', async () => {
     const cat = await mkCategory();
     const word = randomUUID().slice(0, 8);
@@ -782,6 +893,18 @@ describe('packages', () => {
       packagePriceCents: 15_000,
       addOns: [{ name: 'Rush', priceCents: 2_000 }],
     });
+    const usage = exact(
+      ServicePackageUsage,
+      await call('get', `/packages/${pkg.id}/usage`, people.staffA),
+    );
+    expect(usage.services.map((service) => service.id)).toEqual([s1.id, s2.id]);
+    expect(usage).toMatchObject({
+      bookingTypeName: null,
+      upcomingAppointments: 0,
+      appointmentTimes: [],
+      automations: 0,
+      automationNames: [],
+    });
     expect(pkg).toMatchObject({
       status: 'ACTIVE',
       serviceCount: 2,
@@ -830,16 +953,23 @@ describe('packages', () => {
       quoteRequired: true,
       savingsCents: null,
     });
-    expectError(
-      await call('post', '/packages/pricing', people.ownerA, {
-        services: [{ serviceId: s1.id, included: true }],
-        packagePriceCents: null,
-        discountType: 'FIXED',
-        discountValue: 99_999,
-      }),
-      400,
-      'INVALID_DISCOUNT',
-    );
+    // R2: the panel reports a discount that cannot work, so the form keeps its totals and shows
+    // the error on the field; saving it is refused (below).
+    expect(
+      exact(
+        PackagePricing,
+        await call('post', '/packages/pricing', people.ownerA, {
+          services: [{ serviceId: s1.id, included: true }],
+          packagePriceCents: null,
+          discountType: 'FIXED',
+          discountValue: 99_999,
+        }),
+      ),
+    ).toMatchObject({
+      totalSelectedCents: 10_000,
+      packagePriceCents: null,
+      discountProblem: 'MORE_THAN_TOTAL',
+    });
 
     expectError(
       await call('post', '/packages', people.ownerA, {
@@ -864,6 +994,138 @@ describe('packages', () => {
     const list = exact(ServicePackageList, await call('get', '/packages', people.staffA)).items;
     expect(list.map((p) => p.id)).toEqual(expect.arrayContaining([pkg.id, discounted.id]));
     exact(ServicePackage, await call('get', `/packages/${pkg.id}`, people.staffA));
+  });
+
+  it('R1-R3: a discount that cannot work is refused with nothing stored; a stored one never stops a read', async () => {
+    const cat = await mkCategory();
+    const s1 = await mkService(cat.id, { basePriceCents: 20_000 });
+    const patch = (id: string, body: object) =>
+      call('patch', `/packages/${id}`, people.ownerA, body);
+    const detailsOf = (res: { body: unknown }) =>
+      (res.body as { error: { details?: { path: string }[] } }).error.details?.map((d) => d.path);
+
+    // A $200 draft with no discount: a $250 fixed discount is refused and the draft is unchanged.
+    const draft = await mkPackage(cat.id, [s1.id], { packagePriceCents: 20_000, activate: false });
+    const tooMuch = await patch(draft.id, {
+      version: draft.version,
+      discountType: 'FIXED',
+      discountValue: 25_000,
+    });
+    expectError(tooMuch, 400, 'INVALID_DISCOUNT');
+    expect(detailsOf(tooMuch)).toEqual(['discountValue']);
+    const kept = exact(ServicePackage, await call('get', `/packages/${draft.id}`, people.staffA));
+    expect([kept.version, kept.status, kept.packagePriceCents, kept.pricing.discountType]).toEqual([
+      draft.version,
+      'DRAFT',
+      20_000,
+      'NONE',
+    ]);
+    // 101% and -1 are refused on the field, never a server error; with the type stored too.
+    for (const body of [
+      { discountType: 'PERCENTAGE', discountValue: 10_100 },
+      { discountType: 'FIXED', discountValue: -1 },
+    ]) {
+      const res = await patch(draft.id, { version: draft.version, ...body });
+      expectError(res, 400, 'VALIDATION_FAILED');
+      expect(detailsOf(res)).toEqual(['discountValue']);
+    }
+    const percent = exact(
+      ServicePackage,
+      await patch(draft.id, {
+        version: draft.version,
+        packagePriceCents: null,
+        discountType: 'PERCENTAGE',
+        discountValue: 1_000,
+      }),
+    );
+    expectError(
+      await patch(draft.id, { version: percent.version, discountValue: 10_100 }),
+      400,
+      'INVALID_DISCOUNT',
+    );
+
+    // Create too: a draft with a discount that cannot work is not stored.
+    const lost = name('package');
+    expectError(
+      await call('post', '/packages', people.ownerA, {
+        name: lost,
+        categoryId: cat.id,
+        shortDescription: 'x',
+        services: [{ serviceId: s1.id, included: true }],
+        packagePriceCents: null,
+        discountType: 'FIXED',
+        discountValue: 25_000,
+      }),
+      400,
+      'INVALID_DISCOUNT',
+    );
+    const all = async () =>
+      exact(ServicePackageList, await call('get', '/packages?status=all', people.staffA)).items;
+    expect((await all()).some((p) => p.name === lost)).toBe(false);
+
+    // R3: 100% and the whole total are allowed: a $0 package.
+    const free = await mkPackage(cat.id, [s1.id], {
+      packagePriceCents: null,
+      discountType: 'FIXED',
+      discountValue: 20_000,
+    });
+    expect([free.status, free.packagePriceCents, free.pricing.priceFrom]).toEqual([
+      'ACTIVE',
+      0,
+      'DISCOUNT',
+    ]);
+
+    // Q1: a typed price wins; the discount beside it changes nothing.
+    const typed = await mkPackage(cat.id, [s1.id], {
+      packagePriceCents: 8_000,
+      discountType: 'PERCENTAGE',
+      discountValue: 1_000,
+      activate: false,
+    });
+    expect(typed.pricing).toMatchObject({
+      packagePriceCents: 8_000,
+      priceFrom: 'TYPED',
+      savingsCents: 12_000,
+    });
+
+    // R1: a discount stored before saves checked it (or whose services now cost less) is
+    // reported, and the package, the list and the public page still load.
+    const bad = await mkPackage(cat.id, [s1.id], {
+      packagePriceCents: null,
+      discountType: 'FIXED',
+      discountValue: 5_000,
+      activate: false,
+    });
+    await asOwner(ids.firmA, (tx) =>
+      tx.servicePackage.update({ where: { id: bad.id }, data: { discountCents: 30_000 } }),
+    );
+    const read = exact(ServicePackage, await call('get', `/packages/${bad.id}`, people.staffA));
+    expect(read.pricing).toMatchObject({
+      discountProblem: 'MORE_THAN_TOTAL',
+      packagePriceCents: null,
+      savingsCents: null,
+    });
+    expect((await all()).map((p) => p.id)).toEqual(expect.arrayContaining([bad.id, draft.id]));
+    // Its next save has to fix the discount; one that does is stored.
+    expectError(
+      await patch(bad.id, { version: read.version, name: name('package') }),
+      400,
+      'INVALID_DISCOUNT',
+    );
+    const mended = exact(
+      ServicePackage,
+      await patch(bad.id, {
+        version: read.version,
+        packagePriceCents: 18_000,
+        discountType: 'NONE',
+        discountValue: null,
+      }),
+    );
+    expect(mended.pricing).toMatchObject({
+      discountProblem: null,
+      packagePriceCents: 18_000,
+      priceFrom: 'TYPED',
+    });
   });
 
   it('S9: a quote-required service is not counted as $0, and optional extras never count', async () => {
@@ -893,6 +1155,8 @@ describe('packages', () => {
       savingsPercent: null,
       variablePrice: true,
       quoteRequired: true,
+      discountProblem: null,
+      priceFrom: 'TYPED',
     });
     expect(pkg.savingsCents).toBeNull();
 
@@ -935,6 +1199,23 @@ describe('packages', () => {
       }),
     );
     expect(known).toMatchObject({ totalSelectedCents: 10_000, quoteRequired: false });
+  });
+
+  it('R4: each service in a package says how often it bills, so it reads "per month"', async () => {
+    const cat = await mkCategory();
+    const monthly = await mkService(cat.id, {
+      pricingType: 'RECURRING',
+      billingFrequency: 'MONTHLY',
+      basePriceCents: 20_000,
+    });
+    const fixed = await mkService(cat.id, { basePriceCents: 10_000 });
+    const pkg = await mkPackage(cat.id, [monthly.id, fixed.id]);
+    const read = exact(ServicePackage, await call('get', `/packages/${pkg.id}`, people.staffA));
+    for (const p of [pkg, read])
+      expect(p.services.map((s) => [s.serviceId, s.pricingType, s.billingFrequency])).toEqual([
+        [monthly.id, 'RECURRING', 'MONTHLY'],
+        [fixed.id, 'FIXED', null],
+      ]);
   });
 
   it('flags a deactivated service, refuses to activate with it, and saves with a version', async () => {
@@ -1068,7 +1349,10 @@ describe('packages', () => {
 describe('promotions', () => {
   it('creates, lists, updates and ends; stacking and codes are checked', async () => {
     const cat = await mkCategory();
-    const today = new Date().toISOString().slice(0, 10);
+    // Today in the firm's zone (no settings row: New York), or before 5 AM UTC it starts tomorrow.
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(
+      new Date(),
+    );
     const farOff = '2099-01-01';
     const farEnd = '2099-12-31';
     const body = (o: object = {}) => ({
@@ -1088,6 +1372,7 @@ describe('promotions', () => {
       stackable: false,
       eligibility: 'ALL_CLIENTS',
       usageCount: 0,
+      usageLimit: null,
     });
 
     const live = exact(
@@ -1107,17 +1392,23 @@ describe('promotions', () => {
     );
     expect(live.status).toBe('ACTIVE');
 
-    // Same category, same time, neither stacks: refused. Stacking on both is fine.
-    expectError(
-      await call('post', '/promotions', people.ownerA, body({ activate: true })),
-      409,
-      'PROMOTION_CONFLICT',
+    // Same category, same time, neither stacks: refused, naming the other promotion on the
+    // dates. A taken code is its own answer, on the code (Review Two Y3).
+    const overlap = await call('post', '/promotions', people.ownerA, body({ activate: true }));
+    expectError(overlap, 409, 'PROMOTION_CONFLICT');
+    expect((overlap.body as { error: { details: unknown } }).error.details).toEqual([
+      { path: 'startsOn', message: expect.stringContaining(`“${live.name}”`) as string },
+    ]);
+    const taken = await call(
+      'post',
+      '/promotions',
+      people.ownerA,
+      body({ promoCode: live.promoCode }),
     );
-    expectError(
-      await call('post', '/promotions', people.ownerA, body({ promoCode: live.promoCode })),
-      409,
-      'PROMOTION_CONFLICT',
-    );
+    expectError(taken, 409, 'PROMO_CODE_TAKEN');
+    expect((taken.body as { error: { details: unknown } }).error.details).toEqual([
+      { path: 'promoCode', message: expect.any(String) as string },
+    ]);
     // A later window does not overlap, and shows as Scheduled.
     const scheduled = exact(
       Promotion,
@@ -1191,6 +1482,8 @@ describe('promotions', () => {
       body({ targetIds: [] }),
       body({ startsOn: '2030-02-01', endsOn: '2030-01-01' }),
       body({ promoCode: 'bad code' }),
+      body({ usageLimit: 0 }),
+      body({ usageLimit: 1.5 }),
     ]) {
       expectError(await call('post', '/promotions', people.ownerA, bad), 400, 'VALIDATION_FAILED');
     }
@@ -1223,6 +1516,259 @@ describe('summary', () => {
       categories: 1,
       activePromotions: 0,
       packages: 0,
+    });
+  });
+});
+
+// After `summary`: it makes a firm B service, and the summary counts firm B from empty.
+describe('Check a Code (R9/R13)', () => {
+  it('answers for a service or package today, with the one reason a code does not apply', async () => {
+    const cat = await mkCategory();
+    const other = await mkCategory();
+    const svc = await mkService(cat.id, { basePriceCents: 20_000 });
+    const pkg = await mkPackage(cat.id, [svc.id], { packagePriceCents: 15_000 });
+    const RUN = run.toUpperCase();
+    const mk = async (o: object) =>
+      exact(
+        Promotion,
+        await call('post', '/promotions', people.ownerA, {
+          name: name('promo'),
+          discountType: 'PERCENTAGE',
+          value: 1_000,
+          appliesTo: 'SERVICES',
+          targetIds: [svc.id],
+          ...o,
+        }),
+        201,
+      );
+    // Live ones on the same service both stack (the activation check allows no other overlap).
+    const ok = await mk({ promoCode: `OK-${RUN}`, activate: true, stackable: true });
+    await mk({ promoCode: `DRAFT-${RUN}` });
+    await mk({
+      promoCode: `OLD-${RUN}`,
+      activate: true,
+      stackable: true,
+      startsOn: '2020-01-01',
+      endsOn: '2020-01-31',
+    });
+    await mk({
+      promoCode: `SOON-${RUN}`,
+      activate: true,
+      stackable: true,
+      startsOn: '2099-01-01',
+      endsOn: '2099-01-31',
+    });
+    await mk({
+      promoCode: `CAT-${RUN}`,
+      appliesTo: 'CATEGORIES',
+      targetIds: [other.id],
+      activate: true,
+    });
+    await mk({
+      promoCode: `PKG-${RUN}`,
+      appliesTo: 'PACKAGES',
+      targetIds: [pkg.id],
+      activate: true,
+    });
+
+    const check = async (
+      code: string,
+      itemType: 'SERVICE' | 'PACKAGE' = 'SERVICE',
+      itemId = svc.id,
+    ) =>
+      exact(
+        PromotionCodeCheck,
+        await call('post', '/promotions/check', people.staffA, { code, itemType, itemId }),
+      );
+    // Codes are matched in capitals, whatever is typed.
+    expect(await check(`ok-${RUN}`.toLowerCase())).toEqual({
+      result: 'APPLIES',
+      promotion: {
+        id: ok.id,
+        name: ok.name,
+        startsOn: null,
+        endsOn: null,
+        eligibility: 'ALL_CLIENTS',
+        usageLimit: null,
+        startsAt: null,
+        endsAt: null,
+      },
+      // The firm's zone, so a start or an end is read with its time (Review 3 R13).
+      timeZone: expect.any(String),
+      priceCents: 20_000,
+      discountCents: 2_000,
+      conflict: null,
+      scope: [],
+    });
+    expect(await check(`NOPE-${RUN}`)).toMatchObject({
+      result: 'UNKNOWN_CODE',
+      promotion: null,
+      priceCents: 20_000,
+    });
+    expect((await check(`DRAFT-${RUN}`)).result).toBe('NOT_ACTIVE');
+    expect((await check(`OLD-${RUN}`)).result).toBe('EXPIRED');
+    expect((await check(`SOON-${RUN}`)).result).toBe('NOT_STARTED');
+    expect(await check(`CAT-${RUN}`)).toMatchObject({
+      result: 'WRONG_CATEGORY',
+      scope: [other.name],
+    });
+    expect(await check(`PKG-${RUN}`)).toMatchObject({
+      result: 'WRONG_PACKAGE',
+      discountCents: null,
+      scope: [pkg.name],
+    });
+    expect(await check(`PKG-${RUN}`, 'PACKAGE', pkg.id)).toMatchObject({
+      result: 'APPLIES',
+      priceCents: 15_000,
+      discountCents: 1_500,
+    });
+
+    // Nothing is ordered, counted or logged by a check.
+    const listed = exact(PromotionList, await call('get', '/promotions', people.staffA)).items;
+    expect(listed.find((p) => p.id === ok.id)?.usageCount).toBe(0);
+    expect(await auditActions(ok.id)).toEqual(['catalog.promotion.created']);
+
+    // Another firm's service, or none, is not found; the item is required.
+    const catB = await mkCategory({}, people.ownerB, ids.firmB);
+    const svcB = await mkService(catB.id, {}, ids.firmB);
+    for (const itemId of [svcB.id, randomUUID()]) {
+      expectError(
+        await call('post', '/promotions/check', people.staffA, {
+          code: `OK-${RUN}`,
+          itemType: 'SERVICE',
+          itemId,
+        }),
+        404,
+        'NOT_FOUND',
+      );
+    }
+    expectError(
+      await call('post', '/promotions/check', people.staffA, { code: `OK-${RUN}` }),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
+  it('reports an exhausted code and serializes concurrent real redemptions', async () => {
+    const cat = await mkCategory();
+    const svc = await mkService(cat.id, { basePriceCents: 20_000 });
+    const code = `LIMIT-${run.toUpperCase()}`;
+    const promo = exact(
+      Promotion,
+      await call('post', '/promotions', people.ownerA, {
+        name: name('limited promo'),
+        discountType: 'PERCENTAGE',
+        value: 1_000,
+        appliesTo: 'SERVICES',
+        targetIds: [svc.id],
+        promoCode: code,
+        stackable: true,
+        usageLimit: 1,
+        activate: true,
+      }),
+      201,
+    );
+    const olderClientUpdate = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+      }),
+    );
+    expect(olderClientUpdate.usageLimit).toBe(1);
+    const clearLimit = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+        usageLimit: null,
+      }),
+    );
+    expect(clearLimit.usageLimit).toBeNull();
+    const restoreLimit = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+        usageLimit: 1,
+      }),
+    );
+    expect(restoreLimit.usageLimit).toBe(1);
+    const clientId = randomUUID();
+    const invoiceIds = [randomUUID(), randomUUID()];
+    await asOwner(ids.firmA, async (tx) => {
+      await tx.client.create({
+        data: {
+          id: clientId,
+          businessId: ids.firmA,
+          displayName: name('client'),
+          email: `limit-${run}@r55.test`,
+        },
+      });
+      for (const [index, id] of invoiceIds.entries()) {
+        await tx.invoice.create({
+          data: {
+            id,
+            businessId: ids.firmA,
+            clientId,
+            number: `LIMIT-${run}-${index}`,
+          },
+        });
+      }
+    });
+    const redeem = (invoiceId: string) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.promotionRedemption.create({
+          data: {
+            businessId: ids.firmA,
+            promotionId: promo.id,
+            invoiceId,
+            clientId,
+            discountCents: 2_000,
+          },
+        }),
+      );
+    const attempts = await Promise.allSettled(invoiceIds.map(redeem));
+    expect(attempts.filter((attempt) => attempt.status === 'fulfilled')).toHaveLength(1);
+    const rejected = attempts.find((attempt) => attempt.status === 'rejected');
+    expect(rejected?.status).toBe('rejected');
+    if (rejected?.status === 'rejected') {
+      expect(String(rejected.reason).toLowerCase()).toContain('usage limit reached');
+    }
+
+    const checked = exact(
+      PromotionCodeCheck,
+      await call('post', '/promotions/check', people.staffA, {
+        code,
+        itemType: 'SERVICE',
+        itemId: svc.id,
+      }),
+    );
+    expect(checked).toMatchObject({
+      result: 'USAGE_LIMIT_REACHED',
+      promotion: { id: promo.id, usageLimit: 1 },
+      priceCents: 20_000,
+      discountCents: null,
+    });
+    const listed = exact(PromotionList, await call('get', '/promotions', people.staffA)).items;
+    expect(listed.find((item) => item.id === promo.id)).toMatchObject({
+      usageCount: 1,
+      usageLimit: 1,
     });
   });
 });
@@ -1347,8 +1893,450 @@ describe('firm B against firm A', () => {
     // Firm B's owner names firm A in the header: not a member there, so 404 and nothing happens.
     expectError(await call('get', `/services/${svc.id}`, people.ownerB), 404, 'NOT_FOUND');
 
-    // Firm A's records are untouched.
+    // Firm A's record remains intact; its derived guard still reflects that the package uses it.
     const still = exact(CatalogService, await call('get', `/services/${svc.id}`, people.ownerA));
-    expect(still).toEqual(svc);
+    expect(still).toEqual({ ...svc, deletable: false });
+  });
+});
+
+describe('promotion dates without a time', () => {
+  const setZone = (timezone: string) =>
+    asOwner(ids.firmB, (tx) =>
+      tx.businessSettings.upsert({
+        where: { businessId: ids.firmB },
+        create: { businessId: ids.firmB, timezone },
+        update: { timezone },
+      }),
+    );
+
+  it.each([
+    // A plain winter day (CST).
+    ['America/Chicago', '2030-01-24', '2030-01-24T06:00:00.000Z', '2030-01-25T05:59:59.999Z'],
+    // The clocks go forward: the day has 23 hours.
+    ['America/Chicago', '2030-03-10', '2030-03-10T06:00:00.000Z', '2030-03-11T04:59:59.999Z'],
+    // The clocks go back: the day has 25 hours.
+    ['America/Chicago', '2030-11-03', '2030-11-03T05:00:00.000Z', '2030-11-04T05:59:59.999Z'],
+    // Ahead of UTC.
+    ['Pacific/Guam', '2030-01-24', '2030-01-23T14:00:00.000Z', '2030-01-24T13:59:59.999Z'],
+  ])('in %s, %s runs from its midnight to its last moment', async (zone, day, start, end) => {
+    await setZone(zone);
+    const input = {
+      name: name('date only'),
+      discountType: 'PERCENTAGE',
+      value: 1_000,
+      appliesTo: 'ALL',
+      startsOn: day,
+      endsOn: day,
+    };
+    const whole = { startsAt: start, endsAt: end, startsOn: day, endsOn: day };
+    const made = exact(
+      Promotion,
+      await call('post', '/promotions', people.ownerB, input, ids.firmB),
+      201,
+    );
+    expect(made).toMatchObject(whole);
+    const saved = await call('put', `/promotions/${made.id}`, people.ownerB, input, ids.firmB);
+    expect(exact(Promotion, saved)).toMatchObject(whole);
+    const list = await call('get', '/promotions', people.ownerB, undefined, ids.firmB);
+    expect(exact(PromotionList, list).items.find((p) => p.id === made.id)).toMatchObject(whole);
+  });
+
+  it('keeps an exact start and end, and names their days in the firm’s zone', async () => {
+    await setZone('America/Chicago');
+    const made = exact(
+      Promotion,
+      await call(
+        'post',
+        '/promotions',
+        people.ownerB,
+        {
+          name: name('exact'),
+          discountType: 'PERCENTAGE',
+          value: 1_000,
+          appliesTo: 'ALL',
+          startsAt: '2030-01-24T16:30:00.000Z',
+          endsAt: '2030-02-01T03:00:00.000Z',
+        },
+        ids.firmB,
+      ),
+      201,
+    );
+    expect(made).toMatchObject({
+      startsAt: '2030-01-24T16:30:00.000Z',
+      endsAt: '2030-02-01T03:00:00.000Z',
+      startsOn: '2030-01-24',
+      endsOn: '2030-01-31',
+    });
+  });
+});
+
+describe('business legal entities (T67)', () => {
+  it('keeps separate legal invoice identities, defaults, lifecycle, and tenant boundaries', async () => {
+    const first = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('Legal entity'),
+        addressLine1: '12 Entity Way',
+        city: 'Springfield',
+        state: 'GA',
+        postalCode: '30000',
+        country: 'US',
+        isDefault: true,
+      }),
+      201,
+    );
+    expect(first.isDefault).toBe(true);
+    expect(first.addressLine1).toBe('12 Entity Way');
+    expect(first.hasLogo).toBe(false);
+
+    expectError(
+      await entityCall('post', '', people.ownerA, {
+        legalName: first.legalName.toLowerCase(),
+        country: 'US',
+      }),
+      409,
+      'DUPLICATE_ENTITY_NAME',
+    );
+
+    const second = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('Second legal entity'),
+        country: 'US',
+        isDefault: true,
+      }),
+      201,
+    );
+    expect(second.isDefault).toBe(true);
+    expect(
+      exact(BusinessEntity, await entityCall('get', `/${first.id}`, people.ownerA)).isDefault,
+    ).toBe(false);
+
+    const category = await mkCategory();
+    const service = await mkService(category.id, { entityId: second.id });
+    expect(service.entityId).toBe(second.id);
+
+    expect((await entityCall('post', `/${second.id}/archive`, people.ownerA)).status).toBe(200);
+    const serviceAfterEntityArchive = exact(
+      CatalogService,
+      await call('patch', `/services/${service.id}`, people.ownerA, {
+        version: service.version,
+        entityId: second.id,
+        shortDescription: 'Existing invoice identity retained',
+      }),
+    );
+    expect(serviceAfterEntityArchive.entityId).toBe(second.id);
+
+    const current = exact(BusinessEntity, await entityCall('get', `/${first.id}`, people.ownerA));
+    const updated = exact(
+      BusinessEntity,
+      await entityCall('patch', `/${first.id}`, people.ownerA, {
+        version: current.version,
+        legalName: `${current.legalName} Updated`,
+      }),
+    );
+    expect(updated.legalName).toBe(`${current.legalName} Updated`);
+    expectError(
+      await entityCall('patch', `/${first.id}`, people.ownerA, {
+        version: '2000-01-01T00:00:00.000Z',
+        city: 'Stale city',
+      }),
+      409,
+      'ENTITY_CHANGED',
+    );
+
+    expect((await entityCall('post', `/${first.id}/archive`, people.ownerA)).status).toBe(200);
+    expect(
+      exact(BusinessEntityList, await entityCall('get', '', people.ownerA)).items.map(
+        (item) => item.id,
+      ),
+    ).not.toContain(first.id);
+    expect(
+      exact(
+        BusinessEntityList,
+        await entityCall('get', '?includeArchived=true', people.ownerA),
+      ).items.map((item) => item.id),
+    ).toContain(first.id);
+    expect((await entityCall('post', `/${first.id}/restore`, people.ownerA)).status).toBe(200);
+    expect(
+      (await auditActions(first.id)).filter((action) => action.startsWith('business_entity.')),
+    ).toEqual([
+      'business_entity.created',
+      'business_entity.updated',
+      'business_entity.archived',
+      'business_entity.restored',
+    ]);
+
+    expectError(
+      await entityCall('get', `/${second.id}`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await entityCall(
+        'patch',
+        `/${second.id}`,
+        people.ownerB,
+        { version: second.version, legalName: 'Foreign change' },
+        ids.firmB,
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    const categoryB = await mkCategory({}, people.ownerB, ids.firmB);
+    expectError(
+      await call(
+        'post',
+        '/services',
+        people.ownerB,
+        {
+          name: name('foreign entity service'),
+          categoryId: categoryB.id,
+          pricingType: 'CUSTOM_QUOTE',
+          entityId: second.id,
+        },
+        ids.firmB,
+      ),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
+  it('allows staff to read entities but forbids every entity write', async () => {
+    const entity = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('staff write guard'),
+        country: 'US',
+      }),
+      201,
+    );
+    exact(BusinessEntity, await entityCall('get', `/${entity.id}`, people.staffA));
+    const writes = [
+      await entityCall('post', '', people.staffA, {
+        legalName: name('staff create denied'),
+        country: 'US',
+      }),
+      await entityCall('patch', `/${entity.id}`, people.staffA, {
+        version: entity.version,
+        legalName: name('staff update denied'),
+      }),
+      await entityCall('post', `/${entity.id}/archive`, people.staffA),
+      await entityCall('post', `/${entity.id}/restore`, people.staffA),
+      await entityCall('post', `/${entity.id}/logo/uploads`, people.staffA, {
+        variant: 'dark',
+        contentType: 'image/png',
+        sizeBytes: 1,
+        sha256: '0'.repeat(64),
+      }),
+      await entityCall('post', `/${entity.id}/logo/uploads/confirm`, people.staffA, {
+        uploadToken: 'not-a-ticket',
+      }),
+      await entityCall('delete', `/${entity.id}/logo`, people.staffA),
+    ];
+    for (const response of writes) expectError(response, 403, 'FORBIDDEN');
+  });
+
+  it('serves an entity logo only through its owning firm slug', async () => {
+    const entity = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('public logo'),
+        country: 'US',
+      }),
+      201,
+    );
+    const key = `tenant/${ids.firmA}/entity/${entity.id}/${randomUUID()}.png`;
+    await asOwner(ids.firmA, (tx) =>
+      tx.businessEntity.update({
+        where: { businessId_id: { businessId: ids.firmA, id: entity.id } },
+        data: { logoKey: key },
+      }),
+    );
+    logoObjects.set(key, new Uint8Array([1, 2, 3]));
+    const own = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${ids.slugA}/entities/${entity.id}/logo`)
+      .set('x-forwarded-for', viewer());
+    expect(own.status).toBe(200);
+    expect(own.headers['content-type']).toContain('image/png');
+
+    const foreign = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${ids.slugB}/entities/${entity.id}/logo`)
+      .set('x-forwarded-for', viewer());
+    expectError(foreign, 404, 'NOT_FOUND');
+  });
+});
+
+describe('package order database contract', () => {
+  it('keeps test orders isolated and enforces tenant, totals, idempotency and invoice invariants', async () => {
+    const category = await mkCategory();
+    const service = await mkService(category.id);
+    const pkg = await mkPackage(category.id, [service.id]);
+    const clientA = await asOwner(ids.firmA, (tx) =>
+      tx.client.create({
+        data: { businessId: ids.firmA, displayName: name('checkout client A') },
+        select: { id: true },
+      }),
+    );
+    const clientB = await asOwner(ids.firmB, (tx) =>
+      tx.client.create({
+        data: { businessId: ids.firmB, displayName: name('checkout client B') },
+        select: { id: true },
+      }),
+    );
+    const paidAt = new Date();
+    const testOrderData = {
+      businessId: ids.firmA,
+      clientId: clientA.id,
+      packageId: pkg.id,
+      addOns: [{ name: 'Extra review', priceCents: 2500 }],
+      subtotalCents: 15_000,
+      discountCents: 15_000,
+      discountReason: 'R9 test 100% discount',
+      taxCents: 0,
+      totalCents: 0,
+      status: 'PAID' as const,
+      isTest: true,
+      idempotencyKey: randomUUID(),
+      paidAt,
+    };
+    const testOrder = await asOwner(ids.firmA, (tx) =>
+      tx.packageOrder.create({ data: testOrderData }),
+    );
+
+    expect(testOrder).toMatchObject({
+      businessId: ids.firmA,
+      clientId: clientA.id,
+      packageId: pkg.id,
+      isTest: true,
+      invoiceId: null,
+      status: 'PAID',
+      totalCents: 0,
+      addOns: [{ name: 'Extra review', priceCents: 2500 }],
+    });
+    expect(
+      await asApp(ids.firmA, (tx) =>
+        tx.packageOrder.findUnique({
+          where: { businessId_id: { businessId: ids.firmA, id: testOrder.id } },
+        }),
+      ),
+    ).toMatchObject({ id: testOrder.id, isTest: true });
+    expect(
+      await asApp(ids.firmB, (tx) => tx.packageOrder.findFirst({ where: { id: testOrder.id } })),
+    ).toBeNull();
+
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: { ...testOrderData, totalCents: 1, idempotencyKey: randomUUID() },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...testOrderData,
+            status: 'AWAITING_PAYMENT',
+            paidAt: null,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...testOrderData,
+            isTest: false,
+            status: 'AWAITING_PAYMENT',
+            paidAt: null,
+            subtotalCents: 15_000,
+            discountCents: 0,
+            totalCents: 15_000,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: { ...testOrderData, paidAt: null, idempotencyKey: randomUUID() },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: { ...testOrderData, idempotencyKey: testOrderData.idempotencyKey },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...testOrderData,
+            clientId: clientB.id,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    const invoice = await asOwner(ids.firmA, (tx) =>
+      tx.invoice.create({
+        data: {
+          businessId: ids.firmA,
+          clientId: clientA.id,
+          number: `R9-${run}-${randomUUID()}`,
+        },
+        select: { id: true },
+      }),
+    );
+    const realOrderData = {
+      businessId: ids.firmA,
+      clientId: clientA.id,
+      packageId: pkg.id,
+      invoiceId: invoice.id,
+      subtotalCents: 15_000,
+      discountCents: 0,
+      taxCents: 0,
+      totalCents: 15_000,
+      status: 'AWAITING_PAYMENT' as const,
+      isTest: false,
+      idempotencyKey: randomUUID(),
+    };
+    await asOwner(ids.firmA, (tx) => tx.packageOrder.create({ data: realOrderData }));
+    const zeroInvoice = await asOwner(ids.firmA, (tx) =>
+      tx.invoice.create({
+        data: {
+          businessId: ids.firmA,
+          clientId: clientA.id,
+          number: `R9-zero-${run}-${randomUUID()}`,
+        },
+        select: { id: true },
+      }),
+    );
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...realOrderData,
+            invoiceId: zeroInvoice.id,
+            subtotalCents: 0,
+            totalCents: 0,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({ data: { ...realOrderData, idempotencyKey: randomUUID() } }),
+      ),
+    ).rejects.toThrow();
   });
 });

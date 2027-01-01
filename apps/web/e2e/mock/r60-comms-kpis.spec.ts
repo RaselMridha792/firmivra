@@ -83,13 +83,11 @@ test('C28: search looks in the message; a whole row opens; menus open and close 
   const list = page.getByTestId('comm-list');
   await list.getByLabel('Search communications').fill('approaching');
   await expect(list.getByTestId('comm-link').first()).toBeVisible();
-  // A click on the row, away from its name, opens it.
-  const row = list.getByRole('row').nth(1);
-  await row
-    .getByRole('cell')
-    .last()
-    .click({ position: { x: 2, y: 2 } })
-    .catch(() => undefined);
-  await row.getByRole('cell').nth(2).click();
-  await expect(page).toHaveURL(/\/communications\/[0-9a-f-]+/);
+  // A click on the row, away from its name, opens it. Out of CI quarantine (Dec 16): the search
+  // applies a moment after typing and redraws the rows, so the click is retried on the row as it
+  // stands, until the message opens.
+  await expect(async () => {
+    await list.getByRole('row').nth(1).getByRole('cell').nth(2).click({ timeout: 5_000 });
+    await expect(page).toHaveURL(/\/communications\/[0-9a-f-]+/, { timeout: 5_000 });
+  }).toPass({ timeout: 60_000 });
 });

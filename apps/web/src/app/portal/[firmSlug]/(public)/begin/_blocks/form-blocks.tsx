@@ -2,7 +2,9 @@
 
 import { Button, Card, Checkbox, Input, Radio } from '@firmivra/ui';
 import { ArrowRight, ChevronDown, Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import type { IntakeStep } from '@firmivra/types';
+import type { FormLook } from './intake-layout';
 
 export const compactInput = 'min-h-11 w-full px-2! py-1! text-sm! sm:min-h-7';
 
@@ -60,8 +62,11 @@ export function SectionPanel({
   return (
     <Card
       data-intake-panel
+      // #1919 review (Dec 17): a bar or a heading says so itself, so the scale's line under a
+      // card's title never depends on parts of class names.
+      data-intake-panel-kind={bar ? 'bar' : plain ? 'heading' : 'card'}
       aria-labelledby={titleId}
-      className={`min-w-0 border-folder-border! p-3! shadow-none! ${aside ? 'grid items-start gap-x-3 lg:grid-cols-2' : ''} ${bar ? 'bg-accent-soft! sm:flex sm:items-center sm:gap-4' : ''} ${tint ? 'bg-accent-soft!' : ''} ${plain ? 'border-0! bg-transparent! px-0!' : ''} ${tone === 'danger' ? 'border-danger! bg-danger-soft!' : tone === 'warm' ? 'border-accent! bg-accent-soft!' : ''} ${className}`}
+      className={`min-w-0 border-folder-border! p-3! ${plain ? 'shadow-none!' : 'shadow-md! transition-shadow focus-within:shadow-lg! sm:p-4!'} ${aside ? 'grid items-start gap-x-3 lg:grid-cols-2' : ''} ${bar ? 'bg-accent-soft! sm:flex sm:items-center sm:gap-4' : ''} ${tint ? 'bg-accent-soft!' : ''} ${plain ? 'border-0! bg-transparent! px-0!' : ''} ${tone === 'danger' ? 'border-danger! bg-danger-soft!' : tone === 'warm' ? 'border-accent! bg-accent-soft!' : ''} ${className}`}
     >
       <header
         className={`flex items-center gap-3 ${size === 'none' ? 'sr-only' : bar ? 'mb-2 sm:mb-0 sm:w-5/12' : 'mb-2'}`}
@@ -77,7 +82,7 @@ export function SectionPanel({
         {number !== undefined && !badge && !numberInTitle && !plain && (
           <span
             aria-hidden="true"
-            className="grid size-11 shrink-0 place-items-center rounded-full bg-navigation font-display text-3xl leading-none text-accent"
+            className="grid size-11 shrink-0 place-items-center rounded-full bg-navigation font-display text-3xl leading-none text-(--color-step-number,var(--color-accent)) lining-nums"
           >
             {number}
           </span>
@@ -330,38 +335,99 @@ export function IntakeStepper({
   /** In a white box, the steps not reached in grey (Tax Planning's mockups). */
   boxed?: boolean | undefined;
 }) {
+  const tipId = useId();
+  // #1919 review (Dec 17): a tip also opens on a tap (touch has no hover), for a step not reached
+  // yet too, and Esc closes the one open (WCAG 1.4.13).
+  const [tapped, setTapped] = useState<number | null>(null);
+  const [closed, setClosed] = useState(false);
+  // Esc closes the tip wherever focus is (a tap on a title leaves it on the page).
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setTapped(null);
+      setClosed(true);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, []);
+  // #74 review (Dec 17): a firm's own form can have up to 10 steps and a review step. Then the
+  // bar is compact: numbers only, the current step's title under its number and each other
+  // step's title in its tip, so the bar never grows wider than the form (at 1165 px it ran under
+  // the Help rail and covered Continue).
+  const compact = steps.length > 6;
   return (
     <ol
       aria-label="Intake progress"
-      className={`mb-3 flex ${boxed ? 'rounded-card border border-folder-border bg-surface px-2 py-3 shadow-sm' : ''}`}
+      onPointerOver={() => setClosed(false)}
+      onFocus={() => setClosed(false)}
+      className={`mt-4 mb-6 flex ${boxed ? 'rounded-card border border-folder-border bg-surface px-2 py-3 shadow-sm' : ''}`}
     >
-      {steps.map(({ id, label, skipped, hint }, index) => (
-        <li
-          key={id}
-          aria-current={current === id ? 'step' : undefined}
-          className="relative flex min-w-0 flex-1 flex-col items-center gap-1 text-center text-sm font-semibold text-firm-primary"
-        >
-          {index < steps.length - 1 && (
-            <span aria-hidden="true" className="absolute top-4 left-1/2 h-px w-full bg-action" />
-          )}
-          <Button
-            variant="ghost"
-            disabled={id > current || skipped}
-            onClick={() => onEdit(id)}
-            aria-label={skipped ? `${label} (not needed)` : `Go to ${label}`}
-            className={`relative min-h-8 w-8 rounded-full! p-0! text-sm! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''}`}
+      {steps.map(({ id, label, skipped, hint }, index) => {
+        // A step's description is a tip on its title (on hover, and while its number has focus),
+        // not a block of text under it: with many steps it ran 6 to 10 lines (PM's call, Dec 16).
+        const showTitle = !compact || current === id;
+        const tip = (hint || !showTitle) && !skipped ? `${tipId}-${String(id)}` : undefined;
+        const canOpen = id <= current && !skipped;
+        // A tip opens toward the middle of the bar, so it never runs off the page.
+        const side = index < steps.length / 2 ? 'left-0' : 'right-0';
+        const toggleTip = () => setTapped((open) => (open === id ? null : id));
+        return (
+          <li
+            key={id}
+            aria-current={current === id ? 'step' : undefined}
+            className="group/step relative flex min-w-0 flex-1 flex-col items-center gap-1 text-center text-xs font-semibold text-firm-primary"
           >
-            <span aria-hidden="true">{index + 1}</span>
-          </Button>
-          <span className={`px-1 ${skipped ? 'font-normal text-muted line-through' : ''}`}>
-            {label}
-          </span>
-          {hint && !skipped && (
-            <span className="hidden px-1 text-sm font-normal sm:block">{hint}</span>
-          )}
-          {skipped && <span className="text-sm text-muted">Not needed</span>}
-        </li>
-      ))}
+            {index < steps.length - 1 && (
+              <span
+                aria-hidden="true"
+                className="absolute top-4.5 left-1/2 h-px w-full bg-action"
+              />
+            )}
+            <Button
+              variant="ghost"
+              // A step not reached yet stays focusable, so its tip can be read by keyboard.
+              // `[&]:` beats the kit's own 44px height, which made the circle an oval in the client
+              // portal; Begin Online's scale still sets both sides.
+              aria-disabled={canOpen ? undefined : true}
+              onClick={() => {
+                if (canOpen) onEdit(id);
+                else if (tip) toggleTip();
+              }}
+              aria-label={skipped ? `${label} (not needed)` : `Go to ${label}`}
+              aria-describedby={tip}
+              className={`relative w-9 rounded-full! [&]:min-h-9 p-0! text-lg! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''} ${canOpen ? '' : 'cursor-default'}`}
+            >
+              <span aria-hidden="true">{index + 1}</span>
+            </Button>
+            <span className="group/title relative max-w-full px-1">
+              {/* The number is the keyboard's way to the step; the title is the mouse's. */}
+              <span
+                data-testid="step-title"
+                onClick={canOpen ? () => onEdit(id) : tip ? toggleTip : undefined}
+                className={`${showTitle ? '' : 'sr-only'} ${canOpen ? 'cursor-pointer transition-colors group-hover/title:text-action' : 'cursor-default'} ${skipped ? 'font-normal text-muted line-through' : ''}`}
+              >
+                {label}
+              </span>
+              {tip && (
+                // Padding, not a margin, joins title and tip, so the mouse can move onto the tip.
+                <span
+                  id={tip}
+                  role="tooltip"
+                  className={`absolute top-full z-30 w-56 max-w-[calc(100vw-2rem)] pt-1 text-left text-sm font-normal text-text ${tapped === id ? 'block' : closed ? 'hidden' : `hidden ${showTitle ? 'group-hover/title:block' : 'group-hover/step:block'} group-focus-within/step:block`} ${side}`}
+                >
+                  <span className="block rounded-xl border border-divider bg-surface p-3 shadow-lg">
+                    {showTitle ? null : (
+                      <span className="block font-semibold text-heading">{label}</span>
+                    )}
+                    {hint}
+                  </span>
+                </span>
+              )}
+            </span>
+            {skipped && <span className="text-xs text-muted">Not needed</span>}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -380,7 +446,7 @@ export function ReviewCard({
   className?: string;
 }) {
   return (
-    <Card className={`min-w-0 border-folder-border! p-3! shadow-none! ${className}`}>
+    <Card className={`min-w-0 border-folder-border! p-3! shadow-md! ${className}`}>
       <header className="mb-2 flex items-center gap-3">
         {icon && <span className="shrink-0 text-accent">{icon}</span>}
         <h3 className="min-w-0 flex-1 font-display text-lg font-bold text-heading">{title}</h3>
@@ -429,4 +495,38 @@ export function ContinueButton({ label = 'Continue' }: { label?: string }) {
       <ArrowRight aria-hidden="true" className="size-4" />
     </Button>
   );
+}
+
+/**
+ * Intake Forms Review 3 SH-03: "Step 2 of 4: Taxes and Income" under the form's name, counting the
+ * steps this person sees (a step the answers leave out is not counted).
+ */
+export function StepLine({
+  number,
+  total,
+  title,
+}: {
+  number: number;
+  total: number;
+  title: string;
+}) {
+  return (
+    <p
+      className="mt-2 font-display text-xl leading-tight font-bold text-heading"
+      data-testid="step-line"
+    >
+      Step {number} of {total}: {title}
+    </p>
+  );
+}
+
+/** The line under a step's name in the stepper: the form's own, else its subtitle (SH-03). */
+export function stepperHint(
+  look: Pick<FormLook, 'stepperHints' | 'stepperHintsFromSubtitles'>,
+  step: Pick<IntakeStep, 'key' | 'subtitle'>,
+  fill: (text: string) => string,
+): string | undefined {
+  const own = look.stepperHints?.[step.key];
+  if (own) return own;
+  return look.stepperHintsFromSubtitles && step.subtitle ? fill(step.subtitle) : undefined;
 }

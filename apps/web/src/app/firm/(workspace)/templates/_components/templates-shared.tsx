@@ -1,4 +1,8 @@
-import type { MessageTemplateKind, MessageTemplateStatus } from '@firmivra/types';
+import {
+  AUTOMATION_TEMPLATE_KINDS,
+  type MessageTemplateKind,
+  type MessageTemplateStatus,
+} from '@firmivra/types';
 import { Badge, tileTones, type TileTone } from '@firmivra/ui';
 import {
   CalendarPlus,
@@ -191,18 +195,8 @@ export const HAS_SUBJECT: MessageTemplateKind[] = [
   'LETTER_NOTICE',
   'ANNOUNCEMENT',
 ];
-export const AUTOMATION_KINDS: MessageTemplateKind[] = [
-  'EMAIL',
-  'SMS',
-  'PORTAL_MESSAGE',
-  'DOCUMENT_REQUEST',
-  'APPOINTMENT',
-  'INVOICE_PAYMENT',
-  'LEAD_FOLLOW_UP',
-  'BOOKKEEPING',
-  'PAYROLL',
-  'TASK',
-];
+/** P03, P04: the kinds Automations may use, shared with the API (packages/types). */
+export const AUTOMATION_KINDS: readonly MessageTemplateKind[] = AUTOMATION_TEMPLATE_KINDS;
 
 export const STATUS_LABEL: Record<MessageTemplateStatus, string> = {
   DRAFT: 'Draft',
@@ -248,6 +242,8 @@ export const TEMPLATE_ERRORS: Record<string, string> = {
   SAVE_CONFLICT: 'Someone saved this template after you opened it. Reload and try again.',
   AUTOMATION_IN_USE: 'An automation uses this template.',
   CATEGORY_NOT_ALLOWED: 'That category does not fit this kind of template.',
+  CATEGORY_IN_USE:
+    'This category still has templates. Move them, or merge it into another category, before archiving it.',
   SUBJECT_REQUIRED: 'Add a subject line before activating this template.',
   NOT_AUTOMATION_ELIGIBLE: 'This kind of template cannot be used in automations.',
   NOT_A_MEMBER: 'That person is not on your team.',
@@ -258,6 +254,8 @@ export const TEMPLATE_ERRORS: Record<string, string> = {
   TEMPLATE_ARCHIVED: 'Restore the template before changing it.',
   FIELD_IN_USE: 'Templates still use this field.',
   TEST_SEND_REFUSED: 'The test could not be sent.',
+  TEST_SEND_FAILED: 'The test could not be sent. Try again later.',
+  TEST_SEND_SMS_NOT_SET_UP: 'Text messages are not set up for this firm yet.',
   FORBIDDEN: 'Your role cannot do this.',
   STRUCTURE_IN_USE: 'Another template already stands for that one. Choose another.',
 };

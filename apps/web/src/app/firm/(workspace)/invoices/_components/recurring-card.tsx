@@ -13,6 +13,7 @@ import {
 } from '@firmivra/types';
 import { Input, Radio, Select, Toggle } from '@firmivra/ui';
 import { ArrowsClockwise } from '@phosphor-icons/react';
+import Link from 'next/link';
 import { card, dayText } from './inv-shared';
 
 /** IP-F05: the Recurring card's fields as typed. */
@@ -65,6 +66,62 @@ export function upcomingDays(d: RecurringDraft, startOn: string, n = 3): string[
   return Array.from({ length: n }, (_, k) => recurringPeriodOn(startOn, body, k + 1));
 }
 
+/** What the read-only card says of the schedule now. */
+function scheduleState(r: InvoiceRecurrence): string {
+  if (r.status === 'PAUSED') return 'Paused: no invoice is made until it resumes.';
+  if (r.status === 'ENDED' || r.status === 'COMPLETED' || !r.nextSendOn)
+    return 'Ended: it makes no more invoices.';
+  return `Next invoice: ${dayText(r.nextSendOn)}.`;
+}
+
+/**
+ * Invoices Review 3 R05: the Recurring card of an invoice whose edit can't change it, read only.
+ * With a schedule, saving here changes this invoice alone and the schedule is managed in Recurring
+ * Invoices; a one-time invoice already scheduled or sent is copied into a new one to repeat it.
+ */
+export function LockedRecurringCard({
+  invoice,
+}: {
+  invoice: { id: string; status: string; recurring: InvoiceRecurrence | null };
+}) {
+  const schedule = invoice.recurring;
+  return (
+    <section className={card} aria-labelledby="inv-recurring" data-testid="invoice-recurring">
+      <h2
+        id="inv-recurring"
+        className="mb-3 flex items-center gap-2 font-display text-xl font-bold text-heading"
+      >
+        <ArrowsClockwise aria-hidden weight="bold" className="size-6 text-action" /> Recurring
+      </h2>
+      <div className="rounded-lg bg-canvas p-3 text-sm" data-testid="recurring-summary">
+        {schedule ? (
+          <>
+            <p className="font-semibold text-heading">
+              {recurrenceLabel(schedule)}, from {dayText(schedule.startOn)}
+            </p>
+            <p className="text-muted">{scheduleState(schedule)}</p>
+          </>
+        ) : (
+          <p className="font-semibold text-heading">One-time invoice</p>
+        )}
+      </div>
+      <p className="mt-3 text-sm text-text" data-testid="recurring-locked">
+        {schedule
+          ? 'This invoice already belongs to a recurring schedule, so what you save here changes this invoice only. The schedule keeps its own lines and dates.'
+          : `Recurring is chosen while an invoice is a draft, and this one is already ${invoice.status === 'SCHEDULED' ? 'scheduled' : 'sent'}. To repeat it, copy it into a new invoice and turn on Recurring there.`}
+      </p>
+      <Link
+        href={
+          schedule ? `/invoices/recurring/${schedule.id}` : `/invoices/new?copyFrom=${invoice.id}`
+        }
+        className="mt-2 inline-block text-sm text-link"
+      >
+        {schedule ? 'Manage the schedule in Recurring Invoices' : 'Copy into a new invoice'}
+      </Link>
+    </section>
+  );
+}
+
 /**
  * Create Invoice's Recurring card: off keeps a one-time invoice; on, the frequency (named, or
  * every N weeks, months or years) and the end rule. The schedule starts when the invoice is sent;
@@ -98,6 +155,11 @@ export function RecurringCard({
         </h2>
         <Toggle label="Repeat this invoice" checked={value.on} onChange={(on) => set({ on })} />
       </div>
+      {errors['recurring'] ? (
+        <p role="alert" className="mb-3 text-sm text-danger">
+          {errors['recurring']}
+        </p>
+      ) : null}
       {!value.on ? (
         <p className="text-sm text-muted">Off: this is a one-time invoice.</p>
       ) : (
@@ -190,7 +252,7 @@ export function RecurringCard({
                 ? 'Enter how often, every 1 to 52, to see the next dates.'
                 : shown.length === 0
                   ? `It ends before the next invoice on ${dayText(next[0])}.`
-                  : `Next: ${shown.map(dayText).join(', ')}`}
+                  : `Next: ${shown.map((d) => dayText(d)).join(', ')}`}
             </p>
           </div>
           <p className="text-xs text-muted">

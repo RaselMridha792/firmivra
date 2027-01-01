@@ -6,6 +6,7 @@ import type {
   AutomationRunDetail,
   AutomationRunPage,
   AutomationRunsSummary,
+  ReportKpi,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { zonedInstant } from '../appointments/calendar.js';
@@ -18,9 +19,10 @@ import { AUTOMATION_FILES, type AutomationFiles } from './automation-files.js';
 import { autoErrors, iso } from './automations.common.js';
 import { type AutoCtx, AutomationsReadService, runInclude } from './automations-read.service.js';
 import type { ExportBody, RerunBody, RunsQuery } from './automations-input.js';
-import { actionOf } from './catalog.js';
-import { AutomationEngine } from './engine.service.js';
-import { matches, viewOf } from './logic.js';
+import { toPdf } from '../reports/report-formats.js';
+import { actionOf, MODULES } from './catalog.js';
+import { AutomationEngine, occurrenceOf } from './engine.service.js';
+import { currentActionType, matches, viewOf } from './logic.js';
 import { loadCandidates } from './matching.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
@@ -28,12 +30,121 @@ type Out<S extends z.ZodType> = z.output<S>;
 const MAX_EXPORT_ROWS = 50_000;
 const BOM = String.fromCharCode(0xfeff);
 const URL_SECONDS = 300;
+/**
+ * Automations Review Two R06: a run where some actions failed (PARTIAL_SUCCESS) is never shown as
+ * successful: it is under Failed, in the Failed count and in a Failed export, with its "Partial"
+ * status on the row. Successful is only a run where everything that ran succeeded.
+ */
 const TABS: Record<string, Prisma.AutomationRunWhereInput> = {
   all: {},
-  success: { status: { in: ['SUCCESS', 'PARTIAL_SUCCESS'] } },
-  failed: { status: 'FAILED' },
+  success: { status: 'SUCCESS' },
+  failed: { status: { in: ['FAILED', 'PARTIAL_SUCCESS'] } },
   skipped: { status: 'SKIPPED' },
   pending: { status: { in: ['PENDING', 'RUNNING'] } },
+};
+
+/** R07: "The client (trigger)", "Task created": a record kind in words, never a code. */
+const KIND_WORDS: Record<string, string> = {
+  client: 'Client',
+  lead: 'Lead',
+  task: 'Task',
+  note: 'Note',
+  invoice: 'Invoice',
+  intake: 'Intake form',
+  document: 'Document',
+  document_request: 'Document request',
+  tax_return: 'Tax return',
+  tax_plan: 'Tax plan',
+  appointment: 'Appointment',
+  deadline: 'Deadline',
+  membership: 'Team member',
+  communication: 'Communication',
+};
+
+/** Automations Review 3 R25: a run's status as the logs page shows it. */
+const STATUS_WORDS: Record<string, string> = {
+  SUCCESS: 'Success',
+  PARTIAL_SUCCESS: 'Partial',
+  FAILED: 'Failed',
+  SKIPPED: 'Skipped',
+  PENDING: 'Pending',
+  RUNNING: 'Running',
+};
+
+/** R25: the columns of a log export, in CSV and PDF alike. */
+const EXPORT_COLUMNS = [
+  { key: 'rule', label: 'Rule', type: 'TEXT' },
+  { key: 'version', label: 'Version', type: 'NUMBER' },
+  { key: 'status', label: 'Status', type: 'TEXT' },
+  { key: 'module', label: 'Module', type: 'TEXT' },
+  { key: 'record', label: 'Record', type: 'TEXT' },
+  { key: 'client', label: 'Client', type: 'TEXT' },
+  { key: 'actions', label: 'Actions', type: 'NUMBER' },
+  { key: 'succeeded', label: 'Succeeded', type: 'NUMBER' },
+  { key: 'failed', label: 'Failed', type: 'NUMBER' },
+  { key: 'error', label: 'Error', type: 'TEXT' },
+  { key: 'started', label: 'Started', type: 'TEXT' },
+  { key: 'created', label: 'Created', type: 'TEXT' },
+  { key: 'run', label: 'Run ID', type: 'TEXT' },
+] as const;
+type ExportKey = (typeof EXPORT_COLUMNS)[number]['key'];
+const PDF_COLUMNS = EXPORT_COLUMNS.filter((c) =>
+  (['rule', 'status', 'client', 'error', 'started'] as string[]).includes(c.key),
+);
+
+/** "2026-12-16 09:05" in the firm's zone. */
+function localTime(d: Date, timeZone: string): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(d)
+      .map((x) => [x.type, x.value]),
+  ) as Record<string, string>;
+  return `${p['year']}-${p['month']}-${p['day']} ${p['hour']}:${p['minute']}`;
+}
+const ymd = (d: Date, timeZone: string) => localTime(d, timeZone).slice(0, 10);
+
+const TAB_WORDS: Record<string, string> = {
+  all: 'All runs',
+  success: 'Successful runs',
+  failed: 'Failed and Partial runs',
+  skipped: 'Skipped runs',
+  pending: 'Pending runs',
+};
+
+/** R25: the filters an export was made with, in words, for the PDF's heading. */
+function filterWords(f: Omit<Out<typeof RunsQuery>, 'page' | 'pageSize'>): string {
+  return [
+    TAB_WORDS[f.tab] ?? f.tab,
+    f.module ? `module ${MODULES[f.module]?.label ?? f.module}` : '',
+    f.search ? `search "${f.search}"` : '',
+    f.ruleId ? 'one rule' : '',
+    f.clientId ? 'one client' : '',
+    f.dryRun ? 'test runs' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
+const kpi = (key: string, label: string, value: number): ReportKpi => ({
+  key,
+  label,
+  type: 'NUMBER',
+  value,
+  previous: null,
+  deltaPercent: null,
+  definition: null,
+});
+const recordLabel = (kind: string, trigger: boolean) => {
+  const word = KIND_WORDS[kind] ?? kind.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase());
+  return trigger ? `${word} (what started the run)` : `${word} (from an action)`;
 };
 
 const REMEDIATION: Record<string, string> = {
@@ -68,6 +179,13 @@ export class RunsService {
     );
   }
 
+  private assignedClientScope(ctx: AutoCtx): Prisma.AutomationRunWhereInput {
+    // The run history is view-only for Manager and Tax Preparer, who may read the whole firm.
+    // Keep the legacy assigned-client boundary only for an actual Staff membership.
+    if (ctx.tenant.kind !== 'staff' || ctx.tenant.role !== 'STAFF') return {};
+    return { OR: [{ clientId: null }, { client: { assignedUserId: ctx.actor.userId } }] };
+  }
+
   private where(
     ctx: AutoCtx,
     q: Omit<Out<typeof RunsQuery>, 'page' | 'pageSize'>,
@@ -81,10 +199,7 @@ export class RunsService {
       ...(q.ruleId ? { ruleId: q.ruleId } : {}),
       ...(q.module ? { sourceModule: q.module } : {}),
       ...(q.clientId ? { clientId: q.clientId } : {}),
-      // The legacy Staff role sees the runs of its own clients and those with none.
-      ...(ctx.actor.role === 'STAFF'
-        ? { OR: [{ clientId: null }, { client: { assignedUserId: ctx.actor.userId } }] }
-        : {}),
+      ...this.assignedClientScope(ctx),
       ...(q.from || q.to
         ? {
             createdAt: {
@@ -151,8 +266,8 @@ export class RunsService {
         grouped.filter((g) => s.includes(g.status)).reduce((t, g) => t + g._count._all, 0);
       return {
         total: grouped.reduce((t, g) => t + g._count._all, 0),
-        success: n('SUCCESS', 'PARTIAL_SUCCESS'),
-        failed: n('FAILED'),
+        success: n('SUCCESS'),
+        failed: n('FAILED', 'PARTIAL_SUCCESS'),
         skipped: n('SKIPPED'),
         pending: n('PENDING', 'RUNNING'),
       };
@@ -164,9 +279,7 @@ export class RunsService {
       where: {
         businessId: ctx.businessId,
         id,
-        ...(ctx.actor.role === 'STAFF'
-          ? { OR: [{ clientId: null }, { client: { assignedUserId: ctx.actor.userId } }] }
-          : {}),
+        ...this.assignedClientScope(ctx),
       },
       include: {
         ...runInclude,
@@ -208,8 +321,8 @@ export class RunsService {
       actions: run.executions.map((e) => ({
         actionKey: e.actionKey,
         position: e.position,
-        type: e.actionType,
-        label: actionOf(e.actionType)?.label ?? e.actionType,
+        type: currentActionType(e.actionType),
+        label: actionOf(currentActionType(e.actionType))?.label ?? e.actionType,
         status: e.status,
         attempts: e.attempts,
         retryable: e.retryable,
@@ -222,16 +335,17 @@ export class RunsService {
       })),
       ruleSnapshot: view,
       ruleChanged: run.rule.currentVersionId !== run.ruleVersionId,
+      // Automations Review Two R07: each with a readable label; the page links the ones it can.
       related: [
         ...(run.recordKind && run.recordId
-          ? [{ kind: run.recordKind, id: run.recordId, label: run.recordKind }]
+          ? [{ kind: run.recordKind, id: run.recordId, label: recordLabel(run.recordKind, true) }]
           : []),
         ...run.executions
           .filter((e) => e.resultKind && e.resultId)
           .map((e) => ({
             kind: e.resultKind as string,
             id: e.resultId as string,
-            label: e.resultKind as string,
+            label: recordLabel(e.resultKind as string, false),
           })),
       ],
       rerun: {
@@ -272,6 +386,8 @@ export class RunsService {
       if (body.force && !ctx.perms.manage) throw autoErrors.forbidden();
       const run = await this.load(ctx, id);
       if (run.dryRun) throw autoErrors.rerunNotAllowed('A test run cannot be run again');
+      // #81 (Dec 29): the firm's pause holds a run by hand too.
+      if (ctx.settings.pausedAt) throw autoErrors.firmPaused();
       const failed = run.executions.filter((e) => e.status === 'FAILED' && e.retryable);
       const keys = body.actionKeys ?? failed.map((e) => e.actionKey);
       if (keys.some((k) => !failed.some((e) => e.actionKey === k)) || keys.length === 0)
@@ -295,6 +411,8 @@ export class RunsService {
             timezone: ctx.timezone,
             since: new Date(0),
             recordId: run.recordId,
+            // R32: the event this run is for, not a later one of the same record.
+            occurrence: occurrenceOf(run.sourceEventKey),
             limit: 1,
           },
         );
@@ -369,67 +487,96 @@ export class RunsService {
         include: runInclude,
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
-      const cell = (v: string | number | null) => {
-        if (v === null) return '""';
-        let s = String(v);
-        if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-        return `"${s.replace(/"/g, '""')}"`;
-      };
-      const header = [
-        'Run',
-        'Rule',
-        'Version',
-        'Status',
-        'Module',
-        'Record kind',
-        'Record',
-        'Client',
-        'Actions',
-        'Succeeded',
-        'Failed',
-        'Started',
-        'Created',
-      ];
-      const lines = rows.map((r) =>
-        [
-          r.id,
-          r.rule.id,
-          r.ruleVersion.version,
-          r.status,
-          r.sourceModule,
-          r.recordKind,
-          r.recordId,
-          r.clientId,
-          r.executions.length,
-          r.executions.filter((e) => e.status === 'SUCCESS').length,
-          r.executions.filter((e) => e.status === 'FAILED').length,
-          iso(r.startedAt),
-          r.createdAt.toISOString(),
-        ]
-          .map((v) => cell(v as string | number | null))
-          .join(','),
-      );
-      const csv = Buffer.from(
-        `${BOM}${[header.map((h) => cell(h)).join(','), ...lines].join('\r\n')}\r\n`,
-        'utf8',
-      );
-      const key = `tenant/${businessId}/automations/exports/${randomUUID()}.csv`;
-      const fileName = `automation-logs-${ctx.today}.csv`;
+      // Automations Review 3 R25: names and words, never ids or codes (the run's id stays last,
+      // to find it again), with times in the firm's zone; the same rows in CSV and in PDF.
+      const when = (d: Date | null) => (d ? localTime(d, ctx.timezone) : '');
+      const table = rows.map((r): Record<ExportKey, string | number> => ({
+        rule: r.rule.name,
+        version: r.ruleVersion.version,
+        status: STATUS_WORDS[r.status] ?? r.status,
+        module: MODULES[r.sourceModule]?.label ?? r.sourceModule,
+        record: r.recordKind ? (KIND_WORDS[r.recordKind] ?? r.recordKind) : '',
+        client: r.client?.displayName ?? '',
+        actions: r.executions.length,
+        succeeded: r.executions.filter((e) => e.status === 'SUCCESS').length,
+        failed: r.executions.filter((e) => e.status === 'FAILED').length,
+        error: r.status === 'FAILED' || r.status === 'PARTIAL_SUCCESS' ? (r.message ?? '') : '',
+        started: when(r.startedAt),
+        created: when(r.createdAt),
+        run: r.id,
+      }));
+      const pdf = body.format === 'PDF';
+      const ext = pdf ? 'pdf' : 'csv';
+      let file: Buffer;
+      if (pdf) {
+        const counts = (...st: string[]) => rows.filter((r) => st.includes(r.status)).length;
+        const oldest = rows[rows.length - 1];
+        file = await toPdf(
+          {
+            // A page holds fewer columns than a spreadsheet: the ones a reader scans for.
+            columns: PDF_COLUMNS.map((c) => ({ ...c, locked: false, sortable: false })),
+            all: table.map((cells) => ({
+              cells: {
+                ...cells,
+                status: `${cells.status} (${cells.succeeded} of ${cells.actions} actions)`,
+              },
+              links: [],
+            })),
+            totals: null,
+          },
+          {
+            title: 'Automation Logs',
+            range: {
+              label: filterWords(body.filter),
+              from: body.filter.from ?? (oldest ? ymd(oldest.createdAt, ctx.timezone) : ctx.today),
+              to: body.filter.to ?? ctx.today,
+              timezone: ctx.timezone,
+            },
+            kpis: [
+              kpi('runs', 'Runs', rows.length),
+              kpi('success', 'Success', counts('SUCCESS')),
+              kpi('partial', 'Partial', counts('PARTIAL_SUCCESS')),
+              kpi('failed', 'Failed', counts('FAILED')),
+            ],
+            generatedAt: new Date(),
+          },
+        );
+      } else {
+        const cell = (v: string | number) => {
+          let t = String(v);
+          if (typeof v === 'string' && /^[=+\-@\t\r]/.test(t)) t = `'${t}`;
+          return `"${t.replace(/"/g, '""')}"`;
+        };
+        file = Buffer.from(
+          `${BOM}${[
+            EXPORT_COLUMNS.map((c) => cell(c.label)).join(','),
+            ...table.map((row) => EXPORT_COLUMNS.map((c) => cell(row[c.key])).join(',')),
+          ].join('\r\n')}\r\n`,
+          'utf8',
+        );
+      }
+      const key = `tenant/${businessId}/automations/exports/${randomUUID()}.${ext}`;
       await this.audit.logIn(
         ctx.tx,
         'automation_logs.exported',
         { type: 'automation_logs' },
-        { rows: rows.length, tab: body.filter.tab },
+        { rows: rows.length, tab: body.filter.tab, format: pdf ? 'PDF' : 'CSV' },
       );
-      return { key, fileName, csv, rowCount: rows.length };
+      return {
+        key,
+        fileName: `automation-logs-${ctx.today}.${ext}`,
+        file,
+        contentType: pdf ? 'application/pdf' : 'text/csv',
+        rowCount: rows.length,
+      };
     });
     let url: string;
     try {
-      await this.files.put(made.key, made.csv, 'text/csv');
+      await this.files.put(made.key, made.file, made.contentType);
       url = await this.files.presignDownload({
         key: made.key,
         fileName: made.fileName,
-        contentType: 'text/csv',
+        contentType: made.contentType,
       });
     } catch {
       throw new ServiceUnavailableException({

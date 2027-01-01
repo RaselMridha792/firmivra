@@ -1,6 +1,8 @@
+import { isLiveDocument } from '../../storage/document-records.js';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma, TxClient } from '@firmivra/db';
 import {
+  type BusinessEntityInvoiceIdentity,
   type FirmInvoicePayment,
   type Invoice,
   type InvoiceRecurrence,
@@ -12,6 +14,7 @@ import {
   MY_INVOICE_SECTIONS,
   type MyInvoice,
   type MyInvoiceDetail,
+  type MyInvoicePayment,
   type PaymentMethodKey,
   myInvoiceStatus,
 } from '@firmivra/types';
@@ -35,6 +38,30 @@ export async function firmToday(tx: TxClient, businessId: string, at = new Date(
 }
 export const dateIn = (timeZone: string, at: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone }).format(at);
+
+/**
+ * Invoices Review 3 R16: Invoice Defaults' Default memo (Settings > Payments), which a new invoice
+ * starts with as its Notes to Client, so it is printed on it; null when the firm has none, or when
+ * the invoice's template has its own memo, which is printed instead.
+ */
+export async function defaultMemo(
+  tx: TxClient,
+  businessId: string,
+  templateId?: string | null,
+): Promise<string | null> {
+  if (templateId) {
+    const template = await tx.invoiceTemplate.findFirst({
+      where: { businessId, id: templateId },
+      select: { memo: true },
+    });
+    if (template?.memo?.trim()) return null;
+  }
+  const settings = await tx.paymentSettings.findUnique({
+    where: { businessId },
+    select: { defaultMemo: true },
+  });
+  return settings?.defaultMemo?.trim() ? settings.defaultMemo : null;
+}
 
 /** The firm's Stripe account takes charges (its own row; RLS: this firm only). */
 export async function stripeReady(tx: TxClient, businessId: string): Promise<boolean> {
@@ -62,6 +89,44 @@ export async function cardsAccepted(tx: TxClient, businessId: string): Promise<b
   return settings?.acceptCard ?? true;
 }
 
+/** Q23 (IP-041): Stripe's smallest bank (ACH) payment, in cents. */
+export const ACH_MIN_CENTS = 50;
+
+/**
+ * Q23 (IP-041): the firm takes bank payments (ACH) now: Settings > Payments has them on and
+ * Stripe's ACH Direct Debit capability is active on its account. Never offered otherwise.
+ */
+export async function achAccepted(
+  tx: TxClient,
+  businessId: string,
+  achPaymentsActive: boolean,
+): Promise<boolean> {
+  if (!achPaymentsActive) return false;
+  const settings = await tx.paymentSettings.findUnique({
+    where: { businessId },
+    select: { acceptAch: true },
+  });
+  return settings?.acceptAch ?? false;
+}
+
+/** Q22 (I-N05): Settings > Payments' Tipping switch, now (off for a firm that never chose). */
+export async function tippingOn(tx: TxClient, businessId: string): Promise<boolean> {
+  const settings = await tx.paymentSettings.findUnique({
+    where: { businessId },
+    select: { tippingEnabled: true },
+  });
+  return settings?.tippingEnabled ?? false;
+}
+
+/** Q22: Pay Now offers a tip only while the invoice allows one and Tipping is on now. */
+export async function tipOffered(
+  tx: TxClient,
+  businessId: string,
+  allowTip: boolean,
+): Promise<boolean> {
+  return allowTip && tippingOn(tx, businessId);
+}
+
 /** IP-F12: a payment's latest receipt to the client (RECEIPT_SENT invoice events). */
 const lastReceipt = {
   where: { type: 'RECEIPT_SENT' },
@@ -73,10 +138,14 @@ const lastReceipt = {
 const paymentSelect = {
   id: true,
   amountCents: true,
+  // Q22: the tip charged with it, apart from what pays the invoice.
+  tipCents: true,
   currency: true,
   status: true,
   // I-N10: card or bank (ACH), for the list's Payment Method filter.
   methodType: true,
+  // Q23: its last 4 digits, for the firm.
+  last4: true,
   failureCode: true,
   paidAt: true,
   refundReservedCents: true,
@@ -84,6 +153,8 @@ const paymentSelect = {
   // Only a completed checkout means Stripe is still settling it (a bank debit); a declined card's
   // payment_intent.payment_failed never blocks Pay Now.
   _count: { select: { events: { where: { type: 'checkout.session.completed' } } } },
+  // Q23 (IP-041): the client disputed it with their bank (the firm's "Disputed").
+  events: { where: { type: 'charge.dispute.created' }, select: { id: true }, take: 1 },
   refunds: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: {
@@ -133,17 +204,20 @@ const recurringSelect = {
   status: true,
   autoSend: true,
   autopay: true,
+  discountReason: true,
 } satisfies Prisma.RecurringInvoiceSelect;
 type RecurringRow = Prisma.RecurringInvoiceGetPayload<{ select: typeof recurringSelect }>;
 
 export const invoiceSelect = {
   id: true,
+  entityId: true,
   clientId: true,
   number: true,
   status: true,
   currency: true,
   subtotalCents: true,
   discountCents: true,
+  discountReason: true,
   totalCents: true,
   scheduledFor: true,
   dueOn: true,
@@ -168,7 +242,8 @@ export const invoiceSelect = {
   taxCents: true,
   taxRate: { select: { name: true } },
   assignedTo: { select: { userId: true, user: { select: { name: true } } } },
-  template: { select: { id: true, name: true } },
+  // R04: the template's memo, footer and logo switch print on every client-facing copy.
+  template: { select: { id: true, name: true, memo: true, footer: true, showLogo: true } },
   attachments: {
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: {
@@ -182,6 +257,7 @@ export const invoiceSelect = {
           scanStatus: true,
           trashedAt: true,
           archivedAt: true,
+          supersededAt: true,
         },
       },
     },
@@ -190,6 +266,20 @@ export const invoiceSelect = {
   updatedAt: true,
   client: { select: { id: true, displayName: true } },
   engagement: { select: { id: true, title: true } },
+  businessEntity: {
+    select: {
+      id: true,
+      legalName: true,
+      addressLine1: true,
+      addressLine2: true,
+      city: true,
+      state: true,
+      postalCode: true,
+      country: true,
+      logoKey: true,
+      logoLightKey: true,
+    },
+  },
   createdBy: { select: { userId: true, user: { select: { name: true } } } },
   lines: {
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
@@ -200,6 +290,9 @@ export const invoiceSelect = {
       unitAmountCents: true,
       amountCents: true,
       taxable: true,
+      // R03: the package or plan the line bills, and the name it had then.
+      packageId: true,
+      itemName: true,
     },
   },
   payments: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: paymentSelect },
@@ -300,8 +393,8 @@ const shownAttachments = (row: InvoiceRow) =>
       (d) =>
         d.direction !== 'INTERNAL' &&
         d.scanStatus === 'CLEAN' &&
-        d.trashedAt === null &&
-        d.archivedAt === null,
+        // CP-PT-03: LIVE_DOCUMENT (an older, replaced version neither).
+        isLiveDocument(d),
     )
     .map((d) => ({
       documentId: d.id,
@@ -314,6 +407,7 @@ export function toPayment(p: PaymentRow): InvoicePayment {
   return {
     id: p.id,
     amountCents: p.amountCents,
+    tipCents: p.tipCents,
     currency: p.currency,
     status: p.status,
     refundedCents: confirmedRefunds(p),
@@ -322,10 +416,20 @@ export function toPayment(p: PaymentRow): InvoicePayment {
   };
 }
 
+/** R10: the client's payment, with how they paid (card or bank), never the last 4 digits. */
+function toMyPayment(p: PaymentRow): MyInvoicePayment {
+  const method =
+    p.methodType === 'card' ? 'CARD' : p.methodType === 'us_bank_account' ? 'ACH' : null;
+  return { ...toPayment(p), method };
+}
+
 function toFirmPayment(p: PaymentRow): FirmInvoicePayment {
   return {
     ...toPayment(p),
     failureCode: p.status === 'FAILED' ? p.failureCode : null,
+    methodType: p.methodType,
+    last4: p.last4,
+    disputed: p.events.length > 0,
     refunds: p.refunds.map((r) => ({
       id: r.id,
       amountCents: r.amountCents,
@@ -334,7 +438,9 @@ function toFirmPayment(p: PaymentRow): FirmInvoicePayment {
       refundedAt: iso(r.refundedAt),
       createdAt: r.createdAt.toISOString(),
     })),
-    refundableCents: p.status === 'SUCCEEDED' ? p.amountCents - p.refundReservedCents : 0,
+    // Q22: the tip is refundable with the payment (the database caps refunds at amount + tip).
+    refundableCents:
+      p.status === 'SUCCEEDED' ? p.amountCents + p.tipCents - p.refundReservedCents : 0,
     receiptSentAt: iso(p.invoiceEvents[0]?.createdAt ?? null),
   };
 }
@@ -344,6 +450,7 @@ export const amountDetail = (row: InvoiceRow) => ({
   lines: row.lines.map(lineOf),
   subtotalCents: row.subtotalCents,
   discountCents: row.discountCents,
+  discountReason: row.discountReason,
   tax:
     row.taxRateId === null
       ? null
@@ -407,10 +514,20 @@ function methodsOf(row: InvoiceRow): PaymentMethodKey[] {
   return [...out];
 }
 
-export function toInvoice(row: InvoiceRow, today: string, sentAt: string | null = null): Invoice {
+export function toInvoice(
+  row: InvoiceRow,
+  today: string,
+  sentAt: string | null = null,
+): Omit<Invoice, 'issuer'> {
   return {
     ...toListItem(row, today, sentAt),
     ...amountDetail(row),
+    // R03: the package or plan each line bills, for the firm only (the client's copy and the PDF
+    // print the line as written).
+    lines: row.lines.map((l) => ({
+      ...lineOf(l),
+      package: l.packageId ? { id: l.packageId, name: l.itemName ?? l.description } : null,
+    })),
     payments: shownPayments(row).map(toFirmPayment),
     offlinePayments: row.offlinePayments.map(toOffline),
     cancelReason: row.cancelReason,
@@ -422,7 +539,9 @@ export function toInvoice(row: InvoiceRow, today: string, sentAt: string | null 
     internalNote: row.internalNote,
     recurring: toRecurrence(row.recurring),
     assignedTo: row.assignedTo ? ref(row.assignedTo) : null,
-    template: row.template,
+    template: row.template ? { id: row.template.id, name: row.template.name } : null,
+    memo: row.template?.memo ?? null,
+    footer: row.template?.footer ?? null,
     taxRateId: row.taxRateId,
     emailClient: row.emailClient,
     allowTip: row.allowTip,
@@ -456,12 +575,19 @@ export function toMyInvoice(
   today: string,
   timeZone: string,
   paymentsOn: boolean,
+  /** Q22: Settings > Payments' Tipping is on now. */
+  tipsOn: boolean,
 ): MyInvoice | null {
   const state = stateOf(row);
   const status = myInvoiceStatus(state, today);
   if (status === null) return null;
   const { balanceDueCents } = money(row);
   const isProcessing = processing(row);
+  // Invoices Review 3 R01: the firm's due rule, so staff and the portal never disagree.
+  const dueState = invoiceDueState(
+    { status: row.status, dueOn: state.dueOn, balanceDueCents },
+    today,
+  );
   const issuedOn = row.issuedAt ? dateIn(timeZone, row.issuedAt) : state.scheduledFor;
   return {
     id: row.id,
@@ -475,22 +601,31 @@ export function toMyInvoice(
     balanceDueCents,
     issuedOn: issuedOn ?? dateIn(timeZone, row.createdAt),
     dueOn: state.dueOn,
-    overdue: isInvoiceOverdue(state, today),
+    overdue: dueState === 'OVERDUE',
+    dueState,
     paidAt: iso(row.paidAt),
     canceledAt: iso(row.canceledAt),
     paymentProcessing: isProcessing,
     canPay: row.status === 'OPEN' && balanceDueCents > 0 && !isProcessing && paymentsOn,
+    tipOffered: row.allowTip && tipsOn,
   };
 }
 
-export function toMyInvoiceDetail(row: InvoiceRow, mine: MyInvoice): MyInvoiceDetail {
+export function toMyInvoiceDetail(
+  row: InvoiceRow,
+  mine: MyInvoice,
+  issuer: BusinessEntityInvoiceIdentity,
+): MyInvoiceDetail {
   return {
     ...mine,
     ...amountDetail(row),
+    issuer,
     // The client's: the terms and the note to them. Never `internalNote`.
     paymentTerms: termOf(row.paymentTerms),
     notesToClient: row.notesToClient,
-    payments: shownPayments(row).map(toPayment),
+    memo: row.template?.memo ?? null,
+    footer: row.template?.footer ?? null,
+    payments: shownPayments(row).map(toMyPayment),
     // Live ones only, and only their method, amount and day.
     offlinePayments: live(row).map((o) => ({
       id: o.id,
@@ -517,7 +652,8 @@ export async function dispatchTimes(
     where: {
       businessId,
       channel: 'EMAIL',
-      status: 'SENT',
+      // Clients Review 3 R01: a sent email later becomes DELIVERED or BOUNCED; it was dispatched.
+      status: { in: ['SENT', 'DELIVERED', 'BOUNCED'] },
       sentAt: { not: null },
       notification: { type: 'invoice.sent', entityType: 'invoice', entityId: { in: invoiceIds } },
     },
@@ -539,5 +675,65 @@ export async function invoiceOf(
   today: string,
 ): Promise<Invoice> {
   const sentAt = (await dispatchTimes(tx, businessId, [row.id])).get(row.id) ?? null;
-  return toInvoice(row, today, sentAt);
+  return { ...toInvoice(row, today, sentAt), issuer: await invoiceIssuer(tx, businessId, row) };
+}
+
+/** Resolves the current legal identity for this invoice; payment settings are never entity-scoped. */
+export async function invoiceIssuer(
+  tx: TxClient,
+  businessId: string,
+  row: InvoiceRow,
+): Promise<BusinessEntityInvoiceIdentity> {
+  const [business, settings] = await Promise.all([
+    tx.business.findUniqueOrThrow({
+      where: { id: businessId },
+      select: { name: true, legalName: true, slug: true },
+    }),
+    row.businessEntity
+      ? Promise.resolve(null)
+      : tx.businessSettings.findUnique({
+          where: { businessId },
+          select: {
+            addressLine1: true,
+            addressLine2: true,
+            city: true,
+            state: true,
+            postalCode: true,
+            country: true,
+            logoKey: true,
+            logoLightKey: true,
+          },
+        }),
+  ]);
+  const entity = row.businessEntity;
+  // R04: a template set to "No logo" prints the issuer's name alone, on every copy.
+  const withLogo = row.template?.showLogo !== false;
+  if (entity) {
+    const hasLogo = withLogo && Boolean(entity.logoLightKey || entity.logoKey);
+    return {
+      legalName: entity.legalName,
+      addressLine1: entity.addressLine1,
+      addressLine2: entity.addressLine2,
+      city: entity.city,
+      state: entity.state,
+      postalCode: entity.postalCode,
+      country: entity.country,
+      logoUrl: hasLogo
+        ? `/api/v1/portal/${business.slug}/entities/${entity.id}/logo?variant=${entity.logoLightKey ? 'light' : 'dark'}`
+        : null,
+    };
+  }
+  return {
+    legalName: business.legalName ?? business.name,
+    addressLine1: settings?.addressLine1 ?? null,
+    addressLine2: settings?.addressLine2 ?? null,
+    city: settings?.city ?? null,
+    state: settings?.state ?? null,
+    postalCode: settings?.postalCode ?? null,
+    country: settings?.country ?? 'US',
+    logoUrl:
+      withLogo && (settings?.logoLightKey || settings?.logoKey)
+        ? `/api/v1/portal/${business.slug}/logo?variant=${settings.logoLightKey ? 'light' : 'dark'}`
+        : null,
+  };
 }

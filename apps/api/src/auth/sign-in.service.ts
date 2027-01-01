@@ -1,15 +1,16 @@
-import { createHmac, randomUUID } from 'node:crypto';
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { type Database, Prisma } from '@firmivra/db';
 import type { IdentityPool, MfaSetupResponse, SignInResult } from '@firmivra/types';
-import { type AuditEntity, AuditService } from '../audit/audit.service.js';
+import { type AuditAt, type AuditEntity, AuditService } from '../audit/audit.service.js';
 import { type AuthContext, requestContext } from '../common/request-context.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
-import { StaffSessions } from './staff-sessions.js';
-import { accountLocked, httpError, runFlow } from './auth-errors.js';
+import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { sessionKey, StaffSessions } from './staff-sessions.js';
+import { accountLocked, httpError, portalTurnedOff, runFlow } from './auth-errors.js';
 import { ChallengeSessions } from './challenge-session.js';
 import {
   AuthFlowError,
@@ -18,9 +19,13 @@ import {
   type IdentityProvider,
 } from './identity/identity-provider.js';
 import { networkOf } from '../common/network.js';
-import { portalClient } from './portal-clients.js';
+import { portalClient, turnedOffPortalLogin } from './portal-clients.js';
 import { deriveKey, poolSecrets } from './sealed.js';
 import type { SessionTokens, SignInPlace } from './site.js';
+import { TokenService } from './token.service.js';
+
+/** Values written to audit_logs.auth_method must use lowercase snake case. */
+type SignInAuditMethod = 'password' | 'password_mfa' | 'password_mfa_setup';
 
 /** Failed resets are audited; the per-email limit counts those rows (shared by every API task). */
 const RESET_FAILED = 'auth.password_reset_failed';
@@ -235,6 +240,8 @@ export class SignInService {
     @Inject(ENV) env: Env,
     private readonly notifier: Notifier,
     private readonly staffSessions: StaffSessions,
+    private readonly tokens: TokenService,
+    @Optional() @Inject(NOTIFY_SERVICE) private readonly notify?: NotifyService,
   ) {
     for (const [pool, secret] of Object.entries(poolSecrets(env))) {
       if (secret) {
@@ -270,10 +277,15 @@ export class SignInService {
       emailKey,
     );
     const user = await this.findUser(place, email);
+    // R15: a turned-off portal login is told so, but only once its password is right.
+    const turnedOff =
+      !user && place.businessId
+        ? await turnedOffPortalLogin(this.db, place.businessId, email)
+        : undefined;
     let step: AuthStep;
     try {
-      step = await this.identity.signIn(place.pool, user?.cognitoSub, password);
-      if (!user) throw new AuthFlowError('INVALID_CREDENTIALS');
+      step = await this.identity.signIn(place.pool, user?.cognitoSub ?? turnedOff, password);
+      if (!user && !turnedOff) throw new AuthFlowError('INVALID_CREDENTIALS');
       await this.passed(place, SIGN_IN, { emailKey, reservationId });
     } catch (e) {
       if (!(e instanceof AuthFlowError)) {
@@ -285,6 +297,7 @@ export class SignInService {
       }
       throw httpError(e.code);
     }
+    if (!user) throw portalTurnedOff();
     return this.next(step, user.id, place, emailKey);
   }
 
@@ -362,7 +375,13 @@ export class SignInService {
       if (!(e instanceof AuthFlowError)) throw e;
       throw httpError(e.code);
     }
-    await this.succeeded(place, c.userId);
+    await this.succeeded(
+      place,
+      c.userId,
+      tokens,
+      c.step === 'MFA' ? 'password_mfa' : 'password_mfa_setup',
+    );
+    if (c.step !== 'MFA') await this.mfaEnrolled(place, c.userId);
     return { kind: 'signed-in', userId: c.userId, username: c.username, tokens };
   }
 
@@ -442,6 +461,53 @@ export class SignInService {
     }
     // Only a reset that worked gets here, so the bell item reveals nothing about other emails.
     if (user) await this.passwordChanged(place, user.id);
+  }
+
+  /**
+   * SM33 (Staff Management Review 2, decision 10a): a member set up two-factor sign-in again (after
+   * a reset): a bell item in every firm they are an ACTIVE member of, and one email (Firmivra's own
+   * notice). Not their first set-up, when they activate their account: they have no session in
+   * any firm yet and just did it themselves. Staff only. Never fails the sign-in.
+   */
+  private async mfaEnrolled(place: SignInPlace, userId: string): Promise<void> {
+    if (place.pool !== 'STAFF') return;
+    try {
+      const own = this.db.forUser(userId);
+      const [firms, user] = await Promise.all([
+        own.membership.findMany({
+          where: { status: 'ACTIVE' },
+          select: { id: true, businessId: true },
+        }),
+        own.user.findUnique({ where: { id: userId }, select: { name: true, email: true } }),
+      ]);
+      // Signed in before in one of their firms (a session row): a set-up again, not the first.
+      let before = false;
+      for (const m of firms) {
+        before ||=
+          (await this.db
+            .forBusiness(m.businessId)
+            .staffSession.count({ where: { businessId: m.businessId, membershipId: m.id } })) > 0;
+        if (before) break;
+      }
+      if (!before) return;
+      for (const { businessId } of firms)
+        await this.notifier.notify({
+          businessId,
+          event: 'account.mfa-enrolled',
+          recordId: userId,
+          audience: 'staff',
+        });
+      if (user && this.notify)
+        await this.notify.send({
+          template: 'platform.mfa-enrolled',
+          to: user.email,
+          businessId: null,
+          recipient: { userId },
+          data: { name: user.name },
+        });
+    } catch (e) {
+      this.logger.warn(`account.mfa-enrolled for user ${userId} not written (${errorName(e)})`);
+    }
   }
 
   /**
@@ -694,14 +760,50 @@ export class SignInService {
     }
   }
 
-  private succeeded(place: Pick<SignInPlace, 'pool' | 'businessId'>, userId: string) {
+  private async succeeded(
+    place: Pick<SignInPlace, 'pool' | 'businessId'>,
+    userId: string,
+    tokens: SessionTokens,
+    authMethod: SignInAuditMethod,
+  ) {
+    const claims = await this.tokens.verify(tokens.accessToken).catch(() => null);
+    const sessionId = claims?.session
+      ? place.businessId
+        ? sessionKey(place.businessId, claims.session)
+        : createHash('sha256').update(claims.session).digest('hex')
+      : null;
+    const actorRole = await this.roleAtSignIn(place, userId);
     return this.log(
       place,
       'auth.signed_in',
       { type: 'user', id: userId },
       { pool: place.pool },
       { userId, pool: place.pool },
+      { actorRole, sessionId, authMethod },
     );
+  }
+
+  private async roleAtSignIn(place: Pick<SignInPlace, 'pool' | 'businessId'>, userId: string) {
+    if (place.pool === 'CLIENT') return 'CLIENT';
+    if (place.pool === 'ADMIN') {
+      return (
+        (
+          await this.db
+            .forPlatform()
+            .platformAdmin.findUnique({ where: { userId }, select: { role: true } })
+        )?.role ?? null
+      );
+    }
+    if (place.businessId) {
+      return (
+        (
+          await this.db
+            .forBusiness(place.businessId)
+            .membership.findFirst({ where: { userId }, select: { role: true } })
+        )?.role ?? null
+      );
+    }
+    return 'STAFF';
   }
 
   /**
@@ -714,6 +816,7 @@ export class SignInService {
     entity: AuditEntity,
     metadata: Record<string, unknown>,
     actor?: Pick<AuthContext, 'userId' | 'pool'>,
+    auditAt: Pick<AuditAt, 'actorRole' | 'sessionId' | 'authMethod'> = {},
   ): Promise<void> {
     const store = requestContext.getStore() ?? { requestId: randomUUID() };
     return requestContext.run(
@@ -725,7 +828,7 @@ export class SignInService {
           ? { businessId: place.businessId, role: 'STAFF', kind: 'staff' }
           : undefined,
       },
-      () => this.audit.log(action, entity, metadata),
+      () => this.audit.log(action, entity, metadata, auditAt),
     );
   }
 
@@ -771,7 +874,7 @@ export class SignInService {
         if (step.tokens.refreshToken) await this.identity.revoke(pool, step.tokens.refreshToken);
         throw new Error(`Refused a ${pool} sign-in that skipped MFA: check the pool's MFA setting`);
       }
-      await this.succeeded(place, userId);
+      await this.succeeded(place, userId, step.tokens, 'password');
       return { kind: 'signed-in', userId, username: step.username, tokens: step.tokens };
     }
     const session = await this.challenges.seal({

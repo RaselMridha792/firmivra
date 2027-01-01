@@ -2,9 +2,12 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query } from 
 import { z } from 'zod';
 import {
   type AutomationCatalog,
+  type AutomationCustomFieldDefinition,
   AutomationConfirmationList,
   AutomationConfirmationsQuery,
   AutomationEventConfirmation,
+  AutomationExplainQuery,
+  type AutomationExplanation,
   AutomationMatches,
   type AutomationLogExport,
   type AutomationOverview,
@@ -23,6 +26,8 @@ import {
   type AutomationTemplatePage,
   type AutomationVersionDetail,
   ConfirmAutomationEventRequest,
+  CreateAutomationCustomFieldRequest,
+  ResumeAutomationsRequest,
   type ImportAutomationTemplateRequest,
 } from '@firmivra/types';
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
@@ -51,6 +56,8 @@ import {
 } from './automations-input.js';
 import { ConfirmationsService } from './confirmations.service.js';
 import { AutomationsOverviewService } from './overview.service.js';
+import { AutomationEngine } from './engine.service.js';
+import { AutomationExplainService } from './explain.service.js';
 import { RulesService } from './rules.service.js';
 import { RunsService } from './runs.service.js';
 import { TemplatesService } from './templates.service.js';
@@ -82,6 +89,8 @@ export class AutomationsController {
     private readonly templates: TemplatesService,
     private readonly runs: RunsService,
     private readonly confirmations: ConfirmationsService,
+    private readonly engine: AutomationEngine,
+    private readonly explainer: AutomationExplainService,
   ) {}
 
   @Get('overview')
@@ -99,6 +108,27 @@ export class AutomationsController {
     @CurrentTenant() tenant: TenantContext,
   ): Promise<AutomationCatalog> {
     return this.overviewService.catalog(who(auth, tenant).businessId);
+  }
+
+  @Get('custom-fields')
+  @Access('CLIENTS')
+  customFields(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<AutomationCustomFieldDefinition[]> {
+    return this.overviewService.customFields(who(auth, tenant).businessId);
+  }
+
+  @Post('custom-fields')
+  @Access('CLIENTS', 'EDIT')
+  createCustomField(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateAutomationCustomFieldRequest))
+    body: z.output<typeof CreateAutomationCustomFieldRequest>,
+  ): Promise<AutomationCustomFieldDefinition> {
+    const w = who(auth, tenant);
+    return this.overviewService.createCustomField(w.businessId, w.tenant, w.userId, body);
   }
 
   // ----- Rules -----
@@ -176,6 +206,22 @@ export class AutomationsController {
   ): Promise<AutomationRuleDetail> {
     const w = who(auth, tenant);
     return this.rules.saveDefinition(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /**
+   * Automations Review 3 R28: why the rule did or didn't act for one client (`clientId`) or one
+   * record (`recordId`), as the engine decides it. A read for everyone who reads rules; 404 for
+   * another firm's rule, or a client the legacy Staff role doesn't have.
+   */
+  @Get('rules/:id/explain')
+  explain(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', rulePipe) id: string,
+    @Query(new ZodValidationPipe(AutomationExplainQuery)) query: Out<typeof AutomationExplainQuery>,
+  ): Promise<AutomationExplanation> {
+    const w = who(auth, tenant);
+    return this.explainer.explain(w.businessId, w.tenant, w.userId, id, query);
   }
 
   @Get('rules/:id/versions/:version')
@@ -453,6 +499,30 @@ export class AutomationsController {
   ): Promise<AutomationSettingsView> {
     const w = who(auth, tenant);
     return this.overviewService.saveSettings(w.businessId, w.tenant, w.userId, body);
+  }
+
+  @Post('settings/pause')
+  @HttpCode(200)
+  pauseFirm(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<AutomationSettingsView> {
+    const w = who(auth, tenant);
+    return this.overviewService.pauseFirm(w.businessId, w.tenant, w.userId);
+  }
+
+  @Post('settings/resume')
+  @HttpCode(200)
+  async resumeFirm(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(ResumeAutomationsRequest))
+    body: Out<typeof ResumeAutomationsRequest>,
+  ): Promise<AutomationSettingsView> {
+    const w = who(auth, tenant);
+    const settings = await this.overviewService.resumeFirm(w.businessId, w.tenant, w.userId);
+    await this.engine.resumeFirm(w.businessId, body.backlog);
+    return settings;
   }
 
   // ----- Manual Event Confirmation (AU-F31 to F33) -----

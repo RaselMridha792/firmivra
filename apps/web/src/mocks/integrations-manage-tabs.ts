@@ -29,7 +29,12 @@ export function manageTabsConnection(state: 'data' | 'attention' = 'data') {
           status: 'NEEDS_ATTENTION',
           issue: 'PERMISSION_MISSING',
           statusMessage: 'A permission is missing for Payments. Reconnect to grant it.',
+          statusImpact: 'The objects that need that permission do not sync.',
+          statusNextStep:
+            'Choose Fix permissions and grant the missing permission at the provider.',
           statusAction: 'FIX_PERMISSIONS',
+          // I-UA04: the last sync worked three hours ago; the attempt since then failed.
+          health: { ...base.health, lastSuccessAt: at(-180), lastAttemptAt: at(-20) },
         }
       : {}),
     provider: {
@@ -236,6 +241,43 @@ export function runFixture(runId: string) {
             'Open the records in QuickBooks Online and check that each has a name.',
             'Run the sync again after fixing them; records already synced are not duplicated.',
           ],
+    ...(run.status === 'PARTIAL'
+      ? {
+          failures: [
+            { message: 'The provider did not accept this record', count: 2 },
+            { message: 'The record no longer exists on the other side', count: 1 },
+          ],
+          retry: { state: 'AVAILABLE', records: 3 },
+        }
+      : run.failedCount
+        ? { retry: { state: 'NOT_LISTED', records: 0 } }
+        : {}),
+  });
+}
+
+/** Integrations Review 3 (R11): the run a retry of the first Expenses run's 3 failed records makes. */
+export const RETRY_RUN_ID = '99999999-9999-4999-8999-999999999999';
+export function retryRunFixture(state: 'running' | 'some' | 'all' | 'refused') {
+  const partial = historyRuns().find((run) => run.status === 'PARTIAL')!;
+  const over = state !== 'running';
+  const failed = state === 'some' ? 1 : 0;
+  return IntegrationSyncRunDetail.parse({
+    ...partial,
+    id: RETRY_RUN_ID,
+    status: { running: 'RUNNING', some: 'PARTIAL', all: 'SUCCEEDED', refused: 'FAILED' }[state],
+    manual: true,
+    requestedBy: { userId: '22222222-2222-4222-8222-222222222222', name: 'Synthetic Owner' },
+    recordCount: state === 'some' || state === 'all' ? 3 : 0,
+    failedCount: failed,
+    errorCode: state === 'refused' ? 'rate_limited' : null,
+    errorMessage: state === 'refused' ? 'The provider is limiting requests' : null,
+    startedAt: at(0),
+    finishedAt: over ? at(0) : null,
+    createdAt: at(0),
+    guidance: [],
+    failures: failed ? [{ message: 'The provider did not accept this record', count: 1 }] : [],
+    retry: failed ? { state: 'AVAILABLE', records: 1 } : null,
+    retryOfRunId: state === 'some' || state === 'all' ? partial.id : null,
   });
 }
 

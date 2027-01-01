@@ -15,6 +15,8 @@ export const BOOKKEEPING_VIEW = {
   size: '10',
   sort: 'name',
   desc: '0',
+  /** Review 3 (L02): '1' lists the archived clients (Owner and Admin), to restore one. */
+  archived: '',
 };
 export type BookkeepingView = typeof BOOKKEEPING_VIEW;
 

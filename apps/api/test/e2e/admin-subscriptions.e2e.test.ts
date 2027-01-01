@@ -27,6 +27,7 @@ import {
   SubscriptionSummary,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { SubscriptionTrialExpiryJob } from '../../src/admin-subscriptions/subscription-trial-expiry.job.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
@@ -51,6 +52,7 @@ const FIRMS = [
   'renew',
   'suspend',
   'pastdue',
+  'retry',
   'close',
   'price',
   'date',
@@ -160,6 +162,13 @@ async function payOpen(firmId: string) {
   });
 }
 
+/** SA-SUB-C4: the suspension kind stored on the subscription (null when none). */
+const kindOf = (id: string) =>
+  owner('admin', (tx) =>
+    tx.platformFirmSubscription
+      .findUniqueOrThrow({ where: { id }, select: { suspensionKind: true } })
+      .then((r) => r.suspensionKind),
+  );
 const schedulesOf = (subscriptionId: string) =>
   owner('admin', (tx) =>
     tx.platformRecurringInvoice.findMany({
@@ -208,9 +217,9 @@ beforeAll(async () => {
         businessId: firms.paid.id,
       },
     });
-    // The daily firm rollup counts four staff logins for this firm.
+    // The daily firm rollup counts four staff logins and two open invitations for this firm.
     await tx.platformFirmMetricsDaily.create({
-      data: { day: asDate(today()), businessId: firms.inuse.id, totalUsers: 4 },
+      data: { day: asDate(today()), businessId: firms.inuse.id, totalUsers: 4, pendingInvites: 2 },
     });
     // The MRR rollup's row for 30 days ago (the KPI row's "previous").
     const comparedWith = asDate(subscriptionAddDays(today(), -30));
@@ -495,7 +504,8 @@ describe('plan, cycle, seats and locations', () => {
 
   it('POST /:id/seats: never fewer seats than the firm uses (from the daily rollup)', async () => {
     const res = await subscribe('inuse', { planId: plans.pro, seats: 4, mode: 'TRIAL' });
-    expect(res.subscription).toMatchObject({ seatsUsed: 4, usagePercent: 100 });
+    // SA-SUB-R1b: the open invitations show apart; they don't count as seats in use.
+    expect(res.subscription).toMatchObject({ seatsUsed: 4, seatsInvited: 2, usagePercent: 100 });
     refused(await post(subs.inuse!, 'seats', { seats: 3 }), 422, 'SEATS_IN_USE');
   });
 
@@ -522,6 +532,73 @@ describe('plan, cycle, seats and locations', () => {
       422,
       'LOCATIONS_NOT_OFFERED',
     );
+  });
+});
+
+describe('trial expiry job', () => {
+  it('expires only trials whose end has passed and records the status change', async () => {
+    const now = new Date();
+    const fixtures = await owner('platform', async (tx) => {
+      const make = async (suffix: string, trialEndsAt: Date) => {
+        const firm = await tx.business.create({
+          data: {
+            slug: `subs-${run}-expiry-${suffix}`,
+            name: `Fake expiry ${suffix}`,
+            status: 'ACTIVE',
+          },
+          select: { id: true },
+        });
+        const subscription = await tx.platformFirmSubscription.create({
+          data: {
+            businessId: firm.id,
+            planId: plans.basic,
+            status: 'TRIAL',
+            billingCycle: 'MONTHLY',
+            seatsIncluded: 3,
+            locationsIncluded: 1,
+            trialStartedAt: new Date(now.getTime() - 15 * 86_400_000),
+            trialEndsAt,
+          },
+          select: { id: true, businessId: true },
+        });
+        return subscription;
+      };
+      return {
+        expired: await make('expired', new Date(now.getTime() - 1)),
+        current: await make('current', new Date(now.getTime() + 86_400_000)),
+      };
+    });
+
+    try {
+      const result = await app.get(SubscriptionTrialExpiryJob).run({ now });
+      expect(result).toEqual({ skipped: false, expired: 1 });
+      const state = await owner('platform', async (tx) => ({
+        expired: await tx.platformFirmSubscription.findUniqueOrThrow({
+          where: { id: fixtures.expired.id },
+          select: { status: true },
+        }),
+        current: await tx.platformFirmSubscription.findUniqueOrThrow({
+          where: { id: fixtures.current.id },
+          select: { status: true },
+        }),
+        history: await tx.platformSubscriptionChange.findFirst({
+          where: { subscriptionId: fixtures.expired.id, toStatus: 'EXPIRED' },
+        }),
+      }));
+      expect(state.expired.status).toBe('EXPIRED');
+      expect(state.current.status).toBe('TRIAL');
+      expect(state.history).toMatchObject({ fromStatus: 'TRIAL', toStatus: 'EXPIRED' });
+    } finally {
+      await owner('platform', async (tx) => {
+        const subscriptionIds = [fixtures.expired.id, fixtures.current.id];
+        await tx.platformSubscriptionChange.deleteMany({
+          where: { subscriptionId: { in: subscriptionIds } },
+        });
+        await tx.platformFirmSubscription.deleteMany({
+          where: { id: { in: subscriptionIds } },
+        });
+      });
+    }
   });
 });
 
@@ -661,6 +738,8 @@ describe('Auto-Renew, suspension and reactivation', () => {
     const res = result(await post(id, 'suspend', { kind: 'ADMIN', reason: 'Fake: review' }));
     expect(res.subscription).toMatchObject({ status: 'SUSPENDED', nextBillingOn: null });
     expect((await detail(id)).suspension).toMatchObject({ kind: 'ADMIN', reason: 'Fake: review' });
+    // SA-SUB-C4: the kind is stored with the suspension, not only in its audit row.
+    expect(await kindOf(id)).toBe('ADMIN');
     expect((await schedulesOf(id))[0]!.status).toBe('PAUSED');
     refused(await post(id, 'reactivate', { reason: 'Fake' }), 409, 'BALANCE_DUE');
     await payOpen(firms.suspend.id);
@@ -671,6 +750,7 @@ describe('Auto-Renew, suspension and reactivation', () => {
     });
     expect(back.invoice).toBeNull();
     expect((await schedulesOf(id))[0]!.status).toBe('ACTIVE');
+    expect(await kindOf(id)).toBeNull();
     refused(await post(id, 'reactivate', { reason: 'Fake' }), 409, 'STATUS_NOT_ALLOWED');
   });
 
@@ -692,6 +772,82 @@ describe('Auto-Renew, suspension and reactivation', () => {
     expect((await detail(subs.inuse!)).suspension).toMatchObject({ kind: 'PAUSE' });
     const trial = result(await post(subs.inuse!, 'reactivate', { reason: 'Fake: back' }));
     expect(trial.subscription.status).toBe('TRIAL');
+  });
+
+  it('SA-SUB-R4: Past Due shows the overdue invoice, its attempt, next retry and grace end', async () => {
+    await subscribe('retry');
+    const id = subs.retry!;
+    // A sent invoice's dates are fixed (the database refuses a change), so the overdue renewal is
+    // issued through Billing with its due date already past, without email.
+    const issued = await request(app.getHttpServer())
+      .post('/api/v1/admin/billing/invoices')
+      .set('authorization', `Bearer ${await tokenFor(fx.users.admin.email)}`)
+      .set('x-forwarded-for', viewer())
+      .send({
+        firmId: firms.retry.id,
+        issueDate: subscriptionAddDays(today(), -6),
+        dueDate: subscriptionAddDays(today(), -4),
+        lines: [{ description: 'Fake renewal (R4)', quantity: 1, rateCents: 12_900 }],
+        send: true,
+        emailFirm: false,
+      });
+    expect(issued.status, JSON.stringify(issued.body)).toBe(201);
+    const overdue = issued.body as { id: string; number: string };
+    const invoiceId = overdue.id;
+    const firstTry = subscriptionAddDays(today(), -3);
+    const nextTry = subscriptionAddDays(today(), 3);
+    await owner('platform', async (tx) => {
+      await tx.platformFirmSubscription.update({ where: { id }, data: { status: 'PAST_DUE' } });
+      await tx.platformInvoice.update({
+        where: { id: invoiceId },
+        data: { nextRetryDate: asDate(nextTry), retryAttemptCount: 1 },
+      });
+      await tx.platformPaymentAttempt.createMany({
+        data: [
+          {
+            businessId: firms.retry.id,
+            invoiceId,
+            attemptNumber: 1,
+            status: 'FAILED',
+            failureReason: 'Fake: card declined',
+            scheduledAt: asDate(firstTry),
+            attemptedAt: asDate(firstTry),
+          },
+          {
+            businessId: firms.retry.id,
+            invoiceId,
+            attemptNumber: 2,
+            status: 'PENDING',
+            scheduledAt: asDate(nextTry),
+          },
+        ],
+      });
+    });
+
+    const record = await detail(id);
+    expect(record.pastDue).toMatchObject({
+      // No failed payment row: the failed attempt gives the date and the reason.
+      lastFailure: { on: firstTry, reason: 'Fake: card declined' },
+      invoice: { id: invoiceId, number: overdue.number, balanceCents: 12_900 },
+      attempt: 1,
+      maxAttempts: 4,
+      nextRetryOn: nextTry,
+      graceEndsOn: subscriptionAddDays(firstTry, 9),
+      contactFirm: false,
+    });
+
+    // After the fourth failed attempt: no next retry, contact the firm.
+    await owner('platform', (tx) =>
+      tx.platformInvoice.update({
+        where: { id: invoiceId },
+        data: { retryAttemptCount: 4, contactFirm: true },
+      }),
+    );
+    expect((await detail(id)).pastDue).toMatchObject({
+      attempt: 4,
+      nextRetryOn: null,
+      contactFirm: true,
+    });
   });
 
   it('Close Account and a restart on a plan', async () => {

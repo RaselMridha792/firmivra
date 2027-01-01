@@ -286,6 +286,12 @@ export type ConfirmUploadRequest = z.input<typeof ConfirmUploadRequest>;
 export const DownloadLink = z.object({ url: z.string(), expiresAt: DateTime });
 export type DownloadLink = z.infer<typeof DownloadLink>;
 
+/**
+ * Client Portal Review 3 R09: the client's tax return a file is for ("2025 1120 Return"), picked
+ * in a general upload. Both sides see it; the API sends null for a file with none.
+ */
+const ReturnRef = z.object({ id: z.uuid(), label: z.string() });
+
 // ---------- Firm side ----------
 /** A client's document as the firm sees it. */
 export const FirmDocument = z.object({
@@ -309,6 +315,8 @@ export const FirmDocument = z.object({
   /** Who uploaded it: the client (`byClient`) or a firm member. Null for a carried-over file. */
   uploadedBy: z.object({ name: z.string(), byClient: z.boolean() }).nullable(),
   createdAt: DateTime,
+  /** R09: the return the client uploaded it for. Optional for older readers. */
+  taxReturn: ReturnRef.nullable().optional(),
 });
 export type FirmDocument = z.infer<typeof FirmDocument>;
 
@@ -384,6 +392,11 @@ export const FirmDocumentRequest = z.object({
   clientId: z.uuid(),
   service: ServiceRef,
   category: Ref.nullable(),
+  /**
+   * Payroll Review 3 (F02): the request (packet) this checklist item belongs to, which the firm's
+   * request page opens (/documents/requests/{packetId}); null for a single item of its own.
+   */
+  packetId: z.uuid().nullable().optional(),
   title: z.string(),
   /** Shown to the client. */
   instructions: z.string().nullable(),
@@ -473,6 +486,20 @@ export const MyDocument = z.object({
   uploadedBy: z.object({ name: z.string() }).nullable(),
   /** When the file was stored ("Upload Date"). */
   uploadedAt: DateTime,
+  /**
+   * Client Portal Review 3 R06 (the file's details): its version (1 for an original, then each
+   * replacement), and the request it answers. The API sends them; optional for older readers.
+   */
+  version: z.number().int().positive().optional(),
+  /**
+   * Clients Review 3 R20: the firm shared this file with this login to view only (Download
+   * unticked on every live grant): it opens to view, and a download is refused (403 VIEW_ONLY).
+   * Optional for older readers.
+   */
+  viewOnly: z.boolean().optional(),
+  request: z.object({ id: z.uuid(), title: z.string() }).nullable().optional(),
+  /** R09: the return the client uploaded it for. Optional for older readers. */
+  taxReturn: ReturnRef.nullable().optional(),
 });
 export type MyDocument = z.infer<typeof MyDocument>;
 
@@ -490,6 +517,8 @@ export const PORTAL_BLOCKED_TEXT = {
 /** GET /portal/{firmSlug}/me/documents. "View My Uploads" is `source: 'MINE'` (the default). */
 export const ListMyDocumentsQuery = z.strictObject({
   source: z.enum(['MINE', 'FIRM']).optional().default('MINE'),
+  /** CP-5d: the files uploaded through one of the client's custom tabs (404 if they can't see it). */
+  portalTabId: z.uuid().optional(),
   categoryId: z.uuid().optional(),
   taxYear: TaxYear.optional(),
   search: SearchTerm.optional(),
@@ -534,6 +563,11 @@ export const UploadTargets = z.object({
    * 100), so the screen checks a file before it goes; the upload ticket refuses a larger one.
    */
   maxFileSizeMb: z.number().int().min(1).max(100),
+  /**
+   * Client Portal Review 3 R09: the client's own tax returns, newest year first, that a tax
+   * upload may name ("For a tax return"). Empty for an AUTHORIZED login. Optional for older readers.
+   */
+  taxReturns: z.array(ReturnRef.extend({ taxYear: z.number().int() })).optional(),
 });
 export type UploadTargets = z.infer<typeof UploadTargets>;
 
@@ -545,14 +579,18 @@ export type UploadTargets = z.infer<typeof UploadTargets>;
  * of an OPEN, unexpired request packet also takes a file while SUBMITTED, another or a
  * replacement; an item of a submitted, completed or expired packet takes none) or
  * CATEGORY_ARCHIVED. An upload with a `requestId` answers it (SUBMITTED). A replacement is a new
- * upload for the same request; the old file stays.
+ * upload for the same request; the old file stays. R09: `taxReturnId` names one of the client's
+ * own returns (404 otherwise, and for an AUTHORIZED login); the file keeps it and takes its year.
  */
 export const CreateMyUploadRequest = z
   .strictObject({
     serviceId: z.uuid(),
+    /** CP-5d: an upload through a custom document tab the client sees; the file keeps the tab. */
+    portalTabId: z.uuid().optional(),
     requestId: z.uuid().nullable().optional(),
     categoryId: z.uuid().nullable().optional(),
     taxYear: TaxYear.nullable().optional(),
+    taxReturnId: z.uuid().nullable().optional(),
     ...FileFacts,
   })
   .superRefine(uploadNameFitsType);
@@ -586,6 +624,12 @@ export const MyDocumentRequest = z.object({
     .object({ id: z.uuid(), reference: z.string(), title: z.string() })
     .nullable()
     .optional(),
+  /**
+   * Client Portal Review 3 R07: the files the client sent for this request, newest first (each
+   * replacement is kept): View opens one with `download(id)`. The API sends it; optional for older
+   * readers.
+   */
+  files: z.array(MyDocument).max(20).optional(),
 });
 export type MyDocumentRequest = z.infer<typeof MyDocumentRequest>;
 /** At most 200: open ones first, then the newest. */
@@ -671,6 +715,8 @@ export const DocumentErrorCode = z.enum([
    * `PORTAL_BLOCKED_TEXT[source]`.
    */
   'FILE_BLOCKED',
+  // Clients Review 3 R20: the firm shared the file to view only.
+  'VIEW_ONLY',
 ]);
 export type DocumentErrorCode = z.infer<typeof DocumentErrorCode>;
 
@@ -700,4 +746,5 @@ export const DOCUMENT_ERRORS = {
   UPLOAD_FAILED: 'The upload did not go through. Check your connection and try again.',
   SCAN_PENDING: 'This file is still being checked. Try again in a moment.',
   FILE_BLOCKED: "This file couldn't be checked, so it can't be downloaded.",
+  VIEW_ONLY: 'Your firm shared this file to view only, so it can’t be downloaded.',
 } as const satisfies Record<DocumentErrorCode, string>;

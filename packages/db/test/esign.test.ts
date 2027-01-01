@@ -418,6 +418,50 @@ describe('while signing', () => {
     ).resolves.toMatchObject({ scanStatus: 'CLEAN' });
   });
 
+  it("takes a Word (.docx) file as a request's own file, not as a signer's attachment", async () => {
+    const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const { request, signer, field } = await draft(A);
+    const folder = `tenant/${A.id}/esign/${request.id}`;
+    const file = (contentType: string) => ({
+      fileName: 'terms.docx',
+      contentType,
+      sizeBytes: 2048,
+    });
+    const upload = (kind: 'ATTACHMENT' | 'DOCUMENT', contentType: string) =>
+      outcome(
+        as(A).esignPendingUpload.create({
+          data: {
+            ...{ businessId: A.id, tokenHash: hex(randomUUID()), kind, requestId: request.id },
+            ...(kind === 'ATTACHMENT'
+              ? { recipientId: signer.id, fieldId: field.id }
+              : { userId: A.owner }),
+            s3Key: `${folder}/${kind === 'ATTACHMENT' ? 'attachments/' : ''}${randomUUID()}`,
+            ...{ fileId: randomUUID(), sha256: hex('upload'), ...file(contentType) },
+          },
+        }),
+      );
+    const document = (position: number, contentType: string) =>
+      outcome(
+        as(A).esignDocument.create({
+          data: {
+            ...{ businessId: A.id, requestId: request.id, position, ...file(contentType) },
+            ...{ pageCount: 1, pageSizes: [{ width: 612, height: 792 }] },
+            ...{ s3Key: `${folder}/source/${randomUUID()}`, sha256: hex(`document ${position}`) },
+          },
+        }),
+      );
+    const refused = /esign_(pending_uploads|documents)_values/;
+    expect(await upload('DOCUMENT', DOCX)).toBe('ok');
+    expect(await document(0, DOCX)).toBe('ok');
+    expect(await document(1, 'application/pdf')).toBe('ok');
+    expect(await upload('DOCUMENT', 'application/msword')).toMatch(refused);
+    expect(await document(2, 'text/plain')).toMatch(refused);
+    // A signer's attachment stays a PDF, JPG or PNG.
+    await as(A).esignRequest.update({ where: { id: request.id }, data: sendFacts() });
+    expect(await upload('ATTACHMENT', 'image/png')).toBe('ok');
+    expect(await upload('ATTACHMENT', DOCX)).toMatch(refused);
+  });
+
   it('issues SIGN and IN_PERSON links only while the signer may sign; COPY links after', async () => {
     const { request, signer } = await draft(A);
     const link = (purpose: 'SIGN' | 'IN_PERSON' | 'COPY') =>
@@ -487,6 +531,102 @@ describe('while signing', () => {
       });
       await as(A).esignRequest.update({ where: { id }, data: { status: 'DECLINED' } });
     });
+  });
+});
+
+describe('corrections (FS-N12)', () => {
+  /** An original that was sent and signed, and its revision: a DRAFT that replaces it. */
+  async function corrected(firm: Firm) {
+    const original = await sent(firm);
+    await sign(firm, original.signer.id);
+    const revision = await draft(firm);
+    await as(firm).esignRequest.update({
+      where: { id: revision.request.id },
+      data: { correctionVersion: 1 },
+    });
+    await as(firm).esignRecipient.update({
+      where: { id: revision.signer.id },
+      data: { reSignRequired: true },
+    });
+    return { original, revision };
+  }
+  const row = (firm: Firm, requestId: string, originalRequestId: string) => ({
+    businessId: firm.id,
+    requestId,
+    originalRequestId,
+    version: 1,
+    reason: 'Wrong fee amount',
+    scope: { documents: [], fields: ['f1'], senderValues: [] },
+    beforeSha256: hex('before'),
+    afterSha256: hex('after'),
+    actorUserId: firm.owner,
+  });
+
+  it('records one insert-only row per revision, in its own firm only', async () => {
+    const { original, revision } = await corrected(A);
+    const made = await as(A).esignCorrection.create({
+      data: row(A, revision.request.id, original.request.id),
+    });
+    // Insert-only: no update, no delete (no grant).
+    await expect(
+      appIn(A, (tx) =>
+        tx.esignCorrection.update({ where: { id: made.id }, data: { reason: 'Changed' } }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      appIn(A, (tx) => tx.esignCorrection.delete({ where: { id: made.id } })),
+    ).rejects.toThrow();
+    // One row per revision.
+    await expect(
+      as(A).esignCorrection.create({ data: row(A, revision.request.id, original.request.id) }),
+    ).rejects.toThrow();
+    // Firm B neither sees it nor writes one naming firm A's requests.
+    expect(await as(B).esignCorrection.findMany({ where: { id: made.id } })).toEqual([]);
+    await expect(
+      as(B).esignCorrection.create({ data: row(A, revision.request.id, original.request.id) }),
+    ).rejects.toThrow();
+    const b = await corrected(B);
+    await expect(
+      as(B).esignCorrection.create({
+        data: { ...row(B, b.revision.request.id, original.request.id) },
+      }),
+    ).rejects.toThrow();
+    // The original keeps its signature.
+    const signer = await as(A).esignRecipient.findUniqueOrThrow({
+      where: { id: original.signer.id },
+    });
+    expect(signer.signedAt).not.toBeNull();
+  });
+
+  it('refuses a bad row: hashes, reason, scope, version, itself', async () => {
+    const { original, revision } = await corrected(A);
+    const base = row(A, revision.request.id, original.request.id);
+    for (const bad of [
+      { beforeSha256: 'not-a-hash' },
+      { reason: '   ' },
+      { scope: ['f1'] },
+      { version: 0 },
+      { originalRequestId: revision.request.id },
+    ]) {
+      await expect(as(A).esignCorrection.create({ data: { ...base, ...bad } })).rejects.toThrow();
+    }
+  });
+
+  it('sets the revision number and who signs again only while a DRAFT', async () => {
+    const { revision } = await corrected(A);
+    await as(A).esignRequest.update({ where: { id: revision.request.id }, data: sendFacts() });
+    await expect(
+      as(A).esignRequest.update({
+        where: { id: revision.request.id },
+        data: { correctionVersion: 2 },
+      }),
+    ).rejects.toThrow(/correction_version changes only while a DRAFT/);
+    await expect(
+      as(A).esignRecipient.update({
+        where: { id: revision.signer.id },
+        data: { reSignRequired: false },
+      }),
+    ).rejects.toThrow(/re_sign_required changes only while the request is a DRAFT/);
   });
 });
 

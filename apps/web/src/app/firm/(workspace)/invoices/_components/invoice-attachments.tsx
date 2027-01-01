@@ -78,6 +78,18 @@ export function InvoiceAttachments({
         </p>
       ) : documents.isPending ? (
         <p className="text-sm text-muted">Loading the client&apos;s files…</p>
+      ) : documents.isError ? (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
+          The client&apos;s files could not be loaded.
+          <button
+            type="button"
+            className="font-medium text-link"
+            disabled={documents.isFetching}
+            onClick={() => void documents.refetch()}
+          >
+            Try again
+          </button>
+        </p>
       ) : shareable.length === 0 ? (
         <p className="text-sm text-muted">
           No files shared with this client yet. Upload one below.

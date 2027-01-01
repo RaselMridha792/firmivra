@@ -124,7 +124,19 @@ describe('POST /webhooks/stripe', () => {
     const mine = await t.portal('get', `/${invoiceId}`, t.people.primary);
     expect((mine.body as { canPay: boolean }).canPay).toBe(true);
 
-    const paid = event('checkout.session.completed', accountA(), session(payment));
+    const stripeSecretCanary = 'whsec_fake_stripe_secret_canary';
+    const paid = event(
+      'checkout.session.completed',
+      accountA(),
+      session(payment, {
+        client_secret: stripeSecretCanary,
+        metadata: {
+          payment_id: payment.id,
+          invoice_id: invoiceId,
+          access_token: stripeSecretCanary,
+        },
+      }),
+    );
     expectOk(await deliver(paid));
     expect(await stateOf(invoiceId)).toEqual({ invoice: 'PAID', payments: [['SUCCEEDED', null]] });
     // Stripe's second event for the same payment, and a duplicate delivery, change nothing.
@@ -146,11 +158,12 @@ describe('POST /webhooks/stripe', () => {
           entityId: { in: [invoiceId, payment.id] },
           action: { in: ['payment.succeeded', 'invoice.paid'] },
         },
-        select: { action: true, actorUserId: true },
+        select: { action: true, actorUserId: true, metadata: true },
       }),
     );
     expect(audit.map((a) => a.action).sort()).toEqual(['invoice.paid', 'payment.succeeded']);
     expect(audit.every((a) => a.actorUserId === null)).toBe(true);
+    expect(JSON.stringify(audit)).not.toContain(stripeSecretCanary);
   });
 
   it('never trusts an amount that differs from the payment', async () => {

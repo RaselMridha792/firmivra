@@ -7,6 +7,7 @@ import { DATABASE } from '../database/database.module.js';
 import { notFound } from '../workspaces/common.js';
 import {
   assertActsOn,
+  invalid,
   lockTarget,
   mapStaffDbError,
   requireManager,
@@ -231,6 +232,47 @@ export class StaffActionsService {
       await assertActsOn(tx, actor, target, 'resendInvitation');
       if (target.status !== 'INVITED')
         throw staffConflict('NOT_INVITED', 'This person has no open invite');
+    });
+    const sent = await this.invites.resendInvite({
+      businessId,
+      membershipId: id,
+      invitedBy: { userId: actor.userId, role: actor.role },
+    });
+    return result('INVITED', 0, {
+      status: 'SENT',
+      sentAt: new Date().toISOString(),
+      expiresAt: sent.expiresAt,
+    });
+  }
+
+  /**
+   * Send Invitation (Review 3, R01): the first email of a saved record, or a fresh link later.
+   * The sender confirms the recipient first: `confirmEmail` must be the address the invitation
+   * goes to, or nothing is sent (400). The link itself is InvitesService's, as Resend.
+   */
+  async sendInvite(
+    actor: StaffActor,
+    id: string,
+    confirmEmail: string,
+  ): Promise<StaffActionResult> {
+    const { businessId } = actor;
+    await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
+      await requireManager(tx, actor);
+      const target = await this.find(tx, businessId, id);
+      await assertActsOn(tx, actor, target, 'resendInvitation');
+      if (target.status !== 'INVITED')
+        throw staffConflict('NOT_INVITED', 'This person has no open invite');
+      const [latest, user] = await Promise.all([
+        tx.invite.findFirst({
+          where: { businessId, membershipId: id },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { email: true },
+        }),
+        tx.user.findUnique({ where: { id: target.userId }, select: { email: true } }),
+      ]);
+      const recipient = latest?.email ?? user?.email;
+      if (!recipient || recipient.toLowerCase() !== confirmEmail.toLowerCase())
+        throw invalid('confirmEmail', 'Confirm the email address the invitation goes to');
     });
     const sent = await this.invites.resendInvite({
       businessId,

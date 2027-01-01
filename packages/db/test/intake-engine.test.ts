@@ -1,6 +1,6 @@
 // r0_intake_engine: intake uploads in documents, the firm's request for changes, saved steps, a
 // lead's tax year, draft expiry and 90-day cap, one Begin Online service per kind, client files
-// and conversions only into ACTIVE engagements, meeting links and cancel cutoffs. As the app role.
+// and conversions only into ACTIVE engagements, meeting links and reschedule rules. As the app role.
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createDatabase, createPrismaClient, runInScope } from '../src/client.js';
@@ -29,6 +29,11 @@ const published = () => ({
 const firmA = () => db.forBusiness(ids.firmA);
 const A = () => ({ businessId: ids.firmA });
 
+/**
+ * The client's portal login, the uploader the API writes (a client file with none comes through
+ * a secure link, R2-19b/21).
+ */
+const portalLogin = randomUUID();
 /** A file for the client, by default a client upload into the ACTIVE tax engagement. */
 type Upload = Partial<Record<'engagementId' | 'intakeId' | 'intakeSlot', string>> & {
   direction?: 'FIRM_TO_CLIENT';
@@ -46,6 +51,7 @@ const upload = (data: Upload = {}) =>
       sizeBytes: 1024,
       sha256: sha('file'),
       s3Key: `tenant/${ids.firmA}/documents/${randomUUID()}`,
+      uploadedByUserId: portalLogin,
       ...data,
     },
   });
@@ -136,7 +142,7 @@ afterAll(async () => {
   await Promise.all([owner.$disconnect(), db.disconnect()]);
 });
 
-describe('meeting links and cancel cutoffs', () => {
+describe('meeting links and reschedule rules', () => {
   it('a meeting link is https, with no whitespace, control or invisible characters, up to 500', async () => {
     const set = (meetingUrl: string | null) =>
       firmA().membership.update({ where: { id: more.staff }, data: { meetingUrl } });
@@ -161,15 +167,21 @@ describe('meeting links and cancel cutoffs', () => {
     }
   });
 
-  it('a cancel cutoff is 0 to 720 hours, 24 by default', async () => {
-    const type = (cancelCutoffHours?: number) =>
+  it('the reschedule cutoff and notice are 0 to 720 hours each, 0 by default', async () => {
+    const type = (rule: { rescheduleCutoffHours?: number; rescheduleNoticeHours?: number } = {}) =>
       firmA().appointmentType.create({
-        data: { ...A(), name: `Type ${randomUUID()}`, durationMinutes: 30, cancelCutoffHours },
+        data: { ...A(), name: `Type ${randomUUID()}`, durationMinutes: 30, ...rule },
       });
-    await expect(type()).resolves.toMatchObject({ cancelCutoffHours: 24 });
-    for (const bad of [-1, 721]) await expect(type(bad)).rejects.toThrow(CHECK);
-    for (const good of [0, 720])
-      await expect(type(good)).resolves.toMatchObject({ cancelCutoffHours: good });
+    await expect(type()).resolves.toMatchObject({
+      rescheduleCutoffHours: 0,
+      rescheduleNoticeHours: 0,
+    });
+    for (const key of ['rescheduleCutoffHours', 'rescheduleNoticeHours'] as const) {
+      for (const bad of [-1, 721]) await expect(type({ [key]: bad })).rejects.toThrow(CHECK);
+      for (const good of [0, 720]) {
+        await expect(type({ [key]: good })).resolves.toMatchObject({ [key]: good });
+      }
+    }
   });
 });
 

@@ -1,4 +1,10 @@
-import type { CatalogStatus, PricingType } from '@firmivra/types';
+import type {
+  BillingFrequency,
+  CatalogServiceRow,
+  CatalogServicesQuery,
+  CatalogStatus,
+  PricingType,
+} from '@firmivra/types';
 import {
   BookOpen,
   Briefcase,
@@ -15,6 +21,7 @@ import {
   type Icon,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
+import { api } from '../../../../../lib/api';
 
 export const CATALOG_KEY = ['services-pricing'] as const;
 
@@ -82,6 +89,92 @@ export const PRICING_LABEL: Record<PricingType, string> = {
   RECURRING: 'Recurring',
 };
 
+/**
+ * Services & Pricing Review Two R4: one wording for a recurring price everywhere (list, editors,
+ * previews): "$100.00 per month".
+ */
+export const PER_CADENCE: Record<BillingFrequency, string> = {
+  ONE_TIME: 'one time',
+  WEEKLY: 'week',
+  BIWEEKLY: '2 weeks',
+  MONTHLY: 'month',
+  QUARTERLY: 'quarter',
+  SEMIANNUAL: '6 months',
+  ANNUAL: 'year',
+};
+export const recurringPrice = (amount: string, frequency: BillingFrequency | null | undefined) =>
+  `${amount} per ${PER_CADENCE[frequency ?? 'MONTHLY']}`;
+
+/**
+ * R4: a service's price as the services list reads it, for the package screens too: "$99.00+",
+ * "$75.00/hour", "$100.00 per month", "Quote required".
+ */
+export const servicePriceText = (price: {
+  type: PricingType;
+  amountCents: number | null;
+  frequency: BillingFrequency | null;
+}) => {
+  if (price.type === 'CUSTOM_QUOTE' || price.amountCents === null) return 'Quote required';
+  const amount = money(price.amountCents);
+  if (price.type === 'STARTING_AT') return `${amount}+`;
+  if (price.type === 'HOURLY') return `${amount}/hour`;
+  if (price.type === 'RECURRING') return recurringPrice(amount, price.frequency);
+  return amount;
+};
+
+/** The same, for a service inside a package. */
+export const packageServicePrice = (s: {
+  pricingType: PricingType;
+  individualPriceCents: number | null;
+  billingFrequency: BillingFrequency | null;
+}) =>
+  servicePriceText({
+    type: s.pricingType,
+    amountCents: s.individualPriceCents,
+    frequency: s.billingFrequency,
+  });
+
+type ServiceExportFilters = Pick<
+  CatalogServicesQuery,
+  'status' | 'search' | 'categoryId' | 'pricingType' | 'sort' | 'direction'
+>;
+
+/** Download every row that matches the current catalog filters, not only the visible page. */
+export async function exportServicesCsv(filters: ServiceExportFilters): Promise<void> {
+  const rows: CatalogServiceRow[] = [];
+  let page = 1;
+  while (true) {
+    const result = await api.servicesPricing.services({ ...filters, page, pageSize: 100 });
+    if (!result.items.length) break;
+    rows.push(...result.items);
+    if (rows.length >= result.total) break;
+    page += 1;
+  }
+
+  const cell = (value: string) => {
+    const safe = /^[=+@\-\t\r]/.test(value) ? `'${value}` : value;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
+  const lines = [
+    ['Name', 'Category', 'Price', 'Pricing Type', 'Billing Frequency', 'Status'],
+    ...rows.map((row) => [
+      row.name,
+      row.category?.name ?? '',
+      row.price.type === 'CUSTOM_QUOTE' ? 'Quote required' : money(row.price.amountCents),
+      PRICING_LABEL[row.price.type],
+      row.price.type === 'RECURRING' && row.price.frequency ? PER_CADENCE[row.price.frequency] : '',
+      STATUS_LABEL[row.status],
+    ]),
+  ];
+  const csv = lines.map((line) => line.map(cell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'services.csv';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 export const tone = (value: string | null | undefined) =>
   (['info', 'purple', 'success', 'warning', 'danger', 'neutral'] as const).find(
     (t) => t === value,
@@ -100,8 +193,11 @@ export const CATALOG_ERRORS: Record<string, string> = {
   CATEGORY_INACTIVE: 'That category is inactive. Choose another.',
   PACKAGE_HAS_INACTIVE_SERVICE:
     'The package holds an inactive service. Replace or remove it first.',
-  INVALID_DISCOUNT: 'The discount makes the package price negative.',
-  PROMOTION_CONFLICT: 'This overlaps another promotion that does not stack, or the code is taken.',
+  INVALID_DISCOUNT:
+    'This discount cannot be saved. Use a percentage up to 100%, or an amount no more than the included services cost.',
+  PROMOTION_CONFLICT:
+    'This runs at the same time as another promotion on the same services, and one of them does not stack. Change the dates or what it applies to, or allow stacking.',
+  PROMO_CODE_TAKEN: 'Another promotion already uses this code. Choose another code.',
   SAVE_CONFLICT: 'Someone saved this after you opened it. Reload and try again.',
 };
 

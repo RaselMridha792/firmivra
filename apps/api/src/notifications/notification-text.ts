@@ -87,7 +87,14 @@ const appointment =
   (p, side) => {
     const when = dateTime(text(p, 'startsAt'), text(p, 'timeZone'));
     const line = [text(p, 'title') ?? 'Appointment', when].filter(Boolean).join(', ');
-    return { title, body: side === 'staff' ? forClient(p, line) : line };
+    if (side === 'staff') return { title, body: forClient(p, line) };
+    // Appointments Review 2 (B7, B9): the client's item carries the firm's note and the
+    // instructions shown in the portal, when the notice has them.
+    const instructions = text(p, 'instructions');
+    const words = [text(p, 'note'), instructions ? `Instructions: ${instructions}` : null]
+      .filter(Boolean)
+      .join(' ');
+    return { title, body: words ? `${line}. ${words}` : line };
   };
 
 const TEXT: Record<NotificationEvent, Writer> = {
@@ -137,6 +144,45 @@ const TEXT: Record<NotificationEvent, Writer> = {
     const line = [text(p, 'title') ?? 'A service', status].filter(Boolean).join(': ');
     return { title: 'Service updated', body: side === 'staff' ? forClient(p, line) : line };
   },
+  // BK-CP2: the service's name only, never the report's figures or file.
+  'report.published': (p) => ({
+    title: 'New report',
+    body: `A new report is ready${text(p, 'title') ? ` for ${text(p, 'title')}` : ''}. Open the service to see it.`,
+  }),
+  // Payroll Review 3 Flow-N8: never an amount, a worker's name or the file.
+  'payroll-report.published': () => ({
+    title: 'New payroll report',
+    body: 'Your firm shared a new payroll report with you. Open Documents to see it.',
+  }),
+  // BK-CP3: the service's name only, never the terms' figures.
+  'bookkeeping-terms.sent': (p) => ({
+    title: 'Terms to review',
+    body: `New terms${text(p, 'title') ? ` for ${text(p, 'title')}` : ''} are waiting for your answer. Open My Services to read them.`,
+  }),
+  'bookkeeping-terms.client-accepted': (p) => ({
+    title: 'Terms accepted',
+    body: forClient(
+      p,
+      `${text(p, 'title') ?? 'Bookkeeping'}: the terms were accepted in the portal.`,
+    ),
+  }),
+  'bookkeeping-terms.client-declined': (p) => ({
+    title: 'Terms declined',
+    body: forClient(
+      p,
+      `${text(p, 'title') ?? 'Bookkeeping'}: the terms were declined in the portal and are back to draft.`,
+    ),
+  }),
+  // CP-3d: the announcement's title only (filled for the client), never its text.
+  'announcement.published': (p) => ({
+    title: 'New announcement',
+    body: text(p, 'title') ?? 'Your firm posted an announcement.',
+  }),
+  // Firm Sign Review 3 (FS-R31): the last required signature, not a partial one.
+  'esign.completed': (p) => ({
+    title: 'Signature request completed',
+    body: `${text(p, 'title') ?? 'A document'}${text(p, 'client') ? ` for ${text(p, 'client')}` : ''} was signed.`,
+  }),
   'tax-return.status-changed': (p) => {
     const year = p['taxYear'];
     const form = text(p, 'formType');
@@ -146,9 +192,25 @@ const TEXT: Record<NotificationEvent, Writer> = {
     const status = statusText(text(p, 'status'));
     return { title: 'Tax return updated', body: status ? `${what}: ${status}` : what };
   },
+  // Review 3 Missing 05/06: "We received your intake form for your 2025 1040 tax return."
+  'tax-return.intake-received': (p) => {
+    const year = p['taxYear'];
+    const form = text(p, 'formType');
+    const what = [typeof year === 'number' ? String(year) : null, form, 'tax return']
+      .filter(Boolean)
+      .join(' ');
+    return {
+      title: 'Intake form received',
+      body: `We received your intake form for your ${what}.`,
+    };
+  },
   'client.signup-submitted': (p) => ({
     title: 'New client sign-up',
     body: `${text(p, 'name') ?? 'A new client'} is waiting for approval.`,
+  }),
+  'client.portal-cancelled': (p) => ({
+    title: 'Client portal turned off',
+    body: `${text(p, 'name') ?? 'A client'} turned off their client portal login. Their records are kept.`,
   }),
   'message.received': (p, side) => ({
     title: 'New message',
@@ -164,6 +226,8 @@ const TEXT: Record<NotificationEvent, Writer> = {
   'appointment.cancelled': appointment('Appointment cancelled'),
   // Appointments A3 (R55): staff decide on the appointment's own page.
   'appointment.waitlist-requested': appointment('Earlier time requested'),
+  // Client Portal Review 3 R17: the client accepted the firm's invitation.
+  'appointment.confirmed': appointment('Appointment confirmed by the client'),
   // Appointments A3 (R55): the offered time is in the portal and the email.
   'appointment.waitlist-offer': (p) => {
     const when = dateTime(text(p, 'startsAt'), text(p, 'timeZone'));
@@ -201,9 +265,49 @@ const TEXT: Record<NotificationEvent, Writer> = {
           : `Thank you. Your payment for ${invoice} was received.`,
     };
   },
+  // Q23 (IP-041): a bank payment the bank did not complete.
+  'payment.failed': (p, side) => {
+    const invoice = text(p, 'number') ? `invoice ${text(p, 'number')}` : 'an invoice';
+    return {
+      title: 'Payment did not go through',
+      body:
+        side === 'staff'
+          ? `${who(p)}'s bank payment for ${invoice} did not go through. The invoice is still open.`
+          : `Your bank did not complete your payment for ${invoice}. The invoice is still open: pay it again.`,
+    };
+  },
+  // Q23 (IP-041): a dispute of a Stripe payment, for the firm only.
+  'payment.disputed': (p) => {
+    const invoice = text(p, 'number') ? `invoice ${text(p, 'number')}` : 'an invoice';
+    return {
+      title: 'Payment disputed',
+      body: `${who(p)} disputed a payment for ${invoice} with their bank. Answer it in Stripe.`,
+    };
+  },
+  'payment.dispute-closed': (p) => {
+    const invoice = text(p, 'number') ? `invoice ${text(p, 'number')}` : 'an invoice';
+    return {
+      title: 'Dispute closed',
+      body: `The dispute of ${who(p)}'s payment for ${invoice} is closed. Stripe shows how it ended.`,
+    };
+  },
+  // A real package order, for the firm: the package and the client, never an amount.
+  'package-order.placed': (p) => ({
+    title: 'New package order',
+    body: `${who(p)} ordered ${text(p, 'package') ?? 'a package'}.${text(p, 'number') ? ` Invoice ${text(p, 'number')}.` : ''}`,
+  }),
   'account.password-changed': () => ({
     title: 'Password changed',
     body: "Your password was changed. If this wasn't you, contact your firm right away.",
+  }),
+  // SM33: two-factor sign-in reset by an Owner, or set up by the member.
+  'account.mfa-reset': () => ({
+    title: 'Two-factor sign-in reset',
+    body: "Your two-factor sign-in was reset. Set it up again when you next sign in. If you didn't expect this, contact your firm right away.",
+  }),
+  'account.mfa-enrolled': () => ({
+    title: 'Two-factor sign-in set up',
+    body: "Two-factor sign-in was set up on your account. If this wasn't you, contact your firm right away.",
   }),
   'staff.joined': (p) => ({
     title: 'New team member',
@@ -214,16 +318,84 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Automation notice',
     body: forClient(p, text(p, 'title') ?? 'A rule ran.'),
   }),
+  // Reports Review 3 row 02: the report's name and dates, never a figure.
+  'report.scheduled': (p) => {
+    const from = calendarDay(text(p, 'from'));
+    const to = calendarDay(text(p, 'to'));
+    return {
+      title: 'Scheduled report ready',
+      body: `${text(p, 'title') ?? 'A report'}${from && to ? `, ${from} to ${to}` : ''}`,
+    };
+  },
   // Tasks T-D12: the task's title and when it is due (its time, when it has one).
   'task.reminder': (p) => {
     const at = dateTime(text(p, 'dueAt'), text(p, 'timeZone'));
     const title = text(p, 'title') ?? 'A task';
     return { title: 'Task reminder', body: at ? `${title}, due ${at}` : withDue(p, 'A task') };
   },
+  // Q36 T-C01 and T-C02: the task's title only; never the comment's words.
+  'task.acknowledgement-reminder': (p) => ({
+    title: 'Acknowledgment pending',
+    body: `${text(p, 'title') ?? 'A task'}: the assignment has not been acknowledged yet.`,
+  }),
+  'task.acknowledged': (p) => ({
+    title: 'Task acknowledged',
+    body: `${text(p, 'title') ?? 'A task'} was acknowledged by its assignee.`,
+  }),
+  'task.comment': (p) => ({
+    title: 'New task comment',
+    body: `New comment on ${text(p, 'title') ?? 'a task'}.`,
+  }),
+  // P4-8: the plan's name and its client, never what the client wrote (the plan shows it).
+  'tax-plan.client-request': (p) => ({
+    title: 'Client request on a tax plan',
+    body: forClient(
+      p,
+      `${text(p, 'title') ?? 'A tax plan'}: a question or request from the portal.`,
+    ),
+  }),
+  'tax-plan.client-approved': (p) => ({
+    title: 'Tax plan approved',
+    body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} was approved in the portal.`),
+  }),
+  // Review 3 (R11-R12): the plan's name and its client, as the other tax plan items.
+  'tax-plan.review-requested': (p) => ({
+    title: 'Tax plan sent for your review',
+    body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} is waiting for your internal review.`),
+  }),
+  // B10: the business plan's name and its client.
+  'advisory-plan.client-approved': (p) => ({
+    title: 'Business plan approved',
+    body: forClient(p, `${text(p, 'title') ?? 'A business plan'} was approved in the portal.`),
+  }),
   // Tasks T-D15: the series' title; the series page says which occurrence and why.
   'task.series-failed': (p) => ({
     title: 'Recurring task not created',
     body: `${text(p, 'title') ?? 'A recurring task'}: a task could not be created after several tries. Open the series to see why.`,
+  }),
+  // Integrations Review 3 (R07): the tool the member asked for and its new status, in plain words.
+  'integration-request.decided': (p) => {
+    const tool = text(p, 'title') ?? 'the tool you asked for';
+    // Octavia (Dec 24): the requester's final words are Available or Unavailable.
+    return text(p, 'status') === 'DECLINED'
+      ? {
+          title: 'Integration unavailable',
+          body: `Your integration request for ${tool} is Unavailable.`,
+        }
+      : {
+          title: 'Integration available',
+          body: `Your integration request for ${tool} is now Available.`,
+        };
+  },
+  // Compliance Review 3 (Send Reminder Now): the deadline's name, its official due date and, for
+  // the member, the client.
+  'compliance-deadline.reminder': (p) => ({
+    title: 'Compliance reminder',
+    body: forClient(p, withDue(p, 'A compliance deadline')),
+  }),
+  'compliance-deadline.client-reminder': (p) => ({
+    title: 'Deadline reminder',
+    body: withDue(p, 'A deadline'),
   }),
   // Tax Planning Review 2 (Project Deadlines): the deadline's name and when it is due.
   'project-deadline.reminder': (p) => {

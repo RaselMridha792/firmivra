@@ -2,7 +2,8 @@
 // (an invoice's firm-only history) and Download PDF (what the client is billed, behind a
 // short-lived link). Owner and Admin write; Staff read their clients' only; another firm none.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { inflateSync } from 'node:zlib';
+import { PDFArray, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { Invoice, InvoiceHistory, InvoiceHistoryItem, InvoicePdfLink } from '@firmivra/types';
 import { pdfTotals } from '../../src/payments/invoices/invoice-pdf.js';
 import { codeOf, expectOk, nyDay, startInvoiceApp } from './invoice-setup.js';
@@ -109,6 +110,7 @@ describe('Download PDF (IP-F09)', () => {
             { description: 'Fake advice', unitAmountCents: 5_000 },
           ],
           discountCents: 1_500,
+          discountReason: 'Fake early payment courtesy applied to this invoice',
           taxRateId: rate.id,
           dueOn: nyDay(30),
         }),
@@ -129,8 +131,92 @@ describe('Download PDF (IP-F09)', () => {
       expectOk(await t.firm('get', `/${taxed.id}/pdf`, t.people.ownerA)).body,
     );
     const [taxedKey] = taxedLink.url.replace(/^memory:/, '').split('?name=');
-    expect((await PDFDocument.load(t.files.objects.get(taxedKey!)!)).getPageCount()).toBe(1);
+    const taxedPdf = await PDFDocument.load(t.files.objects.get(taxedKey!)!);
+    expect(taxedPdf.getPageCount()).toBe(1);
+    const contents = taxedPdf.getPages().flatMap((page) => {
+      const refs = page.node.Contents();
+      const streams = refs instanceof PDFArray ? refs.asArray() : [refs];
+      return streams.map((ref) => {
+        const stream = taxedPdf.context.lookup(ref!) as PDFRawStream;
+        return stream.dict.get(PDFName.of('Filter'))
+          ? inflateSync(stream.contents).toString('latin1')
+          : Buffer.from(stream.contents).toString('latin1');
+      });
+    });
+    const decoded = contents.join('\n');
+    const rendered = [...decoded.matchAll(/<([0-9A-F]+)> Tj/g)]
+      .map((match) => Buffer.from(match[1]!, 'hex').toString('latin1'))
+      .join(' ');
+    expect(rendered).toContain(
+      'Discount reason Fake early payment courtesy applied to this invoice',
+    );
+    expect(rendered.indexOf('Discount reason')).toBeGreaterThan(rendered.indexOf('Discount'));
+    expect(rendered.indexOf('Discount reason')).toBeLessThan(rendered.indexOf('Tax (8.25%)'));
     const other = await t.draft(t.ids.two, { status: 'OPEN' });
     await refused(t.firm('get', `/${other.id}/pdf`, t.people.staffA), 404, 'NOT_FOUND');
   });
+
+  it('R10: the firm’s own logo heads the PDF; without a readable one it is the name only', async () => {
+    const inv = await t.draft(t.ids.one, {
+      status: 'OPEN',
+      lines: [{ description: 'Fake bookkeeping', unitAmountCents: 10_000 }],
+    });
+    const businessId = t.ids.firmA;
+    const key = `tenant/${businessId}/logo/r10-${t.run}.png`;
+    const before = await t.inScope(businessId, (tx) =>
+      tx.businessSettings.findUnique({ where: { businessId }, select: { logoLightKey: true } }),
+    );
+    const setLogo = (logoLightKey: string | null) =>
+      t.inScope(businessId, (tx) =>
+        tx.businessSettings.upsert({
+          where: { businessId },
+          create: { businessId, logoLightKey },
+          update: { logoLightKey },
+        }),
+      );
+    await setLogo(key);
+    try {
+      t.logos.set(key, PNG);
+      const withLogo = await pdfOf(inv.id);
+      expect(imagesIn(withLogo)).toBeGreaterThan(0);
+      expect(withLogo.getPageCount()).toBe(1);
+      // The file is gone from the store: the PDF still comes, with the firm's name only.
+      t.logos.delete(key);
+      expect(imagesIn(await pdfOf(inv.id))).toBe(0);
+      // A WebP can't be drawn in a PDF: name only, never a failed download.
+      t.logos.set(key, WEBP);
+      expect(imagesIn(await pdfOf(inv.id))).toBe(0);
+      // A stored key outside the firm's own folder is never read.
+      const foreign = `tenant/${t.ids.firmB}/logo/r10-${t.run}.png`;
+      t.logos.set(foreign, PNG);
+      await setLogo(foreign);
+      expect(imagesIn(await pdfOf(inv.id))).toBe(0);
+    } finally {
+      await setLogo(before?.logoLightKey ?? null);
+    }
+  });
 });
+
+/** A 1x1 PNG and the first bytes of a WebP, synthetic. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+const WEBP = Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1');
+
+const pdfOf = async (invoiceId: string) => {
+  const link = InvoicePdfLink.parse(
+    expectOk(await t.firm('get', `/${invoiceId}/pdf`, t.people.ownerA)).body,
+  );
+  const [key] = link.url.replace(/^memory:/, '').split('?name=');
+  return PDFDocument.load(t.files.objects.get(key!)!);
+};
+
+/** How many images the PDF holds (a PNG with transparency is two: the picture and its mask). */
+const imagesIn = (doc: PDFDocument) =>
+  doc.context
+    .enumerateIndirectObjects()
+    .filter(
+      ([, o]) =>
+        o instanceof PDFRawStream && o.dict.get(PDFName.of('Subtype')) === PDFName.of('Image'),
+    ).length;

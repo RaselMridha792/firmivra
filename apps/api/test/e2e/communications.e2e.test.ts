@@ -11,6 +11,10 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
+  AUDIENCE_PEOPLE_LIMIT,
+  AddEligibleContactsResult,
+  EligibleContactsCount,
+  RemoveAudienceEntriesResult,
   CommunicationAttachment,
   MessageTemplateDetail,
   UploadPutTicket,
@@ -372,6 +376,113 @@ describe('segments', () => {
       409,
       'SAVE_CONFLICT',
     );
+  });
+
+  it('reads a rule saved in the older shape, and never turns one it cannot read into everyone (Communications Review 3 R03)', async () => {
+    const now = SegmentDetail.parse(ok(await dynamic({ name: mark('Now') }), 201));
+    const stored = (name: string, criteria: object, criteriaSummary: string) =>
+      inFirm('a', (tx) =>
+        tx.communicationSegment.create({
+          data: {
+            businessId: firms.a,
+            name,
+            type: 'DYNAMIC',
+            audience: 'CLIENTS',
+            criteria,
+            criteriaSummary,
+            ownerUserId: ownerA.id,
+          },
+          select: { id: true },
+        }),
+      );
+    // Older: { all: [{ field, is }] } is read as its rule, with the summary of that rule.
+    const older = await stored(
+      mark('Older'),
+      { all: [{ field: 'status', is: 'ACTIVE' }] },
+      'Everyone',
+    );
+    const read = await seg(older.id);
+    expect(read.criteria).toEqual({
+      logic: 'AND',
+      conditions: [{ field: 'client.status', op: 'IS', value: 'ACTIVE' }],
+      groups: [],
+    });
+    expect(read.memberCount).toBe((await seg(now.id)).memberCount);
+    expect(read.criteriaSummary).toMatch(/Client status/);
+    expect(read.criteriaUnreadable).toBe(false);
+    // A rename keeps the rule.
+    const renamed = SegmentDetail.parse(
+      ok(
+        await call('patch', `/segments/${older.id}`, ownerA, {
+          etag: read.etag,
+          name: mark('Older renamed'),
+        }),
+      ),
+    );
+    expect(renamed.memberCount).toBe(read.memberCount);
+    // A rule it cannot read matches nobody, says so, and is never saved as everyone.
+    const broken = await stored(
+      mark('Broken'),
+      { all: [{ field: 'favourite_colour', is: 'BLUE' }] },
+      'Favourite colour is Blue',
+    );
+    const b = await seg(broken.id);
+    expect(b).toMatchObject({
+      criteriaUnreadable: true,
+      memberCount: 0,
+      criteriaSummary: 'Favourite colour is Blue',
+    });
+    const listed = SegmentPage.parse(
+      ok(await call('get', `/segments?search=${encodeURIComponent('Broken')}`, ownerA)),
+    );
+    expect(listed.items.find((x) => x.id === broken.id)?.criteriaUnreadable).toBe(true);
+    expectError(
+      await call('patch', `/segments/${broken.id}`, ownerA, { etag: b.etag, audience: 'BOTH' }),
+      409,
+      'CRITERIA_UNREADABLE',
+    );
+    // Nor is it replaced by an empty rule (Match switched to OR with no rules would be everyone).
+    for (const criteria of [{ logic: 'OR' }, { logic: 'AND', conditions: [], groups: [] }])
+      expectError(
+        await call('patch', `/segments/${broken.id}`, ownerA, { etag: b.etag, criteria }),
+        409,
+        'CRITERIA_UNREADABLE',
+      );
+    expect(
+      await inFirm('a', (tx) =>
+        tx.communicationSegment.findUnique({
+          where: { id: broken.id },
+          select: { criteria: true, criteriaSummary: true },
+        }),
+      ),
+    ).toEqual({
+      criteria: { all: [{ field: 'favourite_colour', is: 'BLUE' }] },
+      criteriaSummary: 'Favourite colour is Blue',
+    });
+    expect(await seg(broken.id)).toMatchObject({ criteriaUnreadable: true, memberCount: 0 });
+    const described = SegmentDetail.parse(
+      ok(
+        await call('patch', `/segments/${broken.id}`, ownerA, {
+          etag: b.etag,
+          description: 'Still to be fixed',
+        }),
+      ),
+    );
+    expect(described.memberCount).toBe(0);
+    const kept = await inFirm('a', (tx) =>
+      tx.communicationSegment.findUnique({ where: { id: broken.id }, select: { criteria: true } }),
+    );
+    expect(kept?.criteria).toEqual({ all: [{ field: 'favourite_colour', is: 'BLUE' }] });
+    // New rules fix it.
+    const fixed = SegmentDetail.parse(
+      ok(
+        await call('patch', `/segments/${broken.id}`, ownerA, {
+          etag: described.etag,
+          criteria: { conditions: [{ field: 'client.status', op: 'IS', value: 'ACTIVE' }] },
+        }),
+      ),
+    );
+    expect(fixed).toMatchObject({ criteriaUnreadable: false, memberCount: read.memberCount });
   });
 
   it('lists with filters and pages', async () => {
@@ -843,6 +954,26 @@ describe('campaigns', () => {
       409,
       'TEMPLATE_NOT_ALLOWED',
     );
+    // Templates Review Two P03: a Campaign template is an email to many, so an email takes it.
+    const campaign = await inFirm('a', (tx) =>
+      tx.messageTemplate.create({
+        data: {
+          businessId: firms.a,
+          kind: 'CAMPAIGN',
+          name: mark('Campaign'),
+          subject: 'Spring newsletter (fake)',
+          body: '<p>Campaign body</p>',
+          status: 'ACTIVE',
+          ownerUserId: ownerA.id,
+        },
+      }),
+    );
+    const fromCampaign = await draft({ templateId: campaign.id });
+    expect(fromCampaign).toMatchObject({
+      subject: 'Spring newsletter (fake)',
+      template: { id: campaign.id },
+    });
+    expect(fromCampaign.body).toBe('<p>Campaign body</p>');
     const d = await draft({ templateId: t.id });
     expect(d).toMatchObject({ subject: 'From the template', template: { id: t.id, version: 3 } });
     expect(d.body).toBe('<p>Template body</p>');
@@ -1086,6 +1217,55 @@ describe('campaigns', () => {
       ['NOT_SENT', 'cancelled'],
       ['NOT_SENT', 'cancelled'],
     ]);
+  });
+
+  it('sends to a segment and keeps the segment as it was at send time (Communications Review 3 R02)', async () => {
+    // Pat Two has an email address; Pat One is the one with a portal account.
+    const cases = [
+      ['EMAIL', people2.p2],
+      ['ANNOUNCEMENT', people2.p1],
+    ] as const;
+    for (const [channel, clientId] of cases) {
+      const seg = SegmentDetail.parse(
+        ok(
+          await call('post', '/segments', ownerA, {
+            name: mark(`Send list ${channel}`),
+            type: 'STATIC',
+            clientIds: [clientId],
+          }),
+          201,
+        ),
+      );
+      const d = await draft({ channel, name: mark(`Seg ${channel}`) });
+      await edit(
+        d.id,
+        channel === 'EMAIL'
+          ? { subject: 'Hello', body: '<p>Hi</p>' }
+          : { subject: 'Holiday hours', body: '<p>We close early.</p>' },
+      );
+      ok(await audienceOf(d.id, { segmentIds: [seg.id] }));
+      const sent = detailOf(
+        await call('post', `/${d.id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(d.id)).etag,
+          expectedFinalCount: 1,
+        }),
+      );
+      expect(sent.status).toBe(channel === 'EMAIL' ? 'SENDING' : 'SENT');
+      const [entry] = await inFirm('a', (tx) =>
+        tx.communicationAudienceEntry.findMany({
+          where: { communicationId: d.id, kind: 'SEGMENT' },
+        }),
+      );
+      expect(entry).toMatchObject({ segmentId: seg.id, segmentName: seg.name });
+      const recipients = await inFirm('a', (tx) =>
+        tx.communicationRecipient.findMany({ where: { communicationId: d.id } }),
+      );
+      expect(recipients.map((r) => r.clientId)).toEqual([clientId]);
+      // Stopped again, so the delivery tests below see only their own campaigns.
+      if (channel === 'EMAIL')
+        ok(await call('post', `/${d.id}/cancel`, ownerA, { reason: 'Test only' }));
+    }
   });
 
   it('schedules for later, reschedules before the lock, and cancels', async () => {
@@ -1518,6 +1698,124 @@ describe('delivery and results', () => {
     );
   });
 
+  it('retries a temporary bounce, and leaves a permanent one out until the address changes (Communications Review 3 R09)', async () => {
+    const c = await sentCampaign({ who: [people2.p2, people2.p4], name: mark('Bounces') });
+    await runJob();
+    const sent = await recipientsOf(c.id);
+    const of = (clientId: string) => sent.find((x) => x.clientId === clientId)!;
+    const at = new Date();
+    const bounce = (clientId: string, detailCode: string) =>
+      delivery().applyEvent(firms.a, {
+        communicationId: c.id,
+        recipientId: of(clientId).id,
+        type: 'BOUNCED',
+        providerEventId: `b-${detailCode}-${c.id}`,
+        occurredAt: at,
+        detailCode,
+      });
+    expect(await bounce(people2.p2, 'transient')).toBe('applied');
+    expect(await bounce(people2.p4, 'permanent')).toBe('applied');
+    const rows = await recipientsOf(c.id);
+    expect(rows.map((x) => [x.clientId, x.status, x.failureCode]).sort()).toEqual(
+      [
+        [people2.p2, 'BOUNCED', 'bounced_soft'],
+        [people2.p4, 'BOUNCED', 'bounced_hard'],
+      ].sort(),
+    );
+    // Only the permanent bounce marks the address as bounced.
+    const standing = async (clientId: string) =>
+      ConsentView.parse(ok(await call('get', `/consent?clientId=${clientId}`, ownerA))).items.find(
+        (i) => i.channel === 'EMAIL',
+      )?.status ?? null;
+    expect(await standing(people2.p2)).toBe(null);
+    expect(await standing(people2.p4)).toBe('BOUNCED');
+    const res = CommunicationResults.parse(ok(await call('get', `/${c.id}/results`, ownerA)));
+    expect(res).toMatchObject({
+      canWrite: true,
+      canResendFailed: true,
+      resendableCount: 1,
+      hardBouncedCount: 1,
+    });
+    // Lead follow-up B01: a view-only role (a Tax Preparer, who reads announcements) is offered no
+    // write action on the same results page.
+    const news = await draft({ channel: 'ANNOUNCEMENT', name: mark('Results view only') });
+    expect(
+      CommunicationResults.parse(ok(await call('get', `/${news.id}/results`, readerA))),
+    ).toMatchObject({ canWrite: false, canResendFailed: false });
+    expect(
+      CommunicationResults.parse(ok(await call('get', `/${news.id}/results`, ownerA))).canWrite,
+    ).toBe(true);
+    expect(res.failureReasons.map((f) => [f.code, f.label]).sort()).toEqual([
+      ['bounced_hard', 'Bounced: the address does not work'],
+      ['bounced_soft', 'Bounced for now (mailbox full or busy)'],
+    ]);
+    // Resend takes the temporary bounce only.
+    const again = detailOf(await call('post', `/${c.id}/resend-failed`, ownerA), 201);
+    expect(again.audience).toMatchObject({ finalCount: 1, selectedCount: 1 });
+    const picked = await inFirm('a', (tx) =>
+      tx.communicationAudienceEntry.findMany({
+        where: { communicationId: again.id },
+        select: { clientId: true },
+      }),
+    );
+    expect(picked.map((p) => p.clientId)).toEqual([people2.p2]);
+    // A new address on the client's profile is tried again; an opt-out would have stayed.
+    const fixed = await request(app.getHttpServer())
+      .patch(`/api/v1/business/clients/${people2.p4}`)
+      .set('x-business-id', firms.a)
+      .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+      .send({ email: `p4-fixed-${run}@camp.test` });
+    expect(fixed.status, JSON.stringify(fixed.body)).toBe(200);
+    const after = ConsentView.parse(
+      ok(await call('get', `/consent?clientId=${people2.p4}`, ownerA)),
+    ).items.find((i) => i.channel === 'EMAIL');
+    expect(after).toMatchObject({ status: 'BOUNCED', source: 'address_changed' });
+    // Lead follow-up: the cleared bounce is audited, by channel only (never the address).
+    const clearedAudit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'communication_consent.bounce_cleared', entityId: people2.p4 },
+        select: { metadata: true },
+      }),
+    );
+    expect(clearedAudit.map((a) => a.metadata)).toEqual([
+      { channel: 'EMAIL', reason: 'address_changed' },
+    ]);
+    // Without a temporary failure there is nothing to resend.
+    const hardOnly = await sentCampaign({ who: [people2.p4], name: mark('Hard only') });
+    await runJob();
+    const [h] = await recipientsOf(hardOnly.id);
+    await delivery().applyEvent(firms.a, {
+      communicationId: hardOnly.id,
+      recipientId: h!.id,
+      type: 'BOUNCED',
+      providerEventId: `h-${hardOnly.id}`,
+      occurredAt: at,
+      detailCode: 'no_such_user',
+    });
+    const r2 = CommunicationResults.parse(ok(await call('get', `/${hardOnly.id}/results`, ownerA)));
+    expect(r2).toMatchObject({ canResendFailed: false, resendableCount: 0, hardBouncedCount: 1 });
+    // The new address bounced for good too, so it counts again.
+    expect(
+      ConsentView.parse(
+        ok(await call('get', `/consent?clientId=${people2.p4}`, ownerA)),
+      ).items.find((i) => i.channel === 'EMAIL'),
+    ).toMatchObject({ status: 'BOUNCED', source: 'provider' });
+    expectError(
+      await call('post', `/${hardOnly.id}/resend-failed`, ownerA),
+      409,
+      'NO_ELIGIBLE_RECIPIENTS',
+    );
+    await inFirm('a', async (tx) => {
+      await tx.client.update({
+        where: { businessId_id: { businessId: firms.a, id: people2.p4 } },
+        data: { email: mailAddress('p4') },
+      });
+      await tx.communicationConsent.deleteMany({
+        where: { clientId: { in: [people2.p2, people2.p4] } },
+      });
+    });
+  });
+
   it('keeps going while a connection needs attention, and does not send while paused', async () => {
     const c = await sentCampaign({ who: [people2.p2] });
     ok(await call('post', `/${c.id}/pause`, ownerA));
@@ -1761,13 +2059,56 @@ describe('test send, templates and files', () => {
     const rows = await auditRows(d.id);
     expect(rows.map((r) => r.action)).toContain('communication.test_sent');
     expect(JSON.stringify(rows)).not.toContain(ownerA.email);
-    // A provider refusal is a gateway error, not a crash.
+    // Communications Review 3 R01: the provider's acceptance is kept by its message id.
+    const sent = rows.find((r) => r.action === 'communication.test_sent');
+    expect(sent?.metadata).toMatchObject({ providerMessageId: expect.stringMatching(/^g-/) });
+    // A provider refusal is a gateway error, not a crash: it says what to do next, and is
+    // audited by its reason only.
     gmail.fail.set(ownerA.email, new DeliveryError('mailbox_full', false));
-    expectError(await call('post', `/${d.id}/test-send`, ownerA, {}), 502, 'PROVIDER_ERROR');
+    const refused = await call('post', `/${d.id}/test-send`, ownerA, {});
+    expectError(refused, 502, 'PROVIDER_ERROR');
+    expect((refused.body as { error: { message: string } }).error.message).toMatch(
+      /did not accept the test.*Integrations/,
+    );
     gmail.fail.clear();
+    const failed = (await auditRows(d.id)).filter((r) => r.action === 'communication.test_failed');
+    expect(failed.map((r) => r.metadata)).toEqual([
+      { communicationId: d.id, channel: 'EMAIL', reason: 'mailbox_full' },
+    ]);
+    expect(JSON.stringify(failed)).not.toContain(ownerA.email);
     const ann = await draft({ channel: 'ANNOUNCEMENT' });
     expect((await call('post', `/${ann.id}/test-send`, ownerA, {})).status).toBe(400);
     expectError(await call('post', `/${d.id}/test-send`, staffA, {}), 404, 'NOT_FOUND');
+  });
+
+  it('a text test asks for the missing profile number before it checks whose number it is', async () => {
+    // No SMS sender is connected in tests, so the draft is made as an email and turned into a text.
+    const d = await draft({ name: mark('Text test') });
+    await inFirm('a', (tx) =>
+      tx.communication.update({ where: { id: d.id }, data: { channel: 'SMS' } }),
+    );
+    const setPhone = (phone: string | null) =>
+      asOwner({ kind: 'platform' }, (tx) =>
+        tx.user.update({ where: { id: ownerA.id }, data: { phone } }),
+      );
+    const refusal = async (body: object) => {
+      const res = await call('post', `/${d.id}/test-send`, ownerA, body);
+      expectError(res, 400, 'TEST_SEND_REFUSED');
+      return (res.body as { error: { message: string } }).error.message;
+    };
+    await setPhone(null);
+    const add = 'Add your phone number to your profile first';
+    expect(await refusal({ toPhone: '+17705550123' })).toBe(add);
+    expect(await refusal({})).toBe(add);
+    // With a number on the profile, someone else's is still refused.
+    await setPhone('+17705550124');
+    try {
+      expect(await refusal({ toPhone: '+17705550123' })).toBe(
+        'A test goes only to your own number',
+      );
+    } finally {
+      await setPhone(null);
+    }
   });
 
   it('turns a draft into a NEW template and leaves the rest alone', async () => {
@@ -1880,6 +2221,106 @@ describe('test send, templates and files', () => {
     expect(saved.body).toContain(`src="${image.url}"`);
   });
 
+  it('a send records the template’s use: the version, by whom, when; an archive keeps it and what went out (Y04, Y09)', async () => {
+    const src = await draft();
+    await edit(src.id, { subject: 'Used', body: '<p>Used body</p>' });
+    const t = MessageTemplateDetail.parse(
+      ok(
+        await call('post', `/${src.id}/save-as-template`, ownerA, {
+          name: mark('Used'),
+          activate: true,
+        }),
+        201,
+      ),
+    );
+    const templateOf = async () =>
+      MessageTemplateDetail.parse(
+        ok(
+          await request(app.getHttpServer())
+            .get(`/api/v1/business/templates/${t.id}`)
+            .set('x-business-id', firms.a)
+            .set('x-forwarded-for', viewer())
+            .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`),
+        ),
+      );
+    expect((await templateOf()).recentUses).toEqual([]);
+    const d = await draft({ templateId: t.id, name: mark('From template') });
+    ok(await audienceOf(d.id, { clientIds: [people2.p2] }));
+    const fresh = await getDetail(d.id);
+    // A draft from it is not a use; the send is, once however many times it is asked.
+    expect((await templateOf()).useCount).toBe(0);
+    const k = key();
+    for (let i = 0; i < 2; i++)
+      ok(await call('post', `/${d.id}/send`, ownerA, { idempotencyKey: k, etag: fresh.etag }));
+    const used = await templateOf();
+    expect(used.useCount).toBe(1);
+    expect(used.recentUses).toEqual([
+      {
+        version: t.version,
+        purpose: 'COMMUNICATION',
+        usedBy: { userId: ownerA.id, name: expect.any(String) as string },
+        usedAt: expect.any(String) as string,
+        usedIn: { module: 'communication', id: expect.any(String) as string },
+      },
+    ]);
+    expect(used.lastUsedAt).toBe(used.recentUses[0]?.usedAt);
+    // Archiving the template changes neither the use nor what went out.
+    ok(
+      await request(app.getHttpServer())
+        .post(`/api/v1/business/templates/${t.id}/archive`)
+        .set('x-business-id', firms.a)
+        .set('x-forwarded-for', viewer())
+        .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+        .send({}),
+    );
+    expect((await templateOf()).recentUses).toEqual(used.recentUses);
+    expect((await getDetail(d.id)).body).toBe(fresh.body);
+  });
+
+  it('an email from a template goes out with the firm’s footer and disclaimer, once (Y10)', async () => {
+    const footer = `Fake footer ${run}`;
+    const disclaimer = `Fake disclaimer ${run}`;
+    const firm = async (method: 'put', path: string, body: object) =>
+      request(app.getHttpServer())
+        [method](`/api/v1/business${path}`)
+        .set('x-business-id', firms.a)
+        .set('x-forwarded-for', viewer())
+        .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+        .send(body);
+    const times = (s: string, part: string) => s.split(part).length - 1;
+    ok(await firm('put', '/template-branding', { footerText: footer, disclaimer }));
+    try {
+      // The template's own content already has the footer: only the disclaimer is added.
+      const src = await draft();
+      await edit(src.id, { subject: 'Branded', body: `<p>Hello</p><p>${footer}</p>` });
+      const t = MessageTemplateDetail.parse(
+        ok(
+          await call('post', `/${src.id}/save-as-template`, ownerA, {
+            name: mark('Branded'),
+            activate: true,
+          }),
+          201,
+        ),
+      );
+      const sendIt = async (d: { id: string }) => {
+        ok(await audienceOf(d.id, { clientIds: [people2.p2] }));
+        const fresh = await getDetail(d.id);
+        ok(
+          await call('post', `/${d.id}/send`, ownerA, { idempotencyKey: key(), etag: fresh.etag }),
+        );
+        return (await getDetail(d.id)).body;
+      };
+      const branded = await sendIt(await draft({ templateId: t.id, name: mark('Branded send') }));
+      expect([times(branded, footer), times(branded, disclaimer)]).toEqual([1, 1]);
+      // An email written from scratch, and a text, are sent as written.
+      const plain = await draft({ name: mark('Plain send') });
+      await edit(plain.id, { subject: 'Plain', body: '<p>Plain body</p>' });
+      expect(await sendIt(plain)).not.toContain(disclaimer);
+    } finally {
+      ok(await firm('put', '/template-branding', { footerText: null, disclaimer: null }));
+    }
+  });
+
   it('an archived template can no longer be used (TP-F13)', async () => {
     const d = await draft();
     await edit(d.id, { subject: 'Kept', body: '<p>Kept body</p>' });
@@ -1981,4 +2422,339 @@ describe('test send, templates and files', () => {
     );
     expectError(await start(d.id, pdf, {}, staffA), 404, 'NOT_FOUND');
   });
+});
+
+// ---------- C20: All Contacts' "Add all eligible" ----------
+// Last in the file: it adds many clients to firm A, and nothing after it counts them.
+
+describe('C20: Add all eligible in All Contacts', () => {
+  const tagName = `Reach${run}`;
+  const r = {} as Record<
+    'alpha' | 'bravo' | 'charlie' | 'delta' | 'echo' | 'foxtrot' | 'golf' | 'india' | 'gone',
+    string
+  >;
+  let list = '';
+  const countOf = async (id: string, search = tagName, who: Who = ownerA) =>
+    EligibleContactsCount.parse(
+      ok(await call('get', `/${id}/audience/eligible?search=${encodeURIComponent(search)}`, who)),
+    );
+  const addAll = async (id: string, search: string | undefined = tagName, who: Who = ownerA) =>
+    call('post', `/${id}/audience/add-eligible`, who, {
+      etag: (await getDetail(id, who)).etag,
+      ...(search === undefined ? {} : { search }),
+    });
+  const undo = async (id: string, entryIds: string[], who: Who = ownerA) =>
+    call('post', `/${id}/audience/remove-entries`, who, {
+      etag: (await getDetail(id, who)).etag,
+      entryIds,
+    });
+  const entriesOf = (id: string) =>
+    inFirm('a', (tx) =>
+      tx.communicationAudienceEntry.findMany({
+        where: { communicationId: id },
+        select: { id: true, kind: true, clientId: true, segmentId: true },
+      }),
+    );
+
+  beforeAll(async () => {
+    // The email channel (connected by 'campaigns' above; again here when this block runs alone).
+    await inFirm('a', async (tx) => {
+      const has = await tx.integrationConnection.count({
+        where: { businessId: firms.a, provider: 'gmail' },
+      });
+      if (!has)
+        await tx.integrationConnection.create({
+          data: {
+            businessId: firms.a,
+            provider: 'gmail',
+            status: 'CONNECTED',
+            accountLabel: 'Fake Firm Mail',
+          },
+        });
+    });
+    await inFirm('a', async (tx) => {
+      const mk = async (
+        k: keyof typeof r,
+        name: string,
+        over: { email?: string | null; archivedAt?: Date; assignedUserId?: string } = {},
+      ) => {
+        r[k] = (
+          await tx.client.create({
+            data: {
+              businessId: firms.a,
+              displayName: `${tagName} ${name} (fake)`,
+              email: over.email === undefined ? `${k}-${run}@reach.test` : over.email,
+              ...(over.archivedAt ? { archivedAt: over.archivedAt } : {}),
+              ...(over.assignedUserId ? { assignedUserId: over.assignedUserId } : {}),
+            },
+            select: { id: true },
+          })
+        ).id;
+      };
+      await mk('alpha', 'Alpha', { assignedUserId: staffA.id });
+      await mk('bravo', 'Bravo');
+      await mk('charlie', 'Charlie');
+      await mk('delta', 'Delta', { email: null });
+      await mk('echo', 'Echo', { email: `not-an-address-${run}` });
+      await mk('foxtrot', 'Foxtrot');
+      await mk('golf', 'Golf');
+      await mk('india', 'India');
+      await mk('gone', 'Archived', { archivedAt: new Date() });
+    });
+    // Charlie opted out of email: the list marks them, and they are never added.
+    ok(
+      await call('put', '/consent', ownerA, {
+        clientId: r.charlie,
+        channel: 'EMAIL',
+        status: 'OPTED_OUT',
+      }),
+    );
+    list = SegmentDetail.parse(
+      ok(
+        await call('post', '/segments', ownerA, {
+          name: mark('Reach list'),
+          type: 'STATIC',
+          clientIds: [r.golf],
+        }),
+        201,
+      ),
+    ).id;
+  });
+
+  it('adds every contact the list marks eligible for the channel, and skips who is in already', async () => {
+    const d = await draft({ name: mark('Reach') });
+    // Bravo chosen by hand, Foxtrot left out by hand, Golf in a chosen list.
+    ok(
+      await audienceOf(d.id, {
+        clientIds: [r.bravo],
+        excludeClientIds: [r.foxtrot],
+        segmentIds: [list],
+      }),
+    );
+    const before = AudienceSummary.parse(ok(await call('get', `/${d.id}/audience`, ownerA)));
+    // The same rules as the paged list: its eligible ones, less those in the audience.
+    const page = AudienceCandidatePage.parse(
+      ok(
+        await call(
+          'get',
+          `/audience/candidates?communicationId=${d.id}&search=${tagName}&pageSize=100`,
+          ownerA,
+        ),
+      ),
+    );
+    const listed = page.items.filter((i) => i.eligible).map((i) => i.id);
+    expect(listed.sort()).toEqual([r.alpha, r.bravo, r.foxtrot, r.golf, r.india].sort());
+    expect(page.items.map((i) => i.id)).not.toContain(r.gone);
+    expect(await countOf(d.id)).toEqual({
+      count: 2,
+      limit: AUDIENCE_PEOPLE_LIMIT,
+      overLimit: false,
+    });
+    const res = AddEligibleContactsResult.parse(ok(await addAll(d.id)));
+    expect(res.added.map((a) => a.id)).toEqual([r.alpha, r.india]);
+    expect(res.added.map((a) => a.name)).toEqual([
+      `${tagName} Alpha (fake)`,
+      `${tagName} India (fake)`,
+    ]);
+    expect(res.summary.finalCount).toBe(before.finalCount + 2);
+    const entries = await entriesOf(d.id);
+    expect(
+      entries
+        .filter((e) => e.kind === 'CLIENT')
+        .map((e) => e.clientId)
+        .sort(),
+    ).toEqual([r.alpha, r.bravo, r.india].sort());
+    expect(res.added.map((a) => a.entryId).sort()).toEqual(
+      entries
+        .filter((e) => e.clientId === r.alpha || e.clientId === r.india)
+        .map((e) => e.id)
+        .sort(),
+    );
+    // Nobody is left to add; asking again adds nothing.
+    expect((await countOf(d.id)).count).toBe(0);
+    expect(AddEligibleContactsResult.parse(ok(await addAll(d.id))).added).toEqual([]);
+    // Ids and counts only in the audit.
+    const rows = (await auditRows(d.id)).filter(
+      (x) => x.action === 'communication.audience_contacts_added',
+    );
+    expect(rows.map((x) => x.metadata)).toEqual([
+      { communicationId: d.id, added: 2 },
+      { communicationId: d.id, added: 0 },
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(/reach\.test|Alpha|India/);
+  });
+
+  it('keeps each channel’s rules: an announcement adds only clients with portal access', async () => {
+    const user = randomUUID();
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: {
+          id: user,
+          cognitoSub: user,
+          pool: 'CLIENT',
+          email: `india-${run}@portal.test`,
+          name: 'India',
+        },
+      }),
+    );
+    await inFirm('a', (tx) =>
+      tx.clientAccount.create({
+        data: {
+          businessId: firms.a,
+          userId: user,
+          clientId: r.india,
+          email: `india-${run}@portal.test`,
+          status: 'ACTIVE',
+        },
+      }),
+    );
+    const ann = await draft({ channel: 'ANNOUNCEMENT', name: mark('Reach news') });
+    expect((await countOf(ann.id)).count).toBe(1);
+    const res = AddEligibleContactsResult.parse(ok(await addAll(ann.id)));
+    expect(res.added.map((a) => a.id)).toEqual([r.india]);
+    // Staff reach only their own clients: Alpha.
+    const mine = await draft({ name: mark('Reach staff') }, staffA);
+    expect((await countOf(mine.id, tagName, staffA)).count).toBe(1);
+    const staffRes = AddEligibleContactsResult.parse(ok(await addAll(mine.id, tagName, staffA)));
+    expect(staffRes.added.map((a) => a.id)).toEqual([r.alpha]);
+  });
+
+  it('Undo removes exactly what it added, also after a later save, never what was chosen before', async () => {
+    const d = await draft({ name: mark('Reach undo') });
+    ok(await audienceOf(d.id, { clientIds: [r.bravo] }));
+    const res = AddEligibleContactsResult.parse(ok(await addAll(d.id)));
+    const added = res.added.map((a) => a.id);
+    expect([...added].sort()).toEqual([r.alpha, r.foxtrot, r.golf, r.india].sort());
+    // The picker saves again (a list chosen too): the added entries keep their ids.
+    ok(await audienceOf(d.id, { clientIds: [r.bravo, ...added], segmentIds: [list] }));
+    const kept = await entriesOf(d.id);
+    for (const a of res.added) expect(kept.map((e) => e.id)).toContain(a.entryId);
+    // The member took Foxtrot back out before Undo: Undo sends the rest.
+    ok(
+      await audienceOf(d.id, {
+        clientIds: [r.bravo, ...added.filter((x) => x !== r.foxtrot)],
+        segmentIds: [list],
+      }),
+    );
+    const rest = res.added.filter((a) => a.id !== r.foxtrot).map((a) => a.entryId);
+    const undone = RemoveAudienceEntriesResult.parse(ok(await undo(d.id, rest)));
+    expect(undone.removed).toBe(3);
+    const after = await entriesOf(d.id);
+    expect(after.map((e) => `${e.kind}:${e.clientId ?? e.segmentId}`).sort()).toEqual(
+      [`CLIENT:${r.bravo}`, `SEGMENT:${list}`].sort(),
+    );
+    expect(undone.summary.chips.map((c) => c.id).sort()).toEqual([r.bravo, list].sort());
+    // An entry that is not this draft's (gone already, or another draft's) removes nothing.
+    expectError(await undo(d.id, rest), 400, 'VALIDATION_FAILED');
+    const other = await draft({ name: mark('Reach other') });
+    ok(await audienceOf(other.id, { clientIds: [r.bravo] }));
+    const otherEntry = (await entriesOf(other.id))[0]!.id;
+    expectError(await undo(d.id, [otherEntry]), 400, 'VALIDATION_FAILED');
+    expect(await entriesOf(other.id)).toHaveLength(1);
+    const rows = (await auditRows(d.id)).filter(
+      (x) => x.action === 'communication.audience_entries_removed',
+    );
+    expect(rows.map((x) => x.metadata)).toEqual([{ communicationId: d.id, removed: 3 }]);
+  });
+
+  it('changes a draft only, of this firm, for those who may edit (409, 404, 403)', async () => {
+    const d = await draft({ name: mark('Reach state') });
+    const res = AddEligibleContactsResult.parse(ok(await addAll(d.id)));
+    const entryIds = res.added.map((a) => a.entryId);
+    expect(entryIds.length).toBeGreaterThan(0);
+    // Another firm's owner cannot see it, nor a staff member who did not make it.
+    expectError(
+      await call('get', `/${d.id}/audience/eligible`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', `/${d.id}/audience/add-eligible`, ownerB, { etag: d.etag }, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call(
+        'post',
+        `/${d.id}/audience/remove-entries`,
+        ownerB,
+        { etag: d.etag, entryIds },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', `/${d.id}/audience/add-eligible`, staffA, { etag: d.etag }),
+      404,
+      'NOT_FOUND',
+    );
+    // A reader may not change it; an old version is a conflict.
+    expect(
+      (await call('post', `/${d.id}/audience/add-eligible`, readerA, { etag: d.etag })).status,
+    ).toBe(403);
+    expectError(
+      await call('post', `/${d.id}/audience/add-eligible`, ownerA, { etag: 'old' }),
+      409,
+      'SAVE_CONFLICT',
+    );
+    // Scheduled, then gone out: the audience stays as it is.
+    await inFirm('a', (tx) =>
+      tx.communication.update({
+        where: { id: d.id },
+        data: {
+          status: 'SCHEDULED',
+          scheduledFor: new Date(Date.now() + 2 * 86_400_000),
+          timezone: 'America/New_York',
+        },
+      }),
+    );
+    expectError(await addAll(d.id), 409, 'NOT_EDITABLE');
+    expectError(await undo(d.id, entryIds), 409, 'NOT_EDITABLE');
+    await inFirm('a', (tx) =>
+      tx.communication.update({
+        where: { id: d.id },
+        data: { status: 'CANCELLED', cancelledAt: new Date() },
+      }),
+    );
+    expectError(await addAll(d.id), 409, 'NOT_EDITABLE');
+    expectError(await undo(d.id, entryIds), 409, 'NOT_EDITABLE');
+    expect((await entriesOf(d.id)).map((e) => e.id).sort()).toEqual([...entryIds].sort());
+  });
+
+  it(`refuses past ${AUDIENCE_PEOPLE_LIMIT} people named one by one, and adds nothing`, async () => {
+    // One more eligible client than the limit (fake names, one insert).
+    await inFirm('a', (tx) =>
+      tx.client.createMany({
+        data: Array.from({ length: AUDIENCE_PEOPLE_LIMIT + 1 }, (_, i) => ({
+          businessId: firms.a,
+          displayName: `Cap${run} ${i} (fake)`,
+          email: `cap-${i}-${run}@reach.test`,
+        })),
+      }),
+    );
+    const d = await draft({ name: mark('Reach cap') });
+    const all = `Cap${run}`;
+    expect(await countOf(d.id, all)).toMatchObject({
+      overLimit: true,
+      limit: AUDIENCE_PEOPLE_LIMIT,
+    });
+    const refused = await addAll(d.id, all);
+    expectError(refused, 409, 'AUDIENCE_TOO_LARGE');
+    expect((refused.body as { error: { message: string } }).error.message).toMatch(
+      /more than 5,000 people one by one\. Narrow the search, or choose a saved segment/,
+    );
+    expect(await entriesOf(d.id)).toEqual([]);
+    // A narrower search fits: "Cap… 10" is 10, 100-109 and 1000-1099.
+    const some = AddEligibleContactsResult.parse(ok(await addAll(d.id, `${all} 10`)));
+    expect(some.added).toHaveLength(111);
+    // The rest would pass the limit with those 111 already named.
+    expect(await countOf(d.id, all)).toEqual({
+      count: AUDIENCE_PEOPLE_LIMIT + 1 - 111,
+      limit: AUDIENCE_PEOPLE_LIMIT,
+      overLimit: true,
+    });
+    expectError(await addAll(d.id, all), 409, 'AUDIENCE_TOO_LARGE');
+    expect(await entriesOf(d.id)).toHaveLength(111);
+  }, 60_000);
 });

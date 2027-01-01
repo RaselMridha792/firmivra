@@ -29,6 +29,13 @@ const MOCK_LOGO =
 const at = '2026-10-06T09:00:00.000Z';
 
 let settingsCache: FirmSettings | undefined;
+
+/**
+ * The firm's amount rounding as the mock's Tax Returns reads it (business_settings in the API):
+ * Settings › Tax Statuses writes it here (Review 3 F29).
+ */
+let taxRounding: FirmSettings['taxAmountRounding'] = 'EXACT';
+export const mockTaxAmountRounding = () => taxRounding;
 let legalCache: readonly LegalDocument[] | undefined;
 
 /**
@@ -127,6 +134,22 @@ export function createSettingsMock(
       status: options.setupDone ? 'ACTIVE' : 'PENDING_SETUP',
     },
   };
+  // Invoices R04: what each stored logo is, so Branding can ask for an older WebP logo again as
+  // PNG or JPG. A spec starts the firm with only a WebP logo with sessionStorage
+  // 'firmivra-mock:webp-logo' = 'on'. New uploads arrive as PNG (the browser converts a WebP).
+  const logoTypes: Record<LogoVariant, string | null> = { dark: null, light: null };
+  const withReupload = () => {
+    const present = Object.values(logoTypes).filter((t): t is string => t !== null);
+    settings = {
+      ...settings,
+      logoNeedsReupload: present.length > 0 && present.every((t) => t === 'image/webp'),
+    };
+  };
+  if (typeof window !== 'undefined' && sessionStorage.getItem('firmivra-mock:webp-logo') === 'on') {
+    logoTypes.dark = 'image/webp';
+    settings = { ...settings, logoUrl: MOCK_LOGO };
+  }
+  withReupload();
   let setup: FirmSetup = options.setupDone
     ? { completedSteps: [...SetupStep.options], completedAt: at }
     : { completedSteps: [], completedAt: null };
@@ -162,6 +185,7 @@ export function createSettingsMock(
       // The EIN is write-only: only its last 4 digits are kept, as in the API.
       if (ein !== undefined) changes.einLast4 = ein === null ? null : ein.slice(-4);
       settings = { ...settings, ...changes, updatedAt: now() };
+      taxRounding = settings.taxAmountRounding;
       // GET /business reads the same row.
       if (typeof changes.name === 'string') renameMockBusiness(changes.name);
       return copySettings();
@@ -169,9 +193,9 @@ export function createSettingsMock(
 
     createLogoUpload: async (body) => {
       await allowed();
-      const { sha256, variant } = parseInput(CreateLogoUploadRequest, body);
+      const { sha256, variant, contentType } = parseInput(CreateLogoUploadRequest, body);
       return {
-        uploadToken: `mock-logo-${variant}-${sha256.slice(0, 8)}`,
+        uploadToken: `mock-logo-${variant}-${sha256.slice(0, 8)}-${contentType.slice(6)}`,
         url: `mock:logo/${sha256.slice(0, 8)}`,
         method: 'PUT',
         headers: {},
@@ -185,14 +209,20 @@ export function createSettingsMock(
       if (!uploadToken.startsWith('mock-logo-')) {
         throw fail(410, 'UPLOAD_EXPIRED', LOGO_ERRORS.UPLOAD_EXPIRED);
       }
-      const field = uploadToken.startsWith('mock-logo-light-') ? 'logoLightUrl' : 'logoUrl';
+      const variant: LogoVariant = uploadToken.startsWith('mock-logo-light-') ? 'light' : 'dark';
+      const field = variant === 'light' ? 'logoLightUrl' : 'logoUrl';
+      logoTypes[variant] = `image/${uploadToken.slice(uploadToken.lastIndexOf('-') + 1)}`;
       settings = { ...settings, [field]: MOCK_LOGO, updatedAt: now() };
+      withReupload();
       return copySettings();
     },
     removeLogo: async (variant = 'dark') => {
       await allowed();
-      const field = parseInput(LogoVariant, variant) === 'light' ? 'logoLightUrl' : 'logoUrl';
+      const which = parseInput(LogoVariant, variant);
+      const field = which === 'light' ? 'logoLightUrl' : 'logoUrl';
+      logoTypes[which] = null;
       settings = { ...settings, [field]: null, updatedAt: now() };
+      withReupload();
       return copySettings();
     },
 

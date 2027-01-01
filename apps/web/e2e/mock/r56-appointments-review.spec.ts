@@ -316,6 +316,33 @@ test('A9: a type names its intake form; the appointment sends it and shows it wa
   await expect(page.getByTestId('send-intake')).toHaveCount(0);
 });
 
+test('R09: an automatic intake skip explains the reason and next step', async ({ page }) => {
+  await page.goto(app('/calendar/0199c0b0-0a10-7000-8000-000000000002'));
+  const warning = page.getByTestId('intake-warning');
+  await expect(warning).toBeVisible({ timeout: 60_000 });
+  await expect(warning).toContainText('already has this form open');
+  await expect(warning).toContainText('no duplicate was created');
+});
+
+test('R12: appointment list and detail show client and firm time when zones differ', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-11-29T12:00:00-05:00'));
+  await page.goto(app('/calendar/list'));
+  const row = page.getByRole('row').filter({
+    has: page.getByRole('link', { name: 'Avery Lawson' }),
+  });
+  await expect(row).toContainText('Client:');
+  await expect(row).toContainText('Firm:');
+
+  await page.goto(app('/calendar/0199c0b0-0a10-7000-8000-000000000001'));
+  const summary = page.getByTestId('detail-summary');
+  await expect(summary).toContainText('Client time');
+  await expect(summary).toContainText('America/Los_Angeles');
+  await expect(summary).toContainText('Firm time');
+  await expect(summary).toContainText('America/New_York');
+});
+
 test('Review 2 (Save as Draft): a draft keeps the form, reopens from Your saved drafts, and goes with the booking', async ({
   page,
 }) => {
@@ -586,4 +613,49 @@ test('Review 2 (B6): Today labels an all-day appointment All Day', async ({ page
   await expect(allDay).toBeVisible({ timeout: 60_000 });
   await expect(allDay).toContainText('All Day');
   await expect(allDay).toContainText('Nina Fairbanks');
+});
+
+test('Review 3 (R01, R02, R04, R06, R09): Appointments Review 3 fixes in schedule and detail', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-10-13T20:00:00-04:00'));
+  await page.setViewportSize({ width: 1440, height: 1100 });
+
+  // R01: method revalidation & detailed validation message
+  await page.goto(app('/calendar/new'));
+  await expect(page.getByLabel('Client / Lead *')).toBeVisible({ timeout: 60_000 });
+  await page.getByLabel('Appointment Type *').selectOption({ label: 'Consultation' });
+
+  // R02: Room conflict check before save - occupied room shows unavailable and is disabled
+  await page.getByRole('radio', { name: 'In Person' }).check();
+  await page.getByLabel('Office / Branch').selectOption({ index: 1 });
+  const roomSelect = page.getByLabel('Room (optional)');
+  await expect(roomSelect).toBeVisible();
+
+  // R09: Related service enables toggle and preselects matching published form
+  await page.getByLabel('Client / Lead *').fill('Nina');
+  await page
+    .getByTestId('contact-results')
+    .getByRole('button', { name: /Nina Fairbanks/ })
+    .click();
+  await page.getByLabel('Related Service').selectOption({ label: 'Bookkeeping' });
+  const sendIntake = page.getByTestId('send-intake').getByRole('checkbox');
+  await expect(sendIntake).toBeEnabled();
+  await expect(sendIntake).toBeChecked();
+  await expect(page.getByTestId('intake-form')).toBeVisible();
+
+  // R04: wrong no-show guard wording check
+  await page.getByLabel('Date *').fill('2026-10-25');
+  await page.getByLabel('Start Time *').selectOption('15:00');
+  await page.getByLabel('End Time *').selectOption('16:00');
+  await page.getByRole('button', { name: 'Schedule Appointment' }).click();
+  await expect(page).toHaveURL(/\/calendar\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+
+  // In detail screen: R06 notice history shows Sent: timestamp
+  await page.getByRole('button', { name: 'Send Reminder' }).click();
+  const reminders = page.getByTestId('detail-reminders');
+  await expect(reminders).toContainText('Sent:');
+  // R06: the delivery history names each notice in plain words, never a raw code.
+  await expect(reminders).toContainText(/Reminder · /);
+  await expect(reminders).not.toContainText(/No_show|[A-Z]{2,}_[A-Z]/);
 });

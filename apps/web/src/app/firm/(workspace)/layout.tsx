@@ -6,7 +6,6 @@ import {
   FIRM_ROLE_LABELS,
   type MembershipRole,
   type PermissionModule,
-  roleCan,
 } from '@firmivra/types';
 import { Button } from '@firmivra/ui';
 import {
@@ -53,6 +52,7 @@ import {
 } from '../../../components/app-shell/firm-controls';
 import type { NavItem } from '../../../components/app-shell/types';
 import { FirmContext } from '../../../components/firm-context';
+import { useNonce } from '../../../components/nonce';
 import { OriginBar } from '../../../components/origin-bar';
 import { SignedIn, useMe } from '../../../components/signed-in';
 import { api } from '../../../lib/api';
@@ -61,6 +61,10 @@ import { portalAuth } from '../../../lib/auth';
 import { useApiQuery } from '../../../lib/query';
 import { applyFirmTheme } from '../../../lib/theme';
 import { claimCache } from '../../../lib/session';
+import { pageCallsScript, startEarly, takeEarly } from '../../../lib/early';
+import { mocked } from '../../../lib/mock';
+import { useMyGrants } from '../../../lib/my-grants';
+import { pageCallUrls, startDashboardCalls } from './_components/dashboard-calls';
 
 // The firm's menu (docs/junior/PAGE-MAP.md; Fahad owns this list, F03). Items marked `managers`
 // show only to Owner and Admin; the API still checks every request.
@@ -69,7 +73,12 @@ const solid =
   (Glyph: Icon): NavItem['icon'] =>
   (props) => <Glyph weight="fill" {...props} />;
 
-type MenuItem = Omit<NavItem, 'children'> & { managers?: true; children?: MenuItem[] };
+type MenuItem = Omit<NavItem, 'children'> & {
+  managers?: true;
+  /** Communications follow-up B01: shown only to a member whose grants include viewing it. */
+  module?: PermissionModule;
+  children?: MenuItem[];
+};
 
 const link = (label: string, glyph: Icon, href: string, managers?: true) => ({
   label,
@@ -103,7 +112,10 @@ const items: MenuItem[] = [
   link('Business Advisory & Development', Briefcase, '/business-advisory'),
   link('Invoices & Payments', Receipt, '/invoices'),
   link('Messages', ChatCircleDots, '/messages'),
-  link('Communications', PaperPlaneTilt, '/communications'),
+  {
+    ...link('Communications', PaperPlaneTilt, '/communications'),
+    module: 'COMMUNICATIONS' as const,
+  },
   link('Tasks', CheckSquare, '/tasks'),
   link('Automations', ArrowsClockwise, '/automations'),
   link('Compliance & Deadlines', ShieldCheck, '/compliance'),
@@ -123,6 +135,21 @@ const items: MenuItem[] = [
  * "+ New" (Octavia's Q6 and Q7): each opens its creation form; opening the menu creates nothing.
  * Shown when the role's grid lets it create in the module.
  */
+/**
+ * Dashboard Review Two V8: as this code loads in the browser, the user, the firm and, when the
+ * dashboard is the page opened, its widgets' calls start side by side, not one after another;
+ * <SignedIn>, FirmArea and the dashboard take them (lib/early.ts). The API knows the firm from the
+ * session, so no call waits for another.
+ */
+/** The page's first script (V8): the same GETs, sent from the HTML before this code has loaded. */
+const PAGE_CALLS = pageCallsScript(pageCallUrls());
+
+if (typeof window !== 'undefined') {
+  startEarly('firm:me', () => api.me());
+  startEarly('firm:business', () => api.currentBusiness());
+  if (window.location.pathname === '/') startDashboardCalls(window.location.search);
+}
+
 const newLinks: { label: string; href: string; module: PermissionModule }[] = [
   { label: 'New client', href: '/clients?new=1', module: 'CLIENTS' },
   { label: 'New lead', href: '/leads?new=1', module: 'LEADS' },
@@ -144,10 +171,24 @@ const FIRM_ERRORS: Record<string, string> = {
 
 /** Every firm workspace page with the sidebar: the sign-in check, the firm, then the shell. */
 export default function WorkspaceLayout({ children }: { children: ReactNode }) {
+  // The request's CSP nonce (root layout); the script's hash in lib/csp.ts allows it as well.
+  const nonce = useNonce();
   return (
-    <SignedIn site="firm" signInPath="/sign-in" signedOutHome="/welcome">
-      <FirmArea>{children}</FirmArea>
-    </SignedIn>
+    <>
+      {/* V8: runs from the server's HTML only (a script React adds later never runs); the mock
+          API answers in the browser, so with mocks there is nothing to send early. */}
+      {mocked('me') ? null : (
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          // eslint-disable-next-line @eslint-react/dom-no-dangerously-set-innerhtml -- fixed text from constants (lib/early.ts), never from input
+          dangerouslySetInnerHTML={{ __html: PAGE_CALLS }}
+        />
+      )}
+      <SignedIn site="firm" signInPath="/sign-in" signedOutHome="/welcome">
+        <FirmArea>{children}</FirmArea>
+      </SignedIn>
+    </>
   );
 }
 
@@ -160,7 +201,7 @@ function FirmArea({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    api.currentBusiness().then(
+    takeEarly('firm:business', () => api.currentBusiness()).then(
       (b) => {
         if (!active) return;
         // Another firm than last time on this tab starts with an empty data cache.
@@ -235,6 +276,12 @@ function FirmShell({
   manager: boolean;
   children: ReactNode;
 }) {
+  // V5: the New menu follows the member's own grants, not the role's default grid.
+  const can = useMyGrants();
+  // B01: the same grants hide a module the member may not view, once they have arrived.
+  const grants = useApiQuery(['dashboard', 'permissions'], () => api.dashboard.permissions());
+  const mayView = (m: PermissionModule | undefined) =>
+    !m || !grants.data || (grants.data.grants[m]?.includes('VIEW') ?? false);
   // The portal's public info is the one place every role can read the firm's logo and motto.
   const info = useApiQuery(['firm', firm.id, 'branding'], () => portalAuth(firm.slug).info());
   const unread = useApiQuery(['messages', 'unread-count'], () => api.messages.unreadCount());
@@ -262,7 +309,7 @@ function FirmShell({
       clockFallback={clockFallback}
       sections={[
         items
-          .filter((i) => manager || !i.managers)
+          .filter((i) => (manager || !i.managers) && mayView(i.module))
           .map((i) =>
             i.children ? { ...i, children: i.children.filter((c) => manager || !c.managers) } : i,
           )
@@ -288,7 +335,7 @@ function FirmShell({
       headerStart={<FirmSearch team={manager} />}
       headerActions={
         <>
-          <NewMenu links={newLinks.filter((l) => role && roleCan(role, l.module, 'CREATE'))} />
+          <NewMenu links={newLinks.filter((l) => can(l.module, 'CREATE'))} />
           <HelpButton onOpen={() => setHelp(true)} />
         </>
       }

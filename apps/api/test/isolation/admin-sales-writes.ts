@@ -109,6 +109,18 @@ export async function prepareSales(fx: Fixtures): Promise<void> {
       refs.pipelineUpdatedAt = new Date(
         Math.max(stored.updatedAt.getTime(), ...stored.stages.map((s) => s.updatedAt.getTime())),
       ).toISOString();
+      records.salesPlan = (
+        await tx.platformPlan.create({
+          data: {
+            code: `FAKE_SCOPE_${tag().toUpperCase()}`,
+            name: 'Fake scope plan',
+            basePriceCents: 100,
+            includedSeats: 1,
+            displayOrder: 990,
+            isActive: false,
+          },
+        })
+      ).id;
       for (const key of ['salesTagPatch', 'salesTagDelete'])
         records[key] = (await tx.salesTag.create({ data: { name: `Fake scope tag ${tag()}` } })).id;
       for (const key of ['salesTargetPatch', 'salesTargetArchive']) {
@@ -234,6 +246,19 @@ export function salesWrites(fx: Fixtures): Record<string, SupportWrite> {
           periodStart: day,
           periodEnd: day,
         });
+      },
+    },
+    [`PATCH ${S}/plans/:id`]: {
+      record: 'salesPlan',
+      body: {
+        name: 'Fake scope plan 2',
+        priceCents: 200,
+        includedSeats: 1,
+        maxSeats: null,
+        seatPriceCents: null,
+        includedLocations: 1,
+        locationPriceCents: null,
+        features: [{ key: null, label: 'Fake scope feature' }],
       },
     },
     [`PATCH ${S}/targets/:id`]: { record: 'salesTargetPatch', body: { targetValue: 6 } },

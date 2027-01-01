@@ -343,8 +343,31 @@ describe('firm agreements', () => {
       id: firms.a.serviceId,
       name: 'Books',
       kind: 'BOOKKEEPING',
+      agreementOff: false,
     });
     expect(list.services.map((s) => s.id)).not.toContain(firms.b.serviceId);
+    // Appointments Review 4 (R10): a service whose client agreement is turned off says so, on the
+    // list's services and on its own agreements (Settings > Legal's "Signing off" badge).
+    const setOff = async (agreementOff: boolean) => {
+      const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+      await runInScope(owner, { kind: 'business', businessId: firms.a.id }, (tx) =>
+        tx.service.update({ where: { id: firms.a.serviceId }, data: { agreementOff } }),
+      );
+      await owner.$disconnect();
+    };
+    await setOff(true);
+    try {
+      const off = FirmAgreementList.parse((await asA('get', '')).body);
+      expect(off.services.find((s) => s.id === firms.a.serviceId)?.agreementOff).toBe(true);
+      expect(off.items.find((i) => i.id === service)?.service).toEqual({
+        id: firms.a.serviceId,
+        name: 'Books',
+        agreementOff: true,
+      });
+      expect(off.items.find((i) => i.id === firmWide)?.service).toBeNull();
+    } finally {
+      await setOff(false);
+    }
 
     const fw = await asA('post', `/${firmWide}/archive`);
     expect([fw.status, codeOf(fw)]).toEqual([409, 'FIRM_WIDE_REQUIRED']);
@@ -394,7 +417,10 @@ describe('firm agreements', () => {
       const id = FirmAgreementSummary.parse(created.body).id;
       if (n < 3) {
         const published = await asA('post', `/${id}/versions`, {
-          ...version(null, firms.a.cleanFile, { title: `Extra ${n}` }),
+          ...version(null, firms.a.cleanFile, {
+            title: `Extra ${n}`,
+            bodyMarkdown: `# Extra ${n}\n\nThe whole text of service agreement ${n}.`,
+          }),
           acknowledgments: [],
         });
         expect(published.status).toBe(201);
@@ -413,6 +439,11 @@ describe('firm agreements', () => {
       pdf: { available: true, sha256: sha(4) },
     });
     expect(parsed.agreements.slice(1).map((a) => a.title)).toEqual(['Extra 1', 'Extra 2']);
+    // Intake guide A SH-02.2 and SH-04.3: each agreement comes with its full text to show.
+    expect(parsed.agreements.slice(1).map((a) => a.bodyMarkdown)).toEqual([
+      '# Extra 1\n\nThe whole text of service agreement 1.',
+      '# Extra 2\n\nThe whole text of service agreement 2.',
+    ]);
     expect(JSON.stringify(res.body)).not.toContain(firms.a.files[3]);
     expect(JSON.stringify(res.body)).not.toContain('versionIds');
   });
@@ -470,7 +501,8 @@ describe('firm agreements', () => {
     expect(res.status).toBe(200);
     const mine = IntakeAgreementBlock.parse(res.body);
     const begin = IntakeAgreementBlock.parse((await block(firms.a.slug, 'BOOKKEEPING')).body);
-    expect(mine).toEqual({ ...begin, legal: null });
+    // Intake Forms Review 3 (R3/Appt-R10): the portal block also says whether it is signed.
+    expect(mine).toEqual({ ...begin, legal: null, signatureRequired: true });
     expect(begin.legal).not.toBeNull();
     const own2 = await myBlock(firms.a.slug, intakeA2, people.clientA2);
     expect(own2.status).toBe(200);
@@ -558,6 +590,57 @@ describe('firm agreements', () => {
     await owner2.$disconnect();
     const unmarked = await block(firms.a.slug, 'BUSINESS_DEVELOPMENT');
     expect([unmarked.status, codeOf(unmarked)]).toEqual([404, 'NOT_FOUND']);
+  });
+
+  it("Payroll's agreement is on Payroll's form only, never in place of another's (Intake guide A SH-04.4)", async () => {
+    // Every kind has a Begin Online service by now or gets one; only Payroll's gets an agreement.
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+    const payrollId = await runInScope(
+      owner,
+      { kind: 'business', businessId: firms.a.id },
+      async (tx) => {
+        for (const kind of ['ANNUAL_TAX', 'QUARTERLY_TAX', 'BUSINESS_DEVELOPMENT'] as const) {
+          await tx.service.create({
+            data: { businessId: firms.a.id, kind, name: `Online ${kind}`, beginOnline: true },
+          });
+        }
+        const payroll = await tx.service.create({
+          data: {
+            businessId: firms.a.id,
+            kind: 'PAYROLL',
+            name: 'Online payroll',
+            beginOnline: true,
+          },
+        });
+        return payroll.id;
+      },
+    );
+    await owner.$disconnect();
+    const created = await asA('post', '', { scope: 'SERVICE', serviceId: payrollId });
+    const id = FirmAgreementSummary.parse(created.body).id;
+    const bodyMarkdown = '# Payroll terms\n\nSynthetic: hours are due every Tuesday.';
+    const published = await asA('post', `/${id}/versions`, {
+      ...version(null, firms.a.cleanFile, { title: 'Payroll terms', bodyMarkdown }),
+      acknowledgments: [],
+    });
+    expect(published.status).toBe(201);
+
+    const on = async (form: string) => {
+      const res = await block(firms.a.slug, form);
+      expect(res.status).toBe(200);
+      return IntakeAgreementBlock.parse(res.body);
+    };
+    const own = (await on('PAYROLL')).agreements;
+    expect(own.map((a) => a.agreementId)).toEqual([firmWide, id]);
+    expect(own[1]?.bodyMarkdown).toBe(bodyMarkdown);
+    for (const form of ['BOOKKEEPING', 'TAX_PLANNING']) {
+      const texts = (await on(form)).agreements.map((a) => a.bodyMarkdown);
+      expect(texts).not.toContain(bodyMarkdown);
+    }
+    // A service with no agreement of its own asks for the firm-wide one alone.
+    for (const form of ['ANNUAL_TAX', 'QUARTERLY_TAX', 'BUSINESS_DEVELOPMENT']) {
+      expect((await on(form)).agreements.map((a) => a.agreementId)).toEqual([firmWide]);
+    }
   });
 
   it('works on a Pending Setup firm: one firm-wide create wins a race, publish without a PDF when off', async () => {

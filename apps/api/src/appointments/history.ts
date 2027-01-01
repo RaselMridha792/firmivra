@@ -13,6 +13,8 @@ export const AUDIT_ACTIONS = {
   CANCELLED: 'appointment.cancelled',
   COMPLETED: 'appointment.completed',
   NO_SHOW: 'appointment.no_show',
+  // Client Portal Review 3 R17: the acceptance is in the history the firm reads.
+  CONFIRMED: 'appointment.confirmed',
 } as const satisfies Record<AppointmentAction, string>;
 
 const ACTION_OF = new Map<string, AppointmentAction>(
@@ -31,7 +33,10 @@ export type Placement = z.infer<typeof Placement>;
 /** What an appointment's audit row holds. */
 export const HistoryMetadata = z.object({
   by: z.enum(['STAFF', 'CLIENT']),
-  clientId: z.string(),
+  /** Null for a lead's own appointment (P4-1). */
+  clientId: z.string().nullable(),
+  /** P4-1: the lead's id, for a lead's own appointment (never its name or email). */
+  leadId: z.string().nullable().optional(),
   from: Placement.nullable(),
   to: Placement.nullable(),
   /** Cancel only: whether a reason was given (its text stays on the appointment). */

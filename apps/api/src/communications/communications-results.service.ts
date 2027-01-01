@@ -14,7 +14,7 @@ import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
-import { iso } from './communications.common.js';
+import { BOUNCED_HARD, BOUNCED_SOFT, iso, RETRYABLE } from './communications.common.js';
 import { CommunicationAudienceService } from './communications-audience.service.js';
 import type { ActivityQ, ExportBody, FollowUpBody, RecipientsQ } from './communications-input.js';
 import { CommunicationProviders } from './communications-provider.js';
@@ -38,6 +38,9 @@ export const FAILURE_LABELS: Record<string, string> = {
   provider_error: 'The provider could not send it',
   timed_out: 'Not sent in time',
   bounced: 'Bounced',
+  // Communications Review 3 R09: a bounce's kind.
+  [BOUNCED_HARD]: 'Bounced: the address does not work',
+  [BOUNCED_SOFT]: 'Bounced for now (mailbox full or busy)',
   complained: 'Marked as spam',
   // Leads row 14: Firmivra Mail on a test site sends only to the firm's own team.
   [HELD_ON_DEV]: 'Held on this test site (not sent)',
@@ -178,6 +181,15 @@ export class CommunicationResultsService {
       const failedCount = by(...FAILED);
       const retryable =
         ctx.perms.write && DONE.includes(c.status) ? await this.retryable(ctx, c.id) : 0;
+      // R09: a permanent bounce (or one the provider did not describe) is not taken again.
+      const hardBounced = await ctx.tx.communicationRecipient.count({
+        // A bounce with no code is not a temporary one either (SQL's NOT drops NULL otherwise).
+        where: {
+          ...where,
+          status: 'BOUNCED',
+          OR: [{ failureCode: null }, { failureCode: { not: BOUNCED_SOFT } }],
+        },
+      });
       return {
         communication: detail,
         metrics: {
@@ -205,7 +217,11 @@ export class CommunicationResultsService {
           }))
           .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
         canExport: ctx.perms.exportResults,
-        canResendFailed: retryable > 0,
+        // Communications follow-up B01: a view-only role is offered no write action.
+        canWrite: ctx.perms.write,
+        canResendFailed: ctx.perms.write && retryable > 0,
+        resendableCount: retryable,
+        hardBouncedCount: hardBounced,
         note: holdNoteOf(this.providers, conn?.provider),
       };
     });
@@ -213,7 +229,7 @@ export class CommunicationResultsService {
 
   private async retryable(ctx: SegCtx, id: string): Promise<number> {
     return ctx.tx.communicationRecipient.count({
-      where: { businessId: ctx.businessId, communicationId: id, status: { in: [...FAILED] } },
+      where: { businessId: ctx.businessId, communicationId: id, ...RETRYABLE },
     });
   }
 
@@ -456,7 +472,8 @@ export class CommunicationResultsService {
   }
 
   resendFailed(tenant: TenantContext, userId: string, id: string) {
-    return this.derive(tenant, userId, id, 'RESEND_FAILED', { status: { in: [...FAILED] } });
+    // R09: sends that failed and temporary bounces; a permanent bounce waits for a fixed address.
+    return this.derive(tenant, userId, id, 'RESEND_FAILED', RETRYABLE);
   }
 
   followUp(

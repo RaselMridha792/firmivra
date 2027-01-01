@@ -8,10 +8,10 @@ export const DAY = 24 * HOUR;
 /** Slots start on this grid (System Wiring section 2). */
 export const GRID_MINUTES = 15;
 /**
- * The client's change window, in hours before the start. Per type once R0 adds
- * appointment_types.cancel_cutoff_hours; until then every type (and no type) uses this.
+ * Client Portal Review 3 R17 (decided): a client may cancel any time before the start. Only
+ * rescheduling can have a cutoff, the type's own (`rescheduleCutoffHours`).
  */
-export const DEFAULT_CUTOFF_HOURS = 24;
+export const CANCEL_CUTOFF_HOURS = 0;
 /** The firm's time zone when it has no settings row yet (the column's default). */
 export const DEFAULT_TIME_ZONE = 'America/New_York';
 
@@ -92,9 +92,13 @@ export function zonedInstant(timeZone: string, date: string, minutes: number): n
   return exact.length > 0 ? Math.min(...exact) : wall - Math.min(before, after);
 }
 
+/** The local date and time represented as a UTC timestamp for calendar arithmetic. */
+export const wallTime = (timeZone: string, instant: number): number =>
+  instant + offsetAt(timeZone, instant);
+
 /** The calendar date (YYYY-MM-DD) of `instant` in `timeZone`. */
 export function zonedDate(timeZone: string, instant: number): string {
-  return new Date(instant + offsetAt(timeZone, instant)).toISOString().slice(0, 10);
+  return new Date(wallTime(timeZone, instant)).toISOString().slice(0, 10);
 }
 
 export const addDays = (date: string, days: number) =>
@@ -137,7 +141,65 @@ export interface SlotQuery {
   minutes: number;
   /** Not before this instant (now): a start at or before it is not offered. */
   notBefore: number;
+  /** Not after this instant: a later start is not offered. None means no limit. */
+  notAfter?: number;
 }
+
+/** A type's client booking rules (Appointments Review 2 row 2): Minimum Notice, Booking Window. */
+export interface BookingRules {
+  minNoticeMinutes: number;
+  maxAdvanceDays: number | null;
+  /** Hours, for windows shorter than a day; when set it wins over `maxAdvanceDays`. */
+  maxWindowHours: number | null;
+  /** Review 2 (R4): minutes the staff member keeps free before and after it. */
+  bufferBeforeMinutes: number;
+  bufferAfterMinutes: number;
+}
+
+export const BOOKING_RULES_SELECT = {
+  minNoticeMinutes: true,
+  maxAdvanceDays: true,
+  maxWindowHours: true,
+  bufferBeforeMinutes: true,
+  bufferAfterMinutes: true,
+} as const;
+
+/** Review 2 (R4): the buffers a client's new time keeps (none without a type). */
+export const buffersOf = (rules: BookingRules | null) => ({
+  before: rules?.bufferBeforeMinutes ?? 0,
+  after: rules?.bufferAfterMinutes ?? 0,
+});
+
+/**
+ * When a client may book a start (portal Book and Reschedule): after now plus the type's Minimum
+ * Notice, and no later than now plus its Booking Window (its hours when set, else its days; none
+ * is no limit). Without a type, any start after now. The firm's own staff are not limited.
+ */
+export function bookingSpan(
+  rules: BookingRules | null,
+  now: number,
+): Pick<SlotQuery, 'notBefore' | 'notAfter'> {
+  if (!rules) return { notBefore: now };
+  const notBefore = now + rules.minNoticeMinutes * MINUTE;
+  const window =
+    rules.maxWindowHours !== null
+      ? rules.maxWindowHours * HOUR
+      : rules.maxAdvanceDays !== null
+        ? rules.maxAdvanceDays * DAY
+        : null;
+  return window === null ? { notBefore } : { notBefore, notAfter: now + window };
+}
+
+/**
+ * R17: the rules a client's new time for a booked appointment keeps. The type's reschedule notice
+ * joins its Minimum Notice: the longer of the two applies.
+ */
+export const rulesForMove = <T extends BookingRules & { rescheduleNoticeHours: number }>(
+  rules: T,
+): T => ({
+  ...rules,
+  minNoticeMinutes: Math.max(rules.minNoticeMinutes, rules.rescheduleNoticeHours * 60),
+});
 
 /**
  * Starts on the 15-minute grid of one member's working hours where `minutes` fit inside the
@@ -155,7 +217,9 @@ export function gridStarts(query: SlotQuery, hours: readonly WorkingRange[]): In
         start + length <= rangeEnd;
         start += GRID_MINUTES * MINUTE
       ) {
-        if (start > query.notBefore) out.push({ start, end: start + length });
+        if (start > query.notBefore && (query.notAfter === undefined || start <= query.notAfter)) {
+          out.push({ start, end: start + length });
+        }
       }
     }
   }
@@ -197,8 +261,8 @@ export function pickStaff(
 }
 
 /**
- * The last moment a client may reschedule or cancel: `cutoffHours` before the start (0 = until
- * the start), or null when that is past or the appointment is final.
+ * The last moment a client may make a change: `cutoffHours` before the start (0 = until the
+ * start), or null when that is past or the appointment is final.
  */
 export function changeableUntil(
   appointment: { status: string; startsAt: Date },

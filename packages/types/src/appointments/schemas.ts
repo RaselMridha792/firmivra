@@ -19,10 +19,10 @@ import { PublicLinkState } from '../public-links/schemas.js';
 // Portal routes: /api/v1/portal/{firmSlug}/me/appointments/... (the signed-in client's own).
 // - Clients see only types with clientBookable, and only free slots: the client's assigned staff
 //   member when free, otherwise the free member with the fewest appointments that day.
-// - Clients reschedule or cancel until the type's cancelCutoffHours before the start
-//   (0 = until the start); after that 409 CHANGE_WINDOW_CLOSED (contact the firm). The type's
-//   cutoff applies whether or not it is client-bookable; an appointment without a type uses 24
-//   hours. Staff can change any appointment at any time.
+// - Clients cancel until the start, and reschedule until the type's rescheduleCutoffHours before
+//   it (0, and an appointment without a type: until the start); after that 409
+//   CHANGE_WINDOW_CLOSED. The new time is at least rescheduleNoticeHours from now. Both apply
+//   whether or not the type is client-bookable. Staff can change any appointment at any time.
 // - The database stops double booking: an overlap with the staff member's or the client's other
 //   appointments, or with blocked time, is 409 SLOT_TAKEN.
 // - Every book, reschedule, cancel, complete and no-show is kept as the appointment's history.
@@ -164,10 +164,29 @@ export const AppointmentType = z.object({
   locationKind: LocationKind,
   /** The meeting methods it offers, in order (1 to 3). */
   methods: z.array(LocationKind),
-  /** Clients see and book only these. */
+  /** Clients see and book only these, and not while `serviceInactive`. */
   clientBookable: z.boolean(),
-  /** Clients reschedule or cancel until this many hours before; 0 = until the start. */
-  cancelCutoffHours: z.number().int(),
+  /**
+   * Client Portal Review 3 R16: the type is for a service that is not active now (a draft,
+   * inactive or archived), so clients can't book it online until the service is active again.
+   */
+  serviceInactive: z.boolean(),
+  /**
+   * Client Portal Review 3 R17: clients reschedule until this many hours before the start
+   * (0 = until the start). Canceling has no cutoff: any time before the start.
+   */
+  rescheduleCutoffHours: z.number().int(),
+  /**
+   * R17: a rescheduled appointment's new time starts at least this many hours from now, or the
+   * type's Minimum Notice when that is longer (0 = nothing more).
+   */
+  rescheduleNoticeHours: z.number().int(),
+  /**
+   * Client Portal Review 3 R16: the staff members clients can book for this type, by name. Empty:
+   * every active member. `active` false: they left the firm, so clients can't book them; a type
+   * whose staff all left offers no times.
+   */
+  staff: z.array(MemberRef.extend({ active: z.boolean() })),
   sortOrder: z.number().int(),
   /** Archived types stay on past appointments; nobody books them. */
   archivedAt: DateTime.nullable(),
@@ -197,6 +216,12 @@ const locationIsFirstMethod = (
   }
 };
 
+/** R16: who clients can book for a type; [] = every active member. Repeats count once. */
+const TypeStaff = z
+  .array(z.uuid())
+  .max(200)
+  .transform((ids) => [...new Set(ids.map((id) => id.toLowerCase()))]);
+
 /**
  * Owner and Admin. A duplicate name is 409 DUPLICATE_NAME. `methods` (A1) are the meeting methods
  * it offers; `locationKind` alone offers that one. Both may be sent when `locationKind` is the
@@ -209,7 +234,10 @@ export const CreateAppointmentTypeRequest = z
     locationKind: LocationKind.optional(),
     methods: TypeMeetingMethods.optional(),
     clientBookable: z.boolean().default(false),
-    cancelCutoffHours: CutoffHours.default(24),
+    rescheduleCutoffHours: CutoffHours.default(0),
+    rescheduleNoticeHours: CutoffHours.default(0),
+    /** Active members of the firm; anyone else is 400 VALIDATION_FAILED naming this field. */
+    staffUserIds: TypeStaff.default([]),
     sortOrder: SortOrder.optional(),
   })
   .superRefine(locationIsFirstMethod)
@@ -231,7 +259,10 @@ export const UpdateAppointmentTypeRequest = z
     locationKind: LocationKind.optional(),
     methods: TypeMeetingMethods.optional(),
     clientBookable: z.boolean().optional(),
-    cancelCutoffHours: CutoffHours.optional(),
+    rescheduleCutoffHours: CutoffHours.optional(),
+    rescheduleNoticeHours: CutoffHours.optional(),
+    /** Replaces the staff. Someone already on the type may stay after leaving the firm. */
+    staffUserIds: TypeStaff.optional(),
     sortOrder: SortOrder.optional(),
   })
   .refine(nonEmpty, 'Change at least one field')
@@ -436,9 +467,37 @@ export type ClientRef = z.infer<typeof ClientRef>;
 export const AppointmentTypeRef = z.object({ id: z.uuid(), name: z.string() });
 export type AppointmentTypeRef = z.infer<typeof AppointmentTypeRef>;
 
+/**
+ * P4-1 (Leads Review Two 26 and 17): the lead an appointment was booked for, by name. A lead's own
+ * appointment has a lead and no client yet; at the lead's conversion it takes the new client and
+ * keeps its lead (where it came from). Every other appointment has a client and no lead.
+ */
+export const AppointmentLeadRef = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  /**
+   * P4-2 (N8-18), on the appointments list: whether the member reaches the lead by the lead pages'
+   * rule (Owner and Admin every lead; Staff the leads assigned to them). Only they are offered
+   * Convert to New client when completing it; absent on other answers.
+   */
+  reach: z.boolean().optional(),
+});
+export type AppointmentLeadRef = z.infer<typeof AppointmentLeadRef>;
+
+/** Who an appointment is with, as the screens name it: its client, else its lead (P4-1). */
+export function appointmentWith(a: {
+  client: { displayName: string } | null;
+  lead: { name: string } | null;
+}): string {
+  return a.client?.displayName ?? a.lead?.name ?? 'Lead';
+}
+
 export const Appointment = z.object({
   id: z.uuid(),
-  client: ClientRef,
+  /** Null for a lead's own appointment (P4-1): `lead` names who it is with. */
+  client: ClientRef.nullable(),
+  /** The lead it was booked for (P4-1): a lead's own appointment, or a converted lead's. */
+  lead: AppointmentLeadRef.nullable(),
   staff: MemberRef,
   type: AppointmentTypeRef.nullable(),
   engagementId: z.uuid().nullable(),
@@ -462,6 +521,8 @@ export const AppointmentAction = z.enum([
   'CANCELLED',
   'COMPLETED',
   'NO_SHOW',
+  /** Client Portal Review 3 R17: the appointment was accepted (by the client, or for them). */
+  'CONFIRMED',
 ]);
 export type AppointmentAction = z.infer<typeof AppointmentAction>;
 
@@ -580,8 +641,75 @@ export const RescheduleAppointmentRequest = z.strictObject({
 });
 export type RescheduleAppointmentRequest = z.input<typeof RescheduleAppointmentRequest>;
 
-export const CancelAppointmentRequest = z.strictObject({ reason: Reason });
+/**
+ * Appointments Review 2 (R2): which occurrences of a repeating appointment a change or cancel
+ * reaches: this one (THIS, the default), this and the later ones (FOLLOWING), or every one of the
+ * series still scheduled and not yet started, with this one (SERIES). Outside a series, THIS.
+ */
+export const SeriesScope = z.enum(['THIS', 'FOLLOWING', 'SERIES']);
+export type SeriesScope = z.infer<typeof SeriesScope>;
+export const SERIES_SCOPE_LABELS: Readonly<Record<SeriesScope, string>> = {
+  THIS: 'This appointment',
+  FOLLOWING: 'This and later appointments',
+  SERIES: 'All appointments in the series',
+};
+
+export const CancelAppointmentRequest = z.strictObject({
+  reason: Reason,
+  /** Review 2 (R2): a repeating appointment's occurrences to cancel with it. */
+  scope: SeriesScope.optional(),
+});
 export type CancelAppointmentRequest = z.input<typeof CancelAppointmentRequest>;
+
+/**
+ * P4-2 (Clients Review 2 N8-18): what came of a completed appointment with a lead. A meeting alone
+ * never converts or activates anyone: KEEP_LEAD (undecided, no service chosen) and
+ * KEEP_LEAD_FOLLOW_UP (with the date of the lead's next follow-up) leave the lead as it is;
+ * CONVERT_NEW (a service was chosen) sends staff on to the lead's Convert flow, which makes a New
+ * client.
+ */
+export const LeadAppointmentOutcome = z.enum(['KEEP_LEAD', 'KEEP_LEAD_FOLLOW_UP', 'CONVERT_NEW']);
+export type LeadAppointmentOutcome = z.infer<typeof LeadAppointmentOutcome>;
+export const LEAD_APPOINTMENT_OUTCOME_LABELS: Record<LeadAppointmentOutcome, string> = {
+  KEEP_LEAD: 'Keep as Lead',
+  KEEP_LEAD_FOLLOW_UP: 'Keep as Lead and Follow Up',
+  CONVERT_NEW: 'Convert to New client',
+};
+
+/**
+ * POST /business/appointments/{id}/complete. A lead's own appointment (a lead, no client yet)
+ * needs its `outcome` and `notes` (400 VALIDATION_FAILED at `outcome`); KEEP_LEAD_FOLLOW_UP needs
+ * `followUpOn`, today or later in the firm's time zone, and sets the lead's next follow-up that day
+ * at 10:00. A client's appointment takes none of them (400 at `outcome`): no body, or `{}`.
+ * CONVERT_NEW is the lead's owner's (a member who reaches the lead by the lead pages' rule): the
+ * appointment's own staff member without that reach records the other two, and CONVERT_NEW is 403
+ * FORBIDDEN "The lead's owner can convert this lead."
+ */
+export const CompleteAppointmentRequest = z
+  .strictObject({
+    outcome: LeadAppointmentOutcome.optional(),
+    notes: text(2000, 'many', 'Add notes about the appointment').optional(),
+    followUpOn: CalendarDate.optional(),
+  })
+  .superRefine((b, ctx) => {
+    if (b.outcome && b.notes === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['notes'], message: 'Add notes about the appointment' });
+    }
+    if (!b.outcome && b.notes !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['outcome'], message: 'Choose the outcome' });
+    }
+    if (b.outcome === 'KEEP_LEAD_FOLLOW_UP' && b.followUpOn === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['followUpOn'], message: 'Choose the follow-up date' });
+    }
+    if (b.outcome !== 'KEEP_LEAD_FOLLOW_UP' && b.followUpOn !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['followUpOn'],
+        message: 'Only Keep as Lead and Follow Up takes a follow-up date',
+      });
+    }
+  });
+export type CompleteAppointmentRequest = z.input<typeof CompleteAppointmentRequest>;
 
 /**
  * PATCH /business/appointments/{id}: changes where it happens; send at least one field. Staff:
@@ -611,11 +739,13 @@ export const MyAppointment = z.object({
   status: AppointmentStatus,
   locationKind: LocationKind,
   locationDetails: z.string().nullable(),
+  /** The last moment the client may cancel (the start), or null once it is past or final. */
+  cancellableUntil: DateTime.nullable(),
   /**
-   * The last moment the client may reschedule or cancel (the type's cutoff, or 24 hours without
-   * a type), or null once it is past or final.
+   * R17: the last moment the client may reschedule (the type's rescheduleCutoffHours before the
+   * start), or null once it is past or final. Cancel can still be open then.
    */
-  changeableUntil: DateTime.nullable(),
+  reschedulableUntil: DateTime.nullable(),
   /** Review 2 (B9): the firm's instructions for it, when the firm shows them in the portal. */
   instructions: z.string().nullable().default(null),
   /**
@@ -640,16 +770,19 @@ export const MyAppointmentsQuery = z.strictObject({
 });
 export type MyAppointmentsQuery = z.input<typeof MyAppointmentsQuery>;
 
-/** A type the client can book. */
+/** A type the client can book: open to client booking, and its service (if any) is active. */
 export const BookableType = z.object({
   id: z.uuid(),
   name: z.string(),
+  /** R16: the service it is for, when the firm shows that service to clients; else null. */
+  serviceName: z.string().nullable(),
   durationMinutes: z.number().int(),
   /** The first of `methods`. */
   locationKind: LocationKind,
   /** The meeting methods the client chooses from, in the firm's order (A1). */
   methods: z.array(LocationKind),
-  cancelCutoffHours: z.number().int(),
+  /** R17: the client can move the appointment online until this many hours before its start. */
+  rescheduleCutoffHours: z.number().int(),
 });
 export type BookableType = z.infer<typeof BookableType>;
 
@@ -678,7 +811,16 @@ export type PublicBookingType = z.infer<typeof PublicBookingType>;
 export const MySlot = z.object({ startsAt: DateTime, endsAt: DateTime });
 export type MySlot = z.infer<typeof MySlot>;
 
-export const MySlotList = z.object({ timezone: z.string(), slots: z.array(MySlot) });
+export const MySlotList = z.object({
+  timezone: z.string(),
+  slots: z.array(MySlot),
+  /**
+   * Appointments Review 4 R13: when moving an appointment while the firm blocks same-day
+   * reschedules, its own day (firm time zone, as `from`/`to`). No times of that day are listed;
+   * say SAME_DAY_RESCHEDULE_MESSAGE instead. Left out otherwise.
+   */
+  blockedDay: CalendarDate.optional(),
+});
 export type MySlotList = z.infer<typeof MySlotList>;
 
 /**
@@ -704,6 +846,12 @@ export const BookMyAppointmentRequest = z.strictObject({
   typeId: AppointmentTypeId,
   startsAt: DateTime,
   locationKind: LocationKind.optional(),
+  /**
+   * S12: booked from a package's page (its Booking type is `typeId`): the firm sees the package
+   * named on the booking, in its staff notes. Another firm's or an unknown package is 404; one of
+   * the firm's that is not live now, or not of this type, books as usual without naming it.
+   */
+  packageId: z.uuid().optional(),
 });
 export type BookMyAppointmentRequest = z.input<typeof BookMyAppointmentRequest>;
 
@@ -715,13 +863,20 @@ export const CancelMyAppointmentRequest = z.strictObject({ reason: Reason });
 export type CancelMyAppointmentRequest = z.input<typeof CancelMyAppointmentRequest>;
 
 // ---------- Errors ----------
+/** R17: what a client reads past the reschedule cutoff, before the start. */
+export const RESCHEDULE_CLOSED_MESSAGE =
+  'This appointment can no longer be moved online. You can still cancel, or contact the firm.';
+
 /** Stable `error.code` values of these routes, besides the generic ones. */
 export const AppointmentErrorCode = z.enum([
   /** 409: the time overlaps the staff member's or the client's other appointment, or blocked time. */
   'SLOT_TAKEN',
   /** 409: a client asked for a time that is not one of the type's free slots. */
   'SLOT_UNAVAILABLE',
-  /** 409: past the type's cancelCutoffHours: the client should contact the firm. */
+  /**
+   * 409: too late for the client to make this change online: a reschedule past the type's
+   * rescheduleCutoffHours (they can still cancel until the start), or anything after the start.
+   */
   'CHANGE_WINDOW_CLOSED',
   /** 409: the appointment is cancelled, completed or a no-show; that is final. */
   'APPOINTMENT_CLOSED',
@@ -746,15 +901,23 @@ export const AppointmentErrorCode = z.enum([
    */
   'CLIENT_ARCHIVED',
   /**
-   * 409, for now: a type's cancelCutoffHours can only be 24 until R0 adds
-   * appointment_types.cancel_cutoff_hours (every type answers 24 until then). Then any value in
-   * range works and this code goes away.
-   */
-  'CUTOFF_NOT_SUPPORTED',
-  /**
    * 503, for now: members' meeting links cannot be saved until R0 adds memberships.meeting_url
    * (every member reads as having none until then). Then this code goes away.
    */
   'MEETING_LINKS_UNAVAILABLE',
+  /**
+   * 409 (P4-1): a lead's own appointment (no client yet) on a path that needs a client (the
+   * portal, the waitlist, a client's reminders): convert the lead first.
+   */
+  'LEAD_APPOINTMENT',
+  /**
+   * 409 (Appointments Review 4 R13): the firm blocks moving an appointment to another time on the
+   * same day; the client chooses another day (or cancels). Staff are not limited.
+   */
+  'SAME_DAY_RESCHEDULE_BLOCKED',
 ]);
 export type AppointmentErrorCode = z.infer<typeof AppointmentErrorCode>;
+
+/** The words of SAME_DAY_RESCHEDULE_BLOCKED, also shown in the portal's reschedule picker. */
+export const SAME_DAY_RESCHEDULE_MESSAGE =
+  "Your firm doesn't allow moving an appointment to another time on the same day. Choose another day.";

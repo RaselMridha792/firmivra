@@ -30,6 +30,12 @@ export interface AuditEvent {
   when?: (meta: Meta) => boolean;
   /** What a condition can test from the row itself (a status change's old and new status). */
   fieldsOf?: (meta: Meta) => Record<string, FieldValue>;
+  /**
+   * Automations Review 3 R17: the row is about a part of the record the event is about (a
+   * request's item, for the request). Its id is the one the module wrote on the row under `key`,
+   * and with `once` the event happens at most once for that record, whatever rows come later.
+   */
+  parent?: { entity: string; key: string; once?: boolean };
 }
 
 /** A status change the module records with `from` and `to`. */
@@ -54,6 +60,10 @@ export async function clientTypes(
 /** A provider's name as Integrations shows it ("QuickBooks Online"), or its code. */
 export const providerName = (code: string) =>
   PROVIDERS.find((p) => p.provider === code)?.name ?? code;
+
+/** A list of ids the module wrote on the row (none when an older row has no list). */
+const idList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 
 const changed = (field: string) => (meta: Meta) =>
   Array.isArray(meta['fields']) && (meta['fields'] as unknown[]).includes(field);
@@ -327,10 +337,154 @@ const RESOLVERS = {
       rows.map((c) => [c.id, { clientId: null, label: c.name, fields: { channel: c.channel } }]),
     );
   }) satisfies Resolver,
+  // Automations Review 3 R14: a client's appointment (a lead's own one is not a client's record).
+  appointment: (async (tx, businessId, ids) => {
+    const rows = await tx.appointment.findMany({
+      where: { businessId, id: { in: ids }, clientId: { not: null } },
+      select: {
+        id: true,
+        clientId: true,
+        locationKind: true,
+        typeId: true,
+        confirmedAt: true,
+        service: { select: { kind: true } },
+        client: { select: { accountType: true } },
+      },
+    });
+    return new Map(
+      rows.map((a) => [
+        a.id,
+        {
+          clientId: a.clientId,
+          label: 'Appointment',
+          fields: {
+            clientType: a.client?.accountType ?? null,
+            locationKind: a.locationKind,
+            appointmentTypeId: a.typeId,
+            confirmation: a.confirmedAt ? 'CONFIRMED' : 'PENDING',
+            serviceKind: a.service?.kind ?? null,
+          },
+        },
+      ]),
+    );
+  }) satisfies Resolver,
+  // Automations Review 3 R15: an invoice, with what is still owed now (online and offline).
+  invoice: (async (tx, businessId, ids) => {
+    const rows = await tx.invoice.findMany({
+      where: { businessId, id: { in: ids } },
+      select: {
+        id: true,
+        number: true,
+        clientId: true,
+        totalCents: true,
+        dueOn: true,
+        client: { select: { accountType: true } },
+      },
+    });
+    const paid = new Map(
+      rows.length === 0
+        ? []
+        : (
+            await tx.$queryRaw<{ id: string; paid: bigint | number }[]>`
+              SELECT id::text AS id, app_invoice_paid_cents(id) AS paid FROM invoices
+              WHERE business_id = ${businessId}::uuid AND id = ANY(${rows.map((i) => i.id)}::uuid[])`
+          ).map((p) => [p.id, Number(p.paid)]),
+    );
+    return new Map(
+      rows.map((i) => {
+        const paidCents = paid.get(i.id) ?? 0;
+        return [
+          i.id,
+          {
+            clientId: i.clientId,
+            label: i.number,
+            fields: {
+              clientType: i.client.accountType,
+              totalCents: i.totalCents,
+              balanceCents: Math.max(i.totalCents - paidCents, 0),
+              dueOn: i.dueOn ? i.dueOn.toISOString().slice(0, 10) : null,
+            },
+          },
+        ];
+      }),
+    );
+  }) satisfies Resolver,
+  // Automations Review 3 R18: a client's task (a lead's own task is not a client's record).
+  task: (async (tx, businessId, ids) => {
+    const rows = await tx.task.findMany({
+      where: { businessId, id: { in: ids }, clientId: { not: null } },
+      select: {
+        id: true,
+        title: true,
+        clientId: true,
+        priority: true,
+        progress: true,
+        assignedUserId: true,
+        dueOn: true,
+        client: { select: { accountType: true } },
+      },
+    });
+    return new Map(
+      rows.map((t) => [
+        t.id,
+        {
+          clientId: t.clientId,
+          label: t.title,
+          fields: {
+            clientType: t.client?.accountType ?? null,
+            priority: t.priority,
+            taskProgress: t.progress,
+            taskAssignedUserId: t.assignedUserId,
+            dueOn: t.dueOn ? t.dueOn.toISOString().slice(0, 10) : null,
+          },
+        },
+      ]),
+    );
+  }) satisfies Resolver,
 };
 
 /** The audit-sourced events, by event code. */
 export const AUDIT_EVENTS: Record<string, AuditEvent> = {
+  // Automations Review 3 R14: Appointments' own history rows (history.ts), one per change.
+  'appointment.booked': { actions: ['appointment.booked'], entity: 'appointment' },
+  'appointment.rescheduled': { actions: ['appointment.rescheduled'], entity: 'appointment' },
+  'appointment.canceled': { actions: ['appointment.cancelled'], entity: 'appointment' },
+  'appointment.no_show': { actions: ['appointment.no_show'], entity: 'appointment' },
+  // Automations Review 3 R15: an offline payment that left a balance (an online payment is
+  // always the whole balance), the invoice paid in full (online or offline), and a cancel.
+  'invoice.partially_paid': {
+    actions: ['invoice.offline_payment_recorded'],
+    entity: 'invoice',
+    when: (meta) => {
+      const balance = meta['balanceCents'];
+      return typeof balance === 'number' && balance > 0;
+    },
+    // This payment's amount; Balance due is what is still owed when the rule checks (so a later
+    // step's condition sees a payment made since).
+    fieldsOf: (meta) => ({
+      paymentCents: typeof meta['amountCents'] === 'number' ? meta['amountCents'] : null,
+    }),
+  },
+  'invoice.paid_in_full': { actions: ['invoice.paid'], entity: 'invoice' },
+  'invoice.canceled': { actions: ['invoice.canceled'], entity: 'invoice' },
+  // Automations Review 3 R18: a task given an assignee when made, or a new one on an edit (a bulk
+  // Reassign edits each task, so each writes its own row), and a task completed.
+  'task.assigned': {
+    actions: ['task.created', 'task.updated'],
+    entity: 'task',
+    when: (meta) =>
+      typeof meta['assignedUserId'] === 'string' &&
+      ('engagementId' in meta || changed('assignedUserId')(meta)),
+    fieldsOf: (meta) => ({
+      taskAssignedUserId:
+        typeof meta['assignedUserId'] === 'string' ? meta['assignedUserId'] : null,
+    }),
+  },
+  'task.completed': {
+    actions: ['task.completed', 'task.updated'],
+    entity: 'task',
+    when: (meta) => meta['to'] === 'DONE' || (meta['status'] === 'DONE' && changed('status')(meta)),
+  },
   // Clients (AU-F08)
   'client.assignment_changed': {
     actions: ['client.updated'],
@@ -344,10 +498,42 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
     when: changed('status'),
     fieldsOf: statusMove,
   },
-  'client.tags_changed': { actions: ['client.tags_set'], entity: 'client' },
-  'client.profile_changed': { actions: ['client.profile_updated'], entity: 'client' },
+  // Automations Review 3 R01: the tags this change added or removed, from its own row.
+  'client.tags_changed': {
+    actions: ['client.tags_set'],
+    entity: 'client',
+    fieldsOf: (meta) => ({
+      tagsAdded: idList(meta['addedTagIds']),
+      tagsRemoved: idList(meta['removedTagIds']),
+    }),
+  },
+  // Automations Review Two R01: the profile page, Edit Client (name, email, phone) and the
+  // client's own portal edits; a client update that only moved the assignment or the status is
+  // those events', not this one.
+  'client.profile_changed': {
+    actions: ['client.profile_updated', 'client.updated', 'portal.profile_updated'],
+    entity: 'client',
+    when: (meta) =>
+      Array.isArray(meta['fields']) &&
+      (meta['fields'] as unknown[]).some((f) => f !== 'assignedUserId' && f !== 'status'),
+  },
+  'client.custom_field_changed': {
+    actions: ['client.custom_field_changed'],
+    entity: 'client',
+    when: (meta) => typeof meta['fieldKey'] === 'string',
+    fieldsOf: (meta) => ({
+      customFieldKey: typeof meta['fieldKey'] === 'string' ? meta['fieldKey'] : null,
+    }),
+  },
   'client.archived': { actions: ['client.archived'], entity: 'client' },
   'client.reactivated': { actions: ['client.restored'], entity: 'client' },
+  // Automations Review 3 R16 (onboarding): a portal sign-up approved, by the firm or by its
+  // policy at once. The row is the portal account's; the event is about its client.
+  'client.portal_approved': {
+    actions: ['client_account.approved'],
+    entity: 'client_account',
+    parent: { entity: 'client', key: 'clientId' },
+  },
   // Leads (AU-F09)
   'lead.created': { actions: ['lead.created', 'begin_online.submitted'], entity: 'lead' },
   'lead.stage_changed': { actions: ['lead.updated'], entity: 'lead', when: changed('stage') },
@@ -372,6 +558,13 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   },
   'intake.returned': { actions: ['intake.correction_requested'], entity: 'intake' },
   'intake.approved': { actions: ['intake.completed'], entity: 'intake' },
+  // Automations Review 3 R16 (onboarding): the agreement on an intake form signed. The row is
+  // the signed version's; the event is about its form (and so its client and service).
+  'intake.agreement_signed': {
+    actions: ['intake.signed'],
+    entity: 'intake_submission',
+    parent: { entity: 'intake', key: 'intakeId' },
+  },
   // Documents (AU-F11)
   'document.requested': {
     actions: ['document_request_packet.sent'],
@@ -391,6 +584,14 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   'document.request_completed': {
     actions: ['document_request_packet.completed'],
     entity: 'document_request_packet',
+  },
+  // Automations Review 3 R17: the upload that made a request's last required item received,
+  // once per request (a replacement later, with everything still in, never runs it again).
+  'document.all_received': {
+    actions: ['document_request.submitted'],
+    entity: 'document_request',
+    when: (m) => m['packetReceived'] === true,
+    parent: { entity: 'document_request_packet', key: 'packetId', once: true },
   },
   'document.archived': { actions: ['document.archived'], entity: 'document' },
   'document.restored': { actions: ['document.restored'], entity: 'document' },
@@ -554,7 +755,14 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   },
 };
 
-const LIMIT = 2_000;
+const PAGE_SIZE = 500;
+/** Keep a busy firm's audit scan bounded even when it has no previously handled page to stop on. */
+const MAX_SCAN_ROWS = 2_000;
+
+const ROW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** An occurrence that is a row's id (an older run may hold another kind of key: not looked up). */
+export const rowId = (occurrence: string | undefined): string | undefined =>
+  occurrence && ROW_ID.test(occurrence) ? occurrence : undefined;
 
 /** The occurrences of an audit-sourced event since the rule's version began. */
 export async function loadAuditEvent(
@@ -562,40 +770,109 @@ export async function loadAuditEvent(
   spec: AuditEvent,
   s: Scope,
 ): Promise<Candidate[]> {
-  const rows = await tx.auditLog.findMany({
-    where: {
-      businessId: s.businessId,
-      action: { in: [...spec.actions] },
-      entityType: spec.entity,
-      entityId: s.recordId ? s.recordId : { not: null },
-      createdAt: { gte: s.since, lte: s.now },
-    },
-    select: { id: true, entityId: true, metadata: true, createdAt: true },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    take: s.limit ?? LIMIT,
-  });
-  const hits = rows.filter((r) => !spec.when || spec.when(metaOf(r.metadata)));
-  if (hits.length === 0) return [];
-  if (spec.via === 'meta') return byMetaClient(tx, spec, s, hits);
-  const resolve = RESOLVERS[spec.entity as keyof typeof RESOLVERS];
-  if (!resolve) return [];
-  const records = await resolve(tx, s.businessId, [...new Set(hits.map((r) => r.entityId!))]);
-  return hits.flatMap((r) => {
-    const record = records.get(r.entityId!);
-    if (!record) return [];
-    return [
-      {
-        recordKind: spec.entity === 'document_request_packet' ? 'document_request' : spec.entity,
-        recordId: r.entityId!,
-        clientId: record.clientId,
-        label: record.label,
-        at: r.createdAt,
-        // One run per audit row: the same change is never acted on twice.
-        occurrence: r.id,
-        fields: { ...record.fields, ...(spec.fieldsOf?.(metaOf(r.metadata)) ?? {}) },
+  // Read newest-first so recent events are visible even if an older page is busy. Existing runs
+  // stop the scan once it reaches history already handled; a hard cap bounds a first/backlogged
+  // scan. Keep resolver batches small, then restore event order before returning candidates.
+  let remaining = Math.min(s.limit ?? MAX_SCAN_ROWS, MAX_SCAN_ROWS);
+  let cursor: { createdAt: Date; id: string } | undefined;
+  // R32: one run's own row; with `once` the occurrence is the record, not a row.
+  const own = spec.parent?.once ? undefined : rowId(s.occurrence);
+  const selected: { id: string; entityId: string | null; metadata: unknown; createdAt: Date }[] =
+    [];
+  while (remaining > 0) {
+    const take = Math.min(PAGE_SIZE, remaining);
+    const page = await tx.auditLog.findMany({
+      where: {
+        businessId: s.businessId,
+        action: { in: [...spec.actions] },
+        entityType: spec.entity,
+        entityId: s.recordId && !spec.parent ? s.recordId : { not: null },
+        ...(s.recordId && spec.parent
+          ? { metadata: { path: [spec.parent.key], equals: s.recordId } }
+          : {}),
+        ...(own ? { id: own } : {}),
+        createdAt: { gte: s.since, lte: s.now },
+        ...(cursor
+          ? {
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            }
+          : {}),
       },
-    ];
-  });
+      select: { id: true, entityId: true, metadata: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take,
+    });
+    selected.push(...page);
+    if (
+      s.stopAuditPageIfHandled &&
+      (await s.stopAuditPageIfHandled(await resolveAuditRows(tx, spec, s, page)))
+    )
+      break;
+    if (page.length < take) break;
+    const last = page.at(-1);
+    if (!last || page.length === 0) break;
+    cursor = { createdAt: last.createdAt, id: last.id };
+    remaining -= page.length;
+  }
+  return resolveAuditRows(tx, spec, s, selected.reverse());
+}
+
+async function resolveAuditRows(
+  tx: TxClient,
+  spec: AuditEvent,
+  s: Scope,
+  rows: { id: string; entityId: string | null; metadata: unknown; createdAt: Date }[],
+): Promise<Candidate[]> {
+  const out: Candidate[] = [];
+  const seen = new Set<string>();
+  const parent = spec.parent;
+  const entity = parent?.entity ?? spec.entity;
+  const resolve = RESOLVERS[entity as keyof typeof RESOLVERS];
+  for (let offset = 0; offset < rows.length; offset += PAGE_SIZE) {
+    const page = rows.slice(offset, offset + PAGE_SIZE);
+    const hits = page.filter((r) => !spec.when || spec.when(metaOf(r.metadata)));
+    if (hits.length > 0 && spec.via === 'meta') {
+      out.push(...(await byMetaClient(tx, spec, s, hits)));
+    } else if (hits.length > 0 && resolve) {
+      // R17: the record is a row's parent (an item for its request), when the event says so.
+      const idOf = (r: (typeof hits)[number]) => {
+        if (!parent) return r.entityId!;
+        const id = metaOf(r.metadata)[parent.key];
+        return typeof id === 'string' ? id : null;
+      };
+      const ids = [...new Set(hits.flatMap((r) => idOf(r) ?? []))].filter(
+        (id) => !parent || !s.recordId || id === s.recordId,
+      );
+      const records = await resolve(tx, s.businessId, ids);
+      out.push(
+        ...hits.flatMap((r) => {
+          const id = idOf(r);
+          const record = id ? records.get(id) : undefined;
+          if (!id || !record) return [];
+          // `once`: oldest row wins across pages; later rows never create another occurrence.
+          if (parent?.once) {
+            if (seen.has(id)) return [];
+            seen.add(id);
+          }
+          return [
+            {
+              recordKind: entity === 'document_request_packet' ? 'document_request' : entity,
+              recordId: id,
+              clientId: record.clientId,
+              label: record.label,
+              at: r.createdAt,
+              occurrence: parent?.once ? id : r.id,
+              fields: { ...record.fields, ...(spec.fieldsOf?.(metaOf(r.metadata)) ?? {}) },
+            },
+          ];
+        }),
+      );
+    }
+  }
+  return out;
 }
 
 /** A record of one client's service: its client is the id the module wrote on the row. */

@@ -148,6 +148,7 @@ describe('starting an in-person signing', () => {
     expect((await extras.kioskLock(w.a, w.users.ownerA))?.requestId).toBe(id);
     const events = await w.repo.events(w.a, id);
     expect(events.map((e) => [e.type, e.actorName, e.recipient?.id])).toEqual([
+      ['CREATED', 'owner-a', undefined],
       ['IN_PERSON_STARTED', 'owner-a', signerId],
     ]);
     const audit = w.audit.entries.at(-1)!;
@@ -229,6 +230,7 @@ describe('leaving the kiosk', () => {
     expect(await extras.kioskLock(w.a, w.users.ownerA)).toBeNull();
     expect(extras.versionRaises.of(w.a).get(signerId)).toBe(2);
     expect((await w.repo.events(w.a, id)).map((e) => e.type)).toEqual([
+      'CREATED',
       'IN_PERSON_STARTED',
       'IN_PERSON_ENDED',
     ]);

@@ -77,6 +77,8 @@ const sendIds = {
   assignedUserId: 'adminUser',
   // A9: the client's appointment the form is for.
   appointmentId: 'appointment',
+  // Tax Returns Review 3 Missing 05: the client's tax return the form is for.
+  taxReturnId: 'taxReturn',
 };
 const sendFields = {
   recipient: { kind: 'CLIENT', id: PLACEHOLDER },
@@ -84,12 +86,15 @@ const sendFields = {
   engagementId: PLACEHOLDER,
   assignedUserId: PLACEHOLDER,
   appointmentId: PLACEHOLDER,
+  taxReturnId: PLACEHOLDER,
   channel: 'PORTAL',
   subject: 'Fake subject',
   message: 'Fake message',
 };
 
 export const cases: CaseModule['cases'] = {
+  // Intake Forms Review Two 18c: the read-only audit contains only the authenticated firm's rows.
+  'GET /api/v1/business/intake-forms/records-check': { params: {} },
   'PUT /api/v1/business/intake-settings': {
     params: {},
     bodyIds: {
@@ -111,6 +116,8 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'intakeTemplate' },
     body: { sharing: false, portalPublished: false },
   },
+  // Intake Review 2 P4-16: a builder form (not a main form) makes its next link generation.
+  'POST /api/v1/business/intake-forms/:id/share/rotate': { params: { id: 'builderTemplate' } },
 
   // The builder.
   'POST /api/v1/business/intake-forms': {
@@ -136,6 +143,8 @@ export const cases: CaseModule['cases'] = {
     body: { formId: PLACEHOLDER },
   },
   'POST /api/v1/business/intake-forms/:id/archive': { params: { id: 'builderTemplate' } },
+  // Intake Review 2 24c-i: restoring a live form changes nothing (200).
+  'POST /api/v1/business/intake-forms/:id/restore': { params: { id: 'builderTemplate' } },
 
   // Send Intake Form and its drafts.
   'POST /api/v1/business/intakes/send': {
@@ -156,11 +165,10 @@ export const cases: CaseModule['cases'] = {
 
   // One assigned form.
   'GET /api/v1/business/intakes/:id/record': { params: { id: 'intake' } },
-  // No table keeps notes yet: refused after the form is found.
+  // Intake Review 2 24b-i: a staff note on the form (intake_form_notes).
   'POST /api/v1/business/intakes/:id/notes': {
     params: { id: 'intake' },
     body: { text: 'Fake note' },
-    expect: 503,
   },
   'PATCH /api/v1/business/intakes/:id': {
     params: { id: 'intake' },
@@ -169,7 +177,10 @@ export const cases: CaseModule['cases'] = {
   },
   'POST /api/v1/business/intakes/:id/resend': { params: { id: 'intake' } },
   'POST /api/v1/business/intakes/:id/remind': { params: { id: 'intake' } },
+  'POST /api/v1/business/intakes/:id/secure-link/turn-off': { params: { id: 'intake' } },
   'POST /api/v1/business/intakes/:id/archive': { params: { id: 'intake' } },
+  // Intake Forms Review 3 (R2-24c): Restore an archived form.
+  'POST /api/v1/business/intakes/:id/restore': { params: { id: 'intake' } },
   // No file store in tests: the PDF cannot be saved, so it is refused after the form is found.
   'GET /api/v1/business/intakes/:id/pdf': { params: { id: 'intake' }, expect: 503 },
 };

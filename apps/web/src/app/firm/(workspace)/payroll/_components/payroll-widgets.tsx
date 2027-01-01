@@ -1,5 +1,6 @@
 'use client';
 
+import { payrollConnectionLabel } from '@firmivra/types';
 import type { PayrollOverview } from '@firmivra/types';
 import { Badge, DonutChart, type DonutSegment, type ChartTone } from '@firmivra/ui';
 import {
@@ -24,6 +25,7 @@ import {
 } from './payroll-shared';
 import { OriginLink } from '../../../../../components/origin-link';
 import { CohortLegend } from '../../../../../components/cohort-legend';
+import { AutoSyncToggle } from './auto-sync';
 
 const DOT: Record<string, string> = {
   green: 'bg-chart-green',
@@ -233,13 +235,20 @@ export function ByProviderCard(p: Props) {
   );
 }
 
-/** Connected Payroll Providers: each provider, its clients and its connection. */
+/**
+ * Connected Payroll Providers: each provider, its clients and its connection, with that
+ * connection's "Auto-sync Completed Payrolls" (Review 3 Flow-N7).
+ */
 export function ProvidersCard({
   data,
   loading,
   failed,
   onConnect,
-}: Props & { onConnect: () => void }) {
+  onNotice,
+}: Props & {
+  onConnect: () => void;
+  onNotice: (text: string, tone: 'success' | 'error') => void;
+}) {
   const rows = data?.providers ?? [];
   return (
     <section className={card} data-testid="card-providers" aria-label="Connected Payroll Providers">
@@ -253,8 +262,9 @@ export function ProvidersCard({
         }
       />
       <p className="mb-2 text-xs text-muted" data-testid="provider-states">
-        Authorized means the provider allowed access; figures arrive only after the first successful
-        sync, shown on each client&apos;s workspace.
+        Pending setup: chosen for a client, not yet authorized in Integrations. Connected:
+        authorized; figures arrive with the first sync, once Firmivra has a connector that syncs the
+        provider.
       </p>
       {rows.length === 0 ? (
         <p className={quiet}>
@@ -269,24 +279,55 @@ export function ProvidersCard({
           {rows.map((r) => (
             <li
               key={r.key ?? 'none'}
-              className="flex items-center justify-between gap-2 border-t border-divider py-2 first:border-t-0"
+              className="border-t border-divider py-2 first:border-t-0"
+              data-testid="provider-row"
             >
-              <span className="min-w-0 truncate text-sm font-semibold text-heading">{r.label}</span>
-              <span className="shrink-0 text-xs text-muted">
-                {/* Review 2 (F01): chosen for clients is not authorized; authorized is not synced. */}
-                {r.clientCount} {r.clientCount === 1 ? 'client chose it' : 'clients chose it'}
-              </span>
-              {r.connected ? (
-                <Badge tone="success">Authorized</Badge>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onConnect}
-                  className="rounded-pill bg-info-soft px-3 py-1 text-xs font-semibold text-action"
+              {/* A long status (Flow-N7: "can't sync X yet") wraps to its own line, never cutting the name. */}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span
+                  className="mr-auto min-w-0 break-words text-sm font-semibold text-heading"
+                  data-testid="provider-name"
                 >
-                  Not authorized · Connect
-                </button>
-              )}
+                  {r.label}
+                </span>
+                <span className="shrink-0 text-xs text-muted">
+                  {/* Review 2 (F01): chosen for clients is not authorized; authorized is not synced. */}
+                  {r.clientCount} {r.clientCount === 1 ? 'client chose it' : 'clients chose it'}
+                </span>
+                {/* F01: the same words as each client's Overview. */}
+                {r.connected ? (
+                  <Badge tone={!r.syncable ? 'warning' : r.lastSyncedAt ? 'success' : 'info'}>
+                    {payrollConnectionLabel({
+                      chosen: true,
+                      authorized: true,
+                      lastSyncedAt: r.lastSyncedAt,
+                      // Flow-N7: no connector that syncs it says so, never "waiting".
+                      syncable: r.syncable,
+                      name: r.label,
+                    })}
+                  </Badge>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onConnect}
+                    className="rounded-pill bg-info-soft px-3 py-1 text-xs font-semibold text-action"
+                  >
+                    {r.key ? 'Pending setup' : 'Not connected'} · Connect
+                  </button>
+                )}
+              </div>
+              {r.connected && r.connectionId ? (
+                <div className="mt-2">
+                  <AutoSyncToggle
+                    connectionId={r.connectionId}
+                    provider={r.label}
+                    on={r.autoSync}
+                    scheduled={r.autoSyncScheduled}
+                    syncable={r.syncable}
+                    onNotice={onNotice}
+                  />
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>

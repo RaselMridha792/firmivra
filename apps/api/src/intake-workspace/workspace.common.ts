@@ -47,7 +47,24 @@ export const TAB_STATUSES: Record<string, IntakeStatus[]> = {
   open: ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION', 'SUBMITTED', 'UNDER_REVIEW'],
   // Client Portal module item 1: archived forms are counted, so they can be listed too.
   archived: ['ARCHIVED'],
+  // Intake Forms Review 3 (IF-N5): narrowed further in the list (overdue only for Sent and In
+  // Progress; see needsAttention).
+  needs_attention: ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION', 'SUBMITTED'],
 };
+
+/**
+ * IF-N5's queue: a submission awaiting review, a revision waiting on the client, or a request
+ * still open past its due date (before `today`, the firm's own calendar day).
+ */
+export const needsAttention = (today: string) => ({
+  OR: [
+    { status: { in: ['SUBMITTED', 'NEEDS_CORRECTION'] as IntakeStatus[] } },
+    {
+      status: { in: ['SENT', 'IN_PROGRESS'] as IntakeStatus[] },
+      dueOn: { lt: new Date(`${today}T00:00:00Z`) },
+    },
+  ],
+});
 
 /** The category tab a service's forms sit under. */
 export function categoryOf(kind: ServiceKind): FormCategory {

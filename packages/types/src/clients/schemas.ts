@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Email } from '../auth/schemas.js';
+import { Email, PASSWORD_MAX_LENGTH } from '../auth/schemas.js';
 import { Phone } from '../client-auth/schemas.js';
 import {
   ClientAccountType,
@@ -14,7 +14,8 @@ import {
 } from '../db-enums.js';
 import { US_STATES } from '../intake/options.js';
 import { ClientAccountStatus } from '../schemas.js';
-import { clearable, SearchText, text } from './text.js';
+import { clearable, clearableInt, SearchText, text } from './text.js';
+import { zipCityCheck, zipStateCheck } from './zip-state.js';
 
 // Database enums, also exported from here as before db-enums.ts (other modules import them).
 export { ClientAccountType, ClientPortalRole, ContactMethod };
@@ -138,6 +139,24 @@ export type ClientListRow = z.infer<typeof ClientListRow>;
  * their own clients; `assignedUserId` is for Owner and Admin (403 for Staff). Paging: `cursor`
  * (from nextCursor), or `page` for numbered pages (not both); `total` counts every match.
  */
+/**
+ * Clients Review 3 (R07): More Filters' several services, as `id,id` (two to ten, each once).
+ * A client matches with an enrolled service in any of them, as the service tabs count one.
+ */
+export const ServiceIdList = z
+  .string()
+  .max(400)
+  .refine((v) => {
+    const ids = v.split(',');
+    return (
+      ids.length >= 2 &&
+      ids.length <= 10 &&
+      new Set(ids).size === ids.length &&
+      ids.every((id) => z.uuid().safeParse(id).success)
+    );
+  }, 'Choose two to ten services');
+export const serviceIdsOf = (v: string | undefined): string[] => (v ? v.split(',') : []);
+
 /** Clients Review 2 (G12): the list's orders (table and cards alike). */
 export const ClientSort = z.enum(['NEWEST', 'OLDEST', 'NAME_ASC', 'NAME_DESC']);
 export type ClientSort = z.infer<typeof ClientSort>;
@@ -155,6 +174,8 @@ export const ListClientsQuery = z
     clientStatus: ClientStatus.optional(),
     /** Clients with an open engagement in this service (the service tabs). */
     serviceId: z.uuid().optional(),
+    /** R07: clients enrolled in any of these services (More Filters); not with serviceId. */
+    serviceIds: ServiceIdList.optional(),
     /**
      * With serviceId (D4, a dashboard service card): clients with an engagement of that service in
      * this status, instead of an open one.
@@ -223,6 +244,10 @@ export const ListClientsQuery = z
     limit: z.coerce.number().int().min(1).max(100).optional().default(25),
   })
   .refine((q) => !(q.cursor && q.page), { message: 'Use cursor or page, not both', path: ['page'] })
+  .refine((q) => !(q.serviceId && q.serviceIds), {
+    message: 'Use serviceId or serviceIds, not both',
+    path: ['serviceIds'],
+  })
   .refine((q) => !q.sort || q.sort === 'NEWEST' || q.page, {
     message: 'This order works with numbered pages',
     path: ['sort'],
@@ -256,43 +281,50 @@ export type ListClientsQuery = z.input<typeof ListClientsQuery>;
  * name, type, email, phone, stage, services, assignee, missing documents, balance, last activity,
  * next appointment and the day added; never an SSN, EIN or date of birth. Audited with the count.
  */
-export const ExportClientsRequest = z.strictObject({
-  search: SearchText.optional(),
-  status: z.enum(['active', 'archived', 'all']).optional().default('active'),
-  assignedUserId: z.uuid().optional(),
-  clientStatus: ClientStatus.optional(),
-  serviceId: z.uuid().optional(),
-  /** With serviceId: a dashboard service card's clients, as the list (D4). */
-  engagementStatus: EngagementStatus.optional(),
-  completedFrom: CalendarDate.optional(),
-  completedTo: CalendarDate.optional(),
-  lastActivityFrom: CalendarDate.optional(),
-  lastActivityTo: CalendarDate.optional(),
-  owes: z.enum(['DOCUMENTS', 'BALANCE']).optional(),
-  addedFrom: CalendarDate.optional(),
-  deadlineFrom: CalendarDate.optional(),
-  deadlineTo: CalendarDate.optional(),
-  appointmentFrom: CalendarDate.optional(),
-  appointmentTo: CalendarDate.optional(),
-  accountType: ClientAccountType.optional(),
-  state: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .regex(/^[A-Z]{2}$/, 'Use a two-letter state code')
-    .optional(),
-  place: SearchText.optional(),
-  balance: z.enum(['DUE', 'NONE']).optional(),
-  documents: z.enum(['MISSING', 'NONE']).optional(),
-  tagId: z.uuid().optional(),
-  source: LeadSource.optional(),
-  priority: ClientPriority.optional(),
-  /**
-   * Bulk Actions' Export Selected: only these of the list's clients (each must be one the member
-   * reaches; 404 otherwise).
-   */
-  clientIds: z.array(z.uuid()).min(1).max(100).optional(),
-});
+export const ExportClientsRequest = z
+  .strictObject({
+    search: SearchText.optional(),
+    status: z.enum(['active', 'archived', 'all']).optional().default('active'),
+    assignedUserId: z.uuid().optional(),
+    clientStatus: ClientStatus.optional(),
+    serviceId: z.uuid().optional(),
+    /** R07: any of these services (More Filters), as the list. */
+    serviceIds: ServiceIdList.optional(),
+    /** With serviceId: a dashboard service card's clients, as the list (D4). */
+    engagementStatus: EngagementStatus.optional(),
+    completedFrom: CalendarDate.optional(),
+    completedTo: CalendarDate.optional(),
+    lastActivityFrom: CalendarDate.optional(),
+    lastActivityTo: CalendarDate.optional(),
+    owes: z.enum(['DOCUMENTS', 'BALANCE']).optional(),
+    addedFrom: CalendarDate.optional(),
+    deadlineFrom: CalendarDate.optional(),
+    deadlineTo: CalendarDate.optional(),
+    appointmentFrom: CalendarDate.optional(),
+    appointmentTo: CalendarDate.optional(),
+    accountType: ClientAccountType.optional(),
+    state: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{2}$/, 'Use a two-letter state code')
+      .optional(),
+    place: SearchText.optional(),
+    balance: z.enum(['DUE', 'NONE']).optional(),
+    documents: z.enum(['MISSING', 'NONE']).optional(),
+    tagId: z.uuid().optional(),
+    source: LeadSource.optional(),
+    priority: ClientPriority.optional(),
+    /**
+     * Bulk Actions' Export Selected: only these of the list's clients (each must be one the member
+     * reaches; 404 otherwise).
+     */
+    clientIds: z.array(z.uuid()).min(1).max(100).optional(),
+  })
+  .refine((q) => !(q.serviceId && q.serviceIds), {
+    message: 'Use serviceId or serviceIds, not both',
+    path: ['serviceIds'],
+  });
 export type ExportClientsRequest = z.input<typeof ExportClientsRequest>;
 
 /** A short-lived link to the CSV (five minutes), and how many clients it holds. */
@@ -363,6 +395,34 @@ export const ClientsSummary = z.object({
 export type ClientsSummary = z.infer<typeof ClientsSummary>;
 
 /**
+ * GET /business/clients/{id}/summary (Clients Review 2 N8-12): the client's Overview summaries,
+ * each counted from the source its click-through lists, with the client's reach (Staff: their own
+ * clients; 404 otherwise). The same rules as the clients list's columns:
+ * - `balanceDueCents`: what OPEN invoices still owe (the Invoices tab's Balance due);
+ *   `openInvoices`: those of them with something still owed.
+ * - `missingDocuments`: document requests still owed (REQUESTED or REJECTED: Requested, Missing).
+ * - `unreadMessages`: the client's messages the firm has not read (the Messages tab's Unread).
+ * - `openIntakeForms`: intake forms sent and not finished (Sent, In Progress, Needs Correction,
+ *   Submitted, Under Review); Completed, Expired, Archived and drafts are not counted.
+ * - `activeServices`: enrollments Pending or Active, as the Overview's Active Services lists them.
+ * - `nextAppointment`: the client's next scheduled appointment, from now; its date is shown in
+ *   `timeZone`, the firm's.
+ */
+export const ClientOverviewSummary = z.object({
+  balanceDueCents: z.number().int().nonnegative(),
+  openInvoices: z.number().int().nonnegative(),
+  missingDocuments: z.number().int().nonnegative(),
+  unreadMessages: z.number().int().nonnegative(),
+  openIntakeForms: z.number().int().nonnegative(),
+  activeServices: z.number().int().nonnegative(),
+  nextAppointment: z
+    .object({ id: z.uuid(), startsAt: DateTime, typeName: z.string().nullable() })
+    .nullable(),
+  timeZone: z.string(),
+});
+export type ClientOverviewSummary = z.infer<typeof ClientOverviewSummary>;
+
+/**
  * POST /business/clients/bulk (the list's Bulk Actions), Owner and Admin: the same change to up
  * to 100 clients. ASSIGN sets (or with null clears) the assignee; ARCHIVE and RESTORE as for one
  * client. An id that is not one of the firm's clients, or an assignee who is not an active
@@ -403,10 +463,50 @@ export const BulkClientsRequest = z.discriminatedUnion('action', [
 export type BulkClientsRequest = z.infer<typeof BulkClientsRequest>;
 
 export const BulkClientsResponse = z.object({
+  /** Clients this request changed. */
   updated: z.number().int().nonnegative(),
+  /**
+   * Clients Review 3 R18: clients already so (the same assignee, stage or tag; archived already
+   * for ARCHIVE, current for RESTORE). Nothing is written or audited for them, so the same
+   * request sent twice changes nothing the second time and says so.
+   */
+  unchanged: z.number().int().nonnegative(),
   skipped: z.array(z.object({ clientId: z.uuid(), code: z.string() })).max(100),
 });
 export type BulkClientsResponse = z.infer<typeof BulkClientsResponse>;
+
+/**
+ * POST /business/clients/archive-preview (Owner and Admin): what archiving these clients would also
+ * do, before they are archived. Nothing changes. Another firm's client refuses the request (404).
+ */
+export const ArchivePreviewRequest = z.strictObject({
+  clientIds: z.array(z.uuid()).min(1).max(100),
+});
+export type ArchivePreviewRequest = z.input<typeof ArchivePreviewRequest>;
+export const ArchivePreview = z.object({
+  /** Active recurring invoices archiving pauses. Restoring the client does not resume them. */
+  recurringInvoices: z.number().int().nonnegative(),
+});
+export type ArchivePreview = z.infer<typeof ArchivePreview>;
+
+/** P4-6: one soft warning about a saved field (ClientProfile.warnings). */
+export const ClientProfileWarning = z.object({
+  path: z.string(),
+  code: z.enum(['ZIP_STATE_MISMATCH', 'ZIP_UNVERIFIED']),
+  message: z.string(),
+});
+export type ClientProfileWarning = z.infer<typeof ClientProfileWarning>;
+
+const ClientCustomFieldValue = z.union([
+  z.string().max(2000),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+const ClientCustomFields = z.record(
+  z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
+  ClientCustomFieldValue,
+);
 
 /** The profile as the firm sees it. */
 export const ClientProfile = z.object({
@@ -433,15 +533,34 @@ export const ClientProfile = z.object({
    */
   einStatus: EinStatus.nullable(),
   address: Address,
+  /** Firm-defined scalar fields; the firm controls which keys are accepted. */
+  customFields: ClientCustomFields.default({}),
   preferredContactMethod: ContactMethod.nullable(),
   referralSource: z.string().nullable(),
   additionalInfo: z.string().nullable(),
+  fiscalYearEndMonth: z.number().int().min(1).max(12).nullable().optional(),
+  fiscalYearEndDay: z.number().int().min(1).max(31).nullable().optional(),
+  priorYearTaxLiabilityCents: z.number().int().min(0).nullable().optional(),
+  priorYearTaxYear: z.number().int().min(1900).max(2100).nullable().optional(),
+  priorYearTaxLiabilitySource: z.string().nullable().optional(),
+  priorYearTaxLiabilityAsOf: CalendarDate.nullable().optional(),
   /**
    * Octavia's E5: a BUSINESS client's responsible party, the person linked to the business (not
    * replacing it): full name, email and E.164 phone, all three or none.
    */
   responsibleParty: z.object({ name: z.string(), email: z.string(), phone: z.string() }).nullable(),
   updatedAt: DateTime.nullable(),
+  /**
+   * Clients Review 2 §5 (P4-6): soft warnings about the address just saved, only on the answer to
+   * a change that sent the address (POST /business/clients with `profile.address`, PUT .../profile
+   * with `address`); never on a read. The ZIP's first three digits against the state, by the same
+   * table as the forms (zipStateCheck): ZIP_STATE_MISMATCH or ZIP_UNVERIFIED (a prefix the table
+   * doesn't know), each naming its field (`profile.address.postalCode` on create,
+   * `address.postalCode` on the profile route). Clients Review 3 R03: both are now refused (400
+   * VALIDATION_FAILED on the ZIP's field), so a saved address carries none, and so is a city other
+   * than the ZIP's listed place unless the request confirms it (`address.confirmCity`).
+   */
+  warnings: z.array(ClientProfileWarning).optional(),
 });
 export type ClientProfile = z.infer<typeof ClientProfile>;
 
@@ -457,31 +576,62 @@ export const ClientRecord = ClientListItem.extend({
     }),
   ),
   updatedAt: DateTime,
+  /**
+   * Tax Returns F31/F32: the signed-in member may see the full SSN or EIN, one view at a time
+   * (POST .../tax-ids/reveal; TAX_ID_FULL_VIEW_ROLES). Absent (an older API) reads as false.
+   */
+  taxIdFullViewAllowed: z.boolean().optional(),
+  /**
+   * Clients Review 3 R17: the firm's own stage for the client, shown in the profile header (as
+   * the list's Status column). Absent (an older API) shows no stage.
+   */
+  status: ClientStatus.optional(),
 });
 export type ClientRecord = z.infer<typeof ClientRecord>;
 
-const AddressInput = z
-  .strictObject({
-    line1: clearable(text(200)),
-    line2: clearable(text(200)),
-    city: clearable(text(100)),
-    state: clearable(text(50)),
-    postalCode: clearable(z.string().regex(/^[A-Za-z0-9 -]{3,10}$/, 'Enter a valid ZIP code')),
-    country: z
-      .string()
-      .trim()
-      .toUpperCase()
-      .regex(/^[A-Z]{2}$/, 'Use a two-letter country code')
-      .optional(),
-  })
-  .superRefine((address, ctx) => {
-    // Clients Review 2 (Edit validation): a US address takes a 5-digit ZIP or ZIP+4 on the API as
-    // on Add and Edit; kept as typed, so leading zeros stay.
-    const zip = address.postalCode?.trim();
-    if (zip && (address.country ?? 'US') === 'US' && !/^\d{5}(-\d{4})?$/.test(zip)) {
-      ctx.addIssue({ code: 'custom', path: ['postalCode'], message: 'Enter a 5-digit ZIP code' });
-    }
-  });
+/**
+ * POST /business/clients/{id}/status (Clients Review 3 R17): Set status, Mark Inactive and
+ * Reactivate for one client, Owner and Admin. Audited as bulk Change Status is (`client.updated`
+ * with the field, from and to). The same stage again changes nothing and writes no entry. Archive
+ * stays its own action (409 CLIENT_ARCHIVED here); a service's plan status is never touched.
+ */
+export const SetClientStatusRequest = z.strictObject({ status: ClientStatus });
+export type SetClientStatusRequest = z.infer<typeof SetClientStatusRequest>;
+
+const addressShape = {
+  line1: clearable(text(200)),
+  line2: clearable(text(200)),
+  city: clearable(text(100)),
+  state: clearable(text(50)),
+  postalCode: clearable(z.string().regex(/^[A-Za-z0-9 -]{3,10}$/, 'Enter a valid ZIP code')),
+  country: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{2}$/, 'Use a two-letter country code')
+    .optional(),
+};
+// Clients Review 2 (Edit validation): a US address takes a 5-digit ZIP or ZIP+4 on the API as on
+// Add and Edit; kept as typed, so leading zeros stay.
+const usZip = (
+  address: { postalCode?: string | null; country?: string },
+  ctx: z.RefinementCtx,
+): void => {
+  const zip = address.postalCode?.trim();
+  if (zip && (address.country ?? 'US') === 'US' && !/^\d{5}(-\d{4})?$/.test(zip)) {
+    ctx.addIssue({ code: 'custom', path: ['postalCode'], message: 'Enter a 5-digit ZIP code' });
+  }
+};
+const AddressInput = z.strictObject(addressShape).superRefine(usZip);
+/**
+ * A firm's client address (Add New Client, Edit). Clients Review 3 R03: `confirmCity` says the
+ * user kept a city that differs from the place the ZIP code list gives for the ZIP (one ZIP can
+ * have several accepted city names); without it the server refuses that city (400
+ * VALIDATION_FAILED on the city's field). It is not stored.
+ */
+const ClientAddressInput = z
+  .strictObject({ ...addressShape, confirmCity: z.literal(true).optional() })
+  .superRefine(usZip);
 
 const digits = (count: number, message: string) =>
   z
@@ -513,10 +663,16 @@ const ProfileFields = z.strictObject({
    * none; a number sent without a status is Has EIN.
    */
   einStatus: clearable(EinStatus),
-  address: AddressInput.optional(),
+  address: ClientAddressInput.optional(),
   preferredContactMethod: clearable(ContactMethod),
   referralSource: clearable(text(200)),
   additionalInfo: clearable(text(2000, 'many')),
+  fiscalYearEndMonth: clearableInt(1, 12),
+  fiscalYearEndDay: clearableInt(1, 31),
+  priorYearTaxLiabilityCents: clearableInt(0, 2_000_000_000),
+  priorYearTaxYear: clearableInt(1900, 2100),
+  priorYearTaxLiabilitySource: clearable(text(200)),
+  priorYearTaxLiabilityAsOf: clearable(CalendarDate),
   /** E5: a Business client's responsible party, all three together; `null` clears it. */
   responsibleParty: z
     .strictObject({
@@ -527,13 +683,19 @@ const ProfileFields = z.strictObject({
     .nullable()
     .optional(),
 });
+const ProfileUpdateFields = ProfileFields.extend({
+  customFields: ClientCustomFields.refine(
+    (fields) => Object.keys(fields).length > 0,
+    'Add at least one custom field',
+  ).optional(),
+});
 
 /**
  * PUT /business/clients/{id}/profile (firm). Send only the fields to change; `null` or `''`
  * clears one. `ssn`, `ein` (9 digits, dashes allowed) and `dateOfBirth` are stored encrypted and
  * come back only as ssnLast4, einLast4 and dateOfBirth.
  */
-export const UpdateClientProfileRequest = ProfileFields.refine(
+export const UpdateClientProfileRequest = ProfileUpdateFields.refine(
   (body) => Object.values(body).some((v) => v !== undefined),
   'Change at least one field',
 ).refine(einWithStatus, EIN_STATUS_ISSUE);
@@ -597,6 +759,10 @@ export interface ClientFormFields {
       state?: string | null;
       postalCode?: string | null;
       country?: string;
+      /** R03: the user kept a city other than the ZIP's listed place. */
+      confirmCity?: boolean;
+      /** R03: this edit leaves the address as saved, so its ZIP, state and city aren't checked. */
+      unchanged?: boolean;
     } | null;
     responsibleParty?: { name?: string; email?: string; phone?: string } | null;
   } | null;
@@ -629,6 +795,16 @@ export function clientFormIssues(body: ClientFormFields): { path: string[]; mess
     }
     if (address?.postalCode && !/^\d{5}(-\d{4})?$/.test(address.postalCode)) {
       out.push({ path: at('postalCode'), message: 'Enter a 5-digit ZIP code' });
+    } else if (address?.postalCode && address.state && !address.unchanged) {
+      // Clients Review 3 R03: the ZIP must exist and belong to the state (kept as typed, so
+      // leading zeros and ZIP+4 stay).
+      const problem = zipStateCheck(address.postalCode, address.state);
+      if (problem) out.push({ path: at('postalCode'), message: problem.message });
+      // R03 (Dec 26): a city other than the ZIP's listed place waits for the user's confirmation.
+      const city = address.confirmCity
+        ? undefined
+        : zipCityCheck(address.postalCode, address.state, address.city ?? '');
+      if (city) out.push({ path: at('city'), message: city.message });
     }
   }
   if (body.accountType === 'BUSINESS') {
@@ -640,6 +816,26 @@ export function clientFormIssues(body: ClientFormFields): { path: string[]; mess
     need(rp('phone'), party?.phone, "Enter the responsible party's phone");
   }
   return out;
+}
+
+/**
+ * Clients Review 2 (Edit validation, on the server): of the fields clientFormIssues requires, the
+ * ones a change clears: sent as null or blank, or inside an object sent as null (a responsible
+ * party). A field left out keeps what is stored, so a record saved before these rules (no address
+ * yet) can still change its other fields; a format issue of a value sent is not a clearing. The
+ * Business rules apply when `accountType` (the stored one, or the new one) is BUSINESS.
+ */
+export function clearedFieldIssues(body: ClientFormFields): { path: string[]; message: string }[] {
+  const cleared = (path: string[]): boolean => {
+    let at: unknown = body;
+    for (const key of path) {
+      if (at === null) return true;
+      if (typeof at !== 'object' || !(key in at)) return false;
+      at = (at as Record<string, unknown>)[key];
+    }
+    return at === null || (typeof at === 'string' && !at.trim());
+  };
+  return clientFormIssues(body).filter((issue) => cleared(issue.path));
 }
 
 /** The firm's new-client form (Octavia's D1 and E5): CreateClientRequest plus clientFormIssues. */
@@ -726,7 +922,18 @@ export const MyProfile = z.object({
   dateOfBirthUnavailable: z.boolean(),
   /** The login email; changing it is an account (sign-in) change, not a profile edit. */
   email: z.string(),
+  /**
+   * Client Portal Review 3 R15 (verified channel destinations): the login proved it reads this
+   * email (a code at sign-up or at an email change). Optional for older readers.
+   */
+  emailVerified: z.boolean().optional(),
   phone: z.string().nullable(),
+  /**
+   * R15: the primary login proved `phone` by a text code, and it is a number texts can go to.
+   * Cleared when the number changes. False for a spouse or authorized login, whose texts go to
+   * their own number (not this one). Optional for older readers.
+   */
+  phoneVerified: z.boolean().optional(),
   address: Address,
   preferredContactMethod: ContactMethod.nullable(),
   referralSource: z.string().nullable(),
@@ -755,6 +962,31 @@ export const RequestNameChangeRequest = z.strictObject({
   reason: clearable(text(500, 'many')),
 });
 export type RequestNameChangeRequest = z.input<typeof RequestNameChangeRequest>;
+
+/**
+ * Client Portal Review 3 R15: POST /portal/{firmSlug}/me/profile/email-change: a 6-digit code to
+ * the new sign-in email, after the current password (400 VALIDATION_FAILED on `currentPassword`
+ * when wrong). The answer is the same whether or not another login uses the email: that address
+ * gets an "already in use" notice instead of a code. 400 SAME_EMAIL.
+ */
+export const RequestEmailChangeRequest = z.strictObject({
+  email: Email,
+  currentPassword: z
+    .string()
+    .min(1, 'Enter your current password')
+    .max(PASSWORD_MAX_LENGTH, `Use at most ${PASSWORD_MAX_LENGTH} characters`),
+});
+export type RequestEmailChangeRequest = z.input<typeof RequestEmailChangeRequest>;
+
+/**
+ * POST /portal/{firmSlug}/me/profile/email-change/verify: the code from the new address. The
+ * sign-in email changes everywhere at once (login and portal account), or nowhere.
+ */
+export const VerifyEmailChangeRequest = z.strictObject({
+  email: Email,
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+export type VerifyEmailChangeRequest = z.input<typeof VerifyEmailChangeRequest>;
 
 /** GET /portal/{firmSlug}/me/tax-years: the status name and note per year, newest first. */
 export const MyTaxYearList = z.object({

@@ -7,13 +7,25 @@ import type {
   ServicePackage,
   UpdateServicePackageRequest,
 } from '@firmivra/types';
-import { Badge, Button, Checkbox, Modal, Select, Textarea, Toast, Toggle } from '@firmivra/ui';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Modal,
+  Select,
+  Skeleton,
+  Textarea,
+  Toast,
+  Toggle,
+} from '@firmivra/ui';
 import { ArrowLeft, Plus, Trash, Warning } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
-import { errorMessage } from '../../../../../lib/errors';
+import { errorCode, errorMessage } from '../../../../../lib/errors';
+import { BookingTypeSelect } from './booking-type-select';
+import { PACKAGE_SETTING_ID, PackageReadiness } from './package-readiness';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
   CATALOG_ERRORS,
@@ -24,8 +36,21 @@ import {
   STATUS_LABEL,
   STATUS_TONE,
   money,
+  packageServicePrice,
+  percent,
+  servicePriceText,
   tone,
 } from './catalog-shared';
+import { FixFields, PriceBreakdown, focusFirst, type FieldProblem } from './package-discount';
+import {
+  DISCOUNT_PROBLEM_TEXT,
+  DISCOUNT_REFUSED,
+  FIELD_ID,
+  FIELD_TEXT,
+  PRICE_FROM_DISCOUNT,
+  PRICE_INCLUDES_DISCOUNT,
+  discountFieldError,
+} from './package-discount-rules';
 import {
   PackagePreview,
   Panel,
@@ -33,6 +58,7 @@ import {
   selectedTotal,
   ViewFullPage,
   type PreviewData,
+  usePackageBookable,
 } from './package-parts';
 
 const field =
@@ -63,6 +89,8 @@ export function PackageEditScreen({ id }: { id: string }) {
       key="blank"
       pkg={undefined}
       id={id}
+      readinessLoading={query.isPending}
+      readinessError={query.isError}
       loadNote={
         query.isPending ? 'Loading the package…' : errorMessage(query.error, CATALOG_ERRORS)
       }
@@ -74,27 +102,49 @@ function Builder({
   pkg,
   id,
   loadNote,
+  readinessLoading = false,
+  readinessError = false,
 }: {
   pkg: ServicePackage | undefined;
   id: string;
   loadNote?: string;
+  readinessLoading?: boolean;
+  readinessError?: boolean;
 }) {
   const router = useRouter();
   const categories = useApiQuery([...CATALOG_KEY, 'categories'], () =>
     api.servicesPricing.categories(),
   );
+  const appointmentTypes = useApiQuery(['appointment-types', 'active'], () =>
+    api.appointmentTypes.list(),
+  );
+  // The preview and the readiness panel wait for the package and its Booking types: until then
+  // they would show blank values and the wrong button (Ask instead of Book).
+  const detailsLoading = readinessLoading || appointmentTypes.isPending;
+  const detailsError = readinessError || appointmentTypes.isError;
   const [name, setName] = useState(pkg?.name ?? '');
   const [categoryId, setCategoryId] = useState(pkg?.category?.id ?? '');
   const [description, setDescription] = useState(pkg?.shortDescription ?? '');
   const [icon, setIcon] = useState(pkg?.icon ?? '');
   const [services, setServices] = useState<PackageService[]>(pkg?.services ?? []);
-  const [price, setPrice] = useState(dollars(pkg?.packagePriceCents));
+  // Q1 (decided Nov 19): a typed price wins, and any discount stored beside it changes nothing:
+  // the form shows it off (it goes on the next save). A price the discount works out is not typed.
+  const typed = pkg?.pricing.priceFrom === 'TYPED';
+  const unused =
+    pkg && typed && pkg.pricing.discountType !== 'NONE' && pkg.pricing.discountValue !== null
+      ? pkg.pricing
+      : null;
+  const [price, setPrice] = useState(
+    pkg?.pricing.priceFrom === 'DISCOUNT' ? '' : dollars(pkg?.packagePriceCents),
+  );
   const [discountType, setDiscountType] = useState<DiscountType>(
-    pkg?.pricing.discountType ?? 'NONE',
+    typed ? 'NONE' : (pkg?.pricing.discountType ?? 'NONE'),
   );
   const [discountValue, setDiscountValue] = useState(
-    pkg?.pricing.discountValue == null ? '' : String(pkg.pricing.discountValue / 100),
+    typed || pkg?.pricing.discountValue == null ? '' : String(pkg.pricing.discountValue / 100),
   );
+  const [checked, setChecked] = useState(false);
+  const [refused, setRefused] = useState(false);
   const [addOns, setAddOns] = useState<AddOnRow[]>(
     (pkg?.addOns ?? []).map((a) => ({
       key: a.id,
@@ -109,11 +159,13 @@ function Builder({
   const [allowAddOns, setAllowAddOns] = useState(pkg?.allowClientAddOns ?? true);
   const [website, setWebsite] = useState(pkg?.displayOnWebsite ?? false);
   const [notes, setNotes] = useState(pkg?.internalNotes ?? '');
+  const [bookingTypeId, setBookingTypeId] = useState(pkg?.bookingType?.id ?? '');
+  const bookable = usePackageBookable(bookingTypeId);
   const [picking, setPicking] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [nextKey, setNextKey] = useState(0);
 
-  const priceCents = toCents(price);
+  const priceCents = discountType === 'NONE' ? toCents(price) : null;
   const discountCents =
     discountType === 'NONE'
       ? null
@@ -140,6 +192,19 @@ function Builder({
           }),
   );
   const panel = pricing.data;
+  // R2: the discount's own error, beside it; a stored one that no longer works shows on opening.
+  const discountError =
+    discountFieldError(discountType, discountValue, panel?.totalSelectedCents ?? null) ??
+    (panel?.discountProblem ? DISCOUNT_PROBLEM_TEXT[panel.discountProblem] : null) ??
+    (refused ? DISCOUNT_REFUSED : null);
+  const problems: FieldProblem[] = [
+    ...(name.trim() ? [] : [{ id: FIELD_ID.name, message: FIELD_TEXT.name }]),
+    ...(categoryId ? [] : [{ id: FIELD_ID.categoryId, message: FIELD_TEXT.categoryId }]),
+    ...(description.trim()
+      ? []
+      : [{ id: FIELD_ID.shortDescription, message: FIELD_TEXT.shortDescription }]),
+    ...(discountError ? [{ id: FIELD_ID.discountValue, message: discountError }] : []),
+  ];
   const included = services.filter((s) => s.included);
   const preview: PreviewData = {
     name,
@@ -159,6 +224,7 @@ function Builder({
         description: a.description.trim() || null,
       })),
     allowClientAddOns: allowAddOns,
+    bookable: bookable && typeof (panel?.packagePriceCents ?? priceCents) === 'number',
   };
 
   const body = (): UpdateServicePackageRequest => ({
@@ -183,19 +249,39 @@ function Builder({
     visibleToClients: visible,
     allowClientAddOns: allowAddOns,
     displayOnWebsite: website,
+    appointmentTypeId: bookingTypeId || null,
     internalNotes: notes,
   });
-  const options = { invalidate: [...CATALOG_KEY] };
+  // Leaving the page is set here, not per call: the refetch after a save gives the package a new
+  // `version`, which remounts this builder (it is keyed on that), and a `mutate(…, { onSuccess })`
+  // callback is dropped once its component is gone, so the editor sometimes stayed open.
+  const options = {
+    invalidate: [...CATALOG_KEY],
+    onSuccess: () => router.push(`/services-pricing/packages/${id}`),
+  };
   const save = useApiMutation(async (activate: boolean) => {
     const saved = await api.servicesPricing.updatePackage(id, body());
     return activate ? api.servicesPricing.activatePackage(saved.id) : saved;
   }, options);
-  const ready = !!pkg && name.trim() !== '' && categoryId !== '';
-  const submit = (activate: boolean) =>
+  const ready = !!pkg;
+  // R2: nothing is sent while a field needs fixing; the summary names each and focuses the first.
+  const submit = (activate: boolean) => {
+    setChecked(true);
+    if (problems.length) {
+      focusFirst(problems);
+      return;
+    }
     save.mutate(activate, {
-      onSuccess: () => router.push(`/services-pricing/packages/${id}`),
-      onError: (e) => setMessage({ text: errorMessage(e, CATALOG_ERRORS), tone: 'error' }),
+      onError: (e) => {
+        if (errorCode(e) === 'INVALID_DISCOUNT') {
+          setRefused(true);
+          document.getElementById(FIELD_ID.discountValue)?.focus();
+          return;
+        }
+        setMessage({ text: errorMessage(e, CATALOG_ERRORS), tone: 'error' });
+      },
     });
+  };
 
   const setService = (serviceId: string, change: Partial<PackageService>) =>
     setServices((list) => list.map((s) => (s.serviceId === serviceId ? { ...s, ...change } : s)));
@@ -245,6 +331,7 @@ function Builder({
       {message ? (
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
+      {checked ? <FixFields problems={problems} /> : null}
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_23rem]">
         <div className="flex min-w-0 flex-col gap-4">
           <Panel
@@ -261,14 +348,18 @@ function Builder({
                   Package Name <span className="text-danger">*</span>
                 </span>
                 <input
+                  id={FIELD_ID.name}
                   className={field}
                   value={name}
                   maxLength={120}
+                  aria-invalid={checked && !name.trim() ? true : undefined}
                   onChange={(event) => setName(event.target.value)}
                 />
               </label>
               <Select
+                id={FIELD_ID.categoryId}
                 label="Package Category *"
+                error={checked && !categoryId ? FIELD_TEXT.categoryId : undefined}
                 value={categoryId}
                 onChange={(event) => setCategoryId(event.target.value)}
                 options={[
@@ -283,10 +374,12 @@ function Builder({
               />
               <div className="md:col-span-2">
                 <Textarea
+                  id={FIELD_ID.shortDescription}
                   label="Short Description *"
                   rows={2}
                   maxLength={200}
                   value={description}
+                  error={checked && !description.trim() ? FIELD_TEXT.shortDescription : undefined}
                   onChange={(event) => setDescription(event.target.value)}
                 />
                 <p className="text-right text-xs text-muted">{description.length}/200</p>
@@ -378,11 +471,7 @@ function Builder({
                             '—'
                           )}
                         </td>
-                        <td className="px-3 py-2 text-heading">
-                          {s.individualPriceCents === null
-                            ? 'Quote required'
-                            : money(s.individualPriceCents)}
-                        </td>
+                        <td className="px-3 py-2 text-heading">{packageServicePrice(s)}</td>
                         <td className="px-3 py-2">
                           <span className="flex items-center gap-2 text-heading">
                             <Toggle
@@ -426,21 +515,34 @@ function Builder({
                 </p>
                 <p className="mt-1 text-xs text-muted">Based on current individual prices.</p>
               </div>
-              <label className="flex flex-col gap-1 text-sm font-medium text-text">
-                <span>
-                  Package Price <span className="text-danger">*</span>
-                </span>
-                <span className="flex items-center rounded-control border border-border bg-surface">
-                  <span className="px-3 text-muted">$</span>
-                  <input
-                    aria-label="Package price"
-                    className="min-h-10 w-full bg-transparent pr-3 text-base text-heading outline-none"
-                    inputMode="decimal"
-                    value={price}
-                    onChange={(event) => setPrice(event.target.value)}
-                  />
-                </span>
-              </label>
+              {discountType === 'NONE' ? (
+                <label className="flex flex-col gap-1 text-sm font-medium text-text">
+                  <span>
+                    Package Price <span className="text-danger">*</span>
+                  </span>
+                  <span className="flex items-center rounded-control border border-border bg-surface">
+                    <span className="px-3 text-muted">$</span>
+                    <input
+                      aria-label="Package price"
+                      className="min-h-10 w-full bg-transparent pr-3 text-base text-heading outline-none"
+                      inputMode="decimal"
+                      value={price}
+                      onChange={(event) => setPrice(event.target.value)}
+                    />
+                  </span>
+                </label>
+              ) : (
+                <div className="flex flex-col gap-1 text-sm font-medium text-text">
+                  <span>Package Price</span>
+                  <p
+                    className="rounded-control bg-disabled px-3 py-2 text-base text-heading"
+                    data-testid="builder-price-worked"
+                  >
+                    {panel?.packagePriceCents == null ? '—' : money(panel.packagePriceCents)}
+                  </p>
+                  <span className="text-xs font-normal text-muted">{PRICE_FROM_DISCOUNT}</span>
+                </div>
+              )}
               <div className="flex flex-col gap-1">
                 <p className="text-sm font-medium text-text">Discount (Optional)</p>
                 <div className="grid grid-cols-[1fr_1fr] gap-2">
@@ -448,7 +550,12 @@ function Builder({
                     label="Discount type"
                     hideLabel
                     value={discountType}
-                    onChange={(event) => setDiscountType(event.target.value as DiscountType)}
+                    // Q1: a typed price wins: the discount is off while a price is entered.
+                    disabled={discountType === 'NONE' && price.trim() !== ''}
+                    onChange={(event) => {
+                      setDiscountType(event.target.value as DiscountType);
+                      setRefused(false);
+                    }}
                     options={[
                       { value: 'NONE', label: 'None' },
                       { value: 'PERCENTAGE', label: 'Percentage' },
@@ -456,14 +563,50 @@ function Builder({
                     ]}
                   />
                   <input
+                    id={FIELD_ID.discountValue}
                     aria-label="Discount value"
                     className={field}
                     inputMode="decimal"
                     disabled={discountType === 'NONE'}
                     value={discountValue}
-                    onChange={(event) => setDiscountValue(event.target.value)}
+                    aria-invalid={
+                      discountError && (checked || discountValue.trim()) ? true : undefined
+                    }
+                    aria-describedby={
+                      discountError && (checked || discountValue.trim())
+                        ? `${FIELD_ID.discountValue}-error`
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setDiscountValue(event.target.value);
+                      setRefused(false);
+                    }}
                   />
                 </div>
+                {discountType === 'NONE' && price.trim() !== '' ? (
+                  <p className="text-xs text-muted" data-testid="discount-off-note">
+                    {PRICE_INCLUDES_DISCOUNT}
+                  </p>
+                ) : null}
+                {discountError && (checked || discountValue.trim() || panel?.discountProblem) ? (
+                  <p
+                    id={`${FIELD_ID.discountValue}-error`}
+                    className="text-sm font-medium text-danger"
+                    data-testid="discount-error"
+                  >
+                    {discountError}
+                  </p>
+                ) : null}
+                {unused ? (
+                  <p className="text-xs text-muted" data-testid="discount-unused">
+                    The{' '}
+                    {unused.discountType === 'PERCENTAGE' && unused.discountValue !== null
+                      ? percent(unused.discountValue)
+                      : money(unused.discountValue)}{' '}
+                    discount saved earlier was never used, because the price you entered wins. It is
+                    removed when you save.
+                  </p>
+                ) : null}
                 <p
                   className="rounded-control bg-success-soft px-3 py-2 text-center text-sm font-semibold text-success"
                   data-testid="builder-savings"
@@ -489,6 +632,12 @@ function Builder({
                 {errorMessage(pricing.error, CATALOG_ERRORS)}
               </p>
             ) : null}
+            <div className="mt-3">
+              <PriceBreakdown
+                pricing={services.length ? panel : null}
+                addOnCount={addOns.filter((a) => a.offered && a.name.trim()).length}
+              />
+            </div>
           </Panel>
 
           <Panel
@@ -590,9 +739,32 @@ function Builder({
           <Panel
             title="Package Preview (Client View)"
             testId="builder-preview"
-            aside={<ViewFullPage data={preview} />}
+            aside={detailsLoading || detailsError ? undefined : <ViewFullPage data={preview} />}
           >
-            <PackagePreview data={preview} />
+            {detailsLoading ? (
+              <div
+                data-testid="package-preview-loading"
+                role="status"
+                aria-busy="true"
+                className="grid gap-2 rounded-xl border border-divider bg-surface p-4"
+              >
+                <span className="sr-only">Loading the package preview.</span>
+                <Skeleton className="h-7 w-3/5" />
+                <Skeleton className="h-8 w-2/5" />
+                <Skeleton className="h-5 w-full" />
+                <Skeleton className="h-11 w-full" />
+              </div>
+            ) : detailsError ? (
+              <p
+                data-testid="package-preview-unavailable"
+                role="status"
+                className="rounded-lg bg-canvas p-3 text-sm text-text"
+              >
+                The preview could not be loaded. Reload the page to see what clients will see.
+              </p>
+            ) : (
+              <PackagePreview data={preview} />
+            )}
           </Panel>
           <Panel title="Internal Notes (Not Visible to Clients)" testId="builder-notes">
             <Textarea
@@ -608,21 +780,54 @@ function Builder({
             <ul className="flex flex-col gap-3 text-sm text-heading">
               {(
                 [
-                  ['Visible to Clients', visible, setVisible],
-                  ['Allow Client to Add Optional Add-Ons', allowAddOns, setAllowAddOns],
-                  ['Display on Website/Portal', website, setWebsite],
+                  ['Visible to Clients', visible, setVisible, PACKAGE_SETTING_ID.visibleToClients],
+                  ['Allow Client to Add Optional Add-Ons', allowAddOns, setAllowAddOns, undefined],
+                  [
+                    'Display on Website/Portal',
+                    website,
+                    setWebsite,
+                    PACKAGE_SETTING_ID.displayOnWebsite,
+                  ],
                 ] as const
-              ).map(([label, on, set]) => (
+              ).map(([label, on, set, toggleId]) => (
                 <li key={label} className="flex items-center justify-between gap-3">
                   {label}
                   <span className="flex items-center gap-2">
-                    <Toggle label={label} checked={on} onChange={set} />
+                    <Toggle id={toggleId} label={label} checked={on} onChange={set} />
                     {on ? 'Yes' : 'No'}
                   </span>
                 </li>
               ))}
             </ul>
+            <div className="mt-3">
+              <BookingTypeSelect
+                value={bookingTypeId}
+                onChange={setBookingTypeId}
+                saved={pkg?.bookingType}
+              />
+            </div>
           </Panel>
+          {/* R8, R11: what it still needs to be activated and seen, and where to set it up. */}
+          <PackageReadiness
+            loading={detailsLoading}
+            loadError={detailsError}
+            input={{
+              name,
+              categoryId,
+              description,
+              services,
+              priced: (panel?.packagePriceCents ?? priceCents) !== null,
+              discountError,
+              status: pkg?.status ?? null,
+              visibleToClients: visible,
+              displayOnWebsite: website,
+              bookingTypeId,
+              packageId: id,
+              saved: pkg
+                ? { visibleToClients: pkg.visibleToClients, displayOnWebsite: pkg.displayOnWebsite }
+                : undefined,
+            }}
+          />
         </aside>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-3">
@@ -659,6 +864,7 @@ function Builder({
                 category: r.category,
                 individualPriceCents: r.price.amountCents,
                 pricingType: r.price.type,
+                billingFrequency: r.price.frequency,
                 included: true,
                 inactive: r.status !== 'ACTIVE',
               })),
@@ -764,9 +970,7 @@ function ServicePicker({
                   <span className="text-xs text-muted">
                     {already ? 'Already added' : PRICING_LABEL[r.price.type]}
                   </span>
-                  <span className="text-sm text-heading">
-                    {r.price.amountCents === null ? 'Quote' : money(r.price.amountCents)}
-                  </span>
+                  <span className="text-sm text-heading">{servicePriceText(r.price)}</span>
                 </li>
               );
             })

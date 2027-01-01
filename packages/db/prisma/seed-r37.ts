@@ -64,7 +64,9 @@ async function seedIntakeSend(tx: TxClient, businessId: string) {
     data: {
       assignedUserId: SEED_USERS.lvpStaff.id,
       deliveryChannel: 'PORTAL',
-      expiresAt: new Date('2026-12-15T12:00:00Z'),
+      // 30 days from each seed run, never a fixed day: the database sets sent_at to now() and
+      // refuses an expiry at or before it (intakes_expiry_after_sent).
+      expiresAt: new Date(Date.now() + 30 * 86_400_000),
     },
   });
   const form = await tx.intake.findUniqueOrThrow({ where: { id: SEED_INTAKE_IDS.leadIntake } });

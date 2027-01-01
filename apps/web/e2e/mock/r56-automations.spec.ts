@@ -47,19 +47,42 @@ test('Filters, categories and the on or off switch', async ({ page }) => {
 });
 
 test('Row menu: test, duplicate, archive', async ({ page }) => {
+  const table = page.getByTestId('rules-table');
+  const pick = async (rule: string, item: string) => {
+    await expect(table).toHaveAttribute('aria-busy', 'false');
+    await page.getByRole('button', { name: `Actions for ${rule}` }).click();
+    await expect(page.getByRole('menuitem', { name: item })).toBeVisible();
+    await page.getByRole('menuitem', { name: item }).click();
+  };
   await page.goto(base);
-  await page.getByRole('button', { name: 'Actions for Send Extension Reminder' }).click();
-  await page.getByRole('menuitem', { name: 'Test' }).click();
+  // By name, so the rule is on the first page however the list is ordered.
+  await page.getByRole('searchbox', { name: 'Search rules' }).fill('extension reminder');
+  await expect(table).toHaveAttribute('aria-busy', 'false');
+  await expect(
+    page.getByRole('button', { name: 'Actions for Send Extension Reminder' }),
+  ).toBeVisible({ timeout: 60_000 });
+  await pick('Send Extension Reminder', 'Test');
   await expect(page.getByTestId('preview-panel')).toContainText('matching record');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Actions for Send Extension Reminder' }).click();
-  await page.getByRole('menuitem', { name: 'Archive' }).click();
+  await pick('Send Extension Reminder', 'Archive');
   await expect(page.getByText('Send Extension Reminder archived.')).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search rules' }).fill('mark overdue');
-  await page.getByRole('button', { name: 'Actions for Mark Overdue & Notify' }).click();
-  await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+  await expect(table).toHaveAttribute('aria-busy', 'false');
+  await pick('Mark Overdue & Notify', 'Duplicate');
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Mark Overdue & Notify (Copy)');
+});
+
+test('Row menu stays open while changing a filter refetches the rules', async ({ page }) => {
+  await page.goto(base);
+  await page.getByRole('tab', { name: 'Manage Rules' }).click();
+  const table = page.getByTestId('rules-table');
+  await page.getByRole('button', { name: 'Actions for Document Upload Notification' }).click();
+  const pause = page.getByRole('menuitem', { name: 'Pause' });
+  await expect(pause).toBeVisible();
+  await page.getByLabel('Status').selectOption('ACTIVE');
+  await expect(table).toHaveAttribute('aria-busy', 'false');
+  await expect(pause).toBeVisible();
 });
 
 test('Builder: validation, a full rule, the live review and activation', async ({ page }) => {
@@ -83,10 +106,14 @@ test('Builder: validation, a full rule, the live review and activation', async (
   await expect(page.getByTestId('matching').getByRole('listitem').first()).toBeVisible();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByLabel('Rule Name *').fill('Business Reminder – 14 Days');
+  await page.getByLabel('Missed-run policy').selectOption('SKIP');
   await expect(page.getByTestId('rule-summary')).toContainText('Business Reminder – 14 Days');
   await page.getByTestId('save-activate').click();
+  // Automations Review 3 R27: activation goes through one review first.
+  await page.getByTestId('review-activate').click();
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByTestId('rule-summary')).toContainText('Active');
+  await expect(page.getByLabel('Missed-run policy')).toHaveValue('SKIP');
 });
 
 test('Builder: an action with no template blocks activation', async ({ page }) => {
@@ -117,11 +144,32 @@ test('Logs: counts, a failed run, its error and a re-run', async ({ page }) => {
   await page.getByRole('dialog').getByRole('button', { name: 'Re-run' }).click();
   await expect(page.getByText('Run repeated.')).toBeVisible();
   await page.getByTestId('export-logs').click();
-  await expect(page.getByText(/automation-logs\.csv: \d+ row/)).toBeVisible();
+  await expect(page.getByText(/automation-logs\.csv: \d+ runs? exported/)).toBeVisible();
   await page.getByRole('button', { name: 'View Automation Settings' }).click();
   await page.getByLabel('Prevent duplicates (days)').fill('10');
+  await page.getByLabel('Default missed-run policy').selectOption('REPLAY_WINDOW');
+  await page.getByLabel('Replay window (days)').fill('14');
+  await page.getByLabel('Rule conflict policy').selectOption('SKIP_BOTH');
   await page.getByRole('button', { name: 'Save Settings' }).click();
   await expect(page.getByText('Settings saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'View Automation Settings' }).click();
+  await expect(page.getByLabel('Default missed-run policy')).toHaveValue('REPLAY_WINDOW');
+  await expect(page.getByLabel('Replay window (days)')).toHaveValue('14');
+  await expect(page.getByLabel('Rule conflict policy')).toHaveValue('SKIP_BOTH');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('R13: pause banner and choose what to do with the backlog on resume', async ({ page }) => {
+  await page.goto(base);
+  await page.getByRole('button', { name: 'Pause automations' }).click();
+  await expect(page.getByTestId('firm-automation-pause-banner')).toContainText(
+    'Automations are paused.',
+  );
+  await page.getByRole('button', { name: 'Resume automations' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Resume Automations' });
+  await dialog.getByRole('radio', { name: 'Skip actions due during the pause' }).check();
+  await dialog.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(page.getByTestId('firm-automation-pause-banner')).toHaveCount(0);
 });
 
 test('Templates: use one, export and import', async ({ page }) => {
@@ -137,6 +185,8 @@ test('Templates: use one, export and import', async ({ page }) => {
   await page.getByRole('button', { name: 'Import', exact: true }).click();
   await expect(page.getByText('Imported copy imported.')).toBeVisible();
   await page.getByRole('button', { name: 'Use template Imported copy' }).click();
+  // Automations Review 3 R31: a preview of what copies comes first.
+  await page.getByTestId('template-preview-use').click();
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Imported copy');
 });

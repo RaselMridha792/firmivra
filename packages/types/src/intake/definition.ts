@@ -47,8 +47,11 @@ export const INTAKE_LIMITS = {
   maxCents: 99_999_999_999,
   /** The most answers in one form. */
   maxAnswers: 500,
-  /** The most rows a group (dependents, assets...) can hold. */
-  maxRows: 50,
+  /**
+   * The most rows a group (dependents, assets...) can hold: 51, so a state group has one row for
+   * every US_STATES code (the 50 states and DC; #74 review, Dec 17).
+   */
+  maxRows: 51,
   /** The most keys in one group row: its `id` and up to 30 fields. */
   maxRowKeys: 31,
   /** The most rows and columns a grid can have. */
@@ -85,6 +88,30 @@ const Help = z.string().max(INTAKE_LIMITS.maxHelp);
 /** An option's label, a card's tag or bullet, an upload example. */
 const OptionText = z.string().max(INTAKE_LIMITS.maxOptionLabel);
 
+/** The codes a condition lists: at least one, at most as many as a field has options. */
+const ConditionCodes = z.array(IntakeOptionValue).min(1).max(INTAKE_LIMITS.maxOptions);
+
+/** A year range, both ends included; at least one end (checked with the definition). */
+const YearRange = z.object({
+  from: z.number().int().min(1900).max(2100).optional(),
+  to: z.number().int().min(1900).max(2100).optional(),
+});
+
+/**
+ * Shown only while an earlier field (in the form, or in the same group row) has this answer:
+ * `equals` a yes/no, checkbox or single choice (an option's code or a state code); `oneOf`
+ * single-choice codes; `includesAny` of the codes ticked in a multiple choice; `yearIn` a year
+ * field's answer within the range (Intake guide A AT-06.3: credit questions by tax year). A field
+ * that is itself hidden has no answer.
+ */
+export const IntakeCondition = z.union([
+  z.object({ field: IntakeKey, equals: z.union([IntakeOptionValue, z.boolean()]) }),
+  z.object({ field: IntakeKey, oneOf: ConditionCodes }),
+  z.object({ field: IntakeKey, includesAny: ConditionCodes }),
+  z.object({ field: IntakeKey, yearIn: YearRange }),
+]);
+export type IntakeCondition = z.infer<typeof IntakeCondition>;
+
 export const IntakeOption = z.object({
   value: IntakeOptionValue,
   label: OptionText,
@@ -94,24 +121,24 @@ export const IntakeOption = z.object({
   details: z.array(OptionText).max(INTAKE_LIMITS.maxBullets).optional(),
   /** A tag on a card, e.g. "Most Popular". */
   badge: OptionText.optional(),
+  /**
+   * Intake guide A (AT-02.3, AT-03.5): this answer goes to the preparer's review list (`flaggedAnswers`):
+   * the client is never blocked or told it is wrong.
+   */
+  flag: z.boolean().optional(),
+  /**
+   * Intake guide A (#74, `estimatedPaidTo`): a "select all that apply" answer that can't be ticked
+   * with any other, e.g. "No payments yet". Checkboxes only.
+   */
+  exclusive: z.boolean().optional(),
+  /**
+   * Intake guide A QT-02.4: offered only while an earlier field of the form has this answer ("Yes,
+   * to a state" only when a state agency was chosen on Step 1). Submit refuses a hidden option.
+   * Not for a group row's fields.
+   */
+  showIf: IntakeCondition.optional(),
 });
 export type IntakeOption = z.infer<typeof IntakeOption>;
-
-/** The codes a condition lists: at least one, at most as many as a field has options. */
-const ConditionCodes = z.array(IntakeOptionValue).min(1).max(INTAKE_LIMITS.maxOptions);
-
-/**
- * Shown only while an earlier field (in the form, or in the same group row) has this answer:
- * `equals` a yes/no, checkbox or single choice (an option's code or a state code); `oneOf`
- * single-choice codes; `includesAny` of the codes ticked in a multiple choice. A field that is
- * itself hidden has no answer.
- */
-export const IntakeCondition = z.union([
-  z.object({ field: IntakeKey, equals: z.union([IntakeOptionValue, z.boolean()]) }),
-  z.object({ field: IntakeKey, oneOf: ConditionCodes }),
-  z.object({ field: IntakeKey, includesAny: ConditionCodes }),
-]);
-export type IntakeCondition = z.infer<typeof IntakeCondition>;
 
 const base = {
   key: IntakeKey,
@@ -265,6 +292,20 @@ export const IntakeGroupField = field('group', {
   itemLabel: Label,
   /** "Add Another Dependent". */
   addLabel: Label,
+  /** A question above the add button (AT-04.1: "Do you have any other dependents to report..."). */
+  addPrompt: Label.optional(),
+  /**
+   * Fields of a row that together name one person or thing: on submit two rows with the same
+   * answers to all of them are one record entered twice (AT-04.1).
+   */
+  uniqueBy: z.array(IntakeKey).min(1).max(5).optional(),
+  /**
+   * Intake guide A QT-02.4: one row per state chosen in an earlier field of the form (`field`, a
+   * multiple state field), with that state in the row's `key` field (a single state field), never
+   * typed again. The rows follow the earlier answer: none is added or removed by hand
+   * (`intakeRowsFrom`).
+   */
+  rowsFrom: z.object({ field: IntakeKey, key: IntakeKey }).optional(),
 });
 export type IntakeGroupField = z.infer<typeof IntakeGroupField>;
 
@@ -277,6 +318,11 @@ export type IntakeGroupField = z.infer<typeof IntakeGroupField>;
 export const IntakeUploadField = field('upload', {
   /** Offer "I don't have this document" with a "Please explain why" box. */
   notAvailable: z.boolean(),
+  /**
+   * Intake guide B BK-02.1: a required slot is optional while an earlier field of the form has this
+   * answer ("I will provide my documents later"). See `intakeUploadRequired`.
+   */
+  optionalWhen: IntakeCondition.optional(),
   /** "Examples of Income Documents": shown next to the drop zone. */
   examples: z.array(OptionText).max(INTAKE_LIMITS.maxBullets).optional(),
   /**
@@ -287,6 +333,22 @@ export const IntakeUploadField = field('upload', {
 });
 export type IntakeUploadField = z.infer<typeof IntakeUploadField>;
 
+/** A link of an info text: https only, `{taxYear}` filled in as the form is shown. */
+export const IntakeLink = z.object({
+  label: OptionText,
+  href: z
+    .string()
+    .max(500)
+    .regex(/^https:\/\/[^\s"<>]+$/, 'Not an https link'),
+  /**
+   * Intake guide A AT-06.1: a link for one tax year's edition (an IRS PDF for {taxYear}), shown
+   * only for a year before the current one; the IRS posts a year's edition only once it is out,
+   * so the current year links to the current edition instead.
+   */
+  pastYearOnly: z.boolean().optional(),
+});
+export type IntakeLink = z.infer<typeof IntakeLink>;
+
 /** Text to read, with no answer ("For your security, please do not enter passwords"). */
 export const IntakeInfoField = z.object({
   key: IntakeKey,
@@ -295,6 +357,12 @@ export const IntakeInfoField = z.object({
   text: Help,
   required: z.literal(false),
   showIf: IntakeCondition.optional(),
+  /** Closed until opened, with the label as its button (AT-05.1 "Who qualifies as a dependent?"). */
+  collapsed: z.boolean().optional(),
+  /** Bullet points under the text. */
+  points: z.array(OptionText).max(INTAKE_LIMITS.maxBullets).optional(),
+  /** Links under the text, opened in a new tab: https only; `{taxYear}` is filled in (AT-06.1). */
+  links: z.array(IntakeLink).max(5).optional(),
 });
 export type IntakeInfoField = z.infer<typeof IntakeInfoField>;
 
@@ -367,6 +435,15 @@ function checkCondition(
     if (!ok || !known(condition.oneOf)) {
       problem(ctx, path, `showIf "oneOf" needs a single choice field: "${condition.field}"`);
     }
+  } else if ('yearIn' in condition) {
+    const { from, to } = condition.yearIn;
+    if (target.type !== 'year') {
+      problem(ctx, path, `showIf "yearIn" needs a year field: "${condition.field}"`);
+    } else if (from === undefined && to === undefined) {
+      problem(ctx, path, 'showIf "yearIn" needs from or to');
+    } else if (from !== undefined && to !== undefined && from > to) {
+      problem(ctx, path, 'showIf "yearIn" starts after it ends');
+    }
   } else {
     const ok = target.type === 'checkboxes' || (target.type === 'state' && target.multiple);
     if (!ok || !known(condition.includesAny)) {
@@ -379,13 +456,28 @@ function checkCondition(
   }
 }
 
-function checkOptions(ctx: Ctx, path: (string | number)[], f: IntakeField) {
+function checkOptions(
+  ctx: Ctx,
+  path: (string | number)[],
+  f: IntakeField,
+  earlier: ReadonlyMap<string, IntakeField>,
+  inRow: boolean,
+) {
   if (f.type !== 'radio' && f.type !== 'select' && f.type !== 'checkboxes') return;
   const values = f.options.map((o) => o.value);
   if (new Set(values).size !== values.length) problem(ctx, path, `"${f.key}" repeats an option`);
   if (f.type === 'radio' && f.defaultValue && !values.includes(f.defaultValue)) {
     problem(ctx, path, `"${f.key}" defaults to an option it does not have`);
   }
+  f.options.forEach((o, i) => {
+    const optionPath = [...path, 'options', i];
+    if (o.exclusive && f.type !== 'checkboxes') {
+      problem(ctx, optionPath, `Only a multiple choice option can be exclusive: "${f.key}"`);
+    }
+    if (!o.showIf) return;
+    if (inRow) problem(ctx, optionPath, `A group row's option can't have a condition: "${f.key}"`);
+    else checkCondition(ctx, [...optionPath, 'showIf'], o.showIf, earlier);
+  });
 }
 
 function checkField(
@@ -393,9 +485,13 @@ function checkField(
   path: (string | number)[],
   f: IntakeField,
   earlier: ReadonlyMap<string, IntakeField>,
+  inGroup = false,
 ) {
   if (f.showIf) checkCondition(ctx, [...path, 'showIf'], f.showIf, earlier);
-  checkOptions(ctx, path, f);
+  if (f.type === 'upload' && f.optionalWhen) {
+    checkCondition(ctx, [...path, 'optionalWhen'], f.optionalWhen, earlier);
+  }
+  checkOptions(ctx, path, f, earlier, inGroup);
   if ((f.type === 'number' || f.type === 'currency') && f.min > f.max) {
     problem(ctx, path, `"${f.key}" has min above max`);
   }
@@ -416,11 +512,53 @@ function checkField(
       if (sub.key === 'id' || inRow.has(sub.key)) {
         problem(ctx, subPath, `"${f.key}" has a repeated or reserved field key "${sub.key}"`);
       }
-      checkField(ctx, subPath, sub, inRow);
+      // A row field's condition reads an earlier field of its row or, failing that, an earlier
+      // field of the form (the row's own field wins on a shared key, as intakeRowConditionHolds).
+      checkField(ctx, subPath, sub, new Map([...earlier, ...inRow]), true);
       inRow.set(sub.key, sub);
     });
+    for (const key of f.uniqueBy ?? []) {
+      if (!inRow.has(key))
+        problem(ctx, path, `"${f.key}" uniqueBy names a field it does not have: "${key}"`);
+    }
+    if (f.rowsFrom) {
+      const source = earlier.get(f.rowsFrom.field);
+      const key = inRow.get(f.rowsFrom.key);
+      if (source?.type !== 'state' || !source.multiple) {
+        problem(ctx, path, `"${f.key}" rowsFrom needs an earlier multiple state field`);
+      }
+      if (key?.type !== 'state' || key.multiple) {
+        problem(ctx, path, `"${f.key}" rowsFrom needs a single state field of the row`);
+      }
+    }
   }
 }
+
+/** A `#rrggbb` colour's WCAG contrast against white. */
+function contrastOnWhite(hex: string): number {
+  const channel = (i: number) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 1.05 / (0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5) + 0.05);
+}
+
+/** White text sits on it, and it is text on white: WCAG AA (4.5) either way. */
+const FormColor = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1d4ed8')
+  .transform((value) => value.toLowerCase())
+  .refine(
+    (value) => contrastOnWhite(value) >= 4.5,
+    'Text would be hard to read. Pick a darker shade.',
+  );
+
+/**
+ * Intake guide A SH-02.1: a form's own colours. `main`: headings, text and the step banner;
+ * `accent`: buttons, links and highlights. A form without them has the firm's colours.
+ */
+export const FormColors = z.strictObject({ main: FormColor, accent: FormColor });
+export type FormColors = z.infer<typeof FormColors>;
 
 /**
  * A form definition. Checked as it is read: keys unique in the form (and in each group row),
@@ -438,6 +576,8 @@ export const IntakeFormDefinition = z
     title: Label,
     subtitle: Help.optional(),
     steps: z.array(IntakeStep).min(1).max(10),
+    /** SH-02.1: the form's own colours (its Form Settings), added by the API as it returns it. */
+    colors: FormColors.optional(),
   })
   .superRefine((definition, ctx) => {
     const fields = definition.steps
@@ -487,12 +627,22 @@ export const intakeFields = (definition: IntakeFormDefinition): IntakeField[] =>
   definition.steps.flatMap(intakeStepFields);
 
 /**
+ * What `{taxYear}` says while a form that asks its tax year has no answer yet (Intake guide A
+ * AT-06.3): never a year the client did not choose.
+ */
+export const UNCHOSEN_TAX_YEAR = 'the tax year';
+
+/** Whether the form asks its own tax year (Annual Tax and Quarterly Tax do). */
+export const asksTaxYear = (definition: IntakeFormDefinition): boolean =>
+  intakeFields(definition).some((f) => f.key === 'taxYear' && f.type === 'year');
+
+/**
  * The text of a label, title or help with `{taxYear}` and `{firmName}` filled in. A placeholder
- * without a value stays as it is.
+ * without a value stays as it is. The tax year may be words (`UNCHOSEN_TAX_YEAR`).
  */
 export function fillIntakeText(
   value: string,
-  values: { taxYear?: number | null; firmName?: string | null },
+  values: { taxYear?: number | string | null; firmName?: string | null },
 ): string {
   return value.replace(/\{(taxYear|firmName)\}/g, (match, name: 'taxYear' | 'firmName') => {
     const v = values[name];

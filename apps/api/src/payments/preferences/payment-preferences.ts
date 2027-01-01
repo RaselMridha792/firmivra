@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import {
+  DEFAULT_INVOICE_PREFIX,
   type DepositAccount,
   type InvoiceTaxRate,
   type InvoiceTemplateView,
@@ -42,12 +43,13 @@ type AccountBody = z.output<typeof SaveDepositAccountRequest>;
 
 /**
  * What a firm that never saved gets, and what Reset to Default restores: every option off
- * (Octavia's Oct 27 review, IP-F04 and IP-F12: nothing is on by default). The table's own column
- * defaults switch some on, so every save writes each field explicitly.
+ * (Octavia's Oct 27 review, IP-F04 and IP-F12), except Automatic Receipts, on by default since
+ * Client Portal Review 3 R10. The table's own column defaults switch others on, so every save
+ * writes each field explicitly.
  */
 export const DEFAULTS: Sections = {
   invoiceDefaults: {
-    invoicePrefix: 'INV-',
+    invoicePrefix: DEFAULT_INVOICE_PREFIX,
     defaultTerms: 'net_14',
     defaultMemo: null,
     customTermDays: [],
@@ -58,7 +60,7 @@ export const DEFAULTS: Sections = {
     notifyOverdue: false,
     overdueReminderDays: 7,
     overdueReminderMax: 3,
-    autoReceipts: false,
+    autoReceipts: true,
     autoApplyPayments: false,
     retryAttempts: 0,
     retryIntervalDays: 3,
@@ -142,7 +144,8 @@ export const columnsOf = (s: Sections) => {
     lateFeePercent: fees.lateFeeType === 'PERCENT' ? fees.lateFeePercent : null,
     lateFeeCents: fees.lateFeeType === 'FIXED' ? fees.lateFeeCents : null,
     tippingEnabled: fees.tippingEnabled,
-    requirePaymentBeforeDue: fees.requirePaymentBeforeDue,
+    // Invoices Review 2 I-D01: payment before the due date is withdrawn. A save no longer writes
+    // it (an older screen may still send it), and nothing reads the stored value.
   };
 };
 
@@ -199,7 +202,7 @@ export class PaymentPreferencesService {
     businessId: string,
     userId: string,
     expected: string | null,
-    next: Sections,
+    sections: Sections | ((before: Sections) => Sections),
     action: string,
   ): Promise<PaymentPreferences> {
     return this.inFirm(businessId, userId, async (tx) => {
@@ -208,6 +211,7 @@ export class PaymentPreferencesService {
       const row = await tx.paymentSettings.findUnique({ where: { businessId } });
       if ((row?.updatedAt.toISOString() ?? null) !== expected) throw conflict();
       const before = sectionsOf(row);
+      const next = typeof sections === 'function' ? sections(before) : sections;
       const data = { ...columnsOf(next), updatedByUserId: userId };
       const saved = await tx.paymentSettings.upsert({
         where: { businessId },
@@ -231,7 +235,18 @@ export class PaymentPreferencesService {
   }
 
   reset(businessId: string, userId: string, updatedAt: string | null) {
-    return this.save(businessId, userId, updatedAt, DEFAULTS, 'payment_preferences.reset');
+    // The screen does not show the late fee (not built yet), so a reset leaves a stored one alone.
+    const defaults = ({ taxesAndFees: t }: Sections): Sections => ({
+      ...DEFAULTS,
+      taxesAndFees: {
+        ...DEFAULTS.taxesAndFees,
+        lateFeeEnabled: t.lateFeeEnabled,
+        lateFeeType: t.lateFeeType,
+        lateFeePercent: t.lateFeePercent,
+        lateFeeCents: t.lateFeeCents,
+      },
+    });
+    return this.save(businessId, userId, updatedAt, defaults, 'payment_preferences.reset');
   }
 
   // ---------- Tax rates ----------

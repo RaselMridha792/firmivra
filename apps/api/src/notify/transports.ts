@@ -14,6 +14,33 @@ export interface OutgoingEmail {
   subject: string;
   text: string;
   html: string;
+  /** Files sent as attachments (SA-COM-R1/R3); none when absent. */
+  attachments?: readonly OutgoingAttachment[];
+  /**
+   * Clients Review 3 R01: tags the provider copies into the email's delivered and bounced events
+   * (SES email tags). Ids only: never an address or any text of the email.
+   */
+  tags?: readonly EmailTag[];
+}
+
+export interface EmailTag {
+  name: string;
+  value: string;
+}
+
+/**
+ * Clients Review 3 R01: the tags that tie a firm's email to its outbox row. SES allows letters,
+ * digits, "_", "-", "." and "@" in a tag; a UUID fits.
+ */
+export const EMAIL_TAG = {
+  business: 'firmivra-business',
+  delivery: 'firmivra-delivery',
+} as const;
+
+export interface OutgoingAttachment {
+  fileName: string;
+  contentType: string;
+  content: Uint8Array;
 }
 
 export interface OutgoingSms {
@@ -22,7 +49,8 @@ export interface OutgoingSms {
 }
 
 export interface EmailTransport {
-  send(mail: OutgoingEmail): Promise<void>;
+  /** Resolves with the provider's message id when it gives one (SES MessageId, SMTP id). */
+  send(mail: OutgoingEmail): Promise<string | void>;
 }
 
 export interface SmsTransport {
@@ -86,9 +114,9 @@ export function formatSender(from: Sender): string {
 export class SesEmailTransport implements EmailTransport {
   constructor(private readonly client: Pick<SESv2Client, 'send'>) {}
 
-  async send(mail: OutgoingEmail): Promise<void> {
+  async send(mail: OutgoingEmail): Promise<string | void> {
     const utf8 = (Data: string) => ({ Data, Charset: 'UTF-8' });
-    await this.client.send(
+    const res = await this.client.send(
       new SendEmailCommand({
         FromEmailAddress: formatSender(mail.from),
         Destination: { ToAddresses: [mail.to] },
@@ -97,10 +125,25 @@ export class SesEmailTransport implements EmailTransport {
           Simple: {
             Subject: utf8(mail.subject),
             Body: { Text: utf8(mail.text), Html: utf8(mail.html) },
+            ...(mail.attachments?.length
+              ? {
+                  Attachments: mail.attachments.map((a) => ({
+                    RawContent: a.content,
+                    FileName: a.fileName,
+                    ContentType: a.contentType,
+                    ContentDisposition: 'ATTACHMENT' as const,
+                    ContentTransferEncoding: 'BASE64' as const,
+                  })),
+                }
+              : {}),
           },
         },
+        ...(mail.tags?.length
+          ? { EmailTags: mail.tags.map((t) => ({ Name: t.name, Value: t.value })) }
+          : {}),
       }),
     );
+    return (res as { MessageId?: string } | undefined)?.MessageId;
   }
 }
 
@@ -113,6 +156,7 @@ export interface MailTransporter {
     subject: string;
     text: string;
     html: string;
+    attachments?: { filename: string; contentType: string; content: Buffer }[];
   }): Promise<unknown>;
 }
 
@@ -120,15 +164,26 @@ export interface MailTransporter {
 export class SmtpEmailTransport implements EmailTransport {
   constructor(private readonly transporter: MailTransporter) {}
 
-  async send(mail: OutgoingEmail): Promise<void> {
-    await this.transporter.sendMail({
+  async send(mail: OutgoingEmail): Promise<string | void> {
+    const info = await this.transporter.sendMail({
       from: { name: senderDisplayName(mail.from.name), address: mail.from.address },
       to: mail.to,
       ...(mail.replyTo ? { replyTo: mail.replyTo } : {}),
       subject: mail.subject,
       text: mail.text,
       html: mail.html,
+      ...(mail.attachments?.length
+        ? {
+            attachments: mail.attachments.map((a) => ({
+              filename: a.fileName,
+              contentType: a.contentType,
+              content: Buffer.from(a.content),
+            })),
+          }
+        : {}),
     });
+    const id = (info as { messageId?: unknown } | undefined)?.messageId;
+    return typeof id === 'string' ? id : undefined;
   }
 }
 

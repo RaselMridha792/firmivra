@@ -13,6 +13,7 @@ import {
   Put,
 } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
+import { LIVE_DOCUMENT } from '../storage/document-records.js';
 import {
   ClientId,
   type ClientPortalAccessResult,
@@ -20,6 +21,7 @@ import {
   type ClientPortalFormsSummary,
   type ClientPortalPreview,
   type ClientPortalVisibility,
+  PORTAL_AREAS,
   PortalModule,
   UpdateClientPortalVisibilityRequest,
 } from '@firmivra/types';
@@ -45,6 +47,7 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
 import { recordStaffActivity } from './portal-activity.js';
 import { PortalTabsModule, PortalTabsService } from './portal-tabs.js';
+import { endClientLinks } from '../intake-link/client-link.js';
 
 // The Client Portal module, API part 2 (Client Portal developer instructions 15, 16, 18, 20 and
 // 26): Portal Content & Visibility, Deactivate and Reactivate Portal, Reset Client Access, MFA
@@ -54,6 +57,7 @@ import { PortalTabsModule, PortalTabsService } from './portal-tabs.js';
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 const DEACTIVATED = 'client_portal.deactivated';
+const REACTIVATED = 'client_portal.reactivated';
 
 @Injectable()
 export class PortalAccessService {
@@ -88,7 +92,7 @@ export class PortalAccessService {
       const before = await this.tabs.areasIn(tx, clientId);
       const shown: PortalModule[] = [];
       const hidden: PortalModule[] = [];
-      for (const module of PortalModule.options) {
+      for (const module of PORTAL_AREAS) {
         const visible = changes[module];
         if (visible === undefined || visible === before[module].clientOn) continue;
         (visible ? shown : hidden).push(module);
@@ -135,6 +139,8 @@ export class PortalAccessService {
         where: { id: { in: ids } },
         data: { status: 'DISABLED' },
       });
+      // R2-19b/21: the client's emailed secure links end with its logins.
+      await endClientLinks(tx, businessId, clientId);
       await this.audit.logIn(
         tx,
         DEACTIVATED,
@@ -147,7 +153,12 @@ export class PortalAccessService {
     });
   }
 
-  /** The logins the latest Deactivate Portal turned off, ACTIVE again (never a declined one). */
+  /**
+   * Every login turned off since the last Reactivate, ACTIVE again (never a declined one): the
+   * firm's Deactivate Portal and a client's own Cancel My Client Portal Account both write a
+   * `client_portal.deactivated` row, so a login the client cancelled before the firm deactivated
+   * comes back too (the lead's Dec 13 review of R15b).
+   */
   async reactivate(
     tenant: TenantContext,
     userId: string,
@@ -156,15 +167,32 @@ export class PortalAccessService {
     const businessId = tenant.businessId;
     return this.inFirm(tenant, async (tx) => {
       await this.client(tx, tenant, userId, clientId, true);
-      const last = await tx.auditLog.findFirst({
-        where: { businessId, action: DEACTIVATED, entityType: 'client', entityId: clientId },
+      const lastOn = await tx.auditLog.findFirst({
+        where: { businessId, action: REACTIVATED, entityType: 'client', entityId: clientId },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { createdAt: true },
+      });
+      const offs = await tx.auditLog.findMany({
+        where: {
+          businessId,
+          action: DEACTIVATED,
+          entityType: 'client',
+          entityId: clientId,
+          ...(lastOn ? { createdAt: { gt: lastOn.createdAt } } : {}),
+        },
         select: { metadata: true },
       });
-      const listed = (last?.metadata as { clientAccountIds?: unknown } | null)?.clientAccountIds;
-      const ids = Array.isArray(listed)
-        ? listed.filter((id): id is string => typeof id === 'string')
-        : [];
+      const ids = [
+        ...new Set(
+          offs.flatMap((row) => {
+            const listed = (row.metadata as { clientAccountIds?: unknown } | null)
+              ?.clientAccountIds;
+            return Array.isArray(listed)
+              ? listed.filter((id): id is string => typeof id === 'string')
+              : [];
+          }),
+        ),
+      ];
       const { count } = ids.length
         ? await tx.clientAccount.updateMany({
             where: { id: { in: ids }, clientId, status: 'DISABLED' },
@@ -177,9 +205,11 @@ export class PortalAccessService {
           message: 'This client’s portal was not deactivated here.',
         });
       }
+      // R2-19b/21: a login back may be the one a link now acts as: a link emailed to another ends.
+      await endClientLinks(tx, businessId, clientId);
       await this.audit.logIn(
         tx,
-        'client_portal.reactivated',
+        REACTIVATED,
         { type: 'client', id: clientId },
         { count },
         { businessId },
@@ -267,7 +297,8 @@ export class PortalAccessService {
   ): Promise<ClientPortalDocumentsSummary> {
     return this.inFirm(tenant, async (tx) => {
       await this.client(tx, tenant, userId, clientId);
-      const live = { clientId, trashedAt: null, archivedAt: null, supersededAt: null };
+      // CP-PT-03: the same rule as the client's own portal.
+      const live = { clientId, ...LIVE_DOCUMENT };
       const [total, clientUploaded, firmShared, pendingReview, requested] = await Promise.all([
         tx.document.count({ where: live }),
         tx.document.count({ where: { ...live, direction: 'CLIENT_TO_FIRM' } }),
@@ -344,7 +375,7 @@ export class PortalAccessService {
   ): Promise<ClientPortalVisibility> {
     const areas = await this.tabs.areasIn(tx, clientId);
     return {
-      areas: PortalModule.options.map((module) => ({
+      areas: PORTAL_AREAS.map((module) => ({
         module,
         firmOn: areas[module].firmOn,
         clientOn: areas[module].clientOn,

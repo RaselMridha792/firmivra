@@ -225,7 +225,15 @@ export async function seedDemoPlatform(prisma: Prisma, org: DemoOrgResult): Prom
         seats: number;
       },
     ) => {
-      const plan = plans.get(s.plan);
+      const legacyMap: Record<string, string> = {
+        SOLO_CORE: 'SOLOFIRM',
+        SOLO_PRO: 'SOLOFIRM_PRO',
+        SOLO_ELITE: 'DUOFIRM',
+        TEAM_PRO: 'TEAMFIRM',
+        BUSINESS: 'GROWFIRM',
+        ENTERPRISE: 'SCALEFIRM',
+      };
+      const plan = plans.get(s.plan) ?? plans.get(legacyMap[s.plan] ?? '');
       if (!plan)
         throw new Error(
           `demo seed stage 4: plan ${s.plan} is missing (run the platform-org bootstrap)`,
@@ -253,7 +261,12 @@ export async function seedDemoPlatform(prisma: Prisma, org: DemoOrgResult): Prom
                 paidThroughDate: s.status === 'PAST_DUE' ? periodStart : periodEnd,
               }),
           ...(s.status === 'SUSPENDED'
-            ? { suspendedAt: demoDay(-6), suspendedReason: 'Payment failed three times.' }
+            ? {
+                suspendedAt: demoDay(-6),
+                suspendedReason: 'Payment failed three times.',
+                // SA-SUB-C4: unpaid, so Resume asks for the payment (it read as Administrative).
+                suspensionKind: 'NONPAYMENT',
+              }
             : {}),
           ...(s.status === 'CANCELLED'
             ? {
@@ -269,7 +282,7 @@ export async function seedDemoPlatform(prisma: Prisma, org: DemoOrgResult): Prom
       });
     };
     await subscribe(org.businessId, {
-      plan: 'BUSINESS',
+      plan: 'GROWFIRM',
       status: 'ACTIVE',
       cycle: 'MONTHLY',
       since: 90,

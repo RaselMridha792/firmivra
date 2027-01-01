@@ -17,6 +17,11 @@ import {
 import { TemplateCategoriesService } from './template-categories.service.js';
 import { TemplateFieldsService } from './template-fields.service.js';
 import { TemplateImportFilesService, TemplateImportTokens } from './template-import-files.js';
+import {
+  AnnouncementUnsubscribeController,
+  TemplateLinksController,
+} from './template-links.controller.js';
+import { TemplateLinksService } from './template-links.service.js';
 import { TemplateReadService } from './template-read.service.js';
 import { TemplateRenderService } from './template-render.service.js';
 import {
@@ -41,8 +46,11 @@ import { TemplatesService } from './templates.service.js';
     TemplateCategoriesController,
     TemplateMergeFieldsController,
     TemplateBrandingController,
+    TemplateLinksController,
+    AnnouncementUnsubscribeController,
   ],
   providers: [
+    TemplateLinksService,
     TemplateReadService,
     TemplatesService,
     TemplateRenderService,

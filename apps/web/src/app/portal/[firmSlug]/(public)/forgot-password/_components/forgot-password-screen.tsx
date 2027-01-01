@@ -40,7 +40,8 @@ export function ForgotPasswordScreen() {
   const queryClient = useQueryClient();
   const form = useForm<ForgotPasswordRequest>({
     resolver: zodResolver(ForgotPasswordRequest),
-    defaultValues: { email: '' },
+    // Client Portal Review 3 R15: from My Profile the sign-in email is already filled in.
+    defaultValues: { email: queryClient.getQueryData<string>(resetEmailKey(slug)) ?? '' },
   });
   const send = useApiMutation((body: ForgotPasswordRequest) =>
     portalAuth(slug).forgotPassword(body),

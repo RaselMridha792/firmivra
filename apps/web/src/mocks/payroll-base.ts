@@ -1,5 +1,6 @@
 import {
   ApiRequestError,
+  payrollPeriodAt,
   type PayrollActivity,
   type PayrollClientChange,
   type PayrollClientRef,
@@ -7,16 +8,20 @@ import {
   type PayrollFiling,
   type PayrollFrequency,
   type PayrollIssue,
+  type PayrollLocation,
+  type PayrollMode,
   type PayrollReport,
   type PayrollRunFigures,
   type PayrollRunLine,
   type PayrollRunRow,
   type PayrollRunStatus,
+  type PayrollSyncProblem,
   type PayrollWorker,
   type PayrollYearEnd,
   type MemberRef,
 } from '@firmivra/types';
 import { mockMe } from './appointments';
+import { mockLeadTimes } from './lead-times';
 import { teamFixtures } from './team';
 import { registerServiceEngagement } from './service-engagements';
 
@@ -30,9 +35,26 @@ export interface Options {
   empty?: boolean;
   /** Review 2 (B01): a report's attached file by name, from the app's documents mock. */
   documentName?: (id: string) => Promise<string>;
+  /**
+   * Payroll Review 3 Flow-N8: the app's documents mock, where a generated report's file is filed
+   * (firm only) and shared on publish. Without it the report still names a file.
+   */
+  files?: {
+    add: (input: { clientId: string; serviceId: string; fileName: string }) => string | null;
+    share: (id: string) => void;
+  };
 }
 
 const DAY = 86_400_000;
+
+/** Payroll Review 3 Flow-N8: a report added before N8, or not yet published, is a draft. */
+export const DRAFT_REPORT = {
+  status: 'DRAFT',
+  generatedAt: null,
+  generatedBy: null,
+  publishedAt: null,
+  publishedBy: null,
+} as const satisfies Partial<PayrollReport>;
 export const uuid = (block: string, n: number) =>
   `0199c0f0-${block}-7000-8000-${String(n).padStart(12, '0')}`;
 export const fail = (status: number, code: string, message: string) =>
@@ -54,7 +76,18 @@ export const PROVIDERS: Record<string, string> = {
   onpay: 'OnPay',
 };
 export const providerRef = (key: string | null) =>
-  key ? { key, label: PROVIDERS[key] ?? key, connected: true } : null;
+  key ? { key, label: PROVIDERS[key] ?? key, connected: true, syncable: true } : null;
+
+/** Flow-N7: the firm's Integrations connection of an authorized provider (one each, as on dev). */
+export const connectionIdOf = (key: string) =>
+  uuid('9c50', Object.keys(PROVIDERS).indexOf(key) + 1);
+
+/**
+ * Payroll Review 3 Flow-N7, as on dev and LVP: Gusto is connected (seeded) but Firmivra has no
+ * connector that syncs it, so it is connected and never syncable. The other mock providers stand
+ * for a provider whose connector exists.
+ */
+export const NO_CONNECTOR: readonly string[] = ['gusto'];
 
 const KEVIN: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Kevin Martin' };
 const ALICIA: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000002', name: 'Alicia Park' };
@@ -95,6 +128,25 @@ export interface Run {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** F09/B02/B03: `provider`: imported from it; none: prepared in Firmivra. */
+  source?: 'provider' | 'manual';
+  /** An imported run's figures are still the provider's (false once it is reopened). */
+  figuresConfirmed?: boolean;
+}
+
+/** F01/B03: the last sync of the provider's company, held by the one client it is linked to. */
+export interface MockProviderSync {
+  runId: string;
+  manual: boolean;
+  at: number;
+  outcome: 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
+  records: number;
+  message: string | null;
+  problems: PayrollSyncProblem[];
+  /** Staff matched the open worker; the next sync takes it in. */
+  matched: boolean;
+  /** False while it is queued or running. */
+  settled: boolean;
 }
 
 export interface Rec {
@@ -122,14 +174,33 @@ export interface Rec {
   activities: PayrollActivity[];
   changes: PayrollClientChange[];
   yearEnd: Record<number, PayrollYearEnd>;
+  /** Flow-N4: the legal employer's work locations (none until added). */
+  locations?: PayrollLocation[];
+  /** F01/B03: set once the provider's company is linked to this client. */
+  providerSync?: MockProviderSync;
   createdAt: string;
 }
 
 export interface Store {
   clients: Rec[];
+  /**
+   * F01: the providers the firm authorized (its Integrations connections), as the API reads
+   * them. OnPay is chosen for a client but not authorized: Pending setup.
+   */
+  authorizedProviders: string[];
+  /**
+   * Flow-N7: each connection's "Auto-sync Completed Payrolls" (by provider). Gusto is on, as the
+   * dev seed's Gusto connection (scheduled); the others start manual, as a payroll connect does.
+   */
+  autoSync: Record<string, boolean>;
   settings: {
+    /** Flow-N4: FIRM (client companies) or EMPLOYER (own payroll across locations). */
+    mode: PayrollMode;
     defaultAssignee: MemberRef | null;
     reminderDaysBefore: number;
+    submitDaysBefore: number;
+    /** Compliance Review 3 P18: kept for the tab, as Compliance reads it too. */
+    processingLeadBusinessDays: number;
     staleAfterHours: number;
     updatedAt: string | null;
   };
@@ -149,38 +220,8 @@ const HOURS: Record<PayrollFrequency, number> = {
   MONTHLY: 173.33,
 };
 
-const eom = (y: number, m: number) => new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-const ymd = (y: number, m: number, d: number) => iso(Date.UTC(y, m, d, 12));
-
-/** The pay period that contains `date`, and the ones before and after it, for a frequency. */
-export function periodAt(freq: PayrollFrequency, date: string, offset: number) {
-  const d = new Date(`${date}T12:00:00Z`);
-  const y = d.getUTCFullYear();
-  const m = d.getUTCMonth();
-  const day = d.getUTCDate();
-  let start: string;
-  let end: string;
-  if (freq === 'WEEKLY' || freq === 'BIWEEKLY') {
-    const len = freq === 'WEEKLY' ? 7 : 14;
-    const anchor = Date.parse('2026-01-05T12:00:00Z');
-    const n = Math.floor((d.getTime() - anchor) / DAY / len) + offset;
-    start = iso(anchor + n * len * DAY);
-    end = plus(start, len - 1);
-  } else if (freq === 'MONTHLY') {
-    const t = new Date(Date.UTC(y, m + offset, 1));
-    start = ymd(t.getUTCFullYear(), t.getUTCMonth(), 1);
-    end = ymd(t.getUTCFullYear(), t.getUTCMonth(), eom(t.getUTCFullYear(), t.getUTCMonth()));
-  } else {
-    const half = (day <= 15 ? 0 : 1) + offset;
-    const t = new Date(Date.UTC(y, m + Math.floor(half / 2), 1));
-    const ty = t.getUTCFullYear();
-    const tm = t.getUTCMonth();
-    const second = ((half % 2) + 2) % 2 === 1;
-    start = ymd(ty, tm, second ? 16 : 1);
-    end = ymd(ty, tm, second ? eom(ty, tm) : 15);
-  }
-  return { start, end, pay: plus(end, 4) };
-}
+/** The pay period that contains `date`, and the ones before and after it (F01: the shared rule). */
+export const periodAt = payrollPeriodAt;
 
 const FIRST = [
   'Jasmine',
@@ -268,6 +309,7 @@ function makeWorkers(
       jobTitle: type === 'CONTRACTOR' ? 'Contractor' : i % 3 === 0 ? 'Supervisor' : 'Team member',
       startedOn: plus(since, i * 9),
       directDepositReady: true,
+      location: null,
       source: 'provider',
       lastChangeAt: new Date(Date.now() - (i + 1) * 4 * DAY).toISOString(),
       lastChangeNote: i % 3 === 0 ? 'Pay rate updated' : 'Profile synced',
@@ -362,7 +404,8 @@ export function figuresOf(run: Run): PayrollRunFigures {
     employerBenefitsCents: benefits,
     employerCostsCents: costs,
     totalCostCents: gross + costs,
-    confirmed: run.status === 'COMPLETED',
+    confirmed:
+      run.source === 'provider' ? run.figuresConfirmed === true : run.status === 'COMPLETED',
   };
 }
 
@@ -382,6 +425,9 @@ export function rowOf(rec: Rec, run: Run): PayrollRunRow {
     totalCostCents: f.totalCostCents,
     grossCents: f.grossCents,
     providerStatus: run.providerStatus,
+    // As the API: confirmed figures, or a provider confirmation recorded on submit (Flow-N7).
+    providerConfirmed: f.confirmed || run.providerConfirmation !== null,
+    source: run.source ?? 'manual',
   };
 }
 
@@ -397,6 +443,10 @@ interface Spec {
   type?: 'INDIVIDUAL' | 'BUSINESS';
   industry: string;
   assignee: MemberRef;
+  /** F01: false, no data has come from the provider yet (never synced). */
+  synced?: false;
+  /** F04: a saved synthetic pay period on the QA client. */
+  nextPayrollOverride?: string;
 }
 const SPECS: Spec[] = [
   {
@@ -409,6 +459,8 @@ const SPECS: Spec[] = [
     run: 'inprogress',
     industry: 'Restaurant',
     assignee: KEVIN,
+    // F04: a saved synthetic pay period on the QA client, selectable on the Payroll task.
+    nextPayrollOverride: plus(today(), 14),
   },
   {
     name: 'Turner Group LLC',
@@ -426,6 +478,8 @@ const SPECS: Spec[] = [
     freq: 'MONTHLY',
     workers: 6,
     run: 'attention',
+    // F01: QuickBooks Payroll is authorized, and no data has come yet.
+    synced: false,
     industry: 'Consulting',
     assignee: mockMe,
   },
@@ -446,6 +500,8 @@ const SPECS: Spec[] = [
     workers: 9,
     contractors: 2,
     run: 'pastdue',
+    // F01: OnPay is chosen but not authorized, so it never synced.
+    synced: false,
     industry: 'Cleaning',
     assignee: ALICIA,
   },
@@ -465,6 +521,8 @@ const SPECS: Spec[] = [
     freq: 'MONTHLY',
     workers: 14,
     run: 'submitted',
+    // F01/B03: the Paychex connection is Walker Properties' company, so it never synced here.
+    synced: false,
     industry: 'Holding company',
     assignee: KEVIN,
   },
@@ -482,9 +540,14 @@ const SPECS: Spec[] = [
 export function seedStore(empty: boolean): Store {
   const store: Store = {
     clients: [],
+    authorizedProviders: Object.keys(PROVIDERS).filter((k) => k !== 'onpay'),
+    autoSync: { gusto: true },
     settings: {
+      mode: 'FIRM',
       defaultAssignee: null,
       reminderDaysBefore: 3,
+      submitDaysBefore: 2,
+      processingLeadBusinessDays: mockLeadTimes().payrollDays,
       staleAfterHours: 48,
       updatedAt: null,
     },
@@ -503,6 +566,13 @@ export function seedStore(empty: boolean): Store {
       s.onLeave ?? 0,
       '2023-03-01',
     );
+    // Nothing came from a provider that never synced: staff added these workers.
+    if (s.synced === false || !s.provider) {
+      for (const w of workers) {
+        w.source = 'manual';
+        if (w.lastChangeNote === 'Profile synced') w.lastChangeNote = 'Added';
+      }
+    }
     const runs: Run[] = [];
     const mk = (offset: number, status: PayrollRunStatus, k: number): Run => {
       const p = periodAt(s.freq, d0, offset);
@@ -609,9 +679,15 @@ export function seedStore(empty: boolean): Store {
       industry: s.industry,
       providerKey: s.provider,
       serviceSince: '2024-01-15',
-      nextPayrollOverride: null,
-      lastSyncedAt: hasProvider ? new Date(Date.now() - 6 * 3_600_000).toISOString() : null,
-      lastSyncAttemptAt: hasProvider ? new Date(Date.now() - 6 * 3_600_000).toISOString() : null,
+      nextPayrollOverride: s.nextPayrollOverride ?? null,
+      lastSyncedAt:
+        hasProvider && s.synced !== false
+          ? new Date(Date.now() - 6 * 3_600_000).toISOString()
+          : null,
+      lastSyncAttemptAt:
+        hasProvider && s.synced !== false
+          ? new Date(Date.now() - 6 * 3_600_000).toISOString()
+          : null,
       assignedTo: s.assignee,
       pausedAt: null,
       archivedAt: null,
@@ -694,6 +770,7 @@ export function seedStore(empty: boolean): Store {
               source: 'provider',
               pulledAt: at,
               requestedBy: s.assignee,
+              ...DRAFT_REPORT,
             },
             {
               id: uuid('9f00', n * 10 + 2),
@@ -706,6 +783,7 @@ export function seedStore(empty: boolean): Store {
               source: 'provider',
               pulledAt: at,
               requestedBy: s.assignee,
+              ...DRAFT_REPORT,
             },
           ]
         : [],
@@ -740,5 +818,10 @@ export function seedStore(empty: boolean): Store {
       createdAt: at,
     });
   });
+  // QuickBooks Payroll shares no filings and no reports (the Provider Sync tab says so): what is on
+  // file for its client was added by the firm.
+  for (const c of store.clients.filter((x) => x.providerKey === 'quickbooks_payroll')) {
+    for (const x of [...c.filings, ...c.reports]) x.source = 'import';
+  }
   return store;
 }

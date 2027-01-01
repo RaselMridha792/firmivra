@@ -25,20 +25,15 @@ test('Export previews its scope and count, then opens the CSV', async ({ page })
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${shots}/export.png` });
 
-  // The link opens in a new tab; the browser won't open the mock's data link there, so the call
-  // is recorded instead.
-  await page.evaluate(() => {
-    const w = window as unknown as { opened: string[] };
-    w.opened = [];
-    window.open = (url?: string | URL) => {
-      w.opened.push(String(url));
-      return null;
-    };
-  });
+  // Clients Review 3 R15: no popup after the wait (the browser blocked it): the dialog offers
+  // the file as a download link, and says "Exported" once it is taken.
   await page.getByRole('button', { name: `Export ${count} clients` }).click();
+  await expect(dialog.getByTestId('export-ready')).toContainText(`${count} clients`);
+  await page.screenshot({ path: `${shots}/export-ready.png` });
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download CSV' }).click();
+  const file = await download;
+  expect(file.url()).toMatch(/^data:text\/csv/);
   await expect(page.getByText(`Exported ${count} clients.`)).toBeVisible();
-  const opened = await page.evaluate(() => (window as unknown as { opened: string[] }).opened);
-  expect(opened).toHaveLength(1);
-  expect(opened[0]).toMatch(/^data:text\/csv/);
   await expect(dialog).toBeHidden();
 });

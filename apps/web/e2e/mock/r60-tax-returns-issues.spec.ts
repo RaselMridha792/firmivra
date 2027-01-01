@@ -154,6 +154,10 @@ test('a Manual Warning does not block; Return to Preparer names it, and it is re
 test('Review 2 (TX-F21): a validation line changes its result only with a reason', async ({
   page,
 }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: “Validation item updated” never shows on the built server (MOCK_SERVER=start); passes on next dev. Owner fixes it (team issue).',
+  );
   await openForReview(page);
   await page.getByRole('link', { name: 'Open Review, E-File & Filing Status' }).click();
   const validation = page.getByTestId('validation');

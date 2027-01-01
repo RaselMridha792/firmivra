@@ -12,6 +12,7 @@ import {
   type NotifyMessage,
   type NotifyService,
   type NotifyTemplate,
+  type SendResult,
   TEMPLATE_CATEGORY,
   TEMPLATE_CHANNEL,
   TEMPLATE_SENDER,
@@ -20,6 +21,7 @@ import { type EmailSendLog, trackedTransport } from './email-sends.js';
 import { PreferenceSource } from './preferences.js';
 import { NotifyTemplateError, render } from './templates.js';
 import {
+  EMAIL_TAG,
   type EmailTransport,
   SesEmailTransport,
   type SmsTransport,
@@ -93,7 +95,11 @@ export class SendingNotifyService implements NotifyService {
     this.logger = deps.logger ?? new Logger('NotifyService');
   }
 
-  async send<T extends NotifyTemplate>(message: NotifyMessage<T>): Promise<void> {
+  get smsConfigured(): boolean {
+    return Boolean(this.deps.sms);
+  }
+
+  async send<T extends NotifyTemplate>(message: NotifyMessage<T>): Promise<SendResult | void> {
     const { template, businessId } = message;
     const channel = TEMPLATE_CHANNEL[template] as NotifyChannel | undefined;
     if (!channel) throw new NotifyTemplateError(`Unknown template ${template}`);
@@ -114,6 +120,8 @@ export class SendingNotifyService implements NotifyService {
     const to = typeof message.to === 'string' ? message.to.trim() : '';
     const valid = channel === 'sms' ? PHONE.test(to) : EMAIL.safeParse(to).success;
     if (!valid) throw fail('InvalidRecipient');
+    if (channel === 'sms' && message.attachments?.length)
+      throw new NotifyTemplateError('A text message carries no attachments');
     const replyTo = message.replyTo?.trim() || null;
     if (replyTo !== null && !EMAIL.safeParse(replyTo).success) {
       throw new NotifyTemplateError('replyTo must be an email address');
@@ -131,7 +139,7 @@ export class SendingNotifyService implements NotifyService {
     }
     if (await this.skipped(message, channel, fail)) {
       this.logger.log(`${what} not sent: the recipient turned this off`);
-      return;
+      return { providerMessageId: null, skipped: 'PREFERENCE_OFF' };
     }
     const rendered = render(template, message.data, branding, {
       canReply: replyTo !== null,
@@ -143,19 +151,31 @@ export class SendingNotifyService implements NotifyService {
         const email = this.deps.email;
         if (!email) {
           this.logger.log(`${what} written to the log only (EMAIL_MODE=log)`);
-          return;
+          return { providerMessageId: null, skipped: 'LOG_ONLY' };
         }
         // Firm emails carry the firm's name (as the email shows it); Firmivra's own carry
         // EMAIL_FROM's name.
         const name = branding.isFirm ? rendered.fromName : (email.from.name ?? rendered.fromName);
-        await email.transport.send({
+        const providerMessageId = await email.transport.send({
           from: { name, address: email.from.address },
           to,
           replyTo,
           subject: rendered.subject,
           text: rendered.text,
           html: rendered.html,
+          ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          // R01: a firm's outbox email names its row, for the delivered and bounced events.
+          ...(message.businessId && message.deliveryId
+            ? {
+                tags: [
+                  { name: EMAIL_TAG.business, value: message.businessId },
+                  { name: EMAIL_TAG.delivery, value: message.deliveryId },
+                ],
+              }
+            : {}),
         });
+        this.logger.log(`${what} sent`);
+        return { providerMessageId: providerMessageId || null };
       } else {
         if (!this.deps.sms) {
           this.logger.log(`${what} written to the log only (no registered SMS number)`);

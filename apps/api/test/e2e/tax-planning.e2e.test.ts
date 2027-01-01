@@ -28,14 +28,21 @@ import {
   TaxOpportunityDetail,
   TaxOpportunityEventList,
   TaxOpportunityPage,
+  TaxPlanClientView,
   TaxPlanDetail,
   TaxPlanEventList,
   TaxPlanPage,
   TaxPlanningOverview,
   TaxScenario,
   TaxScenarioPage,
+  MyTaxPlan,
+  MyTaxPlanFirmRequest,
+  MyTaxPlanFirmRequestList,
+  MyTaxPlanList,
+  type NotificationEvent,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { storedType } from '../../src/notifications/notification-text.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 
@@ -615,13 +622,14 @@ describe('plans', () => {
     expect(adjusted.staleData).toBe(false);
     // C06 (Review 2): the firm's own additional item, labelled from its key, with its source and
     // as-of date; any other unknown key is still refused.
+    const asOf = '2026-10-31T12:00:00.000Z';
     const extra = TaxPlanDetail.parse(
       ok(
         await saveInputs(id, [
           {
             ...money('custom_home_office_costs', 120_000),
             source: 'Client estimate',
-            asOf: new Date().toISOString(),
+            asOf,
           },
         ]),
       ),
@@ -630,7 +638,32 @@ describe('plans', () => {
       label: 'Home office costs',
       source: 'Client estimate',
       amountCents: 120_000,
+      asOf,
     });
+    // C06 (test gap): the as-of date is kept, read back with the plan.
+    const reread = await plan(id);
+    expect(reread.inputs?.find((i) => i.key === 'custom_home_office_costs')?.asOf).toBe(asOf);
+    // C06 (audit, Nov 20): a named item keeps its name exactly as typed (capitals, punctuation),
+    // read back with the plan; one saved without a name is still labelled from its key.
+    const named = TaxPlanDetail.parse(
+      ok(
+        await saveInputs(id, [
+          {
+            ...money('custom_home_office_costs_2024', 90_000),
+            textValue: 'Home office costs (2024)',
+            source: 'Client estimate',
+            asOf,
+          },
+        ]),
+      ),
+    );
+    expect(named.inputs?.find((i) => i.key === 'custom_home_office_costs_2024')).toMatchObject({
+      label: 'Home office costs (2024)',
+      amountCents: 90_000,
+    });
+    expect(
+      (await plan(id)).inputs?.find((i) => i.key === 'custom_home_office_costs_2024')?.label,
+    ).toBe('Home office costs (2024)');
     expectError(await saveInputs(id, [money('custom_', 1_000)]), 400, 'VALIDATION_FAILED');
   });
 });
@@ -1074,11 +1107,82 @@ describe('documents, status, versions and delivery', () => {
       409,
       'PLAN_NOT_READY',
     );
-    ok(await call('post', `/plans/${id}/finalize`, ownerA, await withEtag(id)));
+    const finalizedAgain = TaxPlanDetail.parse(
+      ok(await call('post', `/plans/${id}/finalize`, ownerA, await withEtag(id))),
+    );
     expectError(
       await call('post', `/plans/${id}/send`, preparerA, { channel: 'EMAIL' }),
       403,
       'FORBIDDEN',
+    );
+    const unsigned = await call('post', `/plans/${id}/send`, ownerA, {
+      channel: 'PORTAL_MESSAGE',
+    });
+    expectError(unsigned, 409, 'PLAN_NOT_READY');
+    expect(JSON.stringify(unsigned.body)).toMatch(/Staff sign-off/);
+    expectError(
+      await call(
+        'post',
+        `/plans/${id}/staff-approvals`,
+        preparerA,
+        await withEtag(id, { version: finalizedAgain.workflow.finalizedVersion }),
+      ),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call(
+        'post',
+        `/plans/${id}/staff-approvals`,
+        ownerA,
+        await withEtag(id, { version: (finalizedAgain.workflow.finalizedVersion ?? 1) - 1 }),
+      ),
+      409,
+      'INVALID_STATUS',
+    );
+    const signed = TaxPlanDetail.parse(
+      ok(
+        await call(
+          'post',
+          `/plans/${id}/staff-approvals`,
+          staffA,
+          await withEtag(id, { version: finalizedAgain.workflow.finalizedVersion }),
+        ),
+      ),
+    );
+    expect(signed.workflow).toMatchObject({
+      finalizedVersion: finalizedAgain.workflow.finalizedVersion,
+      staffApproved: true,
+      staffApprovals: [
+        {
+          version: finalizedAgain.workflow.finalizedVersion,
+          approvedBy: { userId: staffA.id },
+          approvedAt: expect.any(String),
+        },
+      ],
+    });
+    expect(signed.workflow.actions).toContain('SEND_TO_CLIENT');
+    const staffEvent = TaxPlanEventList.parse(
+      ok(await call('get', `/plans/${id}/events`, ownerA)),
+    ).items.find((event) => event.kind === 'STAFF_APPROVED');
+    expect(staffEvent).toMatchObject({
+      fromStatus: 'FINALIZED',
+      toStatus: 'FINALIZED',
+      version: finalizedAgain.workflow.finalizedVersion,
+      actor: { userId: staffA.id },
+    });
+    expect((await auditRows(id)).some((row) => row.action === 'tax_plan.staff_approved')).toBe(
+      true,
+    );
+    expectError(
+      await call(
+        'post',
+        `/plans/${id}/staff-approvals`,
+        staffA,
+        await withEtag(id, { version: finalizedAgain.workflow.finalizedVersion }),
+      ),
+      409,
+      'INVALID_STATUS',
     );
 
     const v1Before = PlanVersionDetail.parse(
@@ -1437,6 +1541,25 @@ describe('opportunities', () => {
     const withCustom = await plan(shared.planId);
     expect(withCustom.strategies.find((x) => x.name === custom.name)?.estimate.cents).toBe(100_000);
 
+    // C27: a finalized plan takes no new strategy until it is revised, so it is not offered; with
+    // no plan chosen, a new draft is made next to it, under a name of its own.
+    const frozen = await createPlan({ name: '2031 Tax Plan', planYear: 2031 });
+    await inFirm('a', (tx) =>
+      tx.taxPlan.update({ where: { id: frozen.id }, data: { status: 'FINALIZED' } }),
+    );
+    const late = await newOpp({ taxYear: 2031 });
+    expect(late.candidatePlans.map((p) => p.id)).not.toContain(frozen.id);
+    const refused = await act(late.id, { action: 'ADD_TO_PLAN', planId: frozen.id });
+    expectError(refused, 409, 'INVALID_STATUS');
+    expect(JSON.stringify(refused.body)).toContain('Use Revise to change a finalized plan');
+    const draftMade = await acted(late.id, { action: 'ADD_TO_PLAN' });
+    expect(draftMade.plan?.id).not.toBe(frozen.id);
+    expect(draftMade.plan?.name).toBe('2031 Tax Plan 2');
+    expect((await plan(frozen.id)).strategies).toEqual([]);
+    // The client's plans are as they were for the lists checked further down.
+    for (const planId of [frozen.id, draftMade.plan!.id])
+      ok(await call('post', `/plans/${planId}/archive`, ownerA));
+
     // Dismissing needs a reason and may hold screening off; it can be reopened.
     const reason = 'Client already did this elsewhere (fake)';
     expectError(await act(o.high, { action: 'DISMISS', reason: '  ' }), 400, 'VALIDATION_FAILED');
@@ -1559,6 +1682,21 @@ describe('opportunity reasoning (Review 2 C10)', () => {
     );
     expect(edited.whyExplanation).toBe('Edited reasoning (fake).');
     expect(edited.eligibility).toHaveLength(2);
+    // C10 (test gap): Client Data Used and the recommended actions are edited the same way.
+    const data = TaxOpportunityDetail.parse(
+      ok(
+        await call('patch', `/opportunities/${created.id}`, ownerA, {
+          clientDataUsed: [{ label: '2026 W-2 wages (projected)', amountCents: 9_500_000 }],
+          recommendedActions: ['Raise the deferral', 'Add a catch-up contribution'],
+          etag: edited.etag,
+        }),
+      ),
+    );
+    expect(data.clientDataUsed).toEqual([
+      { label: '2026 W-2 wages (projected)', amountCents: 9_500_000, text: null },
+    ]);
+    expect(data.recommendedActions).toEqual(['Raise the deferral', 'Add a catch-up contribution']);
+    expect((await opp(created.id)).recommendedActions).toEqual(data.recommendedActions);
     expect(edited.documentsNeeded.map((d) => [d.label, d.received])).toEqual([
       ['Latest pay stub', true],
       ['Beneficiary form', false],
@@ -1604,6 +1742,118 @@ describe('opportunity reasoning (Review 2 C10)', () => {
       await call('patch', `/opportunities/${created.id}`, ownerA, { name: 'x' }),
       409,
       'INVALID_STATUS',
+    );
+  });
+});
+
+describe('opportunity templates and eligibility reasons (Review 3 R13)', () => {
+  it('links an opportunity to the library strategy it was made from and keeps each check’s reason', async () => {
+    const lib = await createLibrary({
+      name: mark('Template strategy'),
+      category: 'DEDUCTIONS',
+      requiredInputs: [],
+      eligibility: ['Has self-employment income (fake)'],
+    });
+    const made = await newOpp({
+      clientId: clients.c2,
+      strategyId: lib.id,
+      name: lib.name,
+      category: 'DEDUCTIONS',
+      eligibility: [
+        {
+          text: 'Has self-employment income (fake)',
+          met: true,
+          reason: 'Schedule C on the prior return (fake).',
+        },
+        { text: 'Keeps a mileage log (fake)', met: false },
+      ],
+    });
+    expect(made.strategy).toEqual({ id: lib.id, name: lib.name });
+    expect(made.strategyId).toBe(lib.id);
+    expect(made.eligibility).toEqual([
+      {
+        text: 'Has self-employment income (fake)',
+        met: true,
+        reason: 'Schedule C on the prior return (fake).',
+      },
+      { text: 'Keeps a mileage log (fake)', met: false, reason: null },
+    ]);
+    // Kept as saved, and read back the same by another member who reaches the client.
+    expect((await opp(made.id, adminA)).eligibility).toEqual(made.eligibility);
+
+    // A reason is edited, added and cleared with the check; the audit names the field only.
+    const edited = TaxOpportunityDetail.parse(
+      ok(
+        await call('patch', `/opportunities/${made.id}`, ownerA, {
+          eligibility: [
+            { text: 'Has self-employment income (fake)', met: true, reason: null },
+            {
+              text: 'Keeps a mileage log (fake)',
+              met: true,
+              reason: 'Log received on the call (fake).',
+            },
+          ],
+          etag: made.etag,
+        }),
+      ),
+    );
+    expect(edited.eligibility).toEqual([
+      { text: 'Has self-employment income (fake)', met: true, reason: null },
+      { text: 'Keeps a mileage log (fake)', met: true, reason: 'Log received on the call (fake).' },
+    ]);
+    expect((await opp(made.id)).eligibility).toEqual(edited.eligibility);
+    const audit = await auditRows(made.id);
+    expect(audit.find((r) => r.action === 'tax_opportunity.updated')?.metadata).toMatchObject({
+      fields: ['eligibility'],
+    });
+    expect(JSON.stringify(audit)).not.toMatch(/Schedule C|Log received/);
+
+    // The link follows the library's name; one open opportunity per client, strategy and year.
+    ok(await call('patch', `/strategies/${lib.id}`, ownerA, { name: `${lib.name} renamed` }));
+    expect((await opp(made.id)).strategy).toEqual({ id: lib.id, name: `${lib.name} renamed` });
+    expectError(
+      await call('post', '/opportunities', ownerA, {
+        clientId: clients.c2,
+        strategyId: lib.id,
+        name: mark('Again'),
+        category: 'DEDUCTIONS',
+        taxYear: 2026,
+      }),
+      409,
+      'DUPLICATE_OPPORTUNITY',
+    );
+    // A custom opportunity has no template.
+    expect((await newOpp({ clientId: clients.c2, name: mark('Custom') })).strategy).toBeNull();
+
+    // A reason has its limit; another firm neither uses this library nor reads the opportunity.
+    expectError(
+      await call('patch', `/opportunities/${made.id}`, ownerA, {
+        eligibility: [{ text: 'Too long (fake)', met: true, reason: 'x'.repeat(301) }],
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call(
+        'post',
+        '/opportunities',
+        ownerB,
+        {
+          clientId: clients.cB,
+          strategyId: lib.id,
+          name: mark('Other firm'),
+          category: 'DEDUCTIONS',
+          taxYear: 2026,
+        },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/opportunities/${made.id}`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
     );
   });
 });
@@ -1710,8 +1960,23 @@ describe('plan lifecycle (Review 2 C08, C11, C27)', () => {
     const opp = await newOpp({ clientId: clients.c2, name: mark('Reopenable') });
     await acted(opp.id, { action: 'START_REVIEW' });
     await acted(opp.id, { action: 'CLOSE', note: 'Not now (fake)' });
+    // C11 (test gap): a closed opportunity is found under the Closed filter, to reopen it there.
+    const listed = async (group: 'open' | 'closed') =>
+      TaxOpportunityPage.parse(
+        ok(
+          await call(
+            'get',
+            `/opportunities?group=${group}&clientId=${clients.c2}&pageSize=100`,
+            ownerA,
+          ),
+        ),
+      ).items.map((o) => o.id);
+    expect(await listed('closed')).toContain(opp.id);
+    expect(await listed('open')).not.toContain(opp.id);
     const reopened = await acted(opp.id, { action: 'REOPEN', note: 'Client asked again (fake)' });
     expect(reopened.status).toBe('UNDER_REVIEW');
+    expect(await listed('open')).toContain(opp.id);
+    expect(await listed('closed')).not.toContain(opp.id);
     const events = TaxOpportunityEventList.parse(
       ok(await call('get', `/opportunities/${opp.id}/events`, ownerA)),
     ).items;
@@ -1853,6 +2118,75 @@ describe("a plan's work and the firm's resources (Review 2 C12, C15, C17)", () =
       'VALIDATION_FAILED',
     );
   });
+
+  it('adds the firm’s own resource and checklist: listed, edited, sent with what they contain', async () => {
+    const checklist = {
+      title: mark('Our document checklist'),
+      category: 'Checklists',
+      kind: 'CHECKLIST',
+      summary: 'What to bring (fake).',
+      body: 'Last year’s return\nW-2 forms\nCharity receipts',
+      clientFacing: true,
+    };
+    // Owner and Admin (and who manage strategies); Staff is refused, and a bad body too.
+    expectError(await call('post', '/resources', staffA, checklist), 403, 'FORBIDDEN');
+    expectError(
+      await call('post', '/resources', ownerA, { ...checklist, body: 'x'.repeat(8_001) }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    const own = PlanningResource.parse(
+      ok(await call('post', '/resources', ownerA, checklist), 201),
+    );
+    expect(own).toMatchObject({
+      title: checklist.title,
+      kind: 'CHECKLIST',
+      body: checklist.body,
+      own: true,
+      edited: false,
+    });
+    expect(own.key).toMatch(/^firm-[0-9a-f-]{36}$/);
+    const listed = PlanningResourceList.parse(ok(await call('get', '/resources', ownerA))).items;
+    expect(listed.find((r) => r.key === own.key)).toMatchObject({
+      own: true,
+      body: checklist.body,
+    });
+    // Edited in place; firm B never sees it, nor changes it.
+    const edited = PlanningResource.parse(
+      ok(
+        await call('put', `/resources/${own.key}`, ownerA, {
+          ...checklist,
+          body: `${checklist.body}\n1099 forms`,
+        }),
+      ),
+    );
+    expect(edited.body).toContain('1099 forms');
+    const bList = PlanningResourceList.parse(
+      ok(await call('get', '/resources', ownerB, undefined, 'b')),
+    ).items;
+    expect(bList.some((r) => r.key === own.key)).toBe(false);
+    expectError(
+      await call('put', `/resources/${own.key}`, ownerB, checklist, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    // Sent, the client gets the summary and then the checklist's lines.
+    ok(
+      await call('post', `/resources/${own.key}/send`, ownerA, {
+        clientId: clients.c1,
+        channel: 'PORTAL_MESSAGE',
+      }),
+    );
+    const thread = await inFirm('a', (tx) =>
+      tx.messageThread.findFirstOrThrow({
+        where: { clientId: clients.c1, subject: checklist.title },
+        include: { messages: true },
+      }),
+    );
+    expect(thread.messages[0]?.body).toContain('What to bring (fake).');
+    expect(thread.messages[0]?.body).toContain('Charity receipts');
+    expect(thread.messages[0]?.body).toContain('1099 forms');
+  });
 });
 
 describe('screening', () => {
@@ -1906,9 +2240,17 @@ describe('screening', () => {
     expect(detail.impact.effectiveRateBeforeBp).toBeGreaterThan(
       detail.impact.effectiveRateAfterBp ?? 0,
     );
+    // R13 (Review 3): the check keeps why it is met (what was read, never an amount), and the
+    // opportunity stays linked to the library strategy the rule fired for.
     expect(detail.eligibility).toEqual([
-      { text: expect.stringMatching(/below the annual limit/), met: true },
+      {
+        text: expect.stringMatching(/below the annual limit/),
+        met: true,
+        reason: expect.stringMatching(/^Screened on \d{4}-\d{2}-\d{2}: .* under the 2025 limit\.$/),
+      },
     ]);
+    expect(detail.eligibility[0]?.reason).not.toMatch(/\$|\d{3,},|10000|13500/);
+    expect(detail.strategy).toEqual({ id: found[0]?.strategyId, name: expect.any(String) });
 
     // Same figures: nothing new. A changed figure refreshes an opportunity nobody has touched.
     expect(
@@ -2236,6 +2578,36 @@ describe('the overview, Clients tab, calendar and resources', () => {
     expectError(await call('get', '/clients?status=NOPE', ownerA), 400, 'VALIDATION_FAILED');
   });
 
+  it('C08 and C22 (test gaps): each row shows its plan’s own status; year, staff and entity filter the list', async () => {
+    const page = async (q = '') =>
+      PlanningClientPage.parse(ok(await call('get', `/clients?pageSize=100${q}`, ownerA))).items;
+    const all = await page();
+    // C08: one status everywhere: the Clients list says what the plan itself says.
+    const withPlan = all.filter((r) => r.planId !== null);
+    expect(withPlan.length).toBeGreaterThan(0);
+    for (const r of withPlan) {
+      expect([r.client.id, r.status]).toEqual([r.client.id, (await plan(r.planId!)).status]);
+    }
+    const ids = (rows: typeof all) => rows.map((r) => r.client.id).sort();
+    // C22: the plan year.
+    const year = await page('&planYear=2026');
+    expect(ids(year)).toEqual(ids(all.filter((r) => r.planYear === 2026)));
+    expect(year.length).toBeGreaterThan(0);
+    expect(await page('&planYear=2031')).toEqual([]);
+    // The staff member.
+    const staffId = withPlan.find((r) => r.assignedTo)?.assignedTo?.userId;
+    expect(staffId).toBeTruthy();
+    const byStaff = await page(`&assignedUserId=${staffId}`);
+    expect(ids(byStaff)).toEqual(ids(all.filter((r) => r.assignedTo?.userId === staffId)));
+    // The entity, as the screen labels it.
+    const business = await page('&entityType=Business');
+    expect(ids(business)).toContain(clients.c2);
+    expect(business.every((r) => r.entityLabel === 'Business')).toBe(true);
+    expect(ids(await page('&entityType=Individual'))).toEqual(
+      ids(all.filter((r) => r.entityLabel === 'Individual')),
+    );
+  });
+
   it("opens the overview's KPI lists, finds a plan by its name and names the planning service (Review 2 C01, C02, C22)", async () => {
     const overview = TaxPlanningOverview.parse(ok(await call('get', '/overview', ownerA)));
     // C01: each KPI's list counts the clients the KPI counts.
@@ -2463,6 +2835,58 @@ describe('the overview, Clients tab, calendar and resources', () => {
       'NOT_FOUND',
     );
   });
+
+  it('C22 (Review 3 R05): a search by a plan name stands the matching plan on the row, and each row lists the client’s plans', async () => {
+    // Two plans for one client: the original edited last, so it is the client's default plan,
+    // and a QA copy of it found only by its own name.
+    const original = await createPlan({ clientId: clients.c4, name: mark('Harbor Base') });
+    const copyName = `${original.name} (Copy for QA)`;
+    const copy = TaxPlanDetail.parse(
+      ok(await call('post', `/plans/${original.id}/duplicate`, ownerA, { name: copyName }), 201),
+    );
+    ok(await changePlan(original.id, { notes: 'Edited after the copy (fake)' }));
+    const rowsFor = async (search: string) =>
+      PlanningClientPage.parse(
+        ok(await call('get', `/clients?search=${encodeURIComponent(search)}`, ownerA)),
+      ).items;
+
+    // The client's name alone keeps the default plan (the one worked on last).
+    const byClient = (await rowsFor('Nora Nobody')).find((r) => r.client.id === clients.c4);
+    expect([byClient?.planId, byClient?.planName]).toEqual([original.id, original.name]);
+
+    // The observed failure: the exact copy name returned the original plan's row. The matching
+    // plan must stand on the row, so opening it opens the copy, not the client's default plan.
+    const byCopy = (await rowsFor(copyName)).find((r) => r.client.id === clients.c4);
+    expect([byCopy?.planId, byCopy?.planName, byCopy?.status]).toEqual([
+      copy.id,
+      copyName,
+      'DRAFT',
+    ]);
+
+    // An exact name wins over a plan whose name merely contains the search.
+    const byOriginal = (await rowsFor(original.name)).find((r) => r.client.id === clients.c4);
+    expect(byOriginal?.planId).toBe(original.id);
+
+    // Each row lists the client's own plans, each with its year, status and version.
+    const listed = byCopy?.plans ?? [];
+    expect(listed.map((p) => p.id)).toEqual(expect.arrayContaining([original.id, copy.id]));
+    expect(listed.find((p) => p.id === copy.id)).toMatchObject({
+      name: copyName,
+      planYear: 2026,
+      status: 'DRAFT',
+      version: 0,
+    });
+    expect(listed.find((p) => p.id === original.id)).toMatchObject({
+      name: original.name,
+      planYear: 2026,
+    });
+
+    // Staff reach stays: Staff see none of this client's plans (not assigned to them).
+    const staffRows = PlanningClientPage.parse(
+      ok(await call('get', `/clients?search=${encodeURIComponent(copyName)}`, staffA)),
+    );
+    expect(staffRows.items).toEqual([]);
+  });
 });
 
 describe('the approved workflow (Review 2)', () => {
@@ -2488,8 +2912,9 @@ describe('the approved workflow (Review 2)', () => {
     const working = await plan(p.id);
     expect(working.status).toBe('IN_PROGRESS');
     expect(working.workflow.actions).toEqual(
-      expect.arrayContaining(['SEND_FOR_REVIEW', 'FINALIZE', 'SEND_TO_CLIENT']),
+      expect.arrayContaining(['SEND_FOR_REVIEW', 'FINALIZE']),
     );
+    expect(working.workflow.actions).not.toContain('SEND_TO_CLIENT');
 
     // Internal review by a chosen reviewer of the firm: Under Review, the reviewer's to act on.
     const outsider = await call(
@@ -2509,13 +2934,20 @@ describe('the approved workflow (Review 2)', () => {
       reviewer: { userId: adminA.id },
       owner: { userId: adminA.id },
     });
-    expect(reviewing.workflow.actions).toEqual(
-      expect.arrayContaining(['RETURN_TO_WORK', 'SEND_TO_CLIENT']),
-    );
+    expect(reviewing.workflow.actions).toContain('RETURN_TO_WORK');
+    expect(reviewing.workflow.actions).not.toContain('SEND_TO_CLIENT');
 
     // Sent for the client's review: Awaiting Client Review, their move; not yet implementable
     // or deliverable.
-    await step(p.id, 'finalize', await withEtag(p.id));
+    const finalized = await step(p.id, 'finalize', await withEtag(p.id));
+    const signed = await step(
+      p.id,
+      'staff-approvals',
+      await withEtag(p.id, { version: finalized.workflow.finalizedVersion }),
+      adminA,
+    );
+    expect(signed.workflow.staffApproved).toBe(true);
+    expect(signed.workflow.actions).toContain('SEND_TO_CLIENT');
     const sent = await step(p.id, 'send', { channel: 'PORTAL_MESSAGE' });
     expect(sent.status).toBe('AWAITING_CLIENT');
     expect(sent.workflow).toMatchObject({ waitingOnClient: true, owner: null });
@@ -2544,6 +2976,10 @@ describe('the approved workflow (Review 2)', () => {
       status: 'OPEN',
     });
     expect(asked.workflow.actions).toContain('START_REVISION');
+    // R10: the request itself is not a change of the plan; opened to revise, it is to be finalized.
+    const finalizedNow = async () =>
+      (await plan(p.id)).workflow.readiness.find((r) => r.key === 'finalized')?.done;
+    expect(await finalizedNow()).toBe(true);
     // C27: the client's request is answered by Start Revision, never by editing in place.
     const notYet = await changePlan(p.id, { name: mark('Edited before the revision') });
     expectError(notYet, 409, 'INVALID_STATUS');
@@ -2551,7 +2987,14 @@ describe('the approved workflow (Review 2)', () => {
     expect(TaxPlanDetail.parse(ok(await setStatus(p.id, 'IN_PROGRESS'))).status).toBe(
       'IN_PROGRESS',
     );
-    await step(p.id, 'finalize', await withEtag(p.id));
+    expect(await finalizedNow()).toBe(false);
+    const finalizedAgain = await step(p.id, 'finalize', await withEtag(p.id));
+    await step(
+      p.id,
+      'staff-approvals',
+      await withEtag(p.id, { version: finalizedAgain.workflow.finalizedVersion }),
+      adminA,
+    );
     const resent = await step(p.id, 'send', { channel: 'PORTAL_MESSAGE' });
     const sentAgain = resent.workflow.sentVersion ?? 0;
     expect(sentAgain).toBeGreaterThan(firstSent);
@@ -2562,7 +3005,11 @@ describe('the approved workflow (Review 2)', () => {
         'post',
         `/plans/${p.id}/approvals`,
         ownerA,
-        await withEtag(p.id, { approvedOn: '2099-01-01', note: 'By phone (fake).' }),
+        await withEtag(p.id, {
+          manualMethod: 'PHONE',
+          approvedOn: '2099-01-01',
+          note: 'By phone (fake).',
+        }),
       ),
       400,
       'VALIDATION_FAILED',
@@ -2571,13 +3018,18 @@ describe('the approved workflow (Review 2)', () => {
       p.id,
       'approvals',
       // Yesterday: day() is a UTC date, the firm's today may be a day behind.
-      await withEtag(p.id, { approvedOn: day(-1), note: 'Approved by phone (fake).' }),
+      await withEtag(p.id, {
+        manualMethod: 'PHONE',
+        approvedOn: day(-1),
+        note: 'Approved by phone (fake).',
+      }),
     );
     expect(approved.status).toBe('CLIENT_APPROVED');
     expect(approved.workflow.approvedVersion).toBe(sentAgain);
     expect(approved.workflow.approvals[0]).toMatchObject({
       version: sentAgain,
       method: 'MANUAL',
+      manualMethod: 'PHONE',
       approvedOn: day(-1),
       recordedBy: { userId: ownerA.id },
     });
@@ -2642,7 +3094,7 @@ describe('the approved workflow (Review 2)', () => {
         'post',
         `/plans/${p.id}/approvals`,
         ownerB,
-        { approvedOn: day(0), note: 'x', etag: 'x' },
+        { manualMethod: 'PHONE', approvedOn: day(0), note: 'x', etag: 'x' },
         'b',
       ),
       404,
@@ -2723,5 +3175,1031 @@ describe('the approved workflow (Review 2)', () => {
       original.strategies.map((s) => [s.name, s.status === 'DECLINED' ? 'DECLINED' : 'PROPOSED']),
     );
     expect((await plan(p.id)).etag).toBe(original.etag);
+  });
+});
+
+describe("the client's plans in the portal (P4-8)", () => {
+  // Casey (c3) has a portal login; Nora (c4) has one too, and never sees Casey's plans.
+  const login = { id: randomUUID(), email: `r55t-portal-c3-${run}@r55.test` };
+  const other = { id: randomUUID(), email: `r55t-portal-c4-${run}@r55.test` };
+  const slugOf = (firm: 'a' | 'b') => `r55t-${firm}-${run}`;
+  const portal = async (
+    method: 'get' | 'post',
+    path: string,
+    who: { email: string },
+    body?: object,
+    firm: 'a' | 'b' = 'a',
+  ) => {
+    const req = request(app.getHttpServer())
+      [method](`/api/v1/portal/${slugOf(firm)}/me/tax-plans${path}`)
+      .set('authorization', `Bearer ${await tokenFor(who.email)}`)
+      .set('x-forwarded-for', viewer());
+    return body === undefined ? req : req.send(body);
+  };
+  const step = async (pid: string, path: string, body: object = {}) =>
+    TaxPlanDetail.parse(ok(await call('post', `/plans/${pid}/${path}`, ownerA, body)));
+  const bells = (planId: string, event: NotificationEvent) =>
+    inFirm('a', (tx) =>
+      tx.notification.findMany({
+        where: { businessId: firms.a, entityId: planId, type: storedType(event) },
+        select: { recipientUserId: true },
+      }),
+    );
+
+  beforeAll(async () => {
+    await asOwner({ kind: 'platform' }, async (tx) => {
+      for (const [p, key] of [
+        [login, 'c3'],
+        [other, 'c4'],
+      ] as const) {
+        await tx.user.create({
+          data: { id: p.id, cognitoSub: p.id, pool: 'CLIENT', email: p.email, name: `Fake ${key}` },
+        });
+      }
+    });
+    await inFirm('a', async (tx) => {
+      for (const [p, key] of [
+        [login, 'c3'],
+        [other, 'c4'],
+      ] as const) {
+        await tx.clientAccount.create({
+          data: {
+            businessId: firms.a,
+            userId: p.id,
+            clientId: clients[key],
+            email: p.email,
+            status: 'ACTIVE',
+          },
+        });
+      }
+    });
+  });
+
+  /** A plan of Casey's, assigned to the Admin, finalized and sent for review. */
+  const sentPlan = async () => {
+    const p = await createPlan({
+      clientId: clients.c3,
+      name: mark('Portal plan'),
+      assignedUserId: adminA.id,
+    });
+    ok(
+      await call('post', `/plans/${p.id}/strategies`, ownerA, {
+        kind: 'CUSTOM',
+        name: mark('Portal strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    const finalized = await step(p.id, 'finalize', await withEtag(p.id));
+    await step(
+      p.id,
+      'staff-approvals',
+      await withEtag(p.id, { version: finalized.workflow.finalizedVersion }),
+    );
+    const sent = await step(p.id, 'send', { channel: 'PORTAL_MESSAGE' });
+    expect(sent.status).toBe('AWAITING_CLIENT');
+    return { id: p.id, version: sent.workflow.sentVersion ?? 0, name: sent.name };
+  };
+
+  it('lists only the plans sent to the client, opens the version sent, and links it from the message', async () => {
+    const draft = await createPlan({ clientId: clients.c3, name: mark('Never sent') });
+    const p = await sentPlan();
+    const list = MyTaxPlanList.parse(ok(await portal('get', '', login)));
+    expect(list.items.map((r) => r.id)).toContain(p.id);
+    expect(list.items.map((r) => r.id)).not.toContain(draft.id);
+    expect(list.items.find((r) => r.id === p.id)).toMatchObject({
+      version: p.version,
+      state: 'AWAITING_REVIEW',
+    });
+    expectError(await portal('get', `/${draft.id}`, login), 404, 'NOT_FOUND');
+
+    const res = await portal('get', `/${p.id}`, login);
+    const mine = MyTaxPlan.parse(ok(res));
+    expect(mine).toMatchObject({
+      id: p.id,
+      version: p.version,
+      state: 'AWAITING_REVIEW',
+      approval: null,
+      requests: [],
+      can: { approve: true, request: true },
+    });
+    expect(mine.strategies.map((s) => s.name)).toEqual([
+      expect.stringContaining('Portal strategy'),
+    ]);
+    // Only what the client may see: no notes, sources, overrides or screening.
+    expect(Object.keys(res.body as object).sort()).toEqual(Object.keys(mine).sort());
+    for (const word of ['internalNotes', 'overrideReason', 'source', 'opportunit', 'note']) {
+      expect(JSON.stringify(res.body)).not.toContain(word);
+    }
+
+    // The plan's message opens it in the portal.
+    const linked = await inFirm('a', (tx) =>
+      tx.message.count({
+        where: { businessId: firms.a, body: { contains: `/${slugOf('a')}/tax-plans/${p.id}` } },
+      }),
+    );
+    expect(linked).toBe(1);
+
+    // Another client, and another firm, never reach it.
+    expect(MyTaxPlanList.parse(ok(await portal('get', '', other))).items).toEqual([]);
+    expectError(await portal('get', `/${p.id}`, other), 404, 'NOT_FOUND');
+    expect((await portal('get', `/${p.id}`, login, undefined, 'b')).status).toBeGreaterThanOrEqual(
+      400,
+    );
+  });
+
+  it("takes the client's request: Needs Review, the staff's bell, audited; nothing on a closed plan", async () => {
+    const p = await sentPlan();
+    expectError(
+      await portal('post', `/${p.id}/requests`, login, { kind: 'REVISION', body: ' ' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await portal('post', `/${p.id}/requests`, login, { kind: 'DOCUMENT', body: 'Fake' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await portal('post', `/${p.id}/requests`, other, { kind: 'QUESTION', body: 'Fake' }),
+      404,
+      'NOT_FOUND',
+    );
+    const asked = MyTaxPlan.parse(
+      ok(
+        await portal('post', `/${p.id}/requests`, login, {
+          kind: 'REVISION',
+          body: 'Please add the HSA (fake).',
+        }),
+      ),
+    );
+    expect(asked.state).toBe('REQUEST_WITH_FIRM');
+    expect(asked.requests).toEqual([
+      expect.objectContaining({
+        kind: 'REVISION',
+        body: 'Please add the HSA (fake).',
+        status: 'OPEN',
+      }),
+    ]);
+    const staff = await plan(p.id);
+    expect(staff.status).toBe('READY_FOR_REVIEW');
+    expect(staff.workflow.requests[0]).toMatchObject({
+      direction: 'CLIENT_TO_FIRM',
+      kind: 'REVISION',
+      status: 'OPEN',
+    });
+    expect((await auditRows(p.id)).map((a) => a.action)).toContain('tax_plan.client_request');
+    expect(await bells(p.id, 'tax-plan.client-request')).toEqual([{ recipientUserId: adminA.id }]);
+
+    const meeting = MyTaxPlan.parse(
+      ok(
+        await portal('post', `/${p.id}/requests`, login, {
+          kind: 'MEETING',
+          body: 'Call me (fake).',
+        }),
+      ),
+    );
+    expect(meeting.requests.map((r) => r.kind)).toEqual(['MEETING', 'REVISION']);
+    expect((await plan(p.id)).status).toBe('READY_FOR_REVIEW');
+
+    await call('post', `/plans/${p.id}/status`, ownerA, await withEtag(p.id, { status: 'CLOSED' }));
+    expectError(
+      await portal('post', `/${p.id}/requests`, login, { kind: 'QUESTION', body: 'Fake?' }),
+      409,
+      'INVALID_STATUS',
+    );
+  });
+
+  it('approves exactly the version sent, once, dated today: Client Approved, the bell, audited', async () => {
+    const p = await sentPlan();
+    expectError(
+      await portal('post', `/${p.id}/approve`, other, { version: p.version }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await portal('post', `/${p.id}/approve`, login, { version: p.version + 1 }),
+      409,
+      'INVALID_STATUS',
+    );
+    const approved = MyTaxPlan.parse(
+      ok(await portal('post', `/${p.id}/approve`, login, { version: p.version })),
+    );
+    expect(approved).toMatchObject({
+      state: 'APPROVED',
+      approval: { version: p.version, method: 'PORTAL', approvedOn: firmDay() },
+      can: { approve: false, request: true },
+    });
+    const staff = await plan(p.id);
+    expect(staff.status).toBe('CLIENT_APPROVED');
+    // R10: the approval is not a change of the plan, so it is still finalized after its last one.
+    expect(staff.workflow.readiness.find((r) => r.key === 'finalized')?.done).toBe(true);
+    expect(staff.workflow.approvals).toEqual([
+      expect.objectContaining({ version: p.version, method: 'PORTAL' }),
+    ]);
+    expect((await auditRows(p.id)).map((a) => a.action)).toContain('tax_plan.approval_recorded');
+    expect(await bells(p.id, 'tax-plan.client-approved')).toEqual([{ recipientUserId: adminA.id }]);
+    expectError(
+      await portal('post', `/${p.id}/approve`, login, { version: p.version }),
+      409,
+      'INVALID_STATUS',
+    );
+    // Review 3 R11-R12: the client's own approval in the portal has no manual method.
+    expect(
+      await inFirm('a', (tx) =>
+        tx.taxPlanApproval.findMany({ where: { planId: p.id }, select: { manualMethod: true } }),
+      ),
+    ).toEqual([{ manualMethod: null }]);
+  });
+
+  // ---------- Tax Planning Review 3: R13 custom goals, R04 shared files, R11-R12 method ----------
+
+  it('R13: keeps a plan’s custom goals as a list, with OTHER following them, and an older Other goal readable', async () => {
+    const stored = (id: string) =>
+      inFirm('a', async (tx) => {
+        const row = await tx.taxPlan.findUniqueOrThrow({ where: { id } });
+        return { goals: row.goals, otherGoal: row.otherGoal, customGoals: row.customGoals };
+      });
+    // A new plan with several custom goals: kept in order, trimmed; OTHER follows them.
+    const created = await createPlan({
+      name: mark('Goals plan'),
+      goals: ['REDUCE_TAXABLE_INCOME'],
+      customGoals: ['Buy a boat (fake)', '  Sell the shop in five years (fake)  '],
+    });
+    expect(created).toMatchObject({
+      goals: ['REDUCE_TAXABLE_INCOME', 'OTHER'],
+      customGoals: ['Buy a boat (fake)', 'Sell the shop in five years (fake)'],
+      otherGoal: 'Buy a boat (fake)',
+    });
+    expect(await stored(created.id)).toEqual({
+      goals: ['REDUCE_TAXABLE_INCOME', 'OTHER'],
+      otherGoal: 'Buy a boat (fake)',
+      customGoals: ['Buy a boat (fake)', 'Sell the shop in five years (fake)'],
+    });
+
+    // The list is replaced as a whole: edited, reordered, added to.
+    const changed = TaxPlanDetail.parse(
+      ok(
+        await changePlan(created.id, {
+          customGoals: ['Sell the shop in five years (fake)', 'Buy a cabin (fake)', 'Retire at 60'],
+        }),
+      ),
+    );
+    expect(changed.customGoals).toEqual([
+      'Sell the shop in five years (fake)',
+      'Buy a cabin (fake)',
+      'Retire at 60',
+    ]);
+    expect(changed.otherGoal).toBe('Sell the shop in five years (fake)');
+    expect(changed.goals).toEqual(['REDUCE_TAXABLE_INCOME', 'OTHER']);
+    expect((await auditRows(created.id)).at(-1)).toMatchObject({
+      action: 'tax_plan.updated',
+      metadata: { fields: ['customGoals'] },
+    });
+    // The audit names the field, never the client's words.
+    expect(JSON.stringify(await auditRows(created.id))).not.toContain('cabin');
+
+    // Refused: the same goal twice (ignoring case and spaces), an empty one, one too long, 21.
+    for (const customGoals of [
+      ['Buy a cabin (fake)', ' buy a CABIN (fake) '],
+      ['Buy a cabin (fake)', '   '],
+      ['x'.repeat(201)],
+      Array.from({ length: 21 }, (_, i) => `Goal ${i + 1}`),
+    ]) {
+      expectError(await changePlan(created.id, { customGoals }), 400, 'VALIDATION_FAILED');
+    }
+    expect((await plan(created.id)).customGoals).toEqual(changed.customGoals);
+    // 20 is the cap, and it saves.
+    const twenty = Array.from({ length: 20 }, (_, i) => `Goal ${i + 1} (fake)`);
+    expect(
+      TaxPlanDetail.parse(ok(await changePlan(created.id, { customGoals: twenty }))).customGoals,
+    ).toEqual(twenty);
+
+    // A copy takes the whole list.
+    const copy = TaxPlanDetail.parse(
+      ok(await call('post', `/plans/${created.id}/duplicate`, ownerA, {}), 201),
+    );
+    expect(copy.customGoals).toEqual(twenty);
+    expect((await stored(copy.id)).customGoals).toEqual(twenty);
+
+    // Removing every custom goal clears OTHER and the old column with it.
+    const cleared = TaxPlanDetail.parse(ok(await changePlan(created.id, { customGoals: [] })));
+    expect(cleared).toMatchObject({
+      goals: ['REDUCE_TAXABLE_INCOME'],
+      customGoals: [],
+      otherGoal: null,
+    });
+    expect(await stored(created.id)).toEqual({
+      goals: ['REDUCE_TAXABLE_INCOME'],
+      otherGoal: null,
+      customGoals: [],
+    });
+
+    // A plan kept before R13 (one Other goal, mirrored by the migration) reads as its first
+    // custom goal, and the old single field still saves as the one custom goal.
+    const older = await createPlan({
+      name: mark('Older goals plan'),
+      goals: ['REDUCE_TAXABLE_INCOME', 'OTHER'],
+      otherGoal: 'Open a second office (fake)',
+    });
+    expect(older).toMatchObject({
+      otherGoal: 'Open a second office (fake)',
+      customGoals: ['Open a second office (fake)'],
+    });
+    const renamed = TaxPlanDetail.parse(
+      ok(await changePlan(older.id, { otherGoal: 'Open a third office (fake)' })),
+    );
+    expect(renamed.customGoals).toEqual(['Open a third office (fake)']);
+    const dropped = TaxPlanDetail.parse(
+      ok(await changePlan(older.id, { goals: ['REDUCE_TAXABLE_INCOME'] })),
+    );
+    expect(dropped).toMatchObject({ otherGoal: null, customGoals: [] });
+
+    // A finalized plan's goals are content: frozen until it is revised.
+    const frozen = await sentPlan();
+    expectError(
+      await changePlan(frozen.id, { customGoals: ['Too late (fake)'] }),
+      409,
+      'INVALID_STATUS',
+    );
+    // Preparers may not change a plan; another firm reaches none of it.
+    expectError(
+      await call('patch', `/plans/${created.id}`, preparerA, { etag: 'x', customGoals: ['x'] }),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('patch', `/plans/${created.id}`, ownerB, { etag: 'x', customGoals: ['x'] }, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('R04: staff share plan files one by one; the client sees only the shared ones, as sent, and loses one that is unshared', async () => {
+    // Casey's own files: two for the client, one firm-only.
+    const engagementId = await inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.a, kind: 'OTHER', name: mark('Plan files service') },
+        select: { id: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c3,
+          serviceId: service.id,
+          title: 'Plan files (fake)',
+        },
+        select: { id: true },
+      });
+      return engagement.id;
+    });
+    const file = (name: string, direction: 'FIRM_TO_CLIENT' | 'INTERNAL') =>
+      inFirm('a', async (tx) => {
+        const doc = await tx.document.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c3,
+            engagementId,
+            direction,
+            fileName: name,
+            contentType: 'application/pdf',
+            sizeBytes: 1234,
+            sha256: 'e'.repeat(64),
+            s3Key: `tenant/${firms.a}/documents/${randomUUID()}`,
+          },
+          select: { id: true },
+        });
+        return doc.id;
+      });
+    const summary = await file('Fake plan summary.pdf', 'FIRM_TO_CLIENT');
+    const worksheet = await file('Fake worksheet.pdf', 'FIRM_TO_CLIENT');
+    const workpaper = await file('Fake internal workpaper.pdf', 'INTERNAL');
+
+    const p = await createPlan({
+      clientId: clients.c3,
+      name: mark('Shared files plan'),
+      assignedUserId: adminA.id,
+    });
+    ok(
+      await call('post', `/plans/${p.id}/strategies`, ownerA, {
+        kind: 'CUSTOM',
+        name: mark('Shared files strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    ok(
+      await changePlan(p.id, {
+        notes: 'Internal only (fake).',
+        clientNotes: 'Please read the summary first (fake).',
+      }),
+    );
+    for (const documentId of [summary, worksheet, workpaper])
+      ok(await call('post', `/plans/${p.id}/documents`, ownerA, { documentId }), 201);
+    const share = (documentId: string, sharedWithClient: boolean, who: Who = ownerA) =>
+      call('patch', `/plans/${p.id}/documents/${documentId}`, who, { sharedWithClient });
+    const clientView = async () =>
+      TaxPlanClientView.parse(ok(await call('get', `/plans/${p.id}/client-view`, ownerA)));
+
+    // Attached is not shared; a firm-only document cannot be.
+    const attached = await plan(p.id);
+    expect(attached.documents.map((d) => [d.fileName, d.sharedWithClient, d.shareable])).toEqual([
+      ['Fake plan summary.pdf', false, true],
+      ['Fake worksheet.pdf', false, true],
+      ['Fake internal workpaper.pdf', false, false],
+    ]);
+    expectError(await share(workpaper, true), 409, 'DOCUMENT_NOT_ALLOWED');
+    expectError(await share(randomUUID(), true), 404, 'NOT_FOUND');
+    expectError(
+      await call('patch', `/plans/${p.id}/documents/${summary}`, ownerA, {}),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(await share(summary, true, preparerA), 403, 'FORBIDDEN');
+    // Another firm reaches neither the plan's files nor its Client Plan.
+    expectError(
+      await call(
+        'patch',
+        `/plans/${p.id}/documents/${summary}`,
+        ownerB,
+        { sharedWithClient: true },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/plans/${p.id}/client-view`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+
+    const shared = TaxPlanDetail.parse(ok(await share(summary, true)));
+    expect(shared.documents.find((d) => d.documentId === summary)?.sharedWithClient).toBe(true);
+    expect((await auditRows(p.id)).at(-1)).toMatchObject({
+      action: 'tax_plan.document_shared',
+      metadata: { clientId: clients.c3, documentId: summary },
+    });
+    // The same answer again changes nothing and writes nothing.
+    ok(await share(summary, true));
+    expect(
+      (await auditRows(p.id)).filter((r) => r.action === 'tax_plan.document_shared'),
+    ).toHaveLength(1);
+
+    // The Client Plan before a send: the client's content only, and nothing is with them yet.
+    const preview = await clientView();
+    expect(preview).toMatchObject({
+      planName: p.name,
+      planYear: 2026,
+      clientNotes: 'Please read the summary first (fake).',
+      documents: [{ documentId: summary, fileName: 'Fake plan summary.pdf', category: null }],
+      sent: null,
+    });
+    expect(preview.strategies.map((s) => s.name)).toEqual([
+      expect.stringContaining('Shared files strategy'),
+    ]);
+    expect(JSON.stringify(preview)).not.toContain('Internal only');
+    expect(JSON.stringify(preview)).not.toContain('workpaper');
+    expect((await auditRows(p.id)).at(-1)).toMatchObject({
+      action: 'tax_plan.client_view_viewed',
+      metadata: { clientId: clients.c3 },
+    });
+    // Not sent: the portal has no such plan, and no file of it.
+    expectError(await portal('get', `/${p.id}`, login), 404, 'NOT_FOUND');
+    expectError(
+      await portal('get', `/${p.id}/documents/${summary}/download`, login),
+      404,
+      'NOT_FOUND',
+    );
+
+    // Sent: the version keeps the files shared at that moment.
+    const finalized = await step(p.id, 'finalize', await withEtag(p.id));
+    await step(
+      p.id,
+      'staff-approvals',
+      await withEtag(p.id, { version: finalized.workflow.finalizedVersion }),
+    );
+    // Sharing a file is not a change of the plan's content: it stays finalized after its last
+    // change, and the etag others work from stays good.
+    const signedOff = await plan(p.id);
+    ok(await share(worksheet, true));
+    const unshared = TaxPlanDetail.parse(ok(await share(worksheet, false)));
+    expect(unshared.etag).toBe(signedOff.etag);
+    expect(unshared.workflow.readiness.find((r) => r.key === 'finalized')?.done).toBe(true);
+    const sent = await step(p.id, 'send', { channel: 'PORTAL_MESSAGE' });
+    const version = sent.workflow.sentVersion ?? 0;
+    const kept = PlanVersionDetail.parse(
+      ok(await call('get', `/plans/${p.id}/versions/${version}`, ownerA)),
+    );
+    expect(kept.clientNotes).toBe('Please read the summary first (fake).');
+    expect(kept.sharedDocuments).toEqual([
+      { documentId: summary, fileName: 'Fake plan summary.pdf', category: null },
+    ]);
+
+    const res = await portal('get', `/${p.id}`, login);
+    const mine = MyTaxPlan.parse(ok(res));
+    expect(mine.clientNotes).toBe('Please read the summary first (fake).');
+    expect(mine.documents).toEqual([
+      { documentId: summary, fileName: 'Fake plan summary.pdf', category: null },
+    ]);
+    expect(JSON.stringify(res.body)).not.toContain('Internal only');
+    expect(JSON.stringify(res.body)).not.toContain('worksheet');
+    expect(JSON.stringify(res.body)).not.toContain('workpaper');
+    // The shared file opens (found, and still being scanned here); the others are 404, as is
+    // every file for another client and another firm.
+    expectError(
+      await portal('get', `/${p.id}/documents/${summary}/download`, login),
+      409,
+      'SCAN_PENDING',
+    );
+    for (const documentId of [worksheet, workpaper, randomUUID()]) {
+      expectError(
+        await portal('get', `/${p.id}/documents/${documentId}/download`, login),
+        404,
+        'NOT_FOUND',
+      );
+    }
+    expectError(
+      await portal('get', `/${p.id}/documents/${summary}/download`, other),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await portal('get', `/${p.id}/documents/nope/download`, login)).status).toBe(400);
+
+    // A file shared after the send goes with the next version: the client does not have it yet.
+    ok(await share(worksheet, true));
+    const after = await clientView();
+    expect(after.documents.map((d) => d.documentId)).toEqual([summary, worksheet]);
+    expect(after.sent).toMatchObject({ version, changedSince: true });
+    expect(after.sent?.documents.map((d) => d.documentId)).toEqual([summary]);
+    expect(
+      MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login))).documents.map(
+        (d) => d.documentId,
+      ),
+    ).toEqual([summary]);
+    expectError(
+      await portal('get', `/${p.id}/documents/${worksheet}/download`, login),
+      404,
+      'NOT_FOUND',
+    );
+
+    // A file no longer shared is gone for the client at once, and comes back when shared again.
+    ok(await share(summary, false));
+    expect((await auditRows(p.id)).at(-1)).toMatchObject({
+      action: 'tax_plan.document_unshared',
+      metadata: { clientId: clients.c3, documentId: summary },
+    });
+    expect(MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login))).documents).toEqual([]);
+    expectError(
+      await portal('get', `/${p.id}/documents/${summary}/download`, login),
+      404,
+      'NOT_FOUND',
+    );
+    ok(await share(summary, true));
+    expect(
+      MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login))).documents.map(
+        (d) => d.documentId,
+      ),
+    ).toEqual([summary]);
+    // A file detached from the plan is gone too.
+    ok(await call('delete', `/plans/${p.id}/documents/${summary}`, ownerA));
+    expect(MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login))).documents).toEqual([]);
+
+    // A plan sent with no file shared lists none.
+    const plain = await sentPlan();
+    expect(MyTaxPlan.parse(ok(await portal('get', `/${plain.id}`, login))).documents).toEqual([]);
+  });
+
+  it('R11-R12: a manual approval is recorded with the method staff chose, and never without one', async () => {
+    const manualMethods = (id: string) =>
+      inFirm('a', (tx) =>
+        tx.taxPlanApproval.findMany({
+          where: { planId: id },
+          select: { method: true, manualMethod: true },
+        }),
+      );
+    const record = async (id: string, body: object) =>
+      call(
+        'post',
+        `/plans/${id}/approvals`,
+        ownerA,
+        await withEtag(id, { approvedOn: day(-1), note: 'Signed copy on file (fake).', ...body }),
+      );
+    const signed = await sentPlan();
+    // No method, or one that is not on the list: refused, nothing recorded, the plan stays put.
+    expectError(await record(signed.id, {}), 400, 'VALIDATION_FAILED');
+    expectError(await record(signed.id, { manualMethod: 'FAX' }), 400, 'VALIDATION_FAILED');
+    expectError(await record(signed.id, { manualMethod: null }), 400, 'VALIDATION_FAILED');
+    expect(await manualMethods(signed.id)).toEqual([]);
+    expect((await plan(signed.id)).status).toBe('AWAITING_CLIENT');
+
+    const approved = TaxPlanDetail.parse(
+      ok(await record(signed.id, { manualMethod: 'SIGNED_DOCUMENT' })),
+    );
+    expect(approved.status).toBe('CLIENT_APPROVED');
+    expect(approved.workflow.approvals[0]).toMatchObject({
+      version: signed.version,
+      method: 'MANUAL',
+      manualMethod: 'SIGNED_DOCUMENT',
+      note: 'Signed copy on file (fake).',
+    });
+    expect(await manualMethods(signed.id)).toEqual([
+      { method: 'MANUAL', manualMethod: 'SIGNED_DOCUMENT' },
+    ]);
+    expect((await auditRows(signed.id)).at(-1)).toMatchObject({
+      action: 'tax_plan.approval_recorded',
+      metadata: { version: signed.version, method: 'MANUAL', manualMethod: 'SIGNED_DOCUMENT' },
+    });
+    // Each method on the list is taken as chosen.
+    for (const manualMethod of ['EMAIL', 'PHONE', 'IN_PERSON', 'OTHER'] as const) {
+      const next = await sentPlan();
+      const done = TaxPlanDetail.parse(ok(await record(next.id, { manualMethod })));
+      expect(done.workflow.approvals[0]?.manualMethod).toBe(manualMethod);
+    }
+    // The client's own approval in the portal has no manual method.
+    const own = await sentPlan();
+    ok(await portal('post', `/${own.id}/approve`, login, { version: own.version }));
+    expect((await plan(own.id)).workflow.approvals[0]).toMatchObject({
+      method: 'PORTAL',
+      manualMethod: null,
+    });
+    // The client sees that they approved with the firm, not how the firm filed it.
+    const mine = await portal('get', `/${signed.id}`, login);
+    expect(MyTaxPlan.parse(ok(mine)).approval).toMatchObject({ method: 'MANUAL' });
+    expect(JSON.stringify(mine.body)).not.toContain('SIGNED_DOCUMENT');
+    // Another firm reaches none of it.
+    expectError(await call('get', `/plans/${signed.id}`, ownerB, undefined, 'b'), 404, 'NOT_FOUND');
+  });
+
+  // ---------- Review 3 R11 and R12 ----------
+
+  const firmRequests = async (who: { email: string }) =>
+    MyTaxPlanFirmRequestList.parse(ok(await portal('get', '/firm-requests', who))).items;
+  const ask = async (pid: string, kind: 'INFORMATION' | 'DOCUMENT', body: string) => {
+    const detail = await step(pid, 'requests', { direction: 'FIRM_TO_CLIENT', kind, body });
+    const made = detail.workflow.requests.find((r) => r.body === body);
+    return made?.id ?? '';
+  };
+
+  it('R12: the client answers what the firm asked, on a plan not sent yet: Needs Review, then In Progress', async () => {
+    const p = await createPlan({
+      clientId: clients.c3,
+      name: mark('Asked before sending'),
+      assignedUserId: adminA.id,
+    });
+    ok(
+      await call('post', `/plans/${p.id}/strategies`, ownerA, {
+        kind: 'CUSTOM',
+        name: mark('Asked strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    expect((await plan(p.id)).status).toBe('IN_PROGRESS');
+    const question = `What did you pay for child care in 2026 (fake ${run})?`;
+    const requestId = await ask(p.id, 'INFORMATION', question);
+    // The firm's message says where to answer it.
+    expect(
+      await inFirm('a', (tx) =>
+        tx.message.count({
+          where: {
+            businessId: firms.a,
+            AND: [
+              { body: { contains: question } },
+              { body: { contains: `/${slugOf('a')}/tax-plans` } },
+            ],
+          },
+        }),
+      ),
+    ).toBe(1);
+
+    // The client sees what was asked, never the name or the content of a plan not sent.
+    const mine = (await firmRequests(login)).find((r) => r.id === requestId);
+    expect(mine).toMatchObject({
+      onPlanId: p.id,
+      planId: null,
+      planName: null,
+      planYear: p.planYear,
+      kind: 'INFORMATION',
+      body: question,
+      status: 'OPEN',
+      response: null,
+      canAnswer: true,
+    });
+    expectError(await portal('get', `/${p.id}`, login), 404, 'NOT_FOUND');
+    // Another client, and another firm, never see it or answer it.
+    expect((await firmRequests(other)).map((r) => r.id)).not.toContain(requestId);
+    const answerPath = `/${p.id}/requests/${requestId}/answer`;
+    expectError(
+      await portal('post', answerPath, other, { response: 'Fake answer' }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      (await portal('post', answerPath, login, { response: 'Fake answer' }, 'b')).status,
+    ).toBeGreaterThanOrEqual(400);
+    expectError(
+      await portal('post', answerPath, login, { response: ' ' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // A document that is not the client's own is refused like an unknown one.
+    expectError(
+      await portal('post', answerPath, login, { response: 'Fake', documentId: docs.c1 }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await portal('post', `/${p.id}/requests/${randomUUID()}/answer`, login, { response: 'Fake' }),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await plan(p.id)).status).toBe('IN_PROGRESS');
+
+    const answered = MyTaxPlanFirmRequest.parse(
+      ok(await portal('post', answerPath, login, { response: ' $4,200 for the year (fake). ' })),
+    );
+    expect(answered).toMatchObject({
+      id: requestId,
+      status: 'ANSWERED',
+      response: '$4,200 for the year (fake).',
+      canAnswer: false,
+    });
+    expect(answered.answeredAt).not.toBeNull();
+
+    // The firm: Needs Review, the answer with the request, the client's information, the bell.
+    const staff = await plan(p.id);
+    expect(staff.status).toBe('READY_FOR_REVIEW');
+    expect(staff.workflow.requests.find((r) => r.id === requestId)).toMatchObject({
+      direction: 'FIRM_TO_CLIENT',
+      status: 'ANSWERED',
+      response: '$4,200 for the year (fake).',
+    });
+    expect(staff.workflow.requests.find((r) => r.direction === 'CLIENT_TO_FIRM')).toMatchObject({
+      kind: 'INFORMATION',
+      status: 'OPEN',
+      body: '$4,200 for the year (fake).',
+    });
+    expect(staff.workflow.actions[0]).toBe('START_REVISION');
+    // R10 with R12: the client's answer is the record of this status, so nothing needs attention
+    // on a plan never finalized or sent, in the plan and in the list, and its actions stay whole.
+    expect(staff.workflow.conflict).toBeNull();
+    expect(staff.workflow.nextAction).toContain("Answer the client's request");
+    expect(staff.workflow.actions).toContain('REQUEST_INFORMATION');
+    const row = TaxPlanPage.parse(
+      ok(await call('get', `/plans?pageSize=100&status=READY_FOR_REVIEW`, ownerA)),
+    ).items.find((r) => r.id === p.id);
+    expect(row).toMatchObject({ status: 'READY_FOR_REVIEW', statusConflict: null });
+    const audit = (await auditRows(p.id)).find((a) => a.action === 'tax_plan.information_provided');
+    expect(audit).toBeDefined();
+    // Ids only: never what the client wrote.
+    expect(JSON.stringify(audit)).not.toContain('4,200');
+    expect(await bells(p.id, 'tax-plan.client-request')).toEqual([{ recipientUserId: adminA.id }]);
+    const history = TaxPlanEventList.parse(ok(await call('get', `/plans/${p.id}/events`, ownerA)));
+    expect(history.items[0]).toMatchObject({
+      kind: 'CLIENT_REQUEST',
+      fromStatus: 'IN_PROGRESS',
+      toStatus: 'READY_FOR_REVIEW',
+    });
+
+    // Answered once.
+    expectError(
+      await portal('post', answerPath, login, { response: 'Again' }),
+      409,
+      'INVALID_STATUS',
+    );
+    // The content is frozen until the plan is opened for work: then it is In Progress.
+    expectError(await changePlan(p.id, { name: mark('Too early') }), 409, 'INVALID_STATUS');
+    const opened = TaxPlanDetail.parse(
+      ok(
+        await call(
+          'post',
+          `/plans/${p.id}/status`,
+          ownerA,
+          await withEtag(p.id, { status: 'IN_PROGRESS' }),
+        ),
+      ),
+    );
+    expect(opened.status).toBe('IN_PROGRESS');
+    expect(opened.canEdit).toBe(true);
+  });
+
+  it("R12: a sent plan shows the firm's request with it, and takes the client's own document", async () => {
+    const p = await sentPlan();
+    const requestId = await ask(p.id, 'DOCUMENT', `Your 2026 W-2 (fake ${run}).`);
+    const documentId = await inFirm('a', async (tx) => {
+      const service = await tx.service.findFirstOrThrow({
+        where: { businessId: firms.a },
+        select: { id: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c3,
+          serviceId: service.id,
+          title: 'Tax Planning (fake)',
+        },
+        select: { id: true },
+      });
+      const doc = await tx.document.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c3,
+          engagementId: engagement.id,
+          direction: 'CLIENT_TO_FIRM',
+          fileName: 'Fake W-2.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 1234,
+          sha256: 'd'.repeat(64),
+          s3Key: `tenant/${firms.a}/documents/${randomUUID()}`,
+          uploadedByUserId: login.id,
+        },
+        select: { id: true },
+      });
+      return doc.id;
+    });
+    const view = MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login)));
+    expect(view.firmRequests).toEqual([
+      expect.objectContaining({
+        id: requestId,
+        planId: p.id,
+        planName: p.name,
+        kind: 'DOCUMENT',
+        status: 'OPEN',
+        canAnswer: true,
+      }),
+    ]);
+    const answered = MyTaxPlanFirmRequest.parse(
+      ok(
+        await portal('post', `/${p.id}/requests/${requestId}/answer`, login, {
+          response: 'Attached (fake).',
+          documentId,
+        }),
+      ),
+    );
+    expect(answered).toMatchObject({ status: 'ANSWERED', documentId, planId: p.id });
+    const staff = await plan(p.id);
+    expect(staff.status).toBe('READY_FOR_REVIEW');
+    expect(staff.workflow.requests.find((r) => r.id === requestId)).toMatchObject({
+      status: 'ANSWERED',
+      documentId,
+    });
+    expect(MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login))).state).toBe(
+      'REQUEST_WITH_FIRM',
+    );
+
+    // A closed plan takes no answer.
+    const closedRequest = await ask(p.id, 'INFORMATION', `One more thing (fake ${run}).`);
+    await call('post', `/plans/${p.id}/status`, ownerA, await withEtag(p.id, { status: 'CLOSED' }));
+    expectError(
+      await portal('post', `/${p.id}/requests/${closedRequest}/answer`, login, {
+        response: 'Late',
+      }),
+      409,
+      'INVALID_STATUS',
+    );
+    expect((await firmRequests(login)).find((r) => r.id === closedRequest)).toMatchObject({
+      canAnswer: false,
+    });
+  });
+
+  it('R11: a revision the client was not sent is never approved, by the client or on record', async () => {
+    const p = await sentPlan();
+    // The client asks for a change; the firm opens the plan for work (Start Revision).
+    ok(
+      await portal('post', `/${p.id}/requests`, login, {
+        kind: 'REVISION',
+        body: 'Please add the HSA (fake).',
+      }),
+    );
+    ok(
+      await call(
+        'post',
+        `/plans/${p.id}/status`,
+        ownerA,
+        await withEtag(p.id, { status: 'IN_PROGRESS' }),
+      ),
+    );
+    // Mid-revision the firm asks for information; the client's answer makes it Needs Review again.
+    const requestId = await ask(p.id, 'INFORMATION', `Your HSA contribution (fake ${run})?`);
+    ok(
+      await portal('post', `/${p.id}/requests/${requestId}/answer`, login, {
+        response: '$3,000 (fake).',
+      }),
+    );
+    expect((await plan(p.id)).status).toBe('READY_FOR_REVIEW');
+
+    // The version sent before the revision is no longer up for approval.
+    const view = MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login)));
+    expect(view.can.approve).toBe(false);
+    expectError(
+      await portal('post', `/${p.id}/approve`, login, { version: p.version }),
+      409,
+      'INVALID_STATUS',
+    );
+    const early = await call(
+      'post',
+      `/plans/${p.id}/approvals`,
+      ownerA,
+      await withEtag(p.id, {
+        manualMethod: 'PHONE',
+        approvedOn: day(-1),
+        note: 'By phone (fake).',
+      }),
+    );
+    expectError(early, 409, 'INVALID_STATUS');
+    expect(JSON.stringify(early.body)).toContain('opened for revision');
+    const still = await plan(p.id);
+    expect(still.status).toBe('READY_FOR_REVIEW');
+    expect(still.workflow.approvals).toEqual([]);
+    expectError(
+      await call(
+        'post',
+        `/plans/${p.id}/status`,
+        ownerA,
+        await withEtag(p.id, { status: 'IMPLEMENTED' }),
+      ),
+      409,
+      'INVALID_STATUS',
+    );
+    expectError(
+      await call('post', `/plans/${p.id}/send`, ownerA, {
+        channel: 'PORTAL_MESSAGE',
+        purpose: 'DELIVERY',
+      }),
+      409,
+      'INVALID_STATUS',
+    );
+
+    // The revision is finalized, signed off and sent: a new version, Awaiting Client Review.
+    ok(
+      await call(
+        'post',
+        `/plans/${p.id}/status`,
+        ownerA,
+        await withEtag(p.id, { status: 'IN_PROGRESS' }),
+      ),
+    );
+    ok(
+      await call('post', `/plans/${p.id}/strategies`, ownerA, {
+        kind: 'CUSTOM',
+        name: mark('HSA strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    const finalized = await step(p.id, 'finalize', await withEtag(p.id));
+    await step(
+      p.id,
+      'staff-approvals',
+      await withEtag(p.id, { version: finalized.workflow.finalizedVersion }),
+    );
+    const resent = await step(p.id, 'send', { channel: 'EMAIL' });
+    const revised = resent.workflow.sentVersion ?? 0;
+    expect(resent.status).toBe('AWAITING_CLIENT');
+    expect(revised).toBeGreaterThan(p.version);
+
+    // An approval of the version it replaced does not advance the plan.
+    const old = await call(
+      'post',
+      `/plans/${p.id}/approvals`,
+      ownerA,
+      await withEtag(p.id, {
+        version: p.version,
+        manualMethod: 'PHONE',
+        approvedOn: day(-1),
+        note: 'By phone (fake).',
+      }),
+    );
+    expectError(old, 409, 'INVALID_STATUS');
+    expect(JSON.stringify(old.body)).toContain(`replaced by version ${revised}`);
+    expect((await plan(p.id)).status).toBe('AWAITING_CLIENT');
+    expectError(
+      await portal('post', `/${p.id}/approve`, login, { version: p.version }),
+      409,
+      'INVALID_STATUS',
+    );
+
+    // The version sent last is approved, with its date and how it was given.
+    const approved = await step(
+      p.id,
+      'approvals',
+      await withEtag(p.id, {
+        manualMethod: 'EMAIL',
+        approvedOn: day(-1),
+        note: 'Email: confirmed by the client (fake).',
+      }),
+    );
+    expect(approved.status).toBe('CLIENT_APPROVED');
+    expect(approved.workflow.approvedVersion).toBe(revised);
+    expect(approved.workflow.approvals).toEqual([
+      expect.objectContaining({
+        version: revised,
+        method: 'MANUAL',
+        manualMethod: 'EMAIL',
+        approvedOn: day(-1),
+        note: 'Email: confirmed by the client (fake).',
+      }),
+    ]);
   });
 });

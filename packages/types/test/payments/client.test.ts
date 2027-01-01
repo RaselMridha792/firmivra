@@ -11,6 +11,7 @@ import {
   InvoiceErrorCode,
   InvoiceList,
   MyInvoice,
+  MyInvoiceDetail,
   PayInvoiceRequest,
 } from '../../src/index.js';
 
@@ -329,12 +330,16 @@ describe('api.invoices (firm)', () => {
     const payment = {
       id: paymentId,
       amountCents: 15_000,
+      tipCents: 1_500,
       currency: 'usd',
       status: 'SUCCEEDED',
       refundedCents: 2_500,
       paidAt: at,
       createdAt: at,
       failureCode: null,
+      methodType: 'us_bank_account',
+      last4: '6789',
+      disputed: false,
       refunds: [
         {
           id,
@@ -352,6 +357,16 @@ describe('api.invoices (firm)', () => {
       id,
       number: 'INV-2026-0012',
       client: { id, displayName: 'Jordan Rivera' },
+      issuer: {
+        legalName: 'Example Bookkeeping LLC',
+        addressLine1: '42 Fake Street',
+        addressLine2: null,
+        city: 'Portland',
+        state: 'OR',
+        postalCode: '97201',
+        country: 'US',
+        logoUrl: null,
+      },
       service: null,
       title: 'Bookkeeping setup',
       status: 'PAID',
@@ -426,7 +441,15 @@ describe('api.invoices (firm)', () => {
       emailClient: false,
       allowTip: true,
     };
-    expect(Invoice.parse({ ...invoice, stripeAccountId: 'acct_1' })).toEqual(invoice);
+    // Older API versions omit the new field during a rolling deploy; the client treats that as none.
+    expect(Invoice.parse({ ...invoice, stripeAccountId: 'acct_1' })).toEqual({
+      ...invoice,
+      discountReason: null,
+    });
+    const { issuer: oldIssuer, ...legacyInvoice } = invoice;
+    expect(oldIssuer.legalName).toBe('Example Bookkeeping LLC');
+    expect(Invoice.parse({ ...legacyInvoice, stripeAccountId: 'acct_1' }).issuer).toBeNull();
+    expect(MyInvoiceDetail.shape.issuer.parse(undefined)).toBeNull();
     // IP-F02: the standard terms or a firm's own, Net 1 to Net 365.
     expect(Invoice.parse({ ...invoice, paymentTerms: 'net_45' }).paymentTerms).toBe('net_45');
     for (const paymentTerms of ['net_0', 'net_366', 'net_07', 'net_x', 'due_later']) {
@@ -513,11 +536,31 @@ describe('api.myInvoices(slug) (portal)', () => {
     expect(PayInvoiceRequest.safeParse({ invoiceId: id }).success).toBe(false);
   });
 
+  it('Q22: takes an optional tip in whole cents, never negative or above the largest amount', () => {
+    expect(PayInvoiceRequest.parse({ tipCents: 0 })).toEqual({ tipCents: 0 });
+    expect(PayInvoiceRequest.parse({ tipCents: 1_500 })).toEqual({ tipCents: 1_500 });
+    for (const tipCents of [-1, 12.5, 100_000_000, '500', null]) {
+      expect(PayInvoiceRequest.safeParse({ tipCents }).success).toBe(false);
+    }
+  });
+
+  it('Q22: sends the tip in the Pay Now body, and nothing without one', async () => {
+    const { fn, calls } = fakeFetch(200, {
+      url: 'https://checkout.stripe.com/c/pay/cs_test_a1',
+      expiresAt: at,
+    });
+    const api = createMyInvoicesClient(request(fn), 'lvp');
+    await api.pay(id, { tipCents: 1_500 });
+    await api.pay(id);
+    expect(calls.map((c) => c.body)).toEqual([{ tipCents: 1_500 }, {}]);
+  });
+
   it.each([
     [404, 'NOT_FOUND'],
     [409, 'NOT_PAYABLE'],
     [409, 'PAYMENT_IN_PROGRESS'],
     [409, 'PAYMENTS_NOT_SET_UP'],
+    [409, 'TIP_NOT_OFFERED'],
     [503, 'PAYMENT_PROVIDER_UNAVAILABLE'],
   ])('passes the API error %s %s from Pay Now through', async (status, code) => {
     const { fn } = fakeFetch(status, { error: { code, message: 'Refused' } });
@@ -544,7 +587,10 @@ describe('api.myInvoices(slug) (portal)', () => {
       paymentProcessing: false,
       canPay: true,
     };
-    expect(MyInvoice.parse(invoice)).toEqual(invoice);
+    // Q22: a list from before tips still parses; no tip is offered. Invoices Review 3 R01: nor a
+    // due state, until the API gives one.
+    expect(MyInvoice.parse(invoice)).toEqual({ ...invoice, tipOffered: false, dueState: null });
+    expect(MyInvoice.parse({ ...invoice, tipOffered: true }).tipOffered).toBe(true);
     for (const status of ['DRAFT', 'OPEN', 'SCHEDULED']) {
       expect(MyInvoice.safeParse({ ...invoice, status }).success).toBe(false);
     }

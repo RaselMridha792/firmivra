@@ -213,7 +213,10 @@ export function MemberForm({
   const save = useApiMutation(
     (body: SaveTeamMember) =>
       member ? adminTeam.updateMember(member.id, body) : adminTeam.createMember(body),
-    { invalidate: TEAM_KEY },
+    // At the hook, not per call: the refetch after a save gives the member a new `updatedAt`,
+    // which remounts this form (the edit page keys it on that), and a `mutate(…, { onSuccess })`
+    // callback is dropped once its component is gone, so the "saved" message never showed.
+    { invalidate: TEAM_KEY, onSuccess: onSaved },
   );
 
   const self = Boolean(member?.isYou);
@@ -319,7 +322,6 @@ export function MemberForm({
       return;
     }
     save.mutate(values, {
-      onSuccess: onSaved,
       onError: (error) => {
         // The API's refusal of a field (a name or phone it cannot save yet) shows by that field.
         const fields = fieldErrorsOf(error);

@@ -47,6 +47,7 @@ import { useApiMutation } from '../../../../../lib/query';
 import { firmThemeVars } from '../../../../../lib/theme';
 import { uploadLogo } from '../../../../../lib/upload';
 import { BrandPreview } from '../../../setup/_components/brand-preview';
+import { LogoReuploadNote } from '../../../setup/_components/logo-field';
 import { FIRM_SETTINGS } from '../../../setup/_components/shared';
 import { BrandCard } from './brand-frame';
 import type { BrandDraft, BrandDraftState } from './brand-draft';
@@ -131,6 +132,7 @@ function BrandImage({
   label,
   url,
   recommended,
+  note,
   testId,
 }: {
   firm: FirmSettings;
@@ -138,6 +140,8 @@ function BrandImage({
   label: string;
   url: string | null;
   recommended: string;
+  /** A line under the recommendation. */
+  note?: string;
   testId: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -200,6 +204,7 @@ function BrandImage({
         }}
       />
       <p className="text-xs text-muted">Recommended: {recommended}</p>
+      {note ? <p className="text-xs text-muted">{note}</p> : null}
       {image.error ? (
         <p role="alert" className="text-xs text-danger">
           {errorMessage(image.error, BRAND_ERRORS)}
@@ -227,6 +232,7 @@ export function LogoAssetsCard({
       subtitle="Upload your logo, favicon, and brand images. Recommended formats: PNG or JPG."
       testId="brand-assets"
     >
+      <LogoReuploadNote firm={firm} />
       <div className="grid gap-4 sm:grid-cols-2">
         <BrandImage
           firm={firm}

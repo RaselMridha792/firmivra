@@ -531,11 +531,16 @@ describe('filings', () => {
     );
     expect(taskRow).toMatchObject({ clientId: ids.c1, priority: 'HIGH' });
     expect(taskRow.details).toContain('Corrective action: Fix the prior-year AGI');
+    // Review 3 Missing 07: told to the client, it stays Rejected (which the portal shows).
     const moved = ok(
-      await call('post', `/tax-returns/${id}/status`, adminA, { workflowStatus: 'REJECTED' }),
+      await call('post', `/tax-returns/${id}/status`, adminA, {
+        workflowStatus: 'REJECTED',
+        notifyClient: true,
+      }),
       TaxReturnDetail,
     );
     expect(moved.workflowStatus).toBe('REJECTED');
+    expect(moved.status).toBe('REJECTED');
     expectError(
       await call('patch', `/tax-returns/${id}/attempts/${attempt}`, staffA, {
         ackStatus: 'ACCEPTED',
@@ -1039,6 +1044,75 @@ describe('review', () => {
       ).items.map((d) => d.kind),
     ).toEqual(['FILED_RETURN']);
   });
+
+  it("lists what the client uploaded for the return until it is linked, and nobody else's (R09)", async () => {
+    const id = ids.r2!;
+    const upload = (data: {
+      taxReturnId?: string;
+      direction?: 'CLIENT_TO_FIRM' | 'INTERNAL';
+      trashedAt?: Date;
+    }) =>
+      inFirm('a', async (tx) => {
+        const tag = randomUUID();
+        const engagement = await tx.engagement.findFirstOrThrow({ where: { clientId: ids.c1! } });
+        const d = await tx.document.create({
+          data: {
+            businessId: firms.a,
+            clientId: ids.c1!,
+            engagementId: engagement.id,
+            direction: 'CLIENT_TO_FIRM',
+            fileName: `upload-${tag.slice(0, 8)}.pdf`,
+            contentType: 'application/pdf',
+            sizeBytes: 100,
+            sha256: createHash('sha256').update(tag).digest('hex'),
+            s3Key: `tenant/${firms.a}/e2e/${tag}.pdf`,
+            ...data,
+          },
+        });
+        return d.id;
+      });
+    const mine = await upload({ taxReturnId: id });
+    // Not listed: a file for no return, for another return, the firm's own, or in the trash.
+    const loose = await upload({});
+    await upload({ taxReturnId: ids.r! });
+    await upload({ taxReturnId: id, direction: 'INTERNAL' });
+    await upload({ taxReturnId: id, trashedAt: new Date() });
+
+    const read = async () =>
+      ok(await call('get', `/tax-returns/${id}/documents`, staffA), TaxReturnDocumentList);
+    const before = await read();
+    expect(before.items).toEqual([]);
+    expect(before.clientUploads.map((d) => [d.id, d.scanStatus])).toEqual([[mine, 'PENDING']]);
+
+    // It opens by the return's own reach (409: its scan is not done), a file for no return never.
+    expectError(
+      await call('get', `/tax-returns/${id}/documents/${mine}/download`, staffA),
+      409,
+      'SCAN_PENDING',
+    );
+    expectError(
+      await call('get', `/tax-returns/${id}/documents/${loose}/download`, staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/tax-returns/${id}/documents/${mine}/download`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+
+    // Linked, it leaves that list and has its role in the return.
+    const linked = ok(
+      await call('post', `/tax-returns/${id}/documents`, staffA, {
+        documentId: mine,
+        kind: 'FILED_RETURN',
+      }),
+      TaxReturnDocumentList,
+    );
+    expect(linked.items.map((d) => [d.document.id, d.kind])).toEqual([[mine, 'FILED_RETURN']]);
+    expect(linked.clientUploads).toEqual([]);
+    expect((await read()).clientUploads).toEqual([]);
+  });
 });
 
 describe('TX-F16: Correct Tax Year (Review 2)', () => {
@@ -1192,6 +1266,124 @@ describe('Review 2: Start Correction, Record Extension and amount rounding', () 
     expect(history.items.slice(0, 2).map((h) => [h.workflowStatus, h.reason])).toEqual([
       ['READY_FOR_REVIEW', null],
       ['IN_CORRECTION', 'Fake: the prior-year AGI'],
+    ]);
+  });
+
+  it("F16: the year correction and a recorded extension show in the return's Activity", async () => {
+    // Years of its own: the other tests here use the fixture client's 2013 to 2025.
+    const fresh = ok(
+      await call('post', '/tax-returns', ownerA, {
+        clientId: ids.c1,
+        taxYear: 2012,
+        filingType: 'INDIVIDUAL',
+        formType: '1040',
+        dueOn: '2013-04-15',
+      }),
+      TaxReturnDetail,
+      201,
+    );
+    ok(
+      await call('post', `/tax-returns/${fresh.id}/tax-year`, ownerA, {
+        taxYear: 2011,
+        reason: 'Fake: entered as 2012 by mistake',
+      }),
+      TaxReturnDetail,
+    );
+    ok(
+      await call('post', `/tax-returns/${fresh.id}/extension`, ownerA, {
+        extensionFiledOn: '2013-04-10',
+        extendedDueOn: '2013-10-15',
+      }),
+      TaxReturnDetail,
+    );
+    const activity = ok(
+      await call('get', `/tax-returns/${fresh.id}/activity`, ownerA),
+      TaxReturnActivityList,
+    );
+    expect(activity.items.map((i) => [i.kind, i.label])).toEqual(
+      expect.arrayContaining([
+        ['UPDATED', 'Tax year corrected from 2012 to 2011'],
+        // Review 3 Correction-N1: the jurisdiction it was filed with (federal by default).
+        ['FILING', 'Extension recorded (US): due 2013-10-15'],
+      ]),
+    );
+  });
+
+  it("Review 3 Correction-N1: an extension is one jurisdiction's, with its confirmation number", async () => {
+    const fresh = ok(
+      await call('post', '/tax-returns', ownerA, {
+        clientId: ids.c1,
+        taxYear: 2016,
+        filingType: 'INDIVIDUAL',
+        formType: '1040',
+        dueOn: '2017-04-18',
+        states: ['GA'],
+      }),
+      TaxReturnDetail,
+      201,
+    );
+    const path = `/tax-returns/${fresh.id}/extension`;
+    const ga = { extensionFiledOn: '2017-04-10', extendedDueOn: '2017-10-16' };
+    // Only one of the return's own jurisdictions; one line of up to 64 characters.
+    expectError(
+      await call('post', path, staffA, { ...ga, jurisdiction: 'NY' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', path, staffA, {
+        ...ga,
+        jurisdiction: 'GA',
+        confirmationNumber: 'x'.repeat(65),
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // A state's extension stays on its filing: the return's deadline does not move.
+    const afterGa = ok(
+      await call('post', path, staffA, { ...ga, jurisdiction: 'GA', confirmationNumber: 'GA-77' }),
+      TaxReturnDetail,
+    );
+    expect([afterGa.extendedDueOn, afterGa.dueOn]).toEqual([null, '2017-04-18']);
+    // The federal one (the default) is also the return's; the confirmation is kept trimmed.
+    const afterUs = ok(
+      await call('post', path, staffA, {
+        extensionFiledOn: '2017-04-11',
+        extendedDueOn: '2017-10-16',
+        confirmationNumber: '  IRS-4868-1  ',
+      }),
+      TaxReturnDetail,
+    );
+    expect([afterUs.extensionFiledOn, afterUs.extendedDueOn, afterUs.dueOn]).toEqual([
+      '2017-04-11',
+      '2017-10-16',
+      '2017-04-18',
+    ]);
+    const filings = ok(
+      await call('get', `/tax-returns/${fresh.id}/filings`, staffA),
+      TaxReturnFilingList,
+    ).items;
+    const by = Object.fromEntries(filings.map((f) => [f.jurisdiction, f]));
+    expect(by['GA']).toMatchObject({
+      extensionFiledOn: '2017-04-10',
+      extendedDueOn: '2017-10-16',
+      extensionConfirmation: 'GA-77',
+    });
+    expect(by['US']).toMatchObject({
+      extensionFiledOn: '2017-04-11',
+      extendedDueOn: '2017-10-16',
+      extensionConfirmation: 'IRS-4868-1',
+    });
+    const logs = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'tax_return.extension_recorded', entityId: fresh.id },
+        orderBy: { createdAt: 'asc' },
+        select: { metadata: true },
+      }),
+    );
+    expect(logs.map((l) => l.metadata)).toMatchObject([
+      { jurisdiction: 'GA', confirmationNumber: 'GA-77', replaced: false },
+      { jurisdiction: 'US', confirmationNumber: 'IRS-4868-1', replaced: false },
     ]);
   });
 

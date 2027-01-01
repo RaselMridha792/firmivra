@@ -23,6 +23,7 @@ import { useState } from 'react';
 import { ServiceBillingDialog } from '../../../../../../components/service-billing-dialog';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { useFirmZone, zonedDayKey } from '../../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../../lib/query';
 import { TEAM } from '../../../../setup/_components/shared';
 import { dateText } from '../../_components/client-parts';
@@ -74,7 +75,8 @@ const ACTION_WORDS: Record<EngagementActivityAction, string> = {
   CANCELLATION_REQUESTED: 'The client asked to cancel',
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+/** Clients Review 3 R06: today on the firm's calendar (the device's until the zone loads), not UTC's. */
+const today = (zone: string | undefined) => zonedDayKey(new Date().toISOString(), zone);
 
 /** The firm's active members for Assigned staff: Owner and Admin only (the API's rule). */
 function useMembers(manager: boolean) {
@@ -120,7 +122,8 @@ export function EnrollDialog({
   const [title, setTitle] = useState('');
   const [pkg, setPkg] = useState('');
   const [assignee, setAssignee] = useState('');
-  const [start, setStart] = useState(today);
+  const zone = useFirmZone();
+  const [start, setStart] = useState(() => today(zone));
   const [billing, setBilling] = useState<BillingInterval | ''>('');
   const [nextBilling, setNextBilling] = useState('');
   const [touched, setTouched] = useState(false);
@@ -559,7 +562,8 @@ function EndServiceDialog({
   onDone: () => void;
 }) {
   const refresh = useRefresh(clientId);
-  const [on, setOn] = useState(today);
+  const zone = useFirmZone();
+  const [on, setOn] = useState(() => today(zone));
   const [reason, setReason] = useState('');
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);

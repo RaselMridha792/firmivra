@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { OkResponse, PlatformBrandAssetKind } from '../schemas.js';
 import {
+  AdminSettingPrecedenceItem,
+  AdminSettingPrecedenceList,
+  LiftAdminSettingRestrictionRequest,
+  SetAdminSettingRestrictionRequest,
+} from '../settings-precedence/schemas.js';
+import {
   AdminEmailStatus,
   AdminSystemHealth,
   AdminBrandAsset,
@@ -306,6 +312,27 @@ export function createAdminSettingsClient(request: ApiRequest) {
       request(
         AdminDefaultSetVersions,
         `${BASE}/defaults/${parseInput(z.enum(['firm', 'user']), kind)}/versions`,
+      ),
+
+    // Settings precedence (SA-SYS-F8, F2, A1)
+    /** The governed settings catalog with each platform restriction and the firms' locks. */
+    precedence: async (): Promise<AdminSettingPrecedenceList> =>
+      request(AdminSettingPrecedenceList, `${BASE}/precedence`),
+    /** Sets (version null) or changes a restriction: 409 SAVE_CONFLICT for a stale version. */
+    setRestriction: async (
+      body: SetAdminSettingRestrictionRequest,
+    ): Promise<AdminSettingPrecedenceItem> =>
+      request(AdminSettingPrecedenceItem, `${BASE}/precedence/restriction`, {
+        method: 'PUT',
+        body: parseInput(SetAdminSettingRestrictionRequest, body),
+      }),
+    liftRestriction: async (
+      body: LiftAdminSettingRestrictionRequest,
+    ): Promise<AdminSettingPrecedenceItem> =>
+      request(
+        AdminSettingPrecedenceItem,
+        `${BASE}/precedence/restriction/lift`,
+        post(parseInput(LiftAdminSettingRestrictionRequest, body)),
       ),
 
     // History and restore (SA-SYS-A2)

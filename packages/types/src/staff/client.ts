@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
-import { UploadTicket } from '../documents/schemas.js';
+import { UploadPutTicket, UploadTicket } from '../documents/schemas.js';
+import {
+  ConfirmStaffPhotoUploadRequest,
+  CreateStaffPhotoUploadRequest,
+  StaffPhoto,
+} from './photo.js';
 import { MembershipRole, OkResponse } from '../schemas.js';
 import {
   CreateDepartmentRequest,
@@ -23,7 +28,13 @@ import {
   UpdateDepartmentRequest,
   UpdateStaffTeamRequest,
 } from './departments.js';
-import { SaveStaffSecurityDefaultsRequest, StaffSecurityDefaults } from './security-defaults.js';
+import {
+  ApplyStaffSecurityDefaultsRequest,
+  SaveStaffSecurityDefaultsRequest,
+  StaffSecurityApplyPreview,
+  StaffSecurityApplyResult,
+  StaffSecurityDefaults,
+} from './security-defaults.js';
 import {
   SaveStaffJobTitleRequest,
   StaffJobTitle,
@@ -49,10 +60,12 @@ import {
 import {
   ConfirmStaffDocumentUploadRequest,
   CreateStaffDocumentUploadRequest,
+  CreateStaffDraftUploadRequest,
   CreateStaffRequest,
   CreateStaffResponse,
   LockStaffRequest,
   SaveStaffDraftRequest,
+  SendStaffInvitationRequest,
   SetStaffNoteRequest,
   SetStaffOverridesRequest,
   SetStaffPermissionsRequest,
@@ -68,6 +81,8 @@ import {
   StaffDocumentLink,
   StaffDocumentList,
   StaffDraft,
+  StaffDraftAttachment,
+  StaffDraftAttachmentId,
   StaffDraftId,
   StaffDraftList,
   StaffFormOptions,
@@ -193,6 +208,13 @@ export function createStaffClient(request: ApiRequest, baseUrl = '') {
     /** A fresh activation link; the old one stops working. Never a second account. */
     resendInvite: async (id: string): Promise<StaffActionResult> =>
       request(StaffActionResult, `${one(id)}/invite/resend`, post()),
+    /** Review 3, R01: Send Invitation, to the recipient the sender confirmed. */
+    sendInvite: async (id: string, body: SendStaffInvitationRequest): Promise<StaffActionResult> =>
+      request(
+        StaffActionResult,
+        `${one(id)}/invite/send`,
+        post(parseInput(SendStaffInvitationRequest, body)),
+      ),
     revokeInvite: async (id: string): Promise<StaffActionResult> =>
       request(StaffActionResult, `${one(id)}/invite/revoke`, post()),
 
@@ -240,6 +262,28 @@ export function createStaffClient(request: ApiRequest, baseUrl = '') {
         `${one(id)}/compensation`,
         put(parseInput(StaffCompensationInput, body)),
       ),
+
+    // R05: another member's photo (Staff Management EDIT). Their own is api.staffProfile's.
+    createPhotoUpload: async (
+      id: string,
+      body: CreateStaffPhotoUploadRequest,
+    ): Promise<UploadPutTicket> =>
+      request(
+        UploadPutTicket,
+        `${one(id)}/photo/uploads`,
+        post(parseInput(CreateStaffPhotoUploadRequest, body)),
+      ),
+    confirmPhotoUpload: async (
+      id: string,
+      body: ConfirmStaffPhotoUploadRequest,
+    ): Promise<StaffPhoto> =>
+      request(
+        StaffPhoto,
+        `${one(id)}/photo/uploads/confirm`,
+        post(parseInput(ConfirmStaffPhotoUploadRequest, body)),
+      ),
+    removePhoto: async (id: string): Promise<StaffPhoto> =>
+      request(StaffPhoto, `${one(id)}/photo`, { method: 'DELETE' }),
 
     // Staff documents (Owner and Admin only)
     documents: async (id: string): Promise<StaffDocument[]> =>
@@ -298,6 +342,32 @@ export function createStaffClient(request: ApiRequest, baseUrl = '') {
       ),
     deleteDraft: async (draftId: string): Promise<OkResponse> =>
       request(OkResponse, `${DRAFTS}/${parseInput(StaffDraftId, draftId)}`, { method: 'DELETE' }),
+    /** SM17: Save under Remove: where to PUT a file kept with the draft. */
+    createDraftUpload: async (
+      draftId: string,
+      body: CreateStaffDraftUploadRequest,
+    ): Promise<UploadTicket> =>
+      request(
+        UploadTicket,
+        `${DRAFTS}/${parseInput(StaffDraftId, draftId)}/attachments/uploads`,
+        post(parseInput(CreateStaffDraftUploadRequest, body)),
+      ),
+    confirmDraftUpload: async (
+      draftId: string,
+      body: ConfirmStaffDocumentUploadRequest,
+    ): Promise<StaffDraftAttachment> =>
+      request(
+        StaffDraftAttachment,
+        `${DRAFTS}/${parseInput(StaffDraftId, draftId)}/attachments/uploads/confirm`,
+        post(parseInput(ConfirmStaffDocumentUploadRequest, body)),
+      ),
+    /** SM17: Remove a saved file: its row and its stored file. */
+    deleteDraftAttachment: async (draftId: string, attachmentId: string): Promise<OkResponse> =>
+      request(
+        OkResponse,
+        `${DRAFTS}/${parseInput(StaffDraftId, draftId)}/attachments/${parseInput(StaffDraftAttachmentId, attachmentId)}`,
+        { method: 'DELETE' },
+      ),
 
     // Offices & Job Titles: the firm's saved job titles (Owner and Admin)
     jobTitles: async (includeArchived = false): Promise<StaffJobTitle[]> =>
@@ -349,10 +419,24 @@ export function createStaffClient(request: ApiRequest, baseUrl = '') {
         SECURITY_DEFAULTS,
         put(parseInput(SaveStaffSecurityDefaultsRequest, body)),
       ),
+    /** SM05: who Apply to Existing Accounts would change, before the confirm. */
+    securityApplyPreview: async (): Promise<StaffSecurityApplyPreview> =>
+      request(StaffSecurityApplyPreview, `${SECURITY_DEFAULTS}/apply-preview`),
+    /** SM05: the saved defaults onto those accounts, but the exceptions (confirmed, audited). */
+    applySecurityDefaults: async (
+      body: ApplyStaffSecurityDefaultsRequest,
+    ): Promise<StaffSecurityApplyResult> =>
+      request(
+        StaffSecurityApplyResult,
+        `${SECURITY_DEFAULTS}/apply`,
+        post(parseInput(ApplyStaffSecurityDefaultsRequest, body)),
+      ),
 
     // Bulk Upload Staff
     /** The CSV template's address (a plain download link). */
     importTemplateUrl: (): string => `${baseUrl}${STAFF}/import/template`,
+    /** SM09: the same template as an Excel workbook. */
+    importTemplateXlsxUrl: (): string => `${baseUrl}${STAFF}/import/template/xlsx`,
     previewImport: async (body: StaffImportPreviewRequest): Promise<StaffImportPreview> =>
       request(
         StaffImportPreview,

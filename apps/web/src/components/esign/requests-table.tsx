@@ -13,14 +13,15 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Ellipsis, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { useFirmTimeZone } from '../../app/firm/(workspace)/intake-forms/_components/expiry';
 import { api } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
 import { shouldRetry, useApiQuery } from '../../lib/query';
 import { shortDate } from './format';
 import { StatusBadge } from './status-badge';
 
-/** The status filter's choices: Delivered is shown as Sent, so it is not a choice of its own. */
-const STATUSES = EsignRequestStatus.options.filter((s) => s !== 'DELIVERED');
+/** The status filter's choices: all request statuses. */
+const STATUSES = EsignRequestStatus.options;
 
 const RANGES = [
   { value: '7', label: 'Last 7 Days' },
@@ -34,8 +35,9 @@ const firstOfLast = (days: number) =>
   new Date(Date.now() - (days - 1) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 /** format.ts's date, kept on one line in a table cell. */
-const cellDate = (iso: string | null) => (
-  <span className="whitespace-nowrap">{shortDate(iso)}</span>
+const cellDate = (iso: string | null, zone?: string) => (
+  // FS-live: keep adjacent date columns from running together at narrow desktop widths.
+  <span className="inline-block whitespace-nowrap px-1">{shortDate(iso, zone)}</span>
 );
 
 /** Who a request waits on, and how many have signed when there is more than one signer. */
@@ -81,13 +83,39 @@ export function RequestsTable({
   detailed = false,
   compact = false,
 }: RequestsTableProps) {
-  const [filters, setFilters] = useState<RequestsFilters>({
+  // FS-D05: every date in this table uses the firm's saved zone, not the viewer's.
+  const zone = useFirmTimeZone();
+  // FS-R34 / FS-D03: keep the list's own filters when opening a request and coming back.
+  const storageKey = detailed ? 'firmivra-esign-request-filters' : null;
+  const saved = (): Partial<RequestsFilters> => {
+    if (!storageKey || typeof window === 'undefined') return {};
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      return raw ? (JSON.parse(raw) as Partial<RequestsFilters>) : {};
+    } catch {
+      return {};
+    }
+  };
+  // The saved filters (the date range included) survive a round trip to a request's detail page;
+  // only an explicit ?status= from the address (a dashboard counter) wins over them
+  // (#73/esign-dashboard:59). All requests always passes range 'all', so it is only the default.
+  const [filters, setFilters] = useState<RequestsFilters>(() => ({
     q: '',
     status: '',
     clientId: '',
     range: '30',
     ...initial,
-  });
+    ...saved(),
+    ...(initial?.status ? { status: initial.status } : {}),
+  }));
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(filters));
+    } catch {
+      // Storage can be disabled; the list still works for this visit.
+    }
+  }, [filters, storageKey]);
   // The cursors of the pages before this one, for Previous. Any new filter starts at page 1.
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const cursor = cursors.at(-1);
@@ -97,7 +125,9 @@ export function RequestsTable({
     setCursors([undefined]);
   }
   // Typing waits a moment before it searches.
-  const [q, setQ] = useState(filters.q);
+  // FS-R34: q starts from the restored filters, so the visible box keeps its search after a
+  // return from a request's detail page. No effect needed: the value is already in state.
+  const [q, setQ] = useState(() => filters.q);
   useEffect(() => {
     const timer = setTimeout(() => {
       setFilters((f) => (f.q === q ? f : { ...f, q }));
@@ -173,11 +203,17 @@ export function RequestsTable({
     ...(detailed
       ? [{ id: 'waiting', label: 'Waiting On', cell: (r: EsignRequestRow) => waitingOn(r) }]
       : []),
-    { id: 'sent', label: 'Sent Date', cell: (r) => cellDate(r.sentAt) },
+    { id: 'sent', label: 'Sent Date', cell: (r) => cellDate(r.sentAt, zone) },
     // The list is sorted and filtered on this date, so every row shows it.
-    { id: 'activity', label: 'Last Activity', cell: (r) => cellDate(r.lastActivityAt) },
+    { id: 'activity', label: 'Last Activity', cell: (r) => cellDate(r.lastActivityAt, zone) },
     ...(detailed
-      ? [{ id: 'expires', label: 'Expires', cell: (r: EsignRequestRow) => cellDate(r.expiresAt) }]
+      ? [
+          {
+            id: 'expires',
+            label: 'Expires',
+            cell: (r: EsignRequestRow) => cellDate(r.expiresAt, zone),
+          },
+        ]
       : []),
     {
       id: 'actions',
@@ -204,7 +240,7 @@ export function RequestsTable({
     <div
       className={`flex flex-col ${compact ? 'min-w-0 gap-3 [&_td]:px-2 [&_td]:py-2 [&_th]:px-2 [&_th]:py-2 [&_table]:text-xs' : 'gap-4'}`}
     >
-      <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(140px,1fr))]">
         <Input
           label="Search documents"
           type="search"

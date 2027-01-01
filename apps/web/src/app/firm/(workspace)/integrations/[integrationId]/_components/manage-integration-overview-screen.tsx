@@ -8,6 +8,9 @@ import {
 import { Button, Card, Modal } from '@firmivra/ui';
 import { useState, type ReactNode } from 'react';
 import { PageState } from '../../../../../../components/page-state';
+import { CompaniesPanel } from './companies-panel';
+import { useFirstSync } from './first-sync-review';
+import { hasClientCompanies } from './manage-integration-shared';
 import { api } from '../../../../../../lib/api';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import {
@@ -18,7 +21,13 @@ import {
   SyncControls,
   SyncData,
 } from './manage-overview-panels';
-import { Breadcrumb, integrationError, ManageHeader, ManageTabsNav } from './manage-shell';
+import {
+  Breadcrumb,
+  integrationError,
+  ManageHeader,
+  ManageTabsNav,
+  syncError,
+} from './manage-shell';
 
 const code = (error: unknown) => (error instanceof ApiRequestError ? error.code : undefined);
 
@@ -41,6 +50,8 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
       api.integrations.updateSettings(integrationId, body),
     { invalidate: ['integrations', 'connection', integrationId] },
   );
+  // Integrations Review 3 (R05): the first sync starts only from its review.
+  const first = useFirstSync(query.data, () => sync.mutate(undefined));
   const test = useApiMutation(() => api.integrations.test(integrationId), {
     invalidate: ['integrations', 'connection', integrationId],
   });
@@ -105,7 +116,7 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
                   : values.filter((item) => item !== key);
               })
             }
-            onSync={() => sync.mutate(undefined)}
+            onSync={first.onSync}
             onPause={() => pause.mutate(data.paused)}
             onSettings={(body) => save.mutate(body)}
             onSave={() => save.mutate({ entities: selected })}
@@ -114,7 +125,17 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
             notice={
               mutationError ? (
                 <Card role="alert">
-                  <p className="text-sm text-danger">{integrationError(mutationError)}</p>
+                  <p className="text-sm text-danger">
+                    {mutationError === sync.error
+                      ? syncError(sync.error, data.provider.name)
+                      : integrationError(mutationError)}
+                  </p>
+                </Card>
+              ) : sync.isSuccess ? (
+                <Card role="status">
+                  <p className="text-sm text-success">
+                    Sync started for {sync.data.entityLabel}. Progress shows in Sync History.
+                  </p>
                 </Card>
               ) : save.isSuccess ? (
                 <Card role="status">
@@ -127,6 +148,7 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
               ) : null
             }
           />
+          {first.dialog}
           <Modal
             open={disconnectOpen}
             title={`Disconnect ${data.provider.name}?`}
@@ -149,6 +171,26 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
               </>
             }
           >
+            {/* Integrations Review 3 (R12): what stops, then what stays, before it happens. */}
+            <p className="text-sm font-semibold text-heading">What stops</p>
+            <ul
+              className="mb-3 list-disc space-y-1 pl-5 text-sm text-muted"
+              data-testid="disconnect-stops"
+            >
+              <li>
+                {data.syncMode === 'AUTO' && data.syncEveryMinutes
+                  ? `The automatic sync (every ${data.syncEveryMinutes} minutes) and Sync Now stop.`
+                  : 'Sync Now and any scheduled sync stop.'}
+              </li>
+              {data.entities.length ? (
+                <li>
+                  These objects stop syncing:{' '}
+                  {data.entities.map((e) => e.charAt(0).toUpperCase() + e.slice(1)).join(', ')}.
+                </li>
+              ) : null}
+              <li>Firmivra can no longer read or write this {data.provider.name} account.</li>
+            </ul>
+            <p className="text-sm font-semibold text-heading">What stays</p>
             {/* IN-Y17: what happens, before it happens (the default retention). */}
             <ul
               className="list-disc space-y-1 pl-5 text-sm text-muted"
@@ -197,7 +239,7 @@ function OverviewFrame({
 }) {
   return (
     <div data-testid="manage-integration-overview" className="flex min-w-0 flex-col gap-4">
-      <Breadcrumb name={detail?.provider.name} />
+      <Breadcrumb name={detail?.provider.name} environment={detail?.environment} />
       {notice}
       <ManageHeader integrationId={integrationId} detail={detail} busy={busy} onSync={onSync} />
       <ManageTabsNav integrationId={integrationId} current="" />
@@ -236,6 +278,10 @@ function OverviewFrame({
           <ConnectionHealth detail={detail} busy={busy} onTest={onTest} />
         </div>
       </div>
+      {/* Integrations Review 3 (R06): the firm's own company and the client companies. */}
+      {detail && hasClientCompanies(detail.provider.provider) ? (
+        <CompaniesPanel detail={detail} />
+      ) : null}
     </div>
   );
 }

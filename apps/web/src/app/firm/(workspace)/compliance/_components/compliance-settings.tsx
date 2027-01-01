@@ -4,8 +4,10 @@ import type { ComplianceSettings } from '@firmivra/types';
 import Link from 'next/link';
 import { Button, Checkbox, Modal } from '@firmivra/ui';
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
-import { errorMessage } from '../../../../../lib/errors';
+import { errorCode, errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
 import { useSettings } from './compliance-data';
 import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, Label, field, quiet } from './compliance-shared';
@@ -16,6 +18,32 @@ import {
   remindersToDrafts,
 } from './deadline-dialogs';
 import { ComplianceHelp } from './compliance-help';
+import {
+  leadError,
+  POLICY,
+  type PolicyEdits,
+  type PolicyField,
+  policyValue,
+} from './firm-policies';
+import { FirmPolicyFields, SETTING_POLICIES } from './firm-policy-fields';
+import { FirmSchedulesDialog } from './target-date-card';
+
+const SETTINGS_ERRORS = {
+  ...COMPLIANCE_ERRORS,
+  SAVE_CONFLICT:
+    'Someone else saved this setting while you were editing. The saved value is shown now: make your change again.',
+};
+
+/** Saves one changed setting policy; an emptied one goes back to not set. */
+function savePolicy(
+  f: PolicyField,
+  { text, version, locked }: NonNullable<PolicyEdits[PolicyField]>,
+) {
+  const key = POLICY[f];
+  const value = policyValue(f, text);
+  if (value !== null) return api.settingPolicies.set({ key, value, locked, version });
+  return version === null ? undefined : api.settingPolicies.reset({ key, version });
+}
 
 interface Draft {
   dueSoonDays: string;
@@ -36,7 +64,10 @@ const draftOf = (s: ComplianceSettings): Draft => ({
   reminders: remindersToDrafts(s.defaultReminders),
 });
 
-/** Settings: Due Soon and At Risk thresholds, stale calendars, default reminders, escalation. */
+/**
+ * Settings: Due Soon and At Risk thresholds, stale calendars, default reminders, escalation, tax
+ * payment lead time and cut-off, and the audit history period.
+ */
 export function SettingsDialog({
   onClose,
   onDone,
@@ -77,9 +108,18 @@ function SettingsForm({
   onDone: (text: string) => void;
 }) {
   const [form, setForm] = useState<Draft>(initial);
+  // Compliance Review 3, D01: opened over the settings, so an edit in progress here is kept.
+  const [schedules, setSchedules] = useState(false);
+  const [policies, setPolicies] = useState<PolicyEdits>({});
+  const client = useQueryClient();
   const save = useApiMutation(
-    () =>
-      api.compliance.updateSettings({
+    async () => {
+      for (const f of Object.keys(policies) as PolicyField[]) {
+        await savePolicy(f, policies[f]!);
+        // Saved: a retry after a later failure must not send it again with its old version.
+        setPolicies(({ [f]: _saved, ...rest }) => rest);
+      }
+      return api.compliance.updateSettings({
         dueSoonDays: Number(form.dueSoonDays),
         atRiskDays: Number(form.atRiskDays),
         staleCalendarDays: Number(form.staleCalendarDays),
@@ -87,9 +127,24 @@ function SettingsForm({
         sendPastDueNotice: form.sendPastDueNotice,
         escalateToManager: form.escalateToManager,
         defaultReminders: draftsToReminders(form.reminders),
-      }),
+      });
+    },
     { invalidate: [...COMPLIANCE_KEY] },
   );
+  const submit = () => {
+    const changed = Object.keys(policies).length > 0;
+    save.mutate(undefined, {
+      onSuccess: () => onDone('Settings saved.'),
+      onError: (e) => {
+        if (errorCode(e) === 'SAVE_CONFLICT') setPolicies({});
+      },
+      onSettled: () => {
+        if (!changed) return;
+        void client.invalidateQueries({ queryKey: [...SETTING_POLICIES] });
+        void client.invalidateQueries({ queryKey: ['audit-log'] });
+      },
+    });
+  };
   const number = (
     label: string,
     key: 'dueSoonDays' | 'atRiskDays' | 'staleCalendarDays' | 'escalateAfterDays',
@@ -119,8 +174,8 @@ function SettingsForm({
             Cancel
           </Button>
           <Button
-            disabled={save.isPending}
-            onClick={() => save.mutate(undefined, { onSuccess: () => onDone('Settings saved.') })}
+            disabled={save.isPending || leadError(policies.lead?.text ?? '') !== undefined}
+            onClick={submit}
           >
             Save Settings
           </Button>
@@ -154,12 +209,12 @@ function SettingsForm({
           )}
         </div>
         <Checkbox
-          label="Send a past-due notice"
+          label="Send a past due notice"
           checked={form.sendPastDueNotice}
           onChange={(e) => setForm({ ...form, sendPastDueNotice: e.target.checked })}
         />
         <Checkbox
-          label="Escalate overdue deadlines to a manager"
+          label="Escalate past due deadlines to a manager"
           checked={form.escalateToManager}
           onChange={(e) => setForm({ ...form, escalateToManager: e.target.checked })}
         />
@@ -169,7 +224,14 @@ function SettingsForm({
             value={form.reminders}
             onChange={(reminders) => setForm({ ...form, reminders })}
           />
+          <p className="mt-2 text-xs text-muted" data-testid="default-reminders-hint">
+            Open deadlines that use the firm default follow this change. Closed deadlines, and those
+            with reminders of their own, do not.
+          </p>
         </div>
+        <RequireRole roles={['OWNER', 'ADMIN']}>
+          <FirmPolicyFields edits={policies} onEdit={setPolicies} />
+        </RequireRole>
         {/* CD-Y03 (Octavia, Oct 28): the defaults these settings do not hold, and where they are. */}
         <div data-testid="settings-elsewhere">
           <h3 className="mb-2 text-sm font-semibold text-heading">Set elsewhere</h3>
@@ -188,6 +250,16 @@ function SettingsForm({
               </Link>
             </li>
             <li>
+              When your team does the work on each service (target dates):{' '}
+              <button
+                type="button"
+                className="text-link underline"
+                onClick={() => setSchedules(true)}
+              >
+                Firm Default Schedules
+              </button>
+            </li>
+            <li>
               Which clients a deadline applies to:{' '}
               <Link href="/compliance/recurring/new?tab=rules" className="text-link underline">
                 Applicability Rules
@@ -203,9 +275,10 @@ function SettingsForm({
         </div>
         {save.isError ? (
           <p role="alert" className="text-sm text-danger">
-            {errorMessage(save.error, COMPLIANCE_ERRORS)}
+            {errorMessage(save.error, SETTINGS_ERRORS)}
           </p>
         ) : null}
+        {schedules ? <FirmSchedulesDialog onClose={() => setSchedules(false)} /> : null}
       </div>
     </Modal>
   );

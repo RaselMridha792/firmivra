@@ -91,7 +91,7 @@ beforeAll(async () => {
       include: { stages: true },
     });
     ids.pipeline = pipeline.id;
-    for (const s of pipeline.stages) stages[s.systemKey!] = s.id;
+    for (const s of pipeline.stages) if (s.systemKey) stages[s.systemKey] = s.id;
   });
 });
 

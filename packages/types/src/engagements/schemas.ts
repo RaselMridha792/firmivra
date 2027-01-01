@@ -48,11 +48,24 @@ export const Engagement = z.object({
   nextBillingOn: CalendarDate.nullable(),
   /**
    * Octavia's SH10: the firm stopped future billing of this service from `billingStopsOn`
-   * (separate from pausing the service). Firmivra has no automatic billing run yet: this is the
-   * firm's recorded decision; invoices already made are not changed.
+   * (separate from pausing the service). Payroll Review 3 F13: the recurring invoices that bill
+   * this service make no invoice for a period on or after that day until billing resumes;
+   * invoices already made are not changed, and nothing is charged or refunded.
    */
   stopFutureBilling: z.boolean(),
   billingStopsOn: CalendarDate.nullable(),
+  /**
+   * Payroll Review 3 F13: the recurring invoice that bills this service (an active one first, else
+   * a paused one), or null when none does. Its `nextSendOn` is the next invoice day.
+   */
+  billingSchedule: z
+    .object({
+      id: z.uuid(),
+      status: z.enum(['ACTIVE', 'PAUSED']),
+      nextSendOn: CalendarDate.nullable(),
+    })
+    .nullable()
+    .optional(),
   /**
    * Clients Review 2 (G8): the service is paused (on hold), any service, with the firm's reason
    * and who paused it; all null while it runs. Separate from the status and from billing.
@@ -220,6 +233,16 @@ export const MyService = z.object({
   cancelledAt: DateTime.nullable(),
   /** Cancelled services: the client keeps document access until this date (60 days). */
   documentAccessUntil: CalendarDate.nullable(),
+  /**
+   * Client Portal Review 3 R12: the service's status and stage changes, newest first (at most
+   * 20). Who changed it is not shown to the client.
+   */
+  history: z
+    .array(
+      z.object({ status: EngagementStatus, stage: z.string().nullable(), changedAt: DateTime }),
+    )
+    .max(20)
+    .default([]),
 });
 export type MyService = z.infer<typeof MyService>;
 

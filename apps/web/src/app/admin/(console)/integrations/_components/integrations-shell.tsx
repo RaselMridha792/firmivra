@@ -8,6 +8,7 @@ import {
   Cube,
   FileText,
   SquaresFour,
+  Tray,
   Users,
   WebhooksLogo,
   type Icon,
@@ -20,7 +21,8 @@ import type { PlatformIntegration } from './integrations-contract';
 /**
  * The shell every Integrations page shares: the page header (breadcrumbs or a back link, title,
  * subtitle, actions), the section navigation (docx §1 and §13: Dashboard, Platform Integrations,
- * Customer Catalog, API & Webhooks, Logs, Usage), and a link styled as the kit's button.
+ * Customer Catalog, API & Webhooks, Logs, Usage; and Integrations Review 3's Integration Requests,
+ * the tools firms asked for), and a link styled as the kit's button.
  */
 
 export const INTEGRATIONS_SECTIONS = [
@@ -44,6 +46,13 @@ export const INTEGRATIONS_SECTIONS = [
     hint: 'Manage availability for client firms',
     href: '/integrations/catalog',
     icon: Users,
+  },
+  {
+    id: 'requests',
+    label: 'Integration Requests',
+    hint: 'Tools firms asked for',
+    href: '/integrations/requests',
+    icon: Tray,
   },
   {
     id: 'api-webhooks',
@@ -94,7 +103,7 @@ export function IntegrationsNav({ current }: { current?: IntegrationsSection }) 
   const active = current ?? sectionOf(pathname);
   return (
     <nav aria-label="Integrations sections" data-testid="integrations-nav">
-      <ul className="grid grid-cols-2 gap-3 lg:grid-cols-3 min-[1680px]:grid-cols-6">
+      <ul className="grid grid-cols-2 gap-3 lg:grid-cols-4 min-[1680px]:grid-cols-7">
         {INTEGRATIONS_SECTIONS.map((section) => {
           const on = section.id === active;
           const Glyph = section.icon;

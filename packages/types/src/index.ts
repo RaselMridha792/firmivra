@@ -2,12 +2,19 @@ export * from './schemas.js';
 export {
   ApiRequestError,
   createApiClient,
+  createBinaryDownload,
+  createDownload,
   createRequest,
+  csvRecordCount,
   parseInput,
   retryWhenUnavailable,
   toQuery,
   type ApiClient,
   type ApiClientOptions,
+  type ApiBinaryDownload,
+  type ApiBinaryFile,
+  type ApiDownload,
+  type ApiFile,
   type ApiRequest,
 } from './client.js';
 export * from './auth/index.js';
@@ -43,10 +50,12 @@ export * from './support-access/index.js';
 export * from './admin-support/index.js';
 export * from './admin-billing/index.js';
 export * from './admin-sales/index.js';
+export * from './admin-crm/index.js';
 export * from './admin-subscriptions/index.js';
 export * from './admin-team/index.js';
 export * from './admin-audit/index.js';
 export * from './admin-settings/index.js';
+export * from './settings-precedence/index.js';
 export * from './admin-reports/index.js';
 export * from './payments/index.js';
 export * from './notifications/index.js';
@@ -56,6 +65,7 @@ export * from './begin-online/index.js';
 export * from './leads/index.js';
 export * from './tags/index.js';
 export * from './services-pricing/index.js';
+export * from './business-entities/index.js';
 export * from './messages/index.js';
 export * from './agreements/index.js';
 export * from './dashboard/index.js';
@@ -97,3 +107,7 @@ export { RecurrenceFrequency, ReminderChannel, SidebarPosition, SidebarStyle } f
 export * from './bookkeeping/index.js';
 export * from './public-links/index.js';
 export * from './client-invitations/index.js';
+export * from './admin-website/index.js';
+export * from './public-plans/index.js';
+export * from './public-demo-requests/index.js';
+export * from './website-inquiries/index.js';

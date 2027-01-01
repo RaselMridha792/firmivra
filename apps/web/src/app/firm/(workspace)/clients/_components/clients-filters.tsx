@@ -53,7 +53,64 @@ function LastActivityFilter({
   );
 }
 
-/** One choice of a More Filters group (the API takes one stage, one service, one record state). */
+/**
+ * Clients Review 3 R07: Service Type takes several services. One stays `serviceId` (the same
+ * clients as its tab); two or more go as `serviceIds`; at most ten.
+ */
+export const MAX_SERVICES = 10;
+/** The Service select's entry for several services. */
+const MANY = 'several';
+export const pickedServices = (f: Pick<ClientFilters, 'serviceId' | 'serviceIds'>): string[] =>
+  f.serviceId ? [f.serviceId] : f.serviceIds ? f.serviceIds.split(',') : [];
+export const servicesPatch = (ids: string[]): Pick<ClientFilters, 'serviceId' | 'serviceIds'> =>
+  ids.length === 1
+    ? { serviceId: ids[0] ?? '', serviceIds: '' }
+    : { serviceId: '', serviceIds: ids.join(',') };
+
+function ServiceChoices({
+  services,
+  picked,
+  onChange,
+}: {
+  services: ClientServiceRef[];
+  picked: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const full = picked.length >= MAX_SERVICES;
+  return (
+    <>
+      {services.map((s) => {
+        const on = picked.includes(s.id);
+        return (
+          <label
+            key={s.id}
+            className="flex min-h-8 cursor-pointer items-center gap-2 text-sm text-text"
+          >
+            <input
+              type="checkbox"
+              name="more-service"
+              value={s.id}
+              checked={on}
+              disabled={!on && full}
+              onChange={() => onChange(on ? picked.filter((id) => id !== s.id) : [...picked, s.id])}
+              className="size-4 shrink-0 accent-action"
+            />
+            {s.name}
+          </label>
+        );
+      })}
+      <p className="text-xs text-muted">
+        {picked.length === 0
+          ? 'Any service'
+          : full
+            ? `Up to ${MAX_SERVICES} services`
+            : 'Clients enrolled in any of these'}
+      </p>
+    </>
+  );
+}
+
+/** One choice of a More Filters group (the API takes one stage, one record state). */
 function Choices<T extends string>({
   name,
   value,
@@ -103,6 +160,7 @@ const select = '!h-9 !min-h-0 !py-1.5 !text-xs';
 const MORE_KEYS = [
   'clientStatus',
   'serviceId',
+  'serviceIds',
   'records',
   'deadlineFrom',
   'deadlineTo',
@@ -123,6 +181,7 @@ const pickMore = (f: ClientFilters): More =>
 const NO_MORE: More = {
   clientStatus: '',
   serviceId: '',
+  serviceIds: '',
   records: 'active',
   deadlineFrom: '',
   deadlineTo: '',
@@ -228,14 +287,10 @@ export function ClientsFilterRow({
           />
         </FilterGroup>
         <FilterGroup title="Service Type">
-          <Choices
-            name="more-service"
-            value={draft.serviceId}
-            options={[
-              { value: '', label: 'Any service' },
-              ...services.map((s) => ({ value: s.id, label: s.name })),
-            ]}
-            onChange={(serviceId) => set({ serviceId })}
+          <ServiceChoices
+            services={services}
+            picked={pickedServices(draft)}
+            onChange={(ids) => set(servicesPatch(ids))}
           />
         </FilterGroup>
       </div>
@@ -365,7 +420,13 @@ export function ClientsFilterRow({
 
   // The chips of what More Filters has set, each removed on its own.
   const tagName = tags.data?.items.find((t) => t.id === filters.tagId)?.name ?? 'A tag';
+  const serviceNames = pickedServices({ serviceId: '', serviceIds: filters.serviceIds })
+    .map((id) => services.find((s) => s.id === id)?.name ?? 'A service')
+    .join(', ');
   const chips: { label: string; clear: Partial<ClientFilters> }[] = [
+    ...(filters.serviceIds
+      ? [{ label: `Services: ${serviceNames}`, clear: { serviceIds: '' } }]
+      : []),
     ...(filters.addedFrom
       ? [{ label: `Added since ${day(filters.addedFrom)}`, clear: { addedFrom: '' } }]
       : []),
@@ -452,10 +513,17 @@ export function ClientsFilterRow({
             label="Service"
             hideLabel
             className={select}
-            value={filters.serviceId}
-            onChange={(event) => onChange({ serviceId: event.target.value })}
+            value={filters.serviceIds ? MANY : filters.serviceId}
+            // R07: one service here; More Filters' several show as their count.
+            onChange={(event) =>
+              event.target.value !== MANY &&
+              onChange({ serviceId: event.target.value, serviceIds: '' })
+            }
             options={[
               { value: '', label: 'All Services' },
+              ...(filters.serviceIds
+                ? [{ value: MANY, label: `${pickedServices(filters).length} services` }]
+                : []),
               ...services.map((s) => ({ value: s.id, label: s.name })),
             ]}
           />

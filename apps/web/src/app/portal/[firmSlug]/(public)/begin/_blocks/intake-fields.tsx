@@ -7,7 +7,7 @@ import {
   US_STATES,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Radio, Select } from '@firmivra/ui';
-import { CircleCheck, Info, type LucideIcon } from 'lucide-react';
+import { ChevronDown, CircleCheck, ExternalLink, Info, type LucideIcon } from 'lucide-react';
 import { useId } from 'react';
 import { compactInput, MaskedInput } from './form-blocks';
 import type { FieldLook } from './intake-rows';
@@ -104,10 +104,14 @@ function OptionList({
 }) {
   const id = useId();
   const chosen = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [];
-  const toggle = (code: string, on: boolean) =>
-    onChange(
-      multiple ? (on ? [...chosen, code] : chosen.filter((c) => c !== code)) : on ? code : '',
-    );
+  const alone = (code: string) => options.some((o) => o.value === code && o.exclusive);
+  const toggle = (code: string, on: boolean) => {
+    if (!multiple) return onChange(on ? code : '');
+    if (!on) return onChange(chosen.filter((c) => c !== code));
+    // Intake guide A (#74): "No payments yet" clears the other ticks, and another tick clears it.
+    onChange(alone(code) ? [code] : [...chosen.filter((c) => !alone(c)), code]);
+  };
+  const all = options.filter((o) => !o.exclusive).map((o) => o.value);
   const many = options.length > 6;
   const [main, bracket] = splitBracket(label);
   const choice = `gap-2! text-sm! ${row ? 'sm:min-h-5' : 'sm:min-h-6'}`;
@@ -142,8 +146,8 @@ function OptionList({
           name={`${name}-all`}
           label={selectAll}
           className="mb-1 gap-2! rounded-control bg-folder-surface px-2 text-sm! font-semibold sm:min-h-7"
-          checked={chosen.length === options.length}
-          onChange={(event) => onChange(event.target.checked ? options.map((o) => o.value) : [])}
+          checked={all.every((c) => chosen.includes(c))}
+          onChange={(event) => onChange(event.target.checked ? all : [])}
         />
       )}
       {/* Package cards; options with help text read as a bold title and its help beneath. */}
@@ -597,6 +601,9 @@ export function InfoNote({
   text,
   list = false,
   card = false,
+  collapsed = false,
+  points = [],
+  links = [],
 }: {
   label: string;
   text: string;
@@ -604,7 +611,58 @@ export function InfoNote({
   list?: boolean | undefined;
   /** A box: the icon and the bold title on one line, the text under it. */
   card?: boolean | undefined;
+  /** Intake guide A AT-05.1: closed until opened, the label as its button (keyboard: Enter). */
+  collapsed?: boolean | undefined;
+  points?: readonly string[] | undefined;
+  /** Filled in already; a link still waiting for its tax year is left out. */
+  links?: readonly { label: string; href: string }[] | undefined;
 }) {
+  if (collapsed) {
+    const ready = links.filter((l) => !l.href.includes('{'));
+    return (
+      <details
+        className="group rounded-control border border-border bg-folder-surface text-sm"
+        data-testid="info-disclosure"
+      >
+        <summary className="flex cursor-pointer items-center gap-2 rounded-control p-2 font-semibold text-heading focus-visible:outline-2 focus-visible:outline-action">
+          <Info aria-hidden="true" className="size-5 shrink-0 text-accent" />
+          {label}
+          <ChevronDown
+            aria-hidden="true"
+            className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180"
+          />
+        </summary>
+        <div className="space-y-2 px-3 pb-3">
+          <p>{text}</p>
+          {points.length > 0 && (
+            <ul className="list-disc space-y-1 pl-5">
+              {points.map((point) => (
+                <li key={point}>{point}</li>
+              ))}
+            </ul>
+          )}
+          {ready.length > 0 && (
+            <ul className="space-y-1">
+              {ready.map((link) => (
+                <li key={link.href}>
+                  <a
+                    href={link.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-action underline underline-offset-2"
+                  >
+                    {link.label}
+                    <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
+                    <span className="sr-only">(opens in a new tab)</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </details>
+    );
+  }
   if (card) {
     return (
       <div className="rounded-control bg-folder-surface p-3 text-sm">

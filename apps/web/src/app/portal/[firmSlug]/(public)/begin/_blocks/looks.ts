@@ -18,7 +18,6 @@ import {
   Percent,
   Shield,
   Sprout,
-  SquareCheckBig,
   Target,
   Upload,
   Utensils,
@@ -55,7 +54,7 @@ const ANNUAL_TAX: FormLook = {
   panels: {
     personal: {
       icon: User,
-      rows: ['dateOfBirth phone'],
+      rows: ['taxYear:5', 'dateOfBirth phone', 'occupation employer'],
       labels: { name: 'Full Legal Name' },
       boxed: { returnTypes: BriefcaseBusiness },
     },
@@ -76,10 +75,19 @@ const ANNUAL_TAX: FormLook = {
       yesNoList: true,
       groups: {
         dependents: {
+          // Intake guide A AT-03 to AT-06: the months, then their three follow-ups (each shown
+          // only for some answers), who else could claim, the two tick boxes on one line, and the
+          // Child Tax Credit question last.
           rows: [
             'name:8 dateOfBirth:4',
             'relationship:7 ssn:5',
-            'livesWithYou+fullTimeStudent+disabled+childTaxCredit',
+            'monthsLivedWithYou',
+            'livedMoreThanHalf',
+            'temporaryAbsence',
+            'specialSituation',
+            'otherCanClaim',
+            'fullTimeStudent+disabled',
+            'childTaxCreditAnswer',
           ],
         },
       },
@@ -128,6 +136,36 @@ const QUARTERLY_TAX: FormLook = {
     banded: true,
     aside: true,
     icons: { business: Building2, taxesIncome: ChartNoAxesColumnIncreasing, expenses: FileText },
+    // Intake guide A QT-03.1: the year, quarters, agencies and service first, open; then the steps.
+    rows: [
+      { title: 'Filing Summary', sections: ['quarterly'], icon: CalendarDays, open: true },
+      {
+        title: 'Business Information',
+        sections: ['business', 'ownership', 'industry', 'years', 'records', 'additional'],
+        icon: Building2,
+      },
+      {
+        title: 'Taxes and Income',
+        sections: [
+          'filingPeriod',
+          'federalPayments',
+          'grossReceipts',
+          'statePayments',
+          'localPayments',
+          'payrollWages',
+          'payrollTaxes',
+          'priorYear',
+          'additionalTax',
+          'incomeDocuments',
+        ],
+        icon: ChartNoAxesColumnIncreasing,
+      },
+      {
+        title: 'Business Expenses',
+        sections: ['expenses', 'expenseDocuments', 'expenseNotes'],
+        icon: FileText,
+      },
+    ],
   },
   stacks: [
     {
@@ -139,7 +177,14 @@ const QUARTERLY_TAX: FormLook = {
     {
       columns: [
         ['filingPeriod', 'grossReceipts', 'priorYear'],
-        ['federalPayments', 'statePayments', 'payrollWages', 'payrollTaxes', 'additionalTax'],
+        [
+          'federalPayments',
+          'statePayments',
+          'localPayments',
+          'payrollWages',
+          'payrollTaxes',
+          'additionalTax',
+        ],
       ],
     },
   ],
@@ -153,8 +198,26 @@ const QUARTERLY_TAX: FormLook = {
     records: { icon: Settings },
     additional: { icon: MessageSquareMore },
     // Step 2, Taxes & Income.
-    filingPeriod: { icon: CalendarDays, rows: ['taxYearStart taxYearEnd'] },
-    federalPayments: { icon: Flag },
+    filingPeriod: { icon: CalendarDays },
+    federalPayments: {
+      icon: Flag,
+      rows: [
+        'q1FederalAmount q1FederalDate',
+        'q2FederalAmount q2FederalDate',
+        'q3FederalAmount q3FederalDate',
+        'q4FederalAmount q4FederalDate',
+      ],
+    },
+    // #74 review (Dec 17): each quarter's amount and date side by side, as Federal.
+    localPayments: {
+      icon: MapPin,
+      rows: [
+        'q1LocalAmount q1LocalDate',
+        'q2LocalAmount q2LocalDate',
+        'q3LocalAmount q3LocalDate',
+        'q4LocalAmount q4LocalDate',
+      ],
+    },
     grossReceipts: { icon: ChartNoAxesColumnIncreasing },
     statePayments: {
       icon: MapPin,
@@ -237,7 +300,7 @@ const BOOKKEEPING: FormLook = {
   stepperHints: {
     business: 'Tell us about you and your business.',
     background: 'Help us understand your operations.',
-    documents: 'Upload your required documents.',
+    documents: 'Upload your documents now or later.',
     review: 'Review your information and sign.',
   },
   panels: {
@@ -308,6 +371,7 @@ const BOOKKEEPING: FormLook = {
     },
     basis: { icon: Calculator, iconFirst: true, numberInTitle: true, iconTone: 'heading' },
     // Step 3, Document Upload: headings on the page, upload cards two to a row.
+    timing: { icon: CalendarDays, iconCircle: true, wide: true, noNumber: true },
     required: {
       plain: true,
       wide: true,
@@ -324,12 +388,7 @@ const BOOKKEEPING: FormLook = {
     },
     comments: { plain: true, wide: true, quiet: ['onboardingComments'] },
     // Step 4, Review & Sign Agreement.
-    confirm: {
-      title: '3. Review & Confirm',
-      noNumber: true,
-      badge: SquareCheckBig,
-      badgeDark: true,
-    },
+    confirm: { wide: true, noNumber: true },
   },
   stacks: [
     { columns: [['history'], ['accounts'], ['receivables']], stretch: true },
@@ -337,7 +396,8 @@ const BOOKKEEPING: FormLook = {
     { columns: [['inventory'], ['financing', 'openingBalances'], ['owner', 'basis']] },
   ],
   banners: ['background', 'documents', 'review'],
-  agreementTitle: '4. Review & Sign Our Agreement',
+  agreementTitle: '3. Review & Sign Our Agreement',
+  confirmSections: ['confirm'],
   review: {
     collapsed: true,
     agreementRight: true,
@@ -348,7 +408,7 @@ const BOOKKEEPING: FormLook = {
         'Please review the information you provided. If you need to make changes, click “Edit” in any section.',
       files: 'Review Your Uploaded Documents',
       filesNote:
-        'Please confirm that all required documents have been uploaded. You can view or replace any document if needed.',
+        'Please check the documents you have uploaded. You can view or replace any document if needed.',
     },
     icons: { business: User, background: Landmark },
     notes: {
@@ -400,6 +460,21 @@ const PAYROLL: FormLook = {
     employees: { icon: Users, iconCircle: true },
     schedule: { icon: CalendarDays, iconCircle: true },
     setup: { icon: Settings, iconCircle: true },
+    workLocations: {
+      icon: MapPin,
+      iconCircle: true,
+      wide: true,
+      optionColumns: { multiStateEmployees: 3 },
+      groups: {
+        workLocations: { rows: ['workTypes localities'], optionColumns: { workTypes: 1 } },
+      },
+    },
+    approval: {
+      icon: User,
+      iconCircle: true,
+      wide: true,
+      rows: ['approverName approverTitle', 'approverEmail approverPhone'],
+    },
     paymentTax: { icon: CircleDollarSign, iconCircle: true, optionColumns: { payrollTaxes: 1 } },
     payDeductions: {
       icon: ClipboardList,
@@ -434,6 +509,8 @@ const PAYROLL: FormLook = {
         sections: ['business', 'businessType', 'ownership', 'needs', 'additional'],
       },
       { title: 'Payroll Details', sections: ['employees', 'schedule', 'setup', 'documents'] },
+      { title: 'Employee Work Locations', sections: ['workLocations'] },
+      { title: 'Payroll Approval', sections: ['approval'] },
       { title: 'Payment & Tax Information', sections: ['paymentTax'] },
       { title: 'Employee Pay & Deductions', sections: ['payDeductions'] },
       { title: 'Additional Payroll Information', sections: ['additionalPayroll'] },
@@ -443,14 +520,8 @@ const PAYROLL: FormLook = {
 
 /** Tax Planning: `Tax Planning intake 1.png` to `Tax planning intake 4.png`. */
 const TAX_PLANNING: FormLook = {
+  viewFullAgreement: true,
   unnumbered: true,
-  stepperBox: true,
-  hero: {
-    profile: 'Smart Tax Strategies for a Brighter Tomorrow.',
-    finances: 'Smart Strategies. Brighter Outcomes.',
-    goals: 'Let\u2019s Build a Smarter Tax Strategy.',
-    review: 'Review. Sign. Submit.',
-  },
   panels: {
     // Step 1, Client, Business & Tax Profile.
     contact: {
@@ -513,6 +584,22 @@ const TAX_PLANNING: FormLook = {
         'retirementIncome',
         'otherIncome',
       ],
+    },
+    stateDetails: {
+      icon: MapPin,
+      iconCircle: true,
+      wide: true,
+      numberInTitle: true,
+      groups: {
+        stateDetails: {
+          rows: [
+            'connections',
+            'residencePeriod residenceFrom residenceUntil',
+            'workPeriod workFrom workUntil',
+          ],
+          optionColumns: { connections: 3, residencePeriod: 1, workPeriod: 1 },
+        },
+      },
     },
     businessFinances: {
       icon: BriefcaseBusiness,
@@ -647,14 +734,6 @@ const TAX_PLANNING: FormLook = {
 /** Business Development: `Development intake 1.png` to `Development Intake 4.png`. */
 const BUSINESS_DEVELOPMENT: FormLook = {
   unnumbered: true,
-  stepperBox: true,
-  heroTail: true,
-  hero: {
-    services: 'Let\u2019s turn your vision into a real business.',
-    details: 'Let\u2019s Build Your Vision Together!',
-    more: 'Let\u2019s Build Your Vision Together!',
-    review: 'Almost Done!',
-  },
   panels: {
     // Step 1, Your Information & Services: headings on the page, the services as cards.
     contact: {
@@ -662,6 +741,11 @@ const BUSINESS_DEVELOPMENT: FormLook = {
       wide: true,
       rows: ['fullName phone email', 'businessName businessAddress'],
       addressLabels: true,
+    },
+    requester: {
+      title: 'Authorized Requester',
+      wide: true,
+      rows: ['authorizedName authorizedTitle', 'authorizedEmail authorizedPhone'],
     },
     services: {
       title: 'Business Development Services',
@@ -701,10 +785,11 @@ const BUSINESS_DEVELOPMENT: FormLook = {
       wide: true,
       numberInTitle: true,
       columns: [
-        { span: 6, rows: ['accountingYear', 'fiscalStartMonth'] },
-        { span: 6, rows: ['usesSoftware', 'hasBookkeeper'] },
+        { span: 4, rows: ['businessTaxYear', 'fiscalYearEndMonth'] },
+        { span: 4, rows: ['accountingMethod', 'accountingMethodOther'] },
+        { span: 4, rows: ['usesSoftware', 'hasBookkeeper'] },
       ],
-      optionColumns: { accountingYear: 1 },
+      optionColumns: { businessTaxYear: 1, accountingMethod: 1 },
     },
     about: {
       icon: BriefcaseBusiness,
@@ -718,7 +803,15 @@ const BUSINESS_DEVELOPMENT: FormLook = {
       iconCircle: true,
       wide: true,
       numberInTitle: true,
-      rows: ['primaryState registeredAgentStates'],
+      columns: [
+        { span: 4, rows: ['primaryState'] },
+        {
+          span: 4,
+          rows: ['formationPlace', 'formationState', 'formationElsewhere', 'plannedFormationState'],
+        },
+        { span: 4, rows: ['registeredAgentStates'] },
+      ],
+      optionColumns: { formationPlace: 1 },
     },
     branding: {
       icon: Palette,
@@ -768,18 +861,21 @@ const BUSINESS_DEVELOPMENT: FormLook = {
     reviewNote: { hidden: true },
   },
   review: {
-    byStep: true,
-    twoColumns: true,
+    // Intake guide B BD-01.2: in the form's order, with no numbers of their own: the page's
+    // panels are numbered (1 the answers, 2 the documents, 3 the agreement).
+    // BD-02.3: each title is the form's own, as the firm's saved record shows it.
+    formOrder: true,
     rows: [
-      { title: '1. Personal & Business Information', sections: ['contact'], icon: User },
-      { title: '2. Selected Services', sections: ['services'], icon: ClipboardList },
+      { title: 'Personal & Business Information', sections: ['contact'], icon: User },
+      { title: 'Authorized Requester', sections: ['requester'], icon: User },
+      { title: 'Business Development Services', sections: ['services'], icon: ClipboardList },
       {
-        title: '3. Business Details',
+        title: 'Business Details',
         sections: ['overview', 'accounting', 'about', 'location', 'branding', 'additional'],
         icon: Building2,
       },
       {
-        title: '4. Additional Information',
+        title: 'Additional Information',
         sections: ['goals', 'stage', 'questions', 'documents'],
         icon: ClipboardList,
       },
@@ -796,4 +892,48 @@ const LOOKS: Partial<Record<IntakeFormKey, FormLook>> = {
   PAYROLL,
 };
 
-export const formLook = (form: IntakeFormKey): FormLook => LOOKS[form] ?? NO_LOOK;
+/** The Payroll form's review panels' titles, which every form's final page now uses. */
+const PAYROLL_REVIEW_TITLES = PAYROLL.review!.titles!;
+
+/**
+ * Intake Forms Review 3 SH-03 and SH-04: every form takes the Payroll form's header and its
+ * review and sign page, in its own words. The header: the form's name ("· ANNUAL TAX ·" over
+ * "Intake Form"), "Step X of Y: {step}", the stepper with each step's line under it and the
+ * current step lit, then the step's navy banner. The last page: the answers as rows that open
+ * (Edit on each), the uploaded files, then the service agreement, its acknowledgments and the
+ * signature on the right. A form's own panels, rows and notes stay as they are.
+ */
+export function payrollFrame(look: FormLook): FormLook {
+  if (look === NO_LOOK) return look;
+  const review = look.review ?? {};
+  // The Payroll header replaces a hero header (Tax Planning's title set left).
+  const own: FormLook = { ...look };
+  delete own.hero;
+  delete own.heroTail;
+  return {
+    ...own,
+    eyebrow: true,
+    stepLine: true,
+    allBanners: true,
+    stepperHintsFromSubtitles: true,
+    reviewHeading: false,
+    titleBreak: false,
+    stepperBox: false,
+    agreementTitle: look.agreementTitle ?? PAYROLL.agreementTitle,
+    review: {
+      ...(review.rows ? { rows: review.rows } : {}),
+      ...(review.formOrder ? { formOrder: true } : {}),
+      ...(review.notes ? { notes: review.notes } : {}),
+      ...(review.icons ? { icons: review.icons } : {}),
+      ...(review.skipSteps ? { skipSteps: review.skipSteps } : {}),
+      collapsed: true,
+      agreementRight: true,
+      titles: { ...PAYROLL_REVIEW_TITLES, ...review.titles },
+    },
+  };
+}
+
+export const formLook = (form: IntakeFormKey): FormLook => {
+  const look = LOOKS[form];
+  return look ? payrollFrame(look) : NO_LOOK;
+};

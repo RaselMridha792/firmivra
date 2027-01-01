@@ -15,18 +15,23 @@ import type { z } from 'zod';
 import {
   AddPayrollClientRequest,
   AddPayrollReportRequest,
+  AnswerPayrollConfirmationRequest,
   CompletePayrollRunRequest,
+  CreatePayrollLocationRequest,
   CreatePayrollRunRequest,
   CreatePayrollWorkerRequest,
   LogPayrollActivityRequest,
   type PayrollActivity,
   type PayrollActivityList,
   PayrollAssignRequest,
+  type PayrollAutoSync,
+  PayrollAutoSyncRequest,
   type PayrollChangeList,
   PayrollClientId,
   type PayrollClientPage,
   PayrollClientsQuery,
   type PayrollClientWorkspace,
+  PayrollConnectionId,
   type PayrollFilingList,
   PayrollFilingsQuery,
   PayrollFrequencyRequest,
@@ -37,6 +42,9 @@ import {
   type PayrollLineList,
   PayrollLinesQuery,
   PayrollListQuery,
+  type PayrollLocation,
+  PayrollLocationId,
+  type PayrollLocationList,
   type PayrollOverview,
   PayrollOverviewQuery,
   PayrollPlanRequest,
@@ -44,8 +52,10 @@ import {
   PayrollRemoveServiceRequest,
   type PayrollReport,
   type PayrollReportList,
+  type PayrollReportPublished,
   PayrollReportsQuery,
   type PayrollRun,
+  type PayrollRunConfirmation,
   PayrollRunId,
   type PayrollRunPage,
   PayrollRunsQuery,
@@ -59,12 +69,17 @@ import {
   type PayrollYearEnd,
   PayrollYearEndQuery,
   ReopenPayrollRunRequest,
+  MatchPayrollWorkerRequest,
+  PayrollComparisonQuery,
+  type PayrollProviderComparison,
+  type PayrollSyncResult,
   ResolvePayrollIssueRequest,
   SavePayrollLinesRequest,
   SavePayrollSettingsRequest,
   SavePayrollYearEndRequest,
   SubmitPayrollRunRequest,
   UpdatePayrollClientRequest,
+  UpdatePayrollLocationRequest,
   UpdatePayrollRunRequest,
   UpdatePayrollWorkerRequest,
 } from '@firmivra/types';
@@ -80,6 +95,9 @@ import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { actorOf } from '../workspaces/common.js';
 import { PayrollClientsService } from './payroll-clients.service.js';
+import { PayrollConfirmationsService } from './payroll-confirmations.service.js';
+import { PayrollLocationsService } from './payroll-locations.service.js';
+import { PayrollProviderService } from './payroll-provider.service.js';
 import { PayrollRecordsService } from './payroll-records.service.js';
 import { PayrollRunsService } from './payroll-runs.service.js';
 import { PayrollWorkersService } from './payroll-workers.service.js';
@@ -89,6 +107,9 @@ const clientId = pipe(PayrollClientId);
 const runId = pipe(PayrollRunId);
 const workerId = pipe(PayrollWorkerId);
 const issueId = pipe(PayrollIssueId);
+const reportId = pipe(PayrollClientId);
+const locationId = pipe(PayrollLocationId);
+const connectionId = pipe(PayrollConnectionId);
 
 const csv = (text: string) =>
   new StreamableFile(Buffer.from(text, 'utf8'), { type: 'text/csv; charset=utf-8' });
@@ -109,6 +130,9 @@ export class PayrollController {
     private readonly workers: PayrollWorkersService,
     private readonly runs: PayrollRunsService,
     private readonly records: PayrollRecordsService,
+    private readonly confirmations: PayrollConfirmationsService,
+    private readonly locations: PayrollLocationsService,
+    private readonly provider: PayrollProviderService,
   ) {}
 
   // ---------- Overview, settings ----------
@@ -305,6 +329,38 @@ export class PayrollController {
     return this.clients.sync(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /** F01/B03: what the last payroll sync brought and what it could not place. */
+  @Get('clients/:id/sync-result')
+  syncResult(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+  ): Promise<PayrollSyncResult> {
+    return this.provider.syncResult(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** F09/B02/B03: Firmivra's runs beside the provider's own, read now. */
+  @Get('clients/:id/provider-comparison')
+  compareWithProvider(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Query(pipe(PayrollComparisonQuery)) q: z.output<typeof PayrollComparisonQuery>,
+  ): Promise<PayrollProviderComparison> {
+    return this.provider.compare(tenant.businessId, actorOf(auth, tenant), id, q);
+  }
+
+  /** Flow-N7: "Auto-sync Completed Payrolls" for one payroll provider connection. */
+  @Patch('connections/:connectionId/auto-sync')
+  @Roles(...FIRM_MANAGERS)
+  setAutoSync(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('connectionId', connectionId) id: string,
+    @Body(pipe(PayrollAutoSyncRequest)) body: z.output<typeof PayrollAutoSyncRequest>,
+  ): Promise<PayrollAutoSync> {
+    return this.clients.setAutoSync(tenant.businessId, id, body);
+  }
+
   // ---------- Activities ----------
 
   @Get('clients/:id/activities')
@@ -358,6 +414,65 @@ export class PayrollController {
     @Body(pipe(UpdatePayrollWorkerRequest)) body: z.output<typeof UpdatePayrollWorkerRequest>,
   ): Promise<PayrollWorker> {
     return this.workers.update(tenant.businessId, actorOf(auth, tenant), id, worker, body);
+  }
+
+  /** F01/B03: this worker is the provider's one the last sync could not place. */
+  @Post('clients/:id/workers/:workerId/match')
+  @HttpCode(200)
+  matchWorker(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Param('workerId', workerId) worker: string,
+    @Body(pipe(MatchPayrollWorkerRequest)) body: z.output<typeof MatchPayrollWorkerRequest>,
+  ): Promise<PayrollWorker> {
+    return this.provider.matchWorker(tenant.businessId, actorOf(auth, tenant), id, worker, body);
+  }
+
+  // ---------- Locations (Flow-N4) ----------
+
+  @Get('clients/:id/locations')
+  listLocations(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+  ): Promise<PayrollLocationList> {
+    return this.locations.list(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  @Post('clients/:id/locations')
+  @Roles(...FIRM_MANAGERS)
+  addLocation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Body(pipe(CreatePayrollLocationRequest)) body: z.output<typeof CreatePayrollLocationRequest>,
+  ): Promise<PayrollLocation> {
+    return this.locations.add(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  @Patch('clients/:id/locations/:locationId')
+  @Roles(...FIRM_MANAGERS)
+  updateLocation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Param('locationId', locationId) location: string,
+    @Body(pipe(UpdatePayrollLocationRequest)) body: z.output<typeof UpdatePayrollLocationRequest>,
+  ): Promise<PayrollLocation> {
+    return this.locations.update(tenant.businessId, actorOf(auth, tenant), id, location, body);
+  }
+
+  @Post('clients/:id/locations/:locationId/archive')
+  @HttpCode(200)
+  @Roles(...FIRM_MANAGERS)
+  archiveLocation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Param('locationId', locationId) location: string,
+  ): Promise<PayrollLocation> {
+    return this.locations.archive(tenant.businessId, actorOf(auth, tenant), id, location);
   }
 
   // ---------- Runs ----------
@@ -541,6 +656,53 @@ export class PayrollController {
     return this.runs.reopen(tenant.businessId, actorOf(auth, tenant), id, body);
   }
 
+  /** Flow-N3: the client's confirmation of the run's pay period (null before the firm asks). */
+  @Get('runs/:id/confirmation')
+  async confirmation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.get(tenant.businessId, actorOf(auth, tenant), id),
+      mode: await this.confirmations.mode(tenant.businessId),
+    };
+  }
+
+  /** Flow-N4 with N3, Employer mode: an authorized internal contact answers on the run. */
+  @Post('runs/:id/confirmation/answer')
+  @HttpCode(200)
+  async answerConfirmationInternally(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+    @Body(pipe(AnswerPayrollConfirmationRequest))
+    body: z.output<typeof AnswerPayrollConfirmationRequest>,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.answerInternally(
+        tenant.businessId,
+        actorOf(auth, tenant),
+        id,
+        body,
+      ),
+      mode: 'EMPLOYER',
+    };
+  }
+
+  /** Ask the client to confirm the pay period in the portal: Awaiting until a login answers. */
+  @Post('runs/:id/confirmation')
+  @HttpCode(200)
+  async requestConfirmation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.request(tenant.businessId, actorOf(auth, tenant), id),
+    };
+  }
+
   // ---------- Filings, reports, year-end ----------
 
   @Get('clients/:id/filings')
@@ -571,6 +733,43 @@ export class PayrollController {
     @Body(pipe(AddPayrollReportRequest)) body: z.output<typeof AddPayrollReportRequest>,
   ): Promise<PayrollReport> {
     return this.records.addReport(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /**
+   * Payroll Review 3 Flow-N8, Generate Payroll Report: a DRAFT report of a completed,
+   * provider-confirmed run (409 RUN_NOT_CONFIRMED otherwise), as Add Report's reach.
+   */
+  @Post('runs/:id/report')
+  generateReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollReport> {
+    return this.records.generateReport(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Flow-N8, Publish Report to Client: the portal and one secure-link email, once. */
+  @Post('reports/:id/publish')
+  @HttpCode(200)
+  publishReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+  ): Promise<PayrollReportPublished> {
+    return this.records.publishReport(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Flow-N8: the report's run lines and totals as a CSV (needs the grid's EXPORT). Audited. */
+  @Get('reports/:id/export')
+  @Access('PAYROLL', 'EXPORT')
+  @Header('Cache-Control', 'no-store')
+  @Header('Content-Disposition', 'attachment; filename="payroll-report.csv"')
+  async exportReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+  ): Promise<StreamableFile> {
+    return csv(await this.records.exportReport(tenant.businessId, actorOf(auth, tenant), id));
   }
 
   @Get('clients/:id/year-end')

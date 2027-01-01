@@ -9,10 +9,11 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-import { createPrismaClient, runInScope } from '@firmivra/db';
+import { createPrismaClient, runInScope, type Prisma } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
+  MyDocumentList,
   PayrollActivity,
   PayrollActivityList,
   PayrollChangeList,
@@ -22,9 +23,13 @@ import {
   PayrollIssue,
   PayrollIssueList,
   PayrollLineList,
+  PayrollLocation,
+  PayrollLocationList,
   PayrollOverview,
+  payrollConnectionLabel,
   PayrollReport,
   PayrollReportList,
+  PayrollReportPublished,
   PayrollRun,
   PayrollRunPage,
   PayrollSettings,
@@ -36,6 +41,31 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import {
+  INTEGRATION_ADAPTERS,
+  type ProviderAdapter,
+} from '../../src/integrations/provider-adapter.js';
+import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
+
+/** Flow-N8: generated report files, kept in memory instead of the documents bucket. */
+class MemoryFiles implements ReportFiles {
+  readonly objects = new Map<string, Buffer>();
+  put(key: string, bytes: Uint8Array) {
+    this.objects.set(key, Buffer.from(bytes));
+    return Promise.resolve();
+  }
+  presignDownload(input: { key: string; fileName: string }) {
+    return Promise.resolve(`memory:${input.key}?name=${encodeURIComponent(input.fileName)}`);
+  }
+  remove(key: string) {
+    this.objects.delete(key);
+    return Promise.resolve();
+  }
+}
+const files = new MemoryFiles();
+/** Flow-N8: every email NotifyService was asked to send. */
+const mail: NotifyMessage[] = [];
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -47,6 +77,8 @@ const people = {
   staff2A: person('staff2-a'),
   clientA: person('client-a'),
   ownerB: person('owner-b'),
+  // Flow-N8: the portal login of the client a payroll report is published to.
+  portalN8: person('portal-n8'),
 };
 type Who = { email: string };
 const ids = { firmA: '', firmB: '', serviceA: '', serviceB: '' };
@@ -61,6 +93,7 @@ const clients = {
   runs: '',
   records: '',
   removal: '',
+  n8: '',
 };
 
 let app: INestApplication;
@@ -130,6 +163,29 @@ const auditActions = (entityId: string, firm = ids.firmA) =>
       (r) => r.action,
     ),
   );
+/**
+ * Flow-N7: a fake Gusto adapter (no real payroll adapter exists yet). Its sync waits on `gate` when
+ * the test holds it open, so a second request meets the first one still running.
+ */
+const gustoSync = { gate: null as Promise<void> | null, entities: [] as string[] };
+const gusto: ProviderAdapter = {
+  provider: 'gusto',
+  test: () => Promise.resolve([{ key: 'AUTHENTICATION', ok: true }]),
+  sync: async ({ entity }) => {
+    gustoSync.entities.push(entity);
+    if (gustoSync.gate) await gustoSync.gate;
+    return { records: 3, failed: 0 };
+  },
+};
+const waitFor = async (fn: () => Promise<boolean>, ms = 8_000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await fn()) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error('timed out');
+};
+
 const auditActionsLike = (action: string) =>
   asOwner(ids.firmA, (tx) => tx.auditLog.count({ where: { businessId: ids.firmA, action } }));
 
@@ -202,7 +258,7 @@ beforeAll(async () => {
         data: {
           id: p.id,
           cognitoSub: p.id,
-          pool: key === 'clientA' ? 'CLIENT' : 'STAFF',
+          pool: key === 'clientA' || key === 'portalN8' ? 'CLIENT' : 'STAFF',
           email: p.email,
           name: `Fake R39 ${key}`,
         },
@@ -267,6 +323,17 @@ beforeAll(async () => {
     for (const key of ['workers', 'runs', 'records', 'removal'] as const) {
       clients[key] = await mk(`Fake ${key} client`, { assignedUserId: people.staffA.id });
     }
+    // Flow-N8: a client with an active portal login (the PRIMARY one).
+    clients.n8 = await mk('Fake N8 Bakery', { assignedUserId: people.staffA.id });
+    await tx.clientAccount.create({
+      data: {
+        businessId: ids.firmA,
+        userId: people.portalN8.id,
+        email: people.portalN8.email,
+        clientId: clients.n8,
+        status: 'ACTIVE',
+      },
+    });
   });
   await runInScope(owner, { kind: 'business', businessId: ids.firmB }, async (tx) => {
     clients.foreign = (
@@ -286,7 +353,19 @@ beforeAll(async () => {
   });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.forRoot(env)],
-  }).compile();
+  })
+    .overrideProvider(INTEGRATION_ADAPTERS)
+    .useValue([gusto])
+    .overrideProvider(REPORT_FILES)
+    .useValue(files)
+    .overrideProvider(NOTIFY_SERVICE)
+    .useValue({
+      send: (message: NotifyMessage) => {
+        mail.push(message);
+        return Promise.resolve({ providerMessageId: `0100019aabcdef${mail.length}-fake` });
+      },
+    })
+    .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
   await nest.listen(0, '127.0.0.1');
@@ -384,7 +463,7 @@ describe('adding payroll clients', () => {
       status: 'NOT_STARTED',
       frequency: 'BIWEEKLY',
       industry: 'Restaurant',
-      provider: { key: 'gusto', label: 'Gusto', connected: false },
+      provider: { key: 'gusto', label: 'Gusto', connected: false, syncable: false },
       syncStatus: 'NOT_CONNECTED',
       employeeCount: null,
       nextPayrollOn: null,
@@ -562,7 +641,7 @@ describe('the list, the overview and the exports with data', () => {
       frequency: 'WEEKLY',
       employeeCount: 25,
       nextPayrollSource: 'schedule',
-      provider: { key: 'adp', label: 'ADP', connected: false },
+      provider: { key: 'adp', label: 'ADP', connected: false, syncable: false },
       syncStatus: 'NOT_CONNECTED',
     });
 
@@ -628,12 +707,13 @@ describe('the list, the overview and the exports with data', () => {
         .sort(),
     ).toEqual(['adp', 'gusto', 'paychex']);
     // Review 2 (F01): chosen for a client is not authorized; none has an Integrations connection.
-    expect(o.providers.filter((p) => p.key).every((p) => !p.connected)).toBe(true);
+    expect(o.providers.filter((p) => p.key).every((p) => !p.connected && !p.syncable)).toBe(true);
     // A client with no provider is listed as not connected, with no label of a provider.
     expect(o.providers.find((p) => p.key === null)).toMatchObject({
       label: 'Not connected',
       clientCount: 1,
       connected: false,
+      syncable: false,
     });
     expect(o.upcomingRuns).toEqual([
       {
@@ -653,6 +733,164 @@ describe('the list, the overview and the exports with data', () => {
       400,
       'VALIDATION_FAILED',
     );
+  });
+
+  it('Flow-N1: Needs Attention says the next step, who owns it, the firm-set cutoff and the pay date, soonest cutoff first', async () => {
+    const page = async (q: string, who: Who = people.ownerA) =>
+      exact(PayrollClientPage, await call('get', `/clients?${q}`, who));
+    const attentionIds = async (q = '', who: Who = people.ownerA) =>
+      (await page(`tab=NEEDS_ATTENTION${q}`, who)).items.map((i) => i.id);
+    const rowOf = async (id: string) =>
+      (await page('pageSize=100')).items.find((i) => i.id === id)!;
+    const settings = exact(PayrollSettings, await call('get', '/settings', people.ownerA));
+    const restore = {
+      defaultAssigneeId: settings.defaultAssignee?.userId ?? null,
+      reminderDaysBefore: settings.reminderDaysBefore,
+      staleAfterHours: settings.staleAfterHours,
+    };
+    expect(settings.submitDaysBefore).toBe(2);
+    const turnerBefore = await asOwner(ids.firmA, (tx) =>
+      tx.payrollClient.findUniqueOrThrow({
+        where: { id: pcs.turner },
+        select: { assignedUserId: true },
+      }),
+    );
+    let tempRun = '';
+    try {
+      // Past Due Davis only, so far: its cutoff is the pay date less the default 2 days.
+      const first = await page('tab=NEEDS_ATTENTION');
+      expect(first.items.map((i) => i.id)).toEqual([pcs.davis]);
+      expect(first.tabCounts.NEEDS_ATTENTION).toBe(1);
+      expect(first.items[0]).toMatchObject({
+        nextAction: 'Pay date passed: confirm a new pay date',
+        nextPayrollOn: day(-3),
+        cutoff: day(-5),
+        cutoffSource: 'FIRM',
+      });
+      expect(first.items[0]!.responsible).toEqual(
+        first.items[0]!.assignedTo ?? settings.defaultAssignee,
+      );
+      // A client that needs nothing has no next action; its cutoff is still known.
+      expect(await rowOf(pcs.turner)).toMatchObject({
+        status: 'PROCESSING',
+        nextAction: null,
+        cutoff: day(3),
+        cutoffSource: 'FIRM',
+      });
+
+      // Action Required with no run yet, then each state of its open run.
+      await asOwner(ids.firmA, (tx) =>
+        tx.payrollClient.update({ where: { id: pcs.turner }, data: { status: 'ACTION_REQUIRED' } }),
+      );
+      expect((await rowOf(pcs.turner)).nextAction).toBe('Start this pay period’s run');
+      const stamp = new Date('2039-01-02T00:00:00Z');
+      tempRun = (
+        await asOwner(ids.firmA, (tx) =>
+          tx.payrollRun.create({
+            data: {
+              businessId: ids.firmA,
+              payrollClientId: pcs.turner,
+              periodStart: new Date('2039-01-01T00:00:00Z'),
+              periodEnd: new Date('2039-01-15T00:00:00Z'),
+              payDate: new Date('2039-01-19T00:00:00Z'),
+              frequency: 'WEEKLY',
+            },
+            select: { id: true },
+          }),
+        )
+      ).id;
+      const steps: [Prisma.PayrollRunUpdateInput, string][] = [
+        [{}, 'Finish the run and mark it ready for review'],
+        [{ status: 'IN_PROGRESS' }, 'Finish the run and mark it ready for review'],
+        [{ status: 'READY_FOR_REVIEW', readyAt: stamp }, 'Review and approve the run'],
+        [
+          { status: 'APPROVED', approvedAt: stamp, approvedByUserId: people.ownerA.id },
+          'Submit the run to the provider',
+        ],
+        [{ status: 'SUBMITTED', submittedAt: stamp }, 'Confirm the provider processed the run'],
+        [{ status: 'PROCESSING' }, 'Confirm the provider processed the run'],
+      ];
+      for (const [data, action] of steps) {
+        if (Object.keys(data).length)
+          await asOwner(ids.firmA, (tx) => tx.payrollRun.update({ where: { id: tempRun }, data }));
+        expect((await rowOf(pcs.turner)).nextAction, JSON.stringify(data)).toBe(action);
+      }
+      // A run that needs attention puts its client on the view even while it reads Processing.
+      await asOwner(ids.firmA, async (tx) => {
+        await tx.payrollRun.update({ where: { id: tempRun }, data: { status: 'NEEDS_ATTENTION' } });
+        await tx.payrollClient.update({
+          where: { id: pcs.turner },
+          data: { status: 'PROCESSING' },
+        });
+      });
+      expect((await rowOf(pcs.turner)).nextAction).toBe('Resolve the run’s issues');
+
+      // Soonest cutoff first by default; the sort can be turned; the other filters still apply.
+      expect(await attentionIds()).toEqual([pcs.davis, pcs.turner]);
+      expect(await attentionIds('&sort=cutoff&direction=desc')).toEqual([pcs.turner, pcs.davis]);
+      expect(await attentionIds('&frequency=WEEKLY')).toEqual([pcs.turner]);
+      expect(await attentionIds('&providerKey=paychex')).toEqual([pcs.davis]);
+      expect(await attentionIds('&search=turner')).toEqual([pcs.turner]);
+      // The overview counts the same clients as the view.
+      const o = exact(PayrollOverview, await call('get', '/overview', people.ownerA));
+      expect(o.kpis.needAttention.value).toBe(2);
+      expect((await page('tab=NEEDS_ATTENTION')).tabCounts.NEEDS_ATTENTION).toBe(2);
+
+      // Staff see only the clients they may reach.
+      const reach = (await page('pageSize=100', people.staffA)).items.map((i) => i.id);
+      expect(await attentionIds('', people.staffA)).toEqual(
+        [pcs.davis, pcs.turner].filter((id) => reach.includes(id)),
+      );
+      const other = await page('tab=NEEDS_ATTENTION', people.staff2A);
+      expect(other.items).toEqual([]);
+      expect(other.tabCounts.NEEDS_ATTENTION).toBe(0);
+
+      // Responsible: the assigned member, else the firm's default payroll staff.
+      await asOwner(ids.firmA, (tx) =>
+        tx.payrollClient.update({ where: { id: pcs.turner }, data: { assignedUserId: null } }),
+      );
+      // The cutoff follows the firm's "submit days before" setting; leaving it out keeps it.
+      exact(
+        PayrollSettings,
+        await call('put', '/settings', people.ownerA, {
+          ...restore,
+          defaultAssigneeId: people.adminA.id,
+          submitDaysBefore: 4,
+        }),
+      );
+      const turner = await rowOf(pcs.turner);
+      expect(turner.assignedTo).toBeNull();
+      expect(turner.responsible).toMatchObject({ userId: people.adminA.id });
+      expect((await rowOf(pcs.davis)).cutoff).toBe(day(-7));
+      expect(
+        exact(
+          PayrollSettings,
+          await call('put', '/settings', people.ownerA, {
+            ...restore,
+            defaultAssigneeId: people.adminA.id,
+          }),
+        ).submitDaysBefore,
+      ).toBe(4);
+      expectError(
+        await call('put', '/settings', people.ownerA, { ...restore, submitDaysBefore: 15 }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      expectError(
+        await call('get', '/clients?tab=NEEDS_ATTENTION&sort=deadline', people.ownerA),
+        400,
+        'VALIDATION_FAILED',
+      );
+    } finally {
+      await asOwner(ids.firmA, async (tx) => {
+        if (tempRun) await tx.payrollRun.delete({ where: { id: tempRun } });
+        await tx.payrollClient.update({
+          where: { id: pcs.turner },
+          data: { status: 'PROCESSING', assignedUserId: turnerBefore.assignedUserId },
+        });
+      });
+      await call('put', '/settings', people.ownerA, { ...restore, submitDaysBefore: 2 });
+    }
   });
 
   it('shows the workspace with the latest completed run and its change against the one before', async () => {
@@ -794,7 +1032,7 @@ describe('the workspace and its service actions', () => {
     );
   });
 
-  it('links the Integrations connection when the provider is connected, and queues a sync', async () => {
+  it('links the Integrations connection when the provider is connected, and syncs through its adapter', async () => {
     expectError(
       await call('post', `/clients/${pcId}/sync`, people.staffA),
       409,
@@ -815,17 +1053,135 @@ describe('the workspace and its service actions', () => {
       await call('patch', `/clients/${pcId}`, people.ownerA, { providerKey: 'gusto' }),
     );
     expect(pc.provider?.connected).toBe(true);
+    // Flow-N7 follow-up: live, and a connector syncs Gusto (the fake adapter), so it is syncable.
+    expect(pc.provider?.syncable).toBe(true);
     expect(pc.syncStatus).toBe('NEVER');
     // Review 2 (F01): the overview's providers panel counts it authorized now, and only it.
     const overview = exact(PayrollOverview, await call('get', '/overview', people.ownerA));
-    expect(overview.providers.find((p) => p.key === 'gusto')?.connected).toBe(true);
-    expect(overview.providers.find((p) => p.key === 'adp')?.connected).toBe(false);
-    const queued = exact(
-      PayrollSyncQueued,
-      await call('post', `/clients/${pcId}/sync`, people.staffA),
-      202,
-    );
-    expect(Date.parse(queued.requestedAt)).toBeLessThanOrEqual(Date.now());
+    expect(overview.providers.find((p) => p.key === 'gusto')).toMatchObject({
+      connected: true,
+      syncable: true,
+    });
+    expect(overview.providers.find((p) => p.key === 'adp')).toMatchObject({
+      connected: false,
+      syncable: false,
+    });
+    // A live connection with no connector for its provider (ADP has no adapter) is connected but
+    // not syncable, in the workspace, the list and the providers panel alike. Linked straight in
+    // the database, as the demo seeds link theirs.
+    const adp = await asOwner(ids.firmA, async (tx) => {
+      const c = await tx.integrationConnection.create({
+        data: {
+          businessId: ids.firmA,
+          provider: 'adp',
+          status: 'CONNECTED',
+          secretRef: `fake/adp/${run}`,
+        },
+      });
+      await tx.payrollClient.updateMany({
+        where: { businessId: ids.firmA, providerKey: 'adp' },
+        data: { connectionId: c.id },
+      });
+      return c;
+    });
+    try {
+      const listed = exact(
+        PayrollClientPage,
+        await call('get', '/clients?pageSize=100', people.ownerA),
+      );
+      const onAdp = listed.items.find((i) => i.provider?.key === 'adp');
+      expect(onAdp?.provider).toMatchObject({ connected: true, syncable: false });
+      const workspace = exact(
+        PayrollClientWorkspace,
+        await call('get', `/clients/${onAdp?.id}`, people.ownerA),
+      );
+      expect(workspace.provider).toEqual({
+        key: 'adp',
+        label: 'ADP',
+        connected: true,
+        syncable: false,
+        // Flow-N7: the linked connection; a row made with the column default is AUTO.
+        connectionId: adp.id,
+        autoSync: true,
+        // No connector syncs ADP here and nothing was synced: no next sync.
+        autoSyncScheduled: false,
+      });
+      expect(
+        exact(PayrollOverview, await call('get', '/overview', people.ownerA)).providers.find(
+          (p) => p.key === 'adp',
+        ),
+      ).toMatchObject({ connected: true, syncable: false });
+    } finally {
+      await asOwner(ids.firmA, async (tx) => {
+        await tx.payrollClient.updateMany({
+          where: { connectionId: adp.id },
+          data: { connectionId: null },
+        });
+        await tx.integrationConnection.delete({ where: { id: adp.id } });
+      });
+    }
+    // Flow-N7: the sync is real. It queues an Integrations sync run for payroll and the adapter
+    // runs it; held open, a second request is refused rather than queued twice.
+    let release = () => {};
+    gustoSync.gate = new Promise<void>((resolve) => (release = resolve));
+    let queued: z.output<typeof PayrollSyncQueued>;
+    try {
+      queued = exact(
+        PayrollSyncQueued,
+        await call('post', `/clients/${pcId}/sync`, people.staffA),
+        202,
+      );
+      expect(Date.parse(queued.requestedAt)).toBeLessThanOrEqual(Date.now());
+      const syncRun = await asOwner(ids.firmA, (tx) =>
+        tx.integrationSyncRun.findUnique({ where: { id: queued.syncRunId } }),
+      );
+      expect(syncRun).toMatchObject({
+        businessId: ids.firmA,
+        entity: 'payroll',
+        manual: true,
+        requestedByUserId: people.staffA.id,
+      });
+      expect(['QUEUED', 'RUNNING']).toContain(syncRun?.status);
+      expectError(
+        await call('post', `/clients/${pcId}/sync`, people.staffA),
+        409,
+        'SYNC_IN_PROGRESS',
+      );
+      // While it runs the client still reads as connected.
+      expect(
+        exact(PayrollClientWorkspace, await call('get', `/clients/${pcId}`, people.staffA)).provider
+          ?.connected,
+      ).toBe(true);
+    } finally {
+      release();
+      gustoSync.gate = null;
+    }
+    await waitFor(async () => {
+      const r = await asOwner(ids.firmA, (tx) =>
+        tx.integrationSyncRun.findUnique({ where: { id: queued.syncRunId } }),
+      );
+      return r?.status === 'SUCCEEDED';
+    });
+    expect(gustoSync.entities).toEqual(['payroll']);
+    await waitFor(async () => {
+      const c = await asOwner(ids.firmA, (tx) =>
+        tx.integrationConnection.findFirst({ where: { businessId: ids.firmA, provider: 'gusto' } }),
+      );
+      return c?.status === 'CONNECTED' && c.lastSyncAt !== null;
+    });
+    // A provider whose adapter cannot sync is refused, and nothing is recorded as an attempt.
+    const sync = gusto.sync;
+    delete gusto.sync;
+    try {
+      expectError(await call('post', `/clients/${pcId}/sync`, people.staffA), 409, 'NOT_SUPPORTED');
+      // ...and the client says so: connected, but not syncable.
+      expect(
+        exact(PayrollClientWorkspace, await call('get', `/clients/${pcId}`, people.staffA))
+          .provider,
+      ).toMatchObject({ connected: true, syncable: false });
+    } finally {
+      gusto.sync = sync;
+    }
     const after = exact(
       PayrollClientWorkspace,
       await call('get', `/clients/${pcId}`, people.staffA),
@@ -856,6 +1212,48 @@ describe('the workspace and its service actions', () => {
     );
     expect(stale.items.map((i) => i.id)).toContain(pcId);
     expect(await auditActions(pcId)).toContain('payroll.client.sync_queued');
+    expect(await auditActionsLike('integration.sync_requested')).toBe(1);
+  });
+
+  it('F01: the client and the providers panel give the same state: synced, waiting for first sync, pending setup', async () => {
+    const both = async () => {
+      const w = exact(PayrollClientWorkspace, await call('get', `/clients/${pcId}`, people.ownerA));
+      const o = exact(PayrollOverview, await call('get', '/overview', people.ownerA));
+      const row = o.providers.find((r) => r.key === 'gusto')!;
+      const fromClient = payrollConnectionLabel(
+        { chosen: !!w.provider, authorized: !!w.provider?.connected, lastSyncedAt: w.lastSyncedAt },
+        (iso) => iso,
+      );
+      const fromPanel = payrollConnectionLabel(
+        { chosen: true, authorized: row.connected, lastSyncedAt: row.lastSyncedAt },
+        (iso) => iso,
+      );
+      expect(fromPanel).toBe(fromClient);
+      return fromClient;
+    };
+    const syncedAt = new Date();
+    await asOwner(ids.firmA, (tx) =>
+      tx.payrollClient.update({ where: { id: pcId }, data: { lastSyncedAt: syncedAt } }),
+    );
+    expect(await both()).toBe(`Connected · last sync ${syncedAt.toISOString()}`);
+    await asOwner(ids.firmA, (tx) =>
+      tx.payrollClient.update({ where: { id: pcId }, data: { lastSyncedAt: null } }),
+    );
+    expect(await both()).toBe('Connected · waiting for first sync');
+    // Not authorized for the firm (its Integrations connection is not connected): pending setup.
+    const setConnection = (status: 'CONNECTED' | 'PAUSED') =>
+      asOwner(ids.firmA, (tx) =>
+        tx.integrationConnection.updateMany({
+          where: { businessId: ids.firmA, provider: 'gusto' },
+          data: { status },
+        }),
+      );
+    try {
+      await setConnection('PAUSED');
+      expect(await both()).toBe('Pending setup');
+    } finally {
+      await setConnection('CONNECTED');
+    }
   });
 
   it('status is set by Staff; pause and resume restore the earlier status; each change is in the history', async () => {
@@ -1021,10 +1419,22 @@ describe('the workspace and its service actions', () => {
         await call('post', `/clients/${pcId}/plan`, people.adminA, { plan: 'Payroll Plus' }),
       ).plan,
     ).toBe('Payroll Plus');
+    // F01: a save with no plan never clears a saved one (a form that had not loaded it yet);
+    // Remove Plan does.
+    expectError(
+      await call('post', `/clients/${pcId}/plan`, people.adminA, { plan: null }),
+      409,
+      'PLAN_REMOVE_EXPLICIT',
+    );
+    expectError(
+      await call('post', `/clients/${pcId}/plan`, people.adminA, { catalogServiceId: null }),
+      409,
+      'PLAN_REMOVE_EXPLICIT',
+    );
     expect(
       exact(
         PayrollClientWorkspace,
-        await call('post', `/clients/${pcId}/plan`, people.adminA, { plan: null }),
+        await call('post', `/clients/${pcId}/plan`, people.adminA, { plan: null, remove: true }),
       ).plan,
     ).toBeNull();
     expectError(
@@ -1075,7 +1485,10 @@ describe('the workspace and its service actions', () => {
     expect(
       exact(
         PayrollClientWorkspace,
-        await call('post', `/clients/${pcId}/plan`, people.adminA, { catalogServiceId: null }),
+        await call('post', `/clients/${pcId}/plan`, people.adminA, {
+          catalogServiceId: null,
+          remove: true,
+        }),
       ),
     ).toMatchObject({ plan: null, catalogServiceId: null });
     expectError(
@@ -1401,6 +1814,235 @@ describe('workers', () => {
       404,
       'NOT_FOUND',
     );
+  });
+});
+
+describe('Flow-N4: employer and firm modes, locations', () => {
+  let pcId = '';
+  beforeAll(async () => {
+    pcId = await pcOf(clients.workers);
+  });
+  const mkLocation = async (id: string, body: object, who: Who = people.ownerA) =>
+    exact(PayrollLocation, await call('post', `/clients/${id}/locations`, who, body), 201);
+  const listLocations = async (id: string, who: Who = people.staffA) =>
+    exact(PayrollLocationList, await call('get', `/clients/${id}/locations`, who)).items;
+
+  it("Owner and Admin add, edit and archive a legal employer's locations; Staff list them", async () => {
+    const main = await mkLocation(pcId, {
+      name: 'Main Office',
+      state: 'TX',
+      city: 'Austin',
+      assignedUserId: people.staffA.id,
+    });
+    expect(main).toMatchObject({
+      name: 'Main Office',
+      state: 'TX',
+      city: 'Austin',
+      responsible: { userId: people.staffA.id },
+      workerCount: 0,
+      archivedAt: null,
+    });
+    // A state code in lower case is stored in upper case.
+    const second = await mkLocation(pcId, { name: 'Second Site', state: 'ok' }, people.adminA);
+    expect(second).toMatchObject({ state: 'OK', city: null, responsible: null });
+
+    // One open location per name and employer (case and spaces ignored).
+    expectError(
+      await call('post', `/clients/${pcId}/locations`, people.ownerA, {
+        name: ' main office ',
+        state: 'TX',
+      }),
+      409,
+      'DUPLICATE',
+    );
+    expectError(
+      await call('post', `/clients/${pcId}/locations`, people.ownerA, {
+        name: 'Bad State',
+        state: 'Texas',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Staff list but do not change locations.
+    expectError(
+      await call('post', `/clients/${pcId}/locations`, people.staffA, { name: 'X', state: 'TX' }),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('post', `/clients/${pcId}/locations/${main.id}/archive`, people.staffA),
+      403,
+      'FORBIDDEN',
+    );
+
+    const renamed = exact(
+      PayrollLocation,
+      await call('patch', `/clients/${pcId}/locations/${main.id}`, people.ownerA, {
+        name: 'Head Office',
+        city: null,
+      }),
+    );
+    expect(renamed).toMatchObject({ name: 'Head Office', city: null, state: 'TX' });
+
+    const archived = exact(
+      PayrollLocation,
+      await call('post', `/clients/${pcId}/locations/${second.id}/archive`, people.ownerA),
+    );
+    expect(archived.archivedAt).not.toBeNull();
+    expectError(
+      await call('post', `/clients/${pcId}/locations/${second.id}/archive`, people.ownerA),
+      409,
+      'CLIENT_STATE',
+    );
+    expectError(
+      await call('patch', `/clients/${pcId}/locations/${second.id}`, people.ownerA, {
+        name: 'Again',
+      }),
+      409,
+      'CLIENT_STATE',
+    );
+    // The archived name is free again.
+    const reopened = await mkLocation(pcId, { name: 'Second Site', state: 'OK' });
+
+    expect((await listLocations(pcId)).map((l) => [l.name, l.archivedAt === null])).toEqual([
+      ['Head Office', true],
+      ['Second Site', true],
+      ['Second Site', false],
+    ]);
+
+    // Each change is in the client's service history.
+    const history = exact(
+      PayrollChangeList,
+      await call('get', `/clients/${pcId}/changes?pageSize=100`, people.ownerA),
+    ).items.filter((c) => c.field === 'location');
+    expect(history.map((c) => [c.oldValue, c.newValue, c.reason])).toEqual(
+      expect.arrayContaining([
+        [null, 'Main Office (TX)', null],
+        [null, 'Second Site (OK)', null],
+        ['Main Office (TX)', 'Head Office (TX)', null],
+        ['Second Site (OK)', null, 'Archived'],
+      ]),
+    );
+    expect(await auditActions(main.id)).toEqual([
+      'payroll.location.added',
+      'payroll.location.updated',
+    ]);
+    expect(await auditActions(second.id)).toEqual([
+      'payroll.location.added',
+      'payroll.location.archived',
+    ]);
+    expect(reopened.archivedAt).toBeNull();
+  });
+
+  it("a worker's location is one of its own employer's open locations", async () => {
+    const [head, , closed] = await listLocations(pcId);
+    const worker = await mkWorker(pcId, { displayName: 'Located Lee', locationId: head!.id });
+    expect(worker.location).toEqual({ id: head!.id, name: 'Head Office', state: 'TX' });
+    const open = (await listLocations(pcId)).find(
+      (l) => l.name === 'Second Site' && !l.archivedAt,
+    )!;
+    const moved = exact(
+      PayrollWorker,
+      await call('patch', `/clients/${pcId}/workers/${worker.id}`, people.staffA, {
+        locationId: open.id,
+      }),
+    );
+    expect(moved).toMatchObject({
+      location: { id: open.id, name: 'Second Site', state: 'OK' },
+      lastChangeNote: 'Location updated',
+    });
+    const counts = Object.fromEntries(
+      (await listLocations(pcId)).filter((l) => !l.archivedAt).map((l) => [l.name, l.workerCount]),
+    );
+    expect(counts).toEqual({ 'Head Office': 0, 'Second Site': 1 });
+
+    // An archived location is refused; another employer's is refused (and not even listed).
+    expectError(
+      await call('patch', `/clients/${pcId}/workers/${worker.id}`, people.staffA, {
+        locationId: closed!.id,
+      }),
+      409,
+      'NOT_THIS_CLIENTS',
+    );
+    const otherPc = await pcOf(clients.unassigned);
+    const foreign = await mkLocation(otherPc, { name: 'Other Employer Site', state: 'CA' });
+    expectError(
+      await call('post', `/clients/${pcId}/workers`, people.staffA, {
+        displayName: 'Wrong Place',
+        workerType: 'FULL_TIME',
+        locationId: foreign.id,
+      }),
+      409,
+      'NOT_THIS_CLIENTS',
+    );
+    expectError(
+      await call('get', `/clients/${otherPc}/locations`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('patch', `/clients/${pcId}/locations/${foreign.id}`, people.ownerA, {
+        name: 'Stolen',
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    // The database itself never puts a worker on another employer's location.
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.payrollWorker.update({ where: { id: worker.id }, data: { locationId: foreign.id } }),
+      ),
+    ).rejects.toThrow();
+    // null clears the location.
+    expect(
+      exact(
+        PayrollWorker,
+        await call('patch', `/clients/${pcId}/workers/${worker.id}`, people.staffA, {
+          locationId: null,
+        }),
+      ).location,
+    ).toBeNull();
+  });
+
+  it('the mode is FIRM until Owner or Admin choose EMPLOYER; the list and the workspace say which', async () => {
+    const current = exact(PayrollSettings, await call('get', '/settings', people.ownerA));
+    expect(current.mode).toBe('FIRM');
+    const keep = {
+      defaultAssigneeId: current.defaultAssignee?.userId ?? null,
+      reminderDaysBefore: current.reminderDaysBefore,
+      staleAfterHours: current.staleAfterHours,
+    };
+    expect(
+      exact(
+        PayrollSettings,
+        await call('put', '/settings', people.adminA, { ...keep, mode: 'EMPLOYER' }),
+      ).mode,
+    ).toBe('EMPLOYER');
+    // Left out, the mode stays.
+    expect(exact(PayrollSettings, await call('put', '/settings', people.ownerA, keep)).mode).toBe(
+      'EMPLOYER',
+    );
+    expect(exact(PayrollOverview, await call('get', '/overview', people.staffA)).mode).toBe(
+      'EMPLOYER',
+    );
+    expect(
+      exact(PayrollClientWorkspace, await call('get', `/clients/${pcId}`, people.staffA)).mode,
+    ).toBe('EMPLOYER');
+    expectError(
+      await call('put', '/settings', people.staffA, { ...keep, mode: 'FIRM' }),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('put', '/settings', people.ownerA, { ...keep, mode: 'AGENCY' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    exact(
+      PayrollSettings,
+      await call('put', '/settings', people.ownerA, { ...keep, mode: 'FIRM' }),
+    );
+    expect(exact(PayrollOverview, await call('get', '/overview', people.staffA)).mode).toBe('FIRM');
   });
 });
 
@@ -2270,6 +2912,227 @@ describe('filings, reports and year-end', () => {
   });
 });
 
+describe('Flow-N8: Generate Payroll Report and Publish Report to Client', () => {
+  let pcId = '';
+  let worker = '';
+  let completed = { id: '', periodStart: '', periodEnd: '' };
+  let submitted = '';
+  let open = '';
+  let draft: PayrollReport | undefined;
+  const slug = () => `r39p-firma-${run}`;
+  const portalFiles = async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${slug()}/me/documents?source=FIRM&limit=100`)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(people.portalN8.email)}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return MyDocumentList.parse(res.body).items.map((d) => d.id);
+  };
+  const documentOf = (id: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.document.findUniqueOrThrow({
+        where: { id },
+        select: { direction: true, scanStatus: true, s3Key: true, contentType: true },
+      }),
+    );
+  /** As SCAN_MODE=local does at once; GuardDuty's result otherwise. */
+  const scanned = (id: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.document.updateMany({
+        where: { id, scanStatus: 'PENDING' },
+        data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+      }),
+    );
+  /** A run taken through ready, approval, submission (the provider's confirmation) and completion. */
+  const throughSubmit = async (id: string) => {
+    exact(PayrollRun, await call('post', `/runs/${id}/ready`, people.staffA));
+    exact(PayrollRun, await call('post', `/runs/${id}/approve`, people.adminA));
+    return exact(
+      PayrollRun,
+      await call('post', `/runs/${id}/submit`, people.ownerA, {
+        providerConfirmation: 'FAKE-N8-1',
+      }),
+    );
+  };
+
+  beforeAll(async () => {
+    pcId = (await addClient(clients.n8, { frequency: 'MONTHLY' })).id;
+    const first = await preparedRun(pcId);
+    worker = first.worker.displayName;
+    await throughSubmit(first.run.id);
+    const done = exact(
+      PayrollRun,
+      await call('post', `/runs/${first.run.id}/complete`, people.ownerA, {
+        providerStatus: 'paid',
+      }),
+    );
+    completed = { id: done.id, periodStart: done.periodStart, periodEnd: done.periodEnd };
+    submitted = (await throughSubmit((await preparedRun(pcId)).run.id)).id;
+    open = (await mkRun(pcId)).id;
+  });
+
+  it('refuses a run that is not completed and provider-confirmed, and records nothing', async () => {
+    for (const id of [open, submitted]) {
+      expectError(
+        await call('post', `/runs/${id}/report`, people.staffA),
+        409,
+        'RUN_NOT_CONFIRMED',
+      );
+    }
+    expectError(
+      await call('post', `/runs/${randomUUID()}/report`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      exact(PayrollReportList, await call('get', `/clients/${pcId}/reports`, people.staffA)).items,
+    ).toEqual([]);
+    expect(files.objects.size).toBe(0);
+  });
+
+  it('makes a draft with a PDF only the firm sees, as the next version, viewable and exportable as CSV', async () => {
+    const before = mail.length;
+    draft = exact(
+      PayrollReport,
+      await call('post', `/runs/${completed.id}/report`, people.staffA),
+      201,
+    );
+    expect(draft).toMatchObject({
+      kind: 'REGISTER',
+      runId: completed.id,
+      periodStart: completed.periodStart,
+      periodEnd: completed.periodEnd,
+      version: 1,
+      source: 'generated',
+      status: 'DRAFT',
+      generatedBy: { userId: people.staffA.id },
+      publishedAt: null,
+      publishedBy: null,
+      fileName: `Payroll Report ${completed.periodStart} to ${completed.periodEnd}.pdf`,
+    });
+    expect(draft.generatedAt).not.toBeNull();
+    const doc = await documentOf(draft.documentId!);
+    expect(doc).toMatchObject({ direction: 'INTERNAL', contentType: 'application/pdf' });
+    expect(files.objects.get(doc.s3Key)?.subarray(0, 5).toString()).toBe('%PDF-');
+    await scanned(draft.documentId!);
+    // A draft is the firm's only: not in the portal, and nobody was told.
+    expect(await portalFiles()).not.toContain(draft.documentId);
+    expect(mail.length).toBe(before);
+    // Again: the next version of the period.
+    const again = exact(
+      PayrollReport,
+      await call('post', `/runs/${completed.id}/report`, people.ownerA),
+      201,
+    );
+    expect(again).toMatchObject({ version: 2, status: 'DRAFT' });
+    expect(again.fileName).toMatch(/ v2\.pdf$/);
+    // Staff view the file in the client's documents and export the lines and totals.
+    const csv = await call('get', `/reports/${draft.id}/export`, people.staffA);
+    expect(csv.status).toBe(200);
+    expect(csv.headers['content-type']).toMatch(/text\/csv/);
+    expect(csv.headers['cache-control']).toBe('no-store');
+    expect(csv.text).toContain(worker);
+    expect(csv.text).toContain('1440.00');
+    expect(csv.text).toContain('Totals');
+    expect(await auditActions(draft.id)).toEqual([
+      'payroll.report.generated',
+      'payroll.report.exported',
+    ]);
+  });
+
+  it('publishes to the portal with one secure-link email (no amounts, names or attachment); a second publish sends nothing', async () => {
+    if (!draft) throw new Error('no draft');
+    const before = mail.length;
+    const published = exact(
+      PayrollReportPublished,
+      await call('post', `/reports/${draft.id}/publish`, people.staffA),
+    );
+    expect(published).toMatchObject({
+      emailed: true,
+      report: {
+        id: draft.id,
+        status: 'PUBLISHED',
+        publishedBy: { userId: people.staffA.id },
+      },
+    });
+    expect(published.report.publishedAt).not.toBeNull();
+    expect((await documentOf(draft.documentId!)).direction).toBe('FIRM_TO_CLIENT');
+    expect(await portalFiles()).toContain(draft.documentId);
+    const sent = mail.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      template: 'payroll-report.published',
+      to: people.portalN8.email,
+      businessId: ids.firmA,
+    });
+    expect(sent[0]!.attachments ?? []).toEqual([]);
+    expect(Object.keys(sent[0]!.data).sort()).toEqual(['link', 'name']);
+    const words = JSON.stringify(sent[0]!.data);
+    for (const secret of ['1440', '1,440', '144000', worker, draft.fileName!, 'Payroll Report'])
+      expect(words).not.toContain(secret);
+    // Client Portal Review 3 R02: the link opens that shared file (its id only, never its name).
+    expect((sent[0]!.data as { link: string }).link).toMatch(
+      new RegExp(`/${slug()}/documents\\?source=firm&doc=${draft.documentId}$`),
+    );
+
+    // Once: a second publish is refused and sends nothing.
+    expectError(
+      await call('post', `/reports/${draft.id}/publish`, people.ownerA),
+      409,
+      'REPORT_PUBLISHED',
+    );
+    expect(mail.length).toBe(before + 1);
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.notification.count({
+          where: { businessId: ids.firmA, eventKey: `payroll-report.published:${draft!.id}` },
+        }),
+      ),
+    ).toBe(1);
+    // The other version stays a draft, out of the portal.
+    const list = exact(
+      PayrollReportList,
+      await call('get', `/clients/${pcId}/reports`, people.staffA),
+    ).items;
+    expect(list.map((r) => [r.version, r.status]).sort()).toEqual([
+      [1, 'PUBLISHED'],
+      [2, 'DRAFT'],
+    ]);
+    const v2 = list.find((r) => r.version === 2)!;
+    expect(await portalFiles()).not.toContain(v2.documentId);
+    expect(await auditActions(draft.id)).toEqual([
+      'payroll.report.generated',
+      'payroll.report.exported',
+      'payroll.report.published',
+      'payroll.report.client_notified',
+    ]);
+  });
+
+  it('reaches only the firm staff who reach the client', async () => {
+    const v2 = exact(
+      PayrollReportList,
+      await call('get', `/clients/${pcId}/reports`, people.staffA),
+    ).items.find((r) => r.status === 'DRAFT')!;
+    const before = mail.length;
+    // Staff not assigned to the client: 404, as the client's other records.
+    for (const [method, path] of [
+      ['post', `/runs/${completed.id}/report`],
+      ['post', `/reports/${v2.id}/publish`],
+      ['get', `/reports/${v2.id}/export`],
+    ] as const) {
+      expectError(await call(method, path, people.staff2A), 404, 'NOT_FOUND');
+      expectError(await call(method, path, people.ownerB, undefined, ids.firmB), 404, 'NOT_FOUND');
+      expect((await call(method, path, people.clientA)).status).toBe(403);
+      expect((await call(method, path, undefined)).status).toBe(401);
+    }
+    expect(mail.length).toBe(before);
+    expect(
+      exact(PayrollReportList, await call('get', `/clients/${pcId}/reports`, people.staffA)).items
+        .length,
+    ).toBe(2);
+  });
+});
+
 describe('settings', () => {
   it('shows the defaults until the firm saves its own; Owner and Admin save', async () => {
     const before = exact(
@@ -2277,8 +3140,11 @@ describe('settings', () => {
       await call('get', '/settings', people.ownerB, undefined, ids.firmB),
     );
     expect(before).toEqual({
+      mode: 'FIRM',
       defaultAssignee: null,
       reminderDaysBefore: 3,
+      submitDaysBefore: 2,
+      processingLeadBusinessDays: 0,
       staleAfterHours: 48,
       updatedAt: null,
     });

@@ -129,6 +129,7 @@ describe('api.bookkeepingTerms', () => {
       api.setAgreement(TERMS, { signedAgreementDocumentId: ID, signed: true }),
       api.history(ID, { kind: 'PRICING_CHANGED' }),
       api.paymentSchedule(ID, { status: 'PAID' }),
+      api.agreement(ID),
     ];
     await Promise.allSettled(attempts);
     expect(calls.map((c) => `${c.init.method ?? 'GET'} ${c.url}`)).toEqual([
@@ -144,6 +145,7 @@ describe('api.bookkeepingTerms', () => {
       `PUT /api/v1/business/bookkeeping/terms/${TERMS}/agreement`,
       `GET /api/v1/business/bookkeeping/clients/${ID}/terms/history?kind=PRICING_CHANGED&limit=25`,
       `GET /api/v1/business/bookkeeping/clients/${ID}/terms/payment-schedule?status=PAID&page=1&pageSize=10`,
+      `GET /api/v1/business/bookkeeping/clients/${ID}/agreement`,
     ]);
   });
 

@@ -5,7 +5,9 @@ import type { z } from 'zod';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import type { AssignedFormsQ } from './workspace-input.js';
-import { day, iso, reachOf, TAB_STATUSES } from './workspace.common.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { dayIn } from './intake-expiry.js';
+import { day, iso, needsAttention, reachOf, TAB_STATUSES } from './workspace.common.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -19,9 +21,22 @@ export const rowInclude = {
     },
   },
   engagement: {
-    select: { client: { select: { id: true, displayName: true, email: true, phone: true } } },
+    select: {
+      client: {
+        select: { id: true, displayName: true, email: true, phone: true, assignedUserId: true },
+      },
+    },
   },
-  lead: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+  lead: {
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      email: true,
+      phone: true,
+      assignedUserId: true,
+    },
+  },
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
 } satisfies Prisma.IntakeInclude;
 export type RowSource = Prisma.IntakeGetPayload<{ include: typeof rowInclude }>;
@@ -35,6 +50,7 @@ export function toRow(i: RowSource): AssignedFormRow {
         name: i.engagement.client.displayName,
         email: i.engagement.client.email,
         phone: i.engagement.client.phone,
+        assignedUserId: i.engagement.client.assignedUserId,
       }
     : {
         kind: 'LEAD' as const,
@@ -42,6 +58,7 @@ export function toRow(i: RowSource): AssignedFormRow {
         name: `${i.lead?.firstName ?? ''} ${i.lead?.lastName ?? ''}`.trim(),
         email: i.lead?.email ?? null,
         phone: i.lead?.phone ?? null,
+        assignedUserId: i.lead?.assignedUserId ?? null,
       };
   return {
     id: i.id,
@@ -128,6 +145,10 @@ export class IntakeWorkspaceService {
           { businessId: tenant.businessId, status: { in: TAB_STATUSES[q.tab] } },
           reachOf(tenant, userId),
         ];
+        if (q.tab === 'needs_attention') {
+          const zone = await firmTimeZone(tx, tenant.businessId);
+          and.push(needsAttention(dayIn(new Date(), zone)));
+        }
         if (q.assignedUserId) and.push({ assignedUserId: q.assignedUserId });
         // The row's form id: its template, or the form itself when it has none (toRow).
         if (q.formId)

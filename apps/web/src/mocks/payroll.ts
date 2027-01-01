@@ -3,6 +3,7 @@ import {
   AddPayrollReportRequest,
   CompletePayrollRunRequest,
   CreatePayrollRunRequest,
+  CreatePayrollLocationRequest,
   CreatePayrollWorkerRequest,
   LogPayrollActivityRequest,
   parseInput,
@@ -12,6 +13,7 @@ import {
   type PayrollClientTab,
   type PayrollClientWorkspace,
   type PayrollIssue,
+  type PayrollPeriodConfirmation,
   PayrollIssuesQuery,
   PayrollLinesQuery,
   PayrollListQuery,
@@ -21,11 +23,14 @@ import {
   PayrollRunsQuery,
   PayrollWorkersQuery,
   PayrollYearEndQuery,
+  type PayrollReport,
   type PayrollRun,
   type PayrollWorker,
   type PayrollYearEnd,
   PayrollFrequencyRequest,
   PayrollAssignRequest,
+  PayrollAutoSyncRequest,
+  PayrollConnectionId,
   PayrollPlanRequest,
   PayrollReasonRequest,
   PayrollRemoveServiceRequest,
@@ -37,8 +42,10 @@ import {
   SavePayrollYearEndRequest,
   SubmitPayrollRunRequest,
   UpdatePayrollClientRequest,
+  UpdatePayrollLocationRequest,
   UpdatePayrollRunRequest,
   UpdatePayrollWorkerRequest,
+  type PayrollLocation,
   PAYROLL_YEAR_END_STEPS,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
@@ -46,13 +53,16 @@ import {
   type Options,
   type Rec,
   type Run,
+  connectionIdOf,
   copy,
+  DRAFT_REPORT,
   daysBetween,
   fail,
   figuresOf,
   iso,
   linesFor,
   memberOf,
+  NO_CONNECTOR,
   nowIso,
   periodAt,
   PROVIDERS,
@@ -63,6 +73,8 @@ import {
   uuid,
 } from './payroll-base';
 import { mockMe } from './appointments';
+import { createPayrollProviderMock } from './payroll-provider';
+import { saveMockLeadTimes } from './lead-times';
 import { catalogPlanRef } from './services-pricing';
 
 /**
@@ -123,6 +135,7 @@ export function createPayrollMock({
   role = 'OWNER',
   empty = false,
   documentName,
+  files,
 }: Options = {}): PayrollClient {
   const store = seedStore(empty);
   const id = (block: string) => uuid(block, store.next++);
@@ -130,6 +143,8 @@ export function createPayrollMock({
     await mockDelay();
     return copy(work());
   };
+  // F01/B03 and F09/B02/B03: what the provider sends, Match Worker and Compare with Provider.
+  const provider = createPayrollProviderMock(store, role, run);
   const elevated = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
   };
@@ -138,6 +153,8 @@ export function createPayrollMock({
     if (!r) throw fail(404, 'NOT_FOUND', 'That payroll client was not found.');
     return r;
   };
+  // Flow-N3: a run's pay-period confirmation, as the API keeps it (one per run, answered once).
+  const confirmations = new Map<string, PayrollPeriodConfirmation>();
   const runOf = (runId: string) => {
     for (const c of store.clients) {
       const r = c.runs.find((x) => x.id === runId);
@@ -162,6 +179,22 @@ export function createPayrollMock({
       changedAt: nowIso(),
     });
 
+  // Flow-N4: a worker's location is one of this employer's open locations, as the API.
+  const locationRef = (r: Rec, locationId: string | null): PayrollWorker['location'] => {
+    if (!locationId) return null;
+    const l = (r.locations ?? []).find((x) => x.id === locationId && !x.archivedAt);
+    if (!l)
+      throw fail(409, 'NOT_THIS_CLIENTS', 'The location does not belong to this payroll client');
+    return { id: l.id, name: l.name, state: l.state };
+  };
+  const openNamed = (r: Rec, name: string, except?: string) =>
+    (r.locations ?? []).some(
+      (l) =>
+        !l.archivedAt &&
+        l.id !== except &&
+        l.name.trim().toLowerCase() === name.trim().toLowerCase(),
+    );
+
   const nextRunOf = (r: Rec) =>
     r.runs
       .filter((x) => x.status !== 'COMPLETED')
@@ -173,6 +206,34 @@ export function createPayrollMock({
     if (r.frequency)
       return { on: periodAt(r.frequency, today(), 0).pay, source: 'schedule' as const };
     return { on: null, source: null };
+  };
+  // F01, as the API: a provider is the firm's to authorize (Integrations), whatever its clients
+  // synced.
+  const authorized = (key: string | null) =>
+    key !== null && store.authorizedProviders.includes(key);
+  // Flow-N7, as the API: connected and a connector syncs it (Gusto has none, as on dev).
+  const syncable = (key: string | null) => authorized(key) && !NO_CONNECTOR.includes(key!);
+  // Flow-N7, as the API: the live connection and its "Auto-sync Completed Payrolls".
+  const connectionOf = (key: string | null) =>
+    key && authorized(key) ? connectionIdOf(key) : null;
+  const autoSyncOf = (key: string | null) => authorized(key) && store.autoSync[key!] === true;
+  // Flow-N7, as the API: scheduled only when it can sync and a first sync has run.
+  const autoSyncScheduledOf = (key: string | null) =>
+    autoSyncOf(key) &&
+    syncable(key) &&
+    store.clients.some((c) => c.providerKey === key && c.lastSyncedAt !== null);
+  const providerOf = (r: Rec) => {
+    const ref = providerRef(r.providerKey);
+    return (
+      ref && {
+        ...ref,
+        connected: authorized(r.providerKey),
+        syncable: syncable(r.providerKey),
+        connectionId: connectionOf(r.providerKey),
+        autoSync: autoSyncOf(r.providerKey),
+        autoSyncScheduled: autoSyncScheduledOf(r.providerKey),
+      }
+    );
   };
   const syncOf = (r: Rec): PayrollClientRow['syncStatus'] => {
     if (!r.providerKey) return 'NOT_CONNECTED';
@@ -194,6 +255,43 @@ export function createPayrollMock({
             ? 'PROCESSING'
             : 'ON_TRACK';
   };
+  // Payroll Review 3 Flow-N1, as the API: a client needs attention when Action Required or Past
+  // Due, or a run of it needs attention (never On Hold or Archived).
+  const needsAttention = (r: Rec) =>
+    r.status !== 'ON_HOLD' &&
+    r.status !== 'ARCHIVED' &&
+    (r.status === 'ACTION_REQUIRED' ||
+      r.status === 'PAST_DUE' ||
+      r.runs.some((x) => x.status === 'NEEDS_ATTENTION'));
+  const nextActionOf = (r: Rec): string | null => {
+    if (!needsAttention(r)) return null;
+    if (r.status === 'PAST_DUE') return 'Pay date passed: confirm a new pay date';
+    const open = r.runs
+      .filter((x) => x.status !== 'COMPLETED')
+      .sort((a, b) => a.payDate.localeCompare(b.payDate));
+    const run = open.find((x) => x.status === 'NEEDS_ATTENTION') ?? open[0];
+    switch (run?.status) {
+      case undefined:
+        return 'Start this pay period’s run';
+      case 'NEEDS_ATTENTION':
+        return 'Resolve the run’s issues';
+      case 'READY_FOR_REVIEW':
+        return 'Review and approve the run';
+      case 'APPROVED':
+        return 'Submit the run to the provider';
+      case 'SUBMITTED':
+      case 'PROCESSING':
+        return 'Confirm the provider processed the run';
+      default:
+        return 'Finish the run and mark it ready for review';
+    }
+  };
+  const cutoffOf = (payDate: string | null) =>
+    payDate
+      ? new Date(Date.parse(`${payDate}T00:00:00Z`) - store.settings.submitDaysBefore * 86_400_000)
+          .toISOString()
+          .slice(0, 10)
+      : null;
   const employees = (r: Rec) =>
     r.workers.filter((w) => w.workerType !== 'CONTRACTOR' && w.status !== 'INACTIVE').length;
   const rowOfClient = (r: Rec): PayrollClientRow => {
@@ -202,7 +300,7 @@ export function createPayrollMock({
       id: r.id,
       client: r.client,
       engagementId: r.engagementId,
-      provider: providerRef(r.providerKey),
+      provider: providerOf(r),
       frequency: r.frequency,
       employeeCount: employees(r),
       status: r.status,
@@ -217,12 +315,17 @@ export function createPayrollMock({
       syncStatus: syncOf(r),
       lastSyncedAt: r.lastSyncedAt,
       assignedTo: r.assignedTo,
+      responsible: r.assignedTo ?? store.settings.defaultAssignee,
+      nextAction: nextActionOf(r),
+      cutoff: cutoffOf(s.on),
+      cutoffSource: s.on ? 'FIRM' : null,
     };
   };
   const active = () => store.clients.filter((r) => r.status !== 'ARCHIVED');
   const tabOf = (r: Rec, tab: PayrollClientTab) => {
     const row = rowOfClient(r);
     if (tab === 'ALL') return true;
+    if (tab === 'NEEDS_ATTENTION') return needsAttention(r);
     if (tab === 'UPCOMING')
       return (
         row.nextPayrollOn !== null &&
@@ -252,6 +355,7 @@ export function createPayrollMock({
     const w = r.workers.filter((x) => x.status !== 'INACTIVE');
     return {
       id: r.id,
+      mode: store.settings.mode,
       client: r.client,
       catalogServiceId: r.catalogServiceId ?? null,
       engagementId: r.engagementId,
@@ -259,7 +363,7 @@ export function createPayrollMock({
       status: r.status,
       frequency: r.frequency,
       industry: r.industry,
-      provider: providerRef(r.providerKey),
+      provider: providerOf(r),
       serviceSince: r.serviceSince,
       nextPayrollOn: s.on,
       nextPayrollSource: s.source,
@@ -313,7 +417,7 @@ export function createPayrollMock({
       id: x.id,
       payrollClientId: r.id,
       client: r.client,
-      provider: providerRef(r.providerKey),
+      provider: providerOf(r),
       periodStart: x.periodStart,
       periodEnd: x.periodEnd,
       payDate: x.payDate,
@@ -321,6 +425,7 @@ export function createPayrollMock({
       status: x.status,
       step: x.step,
       includeContractors: x.includeContractors,
+      source: x.source ?? 'manual',
       providerStatus: x.providerStatus,
       providerConfirmation: x.providerConfirmation,
       figures: f,
@@ -441,7 +546,7 @@ export function createPayrollMock({
     x.issues = next;
     for (const l of x.lines) {
       const hit = next.find((i) => i.workerId === l.worker.id && !i.resolvedAt);
-      if (l.status !== 'EXCLUDED' && l.status !== 'PENDING_CHANGE') {
+      if (l.status !== 'EXCLUDED' && l.status !== 'PENDING_CHANGE' && l.status !== 'ERROR') {
         l.status =
           hit?.severity === 'ERROR' ? 'ERROR' : hit?.severity === 'WARNING' ? 'WARNING' : 'READY';
       }
@@ -508,8 +613,7 @@ export function createPayrollMock({
             previous && previous > 0 ? Math.round(((value - previous) / previous) * 100) : null,
         });
         const gross = (r: Run) => figuresOf(r).grossCents;
-        const attention = (cs: Rec[]) =>
-          cs.filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE').length;
+        const attention = (cs: Rec[]) => cs.filter(needsAttention).length;
         const total = clients.filter((c) => c.status !== 'ON_HOLD');
         const byStatus = [
           'ON_TRACK',
@@ -544,11 +648,17 @@ export function createPayrollMock({
           .map((c) => ({ c, s: schedule(c) }))
           .filter(
             (x): x is { c: Rec; s: { on: string; source: 'provider' | 'schedule' } } =>
-              x.s.on !== null,
+              // Review 3: only future payroll dates, on the same rule as the Upcoming tab.
+              // A past-due run's pay date is still in the past, so Jordan Services and any
+              // other past-due record must not appear in the upcoming card or list.
+              x.s.on !== null &&
+              daysBetween(today(), x.s.on) >= 0 &&
+              daysBetween(today(), x.s.on) <= 14,
           )
           .sort((a, b) => a.s.on.localeCompare(b.s.on))
           .slice(0, 5);
         return {
+          mode: store.settings.mode,
           period: { key: query.period, from, to },
           kpis: {
             activeClients: kpi(total.length, null),
@@ -591,8 +701,19 @@ export function createPayrollMock({
             key,
             label: key ? (PROVIDERS[key] ?? key) : 'Not connected',
             clientCount: v.clients,
-            connected:
-              key !== null && clients.some((c) => c.providerKey === key && !!c.lastSyncedAt),
+            connected: authorized(key),
+            syncable: syncable(key),
+            connectionId: connectionOf(key),
+            autoSync: autoSyncOf(key),
+            autoSyncScheduled: autoSyncScheduledOf(key),
+            // F01: the newest sync of the provider's clients.
+            lastSyncedAt: authorized(key)
+              ? (clients
+                  .filter((c) => c.providerKey === key && c.lastSyncedAt)
+                  .map((c) => c.lastSyncedAt!)
+                  .sort()
+                  .at(-1) ?? null)
+              : null,
           })),
           upcomingRuns: upcoming.map(({ c, s }) => ({
             payrollClientId: c.id,
@@ -627,7 +748,8 @@ export function createPayrollMock({
           status: (r: PayrollClientRow) => r.status,
           nextPayrollOn: (r: PayrollClientRow) => r.nextPayrollOn ?? '9999',
           lastRunOn: (r: PayrollClientRow) => r.lastRunOn ?? '',
-        }[query.sort];
+          cutoff: (r: PayrollClientRow) => r.cutoff ?? '9999',
+        }[query.sort ?? (query.tab === 'NEEDS_ATTENTION' ? 'cutoff' : 'clientName')];
         rows.sort((a, b) => {
           const x = key(a);
           const y = key(b);
@@ -642,6 +764,7 @@ export function createPayrollMock({
           'PAST_DUE',
           'NOT_STARTED',
           'UPCOMING',
+          'NEEDS_ATTENTION',
         ];
         return {
           ...page(rows, query),
@@ -802,6 +925,13 @@ export function createPayrollMock({
           : null;
         if (input.catalogServiceId && !chosen) throw fail(404, 'NOT_FOUND', 'No such plan');
         const plan = chosen?.name ?? input.plan ?? null;
+        // F01, as the API: no plan clears a saved one only by Remove Plan.
+        if (!plan && r.plan && input.remove !== true)
+          throw fail(
+            409,
+            'PLAN_REMOVE_EXPLICIT',
+            'The client has a plan: choose a plan, or use Remove Plan to clear it',
+          );
         log(r, 'plan', r.plan, plan);
         r.plan = plan;
         r.catalogServiceId = chosen?.id ?? null;
@@ -812,14 +942,102 @@ export function createPayrollMock({
         const query = parseInput(PayrollListQuery, q);
         return page(rec(clientId).changes, query);
       }),
+    confirmation: (runId) =>
+      run(() => {
+        runOf(runId);
+        return confirmations.get(runId) ?? null;
+      }),
+    requestConfirmation: (runId) =>
+      run(() => {
+        const { rec: r, run: x } = runOf(runId);
+        if (confirmations.has(runId))
+          throw fail(409, 'CONFIRMATION_EXISTS', 'The client was already asked about this period.');
+        const made: PayrollPeriodConfirmation = {
+          id: id('c0f1'),
+          runId,
+          payrollClientId: r.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          payDate: x.payDate,
+          status: 'AWAITING',
+          changesNote: null,
+          requestedAt: nowIso(),
+          requestedBy: mockMe,
+          respondedByName: null,
+          respondedAt: null,
+        };
+        confirmations.set(runId, made);
+        return made;
+      }),
+    // Flow-N4 with N3, as the API: Employer mode only; asked and answered in one step.
+    answerConfirmationInternally: (runId, body) =>
+      run(() => {
+        if (store.settings.mode !== 'EMPLOYER')
+          throw fail(
+            409,
+            'NOT_EMPLOYER_MODE',
+            'In Firm mode the client answers in their portal: ask the client to confirm',
+          );
+        const { rec: r, run: x } = runOf(runId);
+        const had = confirmations.get(runId);
+        if (had && had.status !== 'AWAITING')
+          throw fail(409, 'ALREADY_ANSWERED', 'This pay period was already answered');
+        const answer = body as
+          { answer: 'NO_CHANGES' } | { answer: 'CHANGES_SUBMITTED'; note: string };
+        const made: PayrollPeriodConfirmation = {
+          id: had?.id ?? id('c0f1'),
+          runId,
+          payrollClientId: r.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          payDate: x.payDate,
+          status: answer.answer,
+          changesNote: answer.answer === 'CHANGES_SUBMITTED' ? answer.note : null,
+          requestedAt: had?.requestedAt ?? nowIso(),
+          requestedBy: had?.requestedBy ?? mockMe,
+          respondedByName: `${mockMe.name} (internal)`,
+          respondedAt: nowIso(),
+        };
+        confirmations.set(runId, made);
+        return made;
+      }),
     sync: (clientId) =>
       run(() => {
         const r = rec(clientId);
-        if (!r.providerKey)
-          throw fail(409, 'PROVIDER_NOT_CONNECTED', 'Connect a payroll provider first.');
-        r.lastSyncAttemptAt = nowIso();
-        r.lastSyncedAt = nowIso();
-        return { queued: true as const, requestedAt: nowIso() };
+        // F01, as the API: only an authorized provider syncs.
+        if (!authorized(r.providerKey))
+          throw fail(
+            409,
+            'PROVIDER_NOT_CONNECTED',
+            'Connect the payroll provider in Integrations first.',
+          );
+        // Flow-N7, as the API: a provider with no connector that syncs it (Gusto) is refused and
+        // nothing reads as synced.
+        if (!syncable(r.providerKey))
+          throw fail(
+            409,
+            'NOT_SUPPORTED',
+            `${providerOf(r)?.label ?? 'This provider'} has nothing to sync`,
+          );
+        // One whose connector exists queues a sync; mocks/payroll-provider.ts answers it. Only the
+        // client the connected company belongs to can sync (PROVIDER_COMPANY_IN_USE).
+        return { queued: true as const, requestedAt: nowIso(), syncRunId: provider.startSync(r) };
+      }),
+    ...provider.client,
+    // Flow-N7, as the API: Owner or Admin, on a payroll provider connection of the firm.
+    setAutoSync: (connectionId, body) =>
+      run(() => {
+        const input = parseInput(PayrollAutoSyncRequest, body);
+        const wanted = parseInput(PayrollConnectionId, connectionId);
+        elevated();
+        const key = store.authorizedProviders.find((k) => connectionIdOf(k) === wanted);
+        if (!key) throw fail(404, 'NOT_FOUND', 'That connection was not found.');
+        store.autoSync[key] = input.autoSync;
+        return {
+          connectionId: wanted,
+          autoSync: input.autoSync,
+          syncEveryMinutes: input.autoSync ? 60 : null,
+        };
       }),
     activities: (clientId, q = {}) =>
       run(() => {
@@ -889,6 +1107,7 @@ export function createPayrollMock({
           jobTitle: input.jobTitle ?? null,
           startedOn: input.startedOn ?? null,
           directDepositReady: input.directDepositReady ?? null,
+          location: locationRef(r, input.locationId ?? null),
           source: 'manual',
           lastChangeAt: nowIso(),
           lastChangeNote: input.changeNote ?? 'Added',
@@ -902,12 +1121,89 @@ export function createPayrollMock({
         const r = rec(clientId);
         const w = r.workers.find((x) => x.id === workerId);
         if (!w) throw fail(404, 'NOT_FOUND', 'That worker was not found.');
-        const { changeNote, ...fields } = input;
+        const { changeNote, locationId, ...fields } = input;
+        const location =
+          locationId === undefined || locationId === w.location?.id
+            ? w.location
+            : locationRef(r, locationId);
         Object.assign(w, fields, {
+          location,
           lastChangeAt: nowIso(),
-          lastChangeNote: changeNote ?? 'Updated',
+          lastChangeNote: changeNote ?? (locationId !== undefined ? 'Location updated' : 'Updated'),
         });
         return w;
+      }),
+    // Flow-N4, as the API: locations of one legal employer; Owner and Admin change them.
+    locations: (clientId) =>
+      run(() => {
+        const r = rec(clientId);
+        const items = (r.locations ?? []).map((l) => ({
+          ...l,
+          workerCount: r.workers.filter((w) => w.location?.id === l.id && w.status !== 'INACTIVE')
+            .length,
+        }));
+        items.sort(
+          (a, b) =>
+            Number(a.archivedAt !== null) - Number(b.archivedAt !== null) ||
+            a.name.localeCompare(b.name),
+        );
+        return { items };
+      }),
+    addLocation: (clientId, body) =>
+      run(() => {
+        elevated();
+        const input = parseInput(CreatePayrollLocationRequest, body);
+        const r = rec(clientId);
+        r.locations ??= [];
+        if (openNamed(r, input.name)) {
+          throw fail(409, 'DUPLICATE', 'This employer already has an open location with that name');
+        }
+        const l: PayrollLocation = {
+          id: id('9a40'),
+          name: input.name,
+          state: input.state,
+          city: input.city ?? null,
+          responsible: memberOf(input.assignedUserId ?? null),
+          workerCount: 0,
+          archivedAt: null,
+          createdAt: nowIso(),
+        };
+        r.locations.push(l);
+        log(r, 'location', null, `${l.name} (${l.state})`);
+        return l;
+      }),
+    updateLocation: (clientId, locationId, body) =>
+      run(() => {
+        elevated();
+        const input = parseInput(UpdatePayrollLocationRequest, body);
+        const r = rec(clientId);
+        const l = (r.locations ?? []).find((x) => x.id === locationId);
+        if (!l) throw fail(404, 'NOT_FOUND', 'That location was not found.');
+        if (l.archivedAt) throw fail(409, 'CLIENT_STATE', 'This location is archived');
+        if (input.name !== undefined && openNamed(r, input.name, l.id)) {
+          throw fail(409, 'DUPLICATE', 'This employer already has an open location with that name');
+        }
+        const before = `${l.name} (${l.state})`;
+        if (input.name !== undefined) l.name = input.name;
+        if (input.state !== undefined) l.state = input.state;
+        if (input.city !== undefined) l.city = input.city;
+        if (input.assignedUserId !== undefined) l.responsible = memberOf(input.assignedUserId);
+        const after = `${l.name} (${l.state})`;
+        if (after !== before) log(r, 'location', before, after);
+        for (const w of r.workers)
+          if (w.location?.id === l.id) w.location = { id: l.id, name: l.name, state: l.state };
+        return l;
+      }),
+    archiveLocation: (clientId, locationId) =>
+      run(() => {
+        elevated();
+        const r = rec(clientId);
+        const l = (r.locations ?? []).find((x) => x.id === locationId);
+        if (!l) throw fail(404, 'NOT_FOUND', 'That location was not found.');
+        if (l.archivedAt) throw fail(409, 'CLIENT_STATE', 'This location is already archived');
+        l.archivedAt = nowIso();
+        log(r, 'location', `${l.name} (${l.state})`, null, 'Archived');
+        return l;
       }),
     runs: (q = {}) =>
       run(() => {
@@ -1132,9 +1428,13 @@ export function createPayrollMock({
         const { rec: r, run: x } = runOf(runId);
         if (x.status !== 'READY_FOR_REVIEW')
           throw fail(409, 'RUN_STATE', 'Mark the run ready for review first.');
-        x.status = 'APPROVED';
         x.approvedAt = nowIso();
         x.approvedBy = mockMe;
+        // F09/B02/B03, as the API: the provider already ran an imported payroll, so it is completed.
+        if (x.source === 'provider' && x.figuresConfirmed) {
+          x.status = 'COMPLETED';
+          x.completedAt = nowIso();
+        } else x.status = 'APPROVED';
         return touch(r, x);
       }),
     submit: (runId, body) =>
@@ -1174,6 +1474,7 @@ export function createPayrollMock({
         }
         x.status = 'IN_PROGRESS';
         x.step = 2;
+        x.figuresConfirmed = false;
         x.reopenedAt = nowIso();
         x.reopenReason = input.reason;
         x.approvedAt = null;
@@ -1233,11 +1534,111 @@ export function createPayrollMock({
           source: 'import' as const,
           pulledAt: nowIso(),
           requestedBy: mockMe,
+          ...DRAFT_REPORT,
         };
         r.reports.unshift(report);
         return report;
       });
     },
+    // Payroll Review 3 Flow-N8, as the API: a DRAFT Payroll Register of a completed,
+    // provider-confirmed run, its file filed for the firm only.
+    generateReport: (runId) =>
+      run(() => {
+        const { rec: r, run: x } = runOf(runId);
+        if (
+          x.status !== 'COMPLETED' ||
+          !(figuresOf(x).confirmed || x.providerConfirmation !== null)
+        ) {
+          throw fail(
+            409,
+            'RUN_NOT_CONFIRMED',
+            'Generate the payroll report once the run is completed and confirmed by the provider',
+          );
+        }
+        const version =
+          r.reports.filter(
+            (p) =>
+              p.kind === 'REGISTER' &&
+              p.periodStart === x.periodStart &&
+              p.periodEnd === x.periodEnd,
+          ).length + 1;
+        const fileName = `Payroll Report ${x.periodStart} to ${x.periodEnd}${version > 1 ? ` v${version}` : ''}.pdf`;
+        const documentId =
+          files?.add({ clientId: r.client.id, serviceId: r.engagementId, fileName }) ?? id('9d90');
+        const at = nowIso();
+        const report: PayrollReport = {
+          id: id('9f10'),
+          kind: 'REGISTER',
+          runId: x.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          version,
+          documentId,
+          fileName,
+          source: 'generated',
+          pulledAt: at,
+          requestedBy: mockMe,
+          status: 'DRAFT',
+          generatedAt: at,
+          generatedBy: mockMe,
+          publishedAt: null,
+          publishedBy: null,
+        };
+        r.reports.unshift(report);
+        return report;
+      }),
+    // Flow-N8: once; the file is shared with the client and one secure-link email goes out.
+    publishReport: (reportId) =>
+      run(() => {
+        const report = store.clients.flatMap((c) => c.reports).find((p) => p.id === reportId);
+        if (!report) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+        if (report.status === 'PUBLISHED')
+          throw fail(409, 'REPORT_PUBLISHED', 'This report is already published to the client');
+        if (!report.documentId)
+          throw fail(409, 'REPORT_NO_FILE', 'This report has no file to publish');
+        // Flow-N4: Employer mode publishes to the company's own team only.
+        const internalOnly = store.settings.mode === 'EMPLOYER';
+        if (!internalOnly) files?.share(report.documentId);
+        Object.assign(report, { status: 'PUBLISHED', publishedAt: nowIso(), publishedBy: mockMe });
+        return internalOnly ? { report, emailed: false, internalOnly } : { report, emailed: true };
+      }),
+    exportReport: (reportId) =>
+      run(() => {
+        const report = store.clients.flatMap((c) => c.reports).find((p) => p.id === reportId);
+        if (!report) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+        if (!report.runId)
+          throw fail(
+            409,
+            'REPORT_NO_RUN',
+            'This report is not of a payroll run, so it has no lines to export',
+          );
+        const { run: x } = runOf(report.runId);
+        const usd = (c: number) => (c / 100).toFixed(2);
+        const rows = [
+          'Pay period start,Pay period end,Pay date',
+          `${x.periodStart},${x.periodEnd},${x.payDate}`,
+          'Worker,Type,Hours,Regular pay,Overtime,Other earnings,Deductions,Total pay',
+          ...x.lines
+            .filter((l) => l.status !== 'EXCLUDED')
+            .map((l) =>
+              [
+                `"${l.worker.displayName.replaceAll('"', '""')}"`,
+                l.worker.workerType,
+                l.hours,
+                usd(l.regularPayCents),
+                usd(l.overtimePayCents),
+                usd(l.otherEarningsCents),
+                usd(l.deductionsCents),
+                usd(l.totalPayCents),
+              ].join(','),
+            ),
+        ];
+        return {
+          name: 'payroll-report.csv',
+          type: 'text/csv; charset=utf-8',
+          text: `${rows.join('\r\n')}\r\n`,
+        };
+      }),
     yearEnd: (clientId, q = {}) =>
       run(() => {
         const query = parseInput(PayrollYearEndQuery, q);
@@ -1298,11 +1699,16 @@ export function createPayrollMock({
         elevated();
         const input = parseInput(SavePayrollSettingsRequest, body);
         store.settings = {
+          mode: input.mode ?? store.settings.mode,
           defaultAssignee: memberOf(input.defaultAssigneeId),
           reminderDaysBefore: input.reminderDaysBefore,
+          submitDaysBefore: input.submitDaysBefore ?? store.settings.submitDaysBefore,
+          processingLeadBusinessDays:
+            input.processingLeadBusinessDays ?? store.settings.processingLeadBusinessDays,
           staleAfterHours: input.staleAfterHours,
           updatedAt: nowIso(),
         };
+        saveMockLeadTimes({ payrollDays: store.settings.processingLeadBusinessDays });
         return store.settings;
       }),
   };

@@ -1,6 +1,6 @@
 import type { IntakeFormDetail } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
-import { blankQuestion, checkDraft, fromDetail } from './builder-draft';
+import { blankQuestion, checkDraft, fromDetail, toRequest } from './builder-draft';
 
 /**
  * A saved form as the builder gets it: a State list the engine fills (a dropdown with no choices)
@@ -20,6 +20,7 @@ const saved = {
   lastUsedAt: null,
   updatedAt: '2026-10-23T09:00:00.000Z',
   owner: null,
+  archived: false,
   internalNotes: null,
   sections: [
     {
@@ -61,6 +62,24 @@ describe('checkDraft on Publish (I3)', () => {
     draft.sections[0]?.questions.splice(1, 0, added);
     expect(checkDraft(draft, true)).toEqual({
       [`question:${added.key}`]: 'Add at least one choice',
+    });
+  });
+
+  it('keeps Require e-signature off when loading and saving a draft', () => {
+    const form = { ...saved, settings: { ...saved.settings, requireSignature: false } };
+    const draft = fromDetail(form);
+    expect(draft.settings.requireSignature).toBe(false);
+    expect(toRequest(draft).settings?.requireSignature).toBe(false);
+  });
+
+  it("SH-02.1: keeps the form's own colours, and says which one is too pale", () => {
+    expect(fromDetail(saved).settings.colors).toBeNull();
+    const colors = { main: '#14532d', accent: '#9d174d' };
+    const draft = fromDetail({ ...saved, settings: { ...saved.settings, colors } });
+    expect(toRequest(draft).settings?.colors).toEqual(colors);
+    draft.settings.colors = { ...colors, accent: '#fde68a' };
+    expect(checkDraft(draft, false)).toEqual({
+      'colors.accent': 'Text would be hard to read. Pick a darker shade.',
     });
   });
 

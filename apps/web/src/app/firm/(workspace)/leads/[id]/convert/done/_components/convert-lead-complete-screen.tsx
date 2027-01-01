@@ -1,11 +1,105 @@
 'use client';
 
 import { Check, CheckCircle, Info, PaperPlaneTilt } from '@phosphor-icons/react';
-import { Button, Callout, Card } from '@firmivra/ui';
+import {
+  CONVERSION_CATEGORY_LABELS,
+  CONVERSION_OUTCOME_LABELS,
+  type ConversionOutcome,
+} from '@firmivra/types';
+import { Badge, Button, Callout, Card } from '@firmivra/ui';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { api } from '../../../../../../../../lib/api';
+import { errorMessage } from '../../../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../../../lib/query';
+
+const OUTCOME_TONE: Record<ConversionOutcome, 'success' | 'neutral' | 'info' | 'warning'> = {
+  MOVED: 'success',
+  NOTHING: 'neutral',
+  STAYED: 'info',
+  NOT_SELECTED: 'neutral',
+  NOT_MOVED: 'warning',
+  NOT_RECORDED: 'neutral',
+};
+
+/**
+ * Leads Review 3, Red-N2: the conversion receipt. The new client's name and number, links to the
+ * client and to the original lead, and what came of each kind of history. Read from the API, so a
+ * reload shows the same.
+ */
+function ConversionReceipt({ leadId }: { leadId: string }) {
+  const receipt = useApiQuery(['lead-pipeline', 'conversion', leadId], () =>
+    api.leadPipeline.conversion(leadId),
+  );
+  if (receipt.isPending)
+    return (
+      <p role="status" className="rounded-control bg-subtle p-4 text-sm text-muted">
+        Loading what moved to the client.
+      </p>
+    );
+  if (receipt.isError)
+    return (
+      <div className="flex flex-col items-start gap-2 rounded-control bg-subtle p-4 text-sm">
+        <p role="alert" className="text-danger">
+          {errorMessage(receipt.error)}
+        </p>
+        <Button variant="secondary" onClick={() => void receipt.refetch()}>
+          Try again
+        </Button>
+      </div>
+    );
+  const r = receipt.data;
+  return (
+    <div className="flex flex-col gap-4" data-testid="conversion-receipt">
+      <dl className="grid gap-3 rounded-control bg-success-soft p-4 text-sm sm:grid-cols-2">
+        <div className="min-w-0">
+          <dt className="text-muted">New client</dt>
+          <dd className="font-semibold break-words text-heading" data-testid="receipt-client">
+            {r.clientName} <span className="font-normal text-muted">({r.clientNumber})</span>
+          </dd>
+          <dd>
+            <Link
+              href={`/clients/${encodeURIComponent(r.clientId)}`}
+              className="text-link underline"
+            >
+              Open the client
+            </Link>
+          </dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-muted">Original lead</dt>
+          <dd className="font-semibold break-words text-heading" data-testid="receipt-lead">
+            {r.leadName} <span className="font-normal text-muted">({r.leadNumber})</span>
+          </dd>
+          <dd>
+            <Link href={`/leads/${encodeURIComponent(r.leadId)}`} className="text-link underline">
+              Open the original lead
+            </Link>
+          </dd>
+        </div>
+      </dl>
+      <ul className="flex flex-col divide-y divide-divider" aria-label="What moved to the client">
+        {r.items.map((item) => (
+          <li
+            key={item.category}
+            className="flex flex-col gap-1 py-3 sm:flex-row sm:items-start sm:gap-4"
+            data-testid={`receipt-${item.category}`}
+          >
+            <span className="flex min-w-0 flex-wrap items-center gap-2 sm:w-64 sm:shrink-0">
+              <span className="font-semibold text-heading">
+                {CONVERSION_CATEGORY_LABELS[item.category]}
+              </span>
+              <Badge tone={OUTCOME_TONE[item.outcome]}>
+                {CONVERSION_OUTCOME_LABELS[item.outcome]}
+              </Badge>
+            </span>
+            <span className="min-w-0 text-sm text-muted">{item.detail}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 const steps = [
   'Review Lead Information',
@@ -13,14 +107,6 @@ const steps = [
   'Portal & Settings',
   'Review & Confirm',
   'Complete',
-];
-
-const afterConversion = [
-  'A new client record will be created.',
-  'The lead will be marked as Converted.',
-  'All selected information will be linked to the client.',
-  'The client will appear in the Clients module under the appropriate service tabs.',
-  'The original lead record will be stored for reference and linked to the client.',
 ];
 
 function CompletedStepper() {
@@ -200,21 +286,12 @@ export function ConvertLeadCompleteScreen({
                 <Info aria-hidden weight="fill" className="size-5" />
               )}
             </span>
-            <h2 className="text-lg font-semibold text-heading">After Conversion</h2>
+            <h2 className="text-lg font-semibold text-heading">
+              {completed ? 'What moved to the client' : 'After Conversion'}
+            </h2>
           </div>
           {completed ? (
-            <ul className="flex flex-col gap-3 rounded-control bg-success-soft p-4 text-sm text-text">
-              {afterConversion.map((item) => (
-                <li key={item} className="flex items-start gap-3">
-                  <CheckCircle
-                    aria-hidden
-                    weight="fill"
-                    className="mt-0.5 size-4 shrink-0 text-success"
-                  />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
+            <ConversionReceipt leadId={leadId} />
           ) : (
             <p role="status" className="rounded-control bg-subtle p-4 text-sm text-muted">
               {profile.isPending

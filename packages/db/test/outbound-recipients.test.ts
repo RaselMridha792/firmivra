@@ -260,17 +260,23 @@ describe('recipients', () => {
     ).resolves.toBeTruthy();
   });
 
-  it("a portal delivery links the message it made, in this client's own thread", async () => {
+  it("a portal or a client's email delivery links the message, in this client's own thread", async () => {
     const m = await message();
     await expect(recipient(m.id, { messageId: ids.otherThreadMessage })).rejects.toThrow(
       /own thread/,
     );
     const r = await recipient(m.id);
     await expect(setRecipient(r.id, { messageId: ids.message })).resolves.toBeTruthy();
+    // Payroll Review 3 (F05): a client's email delivery links the portal message its notice points
+    // to, in that client's own thread; never another thread's.
     const email = await message({ channel: 'EMAIL', subject: 'x' });
-    await expect(recipient(email.id, { channel: 'EMAIL', messageId: ids.message })).rejects.toThrow(
-      /own thread/,
-    );
+    await expect(
+      recipient(email.id, { channel: 'EMAIL', messageId: ids.message }),
+    ).resolves.toBeTruthy();
+    const other = await message({ channel: 'EMAIL', subject: 'y' });
+    await expect(
+      recipient(other.id, { channel: 'EMAIL', messageId: ids.otherThreadMessage }),
+    ).rejects.toThrow(/own thread/);
   });
 });
 

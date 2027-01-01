@@ -71,6 +71,10 @@ export const cases: CaseModule['cases'] = {
       serviceId: 'engagement',
       requestId: 'documentRequest',
       categoryId: 'documentCategory',
+      // CP-5d: an upload through a custom document tab the client sees.
+      portalTabId: 'portalCustomTab',
+      // Client Portal Review 3 R09: the client's own return a general upload is for.
+      taxReturnId: 'taxReturn',
     },
     body: fileFacts,
   },

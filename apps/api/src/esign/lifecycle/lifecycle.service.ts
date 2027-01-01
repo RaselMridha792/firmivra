@@ -303,6 +303,9 @@ export class EsignLifecycleService {
           expiresAt: null,
           completedAt: null,
           originalSha256: null,
+          // A new draft has no signed copy or certificate of its own.
+          ...{ finalSha256: null, certificateSha256: null },
+          ...{ finalDocumentId: null, certificateDocumentId: null },
           expiredAt: null,
           voidedAt: null,
           voidReason: null,
@@ -433,5 +436,7 @@ export function event(
     recipient: recipient && { id: recipient.id, name: recipient.name },
     reason: null,
     authMethod: null,
+    // FS-002: the first row of a draft's history is version 1.
+    ...(type === 'CREATED' ? { version: 1 } : {}),
   };
 }

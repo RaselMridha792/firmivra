@@ -14,6 +14,7 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
   CreateStaffBody,
   LockStaffBody,
+  SendStaffInvitationBody,
   SetStaffNoteBody,
   SetStaffOverridesBody,
   SetStaffPermissionsBody,
@@ -119,6 +120,18 @@ export class StaffWriteController {
     @Param('id', idPipe) id: string,
   ): Promise<StaffActionResult> {
     return this.actions.resendInvite(staffActorOf(auth, tenant), id);
+  }
+
+  /** Review 3, R01: Send Invitation, only to the recipient the sender confirmed. */
+  @Post(':id/invite/send')
+  @HttpCode(200)
+  sendInvite(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(SendStaffInvitationBody)) body: Out<typeof SendStaffInvitationBody>,
+  ): Promise<StaffActionResult> {
+    return this.actions.sendInvite(staffActorOf(auth, tenant), id, body.confirmEmail);
   }
 
   @Post(':id/invite/revoke')

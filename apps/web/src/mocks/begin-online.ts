@@ -7,10 +7,12 @@ import {
   type BeginDraft,
   type BeginOnlineClient,
   beginOnlinePrefill,
+  BeginSubmitRequest,
   ConfirmUploadRequest,
   CreateIntakeUploadRequest,
   EmailResumeLinkRequest,
   FirmSlug,
+  type FormColors,
   INTAKE_FORMS,
   type IntakeAnswers,
   IntakeFormKey,
@@ -23,13 +25,13 @@ import {
   StartBeginDraftRequest,
   StartShareDraftRequest,
   IntakeShareToken,
-  SubmitIntakeRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { publicAgreementsMock } from './agreements';
 import {
   answersOrFail,
   checkFixture,
+  checkMockLegal,
   checkMockSignature,
   createMockSlotUploads,
   fileView,
@@ -37,6 +39,7 @@ import {
   MOCK_INTAKE_FILE_SIZE_MB,
   mockForm,
   type MockSlotFile,
+  MOCK_NO_AGREEMENT_WORD,
   mockSubmitBlock,
   slotCounts,
   storeStep,
@@ -77,6 +80,10 @@ import { mockBusiness } from './me';
  *     the form's contact fields with `beginOnlinePrefill`, as the API does.
  *   - A save (or a submit's answers) with a new SSN or EIN ending in 0503 (MOCK_KEY_DOWN_LAST4
  *     in ./intake) answers 503 ENCRYPTION_UNAVAILABLE and saves nothing.
+ *   - Appointments Review 4 (R10): starting with an email that contains "agreementoff" (e.g.
+ *     `agreementoff@lvp.test`) makes the draft's service one whose agreement is off: its block
+ *     says `signatureRequired: false`, and its submit takes no signature, only `acceptLegal`
+ *     (missing 400 VALIDATION_FAILED, other versions 409 TERMS_OUTDATED).
  *   - Submit needs `signature` (400 VALIDATION_FAILED without it) and checks the whole form: 400
  *     VALIDATION_FAILED names the first problem. Then the signature is checked against the
  *     form's block as the API does (`checkMockSignature` in ./intake): an agreement left out or
@@ -84,7 +91,8 @@ import { mockBusiness } from './me';
  *     VALIDATION_FAILED, other Terms or Privacy versions 409 TERMS_OUTDATED; a required box not
  *     ticked 400 ACKNOWLEDGMENT_REQUIRED; a name with a no-break space 400 SIGNATURE_MISMATCH.
  *     "noagreement" in a text answer answers 409 NO_INTAKE_AGREEMENT (the start's email fills the
- *     form's email, so starting as `noagreement@lvp.test` works too). A submit deletes the files
+ *     form's email, so starting as `noagreement@lvp.test` works too, and the block says
+ *     `ready: false`). A submit deletes the files
  *     whose slot is not a shown upload field, keeps only the answers of shown fields, then locks
  *     the draft: it answers 409 DRAFT_SUBMITTED, and `start` begins a new one.
  */
@@ -106,6 +114,9 @@ const rateLimited = () => fail(429, 'RATE_LIMITED', 'Too many requests');
  */
 const SHARED_FORM: IntakeFormKey = 'QUARTERLY_TAX';
 const isMockShare = (token: string) => /^[0-9a-f]{32}mockshare00$/.test(token);
+/** SH-02.1: a shared link whose token starts with "c0104" is a form with its own colours. */
+const sharedColors = (token: string): { colors?: FormColors } =>
+  token.startsWith('c0104') ? { colors: { main: '#14532d', accent: '#9d174d' } } : {};
 const linkInvalid = () =>
   fail(
     410,
@@ -134,7 +145,16 @@ export interface MockBeginDraft {
   expiresAt: string;
   updatedAt: string;
   submitted: boolean;
+  /** SH-02.1: the shared form's own colours. */
+  colors?: FormColors;
 }
+
+/**
+ * Appointments Review 4 (R10): a draft started with "agreementoff" in its email is for a service
+ * whose client agreement staff turned off: its block says `signatureRequired: false` and its submit
+ * is sent unsigned, with the Terms and Privacy acceptance on its own.
+ */
+const agreementOff = (d: MockBeginDraft) => d.contact.email.toLowerCase().includes('agreementoff');
 
 /** The visitor's own activity renews a draft: 30 days from now, never past 90 days from start. */
 const renew = (d: MockBeginDraft) => {
@@ -197,8 +217,9 @@ function resumeFixtures(): Map<string, MockBeginDraft> {
           dateOfBirth: '2016-05-03',
           relationship: 'DAUGHTER',
           ssn: { last4: '0149' },
-          livesWithYou: true,
-          childTaxCredit: true,
+          monthsLivedWithYou: '12',
+          otherCanClaim: 'NO',
+          childTaxCreditAnswer: 'YES',
         },
       ],
       incomeWages: true,
@@ -281,7 +302,7 @@ export function createBeginOnlineMock(
     return usable(d);
   };
   const view = (d: MockBeginDraft): BeginDraft => {
-    const definition = mockForm(d.form);
+    const definition = { ...mockForm(d.form), ...(d.colors ? { colors: d.colors } : {}) };
     return structuredClone({
       form: d.form,
       version: definition.version,
@@ -309,7 +330,13 @@ export function createBeginOnlineMock(
     forms: async () => {
       await mockDelay();
       firm();
+      // A spec limits the firm's online forms with sessionStorage 'firmivra-mock:begin-forms': a
+      // comma list of form keys, or empty for a firm with none (as Test Firm B on dev).
+      const limit =
+        typeof window === 'undefined' ? null : sessionStorage.getItem('firmivra-mock:begin-forms');
+      const allowed = limit === null ? null : new Set(limit.split(',').filter(Boolean));
       return BEGIN_ONLINE_FORM_ORDER.flatMap((form) => {
+        if (allowed && !allowed.has(form)) return [];
         const definition = INTAKE_FORMS[form];
         return definition ? [{ form, title: definition.title, version: definition.version }] : [];
       });
@@ -332,14 +359,20 @@ export function createBeginOnlineMock(
       await mockDelay();
       const key = parseInput(IntakeFormKey, form);
       firm();
-      mine(key);
-      return publicAgreementsMock(firmSlug).block({ form: key });
+      const d = mine(key);
+      const block = await publicAgreementsMock(firmSlug).block({ form: key });
+      // AT-07.3: the block of a firm with no agreement, as its submit then answers.
+      if (d.contact.email.toLowerCase().includes(MOCK_NO_AGREEMENT_WORD)) {
+        return { ...block, ready: false, agreements: [] };
+      }
+      // Appointments Review 4 (R10): nothing to sign for a service whose agreement is off.
+      return agreementOff(d) ? { ...block, signatureRequired: false } : block;
     },
     shareForm: async (token) => {
       await mockDelay();
       firm();
       if (!isMockShare(parseInput(IntakeShareToken, token))) throw linkInvalid();
-      const definition = mockForm(SHARED_FORM);
+      const definition = { ...mockForm(SHARED_FORM), ...sharedColors(token) };
       return structuredClone({
         form: SHARED_FORM,
         version: definition.version,
@@ -356,7 +389,8 @@ export function createBeginOnlineMock(
         throw fail(400, 'VALIDATION_FAILED', 'Check the highlighted answers');
       // The link's campaign (Leads row 24) goes to the lead's source detail in the API.
       const { website: _honeypot, utm: _campaign, ...contact } = input;
-      return self.start(SHARED_FORM, contact);
+      await self.start(SHARED_FORM, contact);
+      return view(Object.assign(mine(SHARED_FORM), sharedColors(token)));
     },
     start: async (form, body) => {
       await mockDelay();
@@ -458,9 +492,14 @@ export function createBeginOnlineMock(
     submit: async (form, body) => {
       await mockDelay();
       const key = parseInput(IntakeFormKey, form);
-      const { answers, signature } = parseInput(SubmitIntakeRequest, body);
+      const { answers, signature, acceptLegal } = parseInput(BeginSubmitRequest, body);
       firm();
       const d = mine(key);
+      // As the API: unsigned only for a service whose agreement is off (Appointments Review 4,
+      // R10), refused before anything is saved otherwise.
+      if (!signature && !agreementOff(d)) {
+        throw fail(400, 'VALIDATION_FAILED', 'signature: Sign the agreement to submit this form.');
+      }
       const definition = mockForm(key);
       if (answers) saveStep(d, definition.steps.at(-1)!.key, answers);
       const kept = keptFiles(definition, d.answers, d.files);
@@ -468,7 +507,9 @@ export function createBeginOnlineMock(
         mode: 'submit',
         uploads: slotCounts(kept),
       });
-      checkMockSignature(mockSubmitBlock(firmSlug, key, 'begin', clean), signature, 'begin');
+      const block = mockSubmitBlock(firmSlug, key, 'begin', clean);
+      if (signature) checkMockSignature(block, signature, 'begin');
+      else checkMockLegal(block, acceptLegal, 'acceptLegal');
       // As the API, in one transaction: the files of hidden slots are deleted and the answers of
       // hidden fields dropped, then the lead leaves DRAFT.
       d.files = kept;

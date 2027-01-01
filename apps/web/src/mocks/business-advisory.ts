@@ -4,9 +4,16 @@ import {
   AddAdvisoryWorkstreamRequest,
   AdvisoryActionItemsQuery,
   AdvisoryActivityQuery,
+  ADVISORY_INDUSTRY_DEFAULTS,
+  SaveAdvisoryIndustriesRequest,
+  type AdvisoryIndustryList,
+  AddAdvisoryActionNoteRequest,
+  type AdvisoryActionNote,
   AdvisoryClientsQuery,
   AdvisoryFinancialsQuery,
   AdvisoryGoalsQuery,
+  AdvisoryHistoryArea,
+  AdvisoryHistoryQuery,
   AdvisoryMeetingsQuery,
   AdvisoryPlansQuery,
   AdvisoryRecommendationsQuery,
@@ -23,6 +30,13 @@ import {
   CreateAdvisoryRecommendationRequest,
   FinalizeAdvisoryPlanRequest,
   ReorderAdvisoryMilestonesRequest,
+  RequestAdvisoryPlanApprovalRequest,
+  ADVISORY_RESOURCE_FORMAT_LABELS,
+  type AdvisoryResourceFile,
+  ConfirmUploadRequest,
+  SaveAdvisoryResourceRequest,
+  StartAdvisoryResourceFileRequest,
+  type AdvisoryResourcePreview,
   SaveAdvisorySettingsRequest,
   SendAdvisoryPlanRequest,
   SendAdvisoryResourceRequest,
@@ -40,6 +54,8 @@ import {
   type AdvisoryClient,
   type AdvisoryClientDetail,
   type AdvisoryClientRow,
+  type AdvisoryDeliverable,
+  type AdvisoryDeliverables,
   type AdvisoryFinancialRow,
   type AdvisoryGoalDetail,
   type AdvisoryGoalRow,
@@ -64,7 +80,7 @@ import {
   type MemberRef,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
-import { mockMe } from './appointments';
+import { mockAdoptAdvisoryMeeting, mockAppointmentStatus, mockMe } from './appointments';
 import { clientFixtures } from './clients';
 import {
   registerServiceClient,
@@ -138,26 +154,79 @@ const MEMBERS: MemberRef[] = [mockMe, SAM, ADAM];
 
 // ---------- Services (Services & Pricing) and the resource library ----------
 
+/**
+ * A-X14: the mock firm's Services & Pricing categories its advisory services belong to (their
+ * primary focus); one service has none (General Advisory).
+ */
+const FOCUS = (name: string, n: number) => ({ id: uid('a110', n), name });
 const serviceOptions = (): AdvisoryServiceOption[] =>
   [
     [
       'Business Planning',
       'A written plan with goals, milestones and a budget.',
       ['Growth Advisory'],
+      FOCUS('Business Planning', 2),
     ],
-    ['Growth Strategy', 'Where to grow next and what it takes.', ['Growth Advisory']],
-    ['Financial Analysis', 'Margins, cash flow and budget against actual.', ['Growth Advisory']],
-    ['Operational Efficiency', 'Systems, staffing and processes that scale.', []],
-    ['Funding & Expansion', 'Readiness for loans, investors and a second location.', []],
-    ['Business Formation', 'Entity choice, EIN and first registrations.', ['Startup Package']],
-    ['Legal & Insurance Referral', 'Introductions to licensed partners.', []],
-  ].map(([name, description, packages], i) => ({
+    [
+      'Growth Strategy',
+      'Where to grow next and what it takes.',
+      ['Growth Advisory'],
+      FOCUS('Growth Strategy', 5),
+    ],
+    [
+      'Financial Analysis',
+      'Margins, cash flow and budget against actual.',
+      ['Growth Advisory'],
+      FOCUS('Financial Analysis', 8),
+    ],
+    [
+      'Operational Efficiency',
+      'Systems, staffing and processes that scale.',
+      [],
+      FOCUS('Operations', 6),
+    ],
+    [
+      'Funding & Expansion',
+      'Readiness for loans, investors and a second location.',
+      [],
+      FOCUS('Funding Readiness', 4),
+    ],
+    [
+      'Business Formation',
+      'Entity choice, EIN and first registrations.',
+      ['Startup Package'],
+      FOCUS('Business Formation', 1),
+    ],
+    ['Legal & Insurance Referral', 'Introductions to licensed partners.', [], null],
+  ].map(([name, description, packages, category], i) => ({
     serviceId: uid('a100', i + 1),
     name: name as string,
     description: description as string,
     packages: packages as string[],
     referralOnly: name === 'Legal & Insurance Referral',
+    category: category as AdvisoryServiceOption['category'],
   }));
+
+/**
+ * B10, B28: the advisory clients with no active portal login, so the portal cannot reach them
+ * (the API answers 409 NO_PORTAL_LOGIN), and Finalize works without the client's approval (B10,
+ * the lead's decision B). Synthetic.
+ */
+const NO_PORTAL_LOGIN: readonly string[] = ['Omar Haddad', 'Kevin Martin', 'Sandra Lewis'];
+
+/** The library's words for a resource (apps/api/src/advisory/catalog.ts `summary`). */
+const RESOURCE_SUMMARY: Record<string, string> = {
+  'business-formation-checklist': 'The steps to form your business and get your EIN.',
+  'brand-basics-guide': 'Name, logo and voice: the basics of a brand that fits your business.',
+  'website-launch-checklist': 'What to have ready before your website goes live.',
+  'business-banking-checklist': 'What a bank asks for when you open a business account.',
+  'funding-readiness-checklist': 'What lenders and investors look for before they say yes.',
+  'business-plan-template': 'A simple outline for a business plan you can fill in.',
+  'market-research-guide': 'How to learn who your customers are and what they will pay.',
+  'cash-flow-basics': 'How to read and forecast your cash flow.',
+  'growth-operations-playbook': 'Systems that help a growing business stay organized.',
+  'advisory-health-score-reference': 'How the health score is worked out.',
+};
 
 /** As the API's catalog (apps/api/src/advisory/catalog.ts). */
 const resourceLibrary = (): AdvisoryResource[] =>
@@ -199,6 +268,13 @@ const resourceLibrary = (): AdvisoryResource[] =>
     kind,
     clientFacing,
     url: null,
+    // B28, as the API's catalog: documents go as a Secure Link or a PDF.
+    formats: ['SECURE_LINK', 'PDF'] as AdvisoryResource['formats'],
+    // A-X10: the approved library, not edited yet, no file.
+    source: 'BUILT_IN' as const,
+    summary: RESOURCE_SUMMARY[key] ?? '',
+    edited: false,
+    file: null,
   }));
 
 /** The API's factors and default weights (apps/api/src/advisory/health.ts). */
@@ -458,6 +534,8 @@ interface PlanState {
   step: number;
   finalizedAt: string | null;
   sentAt: string | null;
+  /** B10: the client's approval in the portal (cleared by Modify Plan). */
+  clientApproval: AdvisoryPlanRow['clientApproval'];
   updatedAt: string;
   createdAt: string;
   profile: AdvisoryPlanProfile;
@@ -482,6 +560,32 @@ export function createAdvisoryMock({
   const SERVICES = serviceOptions();
   const service = (name: string) => SERVICES.find((s) => s.name === name)!;
   const RESOURCES = resourceLibrary();
+  // A-X10: uploads in progress and the files confirmed, by token and by id.
+  const resourceUploads = new Map<string, Omit<AdvisoryResourceFile, 'id' | 'status'>>();
+  const resourceFiles = new Map<string, AdvisoryResourceFile>();
+  /** A save's words, its link and its file (the formats as the API gives them). */
+  const resourceWords = (
+    req: ReturnType<typeof SaveAdvisoryResourceRequest.parse>,
+    was?: AdvisoryResource,
+  ) => {
+    const file = req.fileId
+      ? (resourceFiles.get(req.fileId) ?? (was?.file?.id === req.fileId ? was.file : null))
+      : null;
+    if (req.fileId && !file) throw fail(400, 'VALIDATION_FAILED', 'Upload the file again');
+    const builtIn = was?.source === 'BUILT_IN';
+    return {
+      title: req.title,
+      category: req.category,
+      kind: req.kind,
+      summary: req.summary,
+      clientFacing: req.clientFacing,
+      url: req.url,
+      file: file ? { ...file } : null,
+      formats: (req.kind === 'VIDEO' || req.kind === 'LINK' || !builtIn
+        ? ['SECURE_LINK']
+        : ['SECURE_LINK', 'PDF']) as AdvisoryResource['formats'],
+    };
+  };
   const FACTORS = healthFactors();
   let next = 1;
   const id = (block: string) => uid(block, 9000 + next++);
@@ -515,8 +619,18 @@ export function createAdvisoryMock({
   const milestones: AdvisoryMilestone[] = [];
   const recommendations: AdvisoryRecommendationRow[] = [];
   const actions: ActionState[] = [];
+  // A-X11: the action items' progress notes (newest last here).
+  const actionNotes: (AdvisoryActionNote & { actionItemId: string })[] = [];
   const meetings: (AdvisoryMeetingRow & { advisoryClientId: string })[] = [];
   const activity: (AdvisoryActivity & { advisoryClientId: string })[] = [];
+  // A-X02: the firm's industries, as the API: the built-in list until the first save.
+  let industries: { id: string; name: string; archived: boolean }[] | null = null;
+  const industryList = (): AdvisoryIndustryList => ({
+    items:
+      industries ?? ADVISORY_INDUSTRY_DEFAULTS.map((name) => ({ id: null, name, archived: false })),
+    custom: industries !== null,
+    canManage: role !== 'STAFF',
+  });
   const settings = {
     healthFormula: copy(DEFAULT_FORMULA),
     staleFinancialsDays: 180,
@@ -651,6 +765,7 @@ export function createAdvisoryMock({
         advisor: cl.advisor,
         finalizedAt: null,
         sentAt: null,
+        clientApproval: null,
         updatedAt: at(-3 - n),
         createdAt: at(-40 - n * 5),
         profile: {
@@ -974,6 +1089,15 @@ export function createAdvisoryMock({
     act(7, 3, 'Request lender quotes', 'STAFF', ADAM, -5, 'IN_PROGRESS', 'HIGH');
     act(8, 4, 'Map the invoicing process', 'STAFF', SAM, 3, 'IN_PROGRESS');
     act(9, 5, 'Collect two years of tax returns', 'CLIENT', null, 12, 'NOT_STARTED');
+    // A-X11: a progress note on the first item.
+    actionNotes.push({
+      id: uid('a710', 1),
+      actionItemId: uid('a700', 1),
+      body: 'Gathered the last two years of statements for the lender.',
+      status: 'IN_PROGRESS',
+      author: SAM,
+      at: at(-3),
+    });
 
     // Meetings (Appointments tagged Business Advisory).
     const meet = (
@@ -985,6 +1109,15 @@ export function createAdvisoryMock({
       video = true,
     ) => {
       const cl = C(c);
+      // A-X11: an upcoming one is an appointment of the appointments mock too, so Cancel Meeting
+      // cancels it there.
+      if (offset >= 0)
+        mockAdoptAdvisoryMeeting({
+          id: uid('a800', n),
+          clientName: cl.client.name,
+          startsAt: at(offset, hour),
+          endsAt: at(offset, hour + 1),
+        });
       meetings.push({
         appointmentId: uid('a800', n),
         startsAt: at(offset, hour),
@@ -1317,6 +1450,9 @@ export function createAdvisoryMock({
     currentVersion: p.versions.length,
     finalizedAt: p.finalizedAt,
     sentAt: p.sentAt,
+    clientApproval: p.clientApproval,
+    // B10 (the lead's decision B): a client with a portal login approves before finalization.
+    clientApprovalRequired: !NO_PORTAL_LOGIN.includes(clientOf(p.advisoryClientId).name),
     archived: p.status === 'ARCHIVED',
     updatedAt: p.updatedAt,
   });
@@ -1413,6 +1549,23 @@ export function createAdvisoryMock({
   });
   const visibleClients = () => clients.filter(reachable);
   const visibleIds = () => new Set(visibleClients().map((c) => c.id));
+  // A-NEW2: each history area, by this mock's own logged action names (api/advisory/
+  // advisory-clients.service.ts's AREA_PREFIXES uses a different action-name format).
+  const AREA_PREFIXES: Record<AdvisoryHistoryArea, readonly string[]> = {
+    CLIENT: ['advisory.client_'],
+    SERVICE: ['advisory.engagement_', 'advisory.workstream_'],
+    PLAN: ['advisory.plan_'],
+    GOAL: ['advisory.goal_'],
+    FINANCIAL: ['advisory.financial_'],
+    RECOMMENDATION: ['advisory.recommendation_'],
+    ACTION: ['advisory.action_item_'],
+    RESOURCE: ['advisory.resource_'],
+    SETTINGS: ['advisory.settings_'],
+  };
+  const historyAreaOf = (action: string): AdvisoryHistoryArea | null =>
+    (Object.keys(AREA_PREFIXES) as AdvisoryHistoryArea[]).find((area) =>
+      AREA_PREFIXES[area].some((prefix) => action.startsWith(prefix)),
+    ) ?? null;
   const findPlan = (planId: string) => {
     const p = plans.find((x) => x.id === planId);
     if (!p || !visibleIds().has(p.advisoryClientId)) throw notFound();
@@ -1430,6 +1583,85 @@ export function createAdvisoryMock({
         'SAVE_CONFLICT',
         'Someone saved this after you opened it. Reload to see their changes.',
       );
+  };
+  /** B28, as the API: what the client would receive, and the checks in Send's order. */
+  const composeResource = (
+    key: string,
+    req: ReturnType<typeof SendAdvisoryResourceRequest.parse>,
+  ): AdvisoryResourcePreview => {
+    if (!canSend) throw forbidden();
+    const r = RESOURCES.find((x) => x.key === key);
+    if (!r) throw notFound();
+    const c = findClient(req.advisoryClientId);
+    const format = req.format ?? 'SECURE_LINK';
+    const name = c.client.name;
+    const problems: AdvisoryResourcePreview['problems'] = [];
+    if (c.archived)
+      problems.push({ code: 'CLIENT_ARCHIVED', message: 'Restore the advisory client first.' });
+    if (!r.clientFacing)
+      problems.push({
+        code: 'RESOURCE_NOT_CLIENT_FACING',
+        message: 'This resource is for staff and cannot be sent.',
+      });
+    if (!r.formats.includes(format))
+      problems.push({
+        code: 'FORMAT_NOT_AVAILABLE',
+        message: `This resource can't be sent as ${ADVISORY_RESOURCE_FORMAT_LABELS[format]}.`,
+      });
+    if (r.file && r.file.status !== 'READY')
+      problems.push({
+        code: 'FILE_NOT_READY',
+        message:
+          r.file.status === 'CHECKING'
+            ? "This resource's file is still being checked for viruses. Try again in a moment."
+            : "This resource's file failed its security check. Upload another file first.",
+      });
+    const login = !NO_PORTAL_LOGIN.includes(name);
+    if (!login)
+      problems.push({
+        code: 'NO_PORTAL_LOGIN',
+        message: `${name} has no active portal login yet, so the resource would not reach them: it opens only after they sign in to the portal. Send them a portal invitation first.`,
+      });
+    const link = `http://portal.localhost:3000/lvp/services/advisory#${key}`;
+    return {
+      channel: req.channel,
+      format,
+      to: { name, email: login ? c.client.email : null },
+      subject: r.title,
+      body: [
+        r.summary || r.title,
+        '',
+        format === 'PDF'
+          ? `A PDF copy is ready to download in your portal (sign in first): ${link}`
+          : `Open it in your portal (sign in first): ${link}`,
+        ...(req.message ? ['', req.message] : []),
+      ].join('\n'),
+      eligible: problems.length === 0,
+      problems,
+    };
+  };
+  /** B10: 409 while the plan waits for the client's approval (Modify Plan withdraws it). */
+  const awaitingClient = () =>
+    fail(
+      409,
+      'INVALID_STATUS',
+      "The plan is waiting for the client's approval in their portal. Modify Plan to change it first",
+    );
+  /** What finalizing (and B10's request for approval) still needs, in the API's words. */
+  const readinessOf = (p: PlanState) => {
+    const f = liveFinancials(p.advisoryClientId);
+    return [
+      !p.profile.businessName && 'Add the business name (stage 1)',
+      // B13: the plan type, the summary and an explicit focus choice.
+      !p.planType && 'Choose the plan type (stage 1)',
+      !p.strategy.summary && 'Add the strategy summary (stage 3)',
+      !p.strategy.areas?.length &&
+        p.strategy.noFocusArea !== true &&
+        'Choose a focus area, or None / Not Applicable (stage 3)',
+      !goals.some((g) => g.planId === p.id && !g.archived) && 'Add at least one goal to the plan',
+      !f.length && 'Add the financial figures',
+      f[0]?.stale && 'The financial figures are out of date; add current ones',
+    ].filter((m): m is string => typeof m === 'string');
   };
   /** The plan, goal and workstream must be the client's own. */
   const ownedBy = (
@@ -1511,6 +1743,7 @@ export function createAdvisoryMock({
           canCreatePlan: true,
           canManageGoals: true,
           canSend,
+          canManageResources: role !== 'STAFF',
         };
       }),
     serviceOptions: () => run(() => SERVICES),
@@ -1711,6 +1944,75 @@ export function createAdvisoryMock({
           .map(({ advisoryClientId: _a, ...a }) => a);
         return page(rows, query.page, query.pageSize);
       }),
+    // A-X14: the client's Services & Deliverables (the files are in the Documents mock).
+    deliverables: (advisoryClientId) =>
+      run((): AdvisoryDeliverables => {
+        const c = findClient(advisoryClientId);
+        const engagements = serviceMockEngagements(c.client.id);
+        const row = (w: AdvisoryWorkstream): AdvisoryDeliverable => ({
+          workstreamId: w.id,
+          serviceId: w.serviceId,
+          serviceName: w.serviceName,
+          role: w.role,
+          status: w.status,
+          packageName: w.packageName,
+          startedOn: w.startedOn,
+          completedOn: w.completedOn,
+          staff: c.advisor,
+          engagementId: engagements.find((e) => e.service?.id === w.serviceId)?.id ?? null,
+          fileCount: 0,
+        });
+        return {
+          inProgress: c.workstreams.filter((w) => ENGAGED.includes(w.status)).map(row),
+          completed: c.workstreams.filter((w) => w.status === 'COMPLETED').map(row),
+          plansDelivered: plans
+            .filter((p) => p.advisoryClientId === c.id)
+            .flatMap((p) =>
+              p.versions.flatMap((v) =>
+                v.deliveredAt
+                  ? [
+                      {
+                        planId: p.id,
+                        planName: p.name,
+                        versionNo: v.versionNo,
+                        deliveredAt: v.deliveredAt,
+                        channel: v.deliveredChannel,
+                        by: v.deliveredBy,
+                      },
+                    ]
+                  : [],
+              ),
+            )
+            .sort((a, b) => b.deliveredAt.localeCompare(a.deliveredAt)),
+        };
+      }),
+    // A-NEW2: the module's View History across the clients the signed-in person reaches.
+    history: (q = {}) =>
+      run(() => {
+        const query = parseInput(AdvisoryHistoryQuery, q);
+        if (query.advisoryClientId) findClient(query.advisoryClientId);
+        const ids = visibleIds();
+        const rows = activity
+          .filter(
+            (a) =>
+              ids.has(a.advisoryClientId) &&
+              (!query.advisoryClientId || a.advisoryClientId === query.advisoryClientId) &&
+              (!query.area || historyAreaOf(a.action) === query.area) &&
+              (!query.from || a.at >= query.from) &&
+              (!query.to || a.at <= query.to),
+          )
+          .sort((a, b) => b.at.localeCompare(a.at))
+          .map(({ advisoryClientId, ...a }) => {
+            const c = clients.find((x) => x.id === advisoryClientId);
+            return {
+              ...a,
+              area: historyAreaOf(a.action),
+              advisoryClient: c ? { id: c.id, name: c.client.name } : null,
+              planId: null,
+            };
+          });
+        return page(rows, query.page, query.pageSize);
+      }),
 
     // ----- Business plans -----
     plans: (q = {}) =>
@@ -1762,6 +2064,7 @@ export function createAdvisoryMock({
           assessment: {},
           strategy: {},
           versions: [],
+          clientApproval: null,
           version: 1,
         };
         plans.push(p);
@@ -1775,9 +2078,12 @@ export function createAdvisoryMock({
         const p = findPlan(planId);
         if (p.status === 'ARCHIVED') throw fail(409, 'PLAN_ARCHIVED', 'This plan is archived');
         checkEtag(req.etag, p.version);
-        // B9, as the API: a finalized or sent plan is locked; only the wizard's place moves.
+        // B9, as the API: a finalized or sent plan is locked, and one awaiting the client's
+        // approval (B10); only the wizard's place moves.
         if (
-          (p.status === 'FINALIZED' || p.status === 'SENT') &&
+          (p.status === 'FINALIZED' ||
+            p.status === 'SENT' ||
+            p.status === 'AWAITING_CLIENT_APPROVAL') &&
           Object.entries(req).some(([k, v]) => v !== undefined && k !== 'etag' && k !== 'step')
         )
           throw fail(
@@ -1812,6 +2118,8 @@ export function createAdvisoryMock({
           // B9: Modify Plan takes a finalized or sent plan back to DRAFT (the next revision).
           FINALIZED: ['IN_PROGRESS', 'DRAFT'],
           SENT: ['IN_PROGRESS', 'DRAFT'],
+          // B10: Modify Plan withdraws the request for the client's approval.
+          AWAITING_CLIENT_APPROVAL: ['DRAFT'],
           IN_PROGRESS: ['COMPLETED'],
           COMPLETED: ['IN_PROGRESS'],
         };
@@ -1821,6 +2129,11 @@ export function createAdvisoryMock({
             'INVALID_STATUS',
             `A ${p.status.toLowerCase().replace('_', ' ')} plan can't move to that status`,
           );
+        // B10: a revision (Modify Plan) starts with no client approval: it needs approving again.
+        if (req.status === 'DRAFT' && p.status !== 'IN_REVIEW') {
+          p.clientApproval = null;
+          p.finalizedAt = null;
+        }
         p.status = req.status;
         p.version++;
         p.updatedAt = nowIso();
@@ -1837,22 +2150,19 @@ export function createAdvisoryMock({
         const p = findPlan(planId);
         if (p.status === 'ARCHIVED') throw fail(409, 'PLAN_ARCHIVED', 'This plan is archived');
         checkEtag(req.etag, p.version);
-        const f = liveFinancials(p.advisoryClientId);
+        // B10: the client is reading it to approve it; their Approve finalizes it.
+        if (p.status === 'AWAITING_CLIENT_APPROVAL') throw awaitingClient();
         // The API's wording (apps/api/src/advisory/advisory-plans.service.ts).
-        const missing = [
-          !p.profile.businessName && 'Add the business name (stage 1)',
-          // B13: the plan type, the summary and an explicit focus choice.
-          !p.planType && 'Choose the plan type (stage 1)',
-          !p.strategy.summary && 'Add the strategy summary (stage 3)',
-          !p.strategy.areas?.length &&
-            p.strategy.noFocusArea !== true &&
-            'Choose a focus area, or None / Not Applicable (stage 3)',
-          !goals.some((g) => g.planId === p.id && !g.archived) &&
-            'Add at least one goal to the plan',
-          !f.length && 'Add the financial figures',
-          f[0]?.stale && 'The financial figures are out of date; add current ones',
-        ].filter((m): m is string => typeof m === 'string');
+        const missing = readinessOf(p);
         if (missing.length) throw notReady(missing);
+        // B10, as the API: with a portal login, the client's approval finalizes the plan.
+        const c = clients.find((x) => x.id === p.advisoryClientId)!;
+        if (!NO_PORTAL_LOGIN.includes(c.client.name) && !p.clientApproval)
+          throw fail(
+            409,
+            'CLIENT_APPROVAL_REQUIRED',
+            'The client approves this plan first. Send it for approval; their approval finalizes it.',
+          );
         const versionNo = p.versions.length + 1;
         p.versions.push(snapshot(p, versionNo, signedIn, nowIso()));
         p.status = 'FINALIZED';
@@ -1869,6 +2179,7 @@ export function createAdvisoryMock({
         const p = findPlan(planId);
         if (!canSend) throw forbidden();
         if (p.status === 'ARCHIVED') throw fail(409, 'PLAN_ARCHIVED', 'This plan is archived');
+        if (p.status === 'AWAITING_CLIENT_APPROVAL') throw awaitingClient();
         const v = req.version
           ? p.versions.find((x) => x.versionNo === req.version)
           : p.versions.at(-1);
@@ -1882,6 +2193,89 @@ export function createAdvisoryMock({
         p.version++;
         p.updatedAt = nowIso();
         log(p.advisoryClientId, 'advisory.plan_sent', `Plan sent (${req.channel.toLowerCase()})`);
+        return planDetail(p);
+      }),
+    // A-X13, as the API: what Send would deliver and to whom, and what would refuse it.
+    previewSendPlan: (planId, body) =>
+      run(() => {
+        const req = parseInput(SendAdvisoryPlanRequest, body);
+        const p = findPlan(planId);
+        if (!canSend) throw forbidden();
+        const c = clients.find((x) => x.id === p.advisoryClientId)!;
+        const v = req.version
+          ? p.versions.find((x) => x.versionNo === req.version)
+          : p.versions.at(-1);
+        const problems: {
+          code: 'PLAN_ARCHIVED' | 'INVALID_STATUS' | 'PLAN_NOT_READY';
+          message: string;
+        }[] = [];
+        if (p.status === 'ARCHIVED')
+          problems.push({ code: 'PLAN_ARCHIVED', message: 'Restore the plan before sending it' });
+        if (p.status === 'AWAITING_CLIENT_APPROVAL')
+          problems.push({
+            code: 'INVALID_STATUS',
+            message: "The plan is waiting for the client's approval in their portal",
+          });
+        if (!v) problems.push({ code: 'PLAN_NOT_READY', message: 'Finalize the plan first' });
+        const noLogin = NO_PORTAL_LOGIN.includes(c.client.name);
+        return {
+          channel: req.channel,
+          version: v?.versionNo ?? null,
+          to: { name: c.client.name, email: noLogin ? null : (c.client.email ?? null) },
+          subject: `Your business plan: ${p.name}`.slice(0, 200),
+          body: v ? `Your business plan, ${p.name}, is ready.` : '',
+          eligible: problems.length === 0,
+          problems,
+          notes:
+            req.channel === 'DOWNLOAD'
+              ? ['A download goes to no one: you share the file yourself.']
+              : noLogin
+                ? [
+                    'The client has no active portal login yet: the message waits in their portal until they sign in, and no email goes out.',
+                  ]
+                : [],
+        };
+      }),
+    // B10, as the API: a plan in staff review goes to the client's portal for approval.
+    requestPlanApproval: (planId, body) =>
+      run(() => {
+        const req = parseInput(RequestAdvisoryPlanApprovalRequest, body);
+        const p = findPlan(planId);
+        if (!canSend) throw forbidden();
+        if (p.status === 'ARCHIVED') throw fail(409, 'PLAN_ARCHIVED', 'This plan is archived');
+        checkEtag(req.etag, p.version);
+        if (p.status !== 'IN_REVIEW')
+          throw fail(
+            409,
+            'INVALID_STATUS',
+            p.status === 'DRAFT'
+              ? 'Submit the plan for staff review first: a plan goes to the client for approval from review'
+              : 'This plan cannot be sent for approval',
+          );
+        const missing = readinessOf(p);
+        if (missing.length) throw notReady(missing);
+        const c = clients.find((x) => x.id === p.advisoryClientId)!;
+        if (NO_PORTAL_LOGIN.includes(c.client.name))
+          throw fail(
+            409,
+            'NO_PORTAL_LOGIN',
+            `${c.client.name} has no active portal login, so they cannot approve the plan in the portal. Send them a portal invitation first.`,
+          );
+        const v = snapshot(p, p.versions.length + 1, signedIn, nowIso());
+        v.deliveredAt = nowIso();
+        v.deliveredChannel = 'portal';
+        v.deliveredBy = signedIn;
+        p.versions.push(v);
+        p.status = 'AWAITING_CLIENT_APPROVAL';
+        p.sentAt = nowIso();
+        p.clientApproval = null;
+        p.version++;
+        p.updatedAt = nowIso();
+        log(
+          p.advisoryClientId,
+          'advisory_plan.approval_requested',
+          'Plan sent for client approval',
+        );
         return planDetail(p);
       }),
     archivePlan: (planId) =>
@@ -1983,7 +2377,16 @@ export function createAdvisoryMock({
             f.periodStart === req.periodStart &&
             f.periodEnd === req.periodEnd,
         );
-        if (earlier && earlier.source !== 'MANUAL' && !req.override)
+        // A-X09, as the API: a correction of one of the client's rows, for its period.
+        if (req.corrects) {
+          const corrected = financials.find(
+            (f) => f.id === req.corrects!.snapshotId && f.advisoryClientId === c.id,
+          );
+          if (!corrected) throw fail(404, 'NOT_FOUND', 'Not found');
+          if (corrected.periodStart !== req.periodStart || corrected.periodEnd !== req.periodEnd)
+            throw fail(400, 'VALIDATION_FAILED', 'A correction keeps the period it corrects');
+        }
+        if (earlier && earlier.source !== 'MANUAL' && !req.override && !req.corrects)
           throw fail(
             403,
             'OVERRIDE_NOT_ALLOWED',
@@ -2008,7 +2411,7 @@ export function createAdvisoryMock({
           source: req.source,
           asOf: req.asOf,
           overridden: !!req.override,
-          overrideReason: req.override?.reason ?? null,
+          overrideReason: req.override?.reason ?? req.corrects?.reason ?? null,
           overriddenBy: req.override ? signedIn : null,
           stale: isStale(req.asOf),
           createdAt: nowIso(),
@@ -2340,6 +2743,67 @@ export function createAdvisoryMock({
         return actionRow(a);
       }),
 
+    // A-X11: progress notes, as the API: newest first, the firm's only.
+    actionNotes: (actionItemId) =>
+      run(() => {
+        const a = actions.find((x) => x.id === actionItemId);
+        if (!a || !visibleIds().has(a.advisoryClientId)) throw notFound();
+        return {
+          items: actionNotes
+            .filter((n) => n.actionItemId === actionItemId)
+            .sort((x, y) => y.at.localeCompare(x.at))
+            .map(({ actionItemId: _a, ...n }) => n),
+        };
+      }),
+    addActionNote: (actionItemId, body) =>
+      run(() => {
+        const req = parseInput(AddAdvisoryActionNoteRequest, body);
+        const a = actions.find((x) => x.id === actionItemId);
+        if (!a || !visibleIds().has(a.advisoryClientId)) throw notFound();
+        if (req.status && req.status !== a.status) {
+          a.status = req.status;
+          a.completedAt = req.status === 'DONE' ? nowIso() : null;
+          a.updatedAt = nowIso();
+        }
+        actionNotes.push({
+          id: id('a710'),
+          actionItemId,
+          body: req.body,
+          status: a.status,
+          author: signedIn,
+          at: nowIso(),
+        });
+        log(a.advisoryClientId, 'advisory.action_item_note_added', 'Progress note added');
+        return {
+          items: actionNotes
+            .filter((n) => n.actionItemId === actionItemId)
+            .sort((x, y) => y.at.localeCompare(x.at))
+            .map(({ actionItemId: _a, ...n }) => n),
+        };
+      }),
+
+    // A-X02: the industry list, as the API (Advisory Admin saves; a saved one left out is archived).
+    industries: () => run(industryList),
+    saveIndustries: (body) =>
+      run(() => {
+        const req = parseInput(SaveAdvisoryIndustriesRequest, body);
+        if (role === 'STAFF') throw forbidden();
+        const known = new Map((industries ?? []).map((i) => [i.id, i]));
+        for (const i of req.items) if (i.id && !known.has(i.id)) throw notFound();
+        const kept = new Set(req.items.flatMap((i) => (i.id ? [i.id] : [])));
+        industries = [
+          ...req.items.map((i) => ({
+            id: i.id ?? id('a120'),
+            name: i.name.trim(),
+            archived: i.archived,
+          })),
+          ...(industries ?? [])
+            .filter((i) => !kept.has(i.id))
+            .map((i) => ({ ...i, archived: true })),
+        ];
+        return industryList();
+      }),
+
     // ----- Meetings, resources, settings -----
     meetings: (q = {}) =>
       run(() => {
@@ -2350,6 +2814,8 @@ export function createAdvisoryMock({
           .filter(
             (m) =>
               ids.has(m.advisoryClientId) &&
+              // As the API: a canceled appointment is no advisory meeting.
+              mockAppointmentStatus(m.appointmentId) !== 'CANCELLED' &&
               (!query.advisoryClientId || m.advisoryClientId === query.advisoryClientId) &&
               (query.when === 'all' ||
                 (query.when === 'upcoming' ? m.startsAt >= now : m.startsAt < now)),
@@ -2558,20 +3024,105 @@ export function createAdvisoryMock({
             (query.clientFacing === undefined || r.clientFacing === query.clientFacing),
         );
       }),
+    previewResource: (key, body) =>
+      run(() => {
+        parseInput(AdvisoryResourceKey, key);
+        return composeResource(key, parseInput(SendAdvisoryResourceRequest, body));
+      }),
+    // A-X10 (Q28), as the API: the firm's own resources and its edits of built-in ones. Mock mode
+    // scans a file at once (SCAN_MODE=local).
+    createResource: (body) =>
+      run(() => {
+        admin();
+        const req = parseInput(SaveAdvisoryResourceRequest, body);
+        const made: AdvisoryResource = {
+          key: `r-${id('a910')}`,
+          ...resourceWords(req),
+          source: 'FIRM',
+          edited: false,
+        };
+        RESOURCES.push(made);
+        return { ...made };
+      }),
+    updateResource: (key, body) =>
+      run(() => {
+        admin();
+        parseInput(AdvisoryResourceKey, key);
+        const req = parseInput(SaveAdvisoryResourceRequest, body);
+        const r = RESOURCES.find((x) => x.key === key);
+        if (!r) throw notFound();
+        if (req.fileId && RESOURCES.some((x) => x.key !== key && x.file?.id === req.fileId))
+          throw fail(409, 'FILE_IN_USE', 'This file is on another resource. Upload it again.');
+        Object.assign(r, resourceWords(req, r), { edited: r.source === 'BUILT_IN' });
+        return { ...r };
+      }),
+    archiveResource: (key) =>
+      run(() => {
+        admin();
+        parseInput(AdvisoryResourceKey, key);
+        const at = RESOURCES.findIndex((x) => x.key === key);
+        if (at < 0) throw notFound();
+        if (RESOURCES[at]!.source === 'BUILT_IN')
+          throw fail(
+            409,
+            'RESOURCE_BUILT_IN',
+            'A built-in resource can be edited but not archived',
+          );
+        RESOURCES.splice(at, 1);
+        return { ok: true as const };
+      }),
+    startResourceFile: (body) =>
+      run(() => {
+        admin();
+        const b = parseInput(StartAdvisoryResourceFileRequest, body);
+        const token = `mock-advisory-resource-file-${next++}`;
+        resourceUploads.set(token, {
+          fileName: b.fileName,
+          contentType: b.contentType,
+          sizeBytes: b.sizeBytes,
+        });
+        return {
+          uploadToken: token,
+          method: 'PUT' as const,
+          url: `mock:advisory-resource-file/${token}`,
+          headers: { 'content-type': b.contentType },
+          expiresAt: new Date(Date.now() + 900_000).toISOString(),
+        };
+      }),
+    confirmResourceFile: (body) =>
+      run(() => {
+        admin();
+        const { uploadToken } = parseInput(ConfirmUploadRequest, body);
+        const pending = resourceUploads.get(uploadToken);
+        if (!pending) throw fail(410, 'UPLOAD_EXPIRED', 'The upload took too long. Add it again.');
+        resourceUploads.delete(uploadToken);
+        const file: AdvisoryResourceFile = { id: id('a920'), ...pending, status: 'READY' };
+        resourceFiles.set(file.id, file);
+        return { ...file };
+      }),
+    resourceFileLink: (key) =>
+      run(() => {
+        parseInput(AdvisoryResourceKey, key);
+        const r = RESOURCES.find((x) => x.key === key);
+        if (!r?.file) throw notFound();
+        if (r.file.status === 'CHECKING')
+          throw fail(409, 'SCAN_PENDING', 'The file is still being checked for viruses.');
+        if (r.file.status === 'BLOCKED')
+          throw fail(409, 'FILE_BLOCKED', 'This file failed its security check.');
+        return {
+          url: `data:text/plain,Mock%20file%20${encodeURIComponent(r.file.fileName)}`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        };
+      }),
     sendResource: (key, body) =>
       run(() => {
         parseInput(AdvisoryResourceKey, key);
         const req = parseInput(SendAdvisoryResourceRequest, body);
-        if (!canSend) throw forbidden();
-        const r = RESOURCES.find((x) => x.key === key);
-        if (!r) throw notFound();
-        if (!r.clientFacing)
-          throw fail(
-            409,
-            'RESOURCE_NOT_CLIENT_FACING',
-            'This resource is for staff and cannot be sent',
-          );
+        const view = composeResource(key, req);
+        const first = view.problems[0];
+        if (first) throw fail(409, first.code, first.message);
         const c = findClient(req.advisoryClientId);
+        const r = RESOURCES.find((x) => x.key === key)!;
         log(c.id, 'advisory.resource_sent', `Resource sent: ${r.title}`);
         return { ok: true as const };
       }),

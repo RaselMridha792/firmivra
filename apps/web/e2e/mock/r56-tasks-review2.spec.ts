@@ -171,7 +171,12 @@ test('T-C06: a task’s file opens its document, and is shown, hidden or removed
   await expect(file.getByRole('link')).toHaveAttribute('href', /^\/documents\/[0-9a-f-]{36}/);
   await expect(file.getByRole('button', { name: 'Download' })).toBeEnabled();
   await file.getByRole('button', { name: 'Show to Client' }).click();
-  await expect(page.getByText(`${name} is visible to the client now.`)).toBeVisible();
+  // Tasks Review 3 R01: a file dropped on a task is staff only; showing it shares it, asked first.
+  await page
+    .getByRole('dialog', { name: 'Share this file with the client?' })
+    .getByRole('button', { name: 'Share and Show to Client' })
+    .click();
+  await expect(page.getByText(`${name} is set to show to the client`)).toBeVisible();
   await expect(file).toContainText('Visible to client');
   await file.getByRole('button', { name: 'Make Staff Only' }).click();
   await expect(file).toContainText('Staff only');

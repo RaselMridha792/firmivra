@@ -3,14 +3,14 @@
 import { CaretRight, UsersThree } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useState } from 'react';
-import { type DirectoryStatus, StaffDirectory } from '../../_components/staff-directory';
+import { StaffDirectory } from '../../_components/staff-directory';
 
 /**
  * The dedicated Staff Directory (Octavia's SM9): Manage Staff Accounts, Staff Settings > Staff
  * Directory and the summary cards all open it, with search, the department and status filters
  * (Drafts for the Owner and Admins) and each person's actions.
  */
-export function DirectoryScreen({ view }: { view: DirectoryStatus }) {
+export function DirectoryScreen() {
   const [selected, setSelected] = useState<string[]>([]);
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -36,7 +36,7 @@ export function DirectoryScreen({ view }: { view: DirectoryStatus }) {
           </div>
         </div>
       </header>
-      <StaffDirectory selected={selected} onSelect={setSelected} initialView={view} />
+      <StaffDirectory selected={selected} onSelect={setSelected} home="/team/directory" />
     </div>
   );
 }

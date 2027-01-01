@@ -83,6 +83,8 @@ export type CatalogServicesQuery = z.input<typeof CatalogServicesQuery>;
 /** One row (Service Name with icon and short description, Category, Pricing, Status, Last Updated). */
 export const CatalogServiceRow = z.object({
   id: z.uuid(),
+  /** Null uses the firm's default invoice identity. */
+  entityId: z.uuid().nullable().default(null),
   name: z.string(),
   shortDescription: z.string().nullable(),
   icon: z.string().nullable(),
@@ -94,6 +96,8 @@ export const CatalogServiceRow = z.object({
    * so a module's plan choice lists its own services (Payroll, Bookkeeping: SH9).
    */
   kind: ServiceKind,
+  /** False when any current or historical record links to this service. */
+  deletable: z.boolean().optional(),
   updatedAt: DateTime,
   updatedBy: z.string().nullable(),
 });
@@ -153,6 +157,12 @@ export const CatalogService = CatalogServiceRow.extend({
   billingFrequency: BillingFrequency.nullable(),
   taxable: z.boolean(),
   requireClientApproval: z.boolean(),
+  /**
+   * Appointments Review 4 (R10): the service's client agreement is turned off, so its intakes
+   * submit without signing (portal, secure link and Begin Online), even with the firm's Require
+   * Signature on. false: clients sign the agreements that apply (Settings > Legal).
+   */
+  agreementOff: z.boolean(),
   included: z.array(z.string()),
   notIncluded: z.array(z.string()),
   lineItems: z.array(ServiceLineItem),
@@ -193,6 +203,8 @@ const AddOnInput = z.strictObject({
 
 const serviceFields = {
   name: text(120),
+  /** The legal invoice identity for this service; null keeps the firm's identity. */
+  entityId: z.uuid().nullable().optional(),
   /** Needed to activate; a draft may leave it empty (Octavia's review S2). */
   categoryId: clearable(z.uuid()),
   /** Needed to activate; a draft may leave it empty (S2). */
@@ -206,6 +218,8 @@ const serviceFields = {
   billingFrequency: BillingFrequency.nullable().optional(),
   taxable: z.boolean().optional(),
   requireClientApproval: z.boolean().optional(),
+  /** Appointments Review 4 (R10): see CatalogService.agreementOff. Left out on create: false. */
+  agreementOff: z.boolean().optional(),
   fullDescription: clearable(text(1000, 'many')),
   included: z.array(text(200)).max(30).optional(),
   notIncluded: z.array(text(200)).max(30).optional(),
@@ -285,7 +299,12 @@ export const ServiceUsage = z.object({
   activeEngagements: z.number().int(),
   openInvoices: z.number().int(),
   appointmentTypes: z.number().int(),
+  appointments: z.number().int().default(0),
+  appointmentTimes: z
+    .array(z.object({ id: z.uuid(), startsAt: DateTime, typeName: z.string().nullable() }))
+    .default([]),
   automations: z.number().int(),
+  automationNames: z.array(z.string()).default([]),
   /** False when anything ever used it: Delete is refused, Archive instead. */
   deletable: z.boolean(),
 });
@@ -327,6 +346,15 @@ export type MergeCategoryRequest = z.input<typeof MergeCategoryRequest>;
 export const DiscountType = z.enum(['NONE', 'PERCENTAGE', 'FIXED']);
 export type DiscountType = z.infer<typeof DiscountType>;
 
+/**
+ * Services & Pricing Review Two R1-R3: why a package discount cannot work. A discount is never
+ * negative; a percentage is at most 100%; a fixed amount is at most the included services' total
+ * (a $0 package is fine). Saves refuse one (400 INVALID_DISCOUNT, nothing stored); reads report a
+ * stored one instead of failing, so one package never stops a list or page from loading.
+ */
+export const DiscountProblem = z.enum(['NEGATIVE', 'OVER_100', 'MORE_THAN_TOTAL']);
+export type DiscountProblem = z.infer<typeof DiscountProblem>;
+
 export const PackageService = z.object({
   serviceId: z.uuid(),
   name: z.string(),
@@ -335,6 +363,11 @@ export const PackageService = z.object({
   /** The service's current price, its `totalPriceCents`; null for CUSTOM_QUOTE. */
   individualPriceCents: z.number().int().nullable(),
   pricingType: PricingType,
+  /**
+   * How often a RECURRING service bills, so its price reads "$100.00 per month" (R4). Null when an
+   * older API leaves it out during a rolling deploy, so the package still parses.
+   */
+  billingFrequency: BillingFrequency.nullable().default(null),
   /** "Included in Package": only included services count in the comparison value. */
   included: z.boolean(),
   /** The service is no longer active: replace or remove it before activating. */
@@ -372,6 +405,19 @@ export const PackagePricing = z.object({
   variablePrice: z.boolean(),
   /** A Custom Quote service is included: no total and no savings ("Quote required"). */
   quoteRequired: z.boolean(),
+  /**
+   * R1: a stored discount that no longer works (its services now cost less, or it was saved
+   * before saves checked it): the package still loads, its worked-out price is unknown, and Edit
+   * asks for the discount to be fixed. Null when the discount is fine.
+   */
+  discountProblem: DiscountProblem.nullable().default(null),
+  /**
+   * Q1 (decided Nov 19, "a typed price wins"): where the package price comes from. TYPED, a price
+   * the firm entered (any discount then changes nothing; the form turns it off); DISCOUNT, worked
+   * out from the discount (also a live package's price stored from it, while it still matches);
+   * null, no price yet.
+   */
+  priceFrom: z.enum(['TYPED', 'DISCOUNT']).nullable().default(null),
 });
 export type PackagePricing = z.infer<typeof PackagePricing>;
 
@@ -409,10 +455,30 @@ export const ServicePackage = ServicePackageRow.extend({
   visibleToClients: z.boolean(),
   allowClientAddOns: z.boolean(),
   displayOnWebsite: z.boolean(),
+  /**
+   * S12 (decided Nov 19): the package's Booking type, one of the firm's appointment types; the
+   * public page's Book opens its booking. `bookable` is false while the type is archived or not
+   * booked online, when the page keeps its sign-in and contact path.
+   */
+  bookingType: z
+    .object({ id: z.uuid(), name: z.string(), bookable: z.boolean() })
+    .nullable()
+    .default(null),
   internalNotes: z.string().nullable(),
   version: z.string(),
 });
 export type ServicePackage = z.infer<typeof ServicePackage>;
+
+/** Live references to consider before a package is deactivated or archived. */
+export const ServicePackageUsage = z.object({
+  services: z.array(z.object({ id: z.uuid(), name: z.string() })).default([]),
+  bookingTypeName: z.string().nullable().default(null),
+  upcomingAppointments: z.number().int().default(0),
+  appointmentTimes: z.array(z.object({ id: z.uuid(), startsAt: DateTime })).default([]),
+  automations: z.number().int().default(0),
+  automationNames: z.array(z.string()).default([]),
+});
+export type ServicePackageUsage = z.infer<typeof ServicePackageUsage>;
 
 const packageFields = {
   name: text(120),
@@ -429,7 +495,14 @@ const packageFields = {
     .optional(),
   packagePriceCents: Cents.nullable().optional(),
   discountType: DiscountType.optional(),
-  discountValue: z.number().int().min(0).nullable().optional(),
+  /** R2: never negative; a percentage at most 10000 (100%), checked with its type below. */
+  discountValue: z
+    .number()
+    .int()
+    .min(0, 'The discount cannot be negative')
+    .max(100_000_000)
+    .nullable()
+    .optional(),
   addOns: z
     .array(
       z.strictObject({
@@ -446,20 +519,34 @@ const packageFields = {
   visibleToClients: z.boolean().optional(),
   allowClientAddOns: z.boolean().optional(),
   displayOnWebsite: z.boolean().optional(),
+  /** S12: the Booking type (one of the firm's appointment types not archived); null for none. */
+  appointmentTypeId: z.uuid().nullable().optional(),
   internalNotes: clearable(text(500, 'many')),
 };
 
+/** R2: a percentage discount is at most 100%, named on its own field. */
+const percentAtMost100 = (
+  p: { discountType?: DiscountType | undefined; discountValue?: number | null | undefined },
+  ctx: z.RefinementCtx,
+) => {
+  if (p.discountType === 'PERCENTAGE' && (p.discountValue ?? 0) > 10_000)
+    ctx.addIssue({ code: 'custom', path: ['discountValue'], message: 'Use at most 100%' });
+};
+
 /** POST /business/catalog/packages: Save as Draft or Save & Activate. */
-export const CreateServicePackageRequest = z.strictObject({
-  ...packageFields,
-  activate: z.boolean().default(false),
-});
+export const CreateServicePackageRequest = z
+  .strictObject({
+    ...packageFields,
+    activate: z.boolean().default(false),
+  })
+  .superRefine(percentAtMost100);
 export type CreateServicePackageRequest = z.input<typeof CreateServicePackageRequest>;
 
 export const UpdateServicePackageRequest = z
   .strictObject(packageFields)
   .partial()
-  .extend({ version: z.string().min(1).max(100) });
+  .extend({ version: z.string().min(1).max(100) })
+  .superRefine(percentAtMost100);
 export type UpdateServicePackageRequest = z.input<typeof UpdateServicePackageRequest>;
 
 /** POST /business/catalog/packages/pricing: the pricing panel for unsaved values (no save). */
@@ -467,7 +554,7 @@ export const PackagePricingRequest = z.strictObject({
   services: z.array(z.strictObject({ serviceId: z.uuid(), included: z.boolean() })).max(30),
   packagePriceCents: Cents.nullable(),
   discountType: DiscountType,
-  discountValue: z.number().int().min(0).nullable(),
+  discountValue: z.number().int().min(0).max(100_000_000).nullable(),
 });
 export type PackagePricingRequest = z.input<typeof PackagePricingRequest>;
 
@@ -484,6 +571,9 @@ export const Promotion = z.object({
   value: z.number().int(),
   appliesTo: z.enum(['ALL', 'CATEGORIES', 'SERVICES', 'PACKAGES']),
   targetIds: z.array(z.uuid()),
+  /** Exact start/end instants in addition to the legacy calendar-day fields. */
+  startsAt: DateTime.nullable().optional(),
+  endsAt: DateTime.nullable().optional(),
   startsOn: CalendarDate.nullable(),
   endsOn: CalendarDate.nullable(),
   eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']),
@@ -491,6 +581,13 @@ export const Promotion = z.object({
   stackable: z.boolean(),
   status: PromotionStatus,
   usageCount: z.number().int(),
+  /**
+   * Review 3 R9: test orders that tried this promotion. They are counted apart: never part of
+   * `usageCount` and never against the limit. Default keeps older API servers compatible.
+   */
+  testUsageCount: z.number().int().default(0),
+  /** Null means unlimited. Default keeps a rolling deploy compatible with older API servers. */
+  usageLimit: z.number().int().positive().nullable().default(null),
   updatedAt: DateTime,
 });
 export type Promotion = z.infer<typeof Promotion>;
@@ -505,6 +602,8 @@ export const SavePromotionRequest = z
     value: z.number().int().positive(),
     appliesTo: z.enum(['ALL', 'CATEGORIES', 'SERVICES', 'PACKAGES']),
     targetIds: z.array(z.uuid()).max(100).default([]),
+    startsAt: DateTime.nullable().optional(),
+    endsAt: DateTime.nullable().optional(),
     startsOn: CalendarDate.nullable().optional(),
     endsOn: CalendarDate.nullable().optional(),
     eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']).default('ALL_CLIENTS'),
@@ -512,6 +611,8 @@ export const SavePromotionRequest = z
       z.string().regex(/^[A-Z0-9-]{3,30}$/, 'Use 3 to 30 capitals, digits or -'),
     ),
     stackable: z.boolean().default(false),
+    /** Null clears the cap; omitted by older clients so an existing cap stays unchanged. */
+    usageLimit: z.number().int().min(1).max(2_147_483_647).nullable().optional(),
     activate: z.boolean().default(false),
   })
   .refine((p) => p.discountType !== 'PERCENTAGE' || p.value <= 10_000, {
@@ -525,8 +626,87 @@ export const SavePromotionRequest = z
   .refine((p) => !p.startsOn || !p.endsOn || p.startsOn <= p.endsOn, {
     message: 'End after the start',
     path: ['endsOn'],
+  })
+  .refine((p) => !p.startsAt || !p.endsAt || p.startsAt <= p.endsAt, {
+    message: 'End after the start',
+    path: ['endsAt'],
   });
 export type SavePromotionRequest = z.input<typeof SavePromotionRequest>;
+
+/**
+ * Services & Pricing Review Two R9/R13 (decided Nov 19): "Check a Code", staff only. Whether a
+ * promo code applies to one of the firm's services or packages today, and if not, the one exact
+ * reason. Nothing is ordered, charged or added to the usage count; existing redemptions may exhaust
+ * a limited code.
+ * 404 for another firm's or an unknown item.
+ */
+export const CheckPromotionCodeRequest = z.strictObject({
+  code: z
+    .string()
+    .trim()
+    .min(1, 'Enter the code')
+    .max(30, 'Use at most 30 characters')
+    .transform((code) => code.toUpperCase()),
+  itemType: z.enum(['SERVICE', 'PACKAGE']),
+  itemId: z.uuid(),
+});
+export type CheckPromotionCodeRequest = z.input<typeof CheckPromotionCodeRequest>;
+
+/**
+ * A code is checked for existence, live dates, item scope, who the client is (at checkout only:
+ * a check with no client never answers NEW_CLIENTS_ONLY or EXISTING_CLIENTS_ONLY), stacking and an
+ * exhausted real-redemption limit, in that order. Otherwise it applies.
+ */
+export const PromotionCheckResult = z.enum([
+  'APPLIES',
+  'UNKNOWN_CODE',
+  'NOT_ACTIVE',
+  'NOT_STARTED',
+  'EXPIRED',
+  'WRONG_CATEGORY',
+  'WRONG_SERVICE',
+  'WRONG_PACKAGE',
+  /** The code is for new clients, and this client is not new to the firm. */
+  'NEW_CLIENTS_ONLY',
+  /** The code is for existing clients, and this client is new to the firm. */
+  'EXISTING_CLIENTS_ONLY',
+  'DOES_NOT_STACK',
+  'USAGE_LIMIT_REACHED',
+]);
+export type PromotionCheckResult = z.infer<typeof PromotionCheckResult>;
+
+export const PromotionCodeCheck = z.object({
+  result: PromotionCheckResult,
+  /** The promotion with the code; null for UNKNOWN_CODE. */
+  promotion: z
+    .object({
+      id: z.uuid(),
+      name: z.string(),
+      startsOn: CalendarDate.nullable(),
+      endsOn: CalendarDate.nullable(),
+      /** Who may use it; the check has no client, so it is shown, not decided. */
+      eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']),
+      usageLimit: z.number().int().positive().nullable().default(null),
+      /**
+       * Review 3 R13: the exact start and end, so "not started" and "expired" can say the date
+       * and the time in the firm's zone. Defaults keep older API servers compatible.
+       */
+      startsAt: DateTime.nullable().default(null),
+      endsAt: DateTime.nullable().default(null),
+    })
+    .nullable(),
+  /** The firm's time zone (IANA), for the start and end above; null from an older API server. */
+  timeZone: z.string().nullable().default(null),
+  /** The item's current price; null when it is quoted. */
+  priceCents: z.number().int().nullable(),
+  /** APPLIES: the amount off that price, never more than it; null while the price is a quote. */
+  discountCents: z.number().int().nullable(),
+  /** DOES_NOT_STACK: the promotion that already applies and does not combine. */
+  conflict: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /** WRONG_*: what the code is for, by name. */
+  scope: z.array(z.string()),
+});
+export type PromotionCodeCheck = z.infer<typeof PromotionCodeCheck>;
 
 export const CatalogErrorCode = z.enum([
   /** 409: the name is used by another service or package; resend with allowDuplicateName. */
@@ -539,10 +719,15 @@ export const CatalogErrorCode = z.enum([
   'CATEGORY_INACTIVE',
   /** 409: the package holds an inactive service: replace or remove it first. */
   'PACKAGE_HAS_INACTIVE_SERVICE',
-  /** 400: the discount makes the package price negative. */
+  /** 400: a discount that cannot work (negative, over 100%, more than the services cost); nothing is stored. */
   'INVALID_DISCOUNT',
-  /** 409: the promotion overlaps another one that does not stack, or the code is taken. */
+  /**
+   * 409: the promotion overlaps another one that does not stack, in time and in what it covers
+   * (Review Two Y3: never a taken code). `details` name the other promotion on `startsOn`.
+   */
   'PROMOTION_CONFLICT',
+  /** 409: another promotion of the firm already uses this promo code (Y3); on `promoCode`. */
+  'PROMO_CODE_TAKEN',
   /** 409: someone saved it after it was loaded. */
   'SAVE_CONFLICT',
 ]);

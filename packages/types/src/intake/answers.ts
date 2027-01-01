@@ -15,7 +15,7 @@ import {
 } from './definition.js';
 import { ScanStatus } from '../db-enums.js';
 import { INTAKE_FORMS } from './forms/index.js';
-import { UsState } from './options.js';
+import { US_STATES, UsState } from './options.js';
 
 // Answers: one flat map from field key to a typed value, checked against the definition by
 // `checkIntakeAnswers` (the API runs it on every save and on submit; a screen can run it first to
@@ -196,6 +196,16 @@ export function intakeConditionHolds(
   const value = values[condition.field];
   if ('equals' in condition) return value === condition.equals;
   if ('oneOf' in condition) return typeof value === 'string' && condition.oneOf.includes(value);
+  if ('yearIn' in condition) {
+    const { from, to } = condition.yearIn;
+    // A screen holds the year as typed ("2025") until it is saved.
+    const year = typeof value === 'string' && /^\d{4}$/.test(value) ? Number(value) : value;
+    return (
+      typeof year === 'number' &&
+      (from === undefined || year >= from) &&
+      (to === undefined || year <= to)
+    );
+  }
   return (
     Array.isArray(value) &&
     value.some((v) => typeof v === 'string' && condition.includesAny.includes(v))
@@ -227,6 +237,97 @@ export function shownIntakeKeys(
     }
   }
   return { steps, fields };
+}
+
+/**
+ * True when a group row's field is shown. Its condition reads the row when it names one of the
+ * row's fields, otherwise an earlier answer of the form (Intake guide A QT-02.2: a state's
+ * payments only for the quarters chosen on Step 1). `earlier` holds only shown answers, so a
+ * condition reading a hidden field does not hold.
+ */
+export function intakeRowConditionHolds(
+  group: { fields: readonly IntakeField[] },
+  sub: IntakeField,
+  row: Readonly<Values>,
+  earlier: Readonly<Values>,
+): boolean {
+  const condition = sub.showIf;
+  if (!condition) return true;
+  if (intakeRowConditionReadsForm(group, sub)) return intakeConditionHolds(condition, earlier);
+  // TP-02.2: as at the top level, a condition reading a row field that is itself hidden does not
+  // hold (the dates of a stay, once "I lived there" is unticked).
+  const at = group.fields.findIndex((f) => f.key === sub.key);
+  const read = group.fields.slice(0, at).find((f) => f.key === condition.field);
+  return (
+    (!read || intakeRowConditionHolds(group, read, row, earlier)) &&
+    intakeConditionHolds(condition, row)
+  );
+}
+
+/**
+ * True when a group row field's condition reads the form's earlier answer rather than its row (as
+ * the definition check reads it: an earlier field of the row first, then the form). Such a field
+ * is shown or hidden in every row alike.
+ */
+export function intakeRowConditionReadsForm(
+  group: { fields: readonly IntakeField[] },
+  sub: IntakeField,
+): boolean {
+  const condition = sub.showIf;
+  if (!condition) return false;
+  const at = group.fields.findIndex((f) => f.key === sub.key);
+  return !group.fields.slice(0, at).some((f) => f.key === condition.field);
+}
+
+/** The answers of the shown top-level fields: what a group row's condition can read. */
+export function shownIntakeAnswers(
+  definition: IntakeFormDefinition,
+  answers: Readonly<Values>,
+): Values {
+  const { fields } = shownIntakeKeys(definition, answers);
+  return Object.fromEntries(Object.entries(answers).filter(([key]) => fields.has(key)));
+}
+
+/**
+ * The options of a choice field offered for these earlier (shown) answers: an option with a
+ * condition only while it holds (Intake guide A QT-02.4).
+ */
+export function shownIntakeOptions<O extends { showIf?: IntakeCondition }>(
+  options: readonly O[],
+  earlier: Readonly<Values>,
+): O[] {
+  return options.filter((o) => intakeConditionHolds(o.showIf, earlier));
+}
+
+/**
+ * The states a `rowsFrom` group takes its rows from, in the order chosen (Intake guide A QT-02.4):
+ * the earlier answer of its `field`, or none.
+ */
+export function intakeRowsFromStates(
+  group: { rowsFrom?: { field: string } | undefined },
+  earlier: Readonly<Values>,
+): string[] {
+  if (!group.rowsFrom) return [];
+  const value = earlier[group.rowsFrom.field];
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/**
+ * A `rowsFrom` group's rows for these earlier answers: one per state chosen, in that order, each
+ * the row already kept for its state or a new one (`newRow`) with the state filled in. Rows of a
+ * state no longer chosen are left out.
+ */
+export function intakeRowsFrom<R extends Record<string, unknown>>(
+  group: { rowsFrom?: { field: string; key: string } | undefined },
+  rows: readonly R[],
+  earlier: Readonly<Values>,
+  newRow: (state: string) => R,
+): R[] {
+  if (!group.rowsFrom) return [...rows];
+  const key = group.rowsFrom.key;
+  return intakeRowsFromStates(group, earlier).map(
+    (state) => rows.find((r) => r[key] === state) ?? newRow(state),
+  );
 }
 
 /**
@@ -586,7 +687,17 @@ function scalarSchema(f: IntakeScalarField, today: string): z.ZodType {
       return z
         .array(z.enum(f.options.map((o) => o.value) as [string, ...string[]], CHOOSE), CHOOSE)
         .max(f.options.length)
-        .transform((list) => [...new Set(list)]);
+        .transform((list) => [...new Set(list)])
+        .superRefine((list, ctx) => {
+          // Intake guide A (#74): "No payments yet" is never ticked with a "Yes".
+          const alone = f.options.find((o) => o.exclusive && list.includes(o.value));
+          if (alone && list.length > 1) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `"${alone.label}" can't be chosen with another answer`,
+            });
+          }
+        });
   }
 }
 
@@ -652,6 +763,7 @@ function checkGroup(
   path: Path,
   options: IntakeCheckOptions,
   today: string,
+  earlier: Readonly<Values>,
 ): Found {
   if (isEmpty(raw)) return { problems: [] };
   if (!Array.isArray(raw)) {
@@ -680,8 +792,9 @@ function checkGroup(
       }
     }
     for (const sub of f.fields) {
-      // On submit a sub-field hidden by its row's answers is dropped, unchecked.
-      if (options.mode === 'submit' && !intakeConditionHolds(sub.showIf, row)) continue;
+      // On submit a sub-field hidden by its row's (or the form's earlier) answers is dropped,
+      // unchecked.
+      if (options.mode === 'submit' && !intakeRowConditionHolds(f, sub, row, earlier)) continue;
       const subPath = [...rowPath, sub.key];
       const found = checkScalar(sub, rowRaw[sub.key], subPath, today);
       problems.push(...found.problems);
@@ -694,7 +807,78 @@ function checkGroup(
     }
     rows.push(row);
   });
+  if (options.mode === 'submit' && f.uniqueBy) problems.push(...repeatedRows(f, rows, path));
+  if (options.mode === 'submit' && f.rowsFrom) {
+    const kept = rowsForStates(f, rows, path, earlier, problems);
+    return kept.length ? { value: kept as IntakeAnswerValue, problems } : { problems };
+  }
   return rows.length ? { value: rows as IntakeAnswerValue, problems } : { problems };
+}
+
+/**
+ * Intake guide A QT-02.4: a `rowsFrom` group keeps one row per state chosen earlier, in that
+ * order. A row of a state no longer chosen is dropped (as a hidden answer is); a chosen state
+ * without its row, or with two, is a problem.
+ */
+function rowsForStates(
+  f: Extract<IntakeField, { type: 'group' }>,
+  rows: readonly Record<string, unknown>[],
+  path: Path,
+  earlier: Readonly<Values>,
+  problems: Found['problems'],
+): Record<string, unknown>[] {
+  const key = f.rowsFrom?.key ?? '';
+  const kept: Record<string, unknown>[] = [];
+  for (const state of intakeRowsFromStates(f, earlier)) {
+    const mine = rows.filter((r) => r[key] === state);
+    // The state's name, as the form shows it (#74 review, Dec 17), never its code.
+    const name = US_STATES[state as keyof typeof US_STATES] ?? state;
+    if (mine.length !== 1) {
+      problems.push({
+        path,
+        label: f.label,
+        message:
+          mine.length === 0
+            ? `Open this step again to enter ${name}'s ${f.itemLabel.toLowerCase()} row`
+            : `${name} is listed twice`,
+      });
+      continue;
+    }
+    kept.push(mine[0]!);
+  }
+  return kept;
+}
+
+/**
+ * AT-04.1: a row whose `uniqueBy` answers (all given) match an earlier row's is the same person
+ * entered twice. Text compares without case or extra spaces.
+ */
+function repeatedRows(
+  f: Extract<IntakeField, { type: 'group' }>,
+  rows: readonly Record<string, unknown>[],
+  path: Path,
+): Found['problems'] {
+  const keys = f.uniqueBy ?? [];
+  const seen = new Map<string, number>();
+  const problems: Found['problems'] = [];
+  rows.forEach((row, index) => {
+    const parts = keys.map((k) => row[k]);
+    if (parts.some((v) => typeof v !== 'string' || v.trim() === '')) return;
+    const id = JSON.stringify(
+      parts.map((v) => (v as string).trim().replace(/\s+/g, ' ').toLowerCase()),
+    );
+    const before = seen.get(id);
+    if (before === undefined) {
+      seen.set(id, index);
+      return;
+    }
+    problems.push({
+      path: [...path, index],
+      label: f.label,
+      message: `This ${f.itemLabel.toLowerCase()} is already listed as ${f.itemLabel} ${String(before + 1)}`,
+    });
+  });
+  return problems;
 }
 
 function checkUpload(f: Extract<IntakeField, { type: 'upload' }>, raw: unknown, path: Path): Found {
@@ -717,12 +901,13 @@ function checkAny(
   path: Path,
   options: IntakeCheckOptions,
   today: string,
+  earlier: Readonly<Values> = {},
 ): Found {
   switch (f.type) {
     case 'grid':
       return checkGrid(f, raw, path);
     case 'group':
-      return checkGroup(f, raw, path, options, today);
+      return checkGroup(f, raw, path, options, today, earlier);
     case 'upload':
       return checkUpload(f, raw, path);
     case 'info':
@@ -748,12 +933,19 @@ function requiredProblem(f: IntakeField, path: Path) {
   return { path, label: f.label, message };
 }
 
+/** BK-02.1: whether an upload slot needs its file now, given the form's earlier (shown) answers. */
+export const intakeUploadRequired = (
+  f: { required: boolean; optionalWhen?: IntakeCondition | undefined },
+  earlier: Readonly<Values>,
+): boolean => f.required && !(f.optionalWhen && intakeConditionHolds(f.optionalWhen, earlier));
+
 /** Submit-only rules: required answers, enough choices, rows and files, a reason when needed. */
 function completeness(
   f: IntakeField,
   value: IntakeAnswerValue | undefined,
   path: Path,
   uploads: Readonly<Record<string, number>>,
+  earlier: Readonly<Values> = {},
 ) {
   if (f.type === 'upload') {
     const answer = value as UploadAnswer | undefined;
@@ -761,7 +953,8 @@ function completeness(
       return [{ path, label: f.label, message: "Tell us why you don't have this document" }];
     }
     const files = uploads[f.key] ?? 0;
-    return f.required && files === 0 && !answer?.notAvailable ? [requiredProblem(f, path)] : [];
+    const needed = intakeUploadRequired(f, earlier) && files === 0 && !answer?.notAvailable;
+    return needed ? [requiredProblem(f, path)] : [];
   }
   if (!f.required) return [];
   if (value === undefined || (f.type === 'checkbox' && value !== true)) {
@@ -774,6 +967,27 @@ function completeness(
     return [{ path, label: f.label, message: `Add at least ${String(Math.max(f.minItems, 1))}` }];
   }
   return [];
+}
+
+/**
+ * Intake guide A QT-02.4: on submit an answer may not use an option that the earlier (shown)
+ * answers hide, e.g. "Yes, to a state" with no state agency chosen on Step 1.
+ */
+function hiddenOptionProblems(
+  f: IntakeField,
+  value: IntakeAnswerValue | undefined,
+  path: Path,
+  earlier: Readonly<Values>,
+): Found['problems'] {
+  if (f.type !== 'radio' && f.type !== 'select' && f.type !== 'checkboxes') return [];
+  const chosen: unknown[] = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  return f.options
+    .filter((o) => chosen.includes(o.value) && !intakeConditionHolds(o.showIf, earlier))
+    .map((o) => ({
+      path,
+      label: f.label,
+      message: `"${o.label}" doesn't match your earlier answers`,
+    }));
 }
 
 /** Today's date in UTC, YYYY-MM-DD (the same rule as R10's dates of birth). */
@@ -831,12 +1045,17 @@ export function checkIntakeAnswers(
   for (const step of definition.steps) {
     for (const f of intakeStepFields(step)) {
       if (!shown.has(f.key)) continue;
-      const found = checkAny(f, answers[f.key], [f.key], options, today);
+      // The checked answers so far are the shown earlier ones a group row's condition reads.
+      const found = checkAny(f, answers[f.key], [f.key], options, today, out);
+      found.problems.push(...hiddenOptionProblems(f, found.value, [f.key], out));
       issues.push(...found.problems.map((p) => ({ step: step.key, ...p })));
       if (found.problems.length) continue;
       if (found.value !== undefined) out[f.key] = found.value;
       issues.push(
-        ...completeness(f, found.value, [f.key], uploads).map((p) => ({ step: step.key, ...p })),
+        ...completeness(f, found.value, [f.key], uploads, out).map((p) => ({
+          step: step.key,
+          ...p,
+        })),
       );
     }
   }

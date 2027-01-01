@@ -1,7 +1,24 @@
 'use client';
 
-import type { AppointmentRecord } from '@firmivra/types';
-import { Badge, Button, Callout, Modal, Skeleton, Table, Textarea } from '@firmivra/ui';
+import {
+  type AppointmentNotice,
+  type AppointmentRecord,
+  LEAD_APPOINTMENT_OUTCOME_LABELS,
+  LeadAppointmentOutcome,
+  SERIES_SCOPE_LABELS,
+  SeriesScope,
+} from '@firmivra/types';
+import {
+  Badge,
+  Button,
+  Callout,
+  Input,
+  Modal,
+  Radio,
+  Skeleton,
+  Table,
+  Textarea,
+} from '@firmivra/ui';
 import {
   ArrowLeft,
   Bell,
@@ -16,9 +33,10 @@ import {
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
-import { OriginLink } from '../../../../../../components/origin-link';
+import { OriginLink, useOriginNavigate } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
+import { useMyGrants } from '../../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { SendIntakeDialog } from './send-intake-dialog';
 import {
@@ -28,19 +46,46 @@ import {
   STATUS_LOOKS,
   dateAndTime,
 } from '../../_components/appointments-parts';
+import { todayIn } from '../../_components/time';
 import { WaitlistRequests } from '../../_components/waitlist-requests';
+import { CALENDAR_ERRORS } from '../../_components/shared';
 
 const card =
   'flex min-w-0 flex-col gap-3 rounded-xl border border-divider bg-surface p-4 shadow-sm';
 const quiet = 'rounded-lg bg-subtle p-4 text-sm text-muted';
 
 const DETAIL_ERRORS: Record<string, string> = {
+  ...CALENDAR_ERRORS,
   NOT_FOUND:
     'This appointment was not found. It may have been removed, or you may not have access.',
   APPOINTMENT_CLOSED: 'This appointment is no longer scheduled.',
 };
 
 const CHANNELS: Record<string, string> = { EMAIL: 'Email', SMS: 'SMS', PORTAL: 'Portal' };
+
+const intakeWarningText = (reason: NonNullable<AppointmentRecord['intakeWarning']>) => {
+  const messages: Record<typeof reason, string> = {
+    LEAD_APPOINTMENT:
+      'The intake form was not sent because this appointment is for a lead. Send the form by email from Intake Forms.',
+    NOT_SCHEDULED:
+      'The intake form was not sent because this appointment is no longer scheduled. Review its status before sending a form.',
+    ALREADY_SENT:
+      'An intake form is already linked to this appointment. Open the existing form in Intake Forms instead of sending a duplicate.',
+    PORTAL_UNAVAILABLE:
+      'The intake form was not sent because the client portal is unavailable. Open Send Intake Form and choose Email.',
+    FORM_ALREADY_OPEN:
+      'This client already has this form open. Open Intake Forms to review or resend it; no duplicate was created.',
+    FORM_NOT_PUBLISHED:
+      'The intake form is no longer published. Publish it from Intake Forms before sending it.',
+    APPOINTMENT_MISMATCH:
+      'The form could not be linked to this appointment. Check the client and appointment in Intake Forms before retrying.',
+    NOT_FOUND:
+      'The selected intake form is no longer available. Choose a current form from Intake Forms.',
+    SEND_FAILED:
+      'The automatic intake send failed. Open Send Intake Form and retry by Email or Portal; if it fails again, report the error to the lead.',
+  };
+  return messages[reason];
+};
 
 /** "Email, 1 day before". */
 const reminderText = (m: {
@@ -60,6 +105,7 @@ const ACTIONS: Record<string, string> = {
   CANCELLED: 'Canceled',
   COMPLETED: 'Marked completed',
   NO_SHOW: 'Marked no-show',
+  CONFIRMED: 'Confirmed',
 };
 
 function Card({
@@ -97,6 +143,17 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
+/** Appointments Review 4 R06: each notice in the delivery history, in plain words. */
+const NOTICE_LABEL: Record<AppointmentNotice['kind'], string> = {
+  CONFIRMATION: 'Confirmation',
+  REMINDER: 'Reminder',
+  UPDATE: 'Update',
+  RESCHEDULE: 'Rescheduled',
+  COMPLETED: 'Completed',
+  NO_SHOW: 'No-show',
+  CANCELLATION: 'Cancellation',
+};
+
 export type Ask = 'cancel' | 'complete' | 'noShow';
 
 /**
@@ -105,10 +162,23 @@ export type Ask = 'cancel' | 'complete' | 'noShow';
  * notes and client instructions, related items, reminders and the notices sent, and the history.
  * Actions: Edit, Confirm, Send Reminder, Join Meeting, Add Note, and Mark Completed, No-Show or
  * Cancel (R12's calls), each asking first.
+ *
+ * Appointments Review 4 (P10): each action shows only to a member whose grants allow the call it
+ * makes, as the API checks it (Access APPOINTMENTS: PATCH needs EDIT, POST needs CREATE; Send
+ * Message needs MESSAGES CREATE, Send Intake Form INTAKE_FORMS CREATE). Read Only views the
+ * appointment and is offered none of them.
  */
 export function DetailScreen({ id }: { id: string }) {
   const record = useApiQuery([...SCHEDULING, 'record', id], () => api.scheduling.record(id));
   const r = record.data;
+  const can = useMyGrants();
+  // The same cached query as useMyGrants: whether the member's grants have loaded yet.
+  const grantsLoaded = useApiQuery(['dashboard', 'permissions'], () =>
+    api.dashboard.permissions(),
+  ).isSuccess;
+  const mayEdit = can('APPOINTMENTS', 'EDIT');
+  const mayAct = can('APPOINTMENTS', 'CREATE');
+  const mayMessage = can('MESSAGES', 'CREATE');
   const [ask, setAsk] = useState<Ask | null>(null);
   const [message, setMessage] = useState('');
   const confirm = useApiMutation(() => api.scheduling.confirm(id), { invalidate: SCHEDULING });
@@ -122,7 +192,12 @@ export function DetailScreen({ id }: { id: string }) {
   const requiredFormId = typeConfig.data?.requiredIntakeFormId ?? null;
   const [sendingIntake, setSendingIntake] = useState(false);
   const canSendIntake =
-    !!r && !!open && r.contact.kind === 'CLIENT' && !!r.contact.id && !r.related.intakeForm;
+    can('INTAKE_FORMS', 'CREATE') &&
+    !!r &&
+    !!open &&
+    r.contact.kind === 'CLIENT' &&
+    !!r.contact.id &&
+    !r.related.intakeForm;
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -147,38 +222,44 @@ export function DetailScreen({ id }: { id: string }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2" data-testid="detail-actions">
-          <Link
-            href={`/calendar/${id}/edit`}
-            aria-disabled={!open}
-            className={`inline-flex min-h-11 items-center rounded-control border px-4 text-sm font-semibold ${open ? 'border-action text-action hover:bg-folder-surface' : 'pointer-events-none border-border text-muted'}`}
-          >
-            Edit
-          </Link>
-          <Button
-            variant="secondary"
-            disabled={r?.status !== 'PENDING' || confirm.isPending}
-            onClick={() =>
-              confirm.mutate(undefined, {
-                onSuccess: () => setMessage('The appointment is confirmed.'),
-              })
-            }
-          >
-            Confirm
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={!open || remind.isPending}
-            onClick={() =>
-              remind.mutate(undefined, {
-                onSuccess: (s) =>
-                  setMessage(s.sent ? 'A reminder was sent.' : 'No reminder could be sent.'),
-              })
-            }
-          >
-            <Bell aria-hidden weight="fill" className="size-4" />
-            Send Reminder
-          </Button>
-          {r && !r.internal && r.contact.kind === 'CLIENT' && r.contact.id ? (
+          {mayEdit ? (
+            <Link
+              href={`/calendar/${id}/edit`}
+              aria-disabled={!open}
+              className={`inline-flex min-h-11 items-center rounded-control border px-4 text-sm font-semibold ${open ? 'border-action text-action hover:bg-folder-surface' : 'pointer-events-none border-border text-muted'}`}
+            >
+              Edit
+            </Link>
+          ) : null}
+          {mayAct ? (
+            <>
+              <Button
+                variant="secondary"
+                disabled={r?.status !== 'PENDING' || confirm.isPending}
+                onClick={() =>
+                  confirm.mutate(undefined, {
+                    onSuccess: () => setMessage('The appointment is confirmed.'),
+                  })
+                }
+              >
+                Confirm
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={!open || remind.isPending}
+                onClick={() =>
+                  remind.mutate(undefined, {
+                    onSuccess: (s) =>
+                      setMessage(s.sent ? 'A reminder was sent.' : 'No reminder could be sent.'),
+                  })
+                }
+              >
+                <Bell aria-hidden weight="fill" className="size-4" />
+                Send Reminder
+              </Button>
+            </>
+          ) : null}
+          {mayMessage && r && !r.internal && r.contact.kind === 'CLIENT' && r.contact.id ? (
             // MSG-F21: New Message with this client chosen and this appointment in Related To;
             // Back returns here (SH1).
             <OriginLink
@@ -199,6 +280,11 @@ export function DetailScreen({ id }: { id: string }) {
               <VideoCamera aria-hidden weight="fill" className="size-4" />
               Join Meeting
             </a>
+          ) : null}
+          {grantsLoaded && !mayEdit && !mayAct ? (
+            <p data-testid="detail-view-only" className="self-center text-sm text-muted">
+              You can view this appointment. Changing it needs permission to edit appointments.
+            </p>
           ) : null}
         </div>
       </header>
@@ -263,7 +349,7 @@ export function DetailScreen({ id }: { id: string }) {
                     ['Confirmation message', r.confirmationMessage ?? 'The standard wording'],
                   ]}
                 />
-                <NoteForm id={id} onDone={setMessage} />
+                {mayAct ? <NoteForm id={id} onDone={setMessage} /> : null}
               </>
             )}
           </Card>
@@ -299,24 +385,39 @@ export function DetailScreen({ id }: { id: string }) {
               <Rows
                 rows={[
                   ['Tax return', r.related.taxReturn?.name ?? '—'],
-                  ['Bookkeeping', r.related.bookkeepingEngagement?.name ?? '—'],
-                  ['Invoice', r.related.invoice?.name ?? '—'],
-                  ['Task', r.related.task?.name ?? '—'],
+                  // Invoices Review 3 R06: the invoice this appointment follows up, opened by id
+                  // (shown only when there is one).
+                  ...(r.related.invoice
+                    ? [
+                        [
+                          'Invoice',
+                          <Link
+                            key="invoice"
+                            href={`/invoices/${r.related.invoice.id}`}
+                            className="font-semibold text-link hover:underline"
+                            data-testid="related-invoice"
+                          >
+                            {r.related.invoice.name}
+                          </Link>,
+                        ] as [string, ReactNode],
+                      ]
+                    : []),
+                  // Review 2 (D2): Bookkeeping, Task and Documents links are not built yet
+                  // (nothing can set them), so they are not shown until they are.
                   [
                     'Intake form',
                     r.related.intakeForm
                       ? `${r.related.intakeForm.name} (${r.related.intakeForm.completed ? 'completed' : 'waiting'})`
                       : '—',
                   ],
-                  [
-                    'Documents',
-                    r.related.documentRequest
-                      ? `${r.related.documentRequest.name} (${r.related.documentRequest.received ? 'received' : 'waiting'})`
-                      : '—',
-                  ],
                 ]}
               />
             )}
+            {r?.intakeWarning ? (
+              <p role="alert" className="text-sm text-danger" data-testid="intake-warning">
+                {intakeWarningText(r.intakeWarning)}
+              </p>
+            ) : null}
             {canSendIntake ? (
               <div className="mt-3 flex flex-col gap-2" data-testid="detail-intake">
                 {requiredFormId ? (
@@ -347,19 +448,25 @@ export function DetailScreen({ id }: { id: string }) {
                 </p>
                 {r.notices.length ? (
                   <ul className="flex flex-col divide-y divide-divider text-sm">
-                    {r.notices.map((n) => (
-                      <li
-                        key={`${n.at}-${n.kind}-${n.channel}`}
-                        className="flex flex-wrap justify-between gap-2 py-1.5"
-                      >
-                        <span className="text-heading">
-                          {n.kind.charAt(0)}
-                          {n.kind.slice(1).toLowerCase()} · {n.channel.toLowerCase()} ·{' '}
-                          {n.recipient}
-                        </span>
-                        <span className="text-muted">{n.status.toLowerCase()}</span>
-                      </li>
-                    ))}
+                    {r.notices.map((n) => {
+                      const sentTime = dateAndTime(n.at, r.timezone).join(' ');
+                      return (
+                        <li
+                          key={`${n.at}-${n.kind}-${n.channel}`}
+                          className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                        >
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-medium text-heading">
+                              {NOTICE_LABEL[n.kind]} · {n.channel.toLowerCase()} · {n.recipient}
+                            </span>
+                            <span className="text-xs text-muted">Sent: {sentTime}</span>
+                          </div>
+                          <span className="text-xs text-muted capitalize">
+                            {n.status.toLowerCase()}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : (
                   <p className="text-xs text-muted">No notices sent yet.</p>
@@ -367,27 +474,29 @@ export function DetailScreen({ id }: { id: string }) {
               </>
             )}
           </Card>
-          <Card title="Close This Appointment" icon={Info} testId="detail-close">
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" disabled={!open} onClick={() => setAsk('complete')}>
-                Mark Completed
-              </Button>
-              <Button variant="secondary" disabled={!open} onClick={() => setAsk('noShow')}>
-                Mark No-Show
-              </Button>
-              <button
-                type="button"
-                disabled={!open}
-                onClick={() => setAsk('cancel')}
-                className="inline-flex min-h-11 items-center rounded-control border border-danger bg-surface px-4 text-sm font-semibold text-danger hover:bg-danger-soft disabled:cursor-not-allowed disabled:border-border disabled:text-muted disabled:hover:bg-surface"
-              >
-                Cancel Appointment
-              </button>
-            </div>
-            <p className="text-xs text-muted">
-              The client is told when an appointment is canceled.
-            </p>
-          </Card>
+          {mayAct ? (
+            <Card title="Close This Appointment" icon={Info} testId="detail-close">
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" disabled={!open} onClick={() => setAsk('complete')}>
+                  Mark Completed
+                </Button>
+                <Button variant="secondary" disabled={!open} onClick={() => setAsk('noShow')}>
+                  Mark No-Show
+                </Button>
+                <button
+                  type="button"
+                  disabled={!open}
+                  onClick={() => setAsk('cancel')}
+                  className="inline-flex min-h-11 items-center rounded-control border border-danger bg-surface px-4 text-sm font-semibold text-danger hover:bg-danger-soft disabled:cursor-not-allowed disabled:border-border disabled:text-muted disabled:hover:bg-surface"
+                >
+                  Cancel Appointment
+                </button>
+              </div>
+              <p className="text-xs text-muted">
+                The client is told when an appointment is canceled.
+              </p>
+            </Card>
+          ) : null}
         </aside>
       </div>
 
@@ -396,6 +505,11 @@ export function DetailScreen({ id }: { id: string }) {
           id={id}
           ask={ask}
           name={r.internal ? 'Team Meeting' : r.contact.name}
+          // P4-2: a lead's own appointment (its contact is the lead) records an outcome.
+          leadId={r.contact.kind === 'LEAD' ? r.contact.id : null}
+          canConvert={r.contact.kind === 'LEAD' && r.contact.leadReach === true}
+          timeZone={r.timezone}
+          series={r.seriesId !== null}
           onClose={() => setAsk(null)}
           onDone={(text) => {
             setAsk(null);
@@ -408,8 +522,9 @@ export function DetailScreen({ id }: { id: string }) {
 }
 
 function Summary({ r }: { r: AppointmentRecord }) {
-  const [d, t1] = dateAndTime(r.startsAt, r.timezone);
-  const [, t2] = dateAndTime(r.endsAt, r.timezone);
+  const clientTimezone = r.clientTimezone ?? r.timezone;
+  const [d, t1] = dateAndTime(r.startsAt, clientTimezone);
+  const [, t2] = dateAndTime(r.endsAt, clientTimezone);
   const where =
     r.method === 'IN_PERSON'
       ? [r.place.office?.name, r.place.room?.name, r.place.details].filter(Boolean).join(', ') ||
@@ -438,8 +553,26 @@ function Summary({ r }: { r: AppointmentRecord }) {
             : []),
           ['Type', r.type?.name ?? '—'],
           ['Service', r.service?.name ?? '—'],
-          ['Date & time', r.allDay ? `${d}, all day` : `${d}, ${t1} – ${t2}`],
-          ['Time zone', r.timezone],
+          [
+            'Client time',
+            r.allDay
+              ? `${d}, all day (${clientTimezone})`
+              : `${d}, ${t1} – ${t2} (${clientTimezone})`,
+          ],
+          ...(clientTimezone !== r.firmTimezone
+            ? ([
+                [
+                  'Firm time',
+                  (() => {
+                    const [firmDate, firmStart] = dateAndTime(r.startsAt, r.firmTimezone);
+                    const [, firmEnd] = dateAndTime(r.endsAt, r.firmTimezone);
+                    return r.allDay
+                      ? `${firmDate}, all day (${r.firmTimezone})`
+                      : `${firmDate}, ${firmStart} – ${firmEnd} (${r.firmTimezone})`;
+                  })(),
+                ],
+              ] as [string, string][])
+            : []),
           ['Staff', r.staff.map((s) => s.name).join(', ')],
           ['Location', where],
           // Review 2 (A2): the equipment it books.
@@ -519,35 +652,172 @@ const ASKS: Record<
   },
 };
 
-/** Mark Completed, No-Show or Cancel (R12's calls), after asking; Cancel takes a reason. */
+/** P4-2 (Clients Review 2 N8-18): what each outcome of a lead's appointment does. */
+const OUTCOME_HINTS: Record<LeadAppointmentOutcome, string> = {
+  KEEP_LEAD: 'Undecided, or no service was chosen. The person stays a lead.',
+  KEEP_LEAD_FOLLOW_UP: 'The person stays a lead; their next follow-up is set for the date below.',
+  CONVERT_NEW:
+    'A service was chosen. Next, Convert to Client makes them a New client; you can complete intake for them there.',
+};
+
+/**
+ * Mark Completed, No-Show or Cancel (R12's calls), after asking; Cancel takes a reason. P4-2:
+ * completing a lead's own appointment (`leadId`: a lead, no client yet) records its outcome and
+ * notes; Convert to New client then opens the lead's Convert page, with Back to here.
+ */
 export function CloseModal({
   id,
   ask,
   name,
+  leadId = null,
+  canConvert = false,
+  timeZone,
+  series = false,
   onClose,
   onDone,
 }: {
   id: string;
   ask: Ask;
   name: string;
+  /** Review 2 (R2): one of a repeating series: Cancel asks which occurrences. */
+  series?: boolean;
+  leadId?: string | null;
+  /**
+   * The member reaches the lead (its owner, or an Owner or Admin): only they are offered Convert to
+   * New client; the appointment's own staff member records the other two (the lead's answer, Nov 18).
+   */
+  canConvert?: boolean;
+  /** The firm's time zone: the follow-up date is today or later there. */
+  timeZone?: string;
   onClose: () => void;
   onDone: (text: string) => void;
 }) {
   const look = ASKS[ask];
   const [reason, setReason] = useState('');
+  const [scope, setScope] = useState<SeriesScope>('THIS');
+  const withOutcome = ask === 'complete' && !!leadId;
+  const [outcome, setOutcome] = useState<LeadAppointmentOutcome | null>(null);
+  const [notes, setNotes] = useState('');
+  const [followUpOn, setFollowUpOn] = useState('');
+  const [tried, setTried] = useState(false);
+  const navigate = useOriginNavigate();
+  const missing = {
+    outcome: withOutcome && !outcome ? 'Choose the outcome' : undefined,
+    notes: withOutcome && !notes.trim() ? 'Add notes about the appointment' : undefined,
+    followUpOn:
+      withOutcome && outcome === 'KEEP_LEAD_FOLLOW_UP' && !followUpOn
+        ? 'Choose the follow-up date'
+        : undefined,
+  };
   const run = useApiMutation(
     () =>
       ask === 'cancel'
-        ? api.appointments.cancel(id, { reason: reason.trim() || null })
+        ? api.appointments.cancel(id, {
+            reason: reason.trim() || null,
+            ...(series ? { scope } : {}),
+          })
         : ask === 'complete'
-          ? api.appointments.complete(id)
+          ? api.appointments.complete(
+              id,
+              withOutcome && outcome
+                ? {
+                    outcome,
+                    notes: notes.trim(),
+                    ...(outcome === 'KEEP_LEAD_FOLLOW_UP' ? { followUpOn } : {}),
+                  }
+                : {},
+            )
           : api.appointments.noShow(id),
     { invalidate: SCHEDULING },
   );
+  const submit = () => {
+    setTried(true);
+    if (missing.outcome || missing.notes || missing.followUpOn) return;
+    run.mutate(undefined, {
+      onSuccess: () => {
+        if (withOutcome && outcome === 'CONVERT_NEW' && leadId) {
+          navigate(`/leads/${leadId}/convert`);
+          return;
+        }
+        onDone(
+          withOutcome && outcome
+            ? `The appointment is marked completed: ${LEAD_APPOINTMENT_OUTCOME_LABELS[outcome]}.`
+            : look.done,
+        );
+      },
+    });
+  };
   return (
     <Modal open title={look.title} onClose={onClose}>
       <div className="flex flex-col gap-4">
         <p className="text-sm text-text">{look.line(name)}</p>
+        {withOutcome ? (
+          <>
+            <fieldset
+              className="flex flex-col gap-1"
+              aria-invalid={tried && missing.outcome ? true : undefined}
+              aria-describedby={tried && missing.outcome ? 'outcome-error' : undefined}
+            >
+              <legend className="mb-1 text-sm font-semibold text-heading">Outcome</legend>
+              {LeadAppointmentOutcome.options
+                .filter((value) => canConvert || value !== 'CONVERT_NEW')
+                .map((value) => (
+                  <div key={value} className="flex flex-col">
+                    <Radio
+                      name="lead-outcome"
+                      value={value}
+                      label={LEAD_APPOINTMENT_OUTCOME_LABELS[value]}
+                      checked={outcome === value}
+                      onChange={() => setOutcome(value)}
+                    />
+                    <p className="pl-8 text-xs text-muted">{OUTCOME_HINTS[value]}</p>
+                  </div>
+                ))}
+              {canConvert ? null : (
+                <p className="text-xs text-muted">The lead&apos;s owner can convert this lead.</p>
+              )}
+              {tried && missing.outcome ? (
+                <p id="outcome-error" className="text-sm font-medium text-danger">
+                  {missing.outcome}
+                </p>
+              ) : null}
+            </fieldset>
+            {outcome === 'KEEP_LEAD_FOLLOW_UP' ? (
+              <Input
+                label="Follow-up date"
+                type="date"
+                min={timeZone ? todayIn(timeZone) : undefined}
+                value={followUpOn}
+                onChange={(e) => setFollowUpOn(e.target.value)}
+                error={tried ? missing.followUpOn : undefined}
+              />
+            ) : null}
+            <Textarea
+              label="Notes"
+              hint="Internal: kept on this appointment and the lead's activity."
+              rows={3}
+              maxLength={2000}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              error={tried ? missing.notes : undefined}
+            />
+          </>
+        ) : null}
+        {ask === 'cancel' && series ? (
+          <fieldset className="flex flex-col gap-1" data-testid="cancel-scope">
+            <legend className="mb-1 text-sm font-semibold text-heading">Cancel</legend>
+            {SeriesScope.options.map((value) => (
+              <Radio
+                key={value}
+                name="cancel-scope"
+                value={value}
+                label={SERIES_SCOPE_LABELS[value]}
+                checked={scope === value}
+                onChange={() => setScope(value)}
+              />
+            ))}
+          </fieldset>
+        ) : null}
         {ask === 'cancel' ? (
           <Textarea
             label="Reason (optional)"
@@ -574,7 +844,7 @@ export function CloseModal({
           <Button
             disabled={run.isPending}
             className={ask === 'cancel' ? 'bg-danger text-on-action hover:bg-danger' : ''}
-            onClick={() => run.mutate(undefined, { onSuccess: () => onDone(look.done) })}
+            onClick={submit}
           >
             {look.button}
           </Button>

@@ -4,6 +4,7 @@ import type { PayrollIssue, PayrollLinesQuery, PayrollRun, PayrollRunLine } from
 import {
   Badge,
   Button,
+  Callout,
   Checkbox,
   type Column,
   Input,
@@ -17,9 +18,11 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowsClockwise,
   CalendarCheck,
   CheckCircle,
   ChartBar,
+  DownloadSimple,
   FileText,
   FloppyDisk,
   Info,
@@ -42,14 +45,15 @@ import {
   CardHead,
   FREQUENCY_LABEL,
   FREQUENCY_OPTIONS,
+  ImportedPill,
   LINE_STATUS_LABEL,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  ProviderStatePill,
   RunStatusPill,
   WORKER_TYPE_LABEL,
   card,
   dayText,
-  daysUntil,
   dollars,
   initials,
   money,
@@ -60,8 +64,11 @@ import {
   subtle,
   toCents,
 } from './payroll-shared';
+import { daysUntil, useFirmDay, useFirmDayText } from './firm-day';
 import { usePayrollApi } from './payroll-api';
 import { WorkerDialog } from './worker-dialog';
+import { HandoffPacket } from './handoff-packet';
+import { ClientConfirmation } from './client-confirmation';
 
 const STEPS = [
   { id: '1', label: 'Payroll Period' },
@@ -71,12 +78,14 @@ const STEPS = [
   { id: '5', label: 'Review & Approve' },
 ];
 const LINE_TABS = [
-  { id: 'ALL', label: 'All Employees' },
+  { id: 'ALL', label: 'All Workers' },
   { id: 'FULL_TIME', label: 'Full-Time' },
   { id: 'PART_TIME', label: 'Part-Time' },
   { id: 'ON_LEAVE', label: 'On Leave' },
   { id: 'CONTRACTORS', label: 'Contractors' },
 ] as const;
+/** How the import notes the source of a line's hours. */
+const HOURS_SOURCE = 'Hours source: ';
 const SEVERITY = { ERROR: 'danger', WARNING: 'warning', INFO: 'neutral' } as const;
 
 /** /payroll/runs/[id]: Run Payroll: period, employees and hours, the summary, exceptions, review and approval. */
@@ -84,9 +93,13 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   const payroll = usePayrollApi();
   const runQ = useApiQuery([...PAYROLL_KEY, 'run', id], () => payroll.getRun(id));
   const run = runQ.data;
+  // F06: days to the pay date count from the firm's day, in its time zone.
+  const { today } = useFirmDay();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
-  const [dialog, setDialog] = useState<'submit' | 'reopen' | 'taxes' | 'add' | undefined>();
+  const [dialog, setDialog] = useState<
+    'submit' | 'reopen' | 'taxes' | 'add' | 'report' | undefined
+  >();
   const options = { invalidate: [...PAYROLL_KEY] };
   const fail = (e: unknown) => notice(errorMessage(e, PAYROLL_ERRORS), 'error');
   const ok = (text: string) => () => notice(text, 'success');
@@ -99,6 +112,16 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
     options,
   );
   const check = useApiMutation(() => payroll.checkRun(id), options);
+  // Review 3 Flow-N7 (Completed Payroll Sync): starts the connection's real sync of its payroll
+  // runs (POST /payroll/clients/:id/sync). The API refuses with PROVIDER_NOT_CONNECTED when no
+  // provider is connected and NOT_SUPPORTED when the provider has no connector that syncs; the
+  // screen never reports a sync that did not start.
+  const sync = useApiMutation((clientId: string) => payroll.sync(clientId), options);
+  const [syncAskedAt, setSyncAskedAt] = useState<string | null>(null);
+  // Payroll Review 3 Flow-N8: Generate Payroll Report, from a completed run the provider
+  // confirmed (as provider-state.ts reads it); the API refuses any other with RUN_NOT_CONFIRMED.
+  const report = useApiMutation(() => payroll.generateReport(id), options);
+  const [generated, setGenerated] = useState<{ version: number } | null>(null);
   // PY-B02: the demo never runs or pretends to run payroll: only the draft can be saved; Mark
   // Ready, Approve, Submit and Reopen are off.
   const a =
@@ -111,6 +134,10 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           canReopen: false,
         }
       : run?.actions;
+  // F09/B02/B03: a run the provider already ran and approved. With its figures as imported, the
+  // approval here completes it, so there is nothing to submit.
+  const imported = run?.source === 'provider';
+  const asImported = imported && run.figures.confirmed;
   const note = runQ.isPending ? 'Loading…' : 'This payroll run is not available right now.';
 
   return (
@@ -180,14 +207,27 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 {run?.client.displayName ?? 'Payroll run'}
               </h1>
               {run ? <RunStatusPill status={run.status} /> : null}
+              {run && !demo ? (
+                <ProviderStatePill
+                  run={{
+                    status: run.status,
+                    providerConfirmed: run.figures.confirmed || run.providerConfirmation !== null,
+                    source: run.source,
+                  }}
+                />
+              ) : null}
+              {imported ? <ImportedPill /> : null}
             </div>
             <p className="mt-1 text-sm text-text">
               {run ? (
                 <>
                   Payroll Provider:{' '}
-                  {run.provider ? `${run.provider.label} (Connected)` : 'Not connected'}
+                  {run.provider
+                    ? `${run.provider.label} (${!run.provider.connected ? 'Not connected' : run.provider.syncable ? 'Connected' : "Connected · Firmivra can't sync it yet (no connector)"})`
+                    : 'Not connected'}
+                  {/* Review 3 UX04: the count says who it includes (the workers on this run). */}
                   {run.figures.employeeCount !== null
-                    ? ` · ${run.figures.employeeCount} Employees`
+                    ? ` · ${run.figures.employeeCount} ${run.figures.employeeCount === 1 ? 'worker' : 'workers'} in this run`
                     : ''}
                 </>
               ) : (
@@ -209,15 +249,18 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
             <div className="rounded-xl bg-surface px-4 py-2 shadow-md" data-testid="run-paydate">
               <p className="text-xs text-text">Pay Date</p>
               <p className="font-semibold text-heading">{dayText(run.payDate)}</p>
-              <p
-                className={`text-xs ${daysUntil(run.payDate) < 0 ? 'text-danger' : 'text-success'}`}
-              >
-                {daysUntil(run.payDate) < 0
-                  ? `${-daysUntil(run.payDate)} days past`
-                  : daysUntil(run.payDate) === 0
-                    ? 'Today'
-                    : `In ${daysUntil(run.payDate)} days`}
-              </p>
+              {/* An imported payroll was already run: its past pay date is no delay. */}
+              {today && !imported ? (
+                <p
+                  className={`text-xs ${daysUntil(run.payDate, today) < 0 ? 'text-danger' : 'text-success'}`}
+                >
+                  {daysUntil(run.payDate, today) < 0
+                    ? `${-daysUntil(run.payDate, today)} days past`
+                    : daysUntil(run.payDate, today) === 0
+                      ? 'Today'
+                      : `In ${daysUntil(run.payDate, today)} days`}
+                </p>
+              ) : null}
             </div>
             {demo ? null : (
               <Link href={`/payroll/clients/${run.payrollClientId}`} className={outlined}>
@@ -236,12 +279,20 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
         </p>
       ) : null}
 
+      {run && imported ? <ImportedBanner run={run} /> : null}
+
       <section className={card} aria-label="Run steps">
         <Stepper
           steps={STEPS}
           current={String(Math.min(5, Math.max(1, run?.step ?? 1)))}
           label="Payroll run steps"
           variant="wizard"
+          onStepClick={(stepId) => {
+            const step = Number(stepId);
+            if (!isNaN(step) && step >= 1 && step <= 5 && run?.step !== step) {
+              patch.mutate({ step }, { onSuccess: ok('Step updated.'), onError: fail });
+            }
+          }}
         />
       </section>
 
@@ -255,6 +306,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
               onChange={(body) => patch.mutate(body, { onSuccess: ok('Saved.'), onError: fail })}
             />
             <Employees run={run} onAdd={() => setDialog('add')} notice={notice} />
+            <HandoffPacket run={run} />
             <div className="grid gap-4 lg:grid-cols-2">
               <RecentRuns run={run} />
               <RunNotes clientId={run.payrollClientId} notice={notice} />
@@ -262,6 +314,14 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           </div>
           <aside className="flex min-w-0 flex-col gap-4" aria-label="Summary">
             <Summary run={run} demo={demo} onTaxes={() => setDialog('taxes')} />
+            {/* An imported payroll is already paid: there is nothing left to ask the client. */}
+            {demo || imported ? null : (
+              <ClientConfirmation
+                runId={run.id}
+                payrollClientId={run.payrollClientId}
+                notice={notice}
+              />
+            )}
             <Exceptions
               run={run}
               onCheck={() =>
@@ -282,12 +342,22 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save Draft
                 </button>
-                <Link
-                  href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
-                  className={outlined}
-                >
-                  <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll Reports
-                </Link>
+                {demo ? (
+                  // PY-B02: the demo's client is synthetic, so its report opens here, from the
+                  // demo's own lines, instead of a client page that does not exist.
+                  <button type="button" className={outlined} onClick={() => setDialog('report')}>
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </button>
+                ) : (
+                  <Link
+                    href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
+                    className={outlined}
+                  >
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </Link>
+                )}
                 <button
                   type="button"
                   className={outlined}
@@ -338,12 +408,21 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                     disabled={!a?.canApprove || approve.isPending}
                     onClick={() =>
                       approve.mutate(undefined, {
-                        onSuccess: ok('Payroll approved. Submit it to the provider next.'),
+                        onSuccess: ok(
+                          asImported
+                            ? 'Payroll approved and completed with the provider’s figures.'
+                            : 'Payroll approved. Submit it to the provider next.',
+                        ),
                         onError: fail,
                       })
                     }
                   >
-                    <PaperPlaneTilt aria-hidden weight="fill" className="size-4" /> Approve Payroll
+                    {asImported ? (
+                      <CheckCircle aria-hidden weight="fill" className="size-4" />
+                    ) : (
+                      <PaperPlaneTilt aria-hidden weight="fill" className="size-4" />
+                    )}{' '}
+                    {asImported ? 'Approve & Complete' : 'Approve Payroll'}
                   </button>
                 )}
               </div>
@@ -365,6 +444,59 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                     what="this payroll's filing"
                   />
                 </div>
+              ) : null}
+              {!demo && run.status === 'COMPLETED' ? (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    data-testid="sync-completed-payroll"
+                    className={outlined}
+                    disabled={sync.isPending || !run.provider?.syncable}
+                    onClick={() =>
+                      sync.mutate(run.payrollClientId, {
+                        onSuccess: (r) => {
+                          setSyncAskedAt(r.requestedAt);
+                          notice(
+                            'Sync started. The confirmed figures show here once the provider sends them.',
+                            'success',
+                          );
+                        },
+                        onError: fail,
+                      })
+                    }
+                  >
+                    <ArrowsClockwise aria-hidden weight="fill" className="size-4" />{' '}
+                    {sync.isPending ? 'Requesting sync…' : 'Sync Completed Payroll'}
+                  </button>
+                  <p className="mt-1 text-xs text-muted" role="status" data-testid="sync-note">
+                    {syncAskedAt
+                      ? `Sync started ${stamp(syncAskedAt)}. Syncing sends nothing to the client.`
+                      : run.provider?.syncable
+                        ? `Brings ${run.provider.label}'s confirmed figures for this run into Firmivra. Nothing is sent to the client.`
+                        : run.provider?.connected
+                          ? `Firmivra can't sync ${run.provider.label} yet (no connector), so nothing can be synced for this run.`
+                          : 'Connect this client’s payroll provider in Integrations to sync completed payroll.'}
+                  </p>
+                </div>
+              ) : null}
+              {!demo ? (
+                <GenerateReport
+                  run={run}
+                  pending={report.isPending}
+                  generated={generated}
+                  onGenerate={() =>
+                    report.mutate(undefined, {
+                      onSuccess: (r) => {
+                        setGenerated({ version: r.version });
+                        notice(
+                          `Payroll report generated as a draft (v${r.version}). The client sees nothing until you publish it from the Reports tab.`,
+                          'success',
+                        );
+                      },
+                      onError: fail,
+                    })
+                  }
+                />
               ) : null}
               {a?.canReopen ? (
                 <button
@@ -418,6 +550,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           }}
         />
       ) : null}
+      {run && demo && dialog === 'report' ? (
+        <SampleReport run={run} onClose={() => setDialog(undefined)} />
+      ) : null}
       {run && dialog === 'add' ? (
         <WorkerDialog
           payrollClientId={run.payrollClientId}
@@ -441,6 +576,89 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   );
 }
 
+/** F09/B02/B03: whose figures an imported run shows, and what is left to do with it. */
+function ImportedBanner({ run }: { run: PayrollRun }) {
+  const provider = run.provider?.label ?? 'the payroll provider';
+  return (
+    <div data-testid="imported-banner">
+      <Callout
+        size="compact"
+        icon={DownloadSimple}
+        title="Imported from the payroll provider"
+        surface={run.figures.confirmed ? 'info' : 'warning'}
+        tone={run.figures.confirmed ? 'blue' : 'amber'}
+      >
+        <span>
+          {!run.figures.confirmed
+            ? 'This run was reopened here after the import, so its figures may no longer be the provider’s.'
+            : run.status === 'COMPLETED'
+              ? 'The hours, pay and totals are the provider’s own, kept as they were approved.'
+              : 'The hours, pay and totals are the provider’s own. It was already run and approved there, so nothing is submitted from Firmivra. An Owner or Admin approves it here to complete it.'}
+        </span>
+        <Link
+          href={`/payroll/clients/${run.payrollClientId}?tab=sync`}
+          className="w-fit font-medium text-link hover:underline"
+        >
+          Compare with {provider}
+        </Link>
+      </Callout>
+    </div>
+  );
+}
+
+/**
+ * Payroll Review 3 Flow-N8: "Generate Payroll Report" on a completed, provider-confirmed run;
+ * disabled with the reason otherwise. It makes a draft only: nothing reaches the client.
+ */
+function GenerateReport({
+  run,
+  pending,
+  generated,
+  onGenerate,
+}: {
+  run: PayrollRun;
+  pending: boolean;
+  generated: { version: number } | null;
+  onGenerate: () => void;
+}) {
+  const confirmed = run.figures.confirmed || run.providerConfirmation !== null;
+  const ready = run.status === 'COMPLETED' && confirmed;
+  const reason =
+    run.status !== 'COMPLETED'
+      ? 'Available once the run is completed.'
+      : !confirmed
+        ? 'Available once the provider confirms this run’s results.'
+        : null;
+  return (
+    <div className="mt-3">
+      <button
+        type="button"
+        data-testid="generate-payroll-report"
+        className={outlined}
+        disabled={!ready || pending}
+        aria-describedby="generate-report-note"
+        onClick={onGenerate}
+      >
+        <FileText aria-hidden weight="fill" className="size-4" />{' '}
+        {pending ? 'Generating…' : 'Generate Payroll Report'}
+      </button>
+      <p id="generate-report-note" className="mt-1 text-xs text-muted" role="status">
+        {reason ??
+          'Makes a draft staff-review report from the provider-confirmed results. The client sees nothing until you publish it.'}
+      </p>
+      {generated ? (
+        <Link
+          href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
+          className="mt-1 inline-flex text-sm font-medium text-link"
+          data-testid="open-reports"
+        >
+          Open the Reports tab (v{generated.version})
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
 function PeriodDetails({
   run,
   onChange,
@@ -453,6 +671,19 @@ function PeriodDetails({
   }) => void;
 }) {
   const edit = run.actions.canEdit;
+  const [pendingChange, setPendingChange] = useState<{
+    payDate?: string;
+    frequency?: 'WEEKLY';
+    includeContractors?: boolean;
+  } | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const applyPending = () => {
+    if (pendingChange) onChange(pendingChange);
+    setPendingChange(null);
+    setConfirmOpen(false);
+  };
+
   return (
     <section className={card} aria-label="Payroll Period Details" data-testid="period-details">
       <CardHead
@@ -472,13 +703,29 @@ function PeriodDetails({
           type="date"
           value={run.payDate}
           disabled={!edit}
-          onChange={(e) => e.target.value && onChange({ payDate: e.target.value })}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v && v !== run.payDate && edit) {
+              setPendingChange({ payDate: v });
+              setConfirmOpen(true);
+            } else if (v) {
+              onChange({ payDate: v });
+            }
+          }}
         />
         <Select
           label="Frequency"
           value={run.frequency}
           disabled={!edit}
-          onChange={(e) => onChange({ frequency: e.target.value as 'WEEKLY' })}
+          onChange={(e) => {
+            const v = e.target.value as 'WEEKLY';
+            if (v !== run.frequency && edit) {
+              setPendingChange({ frequency: v });
+              setConfirmOpen(true);
+            } else {
+              onChange({ frequency: v });
+            }
+          }}
           options={FREQUENCY_OPTIONS}
         />
         <Input label="Payroll Provider" value={run.provider?.label ?? 'Not connected'} readOnly />
@@ -491,6 +738,39 @@ function PeriodDetails({
           onChange={(e) => onChange({ includeContractors: e.target.checked })}
         />
       </div>
+      {confirmOpen && pendingChange ? (
+        <Modal
+          open
+          title="Confirm Pay Period Change"
+          subtitle="Changing the pay period affects this run's lines and figures. Confirm to continue."
+          onClose={() => {
+            setConfirmOpen(false);
+            setPendingChange(null);
+          }}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setConfirmOpen(false);
+                  setPendingChange(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button onClick={applyPending}>Confirm Change</Button>
+            </>
+          }
+        >
+          <p className="text-sm text-text">
+            {pendingChange.payDate
+              ? `Pay date will change to ${dayText(pendingChange.payDate)}.`
+              : pendingChange.frequency
+                ? `Frequency will change to ${FREQUENCY_LABEL[pendingChange.frequency]}.`
+                : 'Confirm the change.'}
+          </p>
+        </Modal>
+      ) : null}
     </section>
   );
 }
@@ -550,7 +830,21 @@ function Employees({
           ? '—'
           : `${money(l.worker.rateCents)}${l.worker.payType === 'HOURLY' ? '/hr' : '/yr'}`,
     },
-    { id: 'hours', label: 'Hours', cell: (l) => l.hours.toFixed(2) },
+    {
+      id: 'hours',
+      label: 'Hours',
+      // F01/B03: where the provider says the hours came from, when it says so.
+      cell: (l) => (
+        <span className="flex flex-col">
+          {l.hours.toFixed(2)}
+          {run.source === 'provider' && l.note?.startsWith(HOURS_SOURCE) ? (
+            <span className="text-xs whitespace-nowrap text-muted" data-testid="hours-source">
+              From {l.note.slice(HOURS_SOURCE.length)}
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
     { id: 'reg', label: 'Regular Pay', cell: (l) => money(l.regularPayCents) },
     { id: 'ot', label: 'Overtime', cell: (l) => money(l.overtimePayCents) },
     { id: 'other', label: 'Other Earnings', cell: (l) => money(l.otherEarningsCents) },
@@ -874,12 +1168,19 @@ function Summary({
   const f = run.figures;
   return (
     <section className={card} aria-label="Payroll Summary" data-testid="run-summary">
-      <CardHead icon={FileText} title="Payroll Summary (Preview)" />
+      <CardHead
+        icon={FileText}
+        title={
+          run.source === 'provider' && f.confirmed
+            ? 'Payroll Summary (Provider)'
+            : 'Payroll Summary (Preview)'
+        }
+      />
       {f.grossCents === null ? (
         <p className={quiet}>No figures yet. They appear once employees are in the run.</p>
       ) : (
         <dl>
-          <SumRow k="Total Employees" v={String(f.employeeCount ?? '—')} />
+          <SumRow k="Workers in this run" v={String(f.employeeCount ?? '—')} />
           <SumRow k="Regular Pay" v={money(f.regularPayCents)} />
           <SumRow k="Overtime Pay" v={money(f.overtimePayCents)} />
           <SumRow k="Other Earnings" v={money(f.otherEarningsCents)} />
@@ -908,6 +1209,72 @@ function Summary({
             : 'A preview from the lines above. Taxes are as entered or the provider’s, not calculated by Firmivra.'}
       </p>
     </section>
+  );
+}
+
+/**
+ * PY-B02 (Payroll Review 3): the demo's readable sample report, a payroll register of the demo's
+ * own lines and the run's preview totals. Sample figures only; nothing is saved, filed or sent.
+ */
+function SampleReport({ run, onClose }: { run: PayrollRun; onClose: () => void }) {
+  const payroll = usePayrollApi();
+  const list = useApiQuery([...PAYROLL_KEY, 'lines', run.id, 'report'], () =>
+    payroll.runLines(run.id, { tab: 'ALL', page: 1, pageSize: 100 }),
+  );
+  const lines = list.data?.items ?? [];
+  const f = run.figures;
+  const columns: Column<PayrollRunLine>[] = [
+    { id: 'name', label: 'Worker', cell: (l) => l.worker.displayName },
+    { id: 'type', label: 'Type', cell: (l) => WORKER_TYPE_LABEL[l.worker.workerType] },
+    { id: 'hours', label: 'Hours', cell: (l) => l.hours.toFixed(2) },
+    {
+      id: 'gross',
+      label: 'Gross Pay',
+      cell: (l) => money(l.regularPayCents + l.overtimePayCents + l.otherEarningsCents),
+    },
+    { id: 'ded', label: 'Deductions', cell: (l) => `-${money(l.deductionsCents)}` },
+    { id: 'total', label: 'Total Pay', cell: (l) => money(l.totalPayCents) },
+  ];
+  return (
+    <Modal
+      open
+      title="Sample Payroll Register (demo)"
+      subtitle={`${run.client.displayName} · ${periodText(run.periodStart, run.periodEnd)} · Pay date ${dayText(run.payDate)}`}
+      onClose={onClose}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div data-testid="demo-report">
+        <p className="mb-3 text-sm text-muted">
+          Sample figures from this demo run. Nothing is saved, filed or sent, and no payroll is
+          processed.
+        </p>
+        <Table
+          rows={lines}
+          columns={columns}
+          rowKey={(l) => l.id}
+          caption="Sample payroll register"
+          dense
+          noun="workers"
+          pageSize={100}
+          loading={list.isPending}
+        />
+        {f.grossCents === null ? null : (
+          <dl className="mt-3">
+            <SumRow k="Workers in this run" v={String(f.employeeCount ?? '—')} />
+            <SumRow k="Gross Payroll" v={money(f.grossCents)} bold />
+            <SumRow k="Employee Taxes (sample rate)" v={`-${money(f.employeeTaxesCents)}`} />
+            <SumRow k="Employee Deductions" v={`-${money(f.deductionsCents)}`} />
+            <SumRow k="Net Payroll" v={money(f.netCents)} tone="green" />
+            <SumRow k="Total Employer Costs" v={money(f.employerCostsCents)} />
+            <SumRow k="Total Payroll Cost" v={money(f.totalCostCents)} tone="blue" />
+          </dl>
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -1130,6 +1497,7 @@ function RunNotes({
   notice: (t: string, tone: 'success' | 'error') => void;
 }) {
   const payroll = usePayrollApi();
+  const dayOf = useFirmDayText();
   const acts = useApiQuery([...PAYROLL_KEY, 'activities', clientId, 'run'], () =>
     payroll.activities(clientId, { pageSize: 3 }),
   );
@@ -1156,7 +1524,7 @@ function RunNotes({
           {rows.map((n) => (
             <li key={n.id} className="border-t border-divider py-2 text-sm first:border-t-0">
               <p className="text-xs text-muted">
-                {dayText(n.occurredAt.slice(0, 10))}
+                {dayOf(n.occurredAt)}
                 {n.loggedBy ? ` · ${n.loggedBy.name}` : ''}
               </p>
               <p className="text-heading">{n.summary}</p>

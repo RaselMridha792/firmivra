@@ -4,7 +4,7 @@ import { text } from '../clients/text.js';
 import { AgreementScope, ScanStatus, SignatureMethod } from '../db-enums.js';
 import { DownloadLink, FileName, megabytes, UPLOAD_LIMITS } from '../documents/schemas.js';
 import { ServiceRef } from '../engagements/schemas.js';
-import { SignatureCaptureInput } from '../esign/capture.js';
+import { IntakeCaptureInput } from '../esign/capture.js';
 import { IntakeFormKey } from '../intake/definition.js';
 
 // Intake agreements (R14; Rasel's decision 3, Oct 8). Each firm keeps versioned agreements: the
@@ -153,7 +153,11 @@ export type AgreementVersionSummary = z.infer<typeof AgreementVersionSummary>;
 export const FirmAgreementSummary = z.object({
   id: z.uuid(),
   scope: AgreementScope,
-  service: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /**
+   * `agreementOff` (Appointments Review 4, R10): staff turned the service's client agreement off,
+   * so its intakes are submitted without signing and this agreement is not signed for now.
+   */
+  service: z.object({ id: z.uuid(), name: z.string(), agreementOff: z.boolean() }).nullable(),
   sortOrder: z.number().int(),
   archivedAt: DateTime.nullable(),
   /** Null until the first version is published. */
@@ -163,11 +167,12 @@ export const FirmAgreementSummary = z.object({
 export type FirmAgreementSummary = z.infer<typeof FirmAgreementSummary>;
 /**
  * GET /business/agreements: the firm's agreements, plus its unarchived services (sort order,
- * creation, then id) so the editor can pick one for a service agreement.
+ * creation, then id) so the editor can pick one for a service agreement. A service's
+ * `agreementOff` (Appointments Review 4, R10): its intakes are submitted without signing.
  */
 export const FirmAgreementList = z.object({
   items: z.array(FirmAgreementSummary),
-  services: z.array(ServiceRef),
+  services: z.array(ServiceRef.extend({ agreementOff: z.boolean() })),
 });
 export type FirmAgreementList = z.infer<typeof FirmAgreementList>;
 
@@ -274,6 +279,14 @@ export type IntakeAgreement = z.infer<typeof IntakeAgreement>;
 export const IntakeAgreementBlock = z.object({
   ready: z.boolean(),
   agreements: z.array(IntakeAgreement),
+  /**
+   * Intake Forms Review 3 (R3/Appt-R10), portal intakes: whether the submit is signed. False: the
+   * form has no agreement to sign (none published, or "No agreement for this form"), so the review
+   * step shows no signature and the submit sends none. Left out (Begin Online, a lead's link): true.
+   * Appointments Review 4 (R10): false in every block (Begin Online and a lead's link included)
+   * when staff turned the service's client agreement off.
+   */
+  signatureRequired: z.boolean().optional(),
   legal: z
     .object({
       terms: z.object({ version: VersionNumber }),
@@ -292,6 +305,18 @@ export const AgreementOutdatedDetails = IntakeAgreementBlock;
 export type AgreementOutdatedDetails = IntakeAgreementBlock;
 
 // ---------- Signing (sent with R11's submit) ----------
+/**
+ * Begin Online's and a lead's link's Terms and Privacy tick: the versions of the block's `legal`
+ * the lead accepted. Inside `signature` on a signed submit; on its own (`acceptLegal` next to the
+ * answers) when nothing is signed because staff turned the service's client agreement off
+ * (Appointments Review 4, R10).
+ */
+export const LegalAcceptanceInput = z.strictObject({
+  termsVersion: VersionNumber,
+  privacyVersion: VersionNumber,
+});
+export type LegalAcceptanceInput = z.infer<typeof LegalAcceptanceInput>;
+
 /**
  * `signature` in the Begin Online and portal intake submit bodies. `agreements` is exactly the
  * set shown (each with the version and bodySha256 the block gave); a newer version answers 409
@@ -321,11 +346,8 @@ export const IntakeSignatureInput = z
     acknowledgments: z
       .array(z.strictObject({ agreementId: z.uuid(), key: AcknowledgmentKey }))
       .max(80),
-    acceptLegal: z
-      .strictObject({ termsVersion: VersionNumber, privacyVersion: VersionNumber })
-      .nullable()
-      .optional(),
-    signer: SignatureCaptureInput,
+    acceptLegal: LegalAcceptanceInput.nullable().optional(),
+    signer: IntakeCaptureInput,
     /** Title or position, for business services (intake_signatures allows 100 characters). */
     title: text(100, 'one', 'Enter your title').nullable().optional(),
   })
@@ -460,6 +482,8 @@ export const IntakeSigningErrorCode = z.enum([
    * intake_signatures_typed_matches check violation to it, never to a 500.
    */
   'SIGNATURE_MISMATCH',
+  /** 400: the drawn signature is not a PNG the API can read, or is too large (SH-04.1). */
+  'SIGNATURE_IMAGE_INVALID',
   /** 409 (Begin Online): the Terms or Privacy Policy changed; read and accept again. */
   'TERMS_OUTDATED',
 ]);
@@ -467,9 +491,11 @@ export type IntakeSigningErrorCode = z.infer<typeof IntakeSigningErrorCode>;
 
 /** What signers see; R11 spreads it into INTAKE_ERRORS and BEGIN_ONLINE_ERRORS. */
 export const INTAKE_SIGNING_ERRORS: Record<IntakeSigningErrorCode, string> = {
-  NO_INTAKE_AGREEMENT: "This form can't be signed right now. Please contact the firm.",
+  NO_INTAKE_AGREEMENT:
+    "This form can't be submitted yet: the firm hasn't published an agreement for this service. Please contact the firm.",
   AGREEMENT_OUTDATED: 'The agreement has been updated. Please read the new version and sign again.',
   ACKNOWLEDGMENT_REQUIRED: 'Please tick each required box to continue.',
   SIGNATURE_MISMATCH: 'Type your name exactly as printed.',
+  SIGNATURE_IMAGE_INVALID: "We couldn't read your drawn signature. Clear it and draw it again.",
   TERMS_OUTDATED: 'The Terms or Privacy Policy changed. Please read and accept them again.',
 };

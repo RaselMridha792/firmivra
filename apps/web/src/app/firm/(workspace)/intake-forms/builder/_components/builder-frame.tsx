@@ -42,6 +42,7 @@ import {
   NOT_LOADED,
 } from './builder-parts';
 import { FormLinkDialog } from '../../_components/form-link-dialog';
+import { INTAKE_NEEDS, useIntakeGrants } from '../../_components/form-manage';
 import { FormDetailsCard } from './form-details';
 import { MoreMenu } from './more-menu';
 import { AddQuestionsCard, FormSettingsCard } from './question-palette';
@@ -260,6 +261,9 @@ export function BuilderFrame({
   const [leaving, setLeaving] = useState<{ from: string; notice: DraftNotice } | null>(null);
   const moving = leaving?.from === formId ? leaving.notice : null;
   const [linking, setLinking] = useState(false);
+  // R2-24c: saving and publishing need Edit on Intake Forms; an archived form's changes go to a
+  // copy (Create too), and Save as Template copies a form that is not one yet (Create).
+  const may = useIntakeGrants();
 
   const data = form.data;
   const draft = held?.draft ?? null;
@@ -428,6 +432,8 @@ export function BuilderFrame({
         }
       : null;
   const busy = save.isPending || Boolean(moving);
+  const canSave = may.edit && (data?.status !== 'RETIRED' || may.create);
+  const canTemplate = canSave && (Boolean(data?.isTemplate) || may.create);
   const busyMode = save.isPending ? save.variables?.mode : undefined;
   const saveError = save.error ? errorMessage(save.error, SAVE_ERRORS) : '';
   const problems = Object.keys(errors).length;
@@ -451,7 +457,8 @@ export function BuilderFrame({
               <button
                 type="button"
                 className={OUTLINED}
-                disabled={!state || busy}
+                disabled={!state || busy || !canSave}
+                title={may.loaded && !canSave ? INTAKE_NEEDS.edit : undefined}
                 onClick={() => run('draft')}
               >
                 {busyMode === 'draft' ? 'Saving…' : 'Save as Draft'}
@@ -466,7 +473,8 @@ export function BuilderFrame({
               <Button
                 type="button"
                 className="min-w-40"
-                disabled={!state || busy}
+                disabled={!state || busy || !canSave}
+                title={may.loaded && !canSave ? INTAKE_NEEDS.edit : undefined}
                 onClick={() => run('publish')}
               >
                 <PaperPlaneTilt aria-hidden weight="fill" className="size-5" />
@@ -478,16 +486,25 @@ export function BuilderFrame({
                 items={[
                   {
                     label: busyMode === 'template' ? 'Saving…' : 'Save as Template',
-                    disabled: !state || busy,
+                    disabled: !state || busy || !canTemplate,
                     onSelect: () => run('template'),
                   },
-                  { label: 'Save & Send', disabled: !state || busy, onSelect: () => run('send') },
+                  {
+                    label: 'Save & Send',
+                    disabled: !state || busy || !canSave,
+                    onSelect: () => run('send'),
+                  },
                   ...(data ? [{ label: 'Share & Publish', onSelect: () => setLinking(true) }] : []),
                 ]}
               />
             </div>
           </div>
         </header>
+        {may.loaded && data && !canSave ? (
+          <p className="text-sm text-muted" data-testid="builder-no-edit">
+            {may.edit ? INTAKE_NEEDS.create : INTAKE_NEEDS.edit}
+          </p>
+        ) : null}
         <p aria-live="polite" data-testid="builder-status" className="min-h-5 text-sm">
           {failed ? (
             <span className="text-muted">{failed}</span>

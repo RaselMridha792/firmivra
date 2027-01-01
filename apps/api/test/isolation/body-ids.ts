@@ -23,11 +23,26 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
       /^POST \/api\/v1\/business\/(settings\/profile\/change-requests|billing\/requests|support\/messages)$/,
     why: "the dialog's retry key (the support ticket's idempotency key): the same key answers the firm's own request and another firm's key is 409 CONFLICT, never its ticket (profile-changes.e2e, firm-billing.e2e, support-messages.e2e) (R60, R55)",
   },
+  {
+    field: 'requestId',
+    routes: /^POST \/api\/v1\/business\/firmivra-requests\/:id\/replies$/,
+    why: "the answer's retry key (SA-FRM-F06): looked up only in the firm's own audit rows, so another firm's key is a new answer to this firm's own request, never theirs (admin-firm-info-request.e2e) (R60)",
+  },
+  {
+    field: 'providerId',
+    routes: /^POST \/api\/v1\/business\/payroll\/clients\/:id\/workers\/:workerId\/match$/,
+    why: "the payroll provider's own number for a worker: looked up only in the last sync of the client's own connection (payroll-provider-sync.e2e) (Payroll Review 3 F01/B03)",
+  },
   ...['details.employeeId', 'compensation.payrollId'].map((field) => ({
     field,
     routes: /^(POST|PATCH) \/api\/v1\/business\/staff(\/:id)?$/,
     why: "the firm's own HR or payroll number (free text), not a record (R55)",
   })),
+  {
+    field: 'compensation.payrollId',
+    routes: /^(POST|PUT) \/api\/v1\/business\/staff-drafts(\/:id)?$/,
+    why: 'the payroll number typed in a Create Staff draft (free text), not a record (Staff Review 3 R07)',
+  },
   {
     field: 'payrollId',
     routes: /^PUT \/api\/v1\/business\/staff\/:id\/compensation$/,
@@ -71,6 +86,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     why: "the list's filter (Clients export, E2 additions): another firm's member, service or tag matches no client of this firm, so nothing of theirs is read (R60)",
   })),
   {
+    field: 'serviceIds',
+    routes: /^POST \/api\/v1\/business\/clients\/export$/,
+    why: "the list's filter (Clients Review 3 R07, several services): another firm's service matches no client of this firm, so nothing of theirs is read (clients-work.e2e) (R60)",
+  },
+  {
     field: 'tagId',
     routes: /^POST \/api\/v1\/business\/clients\/bulk$/,
     why: "a record of the other bulk action (TAG): the route's one case carries ASSIGN; clients-work.e2e refuses another firm's tag (404) and changes nothing (R60)",
@@ -80,6 +100,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^POST \/api\/v1\/business\/clients\/export$/,
     why: "the list's filter (Clients export, E2 additions): another firm's member, service or tag matches no client of this firm, so nothing of theirs is read (R60)",
   })),
+  {
+    field: 'requestId',
+    routes: /^POST \/api\/v1\/business\/compliance\/deadlines\/:id\/reminder-now$/,
+    why: "the sender's retry key (one per opened dialog), not a record (Compliance Review 3)",
+  },
   {
     field: 'idempotencyKey',
     routes: /^POST \/api\/v1\/business\/intakes\/send$/,
@@ -95,21 +120,27 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^POST \/api\/v1\/business\/(documents\/:id\/shares|document-request-packets)$/,
     why: "the MEMBER recipient variant's member: one case per route carries the CLIENT variant (a body has one variant, so a swap of the other's field would change nothing); documents-requests.e2e refuses another firm's member for both (NOT_A_MEMBER) (R55)",
   },
-  ...(
-    [
-      'taxReturnId',
-      'bookkeepingEngagementId',
-      'invoiceId',
-      'taskId',
-      'intakeFormId',
-      'documentRequestId',
-    ] as const
-  ).map((name) => ({
+  // Invoices Review 3 R06: `related.invoiceId` is kept now (a booking, its edit and a draft), so
+  // their cases name it (cases/appointments.ts).
+  ...(['bookkeepingEngagementId', 'taskId', 'documentRequestId'] as const).map((name) => ({
     field: `related.${name}`,
     routes:
       /^(POST \/api\/v1\/business\/appointments\/schedule|PATCH \/api\/v1\/business\/appointments\/:id\/details|(POST|PUT) \/api\/v1\/business\/appointment-drafts(\/:id)?)$/,
     why: 'appointments keep no link to a related item yet: any value is refused 400 and never read (R58)',
   })),
+  {
+    // Tax Returns Review Two F06 (R56): a booking and its edit keep the return (their cases
+    // name it); a draft still refuses any related item 400.
+    field: 'related.taxReturnId',
+    routes: /^(POST|PUT) \/api\/v1\/business\/appointment-drafts(\/:id)?$/,
+    why: 'a draft refuses any related item 400 and never reads it; the booking and its edit keep the return and their cases name it (R56)',
+  },
+  {
+    field: 'related.intakeFormId',
+    routes:
+      /^(PATCH \/api\/v1\/business\/appointments\/:id\/details|(POST|PUT) \/api\/v1\/business\/appointment-drafts(\/:id)?)$/,
+    why: 'Edit and drafts send no intake form: any value is refused 400 and never read; Schedule reads it (cases/appointments.ts, Review 2 row 9) (R60)',
+  },
   {
     field: 'busyCalendarIds',
     routes: /^PUT \/api\/v1\/business\/availability\/:userId\/rules$/,
@@ -123,21 +154,6 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     field: field!,
     routes: /^PUT \/api\/v1\/business\/appointment-types\/:id\/config$/,
     why: `${what}: no table keeps it yet, so any value is refused 400 and never read (R58)`,
-  })),
-  ...(
-    [
-      'taxReturnId',
-      'bookkeepingEngagementId',
-      'invoiceId',
-      'taskId',
-      'intakeFormId',
-      'documentRequestId',
-    ] as const
-  ).map((name) => ({
-    field: `related.${name}`,
-    routes:
-      /^(POST \/api\/v1\/business\/appointments\/schedule|PATCH \/api\/v1\/business\/appointments\/:id\/details|(POST|PUT) \/api\/v1\/business\/appointment-drafts(\/:id)?)$/,
-    why: 'appointments keep no link to a related item yet: any value is refused 400 and never read (R58)',
   })),
   {
     field: 'senderId',
@@ -193,6 +209,16 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     field: 'target.report.sharedWithUserIds',
     routes: /^POST \/api\/v1\/business\/reports\/schedules$/,
     why: 'the sharing list of a report saved together with its schedule (target kind NEW, which this case cannot also be SAVED): each person must be a member of the firm (409 NOT_A_MEMBER), checked by the code POST /reports/saved uses, which has its own case (R55)',
+  },
+  {
+    field: 'layout.boxes.id',
+    routes: /^PUT \/api\/v1\/business\/tax-planning\/plans\/:id\/layout$/,
+    why: 'a text box’s own id inside the saved layout (JSON), made in the browser; it names no record (Tax Planning R02)',
+  },
+  {
+    field: 'layout.pictures.id',
+    routes: /^PUT \/api\/v1\/business\/tax-planning\/plans\/:id\/layout$/,
+    why: 'a picture placed in the layout: only a file uploaded for this plan, under the plan’s own folder in the firm’s prefix, is taken (else 400), so another firm’s picture id names nothing here; tax-plan-layout-editing.e2e.test.ts sends one (Tax Planning R02)',
   },
   {
     field: 'checklist.id',

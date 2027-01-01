@@ -1,8 +1,11 @@
 import {
+  publicButtonCode,
+  publicItemUrl,
   ApiRequestError,
   type CatalogService,
   type CatalogServiceRow,
   CatalogServicesQuery,
+  CheckPromotionCodeRequest,
   CreateCatalogServiceRequest,
   CreateServicePackageRequest,
   MergeCategoryRequest,
@@ -11,6 +14,7 @@ import {
   parseInput,
   type PricingType,
   type Promotion,
+  type PromotionCheckResult,
   ReorderCategoriesRequest,
   SavePromotionRequest,
   SaveServiceCategoryRequest,
@@ -20,7 +24,12 @@ import {
   UpdateCatalogServiceRequest,
   UpdateServicePackageRequest,
 } from '@firmivra/types';
+
 import { mockDelay } from '../lib/mock';
+import { mockAppointmentType } from './appointments';
+
+/** The portal's address in mock mode (as the other mocks' public links). */
+const MOCK_PORTAL_URL = process.env.NEXT_PUBLIC_PORTAL_BASE_URL ?? 'http://portal.localhost:3000';
 
 /**
  * Mock data for `api.servicesPricing` (R43 contract, Services & Pricing). Sample prices only:
@@ -40,10 +49,29 @@ interface Options {
 
 const uuid = (block: string, n: number) =>
   `0199c0e0-${block}-7000-8000-${String(n).padStart(12, '0')}`;
-const fail = (status: number, code: string, message: string) =>
-  new ApiRequestError(status, code, message);
+const fail = (
+  status: number,
+  code: string,
+  message: string,
+  details?: { path: string; message: string }[],
+) => new ApiRequestError(status, code, message, undefined, undefined, details);
 const copy = <T>(value: T): T => structuredClone(value);
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+/** The mock firm's zone: a code's start and end are read in it (Review 3 R13). */
+const MOCK_TIME_ZONE = 'America/New_York';
+type PromotionDates = Pick<SavePromotionRequest, 'startsAt' | 'endsAt' | 'startsOn' | 'endsOn'>;
+const startInstant = (p: PromotionDates) =>
+  p.startsAt ?? (p.startsOn ? `${p.startsOn}T00:00:00.000Z` : null);
+const endInstant = (p: PromotionDates) =>
+  p.endsAt ?? (p.endsOn ? `${p.endsOn}T23:59:59.999Z` : null);
+const activePromotionStatus = (p: PromotionDates): Promotion['status'] => {
+  const now = new Date().toISOString();
+  const startsAt = startInstant(p);
+  const endsAt = endInstant(p);
+  if (startsAt && startsAt > now) return 'SCHEDULED';
+  if (endsAt && endsAt <= now) return 'EXPIRED';
+  return 'ACTIVE';
+};
 
 interface Store {
   services: CatalogService[];
@@ -189,6 +217,7 @@ function seed(empty: boolean): Store {
     ? []
     : rows.map(([name, short, cat, type, price, icon, status], i) => ({
         id: uuid('0a00', i + 1),
+        entityId: null,
         name,
         shortDescription: short,
         icon,
@@ -213,6 +242,8 @@ function seed(empty: boolean): Store {
         billingFrequency: type === 'RECURRING' ? 'MONTHLY' : type === 'HOURLY' ? null : 'ONE_TIME',
         taxable: i === 0,
         requireClientApproval: false,
+        // Appointments Review 4 (R10): clients sign the agreements that apply.
+        agreementOff: false,
         included:
           i === 0
             ? [
@@ -323,11 +354,16 @@ function seed(empty: boolean): Store {
         targetIds: [uuid('0c00', 1)],
         startsOn: ago(10).slice(0, 10),
         endsOn: ago(-60).slice(0, 10),
+        startsAt: ago(10),
+        endsAt: ago(-60),
         eligibility: 'ALL_CLIENTS',
         promoCode: 'EARLY10',
         stackable: false,
         status: 'ACTIVE',
         usageCount: 14,
+        // Two test checkouts tried this code: shown apart, never part of the 14.
+        testUsageCount: 2,
+        usageLimit: 100,
         updatedAt: ago(10),
       },
       {
@@ -339,11 +375,15 @@ function seed(empty: boolean): Store {
         targetIds: [],
         startsOn: null,
         endsOn: null,
+        startsAt: null,
+        endsAt: null,
         eligibility: 'NEW_CLIENTS',
         promoCode: null,
         stackable: false,
         status: 'ACTIVE',
         usageCount: 31,
+        testUsageCount: 0,
+        usageLimit: null,
         updatedAt: ago(40),
       },
       {
@@ -355,11 +395,15 @@ function seed(empty: boolean): Store {
         targetIds: [uuid('0a00', 6)],
         startsOn: ago(30).slice(0, 10),
         endsOn: ago(-30).slice(0, 10),
+        startsAt: ago(30),
+        endsAt: ago(-30),
         eligibility: 'NEW_CLIENTS',
         promoCode: 'PAYROLL15',
         stackable: false,
         status: 'ACTIVE',
         usageCount: 6,
+        testUsageCount: 0,
+        usageLimit: 6,
         updatedAt: ago(30),
       },
     );
@@ -383,6 +427,7 @@ function pricing(
     discountType: PackagePricing['discountType'];
     discountValue: number | null;
   },
+  mode: 'check' | 'read' = 'check',
 ): PackagePricing {
   const included = input.services
     .filter((x) => x.included)
@@ -396,16 +441,37 @@ function pricing(
   const total = included.some((sv) => !sv || sv.totalPriceCents === null)
     ? null
     : included.reduce((sum, sv) => sum + (sv?.totalPriceCents ?? 0), 0);
-  let price = input.packagePriceCents;
-  if (price === null && input.discountType !== 'NONE' && input.discountValue !== null) {
-    if (total !== null)
-      price =
-        input.discountType === 'PERCENTAGE'
-          ? Math.round(total * (1 - input.discountValue / 10_000))
-          : total - input.discountValue;
-  }
-  if (price !== null && price < 0)
-    throw fail(400, 'INVALID_DISCOUNT', 'The discount is more than the services cost');
+  // R1-R3, as the API (`discountProblem`): never negative, at most 100%, at most the total. A
+  // save refuses one (and stores nothing); a read reports it with the worked-out price unknown.
+  const value = input.discountType === 'NONE' ? null : input.discountValue;
+  const problem: PackagePricing['discountProblem'] =
+    value === null
+      ? null
+      : value < 0
+        ? 'NEGATIVE'
+        : input.discountType === 'PERCENTAGE' && value > 10_000
+          ? 'OVER_100'
+          : input.discountType === 'FIXED' && total !== null && value > total
+            ? 'MORE_THAN_TOTAL'
+            : null;
+  if (problem && mode === 'check')
+    throw fail(400, 'INVALID_DISCOUNT', 'The discount cannot work', [
+      { path: 'discountValue', message: 'The discount cannot work' },
+    ]);
+  const worked =
+    value !== null && total !== null && !problem
+      ? input.discountType === 'PERCENTAGE'
+        ? total - Math.round((total * value) / 10_000)
+        : total - value
+      : null;
+  // Q1: a typed price wins; the discount works out the price only when none is typed.
+  const price = input.packagePriceCents ?? worked;
+  const priceFrom: PackagePricing['priceFrom'] =
+    price === null
+      ? null
+      : input.packagePriceCents === null || input.packagePriceCents === worked
+        ? 'DISCOUNT'
+        : 'TYPED';
   const known = price !== null && total !== null && !variablePrice && included.length > 0;
   const savings = known ? Math.max(0, (total ?? 0) - (price ?? 0)) : null;
   return {
@@ -417,6 +483,8 @@ function pricing(
     savingsPercent: savings !== null && total ? Math.round((savings / total) * 10_000) / 100 : null,
     variablePrice,
     quoteRequired,
+    discountProblem: problem,
+    priceFrom,
   };
 }
 
@@ -461,6 +529,7 @@ function buildPackage(
         category: sv?.category ?? null,
         individualPriceCents: sv?.totalPriceCents ?? null,
         pricingType: sv?.price.type ?? 'FIXED',
+        billingFrequency: sv?.price.frequency ?? null,
         included,
         inactive: sv?.status !== 'ACTIVE',
       };
@@ -495,6 +564,7 @@ function buildPackage(
     visibleToClients: true,
     allowClientAddOns: true,
     displayOnWebsite: true,
+    bookingType: null,
     internalNotes: 'Targeted for new business clients.',
     version: 'v1',
   };
@@ -514,6 +584,7 @@ function storeFor(options: Options): Store {
 
 const toRow = (sv: CatalogService): CatalogServiceRow => ({
   id: sv.id,
+  entityId: sv.entityId,
   name: sv.name,
   shortDescription: sv.shortDescription,
   icon: sv.icon,
@@ -576,6 +647,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     input: Partial<UpdateCatalogServiceRequest> & Record<string, unknown>,
   ) => {
     if (input.name !== undefined) sv.name = input.name;
+    if (input.entityId !== undefined) sv.entityId = input.entityId;
     // As the API (S2): a draft may clear its category; a changed one must be active.
     if (input.categoryId !== undefined && input.categoryId !== (sv.category?.id ?? null))
       sv.category = input.categoryId ? activeCategory(input.categoryId) : null;
@@ -588,6 +660,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     if (input.taxable !== undefined) sv.taxable = input.taxable;
     if (input.requireClientApproval !== undefined)
       sv.requireClientApproval = input.requireClientApproval;
+    if (input.agreementOff !== undefined) sv.agreementOff = input.agreementOff;
     if (input.fullDescription !== undefined) sv.fullDescription = input.fullDescription;
     if (input.included !== undefined) sv.included = input.included;
     if (input.notIncluded !== undefined) sv.notIncluded = input.notIncluded;
@@ -631,6 +704,26 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
   const usedBy = (id: string) =>
     s.packages.filter((p) => p.services.some((x) => x.serviceId === id));
   const savePackage = (p: ServicePackage, input: Partial<UpdateServicePackageRequest>) => {
+    // R1, as the API: a discount that cannot work is refused before anything changes.
+    const items: { serviceId: string; included?: boolean | undefined }[] =
+      input.services ?? p.services;
+    pricing(s, {
+      services: items.map((x) => ({ serviceId: x.serviceId, included: x.included ?? true })),
+      packagePriceCents:
+        input.packagePriceCents !== undefined
+          ? input.packagePriceCents
+          : p.pricing.packagePriceCents,
+      discountType: input.discountType ?? p.pricing.discountType,
+      discountValue:
+        input.discountValue !== undefined ? input.discountValue : p.pricing.discountValue,
+    });
+    // S12, as the API: one of the firm's appointment types, not archived (a saved one stays).
+    if (input.appointmentTypeId !== undefined && input.appointmentTypeId !== p.bookingType?.id) {
+      const t = input.appointmentTypeId ? mockAppointmentType(input.appointmentTypeId) : null;
+      if (input.appointmentTypeId && (!t || t.archivedAt))
+        throw fail(400, 'VALIDATION_FAILED', 'Choose one of your active appointment types');
+      p.bookingType = t ? { id: t.id, name: t.name, bookable: t.clientBookable } : null;
+    }
     if (input.name !== undefined) p.name = input.name;
     if (input.categoryId !== undefined) p.category = activeCategory(input.categoryId);
     if (input.shortDescription !== undefined) p.shortDescription = input.shortDescription;
@@ -645,6 +738,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           category: sv.category,
           individualPriceCents: sv.totalPriceCents,
           pricingType: sv.price.type,
+          billingFrequency: sv.price.frequency,
           included: included ?? true,
           inactive: sv.status !== 'ACTIVE',
         };
@@ -722,7 +816,10 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           const order = ka < kb ? -1 : ka > kb ? 1 : 0;
           return q.direction === 'desc' ? -order : order;
         })
-        .map(toRow);
+        .map((service) => ({
+          ...toRow(service),
+          deletable: service.status === 'DRAFT' && usedBy(service.id).length === 0,
+        }));
       const start = (q.page - 1) * q.pageSize;
       return {
         items: copy(rows.slice(start, start + q.pageSize)),
@@ -744,6 +841,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const at = new Date().toISOString();
       const sv: CatalogService = {
         id: uuid('0a00', s.next++),
+        entityId: input.entityId ?? null,
         name: input.name,
         shortDescription: input.shortDescription ?? null,
         icon: input.icon ?? null,
@@ -759,6 +857,8 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         billingFrequency: null,
         taxable: false,
         requireClientApproval: false,
+        // Appointments Review 4 (R10): clients sign the agreements that apply.
+        agreementOff: false,
         included: [],
         notIncluded: [],
         lineItems: [],
@@ -852,13 +952,25 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const sv = svc(id);
       const packages = usedBy(id).map((p) => ({ id: p.id, name: p.name, status: p.status }));
       const engagements = sv.status === 'ACTIVE' ? 3 : 0;
+      const hasAppointments = id === uuid('0a00', 7);
       return {
         packages,
         activeEngagements: engagements,
         openInvoices: engagements ? 1 : 0,
         appointmentTypes: 0,
-        automations: 0,
-        deletable: packages.length === 0 && sv.status === 'DRAFT',
+        appointments: hasAppointments ? 2 : 0,
+        appointmentTimes: hasAppointments
+          ? [
+              {
+                id: uuid('ab00', 1),
+                startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+                typeName: 'Quarterly Review',
+              },
+            ]
+          : [],
+        automations: hasAppointments ? 1 : 0,
+        automationNames: hasAppointments ? ['Quarterly Review Follow-up'] : [],
+        deletable: packages.length === 0 && sv.status === 'DRAFT' && !hasAppointments,
       };
     },
 
@@ -952,6 +1064,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           visibleToClients: _v,
           allowClientAddOns: _c,
           displayOnWebsite: _d,
+          bookingType: _b,
           internalNotes: _n,
           version: _ver,
           ...row
@@ -961,6 +1074,44 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     package: async (id) => {
       await mockDelay();
       return copy(pkg(id));
+    },
+    packageUsage: async (id) => {
+      await mockDelay();
+      const p = pkg(id);
+      // Review 3 R12: a package with a Booking type has one upcoming booking of it in the mock.
+      const booked = p.bookingType
+        ? [{ id: uuid('ab00', 2), startsAt: new Date(Date.now() + 9 * 86_400_000).toISOString() }]
+        : [];
+      return {
+        services: p.services.map((service) => ({ id: service.serviceId, name: service.name })),
+        bookingTypeName: p.bookingType?.name ?? null,
+        upcomingAppointments: booked.length,
+        appointmentTimes: booked,
+        automations: 0,
+        automationNames: [],
+      };
+    },
+    // SP-1 (S12): the package's booking link and button code, with the API's state rule.
+    packagePublicLink: async (id) => {
+      await mockDelay();
+      const p = pkg(id);
+      const url = publicItemUrl(MOCK_PORTAL_URL, 'lvp', 'PACKAGE', p.id);
+      return {
+        kind: 'PACKAGE',
+        itemId: p.id,
+        url,
+        embedCode: publicButtonCode(url, `View ${p.name}`),
+        state:
+          p.status === 'ARCHIVED'
+            ? 'ARCHIVED'
+            : p.status === 'DRAFT'
+              ? 'DRAFT'
+              : p.status === 'INACTIVE'
+                ? 'INACTIVE'
+                : p.visibleToClients && p.displayOnWebsite
+                  ? 'LIVE'
+                  : 'HIDDEN',
+      };
     },
     createPackage: async (body) => {
       await mockDelay();
@@ -987,11 +1138,14 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           savingsPercent: null,
           variablePrice: false,
           quoteRequired: false,
+          discountProblem: null,
+          priceFrom: null,
         },
         addOns: [],
         visibleToClients: false,
         allowClientAddOns: false,
         displayOnWebsite: false,
+        bookingType: null,
         internalNotes: null,
         version: 'v1',
       };
@@ -1023,7 +1177,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     },
     packagePricing: async (body) => {
       await mockDelay();
-      return pricing(s, parseInput(PackagePricingRequest, body));
+      return pricing(s, parseInput(PackagePricingRequest, body), 'read');
     },
     activatePackage: async (id) => {
       await mockDelay();
@@ -1082,8 +1236,14 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       manage();
       const input = parseInput(SavePromotionRequest, body);
       if (input.promoCode && s.promotions.some((p) => p.promoCode === input.promoCode))
-        throw fail(409, 'PROMOTION_CONFLICT', 'This code is already used');
-      const today = new Date().toISOString().slice(0, 10);
+        throw fail(409, 'PROMO_CODE_TAKEN', 'Another promotion already uses this code', [
+          {
+            path: 'promoCode',
+            message: 'Another promotion already uses this code. Choose another.',
+          },
+        ]);
+      const startsAt = startInstant(input);
+      const endsAt = endInstant(input);
       const p: Promotion = {
         id: uuid('0b00', s.next++),
         name: input.name,
@@ -1091,17 +1251,17 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         value: input.value,
         appliesTo: input.appliesTo,
         targetIds: input.targetIds,
-        startsOn: input.startsOn ?? null,
-        endsOn: input.endsOn ?? null,
+        startsOn: startsAt?.slice(0, 10) ?? null,
+        endsOn: endsAt?.slice(0, 10) ?? null,
+        startsAt,
+        endsAt,
         eligibility: input.eligibility,
         promoCode: input.promoCode ?? null,
         stackable: input.stackable,
-        status: !input.activate
-          ? 'DRAFT'
-          : input.startsOn && input.startsOn > today
-            ? 'SCHEDULED'
-            : 'ACTIVE',
+        status: input.activate ? activePromotionStatus(input) : 'DRAFT',
         usageCount: 0,
+        testUsageCount: 0,
+        usageLimit: input.usageLimit ?? null,
         updatedAt: new Date().toISOString(),
       };
       s.promotions.push(p);
@@ -1113,18 +1273,23 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const input = parseInput(SavePromotionRequest, body);
       const p = s.promotions.find((x) => x.id === id);
       if (!p) throw fail(404, 'NOT_FOUND', 'Not found');
+      const startsAt = startInstant(input);
+      const endsAt = endInstant(input);
       Object.assign(p, {
         name: input.name,
         discountType: input.discountType,
         value: input.value,
         appliesTo: input.appliesTo,
         targetIds: input.targetIds,
-        startsOn: input.startsOn ?? null,
-        endsOn: input.endsOn ?? null,
+        startsOn: startsAt?.slice(0, 10) ?? null,
+        endsOn: endsAt?.slice(0, 10) ?? null,
+        startsAt,
+        endsAt,
         eligibility: input.eligibility,
         promoCode: input.promoCode ?? null,
         stackable: input.stackable,
-        status: input.activate ? 'ACTIVE' : p.status,
+        status: input.activate ? activePromotionStatus(input) : p.status,
+        ...(input.usageLimit === undefined ? {} : { usageLimit: input.usageLimit }),
         updatedAt: new Date().toISOString(),
       });
       return copy(p);
@@ -1134,10 +1299,119 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       manage();
       const p = s.promotions.find((x) => x.id === id);
       if (!p) throw fail(404, 'NOT_FOUND', 'Not found');
-      p.status = 'EXPIRED';
-      p.endsOn = new Date().toISOString().slice(0, 10);
+      p.status = 'INACTIVE';
+      const now = new Date();
+      if (!p.startsAt || p.startsAt < now.toISOString()) {
+        p.endsOn = now.toISOString().slice(0, 10);
+        p.endsAt = now.toISOString();
+      }
       p.updatedAt = new Date().toISOString();
       return copy(p);
+    },
+    // R9/R13, as the API (promotion-eligibility.ts): the first reason in order, else the amount.
+    checkPromotionCode: async (body) => {
+      await mockDelay();
+      const input = parseInput(CheckPromotionCodeRequest, body);
+      const sv =
+        input.itemType === 'SERVICE' ? s.services.find((x) => x.id === input.itemId) : null;
+      const pk =
+        input.itemType === 'PACKAGE' ? s.packages.find((x) => x.id === input.itemId) : null;
+      if (!sv && !pk) throw fail(404, 'NOT_FOUND', 'Not found');
+      const item = sv
+        ? {
+            kind: 'SERVICE',
+            id: sv.id,
+            categoryId: sv.category?.id ?? null,
+            priceCents: sv.price.type === 'CUSTOM_QUOTE' ? null : sv.price.amountCents,
+          }
+        : {
+            kind: 'PACKAGE',
+            id: pk!.id,
+            categoryId: pk!.category?.id ?? null,
+            priceCents: pk!.pricing.packagePriceCents,
+          };
+      const none = { discountCents: null, conflict: null, scope: [] as string[] };
+      const p = s.promotions.find((x) => x.promoCode === input.code);
+      if (!p)
+        return {
+          result: 'UNKNOWN_CODE',
+          promotion: null,
+          timeZone: MOCK_TIME_ZONE,
+          priceCents: item.priceCents,
+          ...none,
+        };
+      const now = new Date().toISOString();
+      const covers = (x: Promotion): PromotionCheckResult | null =>
+        x.appliesTo === 'ALL'
+          ? null
+          : x.appliesTo === 'CATEGORIES'
+            ? item.categoryId && x.targetIds.includes(item.categoryId)
+              ? null
+              : 'WRONG_CATEGORY'
+            : x.appliesTo === 'SERVICES'
+              ? item.kind === 'SERVICE' && x.targetIds.includes(item.id)
+                ? null
+                : 'WRONG_SERVICE'
+              : item.kind === 'PACKAGE' && x.targetIds.includes(item.id)
+                ? null
+                : 'WRONG_PACKAGE';
+      const live = (x: Promotion) => {
+        const startsAt = startInstant(x);
+        const endsAt = endInstant(x);
+        return x.status === 'ACTIVE' && (!startsAt || startsAt <= now) && (!endsAt || endsAt > now);
+      };
+      const clash = s.promotions.find(
+        (x) =>
+          x.id !== p.id &&
+          !x.promoCode &&
+          live(x) &&
+          covers(x) === null &&
+          !(x.stackable && p.stackable),
+      );
+      const startsAt = startInstant(p);
+      const endsAt = endInstant(p);
+      const result: PromotionCheckResult =
+        p.status === 'DRAFT' || p.status === 'INACTIVE'
+          ? 'NOT_ACTIVE'
+          : p.status === 'SCHEDULED' || (startsAt !== null && startsAt > now)
+            ? 'NOT_STARTED'
+            : p.status === 'EXPIRED' || (endsAt !== null && endsAt <= now)
+              ? 'EXPIRED'
+              : (covers(p) ?? (clash ? 'DOES_NOT_STACK' : 'APPLIES'));
+      const checkedResult: PromotionCheckResult =
+        result === 'APPLIES' && p.usageLimit !== null && p.usageCount >= p.usageLimit
+          ? 'USAGE_LIMIT_REACHED'
+          : result;
+      const price = item.priceCents;
+      const off =
+        checkedResult !== 'APPLIES' || price === null
+          ? null
+          : p.discountType === 'PERCENTAGE'
+            ? Math.round((price * p.value) / 10_000)
+            : Math.min(p.value, price);
+      const names = [...s.categories, ...s.services, ...s.packages]
+        .filter((x) => p.targetIds.includes(x.id))
+        .map((x) => x.name)
+        .sort((a, b) => a.localeCompare(b));
+      return {
+        result: checkedResult,
+        promotion: {
+          id: p.id,
+          name: p.name,
+          startsOn: p.startsOn,
+          endsOn: p.endsOn,
+          eligibility: p.eligibility,
+          usageLimit: p.usageLimit,
+          startsAt,
+          endsAt,
+        },
+        timeZone: MOCK_TIME_ZONE,
+        priceCents: price,
+        discountCents: off,
+        conflict:
+          checkedResult === 'DOES_NOT_STACK' && clash ? { id: clash.id, name: clash.name } : null,
+        scope: checkedResult.startsWith('WRONG_') ? names : [],
+      };
     },
   };
 }
@@ -1146,6 +1420,12 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
 export function catalogServiceRef(id: string) {
   const sv = storeFor({}).services.find((x) => x.id === id && x.status === 'ACTIVE');
   return sv ? { id: sv.id, name: sv.name } : undefined;
+}
+
+/** Invoices Review 3 R03 (mock mode): a package by id, and whether it can go on a new line. */
+export function catalogPackageRef(id: string) {
+  const p = storeFor({}).packages.find((x) => x.id === id);
+  return p ? { id: p.id, name: p.name, live: p.status === 'ACTIVE' } : undefined;
 }
 
 /** SH9 (mock mode): an active catalog service of `kind` by id, as the plan endpoints read it. */

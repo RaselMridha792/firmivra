@@ -5,6 +5,7 @@ import {
   ClientAccountType,
   EsignRequestStatus,
   TaxAckStatus,
+  TaxAmountRounding,
   TaxAmountSource,
   TaxAmountStatus,
   TaxApprovalStatus,
@@ -87,6 +88,11 @@ export const TaxReturnRow = z.object({
   preparer: MemberRef.nullable(),
   reviewer: MemberRef.nullable(),
   dueOn: CalendarDate.nullable(),
+  /**
+   * Review 3 Correction-N1: the federal extension's new deadline, when one is recorded. Overdue
+   * counts from it; the due date itself never moves.
+   */
+  extendedDueOn: CalendarDate.nullable().default(null),
   amendsReturnId: z.uuid().nullable(),
   /** Quarterly: the estimate (Overdue is computed: unpaid after the due date). */
   estimate: z
@@ -99,6 +105,13 @@ export const TaxReturnRow = z.object({
     .nullable(),
   archivedAt: DateTime.nullable(),
   updatedAt: DateTime,
+  /**
+   * Tax Returns Review 3 Missing 04: what the return waits on, shown with its next action and
+   * owner: DOCUMENTS (a request to the client still open), SIGNATURE (a required authorization
+   * not signed), ERRORS (an open Error validation issue), AGENCY (a filing transmitted and not
+   * answered yet).
+   */
+  waitingOn: z.array(z.enum(['DOCUMENTS', 'SIGNATURE', 'ERRORS', 'AGENCY'])).default([]),
 });
 export type TaxReturnRow = z.infer<typeof TaxReturnRow>;
 
@@ -156,6 +169,13 @@ export const TaxReturnsQuery = z.strictObject({
   asOf: CalendarDate.optional(),
   /** Returns prepared in an engagement of this service (D4, a dashboard card of a tax service). */
   serviceId: z.uuid().optional(),
+  /**
+   * Tax Returns Review 3 Missing 04, the daily work queues, over every page: due_soon has its
+   * deadline (the extended one when extended) in the next 14 days of the firm's calendar, overdue
+   * has it before today, both while not Accepted or Closed; unassigned has no preparer and no
+   * reviewer.
+   */
+  queue: z.enum(['due_soon', 'overdue', 'unassigned']).optional(),
   archived: z.union([z.boolean(), z.stringbool()]).optional().default(false),
   search: SearchText.optional(),
   sort: z.enum(['updated', 'client', 'due', 'year', 'status']).optional().default('updated'),
@@ -244,6 +264,11 @@ export type TaxReturnBusinessIdentity = z.infer<typeof TaxReturnBusinessIdentity
 
 export const TaxReturnDetail = TaxReturnRow.extend({
   client: ClientCell.extend({ email: z.string().nullable(), phone: z.string().nullable() }),
+  /**
+   * Tax Returns F31/F32: the signed-in member may see the business return's full EIN, one view at
+   * a time (POST .../business-ein/reveal; TAX_ID_FULL_VIEW_ROLES). Absent (an older API) is false.
+   */
+  taxIdFullViewAllowed: z.boolean().optional(),
   engagement: z.object({ id: z.uuid(), title: z.string() }).nullable(),
   statusReason: z.string().nullable(),
   /** Individual returns only. */
@@ -283,6 +308,12 @@ export const TaxReturnDetail = TaxReturnRow.extend({
   blockers: z.array(TaxReturnBlocker),
   /** Business returns only (null for an individual return). */
   businessIdentity: TaxReturnBusinessIdentity.nullable(),
+  /**
+   * Review 3 F29: how the firm keeps amounts (Settings › Tax Statuses), so the amount dialogs say
+   * it. EXACT keeps dollars and cents as entered; ROUND_TO_DOLLAR takes any cents up to the next
+   * whole dollar.
+   */
+  amountRounding: TaxAmountRounding.default('EXACT'),
   createdAt: DateTime,
 });
 export type TaxReturnDetail = z.infer<typeof TaxReturnDetail>;
@@ -376,6 +407,13 @@ export type UpdateTaxReturnDetailsRequest = z.input<typeof UpdateTaxReturnDetail
 export const ChangeTaxReturnStatusRequest = z.strictObject({
   workflowStatus: TaxReturnWorkflowStatus,
   reason: clearable(text(500, 'many')),
+  /**
+   * Tax Returns Review 3 Missing 07, with REJECTED only. Left out or false: the rejection stays
+   * staff-only; the return goes straight on to In Correction (the client's portal shows In
+   * progress) and the client is sent nothing. True: it stays Rejected, which the client's portal
+   * shows, and the client gets a notice on their portal bell.
+   */
+  notifyClient: z.boolean().optional(),
 });
 export type ChangeTaxReturnStatusRequest = z.input<typeof ChangeTaxReturnStatusRequest>;
 
@@ -506,6 +544,20 @@ export type CorrectTaxYearRequest = z.input<typeof CorrectTaxYearRequest>;
 export const RecordTaxExtensionRequest = z.strictObject({
   extensionFiledOn: CalendarDate,
   extendedDueOn: CalendarDate,
+  /**
+   * Review 3 Correction-N1: the jurisdiction it was filed with, one of the return's filings (400
+   * otherwise); federal ("US") when left out. The federal one is also the return's deadline.
+   */
+  jurisdiction: Jurisdiction.optional(),
+  /** The agency's confirmation number, one line of up to 64 characters; optional (a mailed form). */
+  confirmationNumber: z
+    .string()
+    .trim()
+    .min(1, 'Enter the confirmation number or leave it empty')
+    .max(64, 'Up to 64 characters')
+    .regex(/^[^\r\n]*$/, 'One line only')
+    .nullable()
+    .optional(),
 });
 export type RecordTaxExtensionRequest = z.input<typeof RecordTaxExtensionRequest>;
 
@@ -528,6 +580,13 @@ export const TaxReturnFiling = z.object({
   amountVersion: z.number().int().nullable(),
   /** A paper filing's Mail Tracking Number (TX-F26); null for e-file and for older records. */
   mailTrackingNumber: z.string().nullable(),
+  /**
+   * Review 3 Correction-N1: this jurisdiction's extension, filed outside Firmivra (the day, the
+   * agency's confirmation number and the new deadline); null when none was recorded.
+   */
+  extensionFiledOn: CalendarDate.nullable().default(null),
+  extendedDueOn: CalendarDate.nullable().default(null),
+  extensionConfirmation: z.string().nullable().default(null),
   attempts: z.array(TaxFilingAttempt),
 });
 export type TaxReturnFiling = z.infer<typeof TaxReturnFiling>;
@@ -842,12 +901,36 @@ export const TaxReturnDocument = z.object({
   id: z.uuid(),
   kind: TaxReturnDocumentKind,
   jurisdiction: z.string().nullable(),
-  document: DocumentRef.extend({ scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']) }),
+  document: DocumentRef.extend({
+    scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']),
+    /**
+     * Client Portal Review 3 R09: a staff-only file, which can't be released to the client as the
+     * return's copy (share it in the client's Documents first). Missing reads as not internal.
+     */
+    internal: z.boolean().optional(),
+  }),
   addedBy: MemberRef.nullable(),
   createdAt: DateTime,
 });
 export type TaxReturnDocument = z.infer<typeof TaxReturnDocument>;
-export const TaxReturnDocumentList = z.object({ items: z.array(TaxReturnDocument) });
+
+/**
+ * Client Portal Review 3 R09: a file the client uploaded for this return (they picked the return
+ * in the portal) that no member linked to it yet. It has no role in the return until it is linked.
+ */
+export const TaxReturnClientUpload = z.object({
+  id: z.uuid(),
+  fileName: z.string(),
+  scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']),
+  createdAt: DateTime,
+});
+export type TaxReturnClientUpload = z.infer<typeof TaxReturnClientUpload>;
+
+export const TaxReturnDocumentList = z.object({
+  items: z.array(TaxReturnDocument),
+  /** R09: the client's own uploads for this return, not linked yet, oldest first. */
+  clientUploads: z.array(TaxReturnClientUpload).default([]),
+});
 export type TaxReturnDocumentList = z.infer<typeof TaxReturnDocumentList>;
 
 /**

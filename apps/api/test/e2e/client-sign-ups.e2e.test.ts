@@ -24,6 +24,7 @@ import { approveAutomatically } from '../../src/client-auth/sign-up-decisions.js
 import { DATABASE } from '../../src/database/database.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { type Env, loadEnv } from '../../src/config/env.js';
+import { PermissionGrantsService } from '../../src/roles/permission-grants.service.js';
 
 const fx = inject('fixtures');
 let app: INestApplication;
@@ -50,6 +51,7 @@ const signUps = {} as Record<
   | 'sam'
   | 'race'
   | 'decline'
+  | 'quiet'
   | 'unverified'
   | 'declined'
   | 'ofY'
@@ -67,8 +69,13 @@ const signUps = {} as Record<
   | 'linkB'
   | 'restoreB'
   | 'notMatchB'
+  | 'separateB'
   | 'emailB'
-  | 'keepB',
+  | 'keepB'
+  | 'contactEmail'
+  | 'contactPhone'
+  | 'contactAuto'
+  | 'unsureAuto',
   SignUp
 >;
 const records = {} as Record<
@@ -82,7 +89,10 @@ const records = {} as Record<
   | 'linkB'
   | 'restoreB'
   | 'notMatchB'
-  | 'emailB',
+  | 'separateB'
+  | 'emailB'
+  | 'business'
+  | 'businessAuto',
   string
 >;
 /** When true, the client notices fail (a mail outage). */
@@ -448,6 +458,14 @@ describe('the queue', () => {
         hasPortalLogin: false,
         checks: null,
         actions: [],
+        // R23: an Admin sees the record's own values in full.
+        existing: {
+          email: signUps.jane.email,
+          phone: null,
+          contactEmail: null,
+          contactPhone: null,
+          masked: false,
+        },
       },
     ]);
     expect(jane.history.map((h) => [h.kind, h.actorName])).toEqual([
@@ -471,11 +489,98 @@ describe('the queue', () => {
         select: { metadata: true, actorUserId: true },
       }),
     );
-    expect(audit).toEqual({ metadata: { candidates: 1 }, actorUserId: staff.adminX.id });
+    expect(audit).toEqual({
+      metadata: { candidates: 1, valuesShown: 1 },
+      actorUserId: staff.adminX.id,
+    });
 
     for (const id of [signUps.unverified.accountId, signUps.ofY.accountId, randomUUID(), 'x']) {
       const missing = await as(staff.adminX, 'get', `/${id}`);
       expect([missing.status, codeOf(missing)]).toEqual([404, 'NOT_FOUND']);
+    }
+  });
+
+  it("Clients Review 3 R23: each role sees only the matching record's values it may see", async () => {
+    const path = `/${signUps.phoned.accountId}`;
+    const full = {
+      email: `r3-q-phoned-record-${tag}@example.com`,
+      phone: '(770) 555-0113',
+      contactEmail: null,
+      contactPhone: null,
+      masked: false,
+    };
+    // Owner and Admin open every client of the firm: the values in full, beside the request's.
+    for (const who of [staff.ownerX, staff.adminX]) {
+      const res = await as(who, 'get', path);
+      expect(res.status).toBe(200);
+      const body = res.body as ClientSignUpDetail;
+      expect(body.candidates.map((c) => [c.matchedOn, c.existing])).toEqual([[['phone'], full]]);
+      // Only email and phone: never an SSN, EIN or date of birth.
+      expect(Object.keys(body.candidates[0]!.existing ?? {}).sort()).toEqual([
+        'contactEmail',
+        'contactPhone',
+        'email',
+        'masked',
+        'phone',
+      ]);
+    }
+    // Staff may not open Sign-ups: nothing of the record reaches them.
+    const denied = await as(staff.staffX, 'get', path);
+    expect([denied.status, codeOf(denied)]).toEqual([403, 'FORBIDDEN']);
+    expect(JSON.stringify(denied.body)).not.toContain('phoned-record');
+    // Another firm learns nothing: 404, no values.
+    const cross = await as(ownerY, 'get', path, undefined, firmY.id);
+    expect([cross.status, codeOf(cross)]).toEqual([404, 'NOT_FOUND']);
+    expect(JSON.stringify(cross.body)).not.toContain('phoned-record');
+
+    // An Admin whose own Clients view was taken away (Staff Management) may not open the record:
+    // the name, Client ID and which fields matched, no values.
+    const grants = app.get(PermissionGrantsService);
+    const membership = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: firmX.id, userId: staff.adminX.id },
+        select: { id: true },
+      }),
+    );
+    const cell = {
+      businessId: firmX.id,
+      membershipId: membership.id,
+      module: 'CLIENTS' as const,
+      capability: 'VIEW' as const,
+    };
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.memberPermission.create({ data: { ...cell, granted: false } }),
+    );
+    grants.invalidateMember(firmX.id);
+    try {
+      const blind = (await as(staff.adminX, 'get', path)).body as ClientSignUpDetail;
+      expect(blind.candidates).toEqual([
+        expect.objectContaining({
+          clientId: records.phoned,
+          displayName: 'Record phoned',
+          matchedOn: ['phone'],
+          existing: null,
+        }),
+      ]);
+      expect(JSON.stringify(blind)).not.toContain('phoned-record');
+      const audits = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.auditLog.findMany({
+          where: { action: 'client_sign_up.viewed', entityId: signUps.phoned.accountId },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true, actorUserId: true },
+          take: 1,
+        }),
+      );
+      expect(audits).toEqual([
+        { metadata: { candidates: 1, valuesShown: 0 }, actorUserId: staff.adminX.id },
+      ]);
+    } finally {
+      await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.memberPermission.delete({
+          where: { businessId_membershipId_module_capability: cell },
+        }),
+      );
+      grants.invalidateMember(firmX.id);
     }
   });
 
@@ -676,6 +781,22 @@ describe('decline', () => {
       expect([again.status, codeOf(again)]).toEqual([409, 'NOT_PENDING']);
     }
   });
+
+  it('SU-D3b: with notify unticked, a decline closes the login and emails nobody', async () => {
+    await signUp('quiet', firmX, 59);
+    const sent = outbox.length;
+    const res = await decline(signUps.quiet, { notify: false }, staff.adminX);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await account(signUps.quiet)).toMatchObject({ status: 'DECLINED' });
+    expect(outbox.slice(sent)).toEqual([]);
+    const audit = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { entityId: signUps.quiet.accountId, action: 'client_account.declined' },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit.metadata).toMatchObject({ notified: false });
+  });
 });
 
 describe('#72 review', () => {
@@ -749,6 +870,66 @@ describe('#72 review', () => {
       noticesFail = false;
     }
     expect(await account(signUps.notice)).toMatchObject({ status: 'ACTIVE' });
+  });
+
+  it('Q44 D2.13: staff see the failed approval email and retry it until it goes out', async () => {
+    const path = `/${signUps.notice.accountId}`;
+    const detail = async () => (await as(staff.ownerX, 'get', path)).body as ClientSignUpDetail;
+    const failed = await detail();
+    expect(failed.emailDelivery).toMatchObject({
+      email: 'APPROVAL',
+      status: 'FAILED',
+      attempts: 1,
+    });
+    expect(failed.allowedActions).toEqual(['RETRY_EMAIL']);
+
+    // Still down: the attempt is recorded and Retry Email stays offered.
+    noticesFail = true;
+    try {
+      const again = await as(staff.ownerX, 'post', `${path}/retry-email`, {
+        idempotencyKey: randomUUID(),
+      });
+      expect(again.status, JSON.stringify(again.body)).toBe(200);
+      expect((again.body as ClientSignUpDetail).emailDelivery).toMatchObject({
+        status: 'FAILED',
+        attempts: 2,
+      });
+    } finally {
+      noticesFail = false;
+    }
+
+    // Mail is back: it goes out once, even when the same key is sent again.
+    const sentBefore = outbox.filter((n) => n.to === signUps.notice.email).length;
+    const key = randomUUID();
+    const ok = await as(staff.ownerX, 'post', `${path}/retry-email`, { idempotencyKey: key });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const sent = ok.body as ClientSignUpDetail;
+    expect(sent.emailDelivery).toMatchObject({ email: 'APPROVAL', status: 'SENT', attempts: 3 });
+    expect(sent.allowedActions).toEqual([]);
+    const replay = await as(staff.ownerX, 'post', `${path}/retry-email`, { idempotencyKey: key });
+    expect(replay.status).toBe(200);
+    const mine = outbox.filter((n) => n.to === signUps.notice.email);
+    expect(mine.length - sentBefore).toBe(1);
+    expect(mine.at(-1)).toMatchObject({ kind: 'approved' });
+
+    // Nothing left to retry; another firm never reaches it.
+    const done = await as(staff.ownerX, 'post', `${path}/retry-email`, {
+      idempotencyKey: randomUUID(),
+    });
+    expect([done.status, (done.body as { error?: { code?: string } }).error?.code]).toEqual([
+      409,
+      'NOTHING_TO_RETRY',
+    ]);
+    const stranger = await as(
+      ownerY,
+      'post',
+      `${path}/retry-email`,
+      {
+        idempotencyKey: randomUUID(),
+      },
+      firmY.id,
+    );
+    expect(stranger.status).toBe(404);
   });
 });
 
@@ -942,11 +1123,13 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
     await signUp('notMatchB', firmX, 32);
     await signUp('emailB', firmX, 33);
     await signUp('keepB', firmX, 34);
+    await signUp('separateB', firmX, 35);
     // Each record has the sign-up's phone written another way and another email.
     await record('linkB', firmX, `r3-q-link-record-${tag}@example.com`, '(770) 555-0130');
     await record('restoreB', firmX, `r3-q-restore-record-${tag}@example.com`, '770.555.0131');
     await record('notMatchB', firmX, `r3-q-other-person-${tag}@example.com`, '7705550132');
     await record('emailB', firmX, signUps.emailB.email);
+    await record('separateB', firmX, `r3-q-separate-record-${tag}@example.com`, '770-555-0135');
     // The person behind restoreB already has a login on that record.
     const owner = person('restoreOwner');
     await asOwner({ kind: 'platform' }, (tx) =>
@@ -970,7 +1153,13 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
 
   it('F08 to F10: Link Existing Record waits for the three checks with permission to link, then keeps the Client ID', async () => {
     const before = await detail(signUps.linkB);
-    expect(before.allowedActions).toEqual(['DECLINE', 'KEEP_PENDING', 'NOT_A_MATCH']);
+    expect(before.allowedActions).toEqual([
+      'DECLINE',
+      'KEEP_PENDING',
+      'NOT_A_MATCH',
+      'OVERRIDE_MATCH',
+      'APPROVE_SEPARATE',
+    ]);
     expect(before.candidates).toMatchObject([
       {
         clientId: records.linkB,
@@ -1107,6 +1296,84 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
     expect([email.status, codeOf(email)]).toEqual([409, 'DUPLICATE_EMAIL']);
   });
 
+  it('Clients Review 3 R02: Approve as Separate Account resolves the phone match and approves in one step, audited', async () => {
+    const s = signUps.separateB;
+    const before = await detail(s);
+    expect(before.allowedActions).toContain('APPROVE_SEPARATE');
+    expect(before.candidates).toMatchObject([
+      { clientId: records.separateB, matchedOn: ['phone'], resolution: 'OPEN' },
+    ]);
+    // Staff may not; a reason is required; not together with linking a record.
+    expect((await approve(s, { separateReason: 'Different person' }, staff.staffX)).status).toBe(
+      403,
+    );
+    expect((await approve(s, { separateReason: '' })).status).toBe(400);
+    expect(
+      (await approve(s, { separateReason: 'Different person', clientId: records.separateB }))
+        .status,
+    ).toBe(400);
+    expect((await account(s)).status).toBe('PENDING_APPROVAL');
+
+    const body = {
+      version: (await account(s)).version,
+      idempotencyKey: randomUUID(),
+      separateReason: 'Different person, other date of birth',
+    };
+    const done = await as(staff.adminX, 'post', `/${s.accountId}/approve`, body);
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    // A new client: the matched record is kept as it is, nothing merged.
+    expect(done.body.clientId).not.toBe(records.separateB);
+    // The same key returns the same outcome and does nothing again.
+    const again = await as(staff.adminX, 'post', `/${s.accountId}/approve`, body);
+    expect(again.body.clientId).toBe(done.body.clientId);
+    const after = await detail(s);
+    expect(after.status).toBe('APPROVED');
+    // The record is marked not this person, with who and the reason.
+    const marked = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.clientSignupMatchCandidate.findFirstOrThrow({
+        where: { clientAccountId: s.accountId, candidateClientId: records.separateB },
+        select: { resolution: true, reviewedByUserId: true, rationale: true },
+      }),
+    );
+    expect(marked).toEqual({
+      resolution: 'NOT_A_MATCH',
+      reviewedByUserId: staff.adminX.id,
+      rationale: 'Different person, other date of birth',
+    });
+    expect(after.history.map((h) => [h.kind, h.note])).toEqual(
+      expect.arrayContaining([
+        ['NOT_A_MATCH', 'Different person, other date of birth'],
+        ['APPROVED', null],
+      ]),
+    );
+    const entries = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firmX.id, entityId: s.accountId },
+        orderBy: { createdAt: 'asc' },
+        select: { action: true, actorUserId: true, metadata: true },
+      }),
+    );
+    const resolved = entries.find((e) => e.action === 'client_sign_up.not_a_match');
+    expect(resolved).toMatchObject({
+      actorUserId: staff.adminX.id,
+      metadata: { resolved: 1, matchedClientIds: [records.separateB], separateAccount: true },
+    });
+    // The reason is in the request's history only, never in the audit log.
+    expect(JSON.stringify(resolved?.metadata)).not.toContain('date of birth');
+    expect(entries.find((e) => e.action === 'client_account.approved')?.metadata).toMatchObject({
+      separateFrom: [records.separateB],
+      linked: false,
+    });
+
+    // An email match never offers it, and the API refuses it.
+    expect((await detail(signUps.emailB)).allowedActions).not.toContain('APPROVE_SEPARATE');
+    const email = await approve(signUps.emailB, { separateReason: 'Not her' });
+    expect([email.status, codeOf(email)]).toEqual([409, 'DUPLICATE_EMAIL']);
+    // With no open match there is nothing to resolve.
+    const none = await approve(signUps.keepB, { separateReason: 'Nobody' });
+    expect([none.status, codeOf(none)]).toEqual([409, 'NOT_A_CANDIDATE']);
+  });
+
   it('F11: Keep Pending changes nothing and keeps the note in the history', async () => {
     const kept = await as(staff.ownerX, 'post', `/${signUps.keepB.accountId}/keep-pending`, {
       note: 'Waiting for the client to call back',
@@ -1119,5 +1386,257 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
       note: 'Waiting for the client to call back',
       actorName: expect.any(String),
     });
+  });
+});
+
+describe("R04: a business client's contact person signs up (Client Portal Review 3)", () => {
+  const contactEmail = `r3-q-contact-${tag}@example.com`;
+  const detail = async (s: SignUp) =>
+    (await as(staff.ownerX, 'get', `/${s.accountId}`)).body as ClientSignUpDetail;
+  /**
+   * A Business client: the business's own email and phone on the record, the person who runs it
+   * on the profile (the responsible party), as the Clients module keeps them.
+   */
+  const business = async (key: 'business' | 'businessAuto', email: string, phone: string) => {
+    await record(key, firmX, `r3-q-${key.toLowerCase()}-${tag}@example.com`, '(770) 555-0199');
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.clientProfile.create({
+        data: {
+          businessId: firmX.id,
+          clientId: records[key],
+          responsiblePartyName: 'Fake Contact',
+          responsiblePartyEmail: email,
+          responsiblePartyPhone: phone,
+        },
+      }),
+    );
+  };
+
+  beforeAll(async () => {
+    // Sign-up minute 42 has the phone +17705550142: the contact's. Minute 44 matches nothing.
+    await business('business', contactEmail, '+17705550142');
+    await signUp('contactEmail', firmX, 44, { email: contactEmail });
+    await signUp('contactPhone', firmX, 42);
+  });
+
+  it("the contact person's email or phone is a possible match: approving a new client is refused", async () => {
+    for (const s of [signUps.contactEmail, signUps.contactPhone]) {
+      const res = await approve(s);
+      expect([res.status, codeOf(res)]).toEqual([409, 'POTENTIAL_MATCH']);
+      expect(await account(s)).toMatchObject({ status: 'PENDING_APPROVAL', clientId: null });
+    }
+    // R23: the business's own email and phone, and the contact person's value that matched.
+    const own = { email: `r3-q-business-${tag}@example.com`, phone: '(770) 555-0199' };
+    expect((await detail(signUps.contactEmail)).candidates).toEqual([
+      expect.objectContaining({
+        clientId: records.business,
+        matchedOn: ['contact_email'],
+        existing: { ...own, contactEmail, contactPhone: null, masked: false },
+      }),
+    ]);
+    expect((await detail(signUps.contactPhone)).candidates).toEqual([
+      expect.objectContaining({
+        clientId: records.business,
+        matchedOn: ['contact_phone'],
+        existing: { ...own, contactEmail: null, contactPhone: '+17705550142', masked: false },
+      }),
+    ]);
+  });
+
+  it('an override by Owner or Admin records who, why and on what; the approval then confirms the type', async () => {
+    const s = signUps.contactPhone;
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.clientAccount.update({
+        where: { id: s.accountId },
+        data: {
+          accountType: 'BUSINESS',
+          businessName: 'Example Bakery LLC (fake)',
+          businessAddressLine1: '100 Example Street',
+          businessCity: 'Las Vegas',
+          businessState: 'NV',
+          businessPostalCode: '89101',
+          businessEinStatus: 'HAS_EIN',
+          classificationReview: true,
+        },
+      }),
+    );
+    const before = await detail(s);
+    expect(before).toMatchObject({
+      classificationReview: true,
+      business: {
+        name: 'Example Bakery LLC (fake)',
+        addressLine1: '100 Example Street',
+        addressLine2: null,
+        city: 'Las Vegas',
+        state: 'NV',
+        postalCode: '89101',
+        einStatus: 'HAS_EIN',
+      },
+    });
+    expect(before.allowedActions).toContain('OVERRIDE_MATCH');
+    expect(before.allowedActions).not.toContain('APPROVE');
+
+    const path = `/${s.accountId}/override-match`;
+    const words = {
+      reason: 'Two businesses share this phone',
+      evidence: 'Called the number on the record',
+    };
+    const body = { ...(await write(s)), ...words };
+    const refused = async (res: Response) => [res.status, codeOf(res)];
+    expect(await refused(await as(staff.staffX, 'post', path, body))).toEqual([403, 'FORBIDDEN']);
+    expect((await as(ownerY, 'post', path, body, firmY.id)).status).toBe(404);
+    expect(
+      await refused(await as(staff.adminX, 'post', path, { ...body, evidence: undefined })),
+    ).toEqual([400, 'VALIDATION_FAILED']);
+    expect(await refused(await as(staff.adminX, 'post', path, { ...body, version: 99 }))).toEqual([
+      409,
+      'STALE_VERSION',
+    ]);
+
+    const done = await as(staff.adminX, 'post', path, body);
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ overridden: 1, version: body.version + 1 });
+    // A retry with the same key answers the same and does nothing again.
+    expect((await as(staff.adminX, 'post', path, body)).body).toMatchObject(done.body as object);
+
+    const [kept, audit] = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      Promise.all([
+        tx.clientSignupMatchCandidate.findFirstOrThrow({
+          where: { clientAccountId: s.accountId, candidateClientId: records.business },
+        }),
+        tx.auditLog.findMany({
+          where: { entityId: s.accountId, action: 'client_sign_up.match_overridden' },
+        }),
+      ]),
+    );
+    expect(kept).toMatchObject({
+      resolution: 'OVERRIDDEN',
+      reviewedByUserId: staff.adminX.id,
+      rationale: words.reason,
+      evidence: words.evidence,
+    });
+    expect(kept.reviewedAt).not.toBeNull();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ actorUserId: staff.adminX.id });
+    // The member's words stay on the request, never in the audit log.
+    expect(JSON.stringify(audit[0]!.metadata)).not.toContain('phone');
+
+    const after = await detail(s);
+    expect(after.candidates[0]).toMatchObject({ resolution: 'OVERRIDDEN' });
+    expect(after.allowedActions).toContain('APPROVE');
+    expect(after.allowedActions).not.toContain('OVERRIDE_MATCH');
+    expect(after.history).toContainEqual(
+      expect.objectContaining({
+        kind: 'MATCH_OVERRIDDEN',
+        actorName: 'Fake staff',
+        note: words.reason,
+        evidence: words.evidence,
+      }),
+    );
+
+    // The applicant wasn't sure of the account type: the approval must confirm it.
+    expect(await refused(await approve(s))).toEqual([409, 'CLASSIFICATION_REQUIRED']);
+    expect(await account(s)).toMatchObject({ status: 'PENDING_APPROVAL', clientId: null });
+    const approved = await approve(s, { accountType: 'BUSINESS' });
+    expect(approved.status).toBe(200);
+    expect(approved.body.clientId).not.toBe(records.business);
+    const client = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.client.findUniqueOrThrow({
+        where: { id: approved.body.clientId as string },
+        include: { profile: true },
+      }),
+    );
+    expect(client).toMatchObject({
+      accountType: 'BUSINESS',
+      profile: {
+        businessName: 'Example Bakery LLC (fake)',
+        addressLine1: '100 Example Street',
+        city: 'Las Vegas',
+        state: 'NV',
+        postalCode: '89101',
+        einStatus: 'HAS_EIN',
+        einLast4: null,
+      },
+    });
+    expect((await detail(s)).classificationReview).toBe(false);
+  });
+
+  it('an email match is never overridden: one email, one client', async () => {
+    const res = await as(staff.ownerX, 'post', `/${signUps.emailB.accountId}/override-match`, {
+      ...(await write(signUps.emailB)),
+      reason: 'Trying anyway',
+      evidence: 'Nothing',
+    });
+    expect([res.status, codeOf(res)]).toEqual([409, 'DUPLICATE_EMAIL']);
+  });
+
+  it('the firm may say it is not this person: it is someone else at the business', async () => {
+    const d = await detail(signUps.contactEmail);
+    expect(d.allowedActions).toContain('NOT_A_MATCH');
+    const resolved = await as(
+      staff.ownerX,
+      'post',
+      `/${signUps.contactEmail.accountId}/not-a-match`,
+      {
+        ...(await write(signUps.contactEmail)),
+        reason: 'A different person at the business',
+      },
+    );
+    expect(resolved.status).toBe(200);
+    const approved = await approve(signUps.contactEmail);
+    expect(approved.status).toBe(200);
+    expect(approved.body.clientId).not.toBe(records.business);
+  });
+
+  it('Automatic Approval never makes a second client for the contact person', async () => {
+    const db = app.get<Database>(DATABASE);
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.businessSettings.upsert({
+        where: { businessId: firmX.id },
+        create: { businessId: firmX.id, clientSignupMode: 'AUTOMATIC' },
+        update: { clientSignupMode: 'AUTOMATIC' },
+      }),
+    );
+    try {
+      // Another business, its contact's phone that of the sign-up at minute 43:
+      // +17705550143.
+      await business('businessAuto', `r3-q-contact-auto-${tag}@example.com`, '+17705550143');
+      await signUp('contactAuto', firmX, 43);
+      const decided = await db.withScope({ kind: 'business', businessId: firmX.id }, (tx) =>
+        approveAutomatically(tx, firmX.id, signUps.contactAuto.accountId),
+      );
+      expect(decided).toEqual({ approved: false });
+      expect(await account(signUps.contactAuto)).toMatchObject({
+        status: 'PENDING_APPROVAL',
+        clientId: null,
+        matchStatus: 'POTENTIAL_MATCH',
+      });
+
+      // Nobody matches, but the person wasn't sure of the account type: the firm reviews it.
+      await signUp('unsureAuto', firmX, 45);
+      await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.clientAccount.update({
+          where: { id: signUps.unsureAuto.accountId },
+          data: { classificationReview: true },
+        }),
+      );
+      expect(
+        await db.withScope({ kind: 'business', businessId: firmX.id }, (tx) =>
+          approveAutomatically(tx, firmX.id, signUps.unsureAuto.accountId),
+        ),
+      ).toEqual({ approved: false });
+      expect(await account(signUps.unsureAuto)).toMatchObject({
+        status: 'PENDING_APPROVAL',
+        clientId: null,
+        matchStatus: 'NO_MATCH',
+      });
+    } finally {
+      await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.businessSettings.update({
+          where: { businessId: firmX.id },
+          data: { clientSignupMode: 'MANUAL' },
+        }),
+      );
+    }
   });
 });

@@ -30,9 +30,14 @@ import {
   AdminSettingsOverview,
   AdminSystemHealth,
   AdminTestEmailResult,
+  PortalInfo,
   type UploadPutTicket,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import {
+  DEFAULT_PLATFORM_SUPPORT_EMAIL,
+  DEFAULT_PLATFORM_SUPPORT_PHONE,
+} from '../../src/client-auth/portal-info.controller.js';
 import { LOCAL_PASSWORD } from '../../src/auth/identity/local-identity.provider.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -178,6 +183,45 @@ describe('sections', () => {
     ok(await call('put', '/general', { version: saved.version, value: before.value }));
   });
 
+  // Prelaunch-N1 (#67): the public package pages show Firmivra's support contact from this
+  // section. This file owns the `general` row, so the exact values are asserted here, where no
+  // other file's save can land between a write and a read.
+  it('Prelaunch-N1: the portal serves the support contact, placeholders until General saves one', async () => {
+    const portalInfo = async () =>
+      PortalInfo.parse(
+        ok(await request(app.getHttpServer()).get(`/api/v1/portal/r55s-${run}/info`)),
+      );
+    // Nothing saved yet: the prelaunch placeholders.
+    expect((await portalInfo()).platformContact).toEqual({
+      phone: DEFAULT_PLATFORM_SUPPORT_PHONE,
+      email: DEFAULT_PLATFORM_SUPPORT_EMAIL,
+    });
+    // A Super Admin saves Support Email and Support Phone in General: the portal shows them.
+    const before = AdminGeneralSection.parse(ok(await call('get', '/general')));
+    const saved = AdminGeneralSection.parse(
+      ok(
+        await call('put', '/general', {
+          version: before.version,
+          value: {
+            ...before.value,
+            supportEmail: `fake-support-${run}@firmivra.test`,
+            supportPhone: '(404) 555-0199',
+          },
+        }),
+      ),
+    );
+    expect((await portalInfo()).platformContact).toEqual({
+      phone: '(404) 555-0199',
+      email: `fake-support-${run}@firmivra.test`,
+    });
+    // Cleared again: back to the placeholders, never an empty contact card.
+    ok(await call('put', '/general', { version: saved.version, value: before.value }));
+    expect((await portalInfo()).platformContact).toEqual({
+      phone: DEFAULT_PLATFORM_SUPPORT_PHONE,
+      email: DEFAULT_PLATFORM_SUPPORT_EMAIL,
+    });
+  });
+
   it('saves Branding colours and Email, and answers a test send without a sender', async () => {
     const b = AdminBrandingSection.parse(ok(await call('get', '/branding')));
     const saved = AdminBrandingSection.parse(
@@ -206,6 +250,17 @@ describe('sections', () => {
       }),
     );
     expect(sent).toBe(1);
+  });
+
+  it('rejects Nobody for billing and security alert recipients', async () => {
+    const email = AdminEmailSection.parse(ok(await call('get', '/email')));
+    for (const key of ['billing', 'securityAlerts'] as const) {
+      const res = await call('put', '/email', {
+        version: email.version,
+        value: { ...email.value, recipients: { ...email.value.recipients, [key]: 'NOBODY' } },
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(400);
+    }
   });
 
   it('reports the email status (the last test from its audit row) and the system health', async () => {

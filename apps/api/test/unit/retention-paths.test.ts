@@ -69,8 +69,13 @@ describe('no path removes a record of the six retention categories (14b)', () =>
 
   it('removes stored files only in these places, none of them a record of the six', () => {
     const REASONS: Record<string, string> = {
+      'admin-communications/comm-broadcasts.service.ts':
+        'Super Admin communications library: an upload whose stored bytes are not its ticket (SA-COM-R1/R3)',
       'admin-settings/admin-branding.service.ts': 'platform branding: an upload never confirmed',
       'admin-support/support-files.service.ts': 'support files: an upload never confirmed',
+      // A-X10 (Q28): only an upload refused at confirm; a recorded resource file is kept forever.
+      'advisory/advisory-resources.service.ts':
+        'advisory resource files: an upload refused at confirm',
       'agreements/agreement-files.service.ts': 'agreements: an upload never confirmed',
       'begin-online/begin-online.service.ts': 'lead drafts nobody reopened (lead uploads)',
       'begin-online/draft-submit.service.ts': 'lead uploads in hidden slots at submit',
@@ -93,9 +98,16 @@ describe('no path removes a record of the six retention categories (14b)', () =>
       'settings/brand-assets.service.ts': 'firm branding assets',
       'settings/logo.service.ts': 'the firm logo',
       'staff/staff-documents.service.ts': 'staff documents: an upload never confirmed',
+      'staff/staff-photo.service.ts': 'a staff profile photo',
+      // SM17: a file kept with a staff draft (Save under Remove), before any member has it; its
+      // clean files become the member's documents (copied) when the account is created.
+      'staff/staff-draft-files.service.ts': 'a staff draft’s own file (no member yet)',
       'storage/document-storage.ts': 'the storage adapter itself (remove)',
       'storage/uploads.service.ts': 'an upload refused at confirm (never a document)',
       'system-status/system-status.controller.ts': 'the status check’s own probe object',
+      // Tax Planning R02: a kept version's pictures stay with it; only the working copy's change.
+      'tax-planning/plan-layout.service.ts':
+        'a document picture refused at confirm, or taken out of the working copy and in no kept version',
       'templates/template-attachments.service.ts': 'template attachments',
       'templates/template-import-files.ts': 'template import files',
     };

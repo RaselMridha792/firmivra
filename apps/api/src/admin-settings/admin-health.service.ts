@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
 import type { AdminEmailStatus, AdminServiceStatus, AdminSystemHealth } from '@firmivra/types';
+import { campaignMailMode } from '../communications/firmivra-mail.js';
 import { DATABASE } from '../database/database.module.js';
 import { AdminPrisma } from '../firm-applications/admin-prisma.js';
 import type { NotifyConfig } from '../notify/config.js';
@@ -101,6 +102,18 @@ export class AdminHealthService {
           : stripe.mode === 'fake'
             ? service('payments', 'CONFIGURED', 'A fake gateway (development)')
             : service('payments', 'NOT_CONFIGURED', 'No Stripe key is set'),
+        // Leads Review 3, Original 14: where production admins turn client campaign email on.
+        campaignMailMode() === 'live'
+          ? service(
+              'campaign_email',
+              'CONFIGURED',
+              'On: firms’ email campaigns reach their clients and leads (COMMUNICATIONS_MAIL is live)',
+            )
+          : service(
+              'campaign_email',
+              'NOT_CONFIGURED',
+              'Off on this test site: firms’ campaign emails go only to their own team. To turn client email on, set COMMUNICATIONS_MAIL=live on the API service and redeploy.',
+            ),
       ],
     };
   }

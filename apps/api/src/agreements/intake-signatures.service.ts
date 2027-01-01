@@ -20,9 +20,11 @@ import {
   evidenceSha256,
   hasHiddenCharacters,
   normalizeSignedText,
+  sha256Hex,
   signatureMatches,
   storedUserAgent,
 } from '../esign/core/evidence.js';
+import { PngSignatureCheck } from '../esign/engine/signer-security.js';
 import { currentAgreements } from './agreements.service.js';
 
 export interface SignIntakeInput {
@@ -41,6 +43,14 @@ export interface SignIntakeInput {
     | { kind: 'lead'; leadId: string; email: string | null }
     | { kind: 'client'; clientAccountId: string };
   signature: z.output<typeof IntakeSignatureInput>;
+}
+
+/** A lead's unsigned submit (Appointments Review 4, R10): the Terms and Privacy versions ticked. */
+export interface AcceptLegalInput {
+  businessId: string;
+  /** The draft version being submitted. */
+  submissionId: string;
+  accepted: { termsVersion: number; privacyVersion: number } | null | undefined;
 }
 
 /**
@@ -64,6 +74,7 @@ const SIGNING_STATUS: Record<IntakeSigningErrorCode, 400 | 409> = {
   AGREEMENT_OUTDATED: 409,
   ACKNOWLEDGMENT_REQUIRED: 400,
   SIGNATURE_MISMATCH: 400,
+  SIGNATURE_IMAGE_INVALID: 400,
   TERMS_OUTDATED: 409,
 };
 /** A submit-time refusal with the contract's code and words (INTAKE_SIGNING_ERRORS). */
@@ -71,6 +82,7 @@ const signingError = (code: IntakeSigningErrorCode, details?: AgreementOutdatedD
   const body = { code, message: INTAKE_SIGNING_ERRORS[code], ...(details ? { details } : {}) };
   return SIGNING_STATUS[code] === 409 ? new ConflictException(body) : new BadRequestException(body);
 };
+const drawings = new PngSignatureCheck();
 const invalid = (message: string) =>
   new BadRequestException({ code: 'VALIDATION_FAILED', message });
 
@@ -155,12 +167,20 @@ export class IntakeSignaturesService {
       throw signingError('ACKNOWLEDGMENT_REQUIRED');
     }
 
-    const { printedName, typedSignature } = signature.signer;
+    const { printedName } = signature.signer;
+    // Intake guide A SH-04.1: a drawn signature keeps its picture, and its text is the printed name.
+    const typedSignature =
+      signature.signer.method === 'TYPED' ? signature.signer.typedSignature : printedName;
+    const drawing =
+      signature.signer.method === 'DRAWN'
+        ? new Uint8Array(Buffer.from(signature.signer.imagePng, 'base64'))
+        : null;
     const title = signature.title ?? null;
     if ([printedName, typedSignature, title ?? ''].some(hasHiddenCharacters)) {
       throw invalid('Remove hidden or control characters');
     }
     if (!signatureMatches(typedSignature, printedName)) throw signingError('SIGNATURE_MISMATCH');
+    if (drawing && !drawings.check(drawing).ok) throw signingError('SIGNATURE_IMAGE_INVALID');
 
     const accepted = signature.acceptLegal ?? null;
     let legalIds: { terms: string; privacy: string } | null = null;
@@ -209,6 +229,8 @@ export class IntakeSignaturesService {
       signer: input.signer,
       ...stored,
       method: signature.signer.method,
+      // Left out of a typed signature's evidence, which stays as it always was.
+      signaturePngSha256: drawing ? sha256Hex(drawing) : undefined,
       agreements,
       acknowledgments,
       legal: legalIds,
@@ -229,6 +251,7 @@ export class IntakeSignaturesService {
           printedName: stored.printedName,
           signatureText: stored.typedSignature,
           signatureMethod: signature.signer.method,
+          signaturePng: drawing,
           signerTitle: stored.title,
           signerEmail: input.signer.kind === 'lead' ? input.signer.email : null,
           acknowledgments,
@@ -251,6 +274,8 @@ export class IntakeSignaturesService {
       { type: 'intake_submission', id: input.submissionId },
       {
         signatureId: row.id,
+        // Automations Review 3 R16: the form signed, for the Agreement signed trigger.
+        intakeId: input.intakeId,
         agreementVersionIds: agreements.map((a) => a.agreementVersionId),
         evidenceSha256: evidence,
       },
@@ -345,6 +370,44 @@ export class IntakeSignaturesService {
       ip: options.showNetwork ? row.ip : null,
       userAgent: options.showNetwork ? row.userAgent : null,
     };
+  }
+
+  /**
+   * Appointments Review 4 (R10): a lead's submit that is not signed (staff turned the service's
+   * client agreement off) still keeps the lead's acceptance of the firm's Terms and Privacy, as
+   * `sign()` keeps it on the signature: required when the firm has published both (400
+   * VALIDATION_FAILED without it, 409 TERMS_OUTDATED for older versions), refused when it has not.
+   * Writes one insert-only intake_legal_acceptances row for each, with the request's IP and
+   * browser, in the submit's transaction while the version is a draft; the database refuses the
+   * submit without them.
+   */
+  async acceptLegal(tx: TxClient, input: AcceptLegalInput): Promise<void> {
+    const { businessId, submissionId } = input;
+    const accepted = input.accepted ?? null;
+    const legal = await this.legalVersions(tx, businessId);
+    if (!legal) {
+      if (accepted) throw invalid('The firm asks for no Terms and Privacy acceptance');
+      return;
+    }
+    if (!accepted) throw invalid('Accept the Terms and Privacy Policy');
+    if (
+      accepted.termsVersion !== legal.terms.version ||
+      accepted.privacyVersion !== legal.privacy.version
+    ) {
+      throw signingError('TERMS_OUTDATED');
+    }
+    const store = requestContext.getStore();
+    const ip = canonicalIp(store?.ip);
+    const userAgent = storedUserAgent(store?.userAgent);
+    await tx.intakeLegalAcceptance.createMany({
+      data: [legal.terms, legal.privacy].map((d) => ({
+        businessId,
+        submissionId,
+        legalDocumentId: d.id,
+        ip,
+        userAgent,
+      })),
+    });
   }
 
   /** The firm's current Terms and Privacy with their ids, or null unless both are published. */

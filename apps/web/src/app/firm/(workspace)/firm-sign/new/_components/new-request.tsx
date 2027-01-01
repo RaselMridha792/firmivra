@@ -11,14 +11,15 @@ import {
 } from '@firmivra/types';
 import { Button, Card, Input, Select } from '@firmivra/ui';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useRef, useState } from 'react';
 import { EsignGate } from '../../../../../../components/esign/esign-gate';
 import { canCreate, isOwnerOrAdmin } from '../../../../../../components/esign/esign-role';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../../lib/origin';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
-import { requestKey } from '../../requests/[id]/prepare/_components/steps';
+import { requestKey, stepHref, type StepId } from '../../requests/[id]/prepare/_components/steps';
 import { ClientPicker } from './client-picker';
 import { TEMPLATES, templateKey } from '../../templates/_components/keys';
 import {
@@ -40,9 +41,12 @@ export function NewRequest({
   engagementId,
   taxReturnId,
   authorizationId,
+  step,
 }: {
   clientId?: string;
   templateId?: string;
+  /** The wizard step the new draft opens on (FS-R36: a template's content edit, 'fields'). */
+  step?: StepId;
   /** The service the request is for (a tax return's Signatures). */
   engagementId?: string;
   /** F03db: a tax return's signature line (Form 8879, ...) the new request is linked to. */
@@ -63,14 +67,18 @@ export function NewRequest({
               engagementId && /^[0-9a-f-]{36}$/i.test(engagementId) ? engagementId : undefined
             }
             forReturn={
-              taxReturnId &&
-              authorizationId &&
-              /^[0-9a-f-]{36}$/i.test(taxReturnId) &&
-              /^[0-9a-f-]{36}$/i.test(authorizationId)
-                ? { taxReturnId, authorizationId }
+              taxReturnId && /^[0-9a-f-]{36}$/i.test(taxReturnId)
+                ? {
+                    taxReturnId,
+                    authorizationId:
+                      authorizationId && /^[0-9a-f-]{36}$/i.test(authorizationId)
+                        ? authorizationId
+                        : undefined,
+                  }
                 : undefined
             }
             canListMembers={isOwnerOrAdmin(role)}
+            step={step}
           />
         ) : (
           <Card>
@@ -89,15 +97,22 @@ function StartForm({
   fromEngagement,
   forReturn,
   canListMembers,
+  step,
 }: {
   fromClient?: string;
   fromTemplate?: string;
   fromDocument?: string;
   fromEngagement?: string;
-  forReturn?: { taxReturnId: string; authorizationId: string };
+  forReturn?: { taxReturnId: string; authorizationId?: string };
   canListMembers: boolean;
+  step?: StepId;
 }) {
   const router = useRouter();
+  // FS-R33 / FS-D02: one entry, three clear ways to start. 'upload' means add files in the
+  // wizard, 'vault' picks one of this client's documents, 'template' copies a saved template.
+  const [source, setSource] = useState<'upload' | 'vault' | 'template'>(
+    fromTemplate ? 'template' : 'vault',
+  );
   const [templateId, setTemplateId] = useState(fromTemplate ?? '');
   const [roles, setRoles] = useState<Record<string, RoleDraft>>({});
   const [roleErrors, setRoleErrors] = useState<Record<string, string>>({});
@@ -115,16 +130,45 @@ function StartForm({
     queryFn: () => api.esign.roles.list(),
     enabled: !!templateId && canListMembers,
   });
-  const [title, setTitle] = useState('');
+  // F07: undefined until typed, so a form opened from a return shows that return's name.
+  const [typedTitle, setTitle] = useState<string>();
   const [clientId, setClientId] = useState(fromClient ?? '');
+  // FS-R33: pick one of the client's documents when starting from the vault.
+  const [documentId, setDocumentId] = useState(fromDocument ?? '');
   const [engagementId, setEngagementId] = useState(fromEngagement ?? '');
+  const clientDocuments = useQuery({
+    queryKey: ['documents', clientId, 'esign-start'],
+    queryFn: () => api.documents.list(clientId, { limit: 100 }),
+    enabled: !!clientId && source === 'vault',
+  });
   const [titleError, setTitleError] = useState<string>();
   const services = useQuery({
     queryKey: ['engagements', clientId],
     queryFn: () => api.engagements.listForClient(clientId),
     enabled: !!clientId,
   });
-  const open = (services.data ?? []).filter((e) => ['PENDING', 'ACTIVE'].includes(e.status));
+  // Tax Returns Review 3 F07: the return's own service stays offered whatever its status.
+  const open = (services.data ?? []).filter(
+    (e) => ['PENDING', 'ACTIVE'].includes(e.status) || e.id === fromEngagement,
+  );
+  // F07: started from a tax return, the form says which return, and names the request for it.
+  const forReturnDetail = useQuery({
+    queryKey: ['tax-returns', 'detail', forReturn?.taxReturnId],
+    queryFn: () => api.taxReturnWorkspace.get(forReturn!.taxReturnId),
+    enabled: !!forReturn,
+  });
+  const returnName = forReturnDetail.data
+    ? `${forReturnDetail.data.taxYear} ${forReturnDetail.data.formType ?? 'tax return'}`
+    : null;
+  const title = typedTitle ?? (returnName ? `${returnName} e-file signature` : '');
+  // F07: the page that opened this form (the return), kept as Back on the wizard.
+  const back = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
+  const [linkFailed, setLinkFailedState] = useState<{ id: string; message: string }>();
+  const linkFailedRef = useRef<{ id: string; message: string } | undefined>(undefined);
+  const setLinkFailed = (v: { id: string; message: string }) => {
+    linkFailedRef.current = v;
+    setLinkFailedState(v);
+  };
   const queryClient = useQueryClient();
   const create = useApiMutation((body: CreateEsignRequestBody) => api.esign.create(body));
   const use = useApiMutation((body: UseEsignTemplateBody) =>
@@ -137,9 +181,10 @@ function StartForm({
     let r = made;
     // From Documents' Request e-sign: the chosen file is the request's first document. If it
     // can't be added, the wizard still opens, where Add from Documents is one step.
-    if (fromDocument) {
+    const startingDocument = fromDocument || (source === 'vault' ? documentId : '');
+    if (startingDocument) {
       try {
-        await api.esign.addFromVault(r.id, { documentId: fromDocument });
+        await api.esign.addFromVault(r.id, { documentId: startingDocument });
         r = await api.esign.get(r.id);
       } catch {
         // The draft stands without it.
@@ -147,23 +192,44 @@ function StartForm({
     }
     // F03db: from a tax return's Signatures, the request is that return's signature line from
     // the start. If it can't be linked, the draft stands and Link Firm Sign request still works.
+    // Tax Returns Review 3 F07: only a line still waiting for a signature, never one already
+    // signed; a link that fails is said, not hidden.
     if (forReturn) {
       try {
-        await api.taxReturnWorkspace.linkAuthorization(
-          forReturn.taxReturnId,
-          forReturn.authorizationId,
-          { esignRequestId: r.id },
-        );
-        void queryClient.invalidateQueries({ queryKey: ['tax-returns'] });
-      } catch {
-        // The draft stands without the link.
+        let authId = forReturn.authorizationId;
+        if (!authId) {
+          const auths = await api.taxReturnWorkspace.authorizations(forReturn.taxReturnId);
+          authId = auths.find((a) => a.status !== 'SIGNED' && !a.esignRequestId)?.id;
+        }
+        if (authId) {
+          await api.taxReturnWorkspace.linkAuthorization(forReturn.taxReturnId, authId, {
+            esignRequestId: r.id,
+          });
+          void queryClient.invalidateQueries({ queryKey: ['tax-returns'] });
+        } else {
+          setLinkFailed({
+            id: r.id,
+            message: 'This return has no signature line waiting for a request.',
+          });
+        }
+      } catch (e) {
+        setLinkFailed({ id: r.id, message: errorMessage(e) });
       }
     }
     // The wizard opens on the draft just made; the lists and counters catch up behind it.
     queryClient.setQueryData(requestKey(r.id), r);
     void queryClient.invalidateQueries({ queryKey: ['esign', 'requests', 'list'] });
     void queryClient.invalidateQueries({ queryKey: ['esign', 'summary'] });
-    router.push(`/firm-sign/requests/${r.id}/prepare`);
+    if (forReturn && !linked(r.id)) return;
+    router.push(prepareHref(r.id));
+  }
+  // A request made for a return but not linked waits on this page with what happened.
+  function linked(id: string) {
+    return !(linkFailedRef.current && linkFailedRef.current.id === id);
+  }
+  function prepareHref(id: string) {
+    const href = step ? stepHref(id, step) : `/firm-sign/requests/${id}/prepare`;
+    return back ? withOrigin(href, back) : href;
   }
 
   function fromTemplateSubmit() {
@@ -209,7 +275,7 @@ function StartForm({
     setRoleErrors({});
     create.reset();
     use.reset();
-    if (templateId) return fromTemplateSubmit();
+    if (source === 'template' && templateId) return fromTemplateSubmit();
     const parsed = CreateEsignRequestBody.safeParse({
       title,
       source: fromClient && clientId === fromClient ? 'CLIENT_RECORD' : 'TAB',
@@ -237,32 +303,96 @@ function StartForm({
             submit();
           }}
         >
-          <Select
-            label="Start from"
-            value={templateId}
-            onChange={(e) => {
-              setTemplateId(e.target.value);
-              setRoles({});
-              setRoleErrors({});
-              use.reset();
-            }}
-            options={[
-              { value: '', label: 'My own documents' },
-              ...(templates.data?.items ?? []).map((t) => ({
-                value: t.id,
-                label: `Template: ${t.name}`,
-              })),
-              // A template from the link that the list doesn't offer (yet) still shows.
-              ...(templateId && !templates.data?.items.some((t) => t.id === templateId)
-                ? [
-                    {
-                      value: templateId,
-                      label: `Template: ${template.data?.name ?? (template.isError ? 'not available' : 'loading…')}`,
-                    },
-                  ]
-                : []),
-            ]}
-          />
+          {/* FS-R33 / FS-D02: one entry with three explicit ways to start. */}
+          <fieldset className="flex flex-col gap-1">
+            <legend className="text-sm font-medium text-text">Start from</legend>
+            <div className="flex flex-wrap gap-4" data-testid="esign-start-options">
+              {(
+                [
+                  ['upload', 'Upload Document'],
+                  ['vault', 'Choose from Documents'],
+                  ['template', 'Use Template'],
+                ] as const
+              ).map(([value, label]) => (
+                <label key={value} className="inline-flex items-center gap-2 text-sm text-heading">
+                  <input
+                    type="radio"
+                    name="esign-start"
+                    value={value}
+                    checked={source === value}
+                    onChange={() => {
+                      setSource(value);
+                      if (value !== 'template') setTemplateId('');
+                      setRoles({});
+                      setRoleErrors({});
+                      use.reset();
+                    }}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {source === 'template' && (
+            <Select
+              label="Template"
+              value={templateId}
+              onChange={(e) => {
+                setTemplateId(e.target.value);
+                setRoles({});
+                setRoleErrors({});
+                use.reset();
+              }}
+              options={[
+                { value: '', label: 'Choose a template…' },
+                ...(templates.data?.items ?? []).map((t) => ({ value: t.id, label: t.name })),
+                ...(templateId && !templates.data?.items.some((t) => t.id === templateId)
+                  ? [{ value: templateId, label: template.data?.name ?? 'not available' }]
+                  : []),
+              ]}
+            />
+          )}
+          {source === 'vault' && clientId && (
+            <Select
+              label="Client document"
+              value={documentId}
+              onChange={(e) => setDocumentId(e.target.value)}
+              options={[
+                { value: '', label: clientDocuments.isPending ? 'Loading…' : 'Choose a document…' },
+                ...(clientDocuments.data?.items ?? []).map((d) => ({
+                  value: d.id,
+                  label: d.fileName,
+                })),
+              ]}
+            />
+          )}
+          {forReturn ? (
+            <p
+              className="rounded-lg bg-info-soft px-3 py-2 text-sm text-text"
+              data-testid="for-return"
+            >
+              {returnName && forReturnDetail.data
+                ? `For ${forReturnDetail.data.client.name}'s ${returnName} return. The request is linked to its signature line when you create it.`
+                : 'For a tax return: the request is linked to its signature line when you create it.'}
+            </p>
+          ) : null}
+          {linkFailed ? (
+            <div
+              role="alert"
+              className="rounded-lg bg-danger-soft px-3 py-2 text-sm"
+              data-testid="link-failed"
+            >
+              <p className="font-semibold text-danger">
+                The request was made, but it is not linked to the return.
+              </p>
+              <p className="text-text">
+                {linkFailed.message} On the return, use Link Firm Sign request to link it.
+              </p>
+              <Button className="mt-2" onClick={() => router.push(prepareHref(linkFailed.id))}>
+                Continue to the request
+              </Button>
+            </div>
+          ) : null}
           <Input
             label={templateId ? 'Document name (optional)' : 'Document name'}
             placeholder={template.data?.name}
@@ -311,9 +441,11 @@ function StartForm({
             </p>
           )}
           <p className="text-sm text-muted">
-            {templateId
-              ? "The template's documents, fields and settings are copied; the template itself doesn't change. Next you check them and send."
-              : "The signed copy is filed in the client's documents. Next you add the documents and the people who sign."}
+            {templateId && step === 'fields'
+              ? "The template's documents, fields and settings are copied into a draft. Next you change its fields; Save as template on that request publishes them as the template's next version."
+              : templateId
+                ? "The template's documents, fields and settings are copied; the template itself doesn't change. Next you check them and send."
+                : "The signed copy is filed in the client's documents. Next you add the documents and the people who sign."}
           </p>
           {(formError || error) && (
             <p role="alert" className="text-sm text-danger">

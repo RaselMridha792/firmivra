@@ -15,6 +15,8 @@ import {
   type KeepSignUpPendingRequest,
   type KeepSignUpPendingResponse,
   type LinkSignUpRequest,
+  type OverrideSignUpMatchRequest,
+  type OverrideSignUpMatchResponse,
   type RecordSignUpChecksRequest,
   type RestoreSignUpAccessRequest,
   type RestoreSignUpAccessResponse,
@@ -30,8 +32,12 @@ import { IDENTITY_PROVIDER, type IdentityProvider } from '../auth/identity/ident
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
+import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
+import { type CandidateRecord, existingValues } from './sign-up-compare.js';
 import { CLIENT_CODE_SENDER, type ClientCodeSender } from './client-code-sender.js';
 import {
+  BUSINESS_COLUMNS,
   createClientFromSignUp,
   takeChosenOffice,
   linkable,
@@ -40,6 +46,7 @@ import {
 } from './client-records.js';
 import {
   holdsBack,
+  matchedOn,
   priorOutcome,
   recordOperation,
   requestHash,
@@ -79,6 +86,11 @@ const potentialMatch = () =>
     code: 'POTENTIAL_MATCH',
     message: 'This sign-up may belong to a client your firm already has. It stays waiting.',
   });
+const classificationRequired = () =>
+  new ConflictException({
+    code: 'CLASSIFICATION_REQUIRED',
+    message: 'The applicant was not sure of the account type. Confirm it to approve.',
+  });
 const notACandidate = () =>
   new ConflictException({
     code: 'NOT_A_CANDIDATE',
@@ -94,6 +106,20 @@ const checksRequired = () =>
     code: 'CHECKS_REQUIRED',
     message: `Record the three checks for this client record first (they count for ${SIGN_UP_CHECKS_HOURS} hours)`,
   });
+/** Q44 D2.13: Retry Email when the newest approval email did not fail. */
+const nothingToRetry = () =>
+  new ConflictException({
+    code: 'NOTHING_TO_RETRY',
+    message: 'The approval email is not waiting for a retry',
+  });
+
+/** What a recorded `INVITE_DELIVERY` says: which email, and whether it went out. */
+function deliveryOf(result: unknown): { email: 'APPROVAL' | 'RECOVERY'; delivered: boolean } {
+  const r = (result ?? {}) as { delivered?: unknown; reason?: unknown; email?: unknown };
+  const recovery = r.email === 'RECOVERY' || r.reason === 'recovery_email_failed';
+  return { email: recovery ? 'RECOVERY' : 'APPROVAL', delivered: r.delivered === true };
+}
+
 const noPortalLogin = () =>
   new ConflictException({
     code: 'NO_PORTAL_LOGIN',
@@ -130,6 +156,7 @@ const ROW = {
   declineReason: true,
   version: true,
   decidedAutomatically: true,
+  classificationReview: true,
   user: { select: { name: true, phone: true } },
   client: { select: { id: true, clientNumber: true, displayName: true } },
 } satisfies Prisma.ClientAccountSelect;
@@ -146,6 +173,7 @@ type DeclineBody = z.output<typeof DeclineSignUpRequest>;
 type ChecksBody = z.output<typeof RecordSignUpChecksRequest>;
 type CandidateBody = z.output<typeof LinkSignUpRequest | typeof RestoreSignUpAccessRequest>;
 type NotAMatchBody = z.output<typeof SignUpNotAMatchRequest>;
+type OverrideBody = z.output<typeof OverrideSignUpMatchRequest>;
 type KeepPendingBody = z.output<typeof KeepSignUpPendingRequest>;
 type SettingsBody = z.output<typeof UpdateClientSignUpSettingsRequest>;
 /** A write's outcome: committed now, or the one an earlier attempt with the same key committed. */
@@ -171,6 +199,7 @@ export class ClientSignUpsService {
     @Inject(CLIENT_CODE_SENDER) private readonly sender: ClientCodeSender,
     private readonly audit: AuditService,
     @Inject(ENV) private readonly env: Env,
+    private readonly grants: PermissionGrantsService,
   ) {}
 
   /**
@@ -236,15 +265,22 @@ export class ClientSignUpsService {
   /**
    * One request of this firm, in any tab, with its history and, while it waits, the firm's
    * records it may belong to (name, Client ID and which fields matched). 404 for any other id.
-   * Audited (`client_sign_up.viewed`, with the number of candidates shown).
+   * R23: beside them, each record's email and phone for a person who may open that record, hidden
+   * in part for Staff (sign-up-compare.ts). Audited (`client_sign_up.viewed`, with the number of
+   * candidates shown and how many of them showed values).
    */
-  async get(actor: Actor, clientAccountId: string): Promise<ClientSignUpDetail> {
+  async get(
+    actor: Actor,
+    clientAccountId: string,
+    tenant?: Extract<TenantContext, { kind: 'staff' }>,
+  ): Promise<ClientSignUpDetail> {
     if (!UUID.test(clientAccountId)) throw notFound();
     const firm = this.db.forBusiness(actor.businessId);
     const row = await firm.clientAccount.findFirst({
       where: { id: clientAccountId, OR: Object.values(VIEWS) },
       select: {
         ...ROW,
+        ...BUSINESS_COLUMNS,
         emailVerifiedAt: true,
         phoneVerifiedAt: true,
         approvedByUserId: true,
@@ -253,14 +289,59 @@ export class ClientSignUpsService {
     });
     if (!row) throw notFound();
     const waiting = row.status === 'PENDING_APPROVAL';
-    const { candidates, reviews, steps } = await this.inFirm(actor.businessId, async (tx) => {
-      const found = waiting ? await signUpCandidates(tx, row.id) : [];
-      return {
-        candidates: found,
-        reviews: await this.reviewOf(tx, row.id, found),
-        steps: await this.reviewSteps(tx, row.id),
-      };
-    });
+    const { candidates, reviews, steps, deliveries, records } = await this.inFirm(
+      actor.businessId,
+      async (tx) => {
+        const found = waiting ? await signUpCandidates(tx, row.id) : [];
+        return {
+          candidates: found,
+          // R23: what the comparison shows of each record (never SSN, EIN or date of birth).
+          records: new Map<string, CandidateRecord>(
+            (found.length
+              ? await tx.client.findMany({
+                  where: { businessId: actor.businessId, id: { in: found.map((c) => c.clientId) } },
+                  select: {
+                    id: true,
+                    email: true,
+                    phone: true,
+                    assignedUserId: true,
+                    profile: {
+                      select: { responsiblePartyEmail: true, responsiblePartyPhone: true },
+                    },
+                  },
+                })
+              : []
+            ).map(({ id, ...record }) => [id, record]),
+          ),
+          reviews: await this.reviewOf(tx, row.id, found),
+          steps: await this.reviewSteps(tx, row.id),
+          // Q44 D2.13: the decision's email when it failed (one row per sign-up; a retry updates it).
+          deliveries: await tx.clientSignupOperation.findMany({
+            where: { clientAccountId: row.id, kind: 'INVITE_DELIVERY' },
+            select: { result: true, attempts: true, updatedAt: true },
+            take: 1,
+          }),
+        };
+      },
+    );
+    const newest = deliveries[0];
+    const delivery = newest ? deliveryOf(newest.result) : null;
+    const emailDelivery =
+      newest && delivery
+        ? {
+            email: delivery.email,
+            status: delivery.delivered ? ('SENT' as const) : ('FAILED' as const),
+            at: newest.updatedAt.toISOString(),
+            // The first send, then each retry.
+            attempts: newest.attempts + 1,
+          }
+        : null;
+    // Only the approval notice is sent again here; a failed recovery email is shown (the person
+    // can use Forgot Password on the portal).
+    const canRetry =
+      row.status === 'ACTIVE' &&
+      emailDelivery?.status === 'FAILED' &&
+      emailDelivery.email === 'APPROVAL';
     const deciders = [
       row.approvedByUserId,
       row.declinedByUserId,
@@ -286,30 +367,63 @@ export class ClientSignUpsService {
         at: st.at.toISOString(),
         actorName: (st.actorUserId && names.get(st.actorUserId)) ?? null,
         note: st.note,
+        evidence: st.evidence,
       })),
       ...step('APPROVED', row.approvedAt, row.approvedByUserId),
       ...step('DECLINED', row.declinedAt, row.declinedByUserId),
     ].sort((a, b) => a.at.localeCompare(b.at));
+    // R23: the values follow what this person may open in Clients: their own grid change first,
+    // then their custom role or role (as the roles guard reads the CLIENTS view cell).
+    const viewer = {
+      userId: actor.userId,
+      role: tenant ? legacyFirmRole(tenant.role) : ('STAFF' as const),
+      canViewClients:
+        !!tenant &&
+        candidates.length > 0 &&
+        ((await this.grants.memberCell(actor.businessId, actor.userId, 'CLIENTS', 'VIEW')) ??
+          (await this.grants.canTenant(tenant, 'CLIENTS', 'VIEW'))),
+    };
+    const shown = new Map(
+      candidates.map((c) => [c.clientId, existingValues(viewer, c, records.get(c.clientId))]),
+    );
     await this.audit.log(
       'client_sign_up.viewed',
       { type: 'client_account', id: row.id },
-      { candidates: candidates.length },
+      {
+        candidates: candidates.length,
+        valuesShown: [...shown.values()].filter((v) => v !== null).length,
+      },
     );
     const open = candidates.filter(holdsBack);
-    // Not a Match is for phone matches only: an email match never (one email, one client).
+    // Not a Match and Override Match are for phone and (R04) business contact matches: an email
+    // match on the record never (one email, one client).
     const resolvable =
       open.length > 0 && !open.some((c) => c.byEmail) && open.every((c) => c.resolution === 'OPEN');
     return ClientSignUpDetail.parse({
       ...this.item(row, open.length > 0),
       automatic: row.decidedAutomatically,
+      business: row.businessName
+        ? {
+            name: row.businessName,
+            addressLine1: row.businessAddressLine1,
+            addressLine2: row.businessAddressLine2,
+            city: row.businessCity,
+            state: row.businessState,
+            postalCode: row.businessPostalCode,
+            einStatus: row.businessEinStatus,
+          }
+        : null,
+      emailDelivery,
       allowedActions: waiting
         ? [
             ...(open.length ? [] : ['APPROVE']),
             'DECLINE',
             'KEEP_PENDING',
-            ...(resolvable ? ['NOT_A_MATCH'] : []),
+            ...(resolvable ? ['NOT_A_MATCH', 'OVERRIDE_MATCH', 'APPROVE_SEPARATE'] : []),
           ]
-        : [],
+        : canRetry
+          ? ['RETRY_EMAIL']
+          : [],
       history,
       candidates: candidates.map((c) => {
         const review = reviews.get(c.clientId);
@@ -322,7 +436,7 @@ export class ClientSignUpsService {
             clientNumber: c.clientNumber,
             displayName: c.displayName,
           }),
-          matchedOn: [...(c.byEmail ? ['email'] : []), ...(c.byPhone ? ['phone'] : [])],
+          matchedOn: matchedOn(c),
           resolution: c.resolution,
           hasPortalLogin: login,
           checks: checks && {
@@ -342,6 +456,7 @@ export class ClientSignUpsService {
             ...(login && can('RESTORE_ACCESS') ? ['RESTORE_ACCESS'] : []),
             ...(!login && !review?.archived && can('LINK') ? ['LINK'] : []),
           ],
+          existing: shown.get(c.clientId) ?? null,
         };
       }),
     });
@@ -445,19 +560,25 @@ export class ClientSignUpsService {
    * `linkable` (409 CLIENT_NOT_LINKABLE otherwise, 404 if the firm has no such record). Never a
    * second client with one email: without `clientId`, a record with the sign-up's email is 409
    * DUPLICATE_EMAIL. Any refusal rolls the claim back. A retry with the same key returns the
-   * committed outcome and sends nothing again.
+   * committed outcome and sends nothing again. R04: a new record takes the account type the member
+   * confirms, which a sign-up whose applicant wasn't sure needs (409 CLASSIFICATION_REQUIRED).
    */
   async approve(
     actor: Actor,
     clientAccountId: string,
     body: ApproveBody,
   ): Promise<ApproveSignUpResponse> {
-    const { clientId, version, idempotencyKey } = body;
+    const { clientId, separateReason, version, idempotencyKey } = body;
+    // An existing record keeps its own type.
+    const confirmed = clientId ? undefined : body.accountType;
     const hash = requestHash({
       kind: 'APPROVE',
       clientAccountId,
       clientId: clientId ?? null,
+      // R02: the reason is part of the request, so a retry with another reason is refused.
+      ...(separateReason ? { separateReason } : {}),
       version,
+      ...(confirmed ? { accountType: confirmed } : {}),
     });
     const approvedAt = new Date();
     const correlationId = randomUUID();
@@ -467,10 +588,16 @@ export class ClientSignUpsService {
         result: ApproveSignUpResponse;
         account: Awaited<ReturnType<ClientSignUpsService['pendingSignUp']>>;
         policy: number;
+        separated: string[];
       }
     >(actor.businessId, idempotencyKey, hash, async (tx) => {
       const account = await this.pendingSignUp(tx, actor.businessId, clientAccountId);
       if (account.version !== version) throw staleVersion();
+      if (account.classificationReview && !clientId && !confirmed) throw classificationRequired();
+      const accountType = confirmed ?? account.accountType;
+      // Clients Review 3 R02, Approve as Separate Account: the open matches must be ones Not a
+      // Match may resolve (an email match never is); they are checked before anything changes.
+      const separate = separateReason ? await this.separableCandidates(tx, account.id) : [];
       const policy = await this.policyVersion(tx, actor.businessId);
       const claimed = await tx.clientAccount.updateMany({
         where: { id: account.id, status: 'PENDING_APPROVAL', version },
@@ -478,6 +605,8 @@ export class ClientSignUpsService {
           status: 'ACTIVE',
           approvedAt,
           approvedByUserId: actor.userId,
+          accountType,
+          classificationReview: false,
           decisionPolicyVersion: policy,
           matchStatus: clientId ? 'LINKED' : 'NO_MATCH',
           matchCheckedAt: approvedAt,
@@ -485,9 +614,12 @@ export class ClientSignUpsService {
         },
       });
       if (claimed.count !== 1) throw staleVersion();
+      for (const c of separate) {
+        await this.resolve(tx, actor, account.id, c, 'NOT_A_MATCH', separateReason ?? null);
+      }
       const linkedTo = clientId
         ? await this.lockLinkable(tx, actor.businessId, clientId, account.email)
-        : await this.createUnlessTaken(tx, actor.businessId, account);
+        : await this.createUnlessTaken(tx, actor.businessId, { ...account, accountType });
       await tx.clientAccount.update({
         where: { id: account.id },
         data: { clientId: linkedTo, portalRole: 'PRIMARY' },
@@ -508,14 +640,30 @@ export class ClientSignUpsService {
         kind: 'APPROVE',
         idempotencyKey,
         hash,
-        result,
+        // R02: the reason shows as the Not a Match step of the request's history (firm only).
+        result: separateReason ? { ...result, note: separateReason } : result,
         correlationId,
         actorUserId: actor.userId,
       });
-      return { result, account, policy };
+      return { result, account, policy, separated: separate.map((c) => c.clientId) };
     });
     if ('replay' in done) return done.replay;
-    const { result, account, policy } = done.fresh;
+    const { result, account, policy, separated } = done.fresh;
+
+    if (separated.length) {
+      // R02: who (the actor), when (the entry), and which records; the reason stays in the
+      // request's history, not the audit log.
+      await this.audit.log(
+        'client_sign_up.not_a_match',
+        { type: 'client_account', id: account.id },
+        {
+          resolved: separated.length,
+          matchedClientIds: separated,
+          separateAccount: true,
+          correlationId,
+        },
+      );
+    }
 
     if (!clientId) {
       await this.audit.log(
@@ -530,6 +678,8 @@ export class ClientSignUpsService {
       {
         clientId: result.clientId,
         linked: clientId !== undefined,
+        ...(separated.length ? { separateFrom: separated } : {}),
+        ...(confirmed ? { accountType: confirmed, accountTypeWas: account.accountType } : {}),
         policyVersion: policy,
         correlationId,
       },
@@ -544,10 +694,119 @@ export class ClientSignUpsService {
         signInUrl: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm.slug}/sign-in`,
       });
     } catch {
-      // Ids only (hard rule 4). The approval stands; R6's retries own delivery.
+      // Ids only (hard rule 4). The approval stands; record the delivery failure so it can be
+      // retried (INVITE_DELIVERY), instead of only logging a warning.
       this.logger.warn(`Could not send the approval notice for client account ${account.id}`);
+      const correlationId = randomUUID();
+      await this.inFirm(actor.businessId, async (tx) => {
+        await recordOperation(tx, {
+          businessId: actor.businessId,
+          clientAccountId: account.id,
+          kind: 'INVITE_DELIVERY',
+          idempotencyKey: randomUUID(),
+          hash: requestHash({ kind: 'INVITE_DELIVERY', clientAccountId: account.id }),
+          result: { delivered: false, reason: 'send_failed' },
+          correlationId,
+          actorUserId: actor.userId,
+        });
+      });
     }
     return result;
+  }
+
+  /**
+   * Q44 D2.13: sends the approval notice again after it failed (the newest INVITE_DELIVERY for
+   * this person, which approve records when the email is refused). Each attempt is recorded as
+   * INVITE_DELIVERY with its outcome and audited; a failed retry leaves Retry Email offered. The
+   * same key answers as the first time and sends nothing again. 409 NOTHING_TO_RETRY otherwise.
+   */
+  async retryEmail(
+    actor: Actor,
+    clientAccountId: string,
+    body: { idempotencyKey: string },
+  ): Promise<ClientSignUpDetail> {
+    if (!UUID.test(clientAccountId)) throw notFound();
+    const key = body.idempotencyKey;
+    // The person's one INVITE_DELIVERY row (the database keeps one per sign-up): a retry changes
+    // only its state. Claimed as PENDING first, so two retries at once never send twice.
+    const claim = await this.inFirm(actor.businessId, async (tx) => {
+      const account = await tx.clientAccount.findFirst({
+        where: { id: clientAccountId },
+        select: { status: true, email: true, user: { select: { name: true } } },
+      });
+      if (!account) throw notFound();
+      const row = await tx.clientSignupOperation.findFirst({
+        where: { clientAccountId, kind: 'INVITE_DELIVERY' },
+        select: { id: true, status: true, result: true },
+      });
+      const result = (row?.result ?? {}) as Record<string, unknown>;
+      // The same key again answers as the first time and sends nothing.
+      if (row && result['lastRetryKey'] === key) return null;
+      const last = row ? deliveryOf(row.result) : null;
+      // Only an approved person (ACTIVE) with a failed approval email has something to retry.
+      if (
+        account.status !== 'ACTIVE' ||
+        !row ||
+        !last ||
+        last.delivered ||
+        last.email !== 'APPROVAL'
+      )
+        throw nothingToRetry();
+      const claimed = await tx.clientSignupOperation.updateMany({
+        // A claim left PENDING by a crash is taken again after two minutes.
+        where: {
+          id: row.id,
+          OR: [
+            { status: { not: 'PENDING' } },
+            { updatedAt: { lt: new Date(Date.now() - 120_000) } },
+          ],
+        },
+        data: { status: 'PENDING', result: { ...result, lastRetryKey: key } },
+      });
+      if (claimed.count === 0) return null;
+      return { id: row.id, result, email: account.email, name: account.user.name };
+    });
+    if (!claim) return this.get(actor, clientAccountId);
+
+    const firm = await this.firm(actor.businessId);
+    let delivered = true;
+    try {
+      await this.sender.signUpApproved({
+        to: claim.email,
+        businessId: actor.businessId,
+        businessName: firm.name,
+        name: claim.name,
+        signInUrl: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm.slug}/sign-in`,
+      });
+    } catch {
+      // Ids only (hard rule 4).
+      this.logger.warn(`Retry of the approval notice failed for client account ${clientAccountId}`);
+      delivered = false;
+    }
+    const correlationId = randomUUID();
+    await this.inFirm(actor.businessId, (tx) =>
+      tx.clientSignupOperation.update({
+        where: { id: claim.id },
+        data: {
+          status: delivered ? 'SUCCEEDED' : 'FAILED',
+          attempts: { increment: 1 },
+          lastErrorCode: delivered ? null : 'send_failed',
+          result: {
+            ...claim.result,
+            email: 'APPROVAL',
+            delivered,
+            reason: delivered ? null : 'send_failed',
+            lastRetryKey: key,
+          } as Prisma.InputJsonObject,
+        },
+      }),
+    );
+    await this.audit.log(
+      'client_account.approval_email_retried',
+      { type: 'client_account', id: clientAccountId },
+      { delivered, correlationId },
+    );
+    return this.get(actor, clientAccountId);
   }
 
   /**
@@ -656,6 +915,7 @@ export class ClientSignUpsService {
   ): Promise<ClientSignUpDetail> {
     await this.inFirm(actor.businessId, async (tx) => {
       const account = await this.pendingSignUp(tx, actor.businessId, clientAccountId);
+      if (body.version !== undefined && account.version !== body.version) throw staleVersion();
       const candidate = await this.candidate(tx, account.id, body.candidateClientId);
       const record = await tx.client.findUniqueOrThrow({
         where: { id: candidate.clientId },
@@ -790,8 +1050,22 @@ export class ClientSignUpsService {
         signInUrl: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm.slug}/sign-in`,
       });
     } catch {
-      // Ids only (hard rule 4). The link stands; R6's retries own delivery.
+      // Ids only (hard rule 4). The approval stands; record the delivery failure so it can be
+      // retried (INVITE_DELIVERY), instead of only logging a warning.
       this.logger.warn(`Could not send the approval notice for client account ${account.id}`);
+      const correlationId = randomUUID();
+      await this.inFirm(actor.businessId, async (tx) => {
+        await recordOperation(tx, {
+          businessId: actor.businessId,
+          clientAccountId: account.id,
+          kind: 'INVITE_DELIVERY',
+          idempotencyKey: randomUUID(),
+          hash: requestHash({ kind: 'INVITE_DELIVERY', clientAccountId: account.id }),
+          result: { delivered: false, reason: 'send_failed' },
+          correlationId,
+          actorUserId: actor.userId,
+        });
+      });
     }
     return result;
   }
@@ -883,7 +1157,21 @@ export class ClientSignUpsService {
       await this.identity.forgotPassword('CLIENT', existingSub ?? undefined);
     } catch {
       // Ids only (hard rule 4). The person can still use Forgot Password on the portal.
+      // Record the delivery failure (INVITE_DELIVERY) so it can be retried.
       this.logger.warn(`Could not send the recovery email for client ${result.clientId}`);
+      const correlationId = randomUUID();
+      await this.inFirm(actor.businessId, async (tx) => {
+        await recordOperation(tx, {
+          businessId: actor.businessId,
+          clientAccountId: account.id,
+          kind: 'INVITE_DELIVERY',
+          idempotencyKey: randomUUID(),
+          hash: requestHash({ kind: 'INVITE_DELIVERY', clientAccountId: account.id }),
+          result: { delivered: false, reason: 'recovery_email_failed' },
+          correlationId,
+          actorUserId: actor.userId,
+        });
+      });
     }
     await this.audit.log(
       'client_account.access_restored',
@@ -911,21 +1199,17 @@ export class ClientSignUpsService {
       idempotencyKey,
       hash,
       async (tx) => {
-        const account = await this.pendingSignUp(tx, actor.businessId, clientAccountId);
-        if (account.version !== version) throw staleVersion();
-        const open = (await signUpCandidates(tx, account.id)).filter(holdsBack);
-        if (open.some((c) => c.byEmail)) throw duplicateEmail();
-        const phone = open.filter((c) => c.resolution === 'OPEN');
-        if (!phone.length) throw notACandidate();
-        const claimed = await tx.clientAccount.updateMany({
-          where: { id: account.id, status: 'PENDING_APPROVAL', version },
-          data: { version: { increment: 1 } },
-        });
-        if (claimed.count !== 1) throw staleVersion();
-        for (const c of phone) await this.resolve(tx, actor, account.id, c, 'NOT_A_MATCH', reason);
+        const { account, matches } = await this.claimOpenMatches(
+          tx,
+          actor.businessId,
+          clientAccountId,
+          version,
+        );
+        for (const c of matches)
+          await this.resolve(tx, actor, account.id, c, 'NOT_A_MATCH', reason);
         const result: SignUpNotAMatchResponse = {
           clientAccountId: account.id,
-          resolved: phone.length,
+          resolved: matches.length,
           version: version + 1,
           correlationId,
         };
@@ -949,6 +1233,90 @@ export class ClientSignUpsService {
       { resolved: done.fresh.resolved, correlationId },
     );
     return done.fresh;
+  }
+
+  /**
+   * Override Match (Owner and Admin; R04): the open phone and business contact matches don't stop
+   * this sign-up from getting its own client record. Each is recorded as OVERRIDDEN with who, when,
+   * the reason and what was checked; approving checks again for new matches. An email match is
+   * never overridden (409 DUPLICATE_EMAIL). Audited without the member's words.
+   */
+  async overrideMatch(
+    actor: Actor,
+    clientAccountId: string,
+    body: OverrideBody,
+  ): Promise<OverrideSignUpMatchResponse> {
+    const { reason, evidence, version, idempotencyKey } = body;
+    const hash = requestHash({
+      kind: 'OVERRIDE_MATCH',
+      clientAccountId,
+      reason,
+      evidence,
+      version,
+    });
+    const correlationId = randomUUID();
+    const done = await this.once<
+      OverrideSignUpMatchResponse,
+      { result: OverrideSignUpMatchResponse; clientIds: string[] }
+    >(actor.businessId, idempotencyKey, hash, async (tx) => {
+      const { account, matches } = await this.claimOpenMatches(
+        tx,
+        actor.businessId,
+        clientAccountId,
+        version,
+      );
+      for (const c of matches)
+        await this.resolve(tx, actor, account.id, c, 'OVERRIDDEN', reason, evidence);
+      const result: OverrideSignUpMatchResponse = {
+        clientAccountId: account.id,
+        overridden: matches.length,
+        version: version + 1,
+        correlationId,
+      };
+      await recordOperation(tx, {
+        businessId: actor.businessId,
+        clientAccountId: account.id,
+        kind: 'OVERRIDE_MATCH',
+        idempotencyKey,
+        hash,
+        result: { ...result, note: reason, evidence },
+        correlationId,
+        actorUserId: actor.userId,
+      });
+      return { result, clientIds: matches.map((c) => c.clientId) };
+    });
+    if ('replay' in done) return done.replay;
+    await this.audit.log(
+      'client_sign_up.match_overridden',
+      { type: 'client_account', id: clientAccountId },
+      { candidateClientIds: done.fresh.clientIds, correlationId },
+    );
+    return done.fresh.result;
+  }
+
+  /**
+   * A waiting request's open phone and business contact matches, for a member's decision on all of
+   * them: the request is claimed at the version read (409 STALE_VERSION) and its version raised.
+   * 409 DUPLICATE_EMAIL while an email match holds it back, 409 NOT_A_CANDIDATE with none open.
+   */
+  private async claimOpenMatches(
+    tx: TxClient,
+    businessId: string,
+    clientAccountId: string,
+    version: number,
+  ) {
+    const account = await this.pendingSignUp(tx, businessId, clientAccountId);
+    if (account.version !== version) throw staleVersion();
+    const open = (await signUpCandidates(tx, account.id)).filter(holdsBack);
+    if (open.some((c) => c.byEmail)) throw duplicateEmail();
+    const matches = open.filter((c) => c.resolution === 'OPEN');
+    if (!matches.length) throw notACandidate();
+    const claimed = await tx.clientAccount.updateMany({
+      where: { id: account.id, status: 'PENDING_APPROVAL', version },
+      data: { version: { increment: 1 } },
+    });
+    if (claimed.count !== 1) throw staleVersion();
+    return { account, matches };
   }
 
   /** Keep Pending: nothing changes; the note (firm only) and who kept it are in the history. */
@@ -1042,20 +1410,34 @@ export class ClientSignUpsService {
     if (record.archivedAt || record._count.accounts > 0) throw notLinkable();
   }
 
-  /** Records a member's resolution of one candidate (who, when, and Not a Match's reason). */
+  /**
+   * R02: the open matches Approve as Separate Account resolves: phone and business-contact ones.
+   * An email match is 409 DUPLICATE_EMAIL; none open is 409 NOT_A_CANDIDATE.
+   */
+  private async separableCandidates(tx: TxClient, clientAccountId: string) {
+    const open = (await signUpCandidates(tx, clientAccountId)).filter(holdsBack);
+    if (open.some((c) => c.byEmail)) throw duplicateEmail();
+    const phone = open.filter((c) => c.resolution === 'OPEN');
+    if (!phone.length) throw notACandidate();
+    return phone;
+  }
+
+  /** Records a member's resolution of one candidate: who, when, why and (an override) on what. */
   private async resolve(
     tx: TxClient,
     actor: Actor,
     clientAccountId: string,
     c: SignUpCandidate,
-    resolution: 'NOT_A_MATCH' | 'VERIFIED',
+    resolution: 'NOT_A_MATCH' | 'VERIFIED' | 'OVERRIDDEN',
     rationale: string | null,
+    evidence: string | null = null,
   ): Promise<void> {
     const reviewed = {
       resolution,
       reviewedByUserId: actor.userId,
       reviewedAt: new Date(),
       rationale,
+      evidence,
     };
     await tx.clientSignupMatchCandidate.upsert({
       where: {
@@ -1069,7 +1451,7 @@ export class ClientSignUpsService {
         businessId: actor.businessId,
         clientAccountId,
         candidateClientId: c.clientId,
-        matchedOn: [...(c.byEmail ? ['email'] : []), ...(c.byPhone ? ['phone'] : [])],
+        matchedOn: matchedOn(c),
         ...reviewed,
       },
       update: reviewed,
@@ -1139,6 +1521,7 @@ export class ClientSignUpsService {
     const KIND = {
       KEEP_PENDING: 'KEPT_PENDING',
       NOT_A_MATCH: 'NOT_A_MATCH',
+      OVERRIDE_MATCH: 'MATCH_OVERRIDDEN',
       LINK_EXISTING: 'LINKED',
       RESTORE_ACCESS: 'ACCESS_RESTORED',
     } as const;
@@ -1148,13 +1531,17 @@ export class ClientSignUpsService {
         select: { createdAt: true, actorUserId: true },
       }),
       tx.clientSignupOperation.findMany({
-        where: { clientAccountId, kind: { in: Object.keys(KIND) as (keyof typeof KIND)[] } },
+        // R02: an approval as a separate account carries its Not a Match reason.
+        where: {
+          clientAccountId,
+          kind: { in: [...(Object.keys(KIND) as (keyof typeof KIND)[]), 'APPROVE'] },
+        },
         select: { kind: true, createdAt: true, actorUserId: true, result: true },
       }),
     ]);
-    const noteOf = (result: unknown) => {
-      const note = (result as { note?: unknown } | null)?.note;
-      return typeof note === 'string' ? note : null;
+    const wordsOf = (result: unknown, field: 'note' | 'evidence') => {
+      const words = (result as Record<string, unknown> | null)?.[field];
+      return typeof words === 'string' ? words : null;
     };
     return [
       ...checks.map((c) => ({
@@ -1162,13 +1549,19 @@ export class ClientSignUpsService {
         at: c.createdAt,
         actorUserId: c.actorUserId as string | null,
         note: null as string | null,
+        evidence: null as string | null,
       })),
-      ...ops.map((o) => ({
-        kind: KIND[o.kind as keyof typeof KIND],
-        at: o.createdAt,
-        actorUserId: o.actorUserId,
-        note: noteOf(o.result),
-      })),
+      ...ops
+        // A plain approval is the Approved step itself; one as a separate account adds its Not a
+        // Match step (Clients Review 3 R02), with the reason.
+        .filter((o) => o.kind !== 'APPROVE' || wordsOf(o.result, 'note') !== null)
+        .map((o) => ({
+          kind: o.kind === 'APPROVE' ? ('NOT_A_MATCH' as const) : KIND[o.kind as keyof typeof KIND],
+          at: o.createdAt,
+          actorUserId: o.actorUserId,
+          note: wordsOf(o.result, 'note'),
+          evidence: wordsOf(o.result, 'evidence'),
+        })),
     ];
   }
 
@@ -1186,6 +1579,8 @@ export class ClientSignUpsService {
         status: true,
         email: true,
         accountType: true,
+        classificationReview: true,
+        ...BUSINESS_COLUMNS,
         selectedOfficeId: true,
         version: true,
         emailVerifiedAt: true,
@@ -1231,6 +1626,7 @@ export class ClientSignUpsService {
         phone: account.user.phone,
         accountType: account.accountType,
         officeId: account.selectedOfficeId,
+        business: account,
       });
     } catch (e) {
       if (isUniqueViolation(e)) throw duplicateEmail();
@@ -1279,6 +1675,7 @@ export class ClientSignUpsService {
       declineReason: r.declineReason,
       match: waiting ? (matched ? 'POTENTIAL_MATCH' : 'NO_MATCH') : null,
       client: r.approvedAt && r.client ? clientRef(r.client) : null,
+      classificationReview: waiting && r.classificationReview,
       version: r.version,
     };
   }

@@ -1,6 +1,20 @@
 import type { IntakeFormDefinition } from '../definition.js';
-import { BUSINESS_STRUCTURES, MONTHS, QUARTERS } from '../options.js';
-import { address, f, is, opts, quarterColumns, R, rows, rowsWith, section, step } from './build.js';
+import { BUSINESS_STRUCTURES, MONTHS, QUARTERS, US_STATES } from '../options.js';
+import {
+  address,
+  f,
+  flagging,
+  has,
+  is,
+  opts,
+  quarterColumns,
+  R,
+  rows,
+  rowsWith,
+  section,
+  step,
+} from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Quarterly Tax (the "File Business Quarterly Taxes" card): docs/specs/NOTES-begin-online.md
 // section 4, mockups `business Information.png`, `Taxes & Income.png`, `Business Expenses.png`
@@ -10,14 +24,40 @@ import { address, f, is, opts, quarterColumns, R, rows, rowsWith, section, step 
 // fiscal; the mockup's free-text "What is your business's tax year?" said the same again.
 
 const quarterRows = rows({ q1: QUARTERS.Q1, q2: QUARTERS.Q2, q3: QUARTERS.Q3, q4: QUARTERS.Q4 });
-const amountPaid = { key: 'amount', label: 'Amount Paid', type: 'currency' as const };
 
-/** One state's estimated payments: the amount and date of each quarter. */
-const statePayments = (['q1', 'q2', 'q3', 'q4'] as const).flatMap((q) => {
-  const label = QUARTERS[q.toUpperCase() as keyof typeof QUARTERS];
+/** Intake guide A QT-02.2: federal payments only for the quarters chosen on Step 1 (QT-01.4). */
+const federalPayments = (['Q1', 'Q2', 'Q3', 'Q4'] as const).flatMap((q) => {
+  const key = q.toLowerCase();
+  const showIf = has('quarters', [q]);
   return [
-    f.currency(`${q}Amount`, `${label} Amount Paid`),
-    f.date(`${q}Date`, `${label} Date Paid`),
+    f.currency(`${key}FederalAmount`, `${QUARTERS[q]} Amount Paid`, { showIf }),
+    f.date(`${key}FederalDate`, `${QUARTERS[q]} Date Paid`, { showIf }),
+  ];
+});
+
+/**
+ * Intake guide A (#74): local payments per quarter chosen on Step 1, to the city or county agency
+ * named there, as federal and state payments are asked.
+ */
+const localPayments = (['Q1', 'Q2', 'Q3', 'Q4'] as const).flatMap((q) => {
+  const key = q.toLowerCase();
+  const showIf = has('quarters', [q]);
+  return [
+    f.currency(`${key}LocalAmount`, `${QUARTERS[q]} Amount Paid`, { showIf }),
+    f.date(`${key}LocalDate`, `${QUARTERS[q]} Date Paid`, { showIf }),
+  ];
+});
+
+/**
+ * One state's estimated payments: the amount and date of each quarter chosen on Step 1 (Intake
+ * guide A QT-02.2; a row field's condition reads the form's earlier answer).
+ */
+const statePayments = (['Q1', 'Q2', 'Q3', 'Q4'] as const).flatMap((q) => {
+  const key = q.toLowerCase();
+  const showIf = has('quarters', [q]);
+  return [
+    f.currency(`${key}Amount`, `${QUARTERS[q]} Amount Paid`, { showIf }),
+    f.date(`${key}Date`, `${QUARTERS[q]} Date Paid`, { showIf }),
   ];
 });
 
@@ -99,6 +139,11 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
         'quarterly',
         'Quarterly Tax Information',
         [
+          // Intake Review 3 QT: the tax year is asked on Step 1, with the quarters.
+          f.year('taxYear', 'Tax Year', {
+            ...R,
+            help: 'The year these quarterly payments are for.',
+          }),
           f.checkboxes(
             'quarters',
             'Which quarter(s) are you filing for? (Select all that apply)',
@@ -110,15 +155,67 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
             'Is this your first time filing business quarterly taxes?',
             R,
           ),
-          f.yesNo(
-            'paidEstimated',
-            "Did you pay any estimated taxes for the quarter(s) you're filing?",
+          // Intake guide A QT-01.2 and QT-02.1: what the client needs, and for which agencies,
+          // asked here once; Step 2 and the review reuse them (QT-02.4).
+          f.checkboxes(
+            'serviceScope',
+            'What do you need for these quarter(s)? (Select all that apply)',
+            opts({
+              PREPARATION: 'Prepare my quarterly estimate or return',
+              FILING: 'File the return or form for me',
+              ESTIMATED_PAYMENT: 'Make or schedule an estimated tax payment',
+              OTHER: 'Something else',
+            }),
             R,
           ),
-          f.textarea('estimatedDetails', 'If yes, please provide the amount(s) and date(s) paid.', {
-            placeholder: 'e.g., Q1: $2,500 on 04/15/{taxYear}, Q2: $3,000 on 06/15/{taxYear}',
-            showIf: is('paidEstimated', true),
+          f.text('serviceScopeOther', 'Please describe what you need', {
+            ...R,
+            showIf: has('serviceScope', ['OTHER']),
           }),
+          f.checkboxes(
+            'jurisdictions',
+            'Which tax agencies is this for? (Select all that apply)',
+            flagging(
+              opts({
+                FEDERAL: 'Federal (IRS)',
+                STATE: 'State',
+                LOCAL: 'Local (city or county)',
+                NOT_SURE: 'Not sure, please review',
+              }),
+              ['NOT_SURE'],
+            ),
+            R,
+          ),
+          f.states('jurisdictionStates', 'Which state(s)?', {
+            ...R,
+            showIf: has('jurisdictions', ['STATE']),
+          }),
+          f.text('localAgency', 'Which city or county tax agency?', {
+            ...R,
+            showIf: has('jurisdictions', ['LOCAL']),
+          }),
+          f.checkboxes(
+            'estimatedPaidTo',
+            "Have you already paid estimated taxes for the quarter(s) you're filing? (Select all that apply)",
+            // Intake guide A QT-02.4: only the agencies chosen above ("Not sure" keeps the IRS:
+            // it needs nothing more from Step 1); "No payments yet" is never ticked with a "Yes".
+            [
+              {
+                value: 'FEDERAL',
+                label: 'Yes, to the IRS (federal)',
+                showIf: has('jurisdictions', ['FEDERAL', 'NOT_SURE']),
+              },
+              { value: 'STATE', label: 'Yes, to a state', showIf: has('jurisdictions', ['STATE']) },
+              {
+                value: 'LOCAL',
+                label: 'Yes, to a city or county',
+                showIf: has('jurisdictions', ['LOCAL']),
+              },
+              { value: 'NONE', label: 'No payments yet', exclusive: true },
+              { value: 'NOT_SURE', label: 'Not sure', flag: true },
+            ],
+            { ...R, help: 'You enter the amounts and dates on the next step.' },
+          ),
         ],
         { subtitle: 'Help us understand your quarterly tax situation.' },
       ),
@@ -192,11 +289,11 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
 
     step(
       'taxesIncome',
-      'Taxes & Income',
+      // Intake Review 3 QT: the step names as the review lists them (Step 2 of 4: Taxes and Income).
+      'Taxes and Income',
       [
-        section('filingPeriod', 'Filing Period', [
-          f.date('taxYearStart', 'Start date of your current tax year', R),
-          f.date('taxYearEnd', 'End date of your current tax year', R),
+        // QT-02.4: the tax year comes from Step 1; only calendar or fiscal is asked here.
+        section('filingPeriod', 'Filing Period for {taxYear}', [
           f.radio(
             'calendarYear',
             'Do you file your taxes on a calendar year (Jan-Dec)?',
@@ -210,20 +307,11 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
             { ...R, showIf: is('calendarYear', 'FISCAL') },
           ),
         ]),
-        section(
-          'federalPayments',
-          'Estimated Federal Tax Payments',
-          [
-            f.grid('federalPayments', 'Estimated Federal Tax Payments', quarterRows, [
-              amountPaid,
-              { key: 'date', label: 'Date Paid', type: 'date' },
-            ]),
-          ],
-          {
-            subtitle:
-              'Enter any estimated federal tax payments you have already made for the current tax year.',
-          },
-        ),
+        section('federalPayments', 'Estimated Federal Tax Payments', federalPayments, {
+          subtitle:
+            'Enter the estimated federal tax payments you already made for the quarter(s) you chose. Leave a quarter blank if you did not pay it.',
+          showIf: has('estimatedPaidTo', ['FEDERAL']),
+        }),
         section(
           'grossReceipts',
           'Business Income (Gross Receipts)',
@@ -251,14 +339,28 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
               'statePayments',
               'Estimated State Tax Payments',
               [f.state('state', 'State', R), ...statePayments],
-              { itemLabel: 'State', addLabel: 'Add Another State', maxItems: 10 },
+              {
+                ...R,
+                itemLabel: 'State',
+                addLabel: 'Add Another State',
+                // One row for every state and DC (#74 review, Dec 17).
+                maxItems: Object.keys(US_STATES).length,
+                // QT-02.4: one row per state chosen on Step 1, never typed again.
+                rowsFrom: { field: 'jurisdictionStates', key: 'state' },
+              },
             ),
           ],
           {
             subtitle:
-              'Enter any estimated state tax payments you have already made for the current tax year.',
+              'Enter the estimated state tax payments you already made for the quarter(s) you chose. Leave a quarter blank if you did not pay it.',
+            showIf: has('estimatedPaidTo', ['STATE']),
           },
         ),
+        section('localPayments', 'Estimated Local Tax Payments', localPayments, {
+          subtitle:
+            'Enter the estimated payments you already made to the city or county tax agency you named on Step 1, for the quarter(s) you chose. Leave a quarter blank if you did not pay it.',
+          showIf: has('estimatedPaidTo', ['LOCAL']),
+        }),
         section(
           'payrollWages',
           'Estimated Payroll (Wages) per Quarter',
@@ -292,10 +394,24 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
           'priorYear',
           'Prior Year Information',
           [
+            // QT-02.3: earlier-year numbers the client may not have, or that do not apply.
+            f.radio(
+              'lastYearKnown',
+              'Do you know your business income and tax for your last completed tax year?',
+              flagging(
+                opts({
+                  KNOWN: 'Yes',
+                  NOT_APPLICABLE: 'Not applicable (no earlier tax year)',
+                  NOT_SURE: 'Not sure',
+                }),
+                ['NOT_SURE'],
+              ),
+              R,
+            ),
             f.currency(
               'lastYearIncome',
               'What was your total business income for your last completed tax year?',
-              R,
+              { ...R, showIf: is('lastYearKnown', 'KNOWN') },
             ),
             f.currency(
               'lastYearLiability',
@@ -303,6 +419,7 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
               {
                 ...R,
                 help: '(This may be from your business return or your personal return, depending on your structure.)',
+                showIf: is('lastYearKnown', 'KNOWN'),
               },
             ),
             f.yesNo(
@@ -423,13 +540,14 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
               'If you need to provide more details about your expenses, one-time costs, or anything else, please include them here.',
           },
         ),
+        scheduleSection,
       ],
       { subtitle: 'Business Expenses for Each Quarter' },
     ),
 
     step(
       'review',
-      'Review & Submit',
+      'Review and Submit',
       [
         section('additionalDocuments', 'Upload Additional Supporting Documents (Optional)', [
           f.upload('additionalDocuments', 'Additional Supporting Documents (Optional)', {

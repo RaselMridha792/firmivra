@@ -3,6 +3,7 @@ import {
   INTAKE_SIGNING_ERRORS,
   IntakeSignatureInput,
   IntakeSigningErrorCode,
+  LegalAcceptanceInput,
 } from '../agreements/schemas.js';
 import { CalendarDate } from '../clients/schemas.js';
 import { IntakeStatus, type ScanStatus } from '../db-enums.js';
@@ -107,6 +108,35 @@ export const SubmitIntakeRequest = z.strictObject({
   consent: z.literal(true).optional(),
 });
 export type SubmitIntakeRequest = z.input<typeof SubmitIntakeRequest>;
+
+/**
+ * The portal intake's submit (POST /portal/{slug}/me/intakes/{id}/submit). As SubmitIntakeRequest,
+ * except that `signature` is left out when the form's agreement block says
+ * `signatureRequired: false` (Intake Forms Review 3, R3/Appt-R10: no agreement to sign). A submit
+ * that needs one and has none answers 400 SIGNATURE_REQUIRED. Begin Online and a lead's link
+ * always sign (their Terms and Privacy acceptance is part of the signature), unless staff turned
+ * the service's client agreement off (Appointments Review 4, R10: their block then says
+ * `signatureRequired: false` too).
+ */
+export const PortalSubmitIntakeRequest = SubmitIntakeRequest.extend({
+  signature: IntakeSignatureInput.optional(),
+});
+export type PortalSubmitIntakeRequest = z.input<typeof PortalSubmitIntakeRequest>;
+
+/**
+ * A secure link's submit (POST /portal/{slug}/intake-link/submit): as PortalSubmitIntakeRequest,
+ * with `acceptLegal` for a lead's unsigned submit (Appointments Review 4, R10: the service's client
+ * agreement is off), only without `signature`: the lead's Terms and Privacy tick, required when
+ * the block's `legal` is set (400 VALIDATION_FAILED if missing, 409 TERMS_OUTDATED for older
+ * versions), refused when it is not, and refused on a client's link (clients accept at sign-up).
+ */
+export const LinkSubmitIntakeRequest = PortalSubmitIntakeRequest.extend({
+  acceptLegal: LegalAcceptanceInput.nullable().optional(),
+}).refine((v) => !(v.signature && v.acceptLegal), {
+  path: ['acceptLegal'],
+  message: 'Send the Terms and Privacy acceptance with the signature',
+});
+export type LinkSubmitIntakeRequest = z.input<typeof LinkSubmitIntakeRequest>;
 
 /**
  * A file in an upload slot. CHECKING: the malware scan is running. READY: stored and clean.
@@ -287,8 +317,17 @@ export type MyIntakeListItem = z.infer<typeof MyIntakeListItem>;
 export const IntakeCompletion = z.object({
   message: z.string().nullable(),
   redirectUrl: z.string().nullable(),
+  /**
+   * Intake Review 2 23-g: the form's Submission ID ("SUB-00012", from the number the database
+   * gives while Auto-generate submission ID is on); null for a form sent without one.
+   */
+  submissionId: z.string().nullable().default(null),
 });
 export type IntakeCompletion = z.infer<typeof IntakeCompletion>;
+
+/** 23-g: how a form's reference number reads as its Submission ID ("SUB-00012"). */
+export const submissionIdOf = (referenceNumber: number | null | undefined): string | null =>
+  referenceNumber ? `SUB-${String(referenceNumber).padStart(5, '0')}` : null;
 
 /** GET /portal/{firmSlug}/me/intakes: open ones first (by due date), then the newest. */
 export const MyIntakeList = z.object({ items: z.array(MyIntakeListItem).max(200) });
@@ -323,6 +362,8 @@ export const MyIntake = MyIntakeListItem.extend({
   consentRequired: z.boolean(),
   /** Review Two row 21: the message and redirect once it is sent. */
   completion: IntakeCompletion,
+  /** Intake Review 2 23-h: the form's Show progress bar (the stepper); upload questions are left out of `definition` while Allow file uploads is off. */
+  showProgressBar: z.boolean().default(true),
 }).superRefine(refuseFullNumbers);
 export type MyIntake = z.infer<typeof MyIntake>;
 

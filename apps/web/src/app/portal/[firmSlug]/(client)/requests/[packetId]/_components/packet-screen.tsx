@@ -19,7 +19,6 @@ import {
   Info,
   MessageSquare,
   RefreshCw,
-  Save,
   Send,
   Upload,
 } from 'lucide-react';
@@ -29,8 +28,10 @@ import { useState } from 'react';
 import { api } from '../../../../../../../lib/api';
 import { documentMaxBytes } from '../../../../../../../lib/document-limit';
 import { errorMessage } from '../../../../../../../lib/errors';
+import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { checkUploadBatch, uploadFile } from '../../../../../../../lib/upload';
+import { useSupportRecord } from '../../../_components/support-record';
 import { usePortal } from '../../../../layout';
 
 const day = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
@@ -57,6 +58,7 @@ const VIEW: Record<
   SUBMITTED: ['Submitted', 'info'],
   COMPLETED: ['Completed', 'success'],
   EXPIRED: ['Expired', 'neutral'],
+  CANCELLED: ['Cancelled', 'neutral'],
 };
 const ITEM: Record<
   MyRequestPacketItem['status'],
@@ -88,7 +90,7 @@ type Tab = 'checklist' | 'messages' | 'activity';
  * firmivra-frame-7-client-document-request-upload.jpg): one request the firm sent, its checklist,
  * an upload for each item (the portal's ordinary upload with the item's request), and Submit for
  * Review once every required item is answered. Contract: packages/types/src/documents/
- * portal-packets.ts. Every upload is saved when it finishes, so Save Progress has nothing to send.
+ * portal-packets.ts. Every upload is saved when it finishes, so there is no Save Progress (R07).
  */
 export function PacketScreen() {
   const { firmSlug: slug, packetId } = useParams<{ firmSlug: string; packetId: string }>();
@@ -99,6 +101,7 @@ export function PacketScreen() {
   const [target, setTarget] = useState('');
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const p = packet.data;
+  useSupportRecord(p ? `the document request for ${p.service.title}` : null);
   // DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB.
   const maxBytes = documentMaxBytes(p?.maxFileSizeMb);
   const open = p ? p.items.filter((i) => i.canUpload) : [];
@@ -127,7 +130,10 @@ export function PacketScreen() {
   const submit = useApiMutation(() => api.myDocuments(slug).submitPacket(packetId), {
     invalidate: ['my-documents', slug],
   });
-  const download = useApiMutation((id: string) => api.myDocuments(slug).download(id));
+  // R07: the tab opens on the click, so the browser does not block it.
+  const download = useApiMutation((id: string) =>
+    openLinkInNewTab(() => api.myDocuments(slug).view(id)),
+  );
 
   const send = (item: MyRequestPacketItem, files: File[]) => {
     setNotice(null);
@@ -145,7 +151,6 @@ export function PacketScreen() {
   };
   const view = (id: string) =>
     download.mutate(id, {
-      onSuccess: (link) => window.open(link.url, '_blank', 'noopener'),
       onError: (e) => setNotice({ tone: 'error', text: errorMessage(e, DOCUMENT_ERRORS) }),
     });
 
@@ -238,11 +243,13 @@ export function PacketScreen() {
                 <span className="block h-2 rounded-full bg-action" style={{ width: `${pct}%` }} />
               </span>
               <p className="text-xs text-muted">
-                {p.submittedAt
-                  ? `Submitted ${stamp.format(new Date(p.submittedAt))}.`
-                  : p.view === 'EXPIRED'
-                    ? 'This request has expired. Message your firm if you still need to send documents.'
-                    : 'Your request has not been submitted yet.'}
+                {p.view === 'CANCELLED'
+                  ? 'Your firm cancelled this request. It takes no more files; the files you sent are below.'
+                  : p.submittedAt
+                    ? `Submitted ${stamp.format(new Date(p.submittedAt))}.`
+                    : p.view === 'EXPIRED'
+                      ? 'This request has expired. Message your firm if you still need to send documents.'
+                      : 'Your request has not been submitted yet.'}
               </p>
             </div>
           </>
@@ -415,15 +422,17 @@ export function PacketScreen() {
               <dd className="text-right font-semibold text-heading">
                 {!p
                   ? '—'
-                  : p.status === 'COMPLETED'
-                    ? 'Completed'
-                    : p.status === 'SUBMITTED'
-                      ? 'Submitted for review'
-                      : p.view === 'READY'
-                        ? 'Ready to submit'
-                        : p.view === 'EXPIRED'
-                          ? 'Expired'
-                          : 'Awaiting your documents'}
+                  : p.status === 'CANCELLED'
+                    ? 'Cancelled'
+                    : p.status === 'COMPLETED'
+                      ? 'Completed'
+                      : p.status === 'SUBMITTED'
+                        ? 'Submitted for review'
+                        : p.view === 'READY'
+                          ? 'Ready to submit'
+                          : p.view === 'EXPIRED'
+                            ? 'Expired'
+                            : 'Awaiting your documents'}
               </dd>
             </dl>
           </Card>
@@ -501,7 +510,10 @@ export function PacketScreen() {
                   <AlertCircle aria-hidden className="size-4" />
                   {remaining} required {remaining === 1 ? 'item' : 'items'} remaining
                 </p>
-                <p className="text-muted">Upload all required items to enable Submit for Review.</p>
+                <p className="text-muted">
+                  Upload all required items to enable Submit for Review. Each file is saved as soon
+                  as it finishes uploading.
+                </p>
               </>
             ) : (
               <p className="font-semibold text-success">
@@ -510,13 +522,15 @@ export function PacketScreen() {
             )
           ) : (
             <p className="text-muted">
-              {p?.status === 'SUBMITTED'
-                ? 'Submitted. Your firm is reviewing your documents.'
-                : p?.status === 'COMPLETED'
-                  ? 'This request is complete.'
-                  : p?.view === 'EXPIRED'
-                    ? 'This request has expired.'
-                    : ' '}
+              {p?.status === 'CANCELLED'
+                ? 'Your firm cancelled this request.'
+                : p?.status === 'SUBMITTED'
+                  ? 'Submitted. Your firm is reviewing your documents.'
+                  : p?.status === 'COMPLETED'
+                    ? 'This request is complete.'
+                    : p?.view === 'EXPIRED'
+                      ? 'This request has expired.'
+                      : ' '}
             </p>
           )}
           {submit.isError ? (
@@ -526,20 +540,8 @@ export function PacketScreen() {
           ) : null}
         </div>
         <div className="flex gap-3">
-          <Button
-            variant="secondary"
-            disabled={!p}
-            onClick={() =>
-              setNotice({
-                tone: 'ok',
-                text: 'Your progress is saved: each upload is kept as soon as it finishes.',
-              })
-            }
-          >
-            <span className="inline-flex items-center gap-2 text-action">
-              <Save aria-hidden className="size-4" /> Save Progress
-            </span>
-          </Button>
+          {/* Client Portal Review 3 R07: no Save Progress: each upload is kept as it finishes,
+              so the button had nothing to do. The line below says so instead. */}
           <Button
             className="bg-firm-button! hover:bg-firm-button-hover!"
             disabled={!p?.canSubmit || submit.isPending}
@@ -607,6 +609,12 @@ function ItemRow({
             ? `${newest.fileName} · ${size(newest.sizeBytes)}${item.files.length > 1 ? ` · ${item.files.length} files` : ''}`
             : (item.statusNote ?? item.instructions ?? '')}
         </p>
+        {/* R07: the firm's reason for a new file shows beside the file it asked to replace. */}
+        {newest && item.status === 'REJECTED' && item.statusNote ? (
+          <p className="text-sm break-words text-danger" data-testid="item-reason">
+            Your firm asked for a new file: {item.statusNote}
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-col items-start gap-2 sm:items-end">
         <Badge tone={tone}>{label}</Badge>
@@ -619,7 +627,11 @@ function ItemRow({
             >
               <span className="inline-flex items-center gap-1.5 text-sm">
                 <Eye aria-hidden className="size-4" />{' '}
-                {newest.status === 'CHECKING' ? 'Checking…' : 'View'}
+                {newest.status === 'CHECKING'
+                  ? 'Checking…'
+                  : newest.status === 'BLOCKED'
+                    ? "Can't be opened"
+                    : 'View'}
               </span>
             </Button>
           ) : null}

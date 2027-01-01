@@ -2,12 +2,20 @@
 
 import { ApiRequestError, type Promotion, type SavePromotionRequest } from '@firmivra/types';
 import { Badge, Button, Checkbox, Input, Modal, Select, Toast } from '@firmivra/ui';
-import { PencilSimple, Plus, Prohibit, Tag } from '@phosphor-icons/react';
+import { MagnifyingGlass, PencilSimple, Plus, Prohibit, Tag } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import {
+  zonedDay,
+  zonedInputDateTime,
+  zonedInputToIso,
+  zonedTime,
+  zonedWhen,
+} from '../../../../../lib/firm-zone';
 import { CatalogFrame } from './catalog-frame';
+import { CheckCodeDialog } from './check-code-dialog';
 import { CATALOG_ERRORS, CATALOG_KEY, Quiet, money } from './catalog-shared';
 
 const PROMOS = [...CATALOG_KEY, 'promotions'];
@@ -32,13 +40,45 @@ const ELIGIBILITY = {
 
 const valueText = (p: Promotion) =>
   p.discountType === 'PERCENTAGE' ? `${p.value / 100}% off` : `${money(p.value)} off`;
-const range = (p: Promotion) =>
-  p.startsOn || p.endsOn ? `${p.startsOn ?? 'Any time'} to ${p.endsOn ?? 'no end'}` : 'No dates';
+// Q2/Y4: both ends show the date and the time with the firm's zone, also on a same-day window.
+const range = (p: Promotion, timeZone: string) => {
+  if (p.startsAt || p.endsAt) {
+    const startDay = p.startsAt ? zonedDay(p.startsAt, timeZone) : null;
+    const end = p.endsAt
+      ? `to ${zonedDay(p.endsAt, timeZone)}, ${zonedTime(p.endsAt, timeZone)}`
+      : 'to no end';
+    return (
+      <span data-testid="promotion-valid-range" className="block min-w-[14rem]">
+        <span data-testid="promotion-valid-start" className="block whitespace-nowrap">
+          {p.startsAt ? `${startDay}, ${zonedTime(p.startsAt, timeZone)}` : 'Any time'}
+        </span>
+        <span data-testid="promotion-valid-end" className="block whitespace-nowrap">
+          {end}
+        </span>
+      </span>
+    );
+  }
+  if (p.startsOn || p.endsOn)
+    return (
+      <span data-testid="promotion-valid-range" className="block min-w-[14rem]">
+        <span data-testid="promotion-valid-start" className="block whitespace-nowrap">
+          {p.startsOn ?? 'Any time'}
+        </span>
+        <span data-testid="promotion-valid-end" className="block whitespace-nowrap">
+          to {p.endsOn ?? 'no end'}
+        </span>
+      </span>
+    );
+  return 'No dates';
+};
 
 /** /services-pricing/promotions: date-limited or code-based discounts and what they apply to. */
 export function PromotionsScreen() {
   const list = useApiQuery(PROMOS, () => api.servicesPricing.promotions());
+  const availability = useApiQuery(['availability'], () => api.availability.get());
+  const timeZone = availability.data?.timezone;
   const [editing, setEditing] = useState<Promotion | 'new' | null>(null);
+  const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const rows = list.data ?? [];
   const end = useApiMutation((id: string) => api.servicesPricing.endPromotion(id), {
@@ -74,11 +114,22 @@ export function PromotionsScreen() {
               <p className="text-sm text-muted">
                 Changes apply to future use only. Completed invoices keep their price.
               </p>
+              {/* R9/R13: said plainly, with the ways to test a code (Review 3: codes apply at checkout). */}
+              <p className="text-sm text-muted" data-testid="promotions-redeem-note">
+                Promo codes are used when a client checks out a package. Use Check a Code to test
+                whether a code applies, or Test Checkout on a package to try a whole order with no
+                charge.
+              </p>
             </div>
           </div>
-          <Button onClick={() => setEditing('new')}>
-            <Plus aria-hidden weight="bold" className="size-4" /> Create Promotion
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setChecking(true)}>
+              <MagnifyingGlass aria-hidden weight="bold" className="size-4" /> Check a Code
+            </Button>
+            <Button onClick={() => setEditing('new')}>
+              <Plus aria-hidden weight="bold" className="size-4" /> Create Promotion
+            </Button>
+          </div>
         </header>
         {rows.length === 0 ? (
           <Quiet>{state}</Quiet>
@@ -91,11 +142,12 @@ export function PromotionsScreen() {
                   <th className="px-4 py-3 font-semibold">Promotion</th>
                   <th className="px-4 py-3 font-semibold">Discount</th>
                   <th className="px-4 py-3 font-semibold">Applies To</th>
-                  <th className="px-4 py-3 font-semibold">Valid</th>
+                  <th className="min-w-[14rem] px-4 py-3 font-semibold">Valid</th>
                   <th className="px-4 py-3 font-semibold">Code</th>
                   <th className="px-4 py-3 font-semibold">Stacking</th>
-                  <th className="px-4 py-3 font-semibold">Used</th>
+                  <th className="px-4 py-3 font-semibold">Used / limit</th>
                   <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 font-semibold">Updated</th>
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
@@ -110,14 +162,34 @@ export function PromotionsScreen() {
                     </td>
                     <td className="px-4 py-3 text-heading">{valueText(p)}</td>
                     <td className="px-4 py-3 text-text">{APPLIES[p.appliesTo]}</td>
-                    <td className="px-4 py-3 text-text">{range(p)}</td>
+                    <td className="px-4 py-3 text-text">
+                      {timeZone ? range(p, timeZone) : 'Firm time zone unavailable'}
+                    </td>
                     <td className="px-4 py-3 text-text">{p.promoCode ?? '—'}</td>
                     <td className="px-4 py-3 text-text">
                       {p.stackable ? 'Allowed' : 'Not allowed'}
                     </td>
-                    <td className="px-4 py-3 text-heading">{p.usageCount}</td>
+                    <td
+                      className="px-4 py-3 text-heading"
+                      aria-label={`${p.usageCount} of ${p.usageLimit ?? 'unlimited'} redemptions${p.testUsageCount ? `; ${p.testUsageCount} in test orders, not counted` : ''}`}
+                    >
+                      {p.usageCount}
+                      {p.usageLimit === null ? '' : ` / ${p.usageLimit}`}
+                      {p.testUsageCount ? (
+                        // R9: a test order's use is shown apart and never counts as a redemption.
+                        <span
+                          className="block text-xs font-normal whitespace-nowrap text-muted"
+                          data-testid="promotion-test-uses"
+                        >
+                          + {p.testUsageCount} in test orders
+                        </span>
+                      ) : null}
+                    </td>
                     <td className="px-4 py-3">
                       <Badge tone={STATUS[p.status].tone}>{STATUS[p.status].label}</Badge>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-muted">
+                      {timeZone ? zonedWhen(p.updatedAt, timeZone) : 'Firm time zone unavailable'}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-2">
@@ -157,28 +229,49 @@ export function PromotionsScreen() {
           </div>
         )}
       </section>
+      {checking ? <CheckCodeDialog onClose={() => setChecking(false)} /> : null}
       {editing ? (
-        <PromotionDialog
-          promotion={editing === 'new' ? null : editing}
-          onClose={() => setEditing(null)}
-          onDone={(text) => {
-            setEditing(null);
-            setMessage({ text, tone: 'success' });
-          }}
-        />
+        timeZone ? (
+          <PromotionDialog
+            key={editing === 'new' ? 'new-promotion' : editing.id}
+            promotion={editing === 'new' ? null : editing}
+            timeZone={timeZone}
+            onClose={() => setEditing(null)}
+            onDone={(text) => {
+              setEditing(null);
+              setMessage({ text, tone: 'success' });
+            }}
+          />
+        ) : (
+          <Modal open title="Promotion" onClose={() => setEditing(null)}>
+            <p className="text-sm text-text">
+              {availability.isPending
+                ? 'Loading the firm time zone…'
+                : 'The firm time zone is unavailable. Reload and try again.'}
+            </p>
+          </Modal>
+        )
       ) : null}
     </CatalogFrame>
   );
 }
 
-type PromoField = 'name' | 'value' | 'targets' | 'startsOn' | 'endsOn' | 'code';
+type PromoField = 'name' | 'value' | 'targets' | 'startsOn' | 'endsOn' | 'code' | 'usageLimit';
 const TARGET_NOUN: Record<Promotion['appliesTo'], string> = {
   ALL: 'service',
   CATEGORIES: 'category',
   SERVICES: 'service',
   PACKAGES: 'package',
 };
-const FIELD_ORDER: PromoField[] = ['name', 'value', 'targets', 'startsOn', 'endsOn', 'code'];
+const FIELD_ORDER: PromoField[] = [
+  'name',
+  'value',
+  'targets',
+  'startsOn',
+  'endsOn',
+  'code',
+  'usageLimit',
+];
 const FIELD_LABEL: Record<PromoField, string> = {
   name: 'Promotion name',
   value: 'Discount',
@@ -186,6 +279,7 @@ const FIELD_LABEL: Record<PromoField, string> = {
   startsOn: 'Starts on',
   endsOn: 'Ends on',
   code: 'Promo code',
+  usageLimit: 'Usage limit',
 };
 const API_FIELD: Record<string, PromoField> = {
   name: 'name',
@@ -193,15 +287,20 @@ const API_FIELD: Record<string, PromoField> = {
   targetIds: 'targets',
   startsOn: 'startsOn',
   endsOn: 'endsOn',
+  startsAt: 'startsOn',
+  endsAt: 'endsOn',
   promoCode: 'code',
+  usageLimit: 'usageLimit',
 };
 
 function PromotionDialog({
   promotion,
+  timeZone,
   onClose,
   onDone,
 }: {
   promotion: Promotion | null;
+  timeZone: string;
   onClose: () => void;
   onDone: (text: string) => void;
 }) {
@@ -210,12 +309,29 @@ function PromotionDialog({
   const [value, setValue] = useState(promotion ? String(promotion.value / 100) : '');
   const [appliesTo, setAppliesTo] = useState<Promotion['appliesTo']>(promotion?.appliesTo ?? 'ALL');
   const [targets, setTargets] = useState<string[]>(promotion?.targetIds ?? []);
-  const [startsOn, setStartsOn] = useState(promotion?.startsOn ?? '');
-  const [endsOn, setEndsOn] = useState(promotion?.endsOn ?? '');
+  const [startsLocal, setStartsLocal] = useState(() =>
+    promotion?.startsAt
+      ? zonedInputDateTime(promotion.startsAt, timeZone)
+      : promotion?.startsOn
+        ? `${promotion.startsOn}T00:00`
+        : '',
+  );
+  const [endsLocal, setEndsLocal] = useState(() =>
+    promotion?.endsAt
+      ? zonedInputDateTime(promotion.endsAt, timeZone)
+      : promotion?.endsOn
+        ? `${promotion.endsOn}T23:59`
+        : '',
+  );
   const [eligibility, setEligibility] = useState<Promotion['eligibility']>(
     promotion?.eligibility ?? 'ALL_CLIENTS',
   );
   const [code, setCode] = useState(promotion?.promoCode ?? '');
+  const [usageLimit, setUsageLimit] = useState(() =>
+    promotion?.usageLimit === null || promotion?.usageLimit === undefined
+      ? ''
+      : String(promotion.usageLimit),
+  );
   const [stackable, setStackable] = useState(promotion?.stackable ?? false);
   const [issues, setIssues] = useState<Partial<Record<PromoField, string>>>({});
   const categories = useApiQuery([...PROMOS, 'targets', 'categories'], () =>
@@ -242,11 +358,14 @@ function PromotionDialog({
     value: Math.round(number * 100),
     appliesTo,
     targetIds: appliesTo === 'ALL' ? [] : targets,
-    startsOn: startsOn || null,
-    endsOn: endsOn || null,
+    startsOn: startsLocal ? startsLocal.slice(0, 10) : null,
+    endsOn: endsLocal ? endsLocal.slice(0, 10) : null,
+    startsAt: startsLocal ? zonedInputToIso(startsLocal, timeZone) : null,
+    endsAt: endsLocal ? zonedInputToIso(endsLocal, timeZone) : null,
     eligibility,
     promoCode: code.trim().toUpperCase(),
     stackable,
+    usageLimit: usageLimit.trim() === '' ? null : Number(usageLimit),
     activate,
   });
   const save = useApiMutation(
@@ -269,11 +388,26 @@ function PromotionDialog({
       found.value = 'Use at most two decimal places.';
     if (appliesTo !== 'ALL' && targets.length === 0)
       found.targets = `Choose at least one ${TARGET_NOUN[appliesTo]}.`;
-    if (startsOn && endsOn && startsOn > endsOn)
-      found.endsOn = 'The end date must be on or after the start date.';
+    const startsAt = startsLocal ? zonedInputToIso(startsLocal, timeZone) : null;
+    const endsAt = endsLocal ? zonedInputToIso(endsLocal, timeZone) : null;
+    if (startsLocal && !startsAt)
+      found.startsOn = 'Choose a valid date and time in the firm time zone.';
+    if (endsLocal && !endsAt) found.endsOn = 'Choose a valid date and time in the firm time zone.';
+    if (startsAt && endsAt && startsAt > endsAt)
+      found.endsOn = 'The end time must be on or after the start time.';
     const promo = code.trim();
     if (promo && !/^[A-Z0-9-]{3,30}$/.test(promo))
       found.code = 'Use 3 to 30 capital letters, digits or hyphens.';
+    const limit = usageLimit.trim();
+    if (
+      limit &&
+      (!/^\d+$/.test(limit) ||
+        !Number.isSafeInteger(Number(limit)) ||
+        Number(limit) < 1 ||
+        Number(limit) > 2_147_483_647)
+    ) {
+      found.usageLimit = 'Enter a positive whole number, or leave it blank for no limit.';
+    }
     return found;
   }
   function show(found: Partial<Record<PromoField, string>>) {
@@ -423,23 +557,26 @@ function PromotionDialog({
         <div className="grid gap-3 sm:grid-cols-2">
           <Input
             id="promo-startsOn"
-            label="Starts on (optional)"
-            type="date"
-            value={startsOn}
+            label="Starts on (date and time, optional)"
+            type="datetime-local"
+            value={startsLocal}
             error={issues.startsOn}
-            onChange={(event) => setStartsOn(event.target.value)}
+            onChange={(event) => setStartsLocal(event.target.value)}
           />
           <Input
             id="promo-endsOn"
-            label="Ends on (optional)"
-            type="date"
-            value={endsOn}
-            min={startsOn || undefined}
+            label="Ends on (date and time, optional)"
+            type="datetime-local"
+            value={endsLocal}
+            min={startsLocal || undefined}
             error={issues.endsOn}
-            onChange={(event) => setEndsOn(event.target.value)}
+            onChange={(event) => setEndsLocal(event.target.value)}
           />
         </div>
-        <p className="-mt-2 text-xs text-muted">The end date is on or after the start date.</p>
+        <p className="-mt-2 text-xs text-muted">
+          Dates and times use the firm time zone ({timeZone}); promotions start and expire at the
+          exact moments selected.
+        </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <Select
             label="Client eligibility"
@@ -455,6 +592,30 @@ function PromotionDialog({
             error={issues.code}
             onChange={(event) => setCode(event.target.value.toUpperCase())}
           />
+          <div className="flex flex-col gap-1">
+            <Input
+              id="promo-usageLimit"
+              label="Usage limit (optional)"
+              type="number"
+              min={1}
+              step={1}
+              value={usageLimit}
+              error={issues.usageLimit}
+              aria-describedby="promo-usageLimit-rule"
+              onChange={(event) => {
+                setUsageLimit(event.target.value);
+                setIssues((current) => {
+                  const next = { ...current };
+                  delete next.usageLimit;
+                  return next;
+                });
+              }}
+            />
+            <p id="promo-usageLimit-rule" className="text-xs text-muted">
+              Leave blank for unlimited. Completed real redemptions count; test orders stay
+              separate.
+            </p>
+          </div>
         </div>
         <Checkbox
           label="Allow stacking with other promotions"

@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, Module, Param, Patch, Post, Query } from '@nestjs/common';
+import { NotificationsModule } from '../notifications/notifications.controller.js';
 import type { z } from 'zod';
 import {
   ClientId,
@@ -10,6 +11,7 @@ import {
   TaxReturnId,
   UpdateTaxReturnRequest,
 } from '@firmivra/types';
+import { DocumentsModule } from '../storage/documents.controller.js';
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { type AuthContext, legacyFirmRole, type TenantContext } from '../common/request-context.js';
@@ -116,7 +118,15 @@ export class MyTaxReturnsController {
 @Module({
   // The export writes under the firm's reports prefix (ReportsModule's file store).
   // FieldEncryption seals a business return's corrected EIN.
-  imports: [ReportsModule, PortalTabsModule, FieldEncryptionModule],
+  // DocumentsModule: a linked document's download link (F18).
+  // NotificationsModule (Review 3 Missing 06 and 07): the client's notices of their return.
+  imports: [
+    ReportsModule,
+    PortalTabsModule,
+    FieldEncryptionModule,
+    DocumentsModule,
+    NotificationsModule,
+  ],
   // The workspace (R55) first: its static routes (summary) before any ':id'.
   controllers: [
     TaxReturnWorkspaceController,

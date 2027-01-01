@@ -20,7 +20,14 @@ import { PlatformRollupJob, ROLLUP_LOCK_KEY } from '../../src/platform-rollups/r
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
 const provider = `r55t_${run}`;
-const people = { a1: randomUUID(), a2: randomUUID(), b1: randomUUID() };
+// a3 is invited with an open invite, a4 with a revoked one (SA-SUB-R1b).
+const people = {
+  a1: randomUUID(),
+  a2: randomUUID(),
+  a3: randomUUID(),
+  a4: randomUUID(),
+  b1: randomUUID(),
+};
 const firms = { a: randomUUID(), b: randomUUID() };
 const planCode = `R55T_${run.toUpperCase()}`;
 let app: INestApplication;
@@ -94,6 +101,31 @@ beforeAll(async () => {
     await tx.membership.create({
       data: { businessId: firms.a, userId: people.a2, role: 'STAFF', status: 'ACTIVE' },
     });
+    // SA-SUB-R1b: two invited members; only a3's invite is still open.
+    const week = new Date(now.getTime() + 7 * 24 * 60 * 60_000);
+    for (const [person, revoke] of [
+      [people.a3, false],
+      [people.a4, true],
+    ] as const) {
+      const member = await tx.membership.create({
+        data: { businessId: firms.a, userId: person, role: 'STAFF', status: 'INVITED' },
+        select: { id: true },
+      });
+      const invite = await tx.invite.create({
+        data: {
+          businessId: firms.a,
+          membershipId: member.id,
+          // Two uuids without dashes: 64 hex characters, as a sha256 is (the CHECK).
+          tokenHash: `${randomUUID()}${randomUUID()}`.replaceAll('-', ''),
+          email: `invited-${person}@r55.test`,
+          expiresAt: week,
+        },
+        select: { id: true },
+      });
+      // A new invite can't start revoked (the database refuses it): revoke it afterwards.
+      if (revoke)
+        await tx.invite.update({ where: { id: invite.id }, data: { revokedAt: new Date() } });
+    }
     for (const n of [1, 2])
       await tx.client.create({ data: { businessId: firms.a, displayName: `Fake client A${n}` } });
     for (const [action, actor] of [
@@ -177,7 +209,9 @@ describe('the platform rollups', () => {
     const a = metrics.find((m) => m.businessId === firms.a);
     const b = metrics.find((m) => m.businessId === firms.b);
     expect(a).toMatchObject({
+      // The two invited members are not in use; one has an invite open at the day's end.
       totalUsers: 2,
+      pendingInvites: 1,
       activeUsers: 2,
       // The database stamps joined_at when a membership is ACTIVE: both joined today.
       newUsers: 2,
@@ -188,6 +222,7 @@ describe('the platform rollups', () => {
     // Firm B's row holds firm B's counts only: nothing of firm A's members, clients or sign-ins.
     expect(b).toMatchObject({
       totalUsers: 1,
+      pendingInvites: 0,
       activeUsers: 1,
       newUsers: 1,
       logins: 0,

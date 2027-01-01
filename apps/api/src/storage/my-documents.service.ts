@@ -1,7 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   type CreateMyUploadRequest,
+  DOCUMENT_ERRORS,
   type DownloadLink,
   type ListMyDocumentsQuery,
   type MyDocument,
@@ -15,6 +16,7 @@ import {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { decodeCursor, encodeCursor, likeEscape } from '../clients/clients.service.js';
+import { hiddenFirmDocuments } from '../bookkeeping/portal-defaults.js';
 import { DATABASE } from '../database/database.module.js';
 import {
   badCursor,
@@ -24,6 +26,7 @@ import {
   encodeNameCursor,
   findTarget,
   forbidden,
+  LIVE_DOCUMENT,
   lockClient,
   notFound,
   OPEN_REQUEST,
@@ -34,11 +37,19 @@ import {
   portalLogin,
   sourceOf,
   toMyDocument,
+  returnLabel,
 } from './document-records.js';
 import { checkDocumentFileSize, documentFileSizeMb } from './document-file-size.js';
 import { UploadsService } from './uploads.service.js';
 
 type ListQuery = z.output<typeof ListMyDocumentsQuery>;
+
+/** R20: 403 for a download of a file this login may only view. */
+const viewOnlyRefusal = () =>
+  new ForbiddenException({
+    code: 'VIEW_ONLY',
+    message: DOCUMENT_ERRORS.VIEW_ONLY,
+  });
 type UploadBody = z.output<typeof CreateMyUploadRequest>;
 type Source = ListQuery['source'];
 
@@ -46,15 +57,63 @@ const isTax = (kind: string) => (TAX_SERVICE_KINDS as readonly string[]).include
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
 
 /**
- * The documents this login may see in a source; null when it may see none there. Never INTERNAL
- * and never another client's. Household logins (Rasel, q12): PRIMARY and SPOUSE see every upload
+ * Clients Review 3 R20 (the lead's rule on #84, Dec 27): a live grant of the firm's file to this
+ * login: not revoked, and with no end date or one still ahead.
+ */
+export const liveGrant = (clientAccountId: string) =>
+  ({
+    clientAccountId,
+    revokedAt: null,
+    OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+  }) satisfies Prisma.DocumentShareWhereInput;
+
+/**
+ * R20: of the firm's files `ids`, the ones this login may view but not download: it has a live
+ * grant on the file, and none of its live grants allows Download.
+ */
+export async function viewOnlyOf(
+  tx: TxClient,
+  login: PortalCaller,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const grants = await tx.documentShare.findMany({
+    where: {
+      businessId: login.businessId,
+      documentId: { in: [...ids] },
+      ...liveGrant(login.clientAccountId),
+    },
+    select: { documentId: true, canDownload: true },
+  });
+  const download = new Set(grants.filter((g) => g.canDownload).map((g) => g.documentId));
+  return new Set(grants.filter((g) => !download.has(g.documentId)).map((g) => g.documentId));
+}
+
+/**
+ * The documents this login may see in a source; null when it may see none there. Never INTERNAL,
+ * never another client's, and only live ones (CP-PT-03: never one the firm trashed or archived,
+ * and a superseded one only as its current version). Household logins (Rasel, q12): PRIMARY and SPOUSE see every upload
  * of the household (MINE) and the firm's shared files (FIRM); an AUTHORIZED login sees only its
  * own uploads, and FIRM is empty for it.
  */
 export function visible(login: PortalLogin, source: Source): Prisma.DocumentWhereInput | null {
   if (!login.clientId) return null;
-  const theirs = { businessId: login.businessId, clientId: login.clientId };
-  if (source === 'FIRM') return login.household ? { ...theirs, direction: 'FIRM_TO_CLIENT' } : null;
+  const theirs = { businessId: login.businessId, clientId: login.clientId, ...LIVE_DOCUMENT };
+  // R20: once this login has a grant on one of the firm's files, the grant decides: one live grant
+  // is enough, and a revoked or ended one hides the file. A household login with no grant on the
+  // file sees it as before; an AUTHORIZED login sees only the files granted to it.
+  if (source === 'FIRM') {
+    return {
+      ...theirs,
+      direction: 'FIRM_TO_CLIENT',
+      OR: [
+        ...(login.household
+          ? [{ documentShares: { none: { clientAccountId: login.clientAccountId } } }]
+          : []),
+        { documentShares: { some: liveGrant(login.clientAccountId) } },
+      ],
+    };
+  }
   return login.household
     ? { ...theirs, direction: 'CLIENT_TO_FIRM' }
     : { ...theirs, direction: 'CLIENT_TO_FIRM', uploadedByUserId: login.userId };
@@ -79,9 +138,28 @@ export class MyDocumentsService {
     return this.database.withScope({ kind: 'business', businessId }, fn);
   }
 
+  /**
+   * `visible`, less the firm's documents a Bookkeeping service's Portal Defaults keep out of the
+   * portal (BK-CP4: Documents off, or a report's file with Reports off). The client's own uploads
+   * (MINE) are theirs and always show.
+   */
+  private async sourceOf(
+    tx: TxClient,
+    login: PortalLogin,
+    source: Source,
+  ): Promise<Prisma.DocumentWhereInput | null> {
+    const where = visible(login, source);
+    if (source === 'MINE' || !where || !login.clientId) return where;
+    const hidden = await hiddenFirmDocuments(tx, login.businessId, login.clientId);
+    return hidden ? { AND: [where, { NOT: hidden }] } : where;
+  }
+
   /** A document this login may see (either source); else 404. */
   private async find(tx: TxClient, login: PortalLogin, id: string): Promise<DocumentRow> {
-    const sources = [visible(login, 'MINE'), visible(login, 'FIRM')].filter((w) => w !== null);
+    const sources = [
+      await this.sourceOf(tx, login, 'MINE'),
+      await this.sourceOf(tx, login, 'FIRM'),
+    ].filter((w) => w !== null);
     const row = sources.length
       ? await tx.document.findFirst({
           where: { AND: [{ id }, { OR: sources }] },
@@ -96,7 +174,7 @@ export class MyDocumentsService {
   async list(caller: PortalCaller, q: ListQuery): Promise<MyDocumentList> {
     const { result, clientId } = await this.inFirm(caller.businessId, async (tx) => {
       const login = await portalLogin(tx, caller);
-      const source = visible(login, q.source);
+      const source = await this.sourceOf(tx, login, q.source);
       const empty = { items: [], nextCursor: null, years: [] };
       if (!source) return { result: empty, clientId: login.clientId };
       const byName = q.sort === 'name';
@@ -107,6 +185,8 @@ export class MyDocumentsService {
             source,
             q.categoryId ? { categoryId: q.categoryId } : {},
             q.taxYear ? { taxYear: q.taxYear } : {},
+            // CP-5d: the files of one custom tab (the controller checked the client sees it).
+            q.portalTabId ? { portalTabId: q.portalTabId } : {},
             term ? { fileName: { contains: term, mode: 'insensitive' } } : {},
             q.cursor ? await this.after(tx, source, byName, q.cursor) : {},
           ],
@@ -130,9 +210,14 @@ export class MyDocumentsService {
       );
       const last = page.at(-1);
       const next = rows.length > q.limit && last;
+      const viewOnly = await viewOnlyOf(
+        tx,
+        login,
+        page.filter((r) => r.direction === 'FIRM_TO_CLIENT').map((r) => r.id),
+      );
       return {
         result: {
-          items: page.map((r) => toMyDocument(r, people)),
+          items: page.map((r) => ({ ...toMyDocument(r, people), viewOnly: viewOnly.has(r.id) })),
           nextCursor: next ? (byName ? encodeNameCursor(last.id) : encodeCursor(last)) : null,
           years: years.flatMap((y) => (y.taxYear === null ? [] : [y.taxYear])),
         },
@@ -178,7 +263,12 @@ export class MyDocumentsService {
   async get(caller: PortalCaller, id: string): Promise<MyDocument> {
     const { row, doc } = await this.inFirm(caller.businessId, async (tx) => {
       const row = await this.find(tx, await portalLogin(tx, caller), id);
-      return { row, doc: toMyDocument(row, await peopleOf(tx, [row.uploadedByUserId])) };
+      const viewOnly =
+        row.direction === 'FIRM_TO_CLIENT' && (await viewOnlyOf(tx, caller, [row.id])).has(row.id);
+      return {
+        row,
+        doc: { ...toMyDocument(row, await peopleOf(tx, [row.uploadedByUserId])), viewOnly },
+      };
     });
     await this.audit.log(
       'document.viewed',
@@ -192,12 +282,21 @@ export class MyDocumentsService {
    * A 5-minute link. 404 first, then 409 SCAN_PENDING or FILE_BLOCKED, the latter in the words of
    * PORTAL_BLOCKED_TEXT for the document's source (never that it failed the malware scan).
    */
-  async download(caller: PortalCaller, id: string): Promise<DownloadLink> {
-    const row = await this.inFirm(caller.businessId, async (tx) =>
-      this.find(tx, await portalLogin(tx, caller), id),
-    );
+  async download(caller: PortalCaller, id: string, view = false): Promise<DownloadLink> {
+    const row = await this.inFirm(caller.businessId, async (tx) => {
+      const row = await this.find(tx, await portalLogin(tx, caller), id);
+      // R20: a file granted with Download unticked opens to view, never to download.
+      if (!view && row.direction === 'FIRM_TO_CLIENT') {
+        if ((await viewOnlyOf(tx, caller, [row.id])).has(row.id)) throw viewOnlyRefusal();
+      }
+      return row;
+    });
     const blocked = PORTAL_BLOCKED_TEXT[sourceOf(row)];
-    return this.uploads.downloadLink(row, { blocked, clientAccountId: caller.clientAccountId });
+    return this.uploads.downloadLink(
+      row,
+      { blocked, clientAccountId: caller.clientAccountId },
+      { view },
+    );
   }
 
   /**
@@ -213,7 +312,7 @@ export class MyDocumentsService {
         // DOCUMENTS-LIMIT-01: the firm's limit, for the screen's own check before a file goes.
         const maxFileSizeMb = await documentFileSizeMb(tx, caller.businessId);
         const none = {
-          targets: { tax: [], business: [] },
+          targets: { tax: [], business: [], taxReturns: [] },
           clientId: login.clientId,
           maxFileSizeMb,
         };
@@ -254,10 +353,28 @@ export class MyDocumentsService {
             },
           }))
           .filter((t) => login.household || t.target.openRequests.length > 0);
+        // R09: a household login may name one of the client's returns on a tax upload.
+        const returns = login.household
+          ? await tx.taxReturn.findMany({
+              where: { businessId: caller.businessId, clientId: login.clientId, archivedAt: null },
+              orderBy: [
+                { taxYear: 'desc' },
+                { quarter: { sort: 'asc', nulls: 'first' } },
+                { id: 'asc' },
+              ],
+              select: { id: true, taxYear: true, formType: true, quarter: true },
+              take: 100,
+            })
+          : [];
         return {
           targets: {
             tax: all.filter((t) => t.tax).map((t) => t.target),
             business: all.filter((t) => !t.tax).map((t) => t.target),
+            taxReturns: returns.map((r) => ({
+              id: r.id,
+              label: returnLabel(r),
+              taxYear: r.taxYear,
+            })),
           },
           clientId: login.clientId,
           maxFileSizeMb,
@@ -281,10 +398,11 @@ export class MyDocumentsService {
    * Step 1 of the client's upload: 403 for an AUTHORIZED login without a request; 404 for a
    * service, request or category that isn't the client's or the firm's; then 409
    * NO_OPEN_SERVICE (also for an archived client), REQUEST_CLOSED or CATEGORY_ARCHIVED. The tax
-   * year defaults to the service's.
+   * year defaults to the service's. R09: a `taxReturnId` must be one of the client's own returns
+   * (404 otherwise, and for an AUTHORIZED login); the file takes its year.
    */
   async createUpload(caller: PortalCaller, body: UploadBody): Promise<UploadTicket> {
-    const { clientId, target } = await this.inFirm(caller.businessId, async (tx) => {
+    const { clientId, target, taxReturn } = await this.inFirm(caller.businessId, async (tx) => {
       const login = await portalLogin(tx, caller);
       if (!login.household && !body.requestId) throw forbidden();
       const client = login.clientId && (await lockClient(tx, caller.businessId, login.clientId));
@@ -293,8 +411,20 @@ export class MyDocumentsService {
         ...body,
         clientArchived: client.archived,
       });
+      const taxReturn = body.taxReturnId
+        ? await tx.taxReturn.findFirst({
+            where: {
+              businessId: caller.businessId,
+              clientId: login.clientId,
+              id: body.taxReturnId,
+              archivedAt: null,
+            },
+            select: { id: true, taxYear: true },
+          })
+        : null;
+      if (body.taxReturnId && (!login.household || !taxReturn)) throw notFound();
       await checkDocumentFileSize(tx, caller.businessId, body.sizeBytes);
-      return { clientId: login.clientId, target };
+      return { clientId: login.clientId, target, taxReturn };
     });
     return this.uploads.ticket({
       pool: 'CLIENT',
@@ -305,9 +435,13 @@ export class MyDocumentsService {
       engagementId: target.engagement.id,
       requestId: target.request?.id ?? null,
       categoryId: body.categoryId ?? null,
+      ...(body.portalTabId ? { portalTabId: body.portalTabId } : {}),
+      ...(taxReturn ? { taxReturnId: taxReturn.id } : {}),
       direction: 'CLIENT_TO_FIRM',
-      // TR-2: a file answering a request made from a tax return takes that return's year.
-      taxYear: target.request?.taxYear ?? body.taxYear ?? target.engagement.taxYear,
+      // TR-2: a file answering a request made from a tax return takes that return's year; R09: so
+      // does a file the client uploaded for one of their returns.
+      taxYear:
+        target.request?.taxYear ?? taxReturn?.taxYear ?? body.taxYear ?? target.engagement.taxYear,
       fileName: body.fileName,
       contentType: body.contentType,
       sizeBytes: body.sizeBytes,

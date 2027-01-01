@@ -145,12 +145,46 @@ describe('api.beginOnline(firmSlug)', () => {
       () => api.emailResumeLink({ email: '' }),
       () => api.createUpload('ANNUAL_TAX', { slot: 'governmentId', ...facts, fileName: 'W-2.png' }),
       () => api.submit('ANNUAL_TAX', { answers: {}, signature, leadId: id } as never),
-      () => api.submit('ANNUAL_TAX', { answers: {} } as never),
+      () => api.submit('ANNUAL_TAX', { answers: {}, signature: {} } as never),
       () => begin(fn, 'a b').forms(),
     ]) {
       await expect(call()).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
     }
     expect(calls).toEqual([]);
+  });
+
+  it('sends a submit without a signature (Appointments Review 4 R10: the server decides)', async () => {
+    const { fn, calls } = fakeFetch(200, { received: true, form: 'ANNUAL_TAX', submittedAt: at });
+    await expect(begin(fn).submit('ANNUAL_TAX', { answers: {} })).resolves.toEqual({
+      received: true,
+      form: 'ANNUAL_TAX',
+      submittedAt: at,
+    });
+    expect(calls).toEqual([
+      {
+        url: '/api/v1/portal/lvp/begin/annual-tax/draft/submit',
+        method: 'POST',
+        body: { answers: {} },
+      },
+    ]);
+  });
+
+  it('an unsigned submit carries the Terms and Privacy acceptance; with a signature it is refused (R10)', async () => {
+    const { fn, calls } = fakeFetch(200, { received: true, form: 'ANNUAL_TAX', submittedAt: at });
+    const acceptLegal = { termsVersion: 2, privacyVersion: 1 };
+    await begin(fn).submit('ANNUAL_TAX', { answers: {}, acceptLegal });
+    expect(calls.map((c) => c.body)).toEqual([{ answers: {}, acceptLegal }]);
+    for (const body of [
+      { answers: {}, signature, acceptLegal },
+      { answers: {}, acceptLegal: { termsVersion: 0, privacyVersion: 1 } },
+      { answers: {}, acceptLegal: { termsVersion: 1 } },
+    ]) {
+      await expect(begin(fn).submit('ANNUAL_TAX', body as never)).rejects.toMatchObject({
+        status: 400,
+        code: 'VALIDATION_FAILED',
+      });
+    }
+    expect(calls).toHaveLength(1);
   });
 
   it('refuses a draft with a full SSN or EIN, at the top level or in a group row', () => {

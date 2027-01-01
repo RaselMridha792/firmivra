@@ -236,6 +236,8 @@ describe('Approve', () => {
         fx.users.admin.id,
         { applicationId: ids.plain, fields: ['entityType', 'services', 'teamSize'] },
       ],
+      // Tax Planning Review 3 (R13): the new firm's own starter strategies.
+      ['tax_strategy.starter_set_added', firm?.id, fx.users.admin.id, { count: 2 }],
     ]);
     // The owner's activation link (step 3).
     expect(sent.map((m) => [m.template, m.to])).toEqual([
@@ -327,6 +329,7 @@ describe('Approve', () => {
       'firm_application.viewed',
       'business.created',
       'settings.copied_from_application',
+      'tax_strategy.starter_set_added',
     ]);
   });
 

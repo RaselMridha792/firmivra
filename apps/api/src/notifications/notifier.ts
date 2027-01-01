@@ -1,14 +1,20 @@
+import { LIVE_DOCUMENT } from '../storage/document-records.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  AnnouncementPlace,
   NOTIFICATION_EVENTS,
   type NotificationEvent,
   type NotificationTargetKind,
   notificationLink,
 } from '@firmivra/types';
+import { announcementSettingsIn } from '../client-portal/announcement-policy.js';
+import { mergeValues } from '../communications/merge-values.js';
+import { fill } from '../templates/merge-fields.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { minutesOf, timeOfDayFromDb, zonedInstant } from '../appointments/calendar.js';
-import { noticeWords } from '../appointments/notice-words.js';
+import { leadNotice, noticeWords, portalNoticeWords } from '../appointments/notice-words.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
@@ -18,7 +24,15 @@ import {
   type NotifyService,
   type NotifyTemplate,
 } from '../notify/notify.types.js';
+import { officialDueOnOf, officialDueSelect } from '../compliance/compliance-overview.js';
+import { OPEN_STATUSES as OPEN_DEADLINE } from '../compliance/compliance.shared.js';
 import { lockClient } from '../workspaces/common.js';
+import {
+  type PendingClientLink,
+  prepareClientLink,
+  storeClientLink,
+} from '../intake-link/client-link.js';
+import { issuePayLink } from '../payments/pay-link/pay-links.js';
 import { eventOfType, type Payload, type Side, storedType } from './notification-text.js';
 
 /**
@@ -48,6 +62,11 @@ export interface NotifyEventInput {
   /** The producer's stable key: a retried job never writes a second item for the same person. */
   eventKey?: string;
   /**
+   * Appointments Review 2 (B7): the time the notice is for (a reminder job's run): which
+   * configured reminder is due then, for its note on the client's bell item. Now by default.
+   */
+  at?: Date;
+  /**
    * The sender's choices for this occurrence (a document request's switches). Left out: the bell
    * item and the email copy, as always, and no text. `inApp: false` writes no bell item (the email
    * copy then goes once, outside the outbox); `email: false` sends no email copy; `sms: true` adds
@@ -63,6 +82,12 @@ export interface NotifyEventInput {
    * (q27). Up to 20 user ids.
    */
   toUserIds?: readonly string[];
+  /**
+   * Only for an event in CLIENT_NAMED_EVENTS (an announcement's notice, CP-3d), and required
+   * there: the client the occurrence is for, among the record's own recipients. The record's
+   * loader checks it (a client the announcement wasn't published to reaches nobody).
+   */
+  clientId?: string;
   /**
    * Members this occurrence skips on every channel (no bell item, no email copy), for any event:
    * those who muted the conversation a message is in (MSG-F22). It never adds anyone. Up to 50
@@ -94,17 +119,47 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   'automation.notice',
   // Tax Planning Review 2: a project deadline's owner and the coworkers it is shared with.
   'project-deadline.reminder',
+  // Reports Review 3 row 02: the recipient the Reports job just checked.
+  'report.scheduled',
   // Tasks T-D12: a task's assignees.
   'task.reminder',
+  // Q36: an acknowledgment reminder (assignee and assigner), an acknowledgment (the assigner) and
+  // a comment (assignees and mentioned staff).
+  'task.acknowledgement-reminder',
+  'task.acknowledged',
+  'task.comment',
+  // Client Portal Review 3 R15: the client's assigned member, or the Owners and Admins.
+  'client.portal-cancelled',
+  // P4-8: a tax plan's assigned staff, when the client asks or approves in the portal.
+  'tax-plan.client-request',
+  'tax-plan.client-approved',
+  // Review 3 (R11-R12): the reviewer a plan was sent to for internal review.
+  'tax-plan.review-requested',
+  // B10: a business plan's advisor and sender, when the client approves it in the portal.
+  'advisory-plan.client-approved',
+  // Compliance Review 3 (Send Reminder Now): the deadline's assigned member.
+  'compliance-deadline.reminder',
+]);
+
+/**
+ * Events about a record of many clients (a general announcement, CP-3d): the caller names the
+ * client of each occurrence (`clientId`), and the record's loader checks the record reached them.
+ */
+export const CLIENT_NAMED_EVENTS: ReadonlySet<NotificationEvent> = new Set<NotificationEvent>([
+  'announcement.published',
 ]);
 
 /**
  * Staff events with an email copy through the outbox (a member's own address, as NotifyService
- * finds it): the deadline reminder only. Every other email copy is the client's.
+ * finds it): the reminders and a new package order. Every other email copy is the client's.
  */
 export const STAFF_EMAIL_EVENTS: ReadonlySet<NotificationEvent> = new Set<NotificationEvent>([
   'project-deadline.reminder',
   'task.reminder',
+  // Services & Pricing Review 3: a real package order, to the Owners, Admins and assigned member.
+  'package-order.placed',
+  // Compliance Review 3 (Send Reminder Now): the assigned member's reminder.
+  'compliance-deadline.reminder',
 ]);
 
 /** A programming error in the call (unknown event, bad id, a side the event never reaches). */
@@ -114,6 +169,13 @@ export class NotificationInputError extends Error {
     this.name = 'NotificationInputError';
   }
 }
+
+/** Appointments Review 2 (B7, B9): the notices whose client bell item carries the firm's words. */
+const PORTAL_WORD_EVENTS: ReadonlySet<string> = new Set([
+  'appointment.booked',
+  'appointment.changed',
+  'appointment.reminder',
+]);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // eslint-disable-next-line no-control-regex -- control and format characters never reach a bell
@@ -128,6 +190,20 @@ export const short = (value: string | null | undefined): string | null => {
   return line ? Array.from(line).slice(0, 120).join('') : null;
 };
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
+
+/**
+ * CP-3d: an announcement live in the portal now: published (SENT), not expired (archived), and
+ * inside its window. The portal's own list (portal-announcements.ts) uses the same rule.
+ */
+export const liveAnnouncement = (now: Date) => ({
+  channel: 'ANNOUNCEMENT' as const,
+  status: 'SENT' as const,
+  archivedAt: null,
+  AND: [
+    { OR: [{ publishStartsAt: null }, { publishStartsAt: { lte: now } }] },
+    { OR: [{ publishEndsAt: null }, { publishEndsAt: { gt: now } }] },
+  ],
+});
 /** An error's class name for the log (never its message, which may quote values). */
 export const errorName = (error: unknown) => {
   const name = error instanceof Error ? error.name : '';
@@ -142,6 +218,8 @@ interface RecordInfo {
    * client's.
    */
   alsoClientIds?: string[];
+  /** A compliance deadline the firm keeps from the client: nobody on the client side is reached. */
+  clientMayNotSee?: true;
   /** Safe values for the text: names, titles, dates, numbers. */
   values: Payload;
   /** A note reminder's owner, or the `user` record itself: the only person it may reach. */
@@ -151,12 +229,74 @@ interface RecordInfo {
    * to "PRIMARY only", q27 (5)).
    */
   noteOwner?: true;
+  /**
+   * P4-1: a lead's own appointment (no client yet). Its staff side is the lead's, as a client's
+   * is the client's: the lead's assigned member and every Owner and Admin, with the lead's name.
+   */
+  lead?: { name: string; assignedUserId: string | null };
 }
 
-type Loader = (tx: TxClient, businessId: string, id: string) => Promise<RecordInfo | null>;
+type Loader = (
+  tx: TxClient,
+  businessId: string,
+  id: string,
+  /** CLIENT_NAMED_EVENTS only: the client the caller named. */
+  clientId?: string,
+) => Promise<RecordInfo | null>;
 
 /** Each kind of record: its client and its safe values. No file name, amount or text body. */
 const RECORDS: Record<NotificationTargetKind, Loader> = {
+  // FS-R31: a completed signature request is the firm's own record. The bell shows its title
+  // and, like every staff notice of a client's record, the client's name (the staff payload's
+  // `client`); the signed PDF and certificate stay in the client's cabinet.
+  esign_request: async (tx, businessId, id) => {
+    const r = await tx.esignRequest.findFirst({
+      where: { id, businessId },
+      select: { title: true, clientId: true },
+    });
+    return r ? { clientId: r.clientId ?? null, values: { title: r.title } } : null;
+  },
+  // CP-3d: a general announcement live in this client's portal (as the portal lists it: the
+  // firm's announcements on, published to them, inside its window, not expired, and not a
+  // dashboard one while the firm keeps those off the dashboard). Its title as the client sees it,
+  // merge fields filled for them; never its text.
+  announcement: async (tx, businessId, id, clientId) => {
+    if (!clientId) return null;
+    const settings = await announcementSettingsIn(tx, businessId);
+    if (!settings.enabled) return null;
+    const now = new Date();
+    const a = await tx.communication.findFirst({
+      where: {
+        businessId,
+        id,
+        ...liveAnnouncement(now),
+        recipients: { some: { clientId, status: { not: 'NOT_SENT' } } },
+      },
+      select: { subject: true, visibility: true },
+    });
+    if (!a) return null;
+    const place = AnnouncementPlace.safeParse(a.visibility).data ?? 'dashboard';
+    if (!settings.onDashboard && place === 'dashboard') return null;
+    const [client, firm, custom] = await Promise.all([
+      tx.client.findFirst({
+        where: { businessId, id: clientId },
+        select: { displayName: true, email: true, phone: true },
+      }),
+      tx.business.findUnique({ where: { id: businessId }, select: { name: true } }),
+      tx.customMergeField.findMany({
+        where: { businessId },
+        select: { label: true, fallback: true },
+      }),
+    ]);
+    const values = mergeValues(
+      client ? { name: client.displayName, email: client.email, phone: client.phone } : null,
+      firm?.name ?? '',
+      custom,
+    );
+    const title = short(a.subject ? fill(a.subject, values, 'text').text : null);
+    const payload: Payload = title ? { title } : {};
+    return { clientId, values: payload };
+  },
   document_request: async (tx, businessId, id) => {
     const r = await tx.documentRequest.findFirst({
       where: { businessId, id },
@@ -165,8 +305,9 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
     return r && { clientId: r.clientId, values: { title: short(r.title), dueOn: day(r.dueOn) } };
   },
   document: async (tx, businessId, id) => {
+    // CP-PT-03: never about a file the firm trashed, archived or replaced.
     const r = await tx.document.findFirst({
-      where: { businessId, id },
+      where: { businessId, id, ...LIVE_DOCUMENT },
       select: { clientId: true },
     });
     return r && { clientId: r.clientId, values: {} };
@@ -193,6 +334,14 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
       select: { clientId: true, title: true, status: true },
     });
     return r && { clientId: r.clientId, values: { title: short(r.title), status: r.status } };
+  },
+  // BK-CP3: a bookkeeping client whose terms the client answered; the text names the service.
+  bookkeeping_client: async (tx, businessId, id) => {
+    const r = await tx.bookkeepingProfile.findFirst({
+      where: { businessId, id },
+      select: { engagement: { select: { clientId: true, title: true } } },
+    });
+    return r && { clientId: r.engagement.clientId, values: { title: short(r.engagement.title) } };
   },
   tax_return: async (tx, businessId, id) => {
     const r = await tx.taxReturn.findFirst({
@@ -229,11 +378,20 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
         startsAt: true,
         type: { select: { name: true } },
         attendees: { select: { clientId: true } },
+        lead: { select: { firstName: true, lastName: true, assignedUserId: true } },
       },
     });
     if (!r) return null;
     return {
       clientId: r.clientId,
+      ...(!r.clientId && r.lead
+        ? {
+            lead: {
+              name: `${r.lead.firstName} ${r.lead.lastName}`.trim(),
+              assignedUserId: r.lead.assignedUserId,
+            },
+          }
+        : {}),
       alsoClientIds: r.attendees.map((a) => a.clientId),
       values: {
         title: short(r.type?.name) ?? 'Appointment',
@@ -245,9 +403,24 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
   invoice: async (tx, businessId, id) => {
     const r = await tx.invoice.findFirst({
       where: { businessId, id },
-      select: { clientId: true, number: true, dueOn: true },
+      select: {
+        clientId: true,
+        number: true,
+        dueOn: true,
+        // A package order's invoice: the package's name (the firm's own words) for its notice.
+        packageOrder: { select: { package: { select: { name: true } } } },
+      },
     });
-    return r && { clientId: r.clientId, values: { number: short(r.number), dueOn: day(r.dueOn) } };
+    return (
+      r && {
+        clientId: r.clientId,
+        values: {
+          number: short(r.number),
+          dueOn: day(r.dueOn),
+          ...(r.packageOrder ? { package: short(r.packageOrder.package.name) } : {}),
+        },
+      }
+    );
   },
   // A sign-up waiting: the firm's sign-ups page, no client record yet.
   client_account: async (tx, businessId, id) => {
@@ -256,6 +429,14 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
       select: { user: { select: { name: true } } },
     });
     return r && { clientId: null, values: { name: short(r.user.name) } };
+  },
+  // R15: a client record itself (a client turned off their own portal login).
+  client: async (tx, businessId, id) => {
+    const r = await tx.client.findFirst({
+      where: { businessId, id },
+      select: { id: true, displayName: true },
+    });
+    return r && { clientId: r.id, values: { name: short(r.displayName) } };
   },
   membership: async (tx, businessId, id) => {
     const r = await tx.membership.findFirst({
@@ -297,6 +478,23 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
     const s = await tx.taskSeries.findFirst({ where: { businessId, id }, select: { title: true } });
     return s && { clientId: null, values: { title: short(s.title) } };
   },
+  // Reports Review 3 row 02: a scheduled run that was made; its report's name and dates only.
+  report_run: async (tx, businessId, id) => {
+    const r = await tx.reportRun.findFirst({
+      where: { businessId, id, kind: 'SCHEDULED', status: 'SUCCEEDED' },
+      select: { rangeFrom: true, rangeTo: true, definitionSnapshot: true },
+    });
+    if (!r) return null;
+    const { title } = (r.definitionSnapshot ?? {}) as { title?: unknown };
+    return {
+      clientId: null,
+      values: {
+        title: short(typeof title === 'string' ? title : null),
+        from: day(r.rangeFrom),
+        to: day(r.rangeTo),
+      },
+    };
+  },
   // Tasks T-D12: a task still to do (OPEN, not archived). Who it reaches is the caller's choice
   // (its assignees), and the text names the task, never the client.
   task: async (tx, businessId, id) => {
@@ -324,6 +522,55 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
       },
     };
   },
+  // P4-8: a tax plan the client asked about or approved; the text names the plan (the firm's own
+  // words) and the client, never the request's text.
+  tax_plan: async (tx, businessId, id) => {
+    const p = await tx.taxPlan.findFirst({
+      where: { businessId, id },
+      select: { name: true, clientId: true },
+    });
+    return p && { clientId: p.clientId, values: { title: short(p.name) } };
+  },
+  // B10: a business plan the client approved in the portal; the text names the plan (the firm's
+  // own words) and the client.
+  advisory_plan: async (tx, businessId, id) => {
+    const p = await tx.advisoryPlan.findFirst({
+      where: { businessId, id },
+      select: { name: true, advisoryClient: { select: { clientId: true } } },
+    });
+    return p && { clientId: p.advisoryClient.clientId, values: { title: short(p.name) } };
+  },
+  // Integrations Review 3 (R07): a request Firmivra marked Available or Declined. It reaches only
+  // its requester (while an ACTIVE member) and names the tool and the status, never the Super
+  // Admin's internal note. Any other status has no notice.
+  integration_request: async (tx, businessId, id) => {
+    const r = await tx.integrationRequest.findFirst({
+      where: { businessId, id, status: { in: ['AVAILABLE', 'DECLINED'] } },
+      select: { providerName: true, status: true, requestedByUserId: true },
+    });
+    return (
+      r && {
+        clientId: null,
+        values: { title: short(r.providerName), status: r.status },
+        personUserId: r.requestedByUserId,
+      }
+    );
+  },
+  // Compliance Review 3 (Send Reminder Now): a deadline still open and not archived, its name and
+  // official due date (never its notes). The client is reached only while the firm shows it to them.
+  compliance_deadline: async (tx, businessId, id) => {
+    const d = await tx.complianceDeadline.findFirst({
+      where: { businessId, id, archivedAt: null, status: { in: [...OPEN_DEADLINE] } },
+      select: { ...officialDueSelect, clientId: true, name: true, clientVisible: true },
+    });
+    return (
+      d && {
+        clientId: d.clientId,
+        values: { title: short(d.name), dueOn: officialDueOnOf(d) },
+        ...(d.clientVisible ? {} : { clientMayNotSee: true as const }),
+      }
+    );
+  },
   // The person's own account: reaches only them, and only if they have a place in this firm.
   user: (_tx, _businessId, id) =>
     Promise.resolve({ clientId: null, values: {}, personUserId: id.toLowerCase() }),
@@ -345,6 +592,14 @@ interface Recipient {
  */
 const EMAIL_EVENTS = new Set<NotificationEvent>([
   'document.requested',
+  // Client Portal Review 3 R08: a shared file's email went nowhere. It goes to the client login's
+  // own email (no fallback to another address), without the file's name or content.
+  'document.shared',
+  // BK-CP2: a Bookkeeping report published (the sender passes `email: false` when its Report
+  // Delivery is the portal only).
+  'report.published',
+  // Payroll Review 3 Flow-N8: a payroll report published to the portal (a secure link only).
+  'payroll-report.published',
   'appointment.booked',
   'appointment.changed',
   'appointment.reminder',
@@ -355,13 +610,22 @@ const EMAIL_EVENTS = new Set<NotificationEvent>([
   'task.reminder',
   'invoice.sent',
   'payment.received',
+  // Q23 (IP-041): a bank payment that did not go through.
+  'payment.failed',
   // Invoices Review 2 (I-C02, I-N04): the reminders before the due date and the overdue notices.
   'invoice.reminder',
   'invoice.overdue',
+  // Services & Pricing Review 3: the firm's copy of a new package order.
+  'package-order.placed',
   // Intake Forms Review Two 19b: a form sent by Email (the sender passes `email: false` otherwise).
   'intake.sent',
   // Its first and final reminders, the same way.
   'intake.reminder',
+  // CP-3d: the firm's policy and the client's choice apply in NotifyService (ANNOUNCEMENTS).
+  'announcement.published',
+  // Compliance Review 3 (Send Reminder Now): the member's and, when chosen, the client's.
+  'compliance-deadline.reminder',
+  'compliance-deadline.client-reminder',
 ] satisfies (NotificationEvent & NotifyTemplate)[]);
 
 /** Whether a recipient gets the event's email copy: a client, or a member for a staff email event. */
@@ -371,6 +635,10 @@ const emailable = (event: NotificationEvent, r: Recipient) =>
 /** Events with a text copy, and its NotifyService template (client side only, on request). */
 const SMS_EVENTS: Partial<Record<NotificationEvent, NotifyTemplate>> = {
   'document.requested': 'document.requested-sms',
+  // A7: an appointment's configured Text reminder.
+  'appointment.reminder': 'appointment.reminder-sms',
+  // CP-3d: when the firm's text policy leaves it to the client and they agreed.
+  'announcement.published': 'announcement.published-sms',
 };
 
 /**
@@ -434,8 +702,10 @@ async function stillLive(
       (typeof payload.dueOn !== 'string' || day(i.dueOn) === payload.dueOn)
     );
   }
-  if (event === 'invoice.sent' || event === 'payment.received') {
+  if (event === 'invoice.sent' || event === 'payment.received' || event === 'payment.failed') {
     const i = await db.invoice.findFirst({ where: { businessId, id }, select: { status: true } });
+    // Q23: a failed bank payment is worth telling only while the invoice is still open.
+    if (event === 'payment.failed') return i?.status === 'OPEN';
     return !!i && (event === 'payment.received' || i.status !== 'CANCELED');
   }
   // A project deadline still to do, still due when the copy says, and not past by more than an
@@ -460,6 +730,33 @@ async function stillLive(
     return (
       !!t &&
       (typeof payload.dueOn !== 'string' || t.dueOn?.toISOString().slice(0, 10) === payload.dueOn)
+    );
+  }
+  // CP-3d: still live in the portal (published, inside its window, not expired) and the firm's
+  // announcements still on.
+  if (event === 'announcement.published') {
+    const [a, settings] = await Promise.all([
+      db.communication.findFirst({
+        where: { businessId, id, ...liveAnnouncement(new Date()) },
+        select: { id: true },
+      }),
+      db.clientPortalSettings.findUnique({
+        where: { businessId },
+        select: { announcementsEnabled: true },
+      }),
+    ]);
+    return a !== null && (settings?.announcementsEnabled ?? true);
+  }
+  // Compliance Review 3: still open and, for the client, still shown to them.
+  if (event === 'compliance-deadline.reminder' || event === 'compliance-deadline.client-reminder') {
+    const d = await db.complianceDeadline.findFirst({
+      where: { businessId, id, archivedAt: null, status: { in: [...OPEN_DEADLINE] } },
+      select: { ...officialDueSelect, clientVisible: true },
+    });
+    return (
+      !!d &&
+      (event === 'compliance-deadline.reminder' || d.clientVisible) &&
+      (typeof payload.dueOn !== 'string' || officialDueOnOf(d) === payload.dueOn)
     );
   }
   if (event === 'intake.sent' || event === 'intake.reminder') {
@@ -583,6 +880,10 @@ async function recipientsOf(
           })
         )?.displayName,
       );
+    } else if (record.lead) {
+      // P4-1: a lead's own appointment: the lead's member, as a client's (q27).
+      assigned = record.lead.assignedUserId;
+      clientName = short(record.lead.name);
     }
     // q27 (Rasel, Oct 8): news about a client goes to its assigned member AND every Owner and
     // Admin; a record without a client to the Owners and Admins; a personal one to that person.
@@ -594,7 +895,7 @@ async function recipientsOf(
           where: {
             ...active,
             userId: { in: [...chosen] },
-            ...(record.clientId
+            ...(record.clientId || record.lead
               ? { OR: [managers, ...(assigned ? [{ userId: assigned }] : [])] }
               : {}),
           },
@@ -621,6 +922,27 @@ async function recipientsOf(
   }
   return { recipients: out, clientName };
 }
+
+/** The data of a member's email about a new package order: never the client or an amount. */
+const packageOrderCopy = (
+  name: string,
+  packageName: string,
+  invoiceNumber: string,
+  link: string,
+) => ({
+  name,
+  packageName: packageName || 'a package',
+  invoiceNumber,
+  link,
+});
+
+/** The provider id of the attempt being made, handed from the send back to its outbox row. */
+const attemptSink = new AsyncLocalStorage<{
+  /** R01: the outbox row being sent, so its email carries the row's id as a provider tag. */
+  deliveryId?: string;
+  providerMessageId?: string;
+  skipped?: string;
+}>();
 
 /**
  * The helper other features call (R6 step 7): `notifier.notify({ businessId, event, recordId })`
@@ -671,6 +993,13 @@ export class Notifier {
       if (chosen.some((id) => typeof id !== 'string' || !UUID.test(id)))
         throw new NotificationInputError(`${event}: ids must be UUIDs`);
     }
+    const named = input.clientId;
+    if (CLIENT_NAMED_EVENTS.has(event)) {
+      if (typeof named !== 'string' || !UUID.test(named))
+        throw new NotificationInputError(`${event}: name the client (a UUID)`);
+    } else if (named !== undefined) {
+      throw new NotificationInputError(`${event}: the client is the record's, not the caller's`);
+    }
     const skipped = input.excludeUserIds;
     if (skipped !== undefined) {
       if (skipped.length > 50)
@@ -697,7 +1026,12 @@ export class Notifier {
     const reached: { direct: Copy[]; clients: Copy[] } = { direct: [], clients: [] };
     try {
       written = await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
-        const loaded = await RECORDS[def.kind](tx, businessId, recordId.toLowerCase());
+        const loaded = await RECORDS[def.kind](
+          tx,
+          businessId,
+          recordId.toLowerCase(),
+          named?.toLowerCase(),
+        );
         if (!loaded) return [];
         // A3: a waitlist offer is the appointment's own client's, never its attendees'.
         const record =
@@ -705,7 +1039,7 @@ export class Notifier {
         const { recipients, clientName } = await recipientsOf(
           tx,
           businessId,
-          sides,
+          record.clientMayNotSee ? sides.filter((s) => s !== 'client') : sides,
           record,
           chosen?.map((id) => id.toLowerCase()),
           STAFF_EMAIL_EVENTS.has(event),
@@ -739,6 +1073,11 @@ export class Notifier {
           reached.direct = to.map((r) => ({ id: null, recipient: r, values: record.values }));
           return [];
         }
+        // Appointments Review 2 (B7, B9): a client's bell item of an appointment notice carries
+        // the firm's words for the portal (the note, the instructions shown in the portal).
+        const portalWords = PORTAL_WORD_EVENTS.has(event)
+          ? await portalNoticeWords(tx, businessId, recordId.toLowerCase(), event, input.at)
+          : {};
         const rows = await tx.notification.createManyAndReturn({
           data: to.map((r) => ({
             businessId,
@@ -747,7 +1086,10 @@ export class Notifier {
             type: storedType(event),
             entityType: def.kind,
             entityId: recordId.toLowerCase(),
-            payload: r.side === 'staff' ? { ...record.values, client: clientName } : record.values,
+            payload:
+              r.side === 'staff'
+                ? { ...record.values, client: clientName }
+                : { ...record.values, ...portalWords },
             ...(input.eventKey ? { eventKey: input.eventKey } : {}),
           })),
           skipDuplicates: true,
@@ -806,11 +1148,30 @@ export class Notifier {
           values: item.values,
         });
       }
+      // P4-1: a lead's own appointment has no login to reach: its reminder goes to the lead's
+      // email, without the portal link and never as a text (`leadNotice`).
+      if (event === 'appointment.reminder' && sides.includes('client')) {
+        await this.sendLeadReminder(businessId, target.id);
+      }
     }
     if (text && reached.clients.length > 0) {
       await this.sendTexts(text, businessId, reached.clients, target);
     }
     return { written: written.length };
+  }
+
+  /** P4-1: the lead's reminder of its own appointment, when it has one to get; ids-only log. */
+  private async sendLeadReminder(businessId: string, appointmentId: string): Promise<void> {
+    try {
+      const message = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+        leadNotice(tx, businessId, appointmentId, 'appointment.reminder'),
+      );
+      if (message) await this.sender.send(message);
+    } catch (error) {
+      this.logger.warn(
+        `appointment.reminder for appointment ${appointmentId}: the lead's copy failed (${errorName(error)})`,
+      );
+    }
   }
 
   /**
@@ -839,6 +1200,14 @@ export class Notifier {
         select: { id: true, phone: true },
       });
       const link = await this.portalLink(businessId, target);
+      // A7: an appointment text carries its Text reminder's note and the instructions shown in
+      // texts (B9), read when it is sent.
+      const words =
+        template === 'appointment.reminder-sms'
+          ? await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+              noticeWords(tx, businessId, target.id, 'appointment.reminder', new Date(), 'SMS'),
+            )
+          : null;
       for (const c of clients) {
         const to = phones.find((p) => p.id === c.recipient.userId)?.phone;
         if (!to) continue;
@@ -850,7 +1219,19 @@ export class Notifier {
             to,
             businessId,
             recipient: { userId: c.recipient.userId },
-            data: { title: str('title'), dueOn: str('dueOn') || null, link },
+            data:
+              template === 'announcement.published-sms'
+                ? { title: str('title'), link }
+                : words
+                  ? {
+                      title: str('title'),
+                      startsAt: new Date(str('startsAt')),
+                      timeZone: str('timeZone'),
+                      link,
+                      message: words.message,
+                      instructions: words.instructions,
+                    }
+                  : { title: str('title'), dueOn: str('dueOn') || null, link },
           } as NotifyMessage);
         } catch (error) {
           this.logger.warn(
@@ -867,11 +1248,12 @@ export class Notifier {
 
   /** The record's page on the firm's portal, from config (never from the caller). */
   /** The firm app's page for a staff email copy (APP_BASE_URL, from config). */
-  private appLink(target: { kind: NotificationTargetKind; id: string }): string {
-    const page = notificationLink(
-      { kind: target.kind, id: target.id, clientId: null },
-      { site: 'firm' },
-    );
+  private appLink(
+    target: { kind: NotificationTargetKind; id: string },
+    /** The record's client, for a page that is the client's (an invoice's). */
+    clientId: string | null = null,
+  ): string {
+    const page = notificationLink({ kind: target.kind, id: target.id, clientId }, { site: 'firm' });
     if (!page) throw new Error('NoFirmPage');
     return `${this.env.APP_BASE_URL.replace(/\/+$/, '')}${page}`;
   }
@@ -981,7 +1363,10 @@ export class Notifier {
         data: { attempts: attempts + 1 },
       });
       if (claimed.count !== 1) return 'busy';
-      const error = await send();
+      const sink: { deliveryId?: string; providerMessageId?: string; skipped?: string } = {
+        deliveryId,
+      };
+      const error = await attemptSink.run(sink, send);
       const status = error === null ? 'SENT' : error === 'skip' ? 'SKIPPED' : 'FAILED';
       // Only while this claim is the latest: a later claim's outcome is never overwritten.
       await db.notificationDelivery.updateMany({
@@ -989,7 +1374,13 @@ export class Notifier {
         data: {
           status,
           sentAt: status === 'SENT' ? new Date() : null,
-          lastError: status === 'FAILED' ? error : null,
+          // The provider's own id for the accepted email (never the address or the text).
+          ...(status === 'SENT' && sink.providerMessageId
+            ? { providerMessageId: sink.providerMessageId }
+            : {}),
+          // R01: a skip keeps its code (PREFERENCE_OFF, LOG_ONLY), so the result can say why.
+          lastError:
+            status === 'FAILED' ? error : status === 'SKIPPED' ? (sink.skipped ?? null) : null,
         },
       });
       return status === 'SENT' ? 'sent' : status === 'SKIPPED' ? 'skipped' : 'failed';
@@ -1023,6 +1414,51 @@ export class Notifier {
   }
 
   /**
+   * Intake Forms Review 3, R2-19b/21: a client's form sent by email carries a no-login secure link
+   * to that one form, beside the portal link: a new token for this email (prepareClientLink), its
+   * hash kept on the form only once the email went (storeClientLink), replacing the older link.
+   * Only the login the link is for gets it; a scheduled reminder only renews a link that is on.
+   * The token is in the email only: never in the outbox or a log.
+   */
+  private async pendingLink(
+    template: NotifyTemplate,
+    businessId: string,
+    recipient: Recipient,
+    target: { kind: NotificationTargetKind; id: string },
+  ): Promise<PendingClientLink | null> {
+    if (template !== 'intake.sent' && template !== 'intake.reminder') return null;
+    if (recipient.side !== 'client' || target.kind !== 'intake') return null;
+    return prepareClientLink(
+      this.database,
+      businessId,
+      target.id,
+      recipient.userId,
+      this.env.PORTAL_BASE_URL,
+      template === 'intake.reminder',
+    );
+  }
+
+  /**
+   * Client Portal Review 3 R10: an invoice's email (sent, due soon, overdue) carries its own View
+   * or Pay link beside the portal's: that one invoice, no sign-in, 30 days (issuePayLink). In the
+   * email only: never in the outbox or a log.
+   */
+  private async payLink(
+    template: NotifyTemplate,
+    businessId: string,
+    recipient: Recipient,
+    target: { kind: NotificationTargetKind; id: string },
+  ): Promise<{ secureLink?: string; secureLinkExpiresAt?: Date }> {
+    const carries =
+      template === 'invoice.sent' ||
+      template === 'invoice.reminder' ||
+      template === 'invoice.overdue';
+    if (!carries || recipient.side !== 'client' || target.kind !== 'invoice') return {};
+    const made = await issuePayLink(this.database, businessId, target.id, this.env.PORTAL_BASE_URL);
+    return made ? { secureLink: made.link, secureLinkExpiresAt: made.expiresAt } : {};
+  }
+
+  /**
    * The email copy, to the client login's own address. Ids only in the log. Resolves null when
    * sent, or the error's name.
    */
@@ -1036,111 +1472,187 @@ export class Notifier {
     try {
       const link =
         recipient.side === 'staff'
-          ? this.appLink(target)
+          ? this.appLink(
+              target,
+              // A package order's notice opens the client's invoices on the firm's site.
+              template === 'package-order.placed'
+                ? await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+                    tx.invoice
+                      .findFirst({
+                        where: { businessId, id: target.id },
+                        select: { clientId: true },
+                      })
+                      .then((i) => i?.clientId ?? null),
+                  )
+                : null,
+            )
           : await this.portalLink(businessId, target);
       const v = target.values;
       const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');
+      const secure = await this.pendingLink(template, businessId, recipient, target);
+      const payLink = await this.payLink(template, businessId, recipient, target);
       const data =
-        template === 'task.reminder'
-          ? {
-              name: recipient.name,
-              title: str('title'),
-              dueOn: str('dueOn'),
-              ...(str('dueAt') ? { dueAt: new Date(str('dueAt')) } : {}),
-              timeZone: str('timeZone'),
-              link,
-            }
-          : template === 'project-deadline.reminder'
+        template === 'compliance-deadline.reminder' ||
+        template === 'compliance-deadline.client-reminder'
+          ? { name: recipient.name, title: str('title'), dueOn: str('dueOn'), link }
+          : template === 'task.reminder'
             ? {
                 name: recipient.name,
                 title: str('title'),
-                dueAt: new Date(str('dueAt')),
+                dueOn: str('dueOn'),
+                ...(str('dueAt') ? { dueAt: new Date(str('dueAt')) } : {}),
                 timeZone: str('timeZone'),
                 link,
               }
-            : template === 'appointment.waitlist-offer'
+            : template === 'project-deadline.reminder'
               ? {
                   name: recipient.name,
+                  title: str('title'),
+                  dueAt: new Date(str('dueAt')),
+                  timeZone: str('timeZone'),
                   link,
-                  // The open offer, read when the email is sent: its times only.
-                  ...(await this.database.withScope(
-                    { kind: 'business', businessId },
-                    async (tx) => {
-                      const e = await tx.appointmentWaitlistEntry.findFirst({
-                        where: { businessId, appointmentId: target.id, status: 'OFFERED' },
-                        select: {
-                          offeredStartsAt: true,
-                          offerExpiresAt: true,
-                          appointment: { select: { startsAt: true } },
-                        },
-                      });
-                      if (!e?.offeredStartsAt || !e.offerExpiresAt) throw new Error('offer ended');
-                      return {
-                        offeredStartsAt: e.offeredStartsAt,
-                        startsAt: e.appointment.startsAt,
-                        expiresAt: e.offerExpiresAt,
-                        timeZone: await firmTimeZone(tx, businessId),
-                      };
-                    },
-                  )),
                 }
-              : template === 'appointment.cancelled'
+              : template === 'appointment.waitlist-offer'
                 ? {
                     name: recipient.name,
-                    title: str('title'),
-                    startsAt: new Date(str('startsAt')),
-                    timeZone: str('timeZone'),
                     link,
-                    // Read when the email is sent, never kept in the outbox.
-                    reason: await this.database.withScope({ kind: 'business', businessId }, (tx) =>
-                      tx.appointment
-                        .findFirst({
-                          where: { businessId, id: target.id },
-                          select: { cancelReason: true },
-                        })
-                        .then((a) => a?.cancelReason ?? null),
-                    ),
+                    // The open offer, read when the email is sent: its times only.
+                    ...(await this.database.withScope(
+                      { kind: 'business', businessId },
+                      async (tx) => {
+                        const e = await tx.appointmentWaitlistEntry.findFirst({
+                          where: { businessId, appointmentId: target.id, status: 'OFFERED' },
+                          select: {
+                            offeredStartsAt: true,
+                            offerExpiresAt: true,
+                            appointment: { select: { startsAt: true } },
+                          },
+                        });
+                        if (!e?.offeredStartsAt || !e.offerExpiresAt)
+                          throw new Error('offer ended');
+                        return {
+                          offeredStartsAt: e.offeredStartsAt,
+                          startsAt: e.appointment.startsAt,
+                          expiresAt: e.offerExpiresAt,
+                          timeZone: await firmTimeZone(tx, businessId),
+                        };
+                      },
+                    )),
                   }
-                : template === 'document.requested'
-                  ? { name: recipient.name, title: str('title'), dueOn: str('dueOn') || null, link }
-                  : template === 'intake.sent' || template === 'intake.reminder'
+                : template === 'appointment.cancelled'
+                  ? {
+                      name: recipient.name,
+                      title: str('title'),
+                      startsAt: new Date(str('startsAt')),
+                      timeZone: str('timeZone'),
+                      link,
+                      // Read when the email is sent, never kept in the outbox.
+                      reason: await this.database.withScope(
+                        { kind: 'business', businessId },
+                        (tx) =>
+                          tx.appointment
+                            .findFirst({
+                              where: { businessId, id: target.id },
+                              select: { cancelReason: true },
+                            })
+                            .then((a) => a?.cancelReason ?? null),
+                      ),
+                    }
+                  : template === 'document.requested'
                     ? {
                         name: recipient.name,
+                        title: str('title'),
+                        dueOn: str('dueOn') || null,
                         link,
-                        ...(await this.database.withScope({ kind: 'business', businessId }, (tx) =>
-                          intakeWords(tx, businessId, target.id),
-                        )),
                       }
-                    : template === 'invoice.sent' || template === 'payment.received'
-                      ? { name: recipient.name, invoiceNumber: str('number'), link }
-                      : template === 'invoice.reminder' || template === 'invoice.overdue'
-                        ? {
-                            name: recipient.name,
-                            invoiceNumber: str('number'),
-                            dueOn: str('dueOn'),
-                            link,
-                          }
-                        : {
-                            name: recipient.name,
-                            title: str('title'),
-                            startsAt: new Date(str('startsAt')),
-                            timeZone: str('timeZone'),
-                            link,
-                            // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
-                            ...(await this.database.withScope(
-                              { kind: 'business', businessId },
-                              (tx) => noticeWords(tx, businessId, target.id, template),
-                            )),
-                            // A1: only the appointment's own client confirms it.
-                            ...(recipient.attendee ? { confirmAsk: false } : {}),
-                          };
-      await this.sender.send({
+                    : template === 'report.published'
+                      ? { name: recipient.name, title: str('title') || 'your service', link }
+                      : template === 'payroll-report.published' ||
+                          // R08: the file's name never goes in the email (the lead's Dec 13 review:
+                          // it fell into the appointment default and read an appointment).
+                          template === 'document.shared'
+                        ? { name: recipient.name, link }
+                        : template === 'announcement.published'
+                          ? { name: recipient.name, title: str('title'), link }
+                          : template === 'intake.sent' || template === 'intake.reminder'
+                            ? {
+                                name: recipient.name,
+                                link,
+                                ...(await this.database.withScope(
+                                  { kind: 'business', businessId },
+                                  (tx) => intakeWords(tx, businessId, target.id),
+                                )),
+                                // R2-19b/21: the client's no-login link, made for this email.
+                                ...(secure
+                                  ? {
+                                      secureLink: secure.link,
+                                      secureLinkExpiresAt: secure.expiresAt,
+                                    }
+                                  : {}),
+                              }
+                            : template === 'invoice.sent' ||
+                                template === 'payment.received' ||
+                                template === 'payment.failed'
+                              ? {
+                                  name: recipient.name,
+                                  invoiceNumber: str('number'),
+                                  link,
+                                  ...payLink,
+                                }
+                              : template === 'invoice.reminder' || template === 'invoice.overdue'
+                                ? {
+                                    name: recipient.name,
+                                    invoiceNumber: str('number'),
+                                    dueOn: str('dueOn'),
+                                    link,
+                                    ...payLink,
+                                  }
+                                : template === 'package-order.placed'
+                                  ? // A new package order, for a member: the package and the invoice's number only.
+                                    packageOrderCopy(
+                                      recipient.name,
+                                      str('package'),
+                                      str('number'),
+                                      link,
+                                    )
+                                  : {
+                                      name: recipient.name,
+                                      title: str('title'),
+                                      startsAt: new Date(str('startsAt')),
+                                      timeZone: str('timeZone'),
+                                      link,
+                                      // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
+                                      ...(await this.database.withScope(
+                                        { kind: 'business', businessId },
+                                        (tx) => noticeWords(tx, businessId, target.id, template),
+                                      )),
+                                      // A1: only the appointment's own client confirms it.
+                                      ...(recipient.attendee ? { confirmAsk: false } : {}),
+                                    };
+      const store = attemptSink.getStore();
+      const sent = await this.sender.send({
         template,
         to: recipient.email!,
         businessId,
         recipient: { userId: recipient.userId },
         data,
+        // R01: the outbox row this attempt is for (none for the actor's own copy).
+        ...(notificationId && store?.deliveryId ? { deliveryId: store.deliveryId } : {}),
       } as NotifyMessage);
+      // R01: nothing went out (turned off, or log only): SKIPPED with its code, never SENT, and
+      // a secure link made for this email is not kept, so the older one still opens the form.
+      if (sent?.skipped) {
+        if (store) store.skipped = sent.skipped;
+        return 'skip';
+      }
+      if (store && sent && sent.providerMessageId) store.providerMessageId = sent.providerMessageId;
+      // The email went: its link replaces the older one (a failed send left that one working).
+      if (secure) {
+        await storeClientLink(this.database, businessId, target.id, secure).catch(
+          (error: unknown) =>
+            this.logger.warn(`intake ${target.id}: secure link not kept (${errorName(error)})`),
+        );
+      }
       return null;
     } catch (error) {
       this.logger.warn(

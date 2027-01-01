@@ -1,13 +1,23 @@
 'use client';
 
 import { DUE_SOON_DAYS, type InvoiceListItem } from '@firmivra/types';
-import { Badge } from '@firmivra/ui';
+import { Badge, type BadgeTone } from '@firmivra/ui';
 import { Clock, type Icon, PaperPlaneTilt, Prohibit } from '@phosphor-icons/react';
+import { useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { zonedDayKey } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
+import { partlyPaidToo } from './partly-paid';
+
+export { dayText, firmMonth, invoiceDay } from './invoice-dates';
 
 /** Every query of the Invoices module starts here, as on the client record's Invoices tab. */
 export const INV_KEY = ['invoices'] as const;
+/**
+ * Invoices Review 3 R19: where the invoice list's address (tab, filters, search, page) and scroll are
+ * kept for an invoice's Back to Invoices & Payments (lib/list-return.ts).
+ */
+export const INVOICE_LIST_KEY = 'fv-invoices-list';
 
 /** At most this many pages of 100 are read for the KPIs, charts and the table. */
 const MAX_PAGES = 20;
@@ -22,7 +32,7 @@ export function useAllInvoices() {
     let cursor: string | undefined;
     let paymentsEnabled = false;
     // IP-F06: the firm's calendar date, which every date rule on these screens counts from.
-    let today = localToday();
+    let today = '';
     for (let page = 0; page < MAX_PAGES; page += 1) {
       // IP-F10: archived ones too: the cards count all the money; the table leaves them to its
       // Archived tab.
@@ -79,16 +89,14 @@ export const VIEW_ORDER: InvoiceView[] = [
   'CANCELED',
 ];
 /**
- * Invoices Review 2 I-N07: each pair she found alike reads apart, by colour or icon: Overdue
- * (red) and Canceled (grey, crossed out); Due Today (amber) and Partially Paid (purple);
- * Scheduled (clock) and Sent (paper plane). Draft and Not Sent may share, as she accepted.
+ * Invoices Review 2 I-N07: each pair she found alike reads apart by colour, and by icon too:
+ * Overdue (red) and Canceled (solid navy, crossed out); Due Today (amber) and Partially Paid
+ * (purple); Scheduled (teal, clock) and Sent (blue, paper plane). Draft (grey) and Canceled stay
+ * apart (I-C11). Draft and Not Sent may share, as she accepted.
  */
-const VIEW_TONE: Record<
-  InvoiceView,
-  'success' | 'info' | 'warning' | 'danger' | 'neutral' | 'purple'
-> = {
+const VIEW_TONE: Record<InvoiceView, BadgeTone> = {
   DRAFT: 'neutral',
-  SCHEDULED: 'info',
+  SCHEDULED: 'teal',
   OPEN: 'neutral',
   SENT: 'info',
   PARTIALLY_PAID: 'purple',
@@ -97,7 +105,7 @@ const VIEW_TONE: Record<
   DUE_TODAY: 'warning',
   OVERDUE: 'danger',
   PAID: 'success',
-  CANCELED: 'neutral',
+  CANCELED: 'navy',
 };
 const VIEW_ICON: Partial<Record<InvoiceView, Icon>> = {
   SCHEDULED: Clock,
@@ -163,11 +171,30 @@ export function ViewPill({ invoice }: { invoice: InvoiceListItem }) {
   const v = viewOf(invoice);
   // IP-F07: the Sent tag beside the due or payment tag (Paid stands alone).
   const sentToo = invoice.sentAt !== null && v !== 'SENT' && v !== 'PAID';
+  // Clients Review 3 R08: an overdue (or due today or tomorrow) invoice with a payment on it
+  // shows its payment progress too, not only the due state.
+  const paid = paidCents(invoice);
+  const partToo = partlyPaidToo(invoice);
   return (
     <span className="inline-flex flex-wrap items-center gap-1 whitespace-nowrap">
       <Badge tone={VIEW_TONE[v]} {...(VIEW_ICON[v] ? { icon: VIEW_ICON[v] } : {})}>
         {VIEW_LABEL[v]}
       </Badge>
+      {partToo ? (
+        <span
+          title={`Paid ${money(paid, invoice.currency)} of ${money(invoice.totalCents, invoice.currency)}`}
+        >
+          <Badge
+            tone={VIEW_TONE.PARTIALLY_PAID}
+            {...(VIEW_ICON.PARTIALLY_PAID ? { icon: VIEW_ICON.PARTIALLY_PAID } : {})}
+          >
+            {VIEW_LABEL.PARTIALLY_PAID}
+          </Badge>
+          <span className="sr-only">
+            : paid {money(paid, invoice.currency)} of {money(invoice.totalCents, invoice.currency)}
+          </span>
+        </span>
+      ) : null}
       {sentToo ? (
         <Badge tone="info" icon={PaperPlaneTilt}>
           Sent
@@ -186,25 +213,20 @@ export const moneyWhole = (cents: number) =>
     maximumFractionDigits: 0,
   }).format(cents / 100);
 
-/** "09/15/2026" from a calendar date or an instant. */
-export const dayText = (value: string | null | undefined) => {
-  if (!value) return '—';
-  const d = value.length === 10 ? new Date(`${value}T12:00:00`) : new Date(value);
-  return new Intl.DateTimeFormat('en-US', {
-    month: '2-digit',
-    day: '2-digit',
-    year: 'numeric',
-  }).format(d);
-};
-
-/** Today on this computer, YYYY-MM-DD. */
-export const localToday = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-};
-
-/** The day an invoice counts from: when it was issued, else when it was made. */
-export const invoiceDay = (i: InvoiceListItem) => (i.issuedAt ?? i.createdAt).slice(0, 10);
+/**
+ * Today on the firm's calendar, YYYY-MM-DD: the date rules and date defaults of these screens count
+ * from it, whatever the viewer's computer is set to (a member in Dhaka sees a New York firm's day).
+ * From the firm's time zone (the shared `availability` query the header clock reads); undefined
+ * until it is known, so a screen never shows the computer's day first. If the zone can't be read,
+ * the computer's day.
+ */
+export function useFirmToday(): string | undefined {
+  const availability = useApiQuery(['availability'], () => api.availability.get());
+  const [now] = useState(() => new Date().toISOString());
+  const zone = availability.data?.timezone;
+  if (zone) return zonedDayKey(now, zone);
+  return availability.isError ? zonedDayKey(now, undefined) : undefined;
+}
 
 /** "125.50" or "$1,250" typed in a money field, as cents; NaN when it is not an amount. */
 export const toCents = (input: string) => {

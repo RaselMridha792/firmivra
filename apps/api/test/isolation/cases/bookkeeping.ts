@@ -4,6 +4,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CaseModule, RecordDef } from '../world.js';
 
+/** A body id the suite replaces with the case's record (bodyIds). */
+const ISO_PLACEHOLDER = randomUUID();
+
 const BASE = '/api/v1/business/bookkeeping';
 
 /** Each period needs its own dates: a client has one period per start and end. */
@@ -288,8 +291,96 @@ export const records: CaseModule['records'] = {
       ).id;
     },
   },
+  /** Review 3 (Flow-N10): a second category of client X's, for a draft adjustment. */
+  bookkeepingDraftCategory: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      return (
+        await tx.bookkeepingCategory.create({
+          data: {
+            businessId,
+            engagementId: await get('workspace'),
+            name: 'Fake adjusted rent',
+            type: 'EXPENSE',
+          },
+        })
+      ).id;
+    },
+  },
+  /** Review 3 (Flow-N10): a draft adjustment on client X's report in progress. */
+  bookkeepingAdjustment: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const engagementId = await get('workspace');
+      return (
+        await tx.bookkeepingReportAdjustment.create({
+          data: {
+            businessId,
+            engagementId,
+            reportId: await get('bookkeepingReportStarted'),
+            debitCategoryId: await get('bookkeepingTxnCategory'),
+            creditCategoryId: await get('bookkeepingDraftCategory'),
+            amountCents: 1_000n,
+            reason: 'Fake reclass',
+            createdByUserId: owner.id,
+          },
+        })
+      ).id;
+    },
+  },
+  /** Review 3 (Flow-N1): one of client X's files attached to their report in progress. */
+  bookkeepingEvidence: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const tag = randomUUID();
+      const engagementId = await get('workspace');
+      const doc = await tx.document.create({
+        data: {
+          businessId,
+          clientId: await get('client'),
+          engagementId,
+          direction: 'CLIENT_TO_FIRM',
+          fileName: 'fake-evidence.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          sha256: createHash('sha256').update(tag).digest('hex'),
+          s3Key: `tenant/${businessId}/iso/${tag}/fake-evidence.pdf`,
+        },
+      });
+      return (
+        await tx.bookkeepingReportEvidence.create({
+          data: {
+            businessId,
+            engagementId,
+            reportId: await get('bookkeepingReportStarted'),
+            documentId: doc.id,
+            createdByUserId: owner.id,
+          },
+        })
+      ).id;
+    },
+  },
   bookkeepingReport: report('NOT_STARTED'),
   bookkeepingReportStarted: report('IN_PROGRESS'),
+  /** Review 3 (Flow-N11): client X's Custom report, not set up yet. */
+  bookkeepingCustomReport: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      reports += 1;
+      await get('bookkeepingClient');
+      return (
+        await tx.bookkeepingReport.create({
+          data: {
+            businessId,
+            engagementId: await get('workspace'),
+            reportType: 'CUSTOM',
+            customName: `Fake custom report ${reports}`,
+            periodLabel: `Fake report period ${reports}`,
+          },
+        })
+      ).id;
+    },
+  },
   bookkeepingReportReview: report('IN_REVIEW'),
   bookkeepingReportApproved: report('APPROVED'),
   /** A report published for client X on their Bookkeeping workspace, to deliver against. */
@@ -335,6 +426,9 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/clients/:id`]: { params: client },
   // BK-T01: the read side of the ledger.
   [`GET ${BASE}/clients/:id/transactions`]: { params: client },
+  // Review 3 (Flow-N11): the read-only records the Refund and Settlement reports are made of.
+  [`GET ${BASE}/clients/:id/refunds`]: { params: client },
+  [`GET ${BASE}/clients/:id/settlements`]: { params: client },
   [`GET ${BASE}/clients/:id/categories`]: { params: client },
   // BK-T01 engines on one of client X's lines (4,000 cents, a credit).
   [`PATCH ${BASE}/clients/:id/transactions/:txnId/category`]: {
@@ -388,6 +482,8 @@ export const cases: CaseModule['cases'] = {
   // Not paused: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/resume`]: { params: client, expect: 409 },
   [`POST ${BASE}/clients/:id/archive`]: { params: client },
+  // Not archived: found, then refused with a 409.
+  [`POST ${BASE}/clients/:id/restore`]: { params: client, expect: 409 },
   [`POST ${BASE}/clients/:id/assign`]: { params: client, bodyIds: { assignedUserId: 'adminUser' } },
   // Nothing connected: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/sync`]: { params: client, expect: 409 },
@@ -433,7 +529,10 @@ export const cases: CaseModule['cases'] = {
   },
   [`POST ${BASE}/periods/:id/start`]: { params: periodId, expect: 409 },
   [`POST ${BASE}/periods/:id/ready`]: { params: periodId },
-  [`POST ${BASE}/periods/:id/send-back`]: { params: { id: 'bookkeepingPeriodReady' } },
+  [`POST ${BASE}/periods/:id/send-back`]: {
+    params: { id: 'bookkeepingPeriodReady' },
+    body: { reason: 'Fake send-back reason' },
+  },
   [`POST ${BASE}/periods/:id/approve`]: { params: { id: 'bookkeepingPeriodReady' } },
   [`POST ${BASE}/periods/:id/close`]: { params: { id: 'bookkeepingPeriodApproved' } },
   [`POST ${BASE}/periods/:id/reopen`]: {
@@ -470,7 +569,16 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { transactionIds: 'bookkeepingReconLine' },
     body: { cleared: true },
   },
+  // Flow-N12: read the attached statement and propose its figures (nothing is saved). No file
+  // store in tests: a found reconciliation's statement can't be fetched, so the firm's own get 503.
+  [`POST ${BASE}/reconciliations/:id/statement/read`]: { params: recon, body: {}, expect: 503 },
   [`POST ${BASE}/reconciliations/:id/ready`]: { params: recon },
+  // Review 3 (Flow-N4): another firm's member is never the reviewer.
+  [`PUT ${BASE}/reconciliations/:id/review`]: {
+    params: recon,
+    body: { reviewRouting: 'ASSIGNED' },
+    bodyIds: { reviewerUserId: 'adminUser' },
+  },
   [`POST ${BASE}/reconciliations/:id/approve`]: {
     params: { id: 'bookkeepingReconciliationReady' },
   },
@@ -483,8 +591,13 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/clients/:id/reports`]: { params: client },
   [`POST ${BASE}/clients/:id/reports`]: {
     params: client,
-    bodyIds: { periodId: 'bookkeepingPeriod' },
-    body: { reportType: 'BALANCE_SHEET', periodLabel: 'Fake 2035 period' },
+    // Review 3 (Flow-N3): with the reviewer chosen at setup.
+    bodyIds: { periodId: 'bookkeepingPeriod', reviewerUserId: 'adminUser' },
+    body: {
+      reportType: 'BALANCE_SHEET',
+      periodLabel: 'Fake 2035 period',
+      reviewRouting: 'ASSIGNED',
+    },
   },
   [`GET ${BASE}/reports/:id`]: { params: reportId },
   // BK-RPT part 1: the figures, versions and a version's CSV (none generated yet: 404).
@@ -493,10 +606,56 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/reports/:id/generate`]: { params: reportId, body: {}, expect: 409 },
   [`GET ${BASE}/reports/:id/versions`]: { params: reportId },
   [`GET ${BASE}/reports/:id/versions/:version/csv`]: { params: reportId, expect: 404 },
+  [`GET ${BASE}/reports/:id/versions/:version/xlsx`]: { params: reportId, expect: 404 },
+  [`GET ${BASE}/reports/:id/versions/:version/pdf`]: { params: reportId, expect: 404 },
   [`PATCH ${BASE}/reports/:id`]: { params: reportId, body: { basis: 'CASH' } },
   [`POST ${BASE}/reports/:id/start`]: { params: reportId },
   [`POST ${BASE}/reports/:id/submit-review`]: { params: { id: 'bookkeepingReportStarted' } },
-  [`POST ${BASE}/reports/:id/send-back`]: { params: { id: 'bookkeepingReportReview' } },
+  // Review 3 (Flow-N1/N10): the report's draft. The fixture report has no period, so adding an
+  // adjustment is 409 NOT_ADJUSTABLE for the firm's own people (and 404 for anyone else).
+  [`GET ${BASE}/reports/:id/draft`]: { params: reportId },
+  [`POST ${BASE}/reports/:id/adjustments`]: {
+    params: { id: 'bookkeepingReportStarted' },
+    body: { amountCents: 1000, reason: 'Fake reclass' },
+    bodyIds: {
+      debitCategoryId: 'bookkeepingTxnCategory',
+      creditCategoryId: 'bookkeepingDraftCategory',
+      documentId: 'bookkeepingReceipt',
+    },
+    expect: 409,
+  },
+  // Review 3 (Flow-N11): a Custom report's definition, filtered to client X's account and category.
+  [`PUT ${BASE}/reports/:id/definition`]: {
+    params: { id: 'bookkeepingCustomReport' },
+    body: {
+      name: 'Fake custom title',
+      sections: ['INCOME', 'BY_ACCOUNT'],
+      filters: { accountIds: [ISO_PLACEHOLDER], categoryIds: [ISO_PLACEHOLDER] },
+    },
+    bodyIds: {
+      'filters.accountIds': 'bookkeepingAccount',
+      'filters.categoryIds': 'bookkeepingTxnCategory',
+    },
+  },
+  [`POST ${BASE}/reports/:id/adjustments/:adjustmentId/void`]: {
+    params: { id: 'bookkeepingReportStarted', adjustmentId: 'bookkeepingAdjustment' },
+  },
+  [`POST ${BASE}/reports/:id/evidence`]: {
+    params: { id: 'bookkeepingReportStarted' },
+    bodyIds: { documentId: 'bookkeepingReceipt' },
+  },
+  [`DELETE ${BASE}/reports/:id/evidence/:evidenceId`]: {
+    params: { id: 'bookkeepingReportStarted', evidenceId: 'bookkeepingEvidence' },
+  },
+  [`PUT ${BASE}/reports/:id/review`]: {
+    params: reportId,
+    body: { reviewRouting: 'ASSIGNED' },
+    bodyIds: { reviewerUserId: 'adminUser' },
+  },
+  [`POST ${BASE}/reports/:id/send-back`]: {
+    params: { id: 'bookkeepingReportReview' },
+    body: { note: 'Fake reason' },
+  },
   [`POST ${BASE}/reports/:id/approve`]: { params: { id: 'bookkeepingReportReview' } },
   [`POST ${BASE}/reports/:id/deliver`]: {
     params: { id: 'bookkeepingReportApproved' },

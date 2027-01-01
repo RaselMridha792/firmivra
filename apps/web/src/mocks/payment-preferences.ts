@@ -13,7 +13,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 
-/** Every option off, as the API answers a firm that never saved (IP-F13). */
+/** Every option off but Automatic Receipts (Client Portal Review 3 R10), as the API answers a firm that never saved (IP-F13). */
 const defaults = (): PaymentPreferences => ({
   invoiceDefaults: {
     invoicePrefix: 'INV-',
@@ -27,7 +27,7 @@ const defaults = (): PaymentPreferences => ({
     notifyOverdue: false,
     overdueReminderDays: 7,
     overdueReminderMax: 3,
-    autoReceipts: false,
+    autoReceipts: true,
     autoApplyPayments: false,
     retryAttempts: 0,
     retryIntervalDays: 3,
@@ -101,9 +101,12 @@ export function createPaymentPreferencesMock(
       const { updatedAt, ...sections } = UpdatePaymentPreferencesRequest.parse(body);
       fresh(updatedAt);
       const days = [...sections.invoiceDefaults.customTermDays].sort((a, b) => a - b);
+      // As the API (I-D01): a save never writes payment before the due date (withdrawn).
+      const { requirePaymentBeforeDue } = prefs.taxesAndFees;
       prefs = {
         ...sections,
         invoiceDefaults: { ...sections.invoiceDefaults, customTermDays: days },
+        taxesAndFees: { ...sections.taxesAndFees, requirePaymentBeforeDue },
         updatedAt: new Date().toISOString(),
       };
       return structuredClone(prefs);
@@ -111,7 +114,13 @@ export function createPaymentPreferencesMock(
     reset: async (body) => {
       await guard();
       fresh(ResetPaymentPreferencesRequest.parse(body).updatedAt);
-      prefs = { ...defaults(), updatedAt: new Date().toISOString() };
+      // As the API: what the screen does not show (the late fee too) stays as it was stored.
+      const { tippingEnabled } = defaults().taxesAndFees;
+      prefs = {
+        ...defaults(),
+        taxesAndFees: { ...prefs.taxesAndFees, tippingEnabled },
+        updatedAt: new Date().toISOString(),
+      };
       return structuredClone(prefs);
     },
     taxRates: async () => (await guard(), { items: structuredClone(taxes) }),

@@ -20,21 +20,15 @@ import type {
   CategorizationRule,
   DocumentChecklistItem,
   LogBookkeepingActivityRequest,
-  PortalDefaults,
   ReportScheduleItem,
   SaveBookkeepingSettingsRequest,
   UpdateBookkeepingClientRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { DATABASE } from '../database/database.module.js';
-import {
-  checkAssignee,
-  isUniqueViolation,
-  memberNames,
-  notAMember,
-  sentFields,
-} from '../workspaces/common.js';
+import { checkAssignee, isUniqueViolation, memberNames, sentFields } from '../workspaces/common.js';
 import {
   addActivity,
   type BookkeepingActor,
@@ -50,6 +44,7 @@ import {
   reportSelect,
   skipTake,
   toAccount,
+  statusChangeText,
   toActivity,
   toClientRef,
   toConnection,
@@ -73,6 +68,9 @@ import {
   totalsOf,
 } from './bookkeeping.shared.js';
 import { BookkeepingStatusService, readSettings } from './bookkeeping-status.service.js';
+import { effectivePortalDefaults } from './portal-defaults.js';
+import { providerNotReady, providerSetupOf } from './provider-setup.js';
+import { checkReviewerMember } from './review-routing.js';
 
 type ClientsQuery = z.output<typeof BookkeepingClientsQuery>;
 /** What the list's rows depend on: its tab and filters, not its order or page. */
@@ -146,7 +144,18 @@ export class BookkeepingClientsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly status: BookkeepingStatusService,
+    private readonly providers: ProviderRegistry,
   ) {}
+
+  /** Bookkeeping Review 3 (I01): each provider's setup in Firmivra, as Integrations shows it. */
+  private providerSetup(providers: Iterable<string>) {
+    return providerSetupOf(this.providers, providers);
+  }
+
+  /** The provider's name when it is in the catalog but not set up in Firmivra yet; else null. */
+  private notReady(key: string): string | null {
+    return providerNotReady(this.providers, key);
+  }
 
   // ---------- Settings ----------
 
@@ -400,7 +409,8 @@ export class BookkeepingClientsService {
     withTab: boolean,
   ): Prisma.BookkeepingProfileWhereInput {
     const and: Prisma.BookkeepingProfileWhereInput[] = [
-      { businessId, archivedAt: null },
+      // Review 3 (L02): `archived=true` lists only the archived clients, to restore one.
+      { businessId, archivedAt: q.archived === 'true' ? { not: null } : null },
       { engagement: reachEngagement(actor) },
     ];
     const today = toDay(todayOf(now));
@@ -498,9 +508,9 @@ export class BookkeepingClientsService {
           nextReportDueOn: { gte: today, lte: addDays(today, settings.upcomingReportDays) },
           pausedAt: null,
         };
-        // Review 2 (D01, D02): the chart counts the selected cohort under the same filters.
-        const cohort: Prisma.BookkeepingProfileWhereInput =
-          q.tab === 'ACTIVE' ? ACTIVE_COHORT : q.tab === 'UPCOMING' ? upcomingWhere : {};
+        // Review 3 (D01, D02): the chart counts exactly the clients the list shows: its tab (a
+        // status tab such as On Track too, not only Active and Upcoming), its Status filter and
+        // the other filters.
         const [rows, total, counts, upcoming, active, cohortCounts] = await Promise.all([
           tx.bookkeepingProfile.findMany({
             where,
@@ -516,11 +526,7 @@ export class BookkeepingClientsService {
             },
           }),
           tx.bookkeepingProfile.count({ where: { AND: [base, ACTIVE_COHORT] } }),
-          tx.bookkeepingProfile.groupBy({
-            by: ['status'],
-            where: { AND: [base, cohort] },
-            _count: { _all: true },
-          }),
+          tx.bookkeepingProfile.groupBy({ by: ['status'], where, _count: { _all: true } }),
         ]);
         const names = await memberNames(
           tx,
@@ -631,7 +637,8 @@ export class BookkeepingClientsService {
       });
       if (!client) throw errors.notFound();
       if (body.assignedUserId) await checkAssignee(tx, businessId, body.assignedUserId, client);
-      if (body.reviewerUserId) await this.checkReviewer(tx, businessId, body.reviewerUserId);
+      if (body.reviewerUserId)
+        await this.checkReviewer(tx, businessId, body.reviewerUserId, client.assignedUserId);
       let engagement = await tx.engagement.findFirst({
         where: {
           businessId,
@@ -730,13 +737,18 @@ export class BookkeepingClientsService {
     return this.get(businessId, actor, id, false);
   }
 
-  /** A reviewer is an active member of this firm (FOR SHARE keeps them so until the change commits). */
-  private async checkReviewer(tx: TxClient, businessId: string, userId: string) {
-    const [member] = await tx.$queryRaw<{ status: string }[]>`
-      SELECT status::text AS status FROM memberships
-      WHERE business_id = ${businessId}::uuid AND user_id = ${userId}::uuid
-      FOR SHARE`;
-    if (!member || member.status !== 'ACTIVE') throw notAMember();
+  /**
+   * A reviewer is an active member of this firm whose role may review and who can open this
+   * client's work (FOR SHARE keeps them so until the change commits): the same rule as Choose
+   * Reviewer (review-routing.ts).
+   */
+  private checkReviewer(
+    tx: TxClient,
+    businessId: string,
+    userId: string,
+    clientAssigneeUserId: string | null,
+  ) {
+    return checkReviewerMember(tx, businessId, userId, clientAssigneeUserId);
   }
 
   // ---------- Workspace ----------
@@ -874,12 +886,14 @@ export class BookkeepingClientsService {
       pausedAt: iso(p.pausedAt),
       pauseReason: p.pauseReason,
       archived: p.archivedAt !== null,
-      portalDefaults: p.portalDefaults as PortalDefaults,
+      // BK-CP4: as the portal applies them (a default never saved is shown).
+      portalDefaults: effectivePortalDefaults(p.portalDefaults),
       alerts: p.alerts as BookkeepingAlerts,
       reportSchedule: p.reportSchedule as ReportScheduleItem[] | null,
       documentChecklist: p.documentChecklist as DocumentChecklistItem[] | null,
       categorizationRules: p.categorizationRules as CategorizationRule[],
       connections: data.connections.map((c) => toConnection(c, settings.staleSyncHours, now)),
+      providerSetup: this.providerSetup(data.connections.map((c) => c.provider)),
       accounts: data.accounts.map(toAccount),
       currentPeriod: current,
       kpis: {
@@ -912,8 +926,14 @@ export class BookkeepingClientsService {
 
   // ---------- Service actions ----------
 
-  private lockFor(tx: TxClient, businessId: string, actor: BookkeepingActor, id: string) {
-    return lockProfile(tx, businessId, actor, id);
+  private lockFor(
+    tx: TxClient,
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    allowArchived = false,
+  ) {
+    return lockProfile(tx, businessId, actor, id, allowArchived);
   }
 
   async update(
@@ -957,7 +977,14 @@ export class BookkeepingClientsService {
         recompute = true;
       }
       if (body.reviewerUserId !== undefined) {
-        if (body.reviewerUserId) await this.checkReviewer(tx, businessId, body.reviewerUserId);
+        if (body.reviewerUserId) {
+          await this.checkReviewer(
+            tx,
+            businessId,
+            body.reviewerUserId,
+            await this.clientAssignee(tx, businessId, p.engagement.clientId),
+          );
+        }
         data.reviewerUserId = body.reviewerUserId;
       }
       if (body.portalDefaults !== undefined) {
@@ -1066,7 +1093,7 @@ export class BookkeepingClientsService {
           p.engagementId,
           actor.userId,
           'STATUS_CHANGE',
-          `Status changed from ${p.status} to ${body.status}`,
+          statusChangeText(p.status, body.status),
           { from: p.status, to: body.status, source: 'MANUAL' },
         );
       }
@@ -1169,6 +1196,34 @@ export class BookkeepingClientsService {
     return this.get(businessId, actor, id, false);
   }
 
+  async restore(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingClientWorkspace> {
+    await inFirm(this.database, businessId, async (tx) => {
+      const p = await this.lockFor(tx, businessId, actor, id, true);
+      // L02: a client that is not archived has nothing to restore: found, then refused.
+      if (!p.archivedAt) throw errors.clientState('This bookkeeping client is not archived.');
+      await tx.bookkeepingProfile.update({ where: { id }, data: { archivedAt: null } });
+      await addActivity(
+        tx,
+        businessId,
+        p.engagementId,
+        actor.userId,
+        'OTHER',
+        'Restored from archive.',
+      );
+      await this.audit.logIn(
+        tx,
+        'bookkeeping.client.restored',
+        { type: 'bookkeeping_client', id },
+        { clientId: p.engagement.clientId },
+      );
+    });
+    return this.get(businessId, actor, id, false);
+  }
+
   async assign(
     businessId: string,
     actor: BookkeepingActor,
@@ -1259,10 +1314,12 @@ export class BookkeepingClientsService {
   ): Promise<number> {
     const connections = await tx.bookkeepingConnection.findMany({
       where: { businessId, engagementId, status: 'CONNECTED' },
-      select: { id: true },
+      select: { id: true, provider: true },
     });
     let queued = 0;
     for (const c of connections) {
+      // Review 3 (I01): Sync All passes over a connection whose provider is not set up yet.
+      if (this.notReady(c.provider)) continue;
       const running = await tx.bookkeepingSyncRun.count({
         where: {
           businessId,
@@ -1303,10 +1360,17 @@ export class BookkeepingClientsService {
     const requestedAt = new Date();
     const queued = await inFirm(this.database, businessId, async (tx) => {
       const p = await this.lockFor(tx, businessId, actor, id);
-      const has = await tx.bookkeepingConnection.count({
+      const connected = await tx.bookkeepingConnection.findMany({
         where: { businessId, engagementId: p.engagementId, status: 'CONNECTED' },
+        select: { provider: true },
       });
-      if (has === 0) throw errors.notConnected();
+      if (connected.length === 0) throw errors.notConnected();
+      // Bookkeeping Review 3 (I01): an authorized client connection cannot sync while its
+      // provider is not set up in Firmivra (the API refuses, not only the button).
+      for (const c of connected) {
+        const name = this.notReady(c.provider);
+        if (name) throw errors.providerNotReady(name);
+      }
       const n = await this.queueSync(tx, businessId, actor, p.engagementId, requestedAt);
       await this.audit.logIn(
         tx,

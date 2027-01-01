@@ -109,6 +109,63 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** A package the firm shows online, with an add-on a client may choose: the checkout's. */
+  catalogCheckoutPackage: {
+    async create({ tx, businessId, get }) {
+      const row = await tx.servicePackage.create({
+        data: {
+          businessId,
+          name: `Fake package ${tag()}`,
+          shortDescription: 'A fake package',
+          status: 'ACTIVE',
+          packagePriceCents: 1_500,
+          visibleToClients: true,
+          displayOnPortal: true,
+          allowClientAddOns: true,
+          categoryId: await get('catalogCategory'),
+        },
+      });
+      await tx.servicePackageItem.create({
+        data: { businessId, packageId: row.id, serviceId: await get('catalogPackageService') },
+      });
+      return row.id;
+    },
+  },
+  catalogCheckoutAddOn: {
+    async create({ tx, businessId, get }) {
+      const row = await tx.servicePackageAddOn.create({
+        data: {
+          businessId,
+          packageId: await get('catalogCheckoutPackage'),
+          name: 'Fake checkout add-on',
+          priceCents: 100,
+        },
+      });
+      return row.id;
+    },
+  },
+  /** Client X's order of that package, waiting for its invoice to be paid. */
+  catalogPackageOrder: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      const clientId = await get('client');
+      const invoice = await tx.invoice.create({
+        data: { businessId, clientId, number: `PKG-${tag()}` },
+      });
+      const row = await tx.packageOrder.create({
+        data: {
+          businessId,
+          clientId,
+          packageId: await get('catalogCheckoutPackage'),
+          invoiceId: invoice.id,
+          subtotalCents: 1_500,
+          totalCents: 1_500,
+          idempotencyKey: randomUUID(),
+        },
+      });
+      return row.id;
+    },
+  },
   catalogPromotion: {
     async create({ tx, businessId }) {
       const row = await tx.promotion.create({
@@ -141,10 +198,12 @@ export const cases: CaseModule['cases'] = {
     body: {
       version: VERSION,
       shortDescription: 'Changed',
+      entityId: PLACEHOLDER,
       lineItems: [{ id: PLACEHOLDER, name: 'Line', quantity: 1, rateCents: 100 }],
       addOns: [{ id: PLACEHOLDER, name: 'Add-on', priceCents: 100, linkedServiceId: PLACEHOLDER }],
     },
     bodyIds: {
+      entityId: 'businessEntity',
       categoryId: 'catalogCategory',
       'lineItems.id': 'catalogLineItem',
       'addOns.id': 'catalogAddOn',
@@ -157,9 +216,14 @@ export const cases: CaseModule['cases'] = {
       name: `Fake new service ${tag()}`,
       shortDescription: 'A fake service',
       pricingType: 'CUSTOM_QUOTE',
+      entityId: PLACEHOLDER,
       addOns: [{ name: 'Add-on', priceCents: 100, linkedServiceId: PLACEHOLDER }],
     }),
-    bodyIds: { categoryId: 'catalogCategory', 'addOns.linkedServiceId': 'catalogService' },
+    bodyIds: {
+      entityId: 'businessEntity',
+      categoryId: 'catalogCategory',
+      'addOns.linkedServiceId': 'catalogService',
+    },
   },
 
   // ---------- Categories ----------
@@ -176,6 +240,9 @@ export const cases: CaseModule['cases'] = {
 
   // ---------- Packages ----------
   [`GET ${BASE}/packages/:id`]: { params: { id: 'catalogPackage' } },
+  [`GET ${BASE}/packages/:id/usage`]: { params: { id: 'catalogPackage' } },
+  // SP-1 (S12): the package's public link.
+  [`GET ${BASE}/packages/:id/public-link`]: { params: { id: 'catalogPackage' } },
   [`POST ${BASE}/packages/:id/activate`]: { params: { id: 'catalogPackage' } },
   [`POST ${BASE}/packages/:id/deactivate`]: { params: { id: 'catalogPackage' } },
   [`POST ${BASE}/packages/:id/duplicate`]: { params: { id: 'catalogPackage' } },
@@ -192,6 +259,8 @@ export const cases: CaseModule['cases'] = {
       categoryId: 'catalogCategory',
       'services.serviceId': 'catalogPackageService',
       'addOns.id': 'catalogPackageAddOn',
+      // S12: the Booking type, one of the firm's own appointment types (400 otherwise).
+      appointmentTypeId: 'appointmentType',
     },
   },
   [`POST ${BASE}/packages`]: {
@@ -201,7 +270,11 @@ export const cases: CaseModule['cases'] = {
       shortDescription: 'A fake package',
       services: [{ serviceId: PLACEHOLDER, included: true }],
     }),
-    bodyIds: { categoryId: 'catalogCategory', 'services.serviceId': 'catalogPackageService' },
+    bodyIds: {
+      categoryId: 'catalogCategory',
+      'services.serviceId': 'catalogPackageService',
+      appointmentTypeId: 'appointmentType',
+    },
   },
   [`POST ${BASE}/packages/pricing`]: {
     params: {},
@@ -213,6 +286,32 @@ export const cases: CaseModule['cases'] = {
     },
     bodyIds: { 'services.serviceId': 'catalogService' },
   },
+
+  // ---------- Package checkout (S&P Review 3) ----------
+  // The key is new on each request, so no request is answered with an earlier one's order.
+  'POST /api/v1/portal/:firmSlug/me/packages/:id/checkout/quote': {
+    params: { id: 'catalogCheckoutPackage' },
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn' },
+  },
+  'POST /api/v1/portal/:firmSlug/me/packages/:id/orders': {
+    params: { id: 'catalogCheckoutPackage' },
+    body: () => ({ idempotencyKey: randomUUID() }),
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn' },
+  },
+  'GET /api/v1/portal/:firmSlug/me/package-orders/:orderId': {
+    params: { orderId: 'catalogPackageOrder' },
+  },
+  [`POST ${BASE}/packages/:id/test-checkout/quote`]: {
+    params: { id: 'catalogCheckoutPackage' },
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn', clientId: 'client' },
+  },
+  [`POST ${BASE}/packages/:id/test-orders`]: {
+    params: { id: 'catalogCheckoutPackage' },
+    body: () => ({ idempotencyKey: randomUUID() }),
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn', clientId: 'client' },
+  },
+  [`GET ${BASE}/packages/:id/orders/summary`]: { params: { id: 'catalogPackage' } },
+  [`GET ${BASE}/packages/:id/orders`]: { params: { id: 'catalogPackage' } },
 
   // ---------- Promotions ----------
   [`PUT ${BASE}/promotions/:id`]: {
@@ -226,6 +325,12 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { targetIds: 'catalogCategory' },
   },
   [`POST ${BASE}/promotions/:id/end`]: { params: { id: 'catalogPromotion' } },
+  // R9/R13, Check a Code: another firm's service is not found (no code is needed for that).
+  [`POST ${BASE}/promotions/check`]: {
+    params: {},
+    body: { code: 'FAKE-NONE', itemType: 'SERVICE' },
+    bodyIds: { itemId: 'catalogService' },
+  },
   [`POST ${BASE}/promotions`]: {
     params: {},
     body: () => ({
@@ -236,4 +341,13 @@ export const cases: CaseModule['cases'] = {
     }),
     bodyIds: { targetIds: 'catalogCategory' },
   },
+};
+
+export const excluded: CaseModule['excluded'] = {
+  // Client Portal Review 3 R12. Firm Q's slug lists only firm Q's: test/e2e/public-packages.e2e.test.ts.
+  'GET /api/v1/portal/:firmSlug/packages':
+    "Public: the slug's firm's live packages for Request a New Service (name, price, included and not included services, add-ons; never internal notes); another firm's packages are never in it",
+  // SP-1. Firm Q's slug never reaches firm P's package: test/e2e/public-packages.e2e.test.ts.
+  'GET /api/v1/portal/:firmSlug/packages/:id':
+    "Public: what a visitor may see of one of the slug's firm's packages while it is live (name, price, included and not included services, add-ons; never internal notes); another firm's package is 404",
 };

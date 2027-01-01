@@ -19,6 +19,7 @@ import {
   ConfirmUploadRequest,
   ConvertLeadToClientRequest,
   type ConvertLeadToClientResult,
+  type LeadConversionReceipt,
   CreateLeadFileRequest,
   CreateLeadTaskRequest,
   type LeadDocument,
@@ -217,6 +218,16 @@ export class LeadPipelineTabsController {
     body: z.output<typeof BulkConvertLeadsRequest>,
   ): Promise<BulkConvertLeadsResult> {
     return this.converts.convertMany(tenant.businessId, pipelineActor(auth, tenant), body);
+  }
+
+  /** Red-N2: the conversion receipt (404 until the lead is converted). */
+  @Get(':id/conversion')
+  conversion(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<LeadConversionReceipt> {
+    return this.converts.conversion(tenant.businessId, pipelineActor(auth, tenant), id);
   }
 
   @Post(':id/convert-to-client')

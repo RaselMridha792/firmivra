@@ -2,6 +2,12 @@ import {
   createAdminSupportAccessClient,
   createAdminSupportClient,
   createAdminBillingClient,
+  createAdminCrmClient,
+  createAdminWebsiteClient,
+  createPublicPlansClient,
+  createPublicDemoRequestsClient,
+  createPublicInquiriesClient,
+  createAdminWebsiteInquiriesClient,
   createAdminSalesClient,
   createAdminSubscriptionsClient,
   createAdminTeamClient,
@@ -12,6 +18,7 @@ import {
   createAdminAuditClient,
   createAdminReportsClient,
   createAdminSettingsClient,
+  createSettingPoliciesClient,
   createAuditLogClient,
   createAvailabilityClient,
   createBrandingClient,
@@ -49,37 +56,52 @@ import {
   createPublicCalculatorsClient,
   createMyContentClient,
   createMyDocumentsClient,
+  createMyTasksClient,
+  createPackageCheckoutClient,
+  createPackageTestCheckoutClient,
+  createPublicPackagesClient,
   createMyIntakesClient,
   createIntakeLinkClient,
+  createPayLinkClient,
   createLeadRoutingClient,
   createLeadTransferClient,
   createMyIntakeAgreementsClient,
   createMyInvoicesClient,
   createMyMessagesClient,
   createMyNotesClient,
+  createMyPayrollConfirmationsClient,
+  createMyFiscalYearClient,
+  createMySchedulesClient,
   createMyAnnouncementsClient,
   createMyNotificationsClient,
   createMyProfileClient,
   createMyReportsClient,
   createMyServicesClient,
   createMySignaturesClient,
+  createMyAdvisoryClient,
+  createMyTaxPlansClient,
   createSigningClient,
   createMyTaxReturnsClient,
   createNotificationsClient,
   createStaffPhoneClient,
   createPaymentsSetupClient,
   createFirmBillingClient,
+  createPortalAnnouncementSettingsClient,
   createPortalContactClient,
   createPortalTabsClient,
   createPaymentPreferencesClient,
   createProfileChangesClient,
   createSupportMessagesClient,
+  createFirmivraRequestsClient,
   createPublicAgreementsClient,
+  createBinaryDownload,
+  createDownload,
   createRequest,
   createRolesClient,
   createSchedulingClient,
   createAppointmentResourcesClient,
   createServicesPricingClient,
+  createBusinessEntitiesClient,
   createSettingsClient,
   createSettingsOverviewClient,
   createLocationsClient,
@@ -91,6 +113,7 @@ import {
   createTasksClient,
   createBookkeepingClient,
   createBookkeepingTermsClient,
+  createMyBookkeepingTermsClient,
   createPayrollClient,
   createTaskWorkClient,
   createComplianceClient,
@@ -134,22 +157,31 @@ import { createAdminCommunicationsMock } from '../mocks/admin-communications-api
 import { createAdminBroadcastsMock } from '../mocks/admin-broadcasts-api';
 import { beginOnlineMock } from '../mocks/begin-online';
 import { createAdminSupportAccessMock, createSupportAccessMock } from '../mocks/support-access';
+import { createAdminCrmMock } from '../mocks/admin-crm';
 import { createCalculatorsMock, myCalculatorsMock } from '../mocks/calculators';
 import { createClientSignUpsMock } from '../mocks/client-auth';
 import { createClientsMock } from '../mocks/clients';
 import { createTagsMock } from '../mocks/tags';
 import { createContentMock, myContentMock } from '../mocks/content';
 import { createDocumentLibraryMock } from '../mocks/document-library';
-import { createDocumentsMock, myDocumentsMock } from '../mocks/documents';
+import {
+  addMockGeneratedDocument,
+  createDocumentsMock,
+  myDocumentsMock,
+  shareMockGeneratedDocument,
+} from '../mocks/documents';
 import {
   createEsignMock,
   createSigningMock,
   MOCK_ESIGN_ROLE,
   mySignaturesMock,
 } from '../mocks/esign';
+import { myTaxPlansMock } from '../mocks/my-tax-plans';
+import { myAdvisoryMock } from '../mocks/my-advisory';
 import { createFirmApplicationsMock } from '../mocks/firm-applications';
 import { myIntakesMock } from '../mocks/intake';
 import { intakeLinkMock } from '../mocks/intake-link';
+import { payLinkMock } from '../mocks/pay-link';
 import { createLeadSequencesMock } from '../mocks/lead-sequences';
 import { leadRoutingMock } from '../mocks/lead-routing';
 import { createLeadTransferMock } from '../mocks/lead-transfer';
@@ -158,6 +190,8 @@ import { createLeadsMock } from '../mocks/leads';
 import { createLeadPipelineMock } from '../mocks/leads-pipeline';
 import { createIntakeFormsMock, createIntakesMock } from '../mocks/intake-forms';
 import { createServicesPricingMock } from '../mocks/services-pricing';
+import { createPackageTestCheckoutMock } from '../mocks/package-test-checkout';
+import { createBusinessEntitiesMock } from '../mocks/business-entities';
 import { createDashboardMock } from '../mocks/dashboard';
 import { createEngagementsMock, myServicesMock } from '../mocks/engagements';
 import { createMeMock } from '../mocks/me';
@@ -169,6 +203,9 @@ import {
   myNotesMock,
 } from '../mocks/messages';
 import { createNotificationsMock, myNotificationsMock } from '../mocks/notifications';
+import { myPayrollConfirmationsMock } from '../mocks/payroll-confirmations';
+import { myFiscalYearMock } from '../mocks/my-fiscal-year';
+import { mySchedulesMock } from '../mocks/my-schedules';
 import { createStaffPhoneMock } from '../mocks/staff-phone';
 import { createStaffProfileMock } from '../mocks/staff-profile';
 import { createPaymentsSetupMock, MOCK_PAYMENTS_STAGE } from '../mocks/payments-setup';
@@ -176,7 +213,9 @@ import { createFirmBillingMock } from '../mocks/firm-billing';
 import { createPaymentPreferencesMock } from '../mocks/payment-preferences';
 import { createProfileChangesMock } from '../mocks/profile-changes';
 import { createSupportMessagesMock } from '../mocks/support-messages';
+import { createFirmivraRequestsMock } from '../mocks/firmivra-requests';
 import { myAnnouncementsMock } from '../mocks/my-announcements';
+import { createPortalAnnouncementSettingsMock } from '../mocks/portal-announcement-settings';
 import { createPortalContactMock } from '../mocks/portal-contact';
 import { createPortalTabsMock } from '../mocks/portal-tabs';
 import { createSettingsMock } from '../mocks/settings';
@@ -207,18 +246,32 @@ import { createMyTaxReturnsMock, createTaxReturnsMock } from '../mocks/tax-retur
 import { createTaxStatusesMock } from '../mocks/tax-statuses';
 import { sharedTeamMock } from '../mocks/team';
 import { createBookkeepingTermsMock } from '../mocks/bookkeeping-terms';
+import { myBookkeepingTermsMock } from '../mocks/my-bookkeeping-terms';
 import { createPortalInvitationsMock, portalInvitationMock } from '../mocks/portal-invitations';
 import { createClientPortalMock } from '../mocks/client-portal';
+import { createAdminWebsiteMock } from '../mocks/admin-website';
+import { createPublicPlansMock } from '../mocks/public-plans';
+import { createPublicDemoRequestsMock } from '../mocks/public-demo-requests';
+import {
+  createAdminWebsiteInquiriesMock,
+  createPublicInquiriesMock,
+} from '../mocks/website-inquiries';
 import { createWorkspacesMock, myReportsMock } from '../mocks/workspaces';
 import { MOCK_ROLE, failable, mocked, mockedEmpty } from './mock';
+import { announcingFetch, announcingTasksMock } from './data-changes';
 import { sessionFetch } from './session';
 
 /**
  * Same origin (/api/v1 on the current host). sessionFetch refreshes the session once on a 401
- * and opens the sign-in page if that fails (lib/session.ts).
+ * and opens the sign-in page if that fails (lib/session.ts). Each successful write names its area
+ * to the browser's other tabs (lib/data-changes.ts, Dashboard Review 3 R03).
  */
-const options = { baseUrl: '/api/v1', fetch: sessionFetch };
+const options = { baseUrl: '/api/v1', fetch: announcingFetch(sessionFetch) };
 const request = createRequest(options);
+/** Exports (CSV) through the same session refresh, so an expired access cookie never shows raw JSON. */
+const download = createDownload(options);
+/** Files read as bytes (a plan's PDF), through the same session refresh. */
+const binary = createBinaryDownload(options);
 /** False in production builds, where the compiler then drops every mock from the bundle. */
 const dev = process.env.NODE_ENV !== 'production';
 
@@ -236,12 +289,30 @@ const leadPipelineMock =
   dev && mocked('leadPipeline')
     ? createLeadPipelineMock({ role: MOCK_ROLE, empty: mockedEmpty('leadPipeline') })
     : null;
-const documentsMock = dev && mocked('documents') ? createDocumentsMock({ role: MOCK_ROLE }) : null;
+// Failable, so a spec can slow `documents.list` (Tax Planning C14's loading state).
+const documentsMock =
+  dev && mocked('documents')
+    ? failable('documents', createDocumentsMock({ role: MOCK_ROLE }))
+    : null;
 /** One locations mock, shared with the Settings Overview mock (its Location Management rows). */
 const locationsMock =
   dev && mocked('locations')
     ? createLocationsMock({ role: MOCK_ROLE, empty: mockedEmpty('locations') })
     : null;
+
+/** One clients client and one catalog, shared with the package Test Checkout mock. */
+const clientsClient =
+  dev && mocked('clients')
+    ? failable('clients', createClientsMock({ role: MOCK_ROLE }))
+    : createClientsClient(request);
+const servicesPricingClient =
+  dev && mocked('servicesPricing')
+    ? // F08-S: the catalog can be made to fail (`fv-mock-fail`).
+      failable(
+        'servicesPricing',
+        createServicesPricingMock({ role: MOCK_ROLE, empty: mockedEmpty('servicesPricing') }),
+      )
+    : createServicesPricingClient(request);
 
 export const api = {
   ...createApiClient(options),
@@ -293,7 +364,7 @@ export const api = {
   users:
     dev && mocked('users')
       ? createUsersMock({ role: MOCK_ROLE, empty: mockedEmpty('users') })
-      : createUsersClient(request, options.baseUrl),
+      : createUsersClient(request, download),
   /** Settings, the setup wizard, and the firm's Terms and Privacy (docs/api/settings.yaml). */
   settings:
     dev && mocked('settings')
@@ -305,6 +376,11 @@ export const api = {
       ? createPortalTabsMock({ role: MOCK_ROLE })
       : createPortalTabsClient(request),
   /** Client Portal > Contact Information (PRT-3), and the portal's contact card (`mine`). */
+  /** Settings > Client Portal > Announcements (CP-3c, CP-3d, CP-3i): Owner and Admin. */
+  portalAnnouncementSettings:
+    dev && mocked('portalAnnouncementSettings')
+      ? createPortalAnnouncementSettingsMock({ role: MOCK_ROLE })
+      : createPortalAnnouncementSettingsClient(request),
   portalContact:
     dev && mocked('portalContact')
       ? createPortalContactMock({ role: MOCK_ROLE })
@@ -315,10 +391,15 @@ export const api = {
     dev && mocked('supportMessages')
       ? createSupportMessagesMock()
       : createSupportMessagesClient(request),
+  /** Settings > Requests from Firmivra (SA-FRM-F06): Firmivra's requests to the Owner. */
+  firmivraRequests:
+    dev && mocked('firmivraRequests')
+      ? createFirmivraRequestsMock({ role: MOCK_ROLE, empty: mockedEmpty('firmivraRequests') })
+      : createFirmivraRequestsClient(request),
   /** Settings > Payments' Invoice Defaults, Reminders & Automations, Taxes & Fees (IP-F13). */
   paymentPreferences:
     dev && mocked('paymentPreferences')
-      ? createPaymentPreferencesMock({ role: MOCK_ROLE })
+      ? failable('paymentPreferences', createPaymentPreferencesMock({ role: MOCK_ROLE }))
       : createPaymentPreferencesClient(request),
   profileChanges:
     dev && mocked('profileChanges')
@@ -336,10 +417,7 @@ export const api = {
       : createClientSignUpsClient(request),
   /** Client records (R10): firm side. */
   // R34: wired to its existing mock (mocks/clients.ts), which no module had registered yet.
-  clients:
-    dev && mocked('clients')
-      ? failable('clients', createClientsMock({ role: MOCK_ROLE }))
-      : createClientsClient(request),
+  clients: clientsClient,
   /** A client's portal access and the firm's invitation (Business Advisory B3). */
   portalInvitations:
     dev && mocked('portalInvitations')
@@ -357,7 +435,7 @@ export const api = {
   /** Tax returns per client and year (R10): firm side. */
   taxReturns:
     dev && mocked('taxReturns')
-      ? createTaxReturnsMock({ role: MOCK_ROLE })
+      ? failable('taxReturns', createTaxReturnsMock({ role: MOCK_ROLE }))
       : createTaxReturnsClient(request),
   /** Tax Returns workspace (R55 contract): overview, a return's workspace, review and e-file. */
   taxReturnWorkspace:
@@ -392,10 +470,12 @@ export const api = {
   /** A client's intakes (R11's GET /business/clients/{id}/intakes): the return's Intake Form card. */
   intakes: dev && mocked('intakes') ? createIntakesMock() : createIntakesClient(request),
   /** Services & Pricing (R43 contract): services, categories, packages, promotions. */
-  servicesPricing:
-    dev && mocked('servicesPricing')
-      ? createServicesPricingMock({ role: MOCK_ROLE, empty: mockedEmpty('servicesPricing') })
-      : createServicesPricingClient(request),
+  servicesPricing: servicesPricingClient,
+  /** Legal entities for catalog services and invoice identity; payment accounts stay firm-wide. */
+  businessEntities:
+    dev && mocked('businessEntities')
+      ? createBusinessEntitiesMock()
+      : createBusinessEntitiesClient(request),
   /** The firm dashboard's numbers (R30). */
   dashboard:
     dev && mocked('dashboard')
@@ -415,7 +495,7 @@ export const api = {
   /** Appointments (R12): types, working hours and blocked time, and the firm's calendar. */
   appointmentTypes:
     dev && mocked('appointmentTypes')
-      ? createAppointmentTypesMock({ role: MOCK_ROLE })
+      ? failable('appointmentTypes', createAppointmentTypesMock({ role: MOCK_ROLE }))
       : createAppointmentTypesClient(request),
   availability:
     dev && mocked('availability')
@@ -428,7 +508,11 @@ export const api = {
   /** Appointments workspace (R42 contract): KPIs, agenda views, the full scheduling form, availability panel. */
   scheduling:
     dev && mocked('scheduling')
-      ? createSchedulingMock({ role: MOCK_ROLE, empty: mockedEmpty('scheduling') })
+      ? // Dashboard Review Two V6: Send Reminder can be made to fail (`fv-mock-fail`).
+        failable(
+          'scheduling',
+          createSchedulingMock({ role: MOCK_ROLE, empty: mockedEmpty('scheduling') }),
+        )
       : createSchedulingClient(request),
   /** Appointments A3 (R55): the firm's waitlist requests, and its switch and mode. */
   appointmentWaitlist:
@@ -443,7 +527,7 @@ export const api = {
   /** Appointments (R12): the signed-in client's own, per firm (portal). */
   myAppointments: (firmSlug: string) =>
     dev && mocked('myAppointments')
-      ? myAppointmentsMock(firmSlug)
+      ? failable('myAppointments', myAppointmentsMock(firmSlug))
       : createMyAppointmentsClient(request, firmSlug),
   /** Appointments A3 (R55): the signed-in client's waitlist for earlier times. */
   myWaitlist: (firmSlug: string) =>
@@ -491,23 +575,48 @@ export const api = {
     dev && mocked('myDocuments')
       ? myDocumentsMock(firmSlug)
       : createMyDocumentsClient(request, firmSlug),
+  /** Client Portal Review One SP-1: a package's public page, read without signing in. */
+  publicPackages: (firmSlug: string) => createPublicPackagesClient(request, firmSlug),
+  /** Services & Pricing Review 3 (R3/R10, R13): the signed-in client's checkout of a package. */
+  packageCheckout: (firmSlug: string) => createPackageCheckoutClient(request, firmSlug),
+  /** Services & Pricing Review 3 R9: the firm's test checkout of a package (no charge, no notice). */
+  packageTestCheckout:
+    dev && mocked('servicesPricing')
+      ? createPackageTestCheckoutMock(
+          servicesPricingClient,
+          async (id) => (await clientsClient.get(id)).displayName,
+        )
+      : createPackageTestCheckoutClient(request),
+  /** Client Portal Review One T16: the tasks the firm shows this client (portal Requests area). */
+  myTasks: (firmSlug: string) => createMyTasksClient(request, firmSlug),
   /** Tasks (R12): the firm's to-dos for its clients (client record Tasks tab, workspaces). */
-  tasks: dev && mocked('tasks') ? createTasksMock({ role: MOCK_ROLE }) : createTasksClient(request),
+  // Dashboard Review Two V6: completing a task can be made to fail (`fv-mock-fail`).
+  tasks:
+    dev && mocked('tasks')
+      ? failable('tasks', announcingTasksMock(createTasksMock({ role: MOCK_ROLE })))
+      : createTasksClient(request),
   /**
    * Payroll (R39): payroll clients, workers, runs, filings and reports. Mock:
    * NEXT_PUBLIC_API_MOCK=payroll (mocks/payroll.ts, R56).
    */
   payroll:
     dev && mocked('payroll')
-      ? createPayrollMock({
-          role: MOCK_ROLE,
-          empty: mockedEmpty('payroll'),
-          // Review 2 (B01): a report names the file uploaded through the documents mock.
-          ...(documentsMock
-            ? { documentName: async (id: string) => (await documentsMock.get(id)).fileName }
-            : {}),
-        })
-      : createPayrollClient(request),
+      ? failable(
+          'payroll',
+          createPayrollMock({
+            role: MOCK_ROLE,
+            empty: mockedEmpty('payroll'),
+            // Review 2 (B01): a report names the file uploaded through the documents mock.
+            ...(documentsMock
+              ? {
+                  documentName: async (id: string) => (await documentsMock.get(id)).fileName,
+                  // Flow-N8: a generated report's file, filed and shared in the documents mock.
+                  files: { add: addMockGeneratedDocument, share: shareMockGeneratedDocument },
+                }
+              : {}),
+          }),
+        )
+      : createPayrollClient(request, download),
   /**
    * Compliance & Deadlines (R57): deadlines, calendars, recurrences, rules, logs, settings. Mock:
    * NEXT_PUBLIC_API_MOCK=compliance (mocks/compliance.ts, R56).
@@ -529,7 +638,12 @@ export const api = {
    */
   taskWork:
     dev && mocked('taskWork')
-      ? createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') })
+      ? failable(
+          'taskWork',
+          announcingTasksMock(
+            createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') }),
+          ),
+        )
       : createTaskWorkClient(request),
   /**
    * Templates (R55): the library, categories, merge fields, branding, import and the starter
@@ -549,6 +663,11 @@ export const api = {
     dev && mocked('bookkeepingTerms')
       ? createBookkeepingTermsMock()
       : createBookkeepingTermsClient(request),
+  /** Client Portal BK-CP3: the signed-in client's bookkeeping terms under My Services (portal). */
+  myBookkeepingTerms: (firmSlug: string) =>
+    dev && mocked('myBookkeepingTerms')
+      ? myBookkeepingTermsMock(firmSlug)
+      : createMyBookkeepingTermsClient(request, firmSlug),
   /**
    * Automations (R55): overview, rules and their versions, rule templates, logs and settings.
    * Mock: NEXT_PUBLIC_API_MOCK=automations (mocks/automations.ts, R56).
@@ -585,7 +704,7 @@ export const api = {
   taxPlanning:
     dev && mocked('taxPlanning')
       ? createTaxPlanningMock({ role: MOCK_ROLE, empty: mockedEmpty('taxPlanning') })
-      : createTaxPlanningClient(request),
+      : createTaxPlanningClient(request, binary),
   /** Tax Planning Review 2: the member's own Project Deadlines and the ones shared with them. */
   projectDeadlines:
     dev && mocked('projectDeadlines')
@@ -611,7 +730,7 @@ export const api = {
   /** Intake agreements (R14): the firm's versioned agreements and their PDF originals. */
   agreements:
     dev && mocked('agreements')
-      ? createAgreementsMock({ role: MOCK_ROLE })
+      ? createAgreementsMock({ role: MOCK_ROLE, empty: mockedEmpty('agreements') })
       : createAgreementsClient(request),
   /** Intake agreements (R14): what a Begin Online visitor signs before the form submits (public). */
   publicAgreements: (firmSlug: string) =>
@@ -626,14 +745,16 @@ export const api = {
   /** Audit log viewer (R12): the firm's own log, for the Owner and Admins. */
   auditLog:
     dev && mocked('auditLog')
-      ? createAuditLogMock({ role: MOCK_ROLE })
-      : createAuditLogClient(request, options.baseUrl),
+      ? failable('auditLog', createAuditLogMock({ role: MOCK_ROLE }))
+      : createAuditLogClient(request, download),
   /** Super Admin Audit & Security (R55): the cross-firm event log, alerts, notes and the security policy. The screens call it through audit-security/_components/audit-api.ts (mock: mocks/admin-audit-security.ts). */
   adminAudit: createAdminAuditClient(request),
   /** Super Admin Reports & Analytics (R55): overview, tabs, firm reports, the builder and saved reports. */
   adminReports: createAdminReportsClient(request),
   /** Super Admin System Settings (R55): sections, branding, features, retention, maintenance, defaults. */
   adminSettings: createAdminSettingsClient(request),
+  /** SA-SYS-F8: the firm's own value and lock for each governed setting (Owner and Admin). */
+  settingPolicies: createSettingPoliciesClient(request),
   /** Support access (R8): Firmivra Support's requests to the firm; Owner and Admin read, an Owner decides. */
   supportAccess:
     dev && mocked('supportAccess')
@@ -648,6 +769,31 @@ export const api = {
   adminSupport: createAdminSupportClient(request),
   /** Super Admin Billing (R60 on R0's B3): Firmivra bills firms. Mock: mocks/admin-billing.ts until the screens switch. */
   adminBilling: createAdminBillingClient(request),
+  /** Super Admin Leads & CRM (Q35): consent, nurture journeys and demo bookings. */
+  adminCrm: dev && mocked('adminCrm') ? createAdminCrmMock() : createAdminCrmClient(request),
+  /** Super Admin Website Management (Q35): authorized embed origins and embed snippets. */
+  adminWebsite:
+    dev && mocked('adminWebsite') ? createAdminWebsiteMock() : createAdminWebsiteClient(request),
+  /** The public website's Packages & Pricing (FIR-70 H05): the active plans, signed out. */
+  publicPlans:
+    dev && mocked('publicPlans')
+      ? failable('publicPlans', createPublicPlansMock({ empty: mockedEmpty('publicPlans') }))
+      : createPublicPlansClient(request),
+  /** The public website's Schedule Demo (FIR-70 H07): a request for available demo times. */
+  publicDemoRequests:
+    dev && mocked('publicDemoRequests')
+      ? failable('publicDemoRequests', createPublicDemoRequestsMock())
+      : createPublicDemoRequestsClient(request),
+  /** The public website's forms (FIR-70 H08, H11, H12, H13): questions, inquiries, support, callback and integration requests. */
+  publicInquiries:
+    dev && mocked('publicInquiries')
+      ? failable('publicInquiries', createPublicInquiriesMock())
+      : createPublicInquiriesClient(request),
+  /** Super Admin: Leads & CRM > Website Inquiries, and the website rows of Integrations > Requests. */
+  adminWebsiteInquiries:
+    dev && mocked('adminWebsiteInquiries')
+      ? failable('adminWebsiteInquiries', createAdminWebsiteInquiriesMock())
+      : createAdminWebsiteInquiriesClient(request),
   /** Super Admin Sales (R60 on R0's B5 and D1): the Sales Center and the pipeline. Mock: mocks/admin-sales.ts until the screens switch. */
   adminSales: createAdminSalesClient(request),
   /** Super Admin Subscriptions (R60 on R0's stage A, B3 and the MRR rollup): the cards, the table and the detail panel. Mock: mocks/admin-subscriptions.ts until the screen switches. */
@@ -716,7 +862,7 @@ export const api = {
   /** Invoices (R7): the firm's invoices with lines; create, send, cancel (docs/api/invoices.yaml). */
   invoices:
     dev && mocked('invoices')
-      ? createInvoicesMock({ role: MOCK_ROLE })
+      ? failable('invoices', createInvoicesMock({ role: MOCK_ROLE }))
       : createInvoicesClient(request),
   /** Invoices (R7): the signed-in client's invoices and Pay Now (Stripe checkout), per firm (portal). */
   myInvoices: (firmSlug: string) =>
@@ -738,6 +884,16 @@ export const api = {
     dev && mocked('mySignatures')
       ? mySignaturesMock(firmSlug)
       : createMySignaturesClient(request, firmSlug),
+  /** P4-8: the signed-in client's tax plans (portal Tax Plans). */
+  myTaxPlans: (firmSlug: string) =>
+    dev && mocked('myTaxPlans')
+      ? myTaxPlansMock(firmSlug)
+      : createMyTaxPlansClient(request, firmSlug),
+  /** BA-CP: the signed-in client's Business Advisory under My Services (portal). */
+  myAdvisory: (firmSlug: string) =>
+    dev && mocked('myAdvisory')
+      ? myAdvisoryMock(firmSlug)
+      : createMyAdvisoryClient(request, firmSlug),
   /** The signed-out invitation page at /{slug}/invitation (Business Advisory B3). */
   portalInvitation: (firmSlug: string) =>
     dev && mocked('portalInvitation')
@@ -758,6 +914,9 @@ export const api = {
     dev && mocked('intakeLink')
       ? intakeLinkMock(firmSlug)
       : createIntakeLinkClient(request, firmSlug),
+  /** An invoice email's View or Pay link (Client Portal Review 3 R10), at /{slug}/pay (public). */
+  payLink: (firmSlug: string) =>
+    dev && mocked('payLink') ? payLinkMock(firmSlug) : createPayLinkClient(request, firmSlug),
   /** Firm Sign (R13): the signer pages at /{slug}/sign, no account (a link plus a code). */
   signing: (firmSlug: string) =>
     dev && mocked('signing')
@@ -779,9 +938,33 @@ export const api = {
   /** Messages (R20): the signed-in client's messages with the firm, per firm (portal). */
   myMessages: (firmSlug: string) =>
     dev && mocked('myMessages')
-      ? myMessagesMock(firmSlug)
+      ? failable('myMessages', myMessagesMock(firmSlug))
       : createMyMessagesClient(request, firmSlug),
   /** Messages (R20): the signed-in login's private note and its reminder, per firm (portal). */
   myNotes: (firmSlug: string) =>
     dev && mocked('myNotes') ? myNotesMock(firmSlug) : createMyNotesClient(request, firmSlug),
+  /**
+   * Payroll Review 3 Flow-N3: the signed-in client's pay periods to confirm (No Changes or Submit
+   * Changes), per firm (portal). Mock: NEXT_PUBLIC_API_MOCK=myPayrollConfirmations.
+   */
+  myPayrollConfirmations: (firmSlug: string) =>
+    dev && mocked('myPayrollConfirmations')
+      ? myPayrollConfirmationsMock(firmSlug)
+      : createMyPayrollConfirmationsClient(request, firmSlug),
+  /**
+   * Compliance Review 3, D02: the signed-in client's fiscal year-end and prior-year liability tax
+   * year, per firm (portal My Profile). Mock: NEXT_PUBLIC_API_MOCK=myFiscalYear.
+   */
+  myFiscalYear: (firmSlug: string) =>
+    dev && mocked('myFiscalYear')
+      ? myFiscalYearMock(firmSlug)
+      : createMyFiscalYearClient(request, firmSlug),
+  /**
+   * Compliance Review 3, D01: the signed-in client's preferred schedule for each service, per firm
+   * (portal My Profile). Mock: NEXT_PUBLIC_API_MOCK=mySchedules.
+   */
+  mySchedules: (firmSlug: string) =>
+    dev && mocked('mySchedules')
+      ? mySchedulesMock(firmSlug)
+      : createMySchedulesClient(request, firmSlug),
 };

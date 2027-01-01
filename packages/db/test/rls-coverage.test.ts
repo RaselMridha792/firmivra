@@ -117,6 +117,8 @@ describe('row-level security coverage', () => {
                    ('intake_signatures', 'UPDATE'), ('intake_signatures', 'DELETE'),
                    ('intake_signature_agreements', 'UPDATE'),
                    ('intake_signature_agreements', 'DELETE'),
+                   ('intake_legal_acceptances', 'UPDATE'),
+                   ('intake_legal_acceptances', 'DELETE'),
                    ('security_alerts', 'DELETE'), ('audit_investigation_notes', 'DELETE'),
                    ('platform_security_policy', 'INSERT'),
                    ('platform_security_policy', 'DELETE'),
@@ -142,6 +144,7 @@ describe('row-level security coverage', () => {
                    ('platform_default_sets', 'UPDATE'), ('platform_default_sets', 'DELETE'),
                    ('platform_default_set_applications', 'UPDATE'),
                    ('platform_default_set_applications', 'DELETE'),
+                   ('integration_sync_records', 'UPDATE'), ('integration_sync_records', 'DELETE'),
                    ('platform_integrations', 'DELETE'), ('platform_integration_runs', 'DELETE'),
                    ('platform_integration_logs', 'UPDATE'), ('platform_integration_logs', 'DELETE'),
                    ('platform_integration_catalog', 'DELETE'), ('platform_api_keys', 'DELETE'),
@@ -151,9 +154,12 @@ describe('row-level security coverage', () => {
                    ('platform_firm_metrics_daily', 'DELETE'),
                    ('bookkeeping_transactions', 'DELETE'), ('bookkeeping_refunds', 'DELETE'),
                    ('bookkeeping_settlements', 'DELETE'), ('bookkeeping_report_versions', 'DELETE'),
+                   ('bookkeeping_report_adjustments', 'DELETE'),
                    ('bookkeeping_terms', 'DELETE'), ('bookkeeping_terms_events', 'UPDATE'),
                    ('bookkeeping_terms_events', 'DELETE'),
                    ('client_compliance_facts', 'DELETE'),
+                   ('compliance_reminder_sends', 'UPDATE'),
+                   ('compliance_reminder_sends', 'DELETE'),
                    ('client_sales_tax_registrations', 'DELETE')) AS p(tbl, privilege)`);
     expect(rows.filter((r) => r.granted).map((r) => `${r.tbl} ${r.privilege}`)).toEqual([]);
   });

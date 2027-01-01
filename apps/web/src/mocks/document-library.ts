@@ -8,6 +8,7 @@ import {
   DocumentFolder,
   type DocumentShare,
   type FirmDocument,
+  type FirmDocumentRequest,
   type LibraryDocument,
   UpdateDocumentShareRequest,
   ReviewDocumentRequest,
@@ -35,8 +36,10 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { clientFixtures } from './clients';
-import { mockDocumentLimitMb, setMockDocumentLimitMb } from './documents';
+import { mockDocumentLimitMb, setMockDocumentLimitMb, setMockDocumentRemoved } from './documents';
 import { SAMPLE_PDF_URL } from './esign-common';
+import { serviceMockClientIds } from './service-engagements';
+import { mockMe } from './appointments';
 import { teamFixtures } from './team';
 
 // Synthetic folders and the upload step of the firm's document library (R55 contract,
@@ -680,10 +683,19 @@ export function createDocumentLibraryMock(options: {
     list: async (query = {}) => {
       const q = parseInput(LibraryQuery, query);
       if (!q.clientId) return notInMock();
-      const base = await options.documents.list(q.clientId);
+      // As the API: the scope's documents of that client, live (neither archived nor in the
+      // Trash), archived (not in the Trash), or in the Trash (Bookkeeping Review 2).
+      const base = await baseList(q.clientId, { limit: 100 });
       const term = q.search?.toLowerCase();
+      const inScope = (d: LibraryDocument) =>
+        q.scope === 'trash'
+          ? d.trashedAt !== null
+          : q.scope === 'archived'
+            ? d.archivedAt !== null && d.trashedAt === null
+            : d.archivedAt === null && d.trashedAt === null;
       const rows = (await Promise.all(base.items.map((d) => libraryDoc(d.id)))).filter(
         (d) =>
+          inScope(d) &&
           (!term || d.fileName.toLowerCase().includes(term)) &&
           (!q.categoryId || d.category?.id === q.categoryId) &&
           (!q.reviewStatus || d.reviewStatus === q.reviewStatus) &&
@@ -723,6 +735,10 @@ export function createDocumentLibraryMock(options: {
           : input.folderId
             ? folders.find((f) => f.id === input.folderId)
             : null;
+      // As the API: an unknown folder is 404, and a firm folder holds internal documents only.
+      if (input.folderId && !folder) throw fail(404, 'NOT_FOUND', 'Not found');
+      if (folder?.scope === 'FIRM' && (await libraryDoc(id)).direction !== 'INTERNAL')
+        throw fail(409, 'FOLDER_SCOPE', 'A firm folder holds internal documents only');
       const categories = await options.documents.categories();
       const category =
         input.categoryId === undefined
@@ -784,24 +800,28 @@ export function createDocumentLibraryMock(options: {
     archive: async (id) => {
       await mockDelay();
       edit(id, { archivedAt: new Date().toISOString() });
+      setMockDocumentRemoved(id, { archived: true });
       record(id, 'ARCHIVED', 'Document archived');
       return libraryDoc(id);
     },
     restore: async (id) => {
       await mockDelay();
       edit(id, { archivedAt: null });
+      setMockDocumentRemoved(id, { archived: false });
       record(id, 'RESTORED', 'Document restored');
       return libraryDoc(id);
     },
     trash: async (id) => {
       await mockDelay();
       edit(id, { trashedAt: new Date().toISOString() });
+      setMockDocumentRemoved(id, { trashed: true });
       record(id, 'TRASHED', 'Document moved to Trash');
       return libraryDoc(id);
     },
     untrash: async (id) => {
       await mockDelay();
       edit(id, { trashedAt: null });
+      setMockDocumentRemoved(id, { trashed: false });
       record(id, 'RESTORED', 'Document restored from Trash');
       return libraryDoc(id);
     },
@@ -850,6 +870,21 @@ export function createDocumentLibraryMock(options: {
         document: { id, fileName: d.fileName, versionNo: d.versionNo, direction: d.direction },
         shares: structuredClone(grants.get(id) ?? []),
         clientLogins: d.direction === 'INTERNAL' ? [] : loginsOf(d.client.id),
+        // Client Portal Review 3 R08, as the API: access that needs no grant.
+        inherited: [
+          { name: 'Owners and Admins', reason: 'Their role sees every client file' },
+          ...(d.direction === 'INTERNAL'
+            ? []
+            : loginsOf(d.client.id)
+                .filter((l) => l.primary)
+                .map((l) => ({
+                  name: l.name,
+                  reason:
+                    d.direction === 'FIRM_TO_CLIENT'
+                      ? 'Household login: sees files shared with the client'
+                      : "Household login: sees the household's uploads",
+                }))),
+        ],
       };
     },
     share: async (id, body) => {
@@ -897,6 +932,37 @@ export function createDocumentLibraryMock(options: {
       );
       record(id, 'SHARE_CHANGED', `Access of ${g.recipient.name} changed`);
       return structuredClone(g);
+    },
+    // Clients Review 3 R13, as the API: the share email again to the client's main login.
+    resendShare: async (id, sid) => {
+      await mockDelay();
+      const d = await libraryDoc(id);
+      const g = shareOf(id, sid);
+      if (g.recipient.kind !== 'CLIENT')
+        throw new ApiRequestError(
+          409,
+          'INVALID_STATUS',
+          "Only a client's access has a share email",
+        );
+      if (g.expiresAt && new Date(g.expiresAt).getTime() <= Date.now())
+        throw new ApiRequestError(409, 'INVALID_STATUS', 'This access has expired');
+      if (d.scanStatus !== 'CLEAN')
+        throw new ApiRequestError(409, 'FILE_NOT_READY', 'The file is not ready');
+      const main = loginsOf(d.client.id).find((l) => l.primary);
+      record(
+        id,
+        'SHARE_RESENT',
+        main ? 'Share email sent again' : 'Share email not sent again (failed)',
+      );
+      return {
+        shareId: g.id,
+        status: main ? ('SENT' as const) : ('FAILED' as const),
+        to: main?.email ?? null,
+        reason: main
+          ? null
+          : 'No email was sent: this client has no active main portal login. Invite them to the portal first.',
+        at: new Date().toISOString(),
+      };
     },
     revokeShare: async (id, sid) => {
       await mockDelay();
@@ -1067,7 +1133,42 @@ export function createDocumentLibraryMock(options: {
     },
     request: async (id) => {
       await mockDelay();
-      return detail(find(id));
+      try {
+        return detail(find(id));
+      } catch {
+        // Fall back to the documents mock's requests (e.g. payroll requests created by
+        // payrollRequestFixture, which live in a different id space than request packets).
+        for (const clientId of serviceMockClientIds()) {
+          try {
+            const list = await options.documents.requests(clientId, {});
+            const hit = (list as FirmDocumentRequest[]).find((r) => r.id === id);
+            if (hit) {
+              return {
+                ...structuredClone(hit),
+                id: hit.id,
+                templateId: null,
+                messageSubject: null,
+                messageBody: null,
+                notifyEmail: true,
+                notifyPortal: true,
+                notifySms: false,
+                reminderDaysBefore: null,
+                allowMultipleFiles: true,
+                allowClientComments: true,
+                requestedBy: hit.requestedBy ?? { userId: mockMe.userId, name: mockMe.name },
+                submittedAt: hit.status === 'SUBMITTED' ? hit.createdAt : null,
+                completedAt: hit.status === 'SUBMITTED' ? hit.createdAt : null,
+                cancelledAt: hit.status === 'CANCELLED' ? hit.createdAt : null,
+                checklist: [],
+                activity: [],
+              } as unknown as RequestPacketDetail;
+            }
+          } catch {
+            // Client not reachable: try the next one.
+          }
+        }
+        throw fail(404, 'NOT_FOUND', 'Not found');
+      }
     },
     createRequest: async (body) => {
       await mockDelay();

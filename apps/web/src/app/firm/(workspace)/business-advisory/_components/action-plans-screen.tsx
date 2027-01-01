@@ -22,6 +22,8 @@ import {
   EyeSlash,
   Flag,
   ListChecks,
+  NotePencil,
+  PencilSimple,
   Play,
   Plus,
   Prohibit,
@@ -363,6 +365,8 @@ export function ActionItemsSection({ advisoryClientId: fixed }: { advisoryClient
   const members = useMembers();
   const clientId = fixed ?? '';
   const [adding, setAdding] = useState(false);
+  // A-X11 (B30): Edit Action Item.
+  const [editing, setEditing] = useState<AdvisoryActionItemRow>();
   // Action items.
   const [taskSearch, setTaskSearch] = useState('');
   const [taskStatus, setTaskStatus] = useState('');
@@ -429,6 +433,8 @@ export function ActionItemsSection({ advisoryClientId: fixed }: { advisoryClient
   };
   const visibility = (label: string, on: boolean, work: (v: boolean) => Promise<unknown>) =>
     visibilityItem(ask, label, on, work);
+  // A-X11 (B30): the item whose progress notes are open.
+  const [notesFor, setNotesFor] = useState<AdvisoryActionItemRow>();
   const taskCols: Column<AdvisoryActionItemRow>[] = [
     {
       id: 'title',
@@ -584,6 +590,15 @@ export function ActionItemsSection({ advisoryClientId: fixed }: { advisoryClient
               label={`Actions for ${a.title}`}
               trigger={<DotsThreeVertical aria-hidden weight="bold" className="size-5" />}
               sections={[
+                {
+                  items: [
+                    {
+                      label: 'Edit Action Item',
+                      icon: PencilSimple,
+                      onSelect: () => setEditing(a),
+                    },
+                  ],
+                },
                 { items: taskMoves(a) },
                 {
                   items: [
@@ -592,12 +607,24 @@ export function ActionItemsSection({ advisoryClientId: fixed }: { advisoryClient
                     ),
                   ],
                 },
+                {
+                  items: [
+                    {
+                      label: 'Progress Notes',
+                      icon: NotePencil,
+                      onSelect: () => setNotesFor(a),
+                    },
+                  ],
+                },
               ]}
             />
           )}
           server={serverPaging(tasks.data, SIZE, taskPage, setTaskPage)}
         />
       </section>
+      {notesFor ? (
+        <ProgressNotesDialog item={notesFor} onClose={() => setNotesFor(undefined)} onAdded={say} />
+      ) : null}
       {adding ? (
         <AddActionItemDialog
           {...(clientId ? { advisoryClientId: clientId } : {})}
@@ -608,18 +635,36 @@ export function ActionItemsSection({ advisoryClientId: fixed }: { advisoryClient
           }}
         />
       ) : null}
+      {editing ? (
+        <AddActionItemDialog
+          editing={editing}
+          onClose={() => setEditing(undefined)}
+          onAdded={(title) => {
+            setEditing(undefined);
+            say(`Action item saved: ${title}`);
+          }}
+        />
+      ) : null}
     </>
   );
 }
 
-/** The client and, optionally, one of their plans and goals; shared by the two add dialogs. */
-function useClientLinks(preset?: string, presetPlan?: string) {
+/**
+ * The client and, optionally, one of their plans and goals; shared by the add dialogs and Edit
+ * Action Item (A-X11), where the client is fixed and the item's plan and goal come preset.
+ */
+function useClientLinks(
+  preset?: string,
+  presetPlan?: string,
+  presetGoal?: string,
+  clientFixed = false,
+) {
   const clients = useApiQuery([...BA_KEY, 'pick-clients'], () =>
     api.advisory.clients({ pageSize: 100 }),
   );
   const [clientId, setClientId] = useState(preset ?? '');
   const [planId, setPlanId] = useState(presetPlan ?? '');
-  const [goalId, setGoalId] = useState('');
+  const [goalId, setGoalId] = useState(presetGoal ?? '');
   const plans = useApiQuery([...BA_KEY, 'pick-plans', clientId], () =>
     clientId
       ? api.advisory.plans({ advisoryClientId: clientId, pageSize: 100 })
@@ -635,6 +680,7 @@ function useClientLinks(preset?: string, presetPlan?: string) {
       <Select
         label="Advisory client"
         required
+        disabled={clientFixed}
         value={clientId}
         onChange={(e) => {
           setClientId(e.target.value);
@@ -675,6 +721,8 @@ function useClientLinks(preset?: string, presetPlan?: string) {
   );
   return {
     clientId,
+    planId,
+    goalId,
     links: { ...(planId ? { planId } : {}), ...(goalId ? { goalId } : {}) },
     fields,
   };
@@ -834,44 +882,72 @@ export function AddRecommendationDialog({
   );
 }
 
+/**
+ * Add Action Item, and A-X11 (B30) Edit Action Item (`editing`): the same form, filled from the
+ * item, its client fixed. Saving an edit sends every field, so a cleared one is cleared.
+ */
 export function AddActionItemDialog({
   advisoryClientId,
   planId,
+  editing,
   onClose,
   onAdded,
 }: {
   advisoryClientId?: string;
   planId?: string;
+  editing?: AdvisoryActionItemRow;
   onClose: () => void;
   onAdded: (title: string) => void;
 }) {
   const qc = useQueryClient();
   const members = useMembers();
-  const { clientId, links, fields } = useClientLinks(advisoryClientId, planId);
-  const [title, setTitle] = useState('');
-  const [details, setDetails] = useState('');
-  const [kind, setKind] = useState('STAFF');
-  const [assignee, setAssignee] = useState('');
-  const [due, setDue] = useState('');
-  const [priority, setPriority] = useState('NORMAL');
-  const [visible, setVisible] = useState(false);
+  const links = useClientLinks(
+    editing?.advisoryClientId ?? advisoryClientId,
+    editing ? (editing.planId ?? undefined) : planId,
+    editing?.goalId ?? undefined,
+    Boolean(editing),
+  );
+  const { clientId, fields } = links;
+  const [title, setTitle] = useState(editing?.title ?? '');
+  const [details, setDetails] = useState(editing?.details ?? '');
+  const [kind, setKind] = useState<string>(editing?.assigneeKind ?? 'STAFF');
+  const [assignee, setAssignee] = useState(editing?.assignee?.userId ?? '');
+  const [due, setDue] = useState(editing?.dueOn ?? '');
+  const [priority, setPriority] = useState<string>(editing?.priority ?? 'NORMAL');
+  const [visible, setVisible] = useState(editing?.clientVisible ?? false);
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
+  // An edit to a staff item names the person: the form has no "Me" then.
+  const needsPerson = Boolean(editing) && kind === 'STAFF' && !assignee;
   const save = async () => {
     setSaving(true);
     setError(undefined);
     try {
-      await api.advisory.createActionItem({
-        advisoryClientId: clientId,
-        title: title.trim(),
-        assigneeKind: kind as never,
-        priority: priority as never,
-        clientVisible: visible,
-        ...links,
-        ...(kind === 'STAFF' && assignee ? { assigneeUserId: assignee } : {}),
-        ...(details.trim() ? { details: details.trim() } : {}),
-        ...(due ? { dueOn: due } : {}),
-      });
+      if (editing) {
+        await api.advisory.updateActionItem(editing.id, {
+          title: title.trim(),
+          details: details.trim(),
+          assigneeKind: kind as never,
+          ...(kind === 'STAFF' ? { assigneeUserId: assignee } : {}),
+          dueOn: due || null,
+          priority: priority as never,
+          clientVisible: visible,
+          planId: links.planId || null,
+          goalId: links.goalId || null,
+        });
+      } else {
+        await api.advisory.createActionItem({
+          advisoryClientId: clientId,
+          title: title.trim(),
+          assigneeKind: kind as never,
+          priority: priority as never,
+          clientVisible: visible,
+          ...links.links,
+          ...(kind === 'STAFF' && assignee ? { assigneeUserId: assignee } : {}),
+          ...(details.trim() ? { details: details.trim() } : {}),
+          ...(due ? { dueOn: due } : {}),
+        });
+      }
       await qc.invalidateQueries({ queryKey: [...BA_KEY] });
       onAdded(title.trim());
     } catch (e) {
@@ -883,21 +959,27 @@ export function AddActionItemDialog({
   return (
     <Modal
       open
-      title="Add Action Item"
-      subtitle="A task for staff, the client or the advisory team."
+      title={editing ? 'Edit Action Item' : 'Add Action Item'}
+      subtitle={editing ? editing.title : 'A task for staff, the client or the advisory team.'}
       onClose={onClose}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!clientId || !title.trim() || saving} onClick={() => void save()}>
-            Add Action Item
+          <Button
+            disabled={!clientId || !title.trim() || needsPerson || saving}
+            onClick={() => void save()}
+          >
+            {editing ? 'Save Action Item' : 'Add Action Item'}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-3" data-testid="add-action-item">
+      <div
+        className="flex flex-col gap-3"
+        data-testid={editing ? 'edit-action-item' : 'add-action-item'}
+      >
         <ErrorLine text={error} />
         {fields}
         <Input
@@ -919,7 +1001,7 @@ export function AddActionItemDialog({
               label="Staff member"
               value={assignee}
               onChange={(e) => setAssignee(e.target.value)}
-              options={[{ value: '', label: 'Me' }, ...members]}
+              options={[{ value: '', label: editing ? 'Choose…' : 'Me' }, ...members]}
             />
           ) : null}
           <Input
@@ -947,6 +1029,122 @@ export function AddActionItemDialog({
           checked={visible}
           onChange={(e) => setVisible(e.target.checked)}
         />
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * A-X11 (Business Advisory Review Two, B30): an action item's progress notes, newest first, each
+ * with the item's status then, who wrote it and when; and a note to add, with the item's new
+ * status when it changes. Notes are kept: never edited or deleted. The firm's only.
+ */
+function ProgressNotesDialog({
+  item,
+  onClose,
+  onAdded,
+}: {
+  item: AdvisoryActionItemRow;
+  onClose: () => void;
+  onAdded: (text: string) => void;
+}) {
+  const qc = useQueryClient();
+  const notes = useApiQuery([...BA_KEY, 'action-notes', item.id], () =>
+    api.advisory.actionNotes(item.id),
+  );
+  const [current, setCurrent] = useState<string>(item.status);
+  const [status, setStatus] = useState<string>(item.status);
+  const [body, setBody] = useState('');
+  const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    setError(undefined);
+    try {
+      await api.advisory.addActionNote(item.id, {
+        body: body.trim(),
+        ...(status !== current ? { status: status as never } : {}),
+      });
+      await qc.invalidateQueries({ queryKey: [...BA_KEY] });
+      onAdded(
+        status !== current
+          ? `Progress note added; ${item.title} is now ${ACTION_STATUS[status]?.toLowerCase() ?? status}.`
+          : `Progress note added to ${item.title}.`,
+      );
+      setCurrent(status);
+      setBody('');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const items = notes.data?.items ?? [];
+  return (
+    <Modal
+      open
+      title="Progress Notes"
+      subtitle={item.title}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button disabled={!body.trim() || saving} onClick={() => void save()}>
+            Add Note
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3" data-testid="progress-notes">
+        <ErrorLine text={error} />
+        <Textarea
+          label="Progress note *"
+          rows={3}
+          maxLength={2000}
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+        />
+        <Select
+          label="Status"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+          options={Object.entries(ACTION_STATUS).map(([value, label]) => ({ value, label }))}
+        />
+        <section aria-label="Progress history" className="flex flex-col gap-1">
+          <h3 className="text-sm font-semibold text-heading">History</h3>
+          {items.length ? (
+            <ol className="divide-y divide-divider" data-testid="progress-history">
+              {items.map((n) => (
+                <li key={n.id} className="flex flex-col gap-1 py-2 text-sm">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <ActionStatusPill status={n.status} />
+                    <span className="text-muted">
+                      {n.author?.name ?? 'A former member'},{' '}
+                      {new Date(n.at).toLocaleString('en-US', {
+                        month: 'short',
+                        day: 'numeric',
+                        year: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </span>
+                  <p className="whitespace-pre-wrap text-text">{n.body}</p>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="text-sm text-muted">
+              {notes.isError
+                ? 'The notes are not available right now.'
+                : notes.isPending
+                  ? 'Loading…'
+                  : 'No progress notes yet.'}
+            </p>
+          )}
+        </section>
       </div>
     </Modal>
   );

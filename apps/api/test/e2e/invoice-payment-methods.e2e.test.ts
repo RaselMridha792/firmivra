@@ -175,7 +175,8 @@ describe('Dashboard Review 2: a refund counts on the day it is confirmed, in eve
         )
         .set('x-business-id', t.ids.firmA)
         .set('authorization', `Bearer ${token}`);
-      return DashboardSummary.parse(expectOk(res).body).revenue;
+      // The Owner may view Invoices & Payments, so the revenue is there (V5).
+      return DashboardSummary.parse(expectOk(res).body).revenue!;
     };
     const payments = async (from: string, to: string) =>
       PaymentPage.parse(
@@ -214,6 +215,11 @@ describe('Dashboard Review 2: a refund counts on the day it is confirmed, in eve
       dashboard: -10_000,
       allPayments: -10_000,
       methods: 0,
+    });
+    // Its months are still all of the money, as the other two (R17: Paid This Month reads them).
+    expect(await methods(`?from=${refundOn}&to=${refundOn}`)).toMatchObject({
+      items: [],
+      months: [{ month: refundOn.slice(0, 7), amountCents: -10_000 }],
     });
     const dayX = await dashboard(refundOn, refundOn);
     expect(dayX.buckets).toEqual([{ from: refundOn, to: refundOn, cents: -10_000 }]);

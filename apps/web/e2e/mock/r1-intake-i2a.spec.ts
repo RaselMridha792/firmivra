@@ -30,6 +30,8 @@ test('EXPIRY-01: the form shows its due date and exact expiration; Extend Expira
   await expect(dialog.getByLabel('Expiration', { exact: true })).toHaveValue('AT');
   await expect(dialog).toContainText('Times are in');
   await dialog.getByLabel('Expiration date').fill(day(-1));
+  // Use an early local time so yesterday is always in the past, even near UTC midnight.
+  await dialog.getByLabel('Expiration time').fill('00:01');
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toContainText(LATER);
   await dialog.getByLabel('Expiration date').fill(day(10));
@@ -60,7 +62,10 @@ test('USABILITY-03: Assign Staff, Duplicate and Archive from the form; the row m
   await more(page, 'Archive');
   await page.getByRole('dialog').getByRole('button', { name: 'Archive' }).click();
   await expect(page.getByText('Form archived.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+  // Review 3 R2-24c (#1859): an archived form keeps the menu, with Restore only.
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Restore']);
+  await page.keyboard.press('Escape');
 
   await page.goto(form(2));
   await more(page, 'Duplicate');

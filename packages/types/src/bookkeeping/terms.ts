@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { clearable, text } from '../clients/text.js';
 import {
+  AgreementScope,
   BookkeepingBillingFrequency,
   BookkeepingBillingTiming,
   BookkeepingPaymentTerms,
@@ -308,6 +309,58 @@ export const BookkeepingTermsPage = z.object({
   versions: z.array(BookkeepingTermsVersion),
 });
 export type BookkeepingTermsPage = z.infer<typeof BookkeepingTermsPage>;
+
+// ---------- Service agreement (Review 3, Flow-N5/N6) ----------
+// `GET clients/{id}/agreement`: read only, for everyone who reaches the client. Bookkeeping does
+// not build the agreement: it reads the agreements from Services & Pricing (firm_agreements: the
+// firm-wide one and this service's), the client's signatures of them at intake (Begin Online or
+// the portal), and how the Terms' agreement went out (sent, viewed, signed).
+
+/** The client's newest signature of one agreement. */
+export const ServiceAgreementSignature = z.object({
+  /** The version signed; older than the agreement's current version means it changed since. */
+  version: z.number().int(),
+  signedAt: DateTime,
+  signerName: z.string(),
+  /** Begin Online (before the client had a login) or the client portal. */
+  via: z.enum(['BEGIN_ONLINE', 'PORTAL']),
+});
+export type ServiceAgreementSignature = z.infer<typeof ServiceAgreementSignature>;
+
+/** One Services & Pricing agreement this client signs: the firm-wide one or this service's. */
+export const BookkeepingServiceAgreement = z.object({
+  agreementId: z.uuid(),
+  scope: AgreementScope,
+  /** The current version's title. */
+  title: z.string(),
+  currentVersion: z.number().int(),
+  effectiveDate: CalendarDate.nullable(),
+  /** Archived in Services & Pricing: listed only when the client signed it. */
+  archived: z.boolean(),
+  signed: ServiceAgreementSignature.nullable(),
+});
+export type BookkeepingServiceAgreement = z.infer<typeof BookkeepingServiceAgreement>;
+
+/**
+ * How the Terms' agreement went out: the version sent and waiting, else the one in force, else the
+ * draft. Null when the client has no terms yet.
+ */
+export const BookkeepingAgreementDelivery = z.object({
+  termsId: z.uuid(),
+  termsVersion: z.number().int(),
+  termsStatus: BookkeepingTermsStatus,
+  sentAt: DateTime.nullable(),
+  documents: TermsAgreement,
+});
+export type BookkeepingAgreementDelivery = z.infer<typeof BookkeepingAgreementDelivery>;
+
+export const BookkeepingServiceAgreements = z.object({
+  bookkeepingClientId: z.uuid(),
+  /** This service's agreements first, then the firm-wide one. */
+  agreements: z.array(BookkeepingServiceAgreement),
+  delivery: BookkeepingAgreementDelivery.nullable(),
+});
+export type BookkeepingServiceAgreements = z.infer<typeof BookkeepingServiceAgreements>;
 
 // ---------- Actions ----------
 

@@ -29,7 +29,13 @@ import {
   BrandingController,
   PortalBrandingController,
 } from './branding.controller.js';
-import { FirmLogoController, LOGO_PROVIDERS, PortalLogoController } from './logo.controller.js';
+import {
+  FirmLogoController,
+  LOGO_PROVIDERS,
+  PortalBusinessEntityLogoController,
+  PortalLogoController,
+} from './logo.controller.js';
+import { LogoService } from './logo.service.js';
 import { FirmBillingController } from './firm-billing.controller.js';
 import { FirmBillingService } from './firm-billing.service.js';
 import { ProfileChangesController } from './profile-changes.controller.js';
@@ -37,6 +43,8 @@ import { ProfileChangesService } from './profile-changes.service.js';
 import { SettingsOverviewController } from './settings-overview.controller.js';
 import { SettingsOverviewService } from './settings-overview.service.js';
 import { SettingsService } from './settings.service.js';
+import { SettingPoliciesController } from './setting-policies.controller.js';
+import { SettingPoliciesService } from './setting-policies.service.js';
 import {
   SupportMessagesController,
   SupportMessagesService,
@@ -135,20 +143,24 @@ export class SettingsController {
     SettingsOverviewController,
     FirmLogoController,
     PortalLogoController,
+    PortalBusinessEntityLogoController,
     BrandingController,
     PortalBrandingController,
     ProfileChangesController,
     FirmBillingController,
     SupportMessagesController,
+    SettingPoliciesController,
   ],
   providers: [
     SupportMessagesService,
     SettingsService,
+    SettingPoliciesService,
     SettingsOverviewService,
     ProfileChangesService,
     FirmBillingService,
     ...LOGO_PROVIDERS,
     ...BRANDING_PROVIDERS,
   ],
+  exports: [LogoService],
 })
 export class SettingsModule {}

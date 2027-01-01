@@ -4,6 +4,7 @@ import {
   type FormCategory,
   type IntakeFormDetail,
   IntakeFormKey,
+  isPlaceholderFormTitle,
   type ServiceKind,
 } from '@firmivra/types';
 import type { z } from 'zod';
@@ -16,6 +17,7 @@ import { conflict, notFound } from '../workspaces/common.js';
 import { publishable, toDefinition } from './form-builder.js';
 import { IntakeLibraryService } from './intake-library.service.js';
 import { intakeShareHash } from './intake-share.js';
+import { categoryOf } from './workspace.common.js';
 import type { SaveExistingFormBody, SaveFormBody } from './workspace-input.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
@@ -48,7 +50,7 @@ const versionSelect = {
  * edits the newest draft version, or starts the next one over a published version (sent forms
  * keep the version they were sent with). Publishing checks the definition with the form engine's
  * schema, retires the version that was live and freezes the new one. Templates are archived,
- * never deleted. Owner and Admin (the controller's roles).
+ * never deleted. Each action by its own Intake Forms permission (the controller's, R2-24c).
  */
 @Injectable()
 export class IntakeBuilderService {
@@ -193,8 +195,13 @@ export class IntakeBuilderService {
     const fields = await this.inFirm(tenant, async (tx) => {
       const t = await this.lockTemplate(tx, businessId, id);
       if (t.archivedAt) throw invalidStatus('This form is archived');
-      if (body.serviceId && body.serviceId !== t.serviceId) {
-        throw invalid("A form's service cannot change: duplicate it for another service");
+      // Intake guide A SH-02.2: the service decides which agreement a client signs, so asking for
+      // another one (by id or by its category) is refused, never dropped in silence.
+      if (
+        (body.serviceId && body.serviceId !== t.serviceId) ||
+        body.category !== categoryOf(t.service.kind)
+      ) {
+        throw invalid("A form's service cannot change: create a form for the other service");
       }
       const newest = t.forms[0];
       const definition = toDefinition(
@@ -258,6 +265,10 @@ export class IntakeBuilderService {
       const newest = t.forms[0];
       if (newest?.status === 'PUBLISHED') return null;
       if (newest?.status !== 'DRAFT') throw invalidStatus('This form has no draft to publish');
+      // R03: a client never gets a form called "Untitled Intake Form".
+      if (isPlaceholderFormTitle(newest.title)) {
+        throw conflict('FORM_UNTITLED', 'Give the form its own name before you publish it');
+      }
       // INTAKE-ACCESS-02: a form's first publish turns its share link on (a main form is reached
       // through its Begin Online page instead); the firm can turn it off.
       const first =
@@ -267,7 +278,8 @@ export class IntakeBuilderService {
       if (first && !t.serviceDefault) {
         await tx.intakeTemplate.update({
           where: { id: t.id },
-          data: { shareTokenHash: intakeShareHash(this.env, t.id) },
+          // A first publish: no link was made yet, so generation 0 (P4-16).
+          data: { shareTokenHash: intakeShareHash(this.env, t.id, 0) },
         });
       }
       const definition = publishable(newest.definition, {
@@ -379,6 +391,39 @@ export class IntakeBuilderService {
       return true;
     });
     if (changed) await this.audit.log('intake_form.archived', { type: 'intake_form', id });
+    return this.library.detail(tenant, id);
+  }
+
+  /**
+   * Intake Review 2 24c-i (lead, Nov 17): Restore an archived form or template (Delete).
+   * It comes back to the library as a draft, its last version's content copied into the next
+   * version (a retired version is never published again), ready to publish; its share link and
+   * portal place stay off until the firm turns them on. Restoring a live one changes nothing.
+   */
+  async restore(tenant: TenantContext, userId: string, id: string): Promise<IntakeFormDetail> {
+    const businessId = tenant.businessId;
+    const changed = await this.inFirm(tenant, async (tx) => {
+      const t = await this.lockTemplate(tx, businessId, id);
+      if (!t.archivedAt) return false;
+      await tx.intakeTemplate.update({ where: { id: t.id }, data: { archivedAt: null } });
+      const newest = t.forms[0];
+      if (newest && newest.status !== 'DRAFT') {
+        await tx.intakeForm.create({
+          data: {
+            businessId,
+            serviceId: t.serviceId,
+            templateId: t.id,
+            version: newest.version + 1,
+            title: newest.title,
+            definition: newest.definition as Prisma.InputJsonValue,
+            status: 'DRAFT',
+            createdByUserId: userId,
+          },
+        });
+      }
+      return true;
+    });
+    if (changed) await this.audit.log('intake_form.restored', { type: 'intake_form', id });
     return this.library.detail(tenant, id);
   }
 }

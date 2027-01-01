@@ -1,9 +1,12 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import {
+  type PlanClientFile,
+  type PlanningGoal,
   type PlanVersionDetail,
   type PlanVersionRow,
   type SavingsEstimate,
+  type TaxPlanClientView,
   type TaxPlanDetail,
   type TaxPlanEventList,
   type TaxPlanPage,
@@ -11,10 +14,13 @@ import {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { likeEscape } from '../clients/clients.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { Notifier } from '../notifications/notifier.js';
 import {
   checkAssignee,
   checkMember,
@@ -27,7 +33,9 @@ import {
   sentFields,
   toDay,
 } from '../workspaces/common.js';
+import { LIVE_DOCUMENT } from '../storage/document-records.js';
 import { inputDef } from './catalog.js';
+import { freezeLayout, layoutFor } from './plan-layout.js';
 import {
   type PlanShape,
   type TaxCtx,
@@ -45,25 +53,31 @@ import type {
   FinalizeBody,
   PlanReasonBody,
   PlanReviewBody,
+  StaffApproveBody,
   RecordApprovalBody,
   UpdatePlanRequestBody,
   ReorderBody,
   SaveInputsBody,
   SendBody,
   SetStatusBody,
+  ShareDocumentBody,
   TaxPlansListQuery,
   UpdatePlanBody,
   UpdateStrategyBody,
 } from './tax-planning-input.js';
 import {
+  CLOSED_REASON,
   DISCLAIMER,
   estimateView,
   figuresOf,
+  frozenReason,
   planTotals,
   todayIn,
   tpErrors,
+  versionAwaitingApproval,
 } from './tax-planning.common.js';
 import { estimateStrategy } from './tax-tables.js';
+import { clientRequestMoves } from './workflow.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -80,9 +94,6 @@ const SENT_MOVES_TO_AWAITING: readonly string[] = [
 /** Review 2 workflow: what Send for Internal Review takes to Under Review. */
 const REVIEWABLE: readonly string[] = ['IN_PROGRESS', 'FINALIZED', 'READY_FOR_REVIEW'];
 
-/** Review 2 workflow: a client's request moves a plan waiting on them to Needs Review. */
-const CLIENT_REQUEST_MOVES: readonly string[] = ['AWAITING_CLIENT', 'CLIENT_APPROVED'];
-
 /** C08, C27 (Review 2): the statuses finalizing moves to Finalized (not one already sent on). */
 const FINALIZE_MOVES: readonly string[] = [
   'DRAFT',
@@ -98,15 +109,8 @@ const FINALIZE_MOVES: readonly string[] = [
  * edited in place: Revise takes it back to work as a new version. Implementation tracking (a
  * strategy's status and date, documents, discussions, tasks, internal notes, the assignee and the
  * dates) goes on. Needs Review is the client's request: Start Revision opens it to change.
+ * The rule and its words are in `frozenReason`. These are the plan fields that are its content.
  */
-const FROZEN: Partial<Record<TaxPlanStatus, string>> = {
-  FINALIZED: 'Use Revise to change a finalized plan',
-  AWAITING_CLIENT: 'Use Revise to change a finalized plan',
-  CLIENT_APPROVED: 'Use Revise to change a finalized plan',
-  IMPLEMENTED: 'Use Revise to change a finalized plan',
-  READY_FOR_REVIEW: 'Use Start Revision to change the plan',
-};
-/** The plan fields that are its content; the rest are tracking. */
 const CONTENT_FIELDS = [
   'name',
   'planYear',
@@ -115,8 +119,21 @@ const CONTENT_FIELDS = [
   'entityType',
   'goals',
   'otherGoal',
+  'customGoals',
   'clientNotes',
 ] as const;
+/**
+ * Review 3 R13: a plan's custom goals (tax_plans.custom_goals) are the client's own goals. The
+ * goal OTHER goes with them (on with any, off with none), and other_goal, kept for now, is the
+ * first of them, as the database wants it (other_goal needs OTHER).
+ */
+const withOther = (goals: readonly PlanningGoal[], custom: readonly string[]): PlanningGoal[] => [
+  ...goals.filter((g) => g !== 'OTHER'),
+  ...(custom.length > 0 ? (['OTHER'] as const) : []),
+];
+/** The database's own rule for two goals that are the same: ignoring case and outer spaces. */
+const sameGoals = (custom: readonly string[]): boolean =>
+  new Set(custom.map((g) => g.trim().toLowerCase())).size !== custom.length;
 /** The strategy fields that are content (the status and date are tracking, but not a decline). */
 const STRATEGY_CONTENT_FIELDS = [
   'selected',
@@ -154,6 +171,11 @@ function planContent(snapshot: Snapshot): string {
   });
 }
 
+/** The note for the client changed since a version was kept (one kept before R01 has none). */
+const noteChanged = (kept: Snapshot, now: Snapshot): boolean =>
+  kept.clientNotes !== undefined &&
+  (kept.clientNotes?.trim() || null) !== (now.clientNotes?.trim() || null);
+
 /** C27 (Review 2): what Revise takes back to In Progress, to be finalized again. */
 const REVISABLE: readonly string[] = [
   'FINALIZED',
@@ -190,20 +212,45 @@ const money = (cents: number) =>
   }).format(cents / 100);
 
 /** What a version keeps: the plan as it was, in the shape of PlanVersionDetail. */
-type Snapshot = Omit<
+export type Snapshot = Omit<
   PlanVersionDetail,
   'version' | 'event' | 'taxYear' | 'sourceDataAsOf' | 'createdBy' | 'createdAt'
->;
+> & {
+  /**
+   * Review 3 (R01): the client's name and the note written for the client, as they were, for the
+   * version's PDF. A version kept before R01 has neither.
+   */
+  clientName?: string | null;
+  clientNotes?: string | null;
+  /**
+   * Review 3 R04: the plan's files shared with the client when the version was kept. A version
+   * kept before R04 has none on record.
+   */
+  sharedDocuments?: PlanClientFile[];
+};
 
 /** The plans: list, create, change, figures, strategies, documents, status, versions and delivery. */
 @Injectable()
 export class TaxPlansService {
+  private readonly logger = new Logger(TaxPlansService.name);
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly read: TaxPlanReadService,
     private readonly audit: AuditService,
     private readonly messages: MessagesService,
+    @Inject(ENV) private readonly env: Env,
+    private readonly notifier: Notifier,
   ) {}
+
+  /** P4-8: the plan's page in the client's portal (`{PORTAL_BASE_URL}/{slug}/tax-plans/{id}`). */
+  private async portalPlanLink(ctx: TaxCtx, id: string): Promise<string> {
+    const firm = await ctx.tx.business.findFirst({
+      where: { id: ctx.businessId },
+      select: { slug: true },
+    });
+    return `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm?.slug ?? ''}/tax-plans/${id}`;
+  }
 
   private run<T>(
     businessId: string,
@@ -232,6 +279,7 @@ export class TaxPlansService {
       | 'INFO_REQUESTED'
       | 'CLIENT_REQUEST'
       | 'APPROVED'
+      | 'STAFF_APPROVED'
       | 'DELIVERED',
     data: {
       fromStatus?: TaxPlanStatus | null;
@@ -256,7 +304,7 @@ export class TaxPlansService {
 
   /** C27: 409 when the plan's content is frozen in its status (Revise or Start Revision first). */
   private frozen(plan: PlanShape): void {
-    const message = FROZEN[plan.status];
+    const message = frozenReason(plan.status);
     if (message) throw tpErrors.invalidStatus(message);
   }
 
@@ -268,7 +316,7 @@ export class TaxPlansService {
       FOR UPDATE`;
     const plan = await this.read.load(ctx, id);
     if (plan.archivedAt) throw tpErrors.planArchived();
-    if (plan.status === 'CLOSED') throw tpErrors.invalidStatus('A closed plan cannot be changed');
+    if (plan.status === 'CLOSED') throw tpErrors.invalidStatus(CLOSED_REASON);
     if (etag !== undefined && etag !== plan.updatedAt.toISOString()) throw tpErrors.saveConflict();
     return plan;
   }
@@ -277,7 +325,7 @@ export class TaxPlansService {
    * A change of the plan's content. Review 2 workflow: work begins by itself, so a Draft or
    * Scheduled plan is In Progress from its first change (in its history too).
    */
-  private async touch(ctx: TaxCtx, id: string) {
+  async touch(ctx: TaxCtx, id: string) {
     const now = await ctx.tx.taxPlan.findFirst({
       where: { businessId: ctx.businessId, id },
       select: { status: true },
@@ -328,8 +376,10 @@ export class TaxPlansService {
           take: q.pageSize,
         }),
       ]);
+      // Review 3 R10: the list names the same status conflict the plan itself shows.
+      const conflicts = await this.read.statusConflicts(ctx, rows);
       return {
-        items: rows.map((r) => this.read.row(r)),
+        items: rows.map((r) => this.read.row(r, conflicts.get(r.id) ?? null)),
         total,
         page: q.page,
         pageSize: q.pageSize,
@@ -388,6 +438,10 @@ export class TaxPlansService {
         if (!body.allowDuplicate) throw tpErrors.duplicatePlan();
         if (!ctx.perms.planningAdmin) throw tpErrors.forbidden();
       }
+      // R13: the custom goals as sent; the one "Other" goal of before, alone, is the only one.
+      const customGoals = body.customGoals ?? (body.otherGoal ? [body.otherGoal] : []);
+      if (sameGoals(customGoals))
+        throw tpErrors.invalid('customGoals', 'This goal is already on the plan');
       const plan = await tx.taxPlan.create({
         data: {
           businessId,
@@ -397,8 +451,9 @@ export class TaxPlansService {
           planType: body.planType,
           filingStatus: body.filingStatus ?? null,
           entityType: body.entityType ?? null,
-          goals: body.goals,
-          otherGoal: body.otherGoal ?? null,
+          goals: body.customGoals !== undefined ? withOther(body.goals, customGoals) : body.goals,
+          otherGoal: customGoals[0] ?? null,
+          customGoals,
           assignedUserId: body.assignedUserId ?? null,
           targetCompletionOn: body.targetCompletionOn ? toDay(body.targetCompletionOn) : null,
           nextDiscussionOn: body.nextDiscussionOn ? toDay(body.nextDiscussionOn) : null,
@@ -428,31 +483,30 @@ export class TaxPlansService {
       const { tx } = ctx;
       const plan = await this.editable(ctx, id, body.etag);
       if (CONTENT_FIELDS.some((k) => body[k] !== undefined)) this.frozen(plan);
-      const goals = body.goals ?? plan.goals;
-      let otherGoal = body.otherGoal !== undefined ? body.otherGoal : plan.otherGoal;
-      if (!goals.includes('OTHER')) {
-        if (body.otherGoal) throw tpErrors.invalid('goals', 'Choose Other to describe a goal');
-        otherGoal = null;
+      // R13: the custom goals sent replace the list and OTHER follows them. Without them, the
+      // one "Other" goal of before is the list, and unchecking Other clears it.
+      let goals = body.goals ?? plan.goals;
+      let customGoals = plan.customGoals;
+      if (body.customGoals !== undefined) {
+        customGoals = body.customGoals;
+        goals = withOther(goals, customGoals);
+      } else {
+        if (body.otherGoal !== undefined) customGoals = body.otherGoal ? [body.otherGoal] : [];
+        if (!goals.includes('OTHER')) {
+          if (body.otherGoal) throw tpErrors.invalid('goals', 'Choose Other to describe a goal');
+          customGoals = [];
+        }
       }
+      if (sameGoals(customGoals))
+        throw tpErrors.invalid('customGoals', 'This goal is already on the plan');
+      const otherGoal = customGoals[0] ?? null;
       if (body.assignedUserId && body.assignedUserId !== plan.assignedUserId) {
         await checkAssignee(tx, businessId, body.assignedUserId, plan.client);
       }
       const name = body.name ?? plan.name;
       const planYear = body.planYear ?? plan.planYear;
-      if (body.name !== undefined || body.planYear !== undefined) {
-        const twin = await tx.taxPlan.findFirst({
-          where: {
-            businessId,
-            clientId: plan.clientId,
-            planYear,
-            name: { equals: name, mode: 'insensitive' },
-            archivedAt: null,
-            id: { not: id },
-          },
-          select: { id: true },
-        });
-        if (twin) throw tpErrors.duplicatePlan();
-      }
+      if (body.name !== undefined || body.planYear !== undefined)
+        await this.nameIsFree(ctx, plan, name, planYear);
       await tx.taxPlan.update({
         where: { businessId_id: { businessId, id } },
         data: {
@@ -463,6 +517,7 @@ export class TaxPlansService {
           ...(body.entityType !== undefined ? { entityType: body.entityType } : {}),
           goals,
           otherGoal,
+          customGoals,
           ...(body.notes !== undefined ? { notes: body.notes } : {}),
           ...(body.clientNotes !== undefined ? { clientNotes: body.clientNotes } : {}),
           ...(body.assignedUserId !== undefined ? { assignedUserId: body.assignedUserId } : {}),
@@ -490,6 +545,7 @@ export class TaxPlansService {
             'entityType',
             'goals',
             'otherGoal',
+            'customGoals',
             'notes',
             'clientNotes',
             'assignedUserId',
@@ -500,6 +556,51 @@ export class TaxPlansService {
       );
       return this.read.detailById(ctx, id);
     });
+  }
+
+  /** 409 when the client has another plan of this name for the year. */
+  private async nameIsFree(ctx: TaxCtx, plan: PlanShape, name: string, planYear: number) {
+    const twin = await ctx.tx.taxPlan.findFirst({
+      where: {
+        businessId: ctx.businessId,
+        clientId: plan.clientId,
+        planYear,
+        name: { equals: name, mode: 'insensitive' },
+        archivedAt: null,
+        id: { not: plan.id },
+      },
+      select: { id: true },
+    });
+    if (twin) throw tpErrors.duplicatePlan();
+  }
+
+  /**
+   * Review 3 (R02): the plan's own name and note for the client, changed from its document, in the
+   * document's save (the caller has locked the plan and checked that its content may change). The
+   * same rules and audit as `update`.
+   */
+  async changeTitleAndNote(
+    ctx: TaxCtx,
+    plan: PlanShape,
+    change: { etag: string; name?: string | undefined; clientNotes?: string | null | undefined },
+  ): Promise<void> {
+    if (change.etag !== plan.updatedAt.toISOString()) throw tpErrors.saveConflict();
+    const fields = sentFields(change, ['name', 'clientNotes']);
+    if (fields.length === 0) return;
+    if (change.name !== undefined) await this.nameIsFree(ctx, plan, change.name, plan.planYear);
+    await ctx.tx.taxPlan.update({
+      where: { businessId_id: { businessId: ctx.businessId, id: plan.id } },
+      data: {
+        ...(change.name !== undefined ? { name: change.name } : {}),
+        ...(change.clientNotes !== undefined ? { clientNotes: change.clientNotes } : {}),
+      },
+    });
+    await this.audit.logIn(
+      ctx.tx,
+      'tax_plan.updated',
+      { type: 'tax_plan', id: plan.id },
+      { clientId: plan.clientId, fields },
+    );
   }
 
   saveInputs(
@@ -906,6 +1007,113 @@ export class TaxPlansService {
     });
   }
 
+  /**
+   * Review 3 R04: staff decide, file by file, whether the client sees a file attached to the
+   * plan. A firm-only (internal) document is never shared. The client gets the shared files with
+   * the next version sent; a file no longer shared is gone for them at once.
+   */
+  shareDocument(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    documentId: string,
+    body: Out<typeof ShareDocumentBody>,
+  ): Promise<TaxPlanDetail> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      if (!ctx.perms.edit) throw tpErrors.forbidden();
+      const { tx } = ctx;
+      const plan = await this.editable(ctx, id);
+      const row = await tx.taxPlanDocument.findFirst({
+        where: { businessId, planId: id, documentId },
+        select: { sharedWithClient: true, document: { select: { direction: true } } },
+      });
+      if (!row) throw notFound();
+      if (body.sharedWithClient && row.document.direction === 'INTERNAL')
+        throw tpErrors.documentInternal();
+      if (row.sharedWithClient === body.sharedWithClient) return this.read.detailById(ctx, id);
+      await tx.taxPlanDocument.update({
+        where: { businessId_planId_documentId: { businessId, planId: id, documentId } },
+        data: { sharedWithClient: body.sharedWithClient },
+      });
+      // Who sees a file is not the plan's content: a finalized plan stays finalized after its
+      // last change, and the etag others work from stays good.
+      await this.audit.logIn(
+        tx,
+        body.sharedWithClient ? 'tax_plan.document_shared' : 'tax_plan.document_unshared',
+        { type: 'tax_plan', id },
+        { clientId: plan.clientId, documentId },
+      );
+      return this.read.detailById(ctx, id);
+    });
+  }
+
+  /**
+   * Review 3 R04: the Client Plan. Exactly what the client is given if the plan is sent as it
+   * stands (the content the PDF and the portal show), next to what they have now.
+   */
+  async clientView(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<TaxPlanClientView> {
+    const out = await this.run(businessId, tenant, userId, async (ctx) => {
+      const plan = await this.read.load(ctx, id);
+      const { snapshot } = await this.snapshotOf(ctx, plan);
+      const given = await ctx.tx.taxPlanVersion.findFirst({
+        where: { businessId, planId: id, event: { in: ['SENT', 'DELIVERED'] } },
+        orderBy: { version: 'desc' },
+        select: { version: true, createdAt: true, snapshot: true },
+      });
+      const documents = snapshot.sharedDocuments ?? [];
+      const sentSnapshot = given ? (given.snapshot as unknown as Snapshot) : null;
+      const shared = new Map(documents.map((d) => [d.documentId, d]));
+      const sentWith = sentSnapshot?.sharedDocuments ?? [];
+      // What the client can open now: the files sent with that version that are still shared.
+      const sentDocuments = sentWith.flatMap((d) => shared.get(d.documentId) ?? []);
+      const ids = (files: PlanClientFile[]) =>
+        files
+          .map((d) => d.documentId)
+          .sort()
+          .join();
+      const view = {
+        planName: snapshot.planName,
+        planYear: plan.planYear,
+        clientName: plan.client.displayName,
+        clientNotes: snapshot.clientNotes?.trim() || null,
+        strategies: snapshot.strategies.map((s) => ({
+          name: s.name,
+          category: s.category,
+          estimatedSavingsCents: s.estimate.cents,
+        })),
+        projectedSavingsCents: snapshot.projectedSavingsCents,
+        disclaimer: snapshot.disclaimer,
+        documents,
+        sent:
+          given && sentSnapshot
+            ? {
+                version: given.version,
+                sentAt: given.createdAt.toISOString(),
+                documents: sentDocuments,
+                changedSince:
+                  planContent(sentSnapshot) !== planContent(snapshot) ||
+                  (sentSnapshot.clientNotes?.trim() || null) !==
+                    (snapshot.clientNotes?.trim() || null) ||
+                  ids(sentWith) !== ids(documents),
+              }
+            : null,
+      } satisfies TaxPlanClientView;
+      return { view, clientId: plan.clientId };
+    });
+    await this.audit.log(
+      'tax_plan.client_view_viewed',
+      { type: 'tax_plan', id },
+      { clientId: out.clientId },
+    );
+    return out.view;
+  }
+
   // ---------- Status, archive ----------
 
   setStatus(
@@ -928,6 +1136,8 @@ export class TaxPlansService {
       if (plan.status === 'CLOSED')
         throw tpErrors.invalidStatus('A closed plan changes only by Reopen, with its reason');
       if (body.status === plan.status) return this.read.detail(ctx, plan);
+      // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+      if (body.status === 'AWAITING_CLIENT') return this.confirmSent(ctx, plan);
       // Review 2 workflow: implementation only after the client's recorded approval.
       if (body.status === 'IMPLEMENTED' && plan.status !== 'CLIENT_APPROVED')
         throw tpErrors.invalidStatus(
@@ -980,6 +1190,49 @@ export class TaxPlansService {
     });
   }
 
+  /**
+   * Review 3 R10: Awaiting Client Review follows a send. The status route sets it only for a plan
+   * whose record already has that send (an older plan the send left where it was), and only while
+   * the plan is still what was sent; anything else goes through Send to Client.
+   */
+  private async confirmSent(ctx: TaxCtx, plan: PlanShape): Promise<TaxPlanDetail> {
+    const { tx, businessId } = ctx;
+    const conflict = (await this.read.statusConflicts(ctx, [plan])).get(plan.id);
+    const sent =
+      conflict?.kind === 'SENT_NOT_MOVED'
+        ? await tx.taxPlanVersion.findFirst({
+            where: { businessId, planId: plan.id, event: 'SENT' },
+            orderBy: { version: 'desc' },
+            select: { version: true, snapshot: true },
+          })
+        : null;
+    if (!sent)
+      throw tpErrors.invalidStatus(
+        'A plan is Awaiting Client Review once it is sent: use Send to Client',
+      );
+    const now = await this.snapshotOf(ctx, plan);
+    if (planContent(sent.snapshot as unknown as Snapshot) !== planContent(now.snapshot))
+      throw tpErrors.invalidStatus(
+        `The plan changed after version ${sent.version} was sent: finalize it and send it again`,
+      );
+    // As a send does: updated_at stays, so the version sent still matches the plan.
+    await tx.$executeRaw`
+      UPDATE tax_plans SET status = 'AWAITING_CLIENT'
+      WHERE business_id = ${businessId}::uuid AND id = ${plan.id}::uuid`;
+    await this.planEvent(ctx, plan.id, 'STATUS', {
+      fromStatus: plan.status,
+      toStatus: 'AWAITING_CLIENT',
+      version: sent.version,
+    });
+    await this.audit.logIn(
+      tx,
+      'tax_plan.status_changed',
+      { type: 'tax_plan', id: plan.id },
+      { clientId: plan.clientId, from: plan.status, to: 'AWAITING_CLIENT', version: sent.version },
+    );
+    return this.read.detailById(ctx, plan.id);
+  }
+
   archive(
     businessId: string,
     tenant: TenantContext,
@@ -1009,7 +1262,8 @@ export class TaxPlansService {
 
   // ---------- Versions, finalize and send ----------
 
-  private async snapshotOf(
+  /** The plan as it is now, in the shape a version keeps (also what a draft's PDF is drawn from). */
+  async snapshotOf(
     ctx: TaxCtx,
     plan: PlanShape,
   ): Promise<{ snapshot: Snapshot; asOf: Date | null }> {
@@ -1044,10 +1298,13 @@ export class TaxPlansService {
       asOf,
       snapshot: {
         planName: plan.name,
+        clientName: plan.client.displayName,
+        clientNotes: plan.clientNotes,
+        sharedDocuments: await this.sharedDocuments(ctx, plan.id),
         strategies,
         inputs: rows.map((r) => ({
           key: r.key,
-          label: inputDef(r.key)?.label ?? r.key,
+          label: inputDef(r.key, r.textValue)?.label ?? r.key,
           kind: r.kind,
           taxYear: r.taxYear,
           amountCents: r.amountCents,
@@ -1064,18 +1321,53 @@ export class TaxPlansService {
     };
   }
 
+  /**
+   * Review 3 R04: the plan's files the client is given: shared by staff, still in Documents (not
+   * trashed, archived or replaced) and never a firm-only one. In the order they were attached.
+   */
+  private async sharedDocuments(ctx: TaxCtx, planId: string): Promise<PlanClientFile[]> {
+    const rows = await ctx.tx.taxPlanDocument.findMany({
+      where: {
+        businessId: ctx.businessId,
+        planId,
+        sharedWithClient: true,
+        document: { ...LIVE_DOCUMENT, direction: { not: 'INTERNAL' } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { documentId: true, category: true, document: { select: { fileName: true } } },
+    });
+    return rows.map((r) => ({
+      documentId: r.documentId,
+      fileName: r.document.fileName,
+      category: r.category,
+    }));
+  }
+
+  /** Review 3 (R02): the working copy of the layout is no longer the one kept with `version`. */
+  private async layoutChanged(ctx: TaxCtx, id: string, version: number): Promise<boolean> {
+    const kept = await layoutFor(ctx.tx, ctx.businessId, id, version);
+    const now = await layoutFor(ctx.tx, ctx.businessId, id, null);
+    // Both are read through the contract, so their keys are in the same order.
+    return JSON.stringify(kept) !== JSON.stringify(now);
+  }
+
+  /**
+   * Keeps a version of the plan. Review 3 (R02): the document's layout is frozen with it: the
+   * working copy's when it is finalized, and the finalized or approved version's own when it is
+   * sent or delivered (`layoutFrom`).
+   */
   private async keepVersion(
     ctx: TaxCtx,
     plan: PlanShape,
     event: 'FINALIZED' | 'SENT' | 'DELIVERED',
-    kept: { snapshot: Snapshot; asOf: Date | null },
+    kept: { snapshot: Snapshot; asOf: Date | null; layoutFrom?: number },
   ) {
     const last = await ctx.tx.taxPlanVersion.findFirst({
       where: { businessId: ctx.businessId, planId: plan.id },
       orderBy: { version: 'desc' },
       select: { version: true },
     });
-    return ctx.tx.taxPlanVersion.create({
+    const v = await ctx.tx.taxPlanVersion.create({
       data: {
         businessId: ctx.businessId,
         planId: plan.id,
@@ -1088,6 +1380,15 @@ export class TaxPlansService {
       },
       select: { version: true },
     });
+    await freezeLayout(
+      ctx.tx,
+      ctx.businessId,
+      plan.id,
+      v.version,
+      ctx.actor.userId,
+      kept.layoutFrom ?? null,
+    );
+    return v;
   }
 
   /**
@@ -1162,7 +1463,7 @@ export class TaxPlansService {
         throw tpErrors.invalidStatus(
           "Deliver to Client comes after the client's approval: use Record Client Approval first",
         );
-      let kept: { snapshot: Snapshot; asOf: Date | null };
+      let kept: { snapshot: Snapshot; asOf: Date | null; layoutFrom?: number };
       if (body.purpose === 'DELIVERY') {
         // The exact version the client approved, as it was kept: implementation work since then
         // never changes what is delivered.
@@ -1174,22 +1475,29 @@ export class TaxPlansService {
         const approvedVersion = approval
           ? await ctx.tx.taxPlanVersion.findFirst({
               where: { businessId, planId: id, version: approval.version },
-              select: { snapshot: true, sourceDataAsOf: true },
+              select: { version: true, snapshot: true, sourceDataAsOf: true },
             })
           : null;
         if (!approvedVersion)
           throw tpErrors.invalidStatus(
             "Deliver to Client comes after the client's approval: use Record Client Approval first",
           );
+        // R04: the files go as they are shared at the delivery (a file shared for the
+        // implementation since the approval reaches the client with it).
         kept = {
-          snapshot: approvedVersion.snapshot as unknown as Snapshot,
+          snapshot: {
+            ...(approvedVersion.snapshot as unknown as Snapshot),
+            sharedDocuments: await this.sharedDocuments(ctx, id),
+          },
           asOf: approvedVersion.sourceDataAsOf,
+          // R02: delivered as approved, the document laid out as it was then.
+          layoutFrom: approvedVersion.version,
         };
       } else {
         const finalized = await ctx.tx.taxPlanVersion.findFirst({
           where: { businessId, planId: id, event: 'FINALIZED' },
           orderBy: { version: 'desc' },
-          select: { snapshot: true },
+          select: { snapshot: true, version: true },
         });
         kept = await this.snapshotOf(ctx, plan);
         // C09 (Review 2): each blocker says what to do. C27: "changed" is its content (what the
@@ -1198,12 +1506,35 @@ export class TaxPlansService {
         if (!finalized)
           missing.push('The plan is not finalized: use Finalize Plan in Review & Save first.');
         else if (
-          planContent(finalized.snapshot as unknown as Snapshot) !== planContent(kept.snapshot)
+          planContent(finalized.snapshot as unknown as Snapshot) !== planContent(kept.snapshot) ||
+          noteChanged(finalized.snapshot as unknown as Snapshot, kept.snapshot) ||
+          (await this.layoutChanged(ctx, id, finalized.version))
         )
           missing.push(
             'The plan changed after it was finalized: use Finalize Plan in Review & Save again.',
           );
         if (missing.length > 0) throw tpErrors.planNotReady(missing);
+        const staffApproval =
+          finalized &&
+          (await ctx.tx.taxPlanStaffApproval.findFirst({
+            where: { businessId, planId: id, version: finalized.version },
+          }));
+        if (
+          !staffApproval ||
+          ![
+            'FINALIZED',
+            'UNDER_REVIEW',
+            'AWAITING_CLIENT',
+            'READY_FOR_REVIEW',
+            'CLIENT_APPROVED',
+            'IMPLEMENTED',
+          ].includes(plan.status)
+        )
+          throw tpErrors.planNotReady([
+            'Staff sign-off is required for the current finalized version: finalize the plan, then use Staff Sign-off.',
+          ]);
+        // R02: sent as finalized and signed off, the document laid out as it was then.
+        if (finalized) kept.layoutFrom = finalized.version;
       }
       const lines = kept.snapshot.strategies.map((s) => {
         const c = s.estimate.cents;
@@ -1211,6 +1542,7 @@ export class TaxPlansService {
       });
       const total = kept.snapshot.projectedSavingsCents;
       const delivery = body.purpose === 'DELIVERY';
+      const link = await this.portalPlanLink(ctx, id);
       const message = [
         delivery
           ? `Here is your approved ${plan.planYear} tax plan, ${plan.name}.`
@@ -1221,9 +1553,11 @@ export class TaxPlansService {
         ...lines,
         ...(total !== null ? ['', `Total estimated savings: about ${money(total)}.`] : []),
         ...(body.message ? ['', body.message] : []),
-        ...(delivery
-          ? []
-          : ['', 'Please reply to approve it, or with any question or change you would like.']),
+        // P4-8: the plan's own page in the portal, where the client approves it or asks.
+        '',
+        delivery
+          ? `View your plan: ${link}`
+          : `View the plan to approve it, ask a question, request a revision or request a meeting: ${link}`,
         '',
         DISCLAIMER,
       ].join('\n');
@@ -1377,8 +1711,38 @@ export class TaxPlansService {
     await this.planEvent(ctx, plan.id, kind, { fromStatus: plan.status, toStatus: to, version });
   }
 
-  /** Send for Internal Review: a chosen reviewer (an active member of the firm), Under Review. */
-  review(
+  /**
+   * Send for Internal Review: a chosen reviewer (an active member of the firm), Under Review.
+   * Review 3 (R11-R12): the reviewer gets a bell item, after the step has committed.
+   */
+  async review(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Out<typeof PlanReviewBody>,
+  ): Promise<TaxPlanDetail> {
+    const detail = await this.reviewStep(businessId, tenant, userId, id, body);
+    // Never the sender's own bell; a failure is logged and never undoes the step. Each request
+    // has its own key, so a plan sent for review again tells the reviewer again.
+    try {
+      await this.notifier.notify({
+        businessId,
+        event: 'tax-plan.review-requested',
+        recordId: id,
+        toUserIds: [body.reviewerUserId],
+        actorUserId: userId,
+        eventKey: `tax-plan.review-requested:${id}:${detail.etag}`,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `tax-plan.review-requested for plan ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
+      );
+    }
+    return detail;
+  }
+
+  private reviewStep(
     businessId: string,
     tenant: TenantContext,
     userId: string,
@@ -1404,6 +1768,62 @@ export class TaxPlansService {
         'tax_plan.review_requested',
         { type: 'tax_plan', id },
         { clientId: plan.clientId, from: plan.status, reviewerUserId: body.reviewerUserId },
+      );
+      return this.read.detailById(ctx, id);
+    });
+  }
+
+  /** Q13: one staff approval per finalized snapshot; actor and timestamp are server-owned. */
+  staffApprove(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Out<typeof StaffApproveBody>,
+  ): Promise<TaxPlanDetail> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      const plan = await this.editable(ctx, id, body.etag);
+      if (
+        !ctx.perms.review ||
+        (!ctx.perms.admin && plan.reviewerUserId !== null && plan.reviewerUserId !== userId)
+      )
+        throw tpErrors.forbidden();
+      if (plan.status !== 'FINALIZED')
+        throw tpErrors.invalidStatus('Finalize the current plan before recording staff sign-off');
+      const finalized = await ctx.tx.taxPlanVersion.findFirst({
+        where: { businessId, planId: id, event: 'FINALIZED' },
+        orderBy: { version: 'desc' },
+      });
+      if (!finalized || finalized.version !== body.version)
+        throw tpErrors.invalidStatus(
+          'The finalized version changed: reload the plan before signing off',
+        );
+      const kept = await this.snapshotOf(ctx, plan);
+      if (planContent(finalized.snapshot as unknown as Snapshot) !== planContent(kept.snapshot))
+        throw tpErrors.planNotReady([
+          'The plan changed: revise and finalize it again before staff sign-off.',
+        ]);
+      if (
+        await ctx.tx.taxPlanStaffApproval.findFirst({
+          where: { businessId, planId: id, version: body.version },
+        })
+      )
+        throw tpErrors.invalidStatus(
+          `Staff sign-off is already recorded for version ${body.version}`,
+        );
+      await ctx.tx.taxPlanStaffApproval.create({
+        data: { businessId, planId: id, version: body.version, approvedByUserId: userId },
+      });
+      await this.planEvent(ctx, id, 'STAFF_APPROVED', {
+        fromStatus: plan.status,
+        toStatus: plan.status,
+        version: body.version,
+      });
+      await this.audit.logIn(
+        ctx.tx,
+        'tax_plan.staff_approved',
+        { type: 'tax_plan', id },
+        { clientId: plan.clientId, version: body.version },
       );
       return this.read.detailById(ctx, id);
     });
@@ -1443,6 +1863,17 @@ export class TaxPlansService {
       });
       if (!sent)
         throw tpErrors.invalid('version', "Choose a version that was sent for the client's review");
+      // R11 (Review 3): only the version the client has in front of them now is approved. Never an
+      // earlier one a revision replaced, and never while a revision is being worked on.
+      const awaiting = await versionAwaitingApproval(tx, businessId, id, plan.status);
+      if (awaiting === null)
+        throw tpErrors.invalidStatus(
+          `The plan was opened for revision after version ${sent.version} was sent: send the revised version to the client before recording an approval`,
+        );
+      if (sent.version !== awaiting)
+        throw tpErrors.invalidStatus(
+          `Version ${sent.version} was replaced by version ${awaiting}: record the approval of version ${awaiting}, the one sent last`,
+        );
       if (body.approvedOn > todayIn(ctx.timezone))
         throw tpErrors.invalid('approvedOn', 'The approval date cannot be after today');
       const already = await tx.taxPlanApproval.findFirst({
@@ -1458,6 +1889,8 @@ export class TaxPlansService {
           planId: id,
           version: sent.version,
           method: 'MANUAL',
+          // Review 3 R11-R12: how the approval reached the firm, as staff chose it.
+          manualMethod: body.manualMethod,
           approvedOn: toDay(body.approvedOn),
           note: body.note,
           documentId: body.documentId ?? null,
@@ -1469,7 +1902,12 @@ export class TaxPlansService {
         tx,
         'tax_plan.approval_recorded',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, version: sent.version, method: 'MANUAL' },
+        {
+          clientId: plan.clientId,
+          version: sent.version,
+          method: 'MANUAL',
+          manualMethod: body.manualMethod,
+        },
       );
       return this.read.detailById(ctx, id);
     });
@@ -1508,7 +1946,7 @@ export class TaxPlansService {
       });
       if (firm) {
         await this.planEvent(ctx, id, 'INFO_REQUESTED');
-      } else if (CLIENT_REQUEST_MOVES.includes(plan.status)) {
+      } else if (clientRequestMoves(plan.status, body.kind)) {
         await this.moveTo(ctx, plan, 'READY_FOR_REVIEW', 'CLIENT_REQUEST');
       } else {
         await this.planEvent(ctx, id, 'CLIENT_REQUEST');
@@ -1519,7 +1957,9 @@ export class TaxPlansService {
         { type: 'tax_plan', id },
         { clientId: plan.clientId, requestId: row.id, kind: body.kind },
       );
-      return { plan, firm, actor: ctx.actor };
+      // R12: where the client answers it, in their portal's Tax Plans.
+      const link = firm ? (await this.portalPlanLink(ctx, id)).replace(/\/[^/]+$/, '') : '';
+      return { plan, firm, actor: ctx.actor, link };
     });
     if (made.firm) {
       // The client hears of it in the portal, in the firm's words; they answer there or upload.
@@ -1531,6 +1971,8 @@ export class TaxPlansService {
           body.kind === 'DOCUMENT'
             ? 'Please upload the document in your portal, or reply with it attached.'
             : 'Please reply with the information.',
+          '',
+          `Answer it in your portal under Tax Plans: ${made.link}`,
         ].join('\n'),
         repliesEnabled: true,
       });
@@ -1551,6 +1993,9 @@ export class TaxPlansService {
       if (!ctx.perms.edit) throw tpErrors.forbidden();
       const { tx } = ctx;
       const plan = await this.lockedPlan(ctx, id);
+      // Review 3 R09: a closed plan's requests are closed to changes too.
+      if (plan.status === 'CLOSED')
+        throw tpErrors.invalidStatus('A closed plan changes only by Reopen, with its reason');
       const row = await tx.taxPlanRequest.findFirst({
         where: { businessId, planId: id, id: requestId },
         select: { id: true, status: true, answeredAt: true },
@@ -1611,6 +2056,7 @@ export class TaxPlansService {
           status: 'DRAFT',
           goals: plan.goals,
           otherGoal: plan.otherGoal,
+          customGoals: plan.customGoals,
           notes: plan.notes,
           clientNotes: plan.clientNotes,
           assignedUserId: plan.assignedUserId,
@@ -1748,6 +2194,8 @@ export class TaxPlansService {
           inputs: ctx.perms.viewInputs ? snap.inputs : null,
           projectedSavingsCents: snap.projectedSavingsCents,
           disclaimer: snap.disclaimer,
+          clientNotes: snap.clientNotes?.trim() || null,
+          sharedDocuments: snap.sharedDocuments ?? [],
         } satisfies PlanVersionDetail,
       };
     });

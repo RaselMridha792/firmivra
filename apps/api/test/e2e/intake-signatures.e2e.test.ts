@@ -11,6 +11,7 @@ import {
 } from '../../src/agreements/intake-signatures.service.js';
 import { AuditService } from '../../src/audit/audit.service.js';
 import { requestContext } from '../../src/common/request-context.js';
+import { png } from '../unit/esign-engine-fixtures.js';
 
 const fx = inject('fixtures');
 const db = createDatabase(fx.appUrl);
@@ -325,6 +326,43 @@ describe('IntakeSignaturesService.sign', () => {
     await expect(inFirm((tx) => service.sign(tx, input(draft)))).rejects.toThrow();
   });
 
+  it('keeps a drawn signature with its picture, which the summary never sends (Intake guide A SH-04.1)', async () => {
+    const draft = await leadDraft();
+    const drawing = png(300, 100);
+    const signed = await signAndSubmit(
+      draft,
+      input(draft, {
+        signer: {
+          printedName: 'Sam  Sample',
+          method: 'DRAWN',
+          imagePng: Buffer.from(drawing).toString('base64'),
+        },
+      }),
+    );
+    const kept = await inFirm((tx) =>
+      tx.intakeSignature.findUniqueOrThrow({ where: { id: signed.signatureId } }),
+    );
+    expect(kept).toMatchObject({ signatureMethod: 'DRAWN', signatureText: 'Sam Sample' });
+    expect(Buffer.from(kept.signaturePng!).equals(Buffer.from(drawing))).toBe(true);
+    const summary = await inFirm((tx) =>
+      service.summary(tx, draft.submission.id, { showNetwork: true }),
+    );
+    expect(IntakeSignatureSummary.parse(summary)).toMatchObject({
+      printedName: 'Sam Sample',
+      typedSignature: 'Sam Sample',
+      method: 'DRAWN',
+    });
+    expect(summary).not.toHaveProperty('signaturePng');
+
+    // A typed signature keeps no picture.
+    const typed = await leadDraft();
+    const plain = await signAndSubmit(typed, input(typed));
+    const row = await inFirm((tx) =>
+      tx.intakeSignature.findUniqueOrThrow({ where: { id: plain.signatureId } }),
+    );
+    expect(row).toMatchObject({ signatureMethod: 'TYPED', signaturePng: null });
+  });
+
   it('refuses outdated agreements, missing ticks, a mismatched name and old Terms', async () => {
     const draft = await leadDraft();
     const outdated = await refused(
@@ -342,6 +380,11 @@ describe('IntakeSignaturesService.sign', () => {
       [
         { signer: { printedName: 'Sam Sample', method: 'TYPED', typedSignature: 'Someone' } },
         'SIGNATURE_MISMATCH',
+      ],
+      // A PNG by its first bytes only.
+      [
+        { signer: { printedName: 'Sam Sample', method: 'DRAWN', imagePng: 'iVBORw0KGgoAAAA=' } },
+        'SIGNATURE_IMAGE_INVALID',
       ],
       // The database's own name comparison: a dotted capital I folds differently in Postgres.
       [

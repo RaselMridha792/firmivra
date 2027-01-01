@@ -1,6 +1,8 @@
 'use client';
 
 import { notificationLink } from '@firmivra/types';
+import { dateTime } from '../esign/format';
+import { useFirmTimeZone } from '../../app/firm/(workspace)/intake-forms/_components/expiry';
 import { Drawer, Skeleton } from '@firmivra/ui';
 import {
   Bell,
@@ -18,10 +20,18 @@ import { ChevronDown } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import {
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import { api } from '../../lib/api';
 import { COMPANY } from '../../lib/company';
 import { errorMessage } from '../../lib/errors';
+import { withOrigin } from '../../lib/origin';
 import { useApiQuery } from '../../lib/query';
 
 const popover =
@@ -34,12 +44,9 @@ const popover =
  */
 function Popover({
   trigger,
-  onOpen,
   children,
 }: {
   trigger: (open: boolean) => ReactNode;
-  /** Called each time the panel opens. */
-  onOpen?: () => void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -87,16 +94,19 @@ function Popover({
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => {
-          if (!open) onOpen?.();
-          setOpen((v) => !v);
-        }}
+        onClick={() => setOpen((v) => !v)}
         className="block rounded-control"
       >
         {trigger(open)}
       </button>
       {open ? (
-        <div role="menu" onClick={() => setOpen(false)} className={popover}>
+        // On a phone the panel spans the screen under the header, so it is never cut off at the
+        // left (Dashboard Review 3, the bell at 390 px).
+        <div
+          role="menu"
+          onClick={() => setOpen(false)}
+          className={`${popover} max-sm:fixed max-sm:inset-x-4 max-sm:top-16`}
+        >
           {children}
         </div>
       ) : null}
@@ -178,6 +188,12 @@ export function FirmSearch({ team }: { team: boolean }) {
     enabled: ready && team,
     placeholderData: keepPreviousData,
   });
+  const locations = useQuery({
+    queryKey: ['header-search', 'locations', term],
+    queryFn: () => api.locations.list({ search: term, limit: 5 }),
+    enabled: ready,
+    placeholderData: keepPreviousData,
+  });
   const shown = open && ready;
   return (
     <form
@@ -239,6 +255,16 @@ export function FirmSearch({ team }: { team: boolean }) {
               }))}
             />
           ) : null}
+          <ResultGroup
+            title="Locations"
+            query={locations}
+            rows={(locations.data?.items ?? []).map((loc) => ({
+              id: loc.id,
+              href: `/settings/locations/${loc.id}`,
+              name: loc.name,
+              detail: loc.addressLine1 ?? loc.city ?? null,
+            }))}
+          />
           <button
             type="submit"
             className="mt-1 block w-full rounded-control border-t border-divider px-3 py-2 text-left text-sm font-medium text-link hover:bg-canvas"
@@ -253,6 +279,20 @@ export function FirmSearch({ team }: { team: boolean }) {
 
 /** "+ New": a menu of places where something new is created; opening it creates nothing. */
 export function NewMenu({ links }: { links: readonly { label: string; href: string }[] }) {
+  const router = useRouter();
+  /**
+   * Dashboard Review Two B11 (decided Nov 18): an item that leaves the current page keeps the way
+   * back to it (`from=`, read at the click so a dashboard's periods come along); one for the page
+   * already open adds nothing. A click with a modifier key opens the plain link.
+   */
+  const open = (event: ReactMouseEvent<HTMLAnchorElement>, href: string) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    const here = `${window.location.pathname}${window.location.search}`;
+    if (href.split('?')[0] === window.location.pathname) return;
+    event.preventDefault();
+    router.push(withOrigin(href, here));
+  };
   return (
     <Popover
       trigger={() => (
@@ -268,6 +308,7 @@ export function NewMenu({ links }: { links: readonly { label: string; href: stri
         <Link
           key={link.href}
           href={link.href}
+          onClick={(event) => open(event, link.href)}
           role="menuitem"
           className="block whitespace-nowrap rounded-control px-4 py-2 text-sm text-text hover:bg-canvas"
         >
@@ -288,9 +329,10 @@ export function FirmBell() {
     api.notifications.list({ limit: BELL_LIMIT }),
   );
   const unread = list.data?.unreadCount ?? 0;
+  const zone = useFirmTimeZone();
   const qc = useQueryClient();
-  // Octavia's N2: opening the list marks the notifications it shows as read (only those; the
-  // history stays in the Notification Center), and the badge counts the rest.
+  // Dashboard Review 3 (R02, refs N2): opening the list marks nothing read; opening one notice
+  // marks only that one, and Mark All Read is the only way to clear them all. The history stays.
   const [markingAll, setMarkingAll] = useState(false);
   const markAllRead = () => {
     setMarkingAll(true);
@@ -299,16 +341,15 @@ export function FirmBell() {
       .then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))
       .finally(() => setMarkingAll(false));
   };
-  const markShownRead = () => {
-    const shown = (list.data?.items ?? []).filter((item) => !item.readAt);
-    if (!shown.length) return;
-    void Promise.allSettled(shown.map((item) => api.notifications.markRead(item.id))).then(() =>
-      qc.invalidateQueries({ queryKey: ['notifications'] }),
-    );
+  const markOneRead = (item: { id: string; readAt: string | null }) => {
+    if (item.readAt) return;
+    void api.notifications
+      .markRead(item.id)
+      .then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))
+      .catch(() => undefined);
   };
   return (
     <Popover
-      onOpen={markShownRead}
       trigger={() => (
         <span className="relative block rounded-control p-2 text-text hover:bg-canvas">
           <Bell aria-hidden weight="fill" className="size-6" />
@@ -324,7 +365,7 @@ export function FirmBell() {
         </span>
       )}
     >
-      <div className="w-80 max-w-[calc(100vw-2rem)]">
+      <div className="w-full sm:w-80">
         <div className="flex items-center justify-between gap-2 border-b border-divider px-3 py-2">
           <span className="text-sm font-semibold text-heading">Notifications</span>
           <button
@@ -354,6 +395,9 @@ export function FirmBell() {
                     {item.title}
                   </span>
                   <span className="line-clamp-2 text-xs text-muted">{item.body}</span>
+                  <time dateTime={item.createdAt} className="block text-xs text-muted">
+                    {dateTime(item.createdAt, zone)}
+                  </time>
                 </>
               );
               return href ? (
@@ -361,14 +405,23 @@ export function FirmBell() {
                   key={item.id}
                   href={href}
                   role="menuitem"
+                  data-testid="bell-item"
+                  onClick={() => markOneRead(item)}
                   className="block rounded-control px-3 py-2 hover:bg-canvas"
                 >
                   {body}
                 </Link>
               ) : (
-                <p key={item.id} className="px-3 py-2">
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid="bell-item"
+                  onClick={() => markOneRead(item)}
+                  className="block w-full rounded-control px-3 py-2 text-left hover:bg-canvas"
+                >
                   {body}
-                </p>
+                </button>
               );
             })
           )}

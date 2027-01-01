@@ -1,4 +1,5 @@
 import type { AssignedFormEvent, IntakeAnswers, IntakeField, IntakeStatus } from '@firmivra/types';
+import { US_STATES } from '@firmivra/types';
 import type { TileTone } from '@firmivra/ui';
 import {
   CheckCircle,
@@ -14,6 +15,7 @@ import {
   Lightning,
   UserSwitch,
   CalendarPlus,
+  LinkBreak,
   type Icon,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
@@ -74,6 +76,8 @@ export const EVENT: Record<AssignedFormEvent['kind'], { icon: Icon; tone: TileTo
   ASSIGNED: { icon: UserSwitch, tone: 'blue' },
   EXTENDED: { icon: CalendarPlus, tone: 'amber' },
   ARCHIVED: { icon: Archive, tone: 'grey' },
+  // Intake Forms Review 3, R2-19b/21.
+  LINK_OFF: { icon: LinkBreak, tone: 'grey' },
 } as Record<AssignedFormEvent['kind'], { icon: Icon; tone: TileTone }>;
 export const eventMeta = (kind: AssignedFormEvent['kind']) =>
   EVENT[kind] ?? { icon: Lightning, tone: 'grey' as TileTone };
@@ -97,6 +101,13 @@ export function answerText(field: IntakeField, value: IntakeAnswers[string] | un
       return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
         ? plainDay(value)
         : String(value);
+    // Intake guide B BD-02.3: as the client's review says them (Georgia, 06/2026).
+    case 'month':
+      return String(value).replace(/^(\d{4})-(\d{2})$/, '$2/$1');
+    case 'state':
+      return (Array.isArray(value) ? value : [value])
+        .map((code) => US_STATES[String(code) as keyof typeof US_STATES] ?? String(code))
+        .join(', ');
     case 'currency':
       return typeof value === 'number' ? money(value) : '';
     case 'yesNo':

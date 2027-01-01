@@ -97,13 +97,15 @@ const recipient = (extra: Partial<EsignRecipientRecord> = {}): EsignRecipientRec
   ...extra,
 });
 
+// FS-N07: fixtures give each field its own box, as a prepared request should.
+let fieldSeq = 0;
 const field = (recipientId: string | null, extra: Partial<EsignField> = {}): EsignField => ({
   id: randomUUID(),
   recipientId,
   type: recipientId ? 'SIGNATURE' : 'TEXT',
   pageIndex: 0,
-  x: 0.1,
-  y: 0.1,
+  x: 0.05 + (fieldSeq % 4) * 0.22,
+  y: 0.1 + (Math.floor(fieldSeq++ / 4) % 6) * 0.12,
   w: 0.2,
   h: 0.05,
   required: true,

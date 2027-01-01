@@ -1,7 +1,11 @@
 import {
+  ConfirmUploadRequest,
+  SaveAdvisoryResourceRequest,
+  StartAdvisoryResourceFileRequest,
   AddAdvisoryWorkstreamRequest,
   AdvisoryActionItemsQuery,
   AdvisoryActivityQuery,
+  AdvisoryHistoryQuery,
   AdvisoryClientsQuery,
   AdvisoryFinancialsQuery,
   AdvisoryGoalsQuery,
@@ -19,11 +23,14 @@ import {
   CreateAdvisoryRecommendationRequest,
   FinalizeAdvisoryPlanRequest,
   ReorderAdvisoryMilestonesRequest,
+  RequestAdvisoryPlanApprovalRequest,
   SaveAdvisorySettingsRequest,
+  SaveAdvisoryIndustriesRequest,
   SendAdvisoryPlanRequest,
   SendAdvisoryResourceRequest,
   SetAdvisoryPlanStatusRequest,
   UpdateAdvisoryActionItemRequest,
+  AddAdvisoryActionNoteRequest,
   UpdateAdvisoryClientRequest,
   UpdateAdvisoryGoalRequest,
   UpdateAdvisoryMilestoneRequest,
@@ -59,6 +66,7 @@ export const UpdateClientBody = clean(UpdateAdvisoryClientRequest);
 export const AddWorkstreamBody = clean(AddAdvisoryWorkstreamRequest);
 export const UpdateWorkstreamBody = clean(UpdateAdvisoryWorkstreamRequest);
 export const ActivityQuery = clean(AdvisoryActivityQuery);
+export const HistoryQuery = clean(AdvisoryHistoryQuery);
 
 export const PlansQuery = clean(AdvisoryPlansQuery);
 export const CreatePlanBody = clean(CreateAdvisoryPlanRequest);
@@ -66,6 +74,7 @@ export const UpdatePlanBody = clean(UpdateAdvisoryPlanRequest);
 export const SetPlanStatusBody = clean(SetAdvisoryPlanStatusRequest);
 export const FinalizeBody = clean(FinalizeAdvisoryPlanRequest);
 export const SendPlanBody = clean(SendAdvisoryPlanRequest);
+export const RequestApprovalBody = clean(RequestAdvisoryPlanApprovalRequest);
 
 export const FinancialsQuery = clean(AdvisoryFinancialsQuery);
 export const CreateFinancialBody = clean(CreateAdvisoryFinancialRequest);
@@ -83,9 +92,17 @@ export const UpdateRecommendationBody = clean(UpdateAdvisoryRecommendationReques
 export const ActionItemsQuery = clean(AdvisoryActionItemsQuery);
 export const CreateActionItemBody = clean(CreateAdvisoryActionItemRequest);
 export const UpdateActionItemBody = clean(UpdateAdvisoryActionItemRequest);
+export const AddActionNoteBody = clean(AddAdvisoryActionNoteRequest);
 
 export const MeetingsQuery = clean(AdvisoryMeetingsQuery);
 export const ResourcesQuery = clean(AdvisoryResourcesQuery);
 export const ReportsQuery = clean(AdvisoryReportsQuery);
 export const SendResourceBody = clean(SendAdvisoryResourceRequest);
+/** A-X10 (Q28): the firm's own resource, or its copy of a built-in one. */
+export const SaveResourceBody = clean(SaveAdvisoryResourceRequest);
+export const StartResourceFileBody = clean(StartAdvisoryResourceFileRequest);
+export const ConfirmResourceFileBody = clean(ConfirmUploadRequest);
+/** B28: the preview takes what Send takes. */
+export const PreviewResourceBody = SendResourceBody;
 export const SettingsBody = clean(SaveAdvisorySettingsRequest);
+export const IndustriesBody = clean(SaveAdvisoryIndustriesRequest);

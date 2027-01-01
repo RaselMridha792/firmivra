@@ -47,6 +47,8 @@ import {
   SalesPipelineId,
   type SalesPipelineList,
   type SalesPipelineSummary,
+  type SalesPlan,
+  SalesPlanId,
   type SalesPlanList,
   type SalesRevenueByPlan,
   type SalesStageCounts,
@@ -66,6 +68,7 @@ import {
   SaveSalesTagRequest,
   UpdateSalesFollowUpRequest,
   UpdateSalesOpportunityRequest,
+  UpdateSalesPlanRequest,
   UpdateSalesTargetRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
@@ -106,6 +109,15 @@ export class AdminSalesController {
   @Get('plans')
   plans(): Promise<SalesPlanList> {
     return this.setup.plans();
+  }
+
+  /** Edit Plan: name, price, limits and feature lines; audited. */
+  @Patch('plans/:id')
+  updatePlan(
+    @Param('id', pipe(SalesPlanId)) id: string,
+    @Body(pipe(UpdateSalesPlanRequest)) body: Out<typeof UpdateSalesPlanRequest>,
+  ): Promise<SalesPlan> {
+    return this.setup.updatePlan(id, body);
   }
 
   @Get('center')

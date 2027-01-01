@@ -1,6 +1,7 @@
 import {
   ApiRequestError,
   SetClientTagsRequest,
+  ArchivePreviewRequest,
   BulkClientsRequest,
   ClientId,
   ClientTimelineQuery,
@@ -18,7 +19,9 @@ import {
   type ClientService,
   type ClientServiceWorkspace,
   ExportClientsRequest,
+  RequestEmailChangeRequest,
   RequestNameChangeRequest,
+  VerifyEmailChangeRequest,
   SetClientTaxYearRequest,
   TaxYear,
   UpdateClientProfileRequest,
@@ -28,13 +31,19 @@ import {
   AddClientLinkRequest,
   type ClientLink,
   UpdateClientLinkRequest,
+  canSeeFullTaxId,
+  RevealTaxIdRequest,
+  SetClientStatusRequest,
+  serviceIdsOf,
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
-import { timelineOf } from './client-timeline';
+import { serviceEntriesOf, timelineOf } from './client-timeline';
+import { mockActiveSchedules, mockPauseSchedules } from './recurring-archive-link';
 import { mockFirmTags, mockResolveTags } from './tags';
 import { taxStatusFixtures } from './tax-statuses';
 import { teamFixtures } from './team';
 import { serviceMockEngagements } from './service-engagements';
+import { MOCK_WRONG_PASSWORD } from './mock-password';
 
 /**
  * Mock data for `api.clients` and `api.myProfile(slug)` (R10). Synthetic data only. Inputs are
@@ -91,6 +100,12 @@ const fixture = (n: number, data: Fixture): ClientRecord =>
       preferredContactMethod: null,
       referralSource: null,
       additionalInfo: null,
+      fiscalYearEndMonth: null,
+      fiscalYearEndDay: null,
+      priorYearTaxLiabilityCents: null,
+      priorYearTaxYear: null,
+      priorYearTaxLiabilitySource: null,
+      priorYearTaxLiabilityAsOf: null,
       responsibleParty: null,
       updatedAt: null,
       ...data.profile,
@@ -386,6 +401,8 @@ export function createClientsMock(
   options: { role?: MockFirmRole; empty?: boolean } = {},
 ): ClientsClient {
   const staffOnly = options.role === 'STAFF';
+  /** Tax Returns F31/F32, as the API: Owner and Admin may see a full SSN or EIN; Staff may not. */
+  const fullView = canSeeFullTaxId(options.role ?? 'OWNER');
   /** PRT-1 part 2: two synthetic locations, and the offices changed in this session. */
   const MOCK_OFFICES = [
     {
@@ -561,14 +578,26 @@ export function createClientsMock(
     return member ? { ...member } : null;
   };
   const saveProfile = (row: ClientRecord, body: UpdateClientProfileRequest) => {
-    const { ssn, ein, address, ...data } = parseInput(UpdateClientProfileRequest, body);
+    const { ssn, ein, address, customFields, ...data } = parseInput(
+      UpdateClientProfileRequest,
+      body,
+    );
     const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
+    const nextCustomFields = { ...row.profile.customFields };
+    for (const [key, value] of Object.entries(customFields ?? {})) {
+      if (value === null) delete nextCustomFields[key];
+      else nextCustomFields[key] = value;
+    }
     const profile: ClientRecord['profile'] = {
       ...row.profile,
       ...defined,
+      customFields: nextCustomFields,
       address: {
         ...row.profile.address,
-        ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
+        // R03: confirmCity only answers the city check; as the API, it is not stored.
+        ...Object.fromEntries(
+          Object.entries(address ?? {}).filter(([k, v]) => v !== undefined && k !== 'confirmCity'),
+        ),
       },
       ...(ssn !== undefined ? { ssnLast4: ssn === null ? null : ssn.slice(-4) } : {}),
       ...(ein !== undefined ? { einLast4: ein === null ? null : ein.slice(-4) } : {}),
@@ -603,6 +632,12 @@ export function createClientsMock(
         )
         .filter((r) => !q.clientStatus || workOf(r.id).status === q.clientStatus)
         .filter((r) => !q.serviceId || workOf(r.id).services.some((x) => x.id === q.serviceId))
+        // Clients Review 3 R07: any of several services (More Filters).
+        .filter(
+          (r) =>
+            !q.serviceIds ||
+            workOf(r.id).services.some((x) => serviceIdsOf(q.serviceIds).includes(x.id)),
+        )
         // The Pending Documents and Balances Due cards' clients, as the API (E1).
         .filter((r) => q.owes !== 'DOCUMENTS' || workOf(r.id).missingDocuments > 0)
         .filter((r) => q.owes !== 'BALANCE' || workOf(r.id).balanceDueCents > 0)
@@ -723,11 +758,17 @@ export function createClientsMock(
       if (req.action === 'TAG' && !tag) throw fail(404, 'NOT_FOUND', 'Not found');
       const skipped: { clientId: string; code: string }[] = [];
       let updated = 0;
+      // Clients Review 3 R18: one already so is unchanged, as the API counts it.
+      let unchanged = 0;
       for (const id of ids) {
         const row = rows.find((r) => r.id === id && visible(r))!;
         if (req.action === 'ASSIGN') {
           if (row.archivedAt) {
             skipped.push({ clientId: id, code: 'CLIENT_ARCHIVED' });
+            continue;
+          }
+          if ((row.assignedTo?.userId ?? null) === req.assignedUserId) {
+            unchanged += 1;
             continue;
           }
           save({ ...row, assignedTo: assignee(req.assignedUserId), updatedAt: now() });
@@ -738,23 +779,87 @@ export function createClientsMock(
           }
           if (req.action === 'TAG' && tag) {
             const had = tags.get(row.id) ?? [];
-            if (!had.includes(tag.name)) tags.set(row.id, [...had, tag.name]);
+            if (had.includes(tag.name)) {
+              unchanged += 1;
+              continue;
+            }
+            tags.set(row.id, [...had, tag.name]);
           } else if (req.action === 'STAGE') {
             const n = Number(row.id.slice(-12));
+            if (workOf(row.id).status === req.status) {
+              unchanged += 1;
+              continue;
+            }
             work()[n] = { ...(work()[n] ?? noWork()), status: req.status };
           }
-        } else if (req.action === 'ARCHIVE') {
-          if (!row.archivedAt) save({ ...row, archivedAt: now(), updatedAt: now() });
+        } else if (!!row.archivedAt === (req.action === 'ARCHIVE')) {
+          unchanged += 1;
+          continue;
         } else {
-          save({ ...row, archivedAt: null, updatedAt: now() });
+          if (req.action === 'ARCHIVE') await mockPauseSchedules(id, 'Adam Admin');
+          save({ ...row, archivedAt: req.action === 'ARCHIVE' ? now() : null, updatedAt: now() });
         }
         updated += 1;
       }
-      return { updated, skipped };
+      return { updated, unchanged, skipped };
     },
     get: async (id) => {
       await pause();
-      return structuredClone(find(parseInput(ClientId, id)));
+      const row = find(parseInput(ClientId, id));
+      // Clients Review 3 R17: the stage, as the list shows it.
+      return {
+        ...structuredClone(row),
+        taxIdFullViewAllowed: fullView,
+        status: workOf(row.id).status,
+      };
+    },
+    // Tax Returns F31/F32: one view of the full number. Synthetic: zeros, then the last 4.
+    revealTaxId: async (id, body) => {
+      await pause();
+      const cid = parseInput(ClientId, id);
+      const { field } = parseInput(RevealTaxIdRequest, body);
+      const row = find(cid);
+      if (!fullView) {
+        throw fail(
+          403,
+          'TAX_ID_FULL_VIEW_DENIED',
+          'Only the Owner, an Admin or a Tax Preparer can see the full number.',
+        );
+      }
+      const last4 = field === 'ssn' ? row.profile.ssnLast4 : row.profile.einLast4;
+      if (!last4) {
+        throw fail(
+          404,
+          'NOT_FOUND',
+          `No ${field === 'ssn' ? 'SSN' : 'EIN'} is on file for this client.`,
+        );
+      }
+      return { field, value: `98765${last4}` };
+    },
+    // N8-12: the Overview summaries, from the same work as the list's row (balance, documents,
+    // services, next appointment), as the API counts them; client 1 also has unread messages and
+    // open intake forms. The next appointment opens a seeded Appointments record.
+    overviewSummary: async (id) => {
+      await pause();
+      const row = find(parseInput(ClientId, id));
+      const n = Number(row.id.slice(-12));
+      const w = workOf(row.id);
+      return {
+        balanceDueCents: w.balanceDueCents,
+        openInvoices: w.balanceDueCents > 0 ? 1 : 0,
+        missingDocuments: w.missingDocuments,
+        unreadMessages: n === 1 ? 2 : 0,
+        openIntakeForms: n === 1 ? 1 : 0,
+        activeServices: w.services.length,
+        nextAppointment: w.nextAppointmentAt
+          ? {
+              id: `0199c0b0-0a10-7000-8000-${String(n).padStart(12, '0')}`,
+              startsAt: w.nextAppointmentAt,
+              typeName: 'Consultation',
+            }
+          : null,
+        timeZone: 'America/New_York',
+      };
     },
     tags: async (id) => {
       await pause();
@@ -895,6 +1000,10 @@ export function createClientsMock(
       const row = find(parseInput(ClientId, id));
       const n = Number(row.id.slice(-12));
       const role = options.role ?? 'OWNER';
+      // C20 (Tax Planning Review 3 R06): Open Tax Planning opens the client's plan record, as the
+      // API's workspace id does (imported here, not at the top, to keep the mocks cycle-free).
+      const { mockCurrentPlan } = await import('./tax-planning');
+      const plan = mockCurrentPlan();
       const MODULE: Partial<Record<ServiceRef['kind'], ClientServiceWorkspace['module']>> = {
         ANNUAL_TAX: 'TAX_RETURNS',
         QUARTERLY_TAX: 'TAX_RETURNS',
@@ -914,16 +1023,31 @@ export function createClientsMock(
         return {
           // G8: client 1's first service is the engagements mock's first engagement, so the
           // Services tab's actions reach a real mock record.
+          // Client 2's Bookkeeping is the tasks mock's bookkeeping engagement (its recurring series).
           id:
             n === 1 && i === 0
               ? '0199b6a2-0000-7000-8000-000000000001'
-              : `0199b6a5-0000-7000-8000-${String(n * 10 + i).padStart(12, '0')}`,
+              : n === 2 && s.kind === 'BOOKKEEPING'
+                ? '0199b6a2-0000-7000-8000-000000000002'
+                : `0199b6a5-0000-7000-8000-${String(n * 10 + i).padStart(12, '0')}`,
           service: s,
           title,
           status,
           since: row.createdAt,
+          periodStart: null,
+          periodEnd: null,
           assignedTo: row.assignedTo,
-          workspace: area && roleCan(role, area, 'VIEW') ? { module: area, id: null } : null,
+          workspace:
+            area && roleCan(role, area, 'VIEW')
+              ? area === 'TAX_PLANNING'
+                ? // Review 3 R10: the plan's "Check status" note, as the API's workspace has it.
+                  {
+                    module: area,
+                    id: plan?.id ?? null,
+                    statusConflict: plan?.statusConflict ?? null,
+                  }
+                : { module: area, id: null }
+              : null,
         };
       };
       const items = (work()[n]?.services ?? []).map((s, i) =>
@@ -937,9 +1061,47 @@ export function createClientsMock(
       await pause();
       const row = find(parseInput(ClientId, id));
       const { limit } = parseInput(ClientTimelineQuery, query);
+      // Loaded here: the intake forms mock reaches this module through the tax returns mock.
+      const { mockClientIntakeActivity } = await import('./intake-forms');
       // N8-05: as the API, the client's own recorded changes too (here: when it was added).
       const all = [
         ...timelineOf(row.id),
+        // E01a A01: as the API, the client's Bookkeeping Activity too.
+        ...serviceEntriesOf(row.id),
+        // Clients Review 3 R16: as the API, each of the client's services added; it opens Services.
+        ...(work()[Number(row.id.slice(-12))]?.services ?? []).map((s, i) => ({
+          id: row.id.replace(/^.{8}/, `5e${String(i).padStart(6, '0')}`),
+          kind: 'OTHER' as const,
+          title: 'Service added',
+          summary: s.name,
+          occurredAt: new Date(Date.parse(row.createdAt) + (i + 1) * 60_000).toISOString(),
+          href: `/clients/${row.id}/services`,
+          createdBy: null,
+        })),
+        // R22: as the API, the client's intake forms sent, submitted and completed, by title.
+        ...mockClientIntakeActivity(row.id).flatMap((f, i) =>
+          (
+            [
+              ['Intake form sent', f.sentAt],
+              ['Intake form submitted', f.submittedAt],
+              ['Intake form completed', f.completedAt],
+            ] as const
+          ).flatMap(([summary, at], k) =>
+            at
+              ? [
+                  {
+                    id: row.id.replace(/^.{8}/, `1f${String(i * 3 + k).padStart(6, '0')}`),
+                    kind: 'OTHER' as const,
+                    title: f.title,
+                    summary,
+                    occurredAt: at,
+                    href: `/intake-forms/${f.id}`,
+                    createdBy: null,
+                  },
+                ]
+              : [],
+          ),
+        ),
         {
           id: row.id.replace(/^.{8}/, 'ad0000ad'),
           kind: 'OTHER' as const,
@@ -1005,11 +1167,19 @@ export function createClientsMock(
         updatedAt: now(),
       });
     },
+    archivePreview: async (body) => {
+      await pause();
+      const { clientIds } = parseInput(ArchivePreviewRequest, body);
+      if (staffOnly) throw forbidden();
+      clientIds.forEach((id) => find(id));
+      return { recurringInvoices: await mockActiveSchedules(clientIds) };
+    },
     archive: async (id) => {
       await pause();
       const cid = parseInput(ClientId, id);
       if (staffOnly) throw forbidden();
       const row = find(cid);
+      if (!row.archivedAt) await mockPauseSchedules(cid, 'Adam Admin');
       return row.archivedAt
         ? structuredClone(row)
         : save({ ...row, archivedAt: now(), updatedAt: now() });
@@ -1019,6 +1189,18 @@ export function createClientsMock(
       const cid = parseInput(ClientId, id);
       if (staffOnly) throw forbidden();
       return save({ ...find(cid), archivedAt: null, updatedAt: now() });
+    },
+    // Clients Review 3 R17, as the API: Owner and Admin; an archived client is 409.
+    setStatus: async (id, body) => {
+      await pause();
+      const cid = parseInput(ClientId, id);
+      const { status } = parseInput(SetClientStatusRequest, body);
+      if (staffOnly) throw forbidden();
+      const row = find(cid);
+      notArchived(row);
+      const n = Number(row.id.slice(-12));
+      work()[n] = { ...(work()[n] ?? noWork()), status };
+      return { ...structuredClone(row), taxIdFullViewAllowed: fullView, status };
     },
     updateProfile: async (id, body) => {
       await pause();
@@ -1090,19 +1272,32 @@ export function createMyProfileMock(
   const primary = portalRole === 'PRIMARY';
   const nameOnly = portalRole === 'AUTHORIZED';
   const c = clientFixtures()[0]!;
+  // R15 (as the API, my-profile.service.ts phoneProved): Verified only for the exact number the
+  // sign-up text code went to (the primary login proved the fixture's number). Another number is
+  // not verified, and going back to the proved one is verified again.
+  const provedPhone = primary ? c.phone : null;
+  const digits = (phone: string | null) =>
+    (phone ?? '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+  const phoneProved = (phone: string | null) =>
+    primary && digits(phone) !== '' && digits(phone) === digits(provedPhone);
   let me: MyProfile = MyProfile.parse({
     portalRole,
     fullName: c.displayName,
     dateOfBirth: primary ? c.profile.dateOfBirth : null,
     dateOfBirthUnavailable: primary && c.profile.dateOfBirthUnavailable,
     email: c.email,
+    // R15: the sign-in email was proved at sign-up; the primary login's number was proved by text.
+    emailVerified: true,
     phone: nameOnly ? null : c.phone,
+    phoneVerified: phoneProved(c.phone),
     address: nameOnly ? emptyAddress : c.profile.address,
     preferredContactMethod: nameOnly ? null : c.profile.preferredContactMethod,
     referralSource: nameOnly ? null : c.profile.referralSource,
     additionalInfo: nameOnly ? null : c.profile.additionalInfo,
   });
   let nameChangePending = false;
+  // R15: the address a code went to, and its code (mock only: 000000, as locally).
+  let pendingEmail: string | null = null;
 
   return {
     get: async () => {
@@ -1114,9 +1309,12 @@ export function createMyProfileMock(
       const { address, ...data } = parseInput(UpdateMyProfileRequest, body);
       if (!primary) throw forbidden();
       const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
+      // As the API: only the number a text code proved is verified.
+      const phone = data.phone === undefined ? me.phone : data.phone || null;
       me = {
         ...me,
         ...defined,
+        phoneVerified: phoneProved(phone),
         address: {
           ...me.address,
           ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
@@ -1132,6 +1330,35 @@ export function createMyProfileMock(
         throw fail(409, 'NAME_CHANGE_PENDING', 'Your name change request is already with the team');
       }
       nameChangePending = true;
+      return { ok: true };
+    },
+    requestEmailChange: async (body) => {
+      await pause();
+      const { email, currentPassword } = parseInput(RequestEmailChangeRequest, body);
+      if (email === me.email) throw fail(400, 'SAME_EMAIL', 'This is already your sign-in email.');
+      // As the API: the current password first, and a taken address answers the same as any
+      // other (it gets a notice, never a code), so it can't be verified.
+      if (currentPassword === MOCK_WRONG_PASSWORD) {
+        const wrong = 'Your current password is not right';
+        throw new ApiRequestError(400, 'VALIDATION_FAILED', wrong, undefined, undefined, [
+          { path: 'currentPassword', message: wrong },
+        ]);
+      }
+      pendingEmail = email === 'taken@example.test' ? null : email;
+      return { ok: true };
+    },
+    verifyEmailChange: async (body) => {
+      await pause();
+      const { email, code } = parseInput(VerifyEmailChangeRequest, body);
+      if (email !== pendingEmail || code !== '000000') {
+        throw fail(400, 'CODE_INVALID', 'That code is not right or has expired');
+      }
+      pendingEmail = null;
+      me = { ...me, email, emailVerified: true };
+      return structuredClone(me);
+    },
+    cancelPortal: async () => {
+      await pause();
       return { ok: true };
     },
     taxYears: async () => {

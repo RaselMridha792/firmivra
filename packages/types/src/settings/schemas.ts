@@ -80,6 +80,12 @@ export const FirmSettings = z.object({
   logoUrl: z.url().nullable(),
   /** The logo for light backgrounds (`?variant=light`), or null when the firm has none. */
   logoLightUrl: z.url().nullable(),
+  /**
+   * True when the firm has a logo but none the invoice PDF can draw (an older WebP upload; new
+   * WebP files are turned into PNG in the browser before upload). Branding settings then asks for
+   * the logo again as PNG or JPG; until then the PDF shows the firm's name. Left out reads false.
+   */
+  logoNeedsReupload: z.boolean().optional(),
   /** Under the firm sidebar: the slogan (gold script) and the motto (small capitals). Plain text. */
   sidebarSlogan: z.string().nullable(),
   sidebarMotto: z.string().nullable(),
@@ -105,6 +111,12 @@ export const FirmSettings = z.object({
    */
   portalHeader: z.string().nullable(),
   welcomeMessage: z.string().nullable(),
+  /**
+   * CP-1g: the landing page's button text; null shows "Sign In" and "Create an Account". Plain
+   * text, one line.
+   */
+  portalSignInLabel: z.string().nullable().default(null),
+  portalSignUpLabel: z.string().nullable().default(null),
   /** Clients may sign up on the portal (the firm approves each one). */
   clientSignUpEnabled: z.boolean(),
   /**
@@ -130,8 +142,9 @@ export const FirmSettings = z.object({
   taxSeasonEnd: z.string().nullable().default(null),
   /**
    * Tax Returns Review 2: how the firm keeps a return's refund and amount due. ROUND_TO_DOLLAR
-   * stores each amount rounded half up to the dollar when it is saved (the audit keeps the figure
-   * as entered); EXACT keeps the cents. Missing (an older answer) reads as EXACT.
+   * ("Round up figures") stores each amount with any cents taken up to the next whole dollar when
+   * it is saved (the audit keeps the figure as entered); EXACT ("Keep exactly as entered") keeps
+   * the cents. Missing (an older answer) reads as EXACT.
    */
   taxAmountRounding: TaxAmountRounding.default('EXACT'),
   /** The latest change to any of these settings. */
@@ -197,6 +210,8 @@ export const UpdateFirmSettingsRequest = z
     portalName: clearable(upTo(120)),
     portalHeader: clearable(upTo(200)),
     welcomeMessage: clearable(upTo(2000, 'many')),
+    portalSignInLabel: clearable(upTo(30)),
+    portalSignUpLabel: clearable(upTo(30)),
     clientSignUpEnabled: z.boolean(),
     entityType: EntityType,
     /**

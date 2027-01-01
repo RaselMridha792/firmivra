@@ -1,6 +1,12 @@
 'use client';
 
-import { type ManageAction, ManageDialog, manageItems, useManager } from './form-manage';
+import {
+  type ManageAction,
+  ManageDialog,
+  manageItems,
+  useIntakeGrants,
+  useManager,
+} from './form-manage';
 import {
   ArrowRight,
   CheckCircle,
@@ -67,7 +73,20 @@ const tabs: { id: AssignedFormTab; label: string }[] = [
   { id: 'submitted', label: 'Submitted' },
   { id: 'completed', label: 'Completed' },
   { id: 'expired', label: 'Expired' },
+  // Intake Forms Review 3 (IF-N5): the staff queue, with each form's next action.
+  { id: 'needs_attention', label: 'Needs Attention' },
+  // Intake Forms Review 3 (R2-24c): archived client requests, each with Restore.
+  { id: 'archived', label: 'Archived' },
 ];
+
+/** IF-N5: what staff do next with a form in the Needs Attention queue. */
+export function nextAction(row: { status: string; dueOn: string | null }): string {
+  if (row.status === 'SUBMITTED') return 'Review the submission';
+  if (row.status === 'UNDER_REVIEW') return 'Finish the review';
+  if (row.status === 'NEEDS_CORRECTION') return 'Waiting on the client to resubmit';
+  if (['SENT', 'IN_PROGRESS'].includes(row.status) && row.dueOn) return 'Follow up: past due';
+  return '—';
+}
 
 const metrics = [
   { key: 'total', label: 'Total Forms', icon: FileText, tone: 'red', positive: true },
@@ -208,8 +227,9 @@ function FormTemplates({
 }: {
   templates: IntakeFormListItem[];
   loading: boolean;
-  onCreateFromTemplate: (form: IntakeFormListItem) => void;
-  onCreateTemplate: () => void;
+  /** Absent without Create on Intake Forms (R2-24c): the rows then only open the library. */
+  onCreateFromTemplate?: (form: IntakeFormListItem) => void;
+  onCreateTemplate?: () => void;
 }) {
   const router = useRouter();
   const quickEntries = [
@@ -260,7 +280,7 @@ function FormTemplates({
                 form={form}
                 title={form.name || entry.title}
                 tone={entry.tone}
-                onUse={() => onCreateFromTemplate(form)}
+                onUse={onCreateFromTemplate ? () => onCreateFromTemplate(form) : undefined}
                 onViewAll={() => router.push('/intake-forms/templates')}
               />
             ) : null;
@@ -270,11 +290,11 @@ function FormTemplates({
               form={customForm}
               title="Custom Form"
               tone="bg-info-soft text-info"
-              onUse={() => onCreateFromTemplate(customForm)}
+              onUse={onCreateFromTemplate ? () => onCreateFromTemplate(customForm) : undefined}
               onViewAll={() => router.push('/intake-forms/templates')}
               subtitle="Create your own form"
             />
-          ) : (
+          ) : onCreateTemplate ? (
             <li className="flex items-center gap-2">
               <button
                 type="button"
@@ -307,7 +327,7 @@ function FormTemplates({
                 ]}
               />
             </li>
-          )}
+          ) : null}
         </ul>
       ) : (
         <p className="rounded-lg bg-subtle p-4 text-sm text-muted">
@@ -329,7 +349,8 @@ function TemplateRow({
   form: IntakeFormListItem;
   title: string;
   tone: string;
-  onUse: () => void;
+  /** Absent without Create on Intake Forms: the row opens the library instead. */
+  onUse?: () => void;
   onViewAll: () => void;
   subtitle?: string;
 }) {
@@ -337,7 +358,7 @@ function TemplateRow({
     <li className="flex items-center gap-2 py-2">
       <button
         type="button"
-        onClick={onUse}
+        onClick={onUse ?? onViewAll}
         className="flex min-w-0 flex-1 items-center gap-3 text-left hover:text-link"
       >
         <span className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${tone}`}>
@@ -357,7 +378,7 @@ function TemplateRow({
         sections={[
           {
             items: [
-              { label: 'Use template', icon: Plus, onSelect: onUse },
+              ...(onUse ? [{ label: 'Use template', icon: Plus, onSelect: onUse }] : []),
               {
                 label: 'View templates',
                 icon: Eye,
@@ -465,8 +486,9 @@ function FormRowActions({
   const canSendAgain = ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(row.status);
   // USABILITY-03: Assign Staff, Extend Expiration, Duplicate and Archive, where permitted.
   const manager = useManager();
+  const grants = useIntakeGrants();
   const [managing, setManaging] = useState<ManageAction>();
-  const manage = manageItems(row, manager, setManaging);
+  const manage = manageItems(row, { assign: manager, duplicate: grants.create }, setManaging);
   return (
     <>
       <IconButton
@@ -557,6 +579,8 @@ export function IntakeFormsScreen({
   /** Create Intake Form's service choice is open (17c). */
   // Review Two 17c: every new form or template is for a service, so each create button asks first.
   const [creating, setCreating] = useState<'form' | 'template' | null>(null);
+  // R2-24c: Create on Intake Forms, as the API checks it (not the member's role).
+  const { create: canCreate } = useIntakeGrants();
 
   const query = useMemo<AssignedFormsQuery>(
     () => ({
@@ -586,9 +610,13 @@ export function IntakeFormsScreen({
       templateId?: string;
       category: FormCategory;
       serviceId?: string;
+      /** R03: the template's or the service's name, so the client never sees "Untitled". */
+      name?: string;
     }) =>
       api.intakeForms.createForm({
-        name: input.isTemplate ? 'Untitled Form Template' : 'Untitled Intake Form',
+        name:
+          input.name?.trim().slice(0, 120) ||
+          (input.isTemplate ? 'Untitled Form Template' : 'Untitled Intake Form'),
         category: input.category,
         ...(input.serviceId ? { serviceId: input.serviceId } : {}),
         description: null,
@@ -685,6 +713,20 @@ export function IntakeFormsScreen({
         <Badge tone={statusTones[row.status]}>{INTAKE_STATUS_LABELS[row.status]}</Badge>
       ),
     },
+    ...(tab === 'needs_attention'
+      ? [
+          {
+            id: 'nextAction',
+            label: 'Next Action',
+            className: 'min-w-36',
+            cell: (row: AssignedFormRow) => (
+              <span className="text-sm font-medium text-heading" data-testid="next-action">
+                {nextAction(row)}
+              </span>
+            ),
+          },
+        ]
+      : []),
     {
       id: 'sentAt',
       label: 'Date Sent',
@@ -734,10 +776,11 @@ export function IntakeFormsScreen({
     templateId: string | undefined,
     category: FormCategory,
     serviceId?: string,
+    name?: string,
   ) {
     setNotice(null);
     createDraft.mutate(
-      { isTemplate, templateId, category, serviceId },
+      { isTemplate, templateId, category, serviceId, name },
       {
         onSuccess: (form) => router.push(`/intake-forms/builder/${form.id}`),
         onError: (error) => setNotice({ message: errorMessage(error), tone: 'error' }),
@@ -777,14 +820,16 @@ export function IntakeFormsScreen({
             </p>
           </div>
           {/* Review Two, 17c: a blank form needs its service first (every form belongs to one). */}
-          <Button
-            className="px-5"
-            disabled={createDraft.isPending}
-            onClick={() => openCreate('form')}
-          >
-            <Plus aria-hidden weight="bold" className="size-5" />
-            Create Intake Form
-          </Button>
+          {canCreate ? (
+            <Button
+              className="px-5"
+              disabled={createDraft.isPending}
+              onClick={() => openCreate('form')}
+            >
+              <Plus aria-hidden weight="bold" className="size-5" />
+              Create Intake Form
+            </Button>
+          ) : null}
         </div>
       </header>
 
@@ -864,14 +909,16 @@ export function IntakeFormsScreen({
               {activeFilterCount ? <Badge tone="info">{activeFilterCount}</Badge> : null}
             </Button>
           </div>
-          <Button
-            className="min-h-10 shrink-0 px-5"
-            disabled={createDraft.isPending}
-            onClick={() => openCreate('form')}
-          >
-            <Plus aria-hidden weight="bold" className="size-5" />
-            Create New Form
-          </Button>
+          {canCreate ? (
+            <Button
+              className="min-h-10 shrink-0 px-5"
+              disabled={createDraft.isPending}
+              onClick={() => openCreate('form')}
+            >
+              <Plus aria-hidden weight="bold" className="size-5" />
+              Create New Form
+            </Button>
+          ) : null}
         </div>
 
         {filtersOpen ? (
@@ -980,7 +1027,7 @@ export function IntakeFormsScreen({
                       : 'Forms sent to clients and leads will appear here.'
                   }
                   emptyAction={
-                    !search && !activeFilterCount && tab === 'all' ? (
+                    canCreate && !search && !activeFilterCount && tab === 'all' ? (
                       <Button disabled={createDraft.isPending} onClick={() => openCreate('form')}>
                         <Plus aria-hidden weight="bold" className="size-4" />
                         Create New Form
@@ -1036,12 +1083,14 @@ export function IntakeFormsScreen({
                   setSelected([]);
                 }}
               />
-              <QuickAction
-                icon={PlusSquare}
-                label="Create Form Template"
-                disabled={createDraft.isPending}
-                onClick={() => openCreate('template')}
-              />
+              {canCreate ? (
+                <QuickAction
+                  icon={PlusSquare}
+                  label="Create Form Template"
+                  disabled={createDraft.isPending}
+                  onClick={() => openCreate('template')}
+                />
+              ) : null}
               <QuickAction
                 icon={GearSix}
                 label="Manage Form Settings"
@@ -1057,10 +1106,13 @@ export function IntakeFormsScreen({
               <FormTemplates
                 templates={items}
                 loading={templates.isFetching && !templates.isPending}
-                onCreateFromTemplate={(form) =>
-                  startCreate(false, form.id, form.category, form.service?.id)
+                onCreateFromTemplate={
+                  canCreate
+                    ? (form) =>
+                        startCreate(false, form.id, form.category, form.service?.id, form.name)
+                    : undefined
                 }
-                onCreateTemplate={() => openCreate('template')}
+                onCreateTemplate={canCreate ? () => openCreate('template') : undefined}
               />
             )}
           </ApiPageState>
@@ -1085,7 +1137,7 @@ export function IntakeFormsScreen({
           </Callout>
         </aside>
       </div>
-      {creating ? (
+      {creating && canCreate ? (
         <CreateTemplateDialog
           form={creating === 'form'}
           library={templates}
@@ -1093,7 +1145,13 @@ export function IntakeFormsScreen({
           busy={createDraft.isPending}
           onClose={() => setCreating(null)}
           onCreate={(service) =>
-            startCreate(creating === 'template', undefined, service.category, service.id)
+            startCreate(
+              creating === 'template',
+              undefined,
+              service.category,
+              service.id,
+              `${service.name} ${creating === 'template' ? 'Form Template' : 'Intake Form'}`,
+            )
           }
         />
       ) : null}

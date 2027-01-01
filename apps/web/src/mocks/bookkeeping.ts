@@ -1,6 +1,11 @@
 import {
   type BookkeepingTransactionRow,
   ListBookkeepingTransactionsQuery,
+  BookkeepingRecordsQuery,
+  recordsRange,
+  BOOKKEEPING_RECORDS_LIMIT,
+  type BookkeepingRefundRow,
+  type BookkeepingSettlementRow,
   type BookkeepingReportFigures,
   type BookkeepingReportVersionRow,
   AttachBookkeepingReceiptRequest,
@@ -24,6 +29,16 @@ import {
   BookkeepingReopenRequest,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SendBookkeepingPeriodBackRequest,
+  type BookkeepingReportPreview,
+  SaveBookkeepingCustomDefinitionRequest,
+  type BookkeepingCustomDefinition,
+  AddBookkeepingAdjustmentRequest,
+  AddBookkeepingEvidenceRequest,
+  type BookkeepingReportAdjustment,
+  type BookkeepingReportDraft,
+  type BookkeepingReportEvidenceRow,
+  SetBookkeepingReviewRequest,
   BookkeepingStatusRequest,
   ConnectBookkeepingRequest,
   CreateBookkeepingPeriodRequest,
@@ -53,11 +68,14 @@ import {
   type BookkeepingReconciliation,
   type BookkeepingReportRow,
   type BookkeepingSettings,
+  type BookkeepingStatementRead,
   type BookkeepingStatus,
   type MemberRef,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockFirmDocument } from './documents';
+import { setTimelineSource } from './client-timeline';
 import { registerServiceEngagement } from './service-engagements';
 import { teamFixtures } from './team';
 import { catalogPlanRef } from './services-pricing';
@@ -87,6 +105,31 @@ const memberRef = (userId: string): MemberRef => {
   const m = teamFixtures().find((t) => t.user.id === userId);
   return m ? { userId, name: m.user.name } : { ...mockMe, userId };
 };
+/**
+ * Review 3 (Flow-N4): the team Choose Reviewer draws on, with roles. GET .../bookkeeping/reviewers
+ * leaves out Read Only and Client Support (view-only on Bookkeeping), and choosing one is refused,
+ * as the API does.
+ */
+const TEAM: readonly { ref: MemberRef; role: string }[] = [
+  { ref: { userId: '0199b6a0-0000-7000-8000-0000000000f1', name: 'Sam Staff' }, role: 'STAFF' },
+  {
+    ref: { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Kevin Martin' },
+    role: 'BOOKKEEPER',
+  },
+  { ref: { userId: '0199c0f0-0b00-7000-8000-000000000002', name: 'Alicia Park' }, role: 'MANAGER' },
+  {
+    ref: { userId: '0199c0f0-0b00-7000-8000-0000000000a1', name: 'Riley Reader' },
+    role: 'READ_ONLY',
+  },
+  {
+    ref: { userId: '0199c0f0-0b00-7000-8000-0000000000a2', name: 'Casey Support' },
+    role: 'CLIENT_SUPPORT',
+  },
+];
+const reviewersList = (): MemberRef[] =>
+  TEAM.filter((m) => m.role !== 'READ_ONLY' && m.role !== 'CLIENT_SUPPORT').map((m) => m.ref);
+const reviewerRef = (userId: string): MemberRef =>
+  reviewersList().find((m) => m.userId === userId) ?? memberRef(userId);
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const monthOf = (back: number) => {
   const t = new Date();
@@ -179,6 +222,31 @@ const SEED = [
   },
 ] as const;
 
+/**
+ * Bookkeeping Review 3 (I01): each provider's setup in Firmivra as the API reads it from
+ * Integrations. QuickBooks is Ready here so the mock's syncs run; Xero is Developer setup pending
+ * (Turner Group shows the three steps waiting on it).
+ */
+const PROVIDER_SETUP: BookkeepingClientWorkspace['providerSetup'] = {
+  quickbooks: {
+    readiness: 'READY',
+    nextStep: { who: 'FIRM', what: 'Connect it here: you sign in to QuickBooks Online.' },
+  },
+  xero: {
+    readiness: 'SETUP_PENDING',
+    nextStep: {
+      who: 'FIRMIVRA',
+      what: 'Firmivra finishes its developer setup with Xero. Then you sign in here.',
+    },
+  },
+};
+const providerSetupOf = (conns: readonly { provider: string }[]) =>
+  Object.fromEntries(
+    conns.flatMap((c) =>
+      PROVIDER_SETUP[c.provider] ? [[c.provider, PROVIDER_SETUP[c.provider]!]] : [],
+    ),
+  );
+
 interface Ws extends BookkeepingClientWorkspace {
   _syncRuns: Map<string, import('@firmivra/types').BookkeepingSyncRun[]>;
 }
@@ -243,6 +311,56 @@ function ledgerOf(c: {
   return rows;
 }
 
+/** Review 3 (Flow-N11): the refunds and settlement the mock Refund and Settlement figures are made of. */
+const mockRefundRecords: BookkeepingRefundRow[] = [
+  {
+    id: uid('b970', 1),
+    kind: 'REFUND_ISSUED',
+    processor: 'Stripe',
+    refundDate: '2026-10-08',
+    amountCents: 12_500,
+    reason: 'Damaged item',
+    method: 'Card',
+    status: 'COMPLETED',
+    disputeStatus: null,
+    includeInReport: true,
+    category: null,
+    transactionId: null,
+  },
+  {
+    id: uid('b970', 2),
+    kind: 'CHARGEBACK',
+    processor: 'Stripe',
+    refundDate: '2026-10-20',
+    amountCents: 4_000,
+    reason: null,
+    method: null,
+    status: 'PENDING',
+    disputeStatus: 'OPEN',
+    includeInReport: true,
+    category: null,
+    transactionId: null,
+  },
+];
+const mockSettlementRecords: BookkeepingSettlementRow[] = [
+  {
+    id: uid('b971', 1),
+    processor: 'Stripe',
+    periodStart: '2026-10-01',
+    periodEnd: '2026-10-14',
+    payoutDate: '2026-10-15',
+    grossCents: 100_000,
+    refundsCents: 2_000,
+    chargebacksCents: 0,
+    feesCents: 2_900,
+    adjustmentsCents: 0,
+    netPayoutCents: 95_100,
+    status: 'MATCHED',
+    depositTransactionId: null,
+    note: null,
+  },
+];
+
 /** BK-RPT part 1: the mock's period for every report's figures. */
 const MOCK_REPORT_PERIOD = { start: '2026-10-01', end: '2026-10-31' };
 /** The days of a mock report: a summary's quarter or year so far, else the period. */
@@ -260,9 +378,129 @@ const mockMissingStatements = (type: string) => (type === 'BALANCE_SHEET' ? ['Bu
 /** Review 2 (RP03): the reports that read the P&L, and what they say before its source is set. */
 const pnlType = (t: string) =>
   t === 'PROFIT_LOSS' || t === 'QUARTERLY_REVIEW' || t === 'YEAR_TO_DATE_SUMMARY';
+/** Review 3 (Flow-N11): a Custom report before its sections are chosen, as the API says. */
+const CUSTOM_SETUP_REASON =
+  'Set up this custom report first: choose its sections and filters in Edit Custom Report.';
 const PNL_SOURCE_REASON =
   "Choose where this client's P&L comes from first, in the client's Settings: the connected accounting software (QuickBooks...) or figures entered in Firmivra from what the client provides. The two are never added together.";
+/** Review 2 (RP03): a P&L entered in Firmivra is its period's income and expenses, as the API makes it. */
+function enteredPnl(
+  basis: 'CASH' | 'ACCRUAL' | null,
+  incomeCents: number,
+  expensesCents: number,
+): BookkeepingReportFigures {
+  return {
+    type: 'PROFIT_LOSS',
+    basis: 'CASH',
+    basisNote:
+      basis === 'ACCRUAL'
+        ? 'Shown as entered: the income and expenses were entered for the period, not worked out from invoices and bills.'
+        : null,
+    notes: [
+      "Made in Firmivra from the income and expenses entered for the period. The ledger's transactions are not added in, so nothing is counted twice.",
+    ],
+    sections: [
+      {
+        title: 'Income',
+        rows: [{ label: 'Income (entered)', amountCents: incomeCents }],
+        totalCents: incomeCents,
+      },
+      { title: 'Cost of Goods Sold', rows: [], totalCents: 0 },
+      {
+        title: 'Expenses',
+        rows: [{ label: 'Expenses (entered)', amountCents: expensesCents }],
+        totalCents: expensesCents,
+      },
+    ],
+    totals: {
+      incomeCents,
+      costOfGoodsCents: 0,
+      expensesCents,
+      netIncomeCents: incomeCents - expensesCents,
+    },
+    lineCount: 1,
+    source: 'MANUAL',
+  };
+}
+const ENTER_FIGURES_REASON =
+  "Enter the period's income and expenses first: this client's P&L is made in Firmivra from the figures the client provides, so there is nothing to show yet.";
 /** Synthetic figures for the types BK-RPT works out; null for the rest. */
+/**
+ * Review 3 (Flow-N11): a Custom report's figures from its definition, as the API works them out:
+ * the P&L's sections and the lines by category (a category filter keeps only its rows), money in
+ * and out per chosen account, and the definition's notes.
+ */
+function mockCustomFigures(
+  def: BookkeepingCustomDefinition,
+  accounts: readonly BookkeepingAccount[],
+): BookkeepingReportFigures {
+  const pnl = mockFigures('PROFIT_LOSS')!;
+  const detail = mockFigures('TRANSACTION_DETAIL')!;
+  const cats = new Set(def.filters.categoryIds);
+  const keep = (s: BookkeepingReportFigures['sections'][number]) => {
+    const rows = cats.size
+      ? s.rows.filter((r) => r.source?.categoryId && cats.has(r.source.categoryId))
+      : s.rows;
+    return { ...s, rows, totalCents: rows.reduce((n, r) => n + (r.amountCents ?? 0), 0) };
+  };
+  const [income, cogs, expenses] = pnl.sections.map(keep) as [
+    BookkeepingReportFigures['sections'][number],
+    BookkeepingReportFigures['sections'][number],
+    BookkeepingReportFigures['sections'][number],
+  ];
+  const chosen = def.filters.accountIds.length
+    ? accounts.filter((a) => def.filters.accountIds.includes(a.id))
+    : accounts.filter((a) => !a.archived);
+  const net = income.totalCents - cogs.totalCents - expenses.totalCents;
+  const byAccount = {
+    title: 'By account',
+    rows: chosen.map((a, i) => ({
+      label: a.name,
+      amountCents: i === 0 ? net : 0,
+      count: i === 0 ? 12 : 0,
+      source: { accountId: a.id },
+    })),
+    totalCents: chosen.length ? net : 0,
+  };
+  const byKey = {
+    INCOME: income,
+    COST_OF_GOODS: cogs,
+    EXPENSES: expenses,
+    BY_CATEGORY: keep(detail.sections[0]!),
+    BY_ACCOUNT: byAccount,
+    UNCATEGORIZED: cats.size
+      ? { title: 'Uncategorized', rows: [], totalCents: 0 }
+      : mockFigures('UNCATEGORIZED')!.sections[0]!,
+  } as const;
+  const totals: Record<string, number> = {};
+  if (def.sections.includes('INCOME')) totals['incomeCents'] = income.totalCents;
+  if (def.sections.includes('COST_OF_GOODS')) totals['costOfGoodsCents'] = cogs.totalCents;
+  if (def.sections.includes('EXPENSES')) totals['expensesCents'] = expenses.totalCents;
+  if (['INCOME', 'COST_OF_GOODS', 'EXPENSES'].every((k) => def.sections.includes(k as never)))
+    totals['netIncomeCents'] = net;
+  const names = LEDGER_CATEGORIES.flatMap((c, i) =>
+    cats.has(uid('b960', i + 1)) ? [c[0] as string] : [],
+  ).sort();
+  return {
+    ...pnl,
+    type: 'CUSTOM',
+    notes: [
+      ...(def.filters.accountIds.length
+        ? [
+            `Only these accounts: ${chosen
+              .map((a) => a.name)
+              .sort()
+              .join(', ')}.`,
+          ]
+        : []),
+      ...(names.length ? [`Only these categories: ${names.join(', ')}.`] : []),
+      ...(def.notes?.trim() ? [def.notes.trim()] : []),
+    ],
+    sections: def.sections.map((k) => byKey[k]),
+    totals,
+  };
+}
+
 function mockFigures(type: string): BookkeepingReportFigures | null {
   const base = {
     basis: 'CASH' as const,
@@ -278,15 +516,22 @@ function mockFigures(type: string): BookkeepingReportFigures | null {
       sections: [
         {
           title: 'Income',
-          rows: [{ label: 'Sales', amountCents: 1_250_000 }],
+          // Review 3 (Flow-N11): each row opens its lines (the ledger mock's category ids).
+          rows: [
+            { label: 'Sales', amountCents: 1_250_000, source: { categoryId: uid('b960', 1) } },
+          ],
           totalCents: 1_250_000,
         },
         { title: 'Cost of Goods Sold', rows: [], totalCents: 0 },
         {
           title: 'Expenses',
           rows: [
-            { label: 'Office Supplies', amountCents: 42_000 },
-            { label: 'Rent', amountCents: 300_000 },
+            {
+              label: 'Office Supplies',
+              amountCents: 42_000,
+              source: { categoryId: uid('b960', 2) },
+            },
+            { label: 'Rent', amountCents: 300_000, source: { categoryId: uid('b960', 3) } },
           ],
           totalCents: 342_000,
         },
@@ -326,7 +571,14 @@ function mockFigures(type: string): BookkeepingReportFigures | null {
       sections: [
         {
           title: type === 'UNCATEGORIZED' ? 'Uncategorized' : 'By category',
-          rows: [{ label: 'Uncategorized', amountCents: -18_500, count: 2 }],
+          rows: [
+            {
+              label: 'Uncategorized',
+              amountCents: -18_500,
+              count: 2,
+              source: { status: 'UNCATEGORIZED' as const },
+            },
+          ],
           totalCents: -18_500,
         },
       ],
@@ -489,7 +741,7 @@ function mockFigures(type: string): BookkeepingReportFigures | null {
       sections: [
         {
           title: 'Payouts',
-          rows: [{ label: 'Stripe 2026-09-15 (matched)', amountCents: 95_100 }],
+          rows: [{ label: 'Stripe 2026-10-15 (matched)', amountCents: 95_100 }],
           totalCents: 95_100,
         },
         {
@@ -615,10 +867,25 @@ function categoryOf(id: string) {
   return { id, name: LEDGER_CATEGORIES[i]![0] };
 }
 
+/** The bookkeeping statuses in words, as the API writes them in Activity. */
+const STATUS_WORDS: Record<BookkeepingClientWorkspace['status'], string> = {
+  ON_TRACK: 'On track',
+  NEEDS_ATTENTION: 'Needs attention',
+  MISSING_DOCUMENTS: 'Missing documents',
+  OVERDUE: 'Overdue',
+  NOT_STARTED: 'Not started',
+};
+
+/** Review 3 follow-up (Dec 17): "today" on the mock firm's clock (LVP is in New York), as the API. */
+const mockFirmToday = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+
 export function createBookkeepingMock({
   role = 'OWNER',
   empty = false,
 }: Options = {}): BookkeepingClient {
+  /** A split line's part categories (the mock keeps only the count on the line). */
+  const mockSplitCategories = new Map<string, string[]>();
   let next = 9000;
   const id = (block: string) => uid(block, next++);
   const run = async <T>(work: () => T): Promise<T> => {
@@ -627,6 +894,42 @@ export function createBookkeepingMock({
   };
   const manage = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+  };
+  // Review 3 (Flow-N4): an Owner or Admin, or the assigned reviewer, approves or sends back.
+  const reviews = (row: { reviewRouting: string | null; reviewer: MemberRef | null }) => {
+    if (row.reviewRouting === 'ASSIGNED' && row.reviewer?.userId === mockMe.userId) return;
+    manage();
+  };
+  /** Who reviews it, as the API checks it (SELF and NONE for an Owner or Admin). */
+  const routed = (body: SetBookkeepingReviewRequest, preparer: string | null) => {
+    const input = parseInput(SetBookkeepingReviewRequest, body);
+    if (input.reviewRouting !== 'ASSIGNED') {
+      manage();
+      return { reviewRouting: input.reviewRouting, reviewer: null };
+    }
+    const who = input.reviewerUserId!;
+    if (TEAM.some((m) => m.ref.userId === who) && !reviewersList().some((m) => m.userId === who))
+      throw fail(409, 'NOT_A_MEMBER', 'That person cannot review Bookkeeping work.');
+    if (preparer && who === preparer)
+      throw fail(409, 'REVIEWER_IS_PREPARER', 'Choose a reviewer other than the preparer');
+    return { reviewRouting: input.reviewRouting, reviewer: reviewerRef(who) };
+  };
+  /** An approval's checks and its change (approve, or ready with no review step). */
+  const approveRecon = (r: BookkeepingReconciliation) => {
+    const { p } = reconAt(r.id);
+    applyFigures(p, r);
+    if (!r.statementDocumentId)
+      throw fail(
+        409,
+        'STATEMENTS_MISSING',
+        'Attach the bank or credit card statement for this account and period, then approve.',
+      );
+    if (!r.withinTolerance) throw fail(409, 'RECON_DIFFERENCE', 'The difference must be zero.');
+    if (r.exceptionsCount > 0) throw fail(409, 'RECON_STATE', 'Resolve the open exceptions first.');
+    r.status = 'APPROVED';
+    r.approvedAt = nowIso();
+    r.approvedBy = mockMe;
+    return r;
   };
   let settings: BookkeepingSettings = {
     defaultCadence: 'MONTHLY',
@@ -720,6 +1023,8 @@ export function createBookkeepingMock({
       reopenReason: null,
       discrepancyNote: null,
       updatedAt: nowIso(),
+      reviewRouting: null,
+      reviewer: null,
     };
   };
   // BK-R01: which reconciliation each ledger line was cleared in, and the figures it gives.
@@ -820,6 +1125,7 @@ export function createBookkeepingMock({
       reportType: type,
       name: names[type] ?? type,
       customName: null,
+      customDefinition: null,
       periodLabel: period?.label ?? 'Year to date',
       basis: 'ACCRUAL',
       dueOn,
@@ -830,9 +1136,13 @@ export function createBookkeepingMock({
       reviewedAt: status === 'APPROVED' || status === 'DELIVERED' ? nowIso() : null,
       reviewedBy: status === 'APPROVED' || status === 'DELIVERED' ? mockMe : null,
       reviewNote: null,
+      preparerNote: null,
+      sentBack: null,
       deliveredAt: status === 'DELIVERED' ? nowIso() : null,
       deliveredBy: status === 'DELIVERED' ? mockMe : null,
       engagementReportId: status === 'DELIVERED' ? id('b900') : null,
+      reviewRouting: null,
+      reviewer: null,
     };
     reports.set(r.id, r);
     return r;
@@ -955,6 +1265,7 @@ export function createBookkeepingMock({
         documentChecklist: null,
         categorizationRules: i === 0 ? [{ match: 'AMAZON', category: 'Office supplies' }] : [],
         connections: conns,
+        providerSetup: {},
         accounts,
         currentPeriod: null,
         kpis: {
@@ -1059,6 +1370,7 @@ export function createBookkeepingMock({
           reopenedAt: null,
           reopenedBy: null,
           reopenReason: null,
+          sentBack: null,
           closeItems: items,
           reconciliations: [],
           accountsWithoutReconciliation: [],
@@ -1161,6 +1473,27 @@ export function createBookkeepingMock({
     list.unshift({ id: id('ba00'), kind, summary, actor: mockMe, createdAt: nowIso() });
     activities.set(c.id, list);
   };
+  // E01a A01: as the API, the client's Activity page lists this card's events (a note or an
+  // upload it copies is listed there from its own record).
+  setTimelineSource('bookkeeping', (clientId) =>
+    clients
+      .filter((c) => c.client.id === clientId)
+      .flatMap((c) =>
+        (activities.get(c.id) ?? [])
+          .filter(
+            (a) => a.kind !== 'NOTE' && !/^(Document uploaded|The client uploaded)/.test(a.summary),
+          )
+          .map((a) => ({
+            id: a.id,
+            kind: 'OTHER' as const,
+            title: a.summary,
+            summary: 'Bookkeeping',
+            occurredAt: a.createdAt,
+            href: `/bookkeeping/clients/${c.id}`,
+            createdBy: a.actor,
+          })),
+      ),
+  );
   const findClient = (cid: string) => {
     const c = clients.find((x) => x.id === cid);
     if (!c) throw fail(404, 'NOT_FOUND', 'That bookkeeping client was not found.');
@@ -1176,7 +1509,7 @@ export function createBookkeepingMock({
     refreshWs(c);
     const { _syncRuns: _unused, ...rest } = c;
     void _unused;
-    return rest;
+    return { ...rest, providerSetup: providerSetupOf(c.connections) };
   };
   const findPeriod = (pid: string) => {
     const p = periods.get(pid);
@@ -1310,28 +1643,31 @@ export function createBookkeepingMock({
   /** The list's filters, without its tab (as the API's where() without the tab). */
   const filtered = (query: Omit<BookkeepingClientsQuery, 'tab'>) => {
     const term = query.search?.toLowerCase();
-    return clients
-      .filter((c) => !c.archived)
-      .filter(
-        (c) =>
-          (!term ||
-            `${c.client.displayName} ${c.client.clientNumber}`.toLowerCase().includes(term)) &&
-          (!query.clientType || c.client.accountType === query.clientType) &&
-          (!query.plan || c.plan === query.plan) &&
-          (!query.assignedUserId || c.assignedTo?.userId === query.assignedUserId) &&
-          (!query.paused || String(c.paused) === query.paused) &&
-          (!query.status || c.status === query.status),
-      )
-      .filter((c) => {
-        if (!query.software) return true;
-        const sw = c.connections.find((k) => k.status !== 'DISCONNECTED');
-        return query.software === 'NOT_CONNECTED' ? !sw : sw?.provider === query.software;
-      })
-      .filter(
-        (c) =>
-          (!query.reportDueFrom || (c.nextReportDueOn ?? '') >= query.reportDueFrom) &&
-          (!query.reportDueTo || (!!c.nextReportDueOn && c.nextReportDueOn <= query.reportDueTo)),
-      );
+    return (
+      clients
+        // Review 3 (L02): `archived=true` lists only the archived clients.
+        .filter((c) => (query.archived === 'true' ? c.archived : !c.archived))
+        .filter(
+          (c) =>
+            (!term ||
+              `${c.client.displayName} ${c.client.clientNumber}`.toLowerCase().includes(term)) &&
+            (!query.clientType || c.client.accountType === query.clientType) &&
+            (!query.plan || c.plan === query.plan) &&
+            (!query.assignedUserId || c.assignedTo?.userId === query.assignedUserId) &&
+            (!query.paused || String(c.paused) === query.paused) &&
+            (!query.status || c.status === query.status),
+        )
+        .filter((c) => {
+          if (!query.software) return true;
+          const sw = c.connections.find((k) => k.status !== 'DISCONNECTED');
+          return query.software === 'NOT_CONNECTED' ? !sw : sw?.provider === query.software;
+        })
+        .filter(
+          (c) =>
+            (!query.reportDueFrom || (c.nextReportDueOn ?? '') >= query.reportDueFrom) &&
+            (!query.reportDueTo || (!!c.nextReportDueOn && c.nextReportDueOn <= query.reportDueTo)),
+        )
+    );
   };
   // Review 2 (D01): ACTIVE and UPCOMING leave paused clients out, as the API does.
   const tabOf = (c: Ws, t: string) =>
@@ -1342,6 +1678,162 @@ export function createBookkeepingMock({
         : t === 'UPCOMING'
           ? inUpcoming(c.nextReportDueOn) && !c.paused
           : c.status === t;
+
+  // Review 3 (Flow-N1/N10): each report's draft adjustments and evidence (never the ledger's).
+  const reportDrafts = new Map<
+    string,
+    { adjustments: BookkeepingReportAdjustment[]; evidence: BookkeepingReportEvidenceRow[] }
+  >();
+  const draftStore = (rid: string) => {
+    const got = reportDrafts.get(rid) ?? { adjustments: [], evidence: [] };
+    reportDrafts.set(rid, got);
+    return got;
+  };
+  /** As the API: a report that lists records or counts takes no adjustments. */
+  const takesAdjustments = (f: BookkeepingReportFigures) =>
+    f.source === 'LEDGER' &&
+    ![
+      'UNCATEGORIZED',
+      'RECONCILIATION',
+      'BOOKKEEPING_STATUS',
+      'MISSING_DOCUMENTS',
+      'REFUND',
+      'SETTLEMENT',
+    ].includes(f.type);
+  /** The mock's P&L with the adjustments applied by category (other types stay as they are). */
+  const revise = (
+    f: BookkeepingReportFigures,
+    adjustments: readonly BookkeepingReportAdjustment[],
+  ): BookkeepingReportFigures => {
+    if (f.type !== 'PROFIT_LOSS' || !adjustments.length) return f;
+    const sections = f.sections.map((s) => ({ ...s, rows: s.rows.map((r) => ({ ...r })) }));
+    const typeOf = (id: string) =>
+      LEDGER_CATEGORIES.find((_, n) => uid('b960', n + 1) === id)?.[1] ?? 'EXPENSE';
+    const move = (cat: { id: string; name: string }, cents: number) => {
+      const income = typeOf(cat.id) === 'INCOME';
+      const section = sections.find((s) => s.title === (income ? 'Income' : 'Expenses'))!;
+      let row = section.rows.find((r) => r.source?.categoryId === cat.id);
+      if (!row) {
+        row = { label: cat.name, amountCents: 0, source: { categoryId: cat.id } };
+        section.rows.push(row);
+      }
+      row.amountCents = (row.amountCents ?? 0) + (income ? -cents : cents);
+    };
+    for (const a of adjustments) {
+      move(a.debitCategory, a.amountCents);
+      move(a.creditCategory, -a.amountCents);
+    }
+    for (const s of sections) s.totalCents = s.rows.reduce((n, r) => n + (r.amountCents ?? 0), 0);
+    const [i, c, e] = sections.map((s) => s.totalCents) as [number, number, number];
+    return {
+      ...f,
+      sections,
+      totals: {
+        ...f.totals,
+        incomeCents: i,
+        costOfGoodsCents: c,
+        expensesCents: e,
+        netIncomeCents: i - c - e,
+      },
+    };
+  };
+  /** A report's figures from its source, before the draft's adjustments. */
+  const sourcePreview = (rid: string) =>
+    run((): BookkeepingReportPreview => {
+      const r = findReport(rid);
+      // Review 2 (RP03): a P&L waits for its source, as the API does.
+      if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource) {
+        return {
+          supported: false,
+          reason: PNL_SOURCE_REASON,
+          period: mockPeriodOf(r.reportType),
+          figures: null,
+          missingStatements: [],
+        };
+      }
+      // A P&L entered in Firmivra: its period's figures, or a reason until they are entered.
+      const own = r.periodId ? periods.get(r.periodId) : undefined;
+      if (
+        r.reportType === 'PROFIT_LOSS' &&
+        findClient(r.bookkeepingClientId).pnlSource === 'MANUAL' &&
+        own
+      ) {
+        const range = { start: own.periodStart, end: own.periodEnd };
+        return own.incomeCents === null || own.expensesCents === null
+          ? {
+              supported: false,
+              reason: ENTER_FIGURES_REASON,
+              period: range,
+              figures: null,
+              missingStatements: [],
+            }
+          : {
+              supported: true,
+              reason: null,
+              period: range,
+              figures: enteredPnl(r.basis, own.incomeCents, own.expensesCents),
+              missingStatements: [],
+            };
+      }
+      const figures =
+        r.reportType === 'CUSTOM'
+          ? r.customDefinition
+            ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
+            : null
+          : mockFigures(r.reportType);
+      return figures
+        ? {
+            supported: true,
+            reason: null,
+            period: mockPeriodOf(r.reportType),
+            figures,
+            missingStatements: mockMissingStatements(r.reportType),
+          }
+        : {
+            supported: false,
+            reason: CUSTOM_SETUP_REASON,
+            period: MOCK_REPORT_PERIOD,
+            figures: null,
+            missingStatements: [],
+          };
+    });
+  const draftOf = async (rid: string): Promise<BookkeepingReportDraft> => {
+    const r = findReport(rid);
+    const p = await sourcePreview(rid);
+    const store = draftStore(rid);
+    const original = p.figures;
+    const adjustable = original !== null && takesAdjustments(original);
+    return {
+      reportId: rid,
+      editable: r.status === 'IN_PROGRESS',
+      adjustable,
+      reason: p.reason,
+      period: p.period,
+      original,
+      revised: original && adjustable ? revise(original, store.adjustments) : original,
+      adjustments: adjustable ? store.adjustments : [],
+      evidence: store.evidence,
+      sync: {
+        provider: 'QuickBooks Online',
+        status: 'SYNCED',
+        lastSyncedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      },
+      missingStatements: p.missingStatements,
+      preparerNote: r.preparerNote,
+      calculatedAt: nowIso(),
+    };
+  };
+  const draftEditable = (rid: string) => {
+    const r = findReport(rid);
+    if (r.status !== 'IN_PROGRESS')
+      throw fail(409, 'REPORT_STATE', 'A draft changes only while the report is in progress.');
+    return r;
+  };
+  const docRef = (id: string) => {
+    const d = mockFirmDocument(id);
+    if (!d) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+    return { id, fileName: d.fileName };
+  };
 
   const api: BookkeepingClient = {
     overview: (q = {}) =>
@@ -1504,12 +1996,10 @@ export function createBookkeepingMock({
           page: query.page,
           pageSize: query.pageSize,
           tabCounts,
-          // The chart's cohort: the selected cohort tab (or every client) under the filters.
+          // Review 3 (D01, D02): the chart counts exactly the rows the list shows (any tab).
           cohortStatus: (() => {
-            const cohort = ['ACTIVE', 'UPCOMING'].includes(query.tab) ? query.tab : 'ALL';
             const counts = new Map<string, number>();
-            for (const c of base.filter((x) => tabOf(x, cohort)))
-              counts.set(c.status, (counts.get(c.status) ?? 0) + 1);
+            for (const c of rows) counts.set(c.status, (counts.get(c.status) ?? 0) + 1);
             return [...counts].map(([status, count]) => ({ status, count }));
           })(),
         } as never;
@@ -1544,6 +2034,7 @@ export function createBookkeepingMock({
           status: 'NOT_STARTED',
           statusReason: null,
           connections: [],
+          providerSetup: {},
           accounts: [],
           currentPeriod: null,
           kpis: {
@@ -1612,6 +2103,7 @@ export function createBookkeepingMock({
       run(() => {
         const input = parseInput(BookkeepingStatusRequest, body);
         const c = findClient(cid);
+        const before = c.status;
         if (input.status === 'AUTOMATIC') {
           c.statusSource = 'AUTOMATIC';
         } else {
@@ -1620,10 +2112,13 @@ export function createBookkeepingMock({
           c.statusReason = input.reason ?? null;
         }
         c.statusChangedAt = nowIso();
+        // As the API: the statuses in words, never their codes.
         log(
           c,
           'STATUS_CHANGE',
-          `Status ${input.status === 'AUTOMATIC' ? 'handed back to the rules' : `set to ${input.status.toLowerCase().replace('_', ' ')}`}`,
+          input.status === 'AUTOMATIC'
+            ? 'Status handed back to the rules'
+            : `Status changed from ${STATUS_WORDS[before]} to ${STATUS_WORDS[input.status]}`,
         );
         return view(c);
       }),
@@ -1659,6 +2154,16 @@ export function createBookkeepingMock({
         log(c, 'ARCHIVE', 'Bookkeeping client archived');
         return view(c);
       }),
+    restore: (cid) =>
+      run(() => {
+        manage();
+        const c = findClient(cid);
+        if (!c.archived)
+          throw fail(409, 'CLIENT_STATE', 'This bookkeeping client is not archived.');
+        c.archived = false;
+        log(c, 'OTHER', 'Bookkeeping client restored');
+        return view(c);
+      }),
     assign: (cid, body) =>
       run(() => {
         manage();
@@ -1679,6 +2184,18 @@ export function createBookkeepingMock({
     sync: (cid) =>
       run(() => {
         const c = findClient(cid);
+        // Review 3 (I01): as the API, no sync while the provider is not set up in Firmivra.
+        const pending = c.connections.find(
+          (k) =>
+            k.status === 'CONNECTED' &&
+            (PROVIDER_SETUP[k.provider]?.readiness ?? 'READY') !== 'READY',
+        );
+        if (pending)
+          throw fail(
+            409,
+            'PROVIDER_SETUP_PENDING',
+            `${pending.label} is not set up in Firmivra yet, so this client's connection cannot sync. Integrations shows who acts next.`,
+          );
         syncStamp(c);
         return { queued: c.connections.length, requestedAt: nowIso() };
       }),
@@ -1790,6 +2307,31 @@ export function createBookkeepingMock({
       }),
 
     accounts: (cid) => run(() => ({ items: findClient(cid).accounts })),
+    // Review 3 (Flow-N11): as the API, the records dated in the days, newest first.
+    refunds: (cid, q) =>
+      run(() => {
+        const { from, to } = recordsRange(parseInput(BookkeepingRecordsQuery, q), mockFirmToday());
+        findClient(cid);
+        const all = mockRefundRecords
+          .filter((r) => r.refundDate >= from && r.refundDate <= to)
+          .sort((a, b) => b.refundDate.localeCompare(a.refundDate));
+        return {
+          items: all.slice(0, BOOKKEEPING_RECORDS_LIMIT),
+          more: all.length > BOOKKEEPING_RECORDS_LIMIT,
+        };
+      }),
+    settlements: (cid, q) =>
+      run(() => {
+        const { from, to } = recordsRange(parseInput(BookkeepingRecordsQuery, q), mockFirmToday());
+        findClient(cid);
+        const all = mockSettlementRecords
+          .filter((r) => r.payoutDate >= from && r.payoutDate <= to)
+          .sort((a, b) => b.payoutDate.localeCompare(a.payoutDate));
+        return {
+          items: all.slice(0, BOOKKEEPING_RECORDS_LIMIT),
+          more: all.length > BOOKKEEPING_RECORDS_LIMIT,
+        };
+      }),
     // BK-T01: a ledger for each client with an account (made on first read), newest first.
     transactions: (cid, q = {}) =>
       run(() => {
@@ -1798,11 +2340,17 @@ export function createBookkeepingMock({
         const term = query.search?.toLowerCase();
         const rows = all.filter(
           (t) =>
-            (!query.status || t.status === query.status) &&
+            // Review 3 follow-up (Dec 17), as the API: a category filter takes split parts
+            // too, and leaves EXCLUDED lines out unless a status is chosen.
+            (query.status
+              ? t.status === query.status
+              : !query.categoryId || t.status !== 'EXCLUDED') &&
             (!query.kind || t.kind === query.kind) &&
             (!query.direction || t.direction === query.direction) &&
             (!query.accountId || t.account.id === query.accountId) &&
-            (!query.categoryId || t.category?.id === query.categoryId) &&
+            (!query.categoryId ||
+              t.category?.id === query.categoryId ||
+              (mockSplitCategories.get(t.id) ?? []).includes(query.categoryId)) &&
             (!query.from || t.transactionDate >= query.from) &&
             (!query.to || t.transactionDate <= query.to) &&
             (!term || `${t.payee ?? ''} ${t.description}`.toLowerCase().includes(term)),
@@ -1856,6 +2404,10 @@ export function createBookkeepingMock({
           throw fail(409, 'SPLIT_TOTAL', 'The parts must add up to the transaction amount');
         }
         input.parts.forEach((p) => categoryOf(p.categoryId));
+        mockSplitCategories.set(
+          t.id,
+          input.parts.map((p) => p.categoryId),
+        );
         Object.assign(t, { category: null, status: 'CATEGORIZED', splitCount: input.parts.length });
         return { ...t };
       }),
@@ -2055,6 +2607,7 @@ export function createBookkeepingMock({
           reopenedAt: null,
           reopenedBy: null,
           reopenReason: null,
+          sentBack: null,
           closeItems: settings.closeChecklist.map((k, n) => ({
             id: id('b500'),
             itemKey: k.key,
@@ -2116,15 +2669,18 @@ export function createBookkeepingMock({
         p.status = 'READY_FOR_REVIEW';
         p.readyForReviewAt = nowIso();
         p.readyForReviewBy = mockMe;
+        p.sentBack = null;
         return touchPeriod(p);
       }),
-    sendPeriodBack: (pid) =>
+    sendPeriodBack: (pid, body) =>
       run(() => {
         manage();
+        const input = parseInput(SendBookkeepingPeriodBackRequest, body);
         const p = findPeriod(pid);
         if (p.status !== 'READY_FOR_REVIEW' && p.status !== 'APPROVED')
           throw fail(409, 'PERIOD_STATE', 'Only a period in review can be sent back.');
         p.status = 'IN_PROGRESS';
+        p.sentBack = { by: mockMe, at: nowIso(), reason: input.reason };
         return touchPeriod(p);
       }),
     approvePeriod: (pid) =>
@@ -2243,6 +2799,102 @@ export function createBookkeepingMock({
         r.updatedAt = nowIso();
         return r;
       }),
+    // Flow-N12: the Statement Check. The mock reads no PDF: an account with ledger lines gets a
+    // statement made of them (the last one left off it, and a supplies line the ledger lacks), so
+    // the screen shows matched, missing and ledger-only lines; an account without lines (Green
+    // Leaf's card) gets a scan. Nothing is saved, as in the API.
+    readStatement: (rid) =>
+      run((): BookkeepingStatementRead => {
+        const { p, r } = reconAt(rid);
+        if (!r.statementDocumentId)
+          throw fail(409, 'RECON_STATE', 'Attach the statement first, then read it.');
+        const { all, scope } = reconLines(p, r);
+        const type = accountType(p, r);
+        const base: BookkeepingStatementRead = {
+          reconciliationId: r.id,
+          documentId: r.statementDocumentId,
+          fileName: 'Synthetic statement.pdf',
+          outcome: 'READ',
+          pages: 1,
+          statementStart: null,
+          statementEnd: null,
+          beginningBalance: null,
+          endingBalance: null,
+          lines: [],
+          linesTruncated: false,
+          linesCheck: null,
+          fromLedger: all.length > 0,
+          ledgerOnly: [],
+        };
+        if (!all.length) return { ...base, outcome: 'SCANNED' };
+        const printed = (date: string, what: string, cents: number) =>
+          `${date.slice(5, 7)}/${date.slice(8, 10)} ${what} ${(Math.abs(cents) / 100).toFixed(2)}`;
+        const within = scope.filter(
+          (t) => t.transactionDate >= r.statementStart && t.transactionDate <= r.statementEnd,
+        );
+        // The statement's own dates; an account whose lines fall outside them shows them all.
+        const sorted = [...(within.length >= 2 ? within : scope)].sort((a, b) =>
+          a.transactionDate < b.transactionDate
+            ? -1
+            : a.transactionDate > b.transactionDate
+              ? 1
+              : 0,
+        );
+        const onStatement = sorted.slice(0, -1);
+        const lines: BookkeepingStatementRead['lines'] = onStatement.map((t) => {
+          const effectCents = effect(type, t.direction, t.amountCents);
+          const description = t.payee ?? t.description;
+          return {
+            date: t.transactionDate,
+            description,
+            effectCents,
+            signKnown: true,
+            source: { page: 1, text: printed(t.transactionDate, description, effectCents) },
+            transactionId: t.id,
+            cleared: clearedIn.get(t.id) === r.id,
+          };
+        });
+        lines.push({
+          date: r.statementEnd,
+          description: 'Fake Office Supplies',
+          effectCents: -15_433,
+          signKnown: true,
+          source: { page: 1, text: printed(r.statementEnd, 'Fake Office Supplies', -15_433) },
+          transactionId: null,
+          cleared: false,
+        });
+        const begin = 1_000_000;
+        const total = lines.reduce((sum, l) => sum + l.effectCents, 0);
+        const source = (text: string) => ({ page: 1, text });
+        const us = (d: string) => `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}`;
+        const period = `Statement Period: ${us(r.statementStart)} - ${us(r.statementEnd)}`;
+        return {
+          ...base,
+          statementStart: {
+            value: r.statementStart,
+            source: source(period),
+          },
+          statementEnd: {
+            value: r.statementEnd,
+            source: source(period),
+          },
+          beginningBalance: { cents: begin, source: source('Beginning Balance $10,000.00') },
+          endingBalance: {
+            cents: begin + total,
+            source: source(
+              `Ending Balance $${((begin + total) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+            ),
+          },
+          lines,
+          linesCheck: { linesTotalCents: total, expectedCents: total, addsUp: true },
+          ledgerOnly: sorted.slice(-1).map((t) => ({
+            transactionId: t.id,
+            date: t.transactionDate,
+            description: t.payee ?? t.description,
+            effectCents: effect(type, t.direction, t.amountCents),
+          })),
+        };
+      }),
     createReconciliation: (pid, body) =>
       run(() => {
         const input = parseInput(CreateBookkeepingReconciliationRequest, body);
@@ -2328,40 +2980,39 @@ export function createBookkeepingMock({
         if (!r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
         if (r.status !== 'IN_PROGRESS' && r.status !== 'REOPENED')
           throw fail(409, 'RECON_STATE', 'Only a reconciliation in progress can go for review.');
-        r.status = 'READY_FOR_REVIEW';
+        if (r.reviewRouting === 'ASSIGNED' && r.reviewer?.userId === mockMe.userId)
+          throw fail(409, 'REVIEWER_IS_PREPARER', 'Choose a reviewer other than the preparer');
+        if (r.reviewRouting === 'NONE') approveRecon(r);
+        else r.status = 'READY_FOR_REVIEW';
         r.readyForReviewAt = nowIso();
+        return r;
+      }),
+    reviewers: () => run(() => ({ items: [mockMe, ...reviewersList()] })),
+    setReconciliationReview: (rid, body) =>
+      run(() => {
+        const r = [...periods.values()].flatMap((p) => p.reconciliations).find((x) => x.id === rid);
+        if (!r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
+        if (r.status !== 'IN_PROGRESS' && r.status !== 'REOPENED')
+          throw fail(409, 'RECON_STATE', 'The reviewer is chosen before it goes for review.');
+        Object.assign(r, routed(body, role === 'STAFF' ? mockMe.userId : null));
         return r;
       }),
     approveReconciliation: (rid) =>
       run(() => {
-        manage();
         const r = [...periods.values()].flatMap((p) => p.reconciliations).find((x) => x.id === rid);
         if (!r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
+        reviews(r);
         if (r.status !== 'READY_FOR_REVIEW')
           throw fail(409, 'RECON_STATE', 'Only a reconciliation in review can be approved.');
-        const { p } = reconAt(rid);
-        applyFigures(p, r);
-        if (!r.statementDocumentId)
-          throw fail(
-            409,
-            'STATEMENTS_MISSING',
-            'Attach the bank or credit card statement for this account and period, then approve.',
-          );
-        if (!r.withinTolerance) throw fail(409, 'RECON_DIFFERENCE', 'The difference must be zero.');
-        if (r.exceptionsCount > 0)
-          throw fail(409, 'RECON_STATE', 'Resolve the open exceptions first.');
-        r.status = 'APPROVED';
-        r.approvedAt = nowIso();
-        r.approvedBy = mockMe;
-        return r;
+        return approveRecon(r);
       }),
     reopenReconciliation: (rid, body) =>
       run(() => {
-        manage();
         const input = parseInput(BookkeepingReopenRequest, body);
         const p = [...periods.values()].find((x) => x.reconciliations.some((r) => r.id === rid));
         const r = p?.reconciliations.find((x) => x.id === rid);
         if (!p || !r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
+        reviews(r);
         locked(p);
         if (r.status !== 'APPROVED' && r.status !== 'READY_FOR_REVIEW')
           throw fail(
@@ -2429,54 +3080,150 @@ export function createBookkeepingMock({
         r.basis = input.basis ?? null;
         r.customName = input.customName ?? null;
         if (input.customName) r.name = input.customName;
+        // Review 3 (Flow-N3): the reviewer chosen at setup, else the client's.
+        if (input.reviewRouting)
+          Object.assign(
+            r,
+            routed(
+              { reviewRouting: input.reviewRouting, reviewerUserId: input.reviewerUserId ?? null },
+              null,
+            ),
+          );
         return r;
       }),
     getReport: (rid) => run(() => findReport(rid)),
     // BK-RPT: synthetic figures (the API works them out from the ledger and statements);
     // versions kept in the page; a Balance Sheet waits for the card's statement.
-    reportPreview: (rid) =>
-      run(() => {
+    reportDraft: (rid) => draftOf(rid),
+    saveReportDefinition: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(SaveBookkeepingCustomDefinitionRequest, body);
         const r = findReport(rid);
-        // Review 2 (RP03): a P&L waits for its source, as the API does.
-        if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource) {
-          return {
-            supported: false,
-            reason: PNL_SOURCE_REASON,
-            period: mockPeriodOf(r.reportType),
-            figures: null,
-            missingStatements: [],
-          };
-        }
-        const figures = mockFigures(r.reportType);
-        return figures
-          ? {
-              supported: true,
-              reason: null,
-              period: mockPeriodOf(r.reportType),
-              figures,
-              missingStatements: mockMissingStatements(r.reportType),
-            }
-          : {
-              supported: false,
-              reason: 'Figures for custom reports are not worked out yet.',
-              period: MOCK_REPORT_PERIOD,
-              figures: null,
-              missingStatements: [],
-            };
-      }),
+        if (r.reportType !== 'CUSTOM')
+          throw fail(409, 'NOT_CUSTOM', 'Only a custom report has sections and filters to set up');
+        if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+          throw fail(
+            409,
+            'REPORT_STATE',
+            'A custom report is set up only before it goes for review',
+          );
+        const c = findClient(r.bookkeepingClientId);
+        if (input.filters.accountIds.some((id) => !c.accounts.some((a) => a.id === id)))
+          throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        if (
+          input.filters.categoryIds.some(
+            (id) => !LEDGER_CATEGORIES.some((_, i) => uid('b960', i + 1) === id),
+          )
+        )
+          throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        const name = input.name.trim();
+        if (
+          [...reports.values()].some(
+            (x) =>
+              x.id !== r.id &&
+              x.bookkeepingClientId === r.bookkeepingClientId &&
+              x.reportType === 'CUSTOM' &&
+              x.customName === name &&
+              x.periodLabel === r.periodLabel,
+          )
+        )
+          throw fail(
+            409,
+            'DUPLICATE',
+            'This client already has a custom report of that title for the period',
+          );
+        r.customName = name;
+        r.name = name;
+        r.customDefinition = {
+          sections: input.sections,
+          filters: input.filters,
+          notes: input.notes?.trim() || null,
+        };
+      });
+      return api.reportPreview(rid);
+    },
+    addReportAdjustment: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(AddBookkeepingAdjustmentRequest, body);
+        draftEditable(rid);
+        const cats = LEDGER_CATEGORIES.map((c, i) => ({ id: uid('b960', i + 1), name: c[0] }));
+        const debit = cats.find((c) => c.id === input.debitCategoryId);
+        const credit = cats.find((c) => c.id === input.creditCategoryId);
+        if (!debit || !credit)
+          throw fail(
+            409,
+            'NOT_THIS_CLIENTS',
+            'The category does not belong to this bookkeeping client',
+          );
+        draftStore(rid).adjustments.push({
+          id: crypto.randomUUID(),
+          debitCategory: debit,
+          creditCategory: credit,
+          amountCents: input.amountCents,
+          reason: input.reason,
+          document: input.documentId ? docRef(input.documentId) : null,
+          createdBy: mockMe,
+          createdAt: nowIso(),
+        });
+      });
+      return draftOf(rid);
+    },
+    voidReportAdjustment: async (rid, adjustmentId) => {
+      await run(() => {
+        draftEditable(rid);
+        const store = draftStore(rid);
+        const at = store.adjustments.findIndex((a) => a.id === adjustmentId);
+        if (at < 0) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        store.adjustments.splice(at, 1);
+      });
+      return draftOf(rid);
+    },
+    addReportEvidence: async (rid, body) => {
+      await run(() => {
+        const input = parseInput(AddBookkeepingEvidenceRequest, body);
+        draftEditable(rid);
+        const store = draftStore(rid);
+        if (store.evidence.some((e) => e.document.id === input.documentId))
+          throw fail(409, 'DUPLICATE', 'That document is already attached to this report');
+        store.evidence.push({
+          id: crypto.randomUUID(),
+          document: docRef(input.documentId),
+          note: input.note ?? null,
+          createdBy: mockMe,
+          createdAt: nowIso(),
+        });
+      });
+      return draftOf(rid);
+    },
+    removeReportEvidence: async (rid, evidenceId) => {
+      await run(() => {
+        draftEditable(rid);
+        const store = draftStore(rid);
+        const at = store.evidence.findIndex((e) => e.id === evidenceId);
+        if (at < 0) throw fail(404, 'NOT_FOUND', 'That could not be found.');
+        store.evidence.splice(at, 1);
+      });
+      return draftOf(rid);
+    },
+    reportPreview: async (rid) => {
+      const p = await sourcePreview(rid);
+      const { adjustments } = draftStore(rid);
+      return p.figures && adjustments.length && takesAdjustments(p.figures)
+        ? { ...p, figures: revise(p.figures, adjustments) }
+        : p;
+    },
     generateReport: (rid) =>
       run(() => {
         const r = findReport(rid);
         if (pnlType(r.reportType) && !findClient(r.bookkeepingClientId).pnlSource)
           throw fail(409, 'PNL_SOURCE_NOT_SET', PNL_SOURCE_REASON);
-        const figures = mockFigures(r.reportType);
-        if (!figures) {
-          throw fail(
-            409,
-            'REPORT_NOT_SUPPORTED',
-            'Figures for custom reports are not worked out yet',
-          );
-        }
+        const figures =
+          r.reportType === 'CUSTOM'
+            ? r.customDefinition
+              ? mockCustomFigures(r.customDefinition, findClient(r.bookkeepingClientId).accounts)
+              : null
+            : mockFigures(r.reportType);
+        if (!figures) throw fail(409, 'REPORT_NOT_SUPPORTED', CUSTOM_SETUP_REASON);
         if (mockMissingStatements(r.reportType).length)
           throw fail(
             409,
@@ -2509,7 +3256,7 @@ export function createBookkeepingMock({
           throw fail(409, 'REPORT_STATE', 'A delivered report cannot be changed.');
         if (input.dueOn !== undefined) r.dueOn = input.dueOn;
         if (input.basis !== undefined) r.basis = input.basis;
-        if (input.reviewNote !== undefined) r.reviewNote = input.reviewNote;
+        if (input.preparerNote !== undefined) r.preparerNote = input.preparerNote;
         return r;
       }),
     startReport: (rid) =>
@@ -2527,24 +3274,48 @@ export function createBookkeepingMock({
         const r = findReport(rid);
         if (r.status !== 'IN_PROGRESS')
           throw fail(409, 'REPORT_STATE', 'Only a report in progress can go for review.');
-        r.status = 'IN_REVIEW';
+        const preparer = r.generatedBy?.userId ?? mockMe.userId;
+        if (r.reviewRouting === 'ASSIGNED' && r.reviewer?.userId === preparer)
+          throw fail(409, 'REVIEWER_IS_PREPARER', 'Choose a reviewer other than the preparer');
+        if (r.reviewRouting === 'NONE') {
+          reportGate(r.periodId, false);
+          r.status = 'APPROVED';
+          r.reviewedAt = nowIso();
+          r.reviewedBy = mockMe;
+        } else r.status = 'IN_REVIEW';
+        r.sentBack = null;
         return r;
       }),
-    sendReportBack: (rid, body = {}) =>
+    setReportReview: (rid, body) =>
       run(() => {
-        manage();
+        const r = findReport(rid);
+        if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+          throw fail(
+            409,
+            'REPORT_STATE',
+            'The reviewer is chosen before the report goes for review.',
+          );
+        Object.assign(r, routed(body, r.generatedBy?.userId ?? null));
+        return r;
+      }),
+    sendReportBack: (rid, body) =>
+      run(() => {
         const input = parseInput(BookkeepingSendBackRequest, body);
         const r = findReport(rid);
+        reviews(r);
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED')
           throw fail(409, 'REPORT_STATE', 'Only a report in review can be sent back.');
         r.status = 'IN_PROGRESS';
-        r.reviewNote = input.note ?? null;
+        r.reviewNote = input.note;
+        r.reviewedAt = nowIso();
+        r.reviewedBy = mockMe;
+        r.sentBack = { by: mockMe, at: r.reviewedAt, reason: input.note };
         return r;
       }),
     approveReport: (rid) =>
       run(() => {
-        manage();
         const r = findReport(rid);
+        reviews(r);
         if (r.status !== 'IN_REVIEW')
           throw fail(409, 'REPORT_STATE', 'Only a report in review can be approved.');
         reportGate(r.periodId, false);

@@ -1,5 +1,6 @@
 import {
   Appointment,
+  appointmentWith,
   type AppointmentAction,
   type AppointmentDetail,
   type AppointmentEvent,
@@ -22,6 +23,7 @@ import {
   type CalendarAppointment,
   CancelAppointmentRequest,
   CancelMyAppointmentRequest,
+  CompleteAppointmentRequest,
   CreateAppointmentTypeRequest,
   CreateBlockedTimeRequest,
   type MemberRef,
@@ -32,6 +34,8 @@ import {
   parseInput,
   RescheduleAppointmentRequest,
   RescheduleMyAppointmentRequest,
+  RESCHEDULE_CLOSED_MESSAGE,
+  SAME_DAY_RESCHEDULE_MESSAGE,
   SetMeetingLinkRequest,
   SetWorkingHoursRequest,
   type Slot,
@@ -41,10 +45,13 @@ import {
   type WorkingHoursRange,
   type PublicBookingClient,
   publicButtonCode,
+  publicIframeCode,
   publicItemUrl,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
+import { completeMockRecord } from './appointments-scheduling';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
+import { mockAreaOn } from './portal-tabs';
 
 /**
  * Mock data for `api.appointmentTypes`, `api.availability`, `api.appointments` and
@@ -61,15 +68,6 @@ const TIMEZONE = 'America/New_York';
 const OFFSET_MS = -4 * 60 * 60_000;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-
-/**
- * As the API for now: a type's cutoff can only be 24 hours until R0's column lands (409
- * CUTOFF_NOT_SUPPORTED). The seeded types keep their 48 and 0 hours, as the portal will show them
- * then.
- */
-function onlyDayCutoff(hours: number | undefined): void {
-  if (hours !== undefined && hours !== 24) throw errors.cutoffNotSupported();
-}
 
 /** The signed-in member in mock mode (mocks/me.ts) and Sam Staff (mocks/clients.ts). */
 export const mockMe: MemberRef = {
@@ -111,6 +109,7 @@ const errors = {
       'CHANGE_WINDOW_CLOSED',
       'It is too late to change this online. Please contact the firm.',
     ),
+  rescheduleClosed: () => fail(409, 'CHANGE_WINDOW_CLOSED', RESCHEDULE_CLOSED_MESSAGE),
   closed: () => fail(409, 'APPOINTMENT_CLOSED', 'This appointment can no longer change'),
   typeArchived: () => fail(409, 'TYPE_ARCHIVED', 'This appointment type is archived'),
   notStarted: () => fail(409, 'APPOINTMENT_NOT_STARTED', 'This appointment has not started yet'),
@@ -118,8 +117,6 @@ const errors = {
   clientArchived: () => fail(409, 'CLIENT_ARCHIVED', 'Restore the client first'),
   blockLimit: () =>
     fail(409, 'BLOCK_LIMIT', 'This calendar has too many blocks. Delete some first.'),
-  cutoffNotSupported: () =>
-    fail(409, 'CUTOFF_NOT_SUPPORTED', 'For now every appointment type has a 24-hour cutoff'),
   blocks: () => fail(409, 'BLOCKS_APPOINTMENT', 'An appointment is scheduled in this time'),
   nothingFree: () =>
     fail(409, 'NOTHING_FREE', 'Every part of this time is booked, so nothing was blocked.'),
@@ -170,7 +167,10 @@ function seed(): Store {
       durationMinutes: 30,
       locationKind: 'VIDEO',
       clientBookable: true,
-      cancelCutoffHours: 24,
+      serviceInactive: false,
+      staff: [],
+      rescheduleCutoffHours: 0,
+      rescheduleNoticeHours: 0,
       sortOrder: n - 1,
       archivedAt: null,
       ...fields,
@@ -183,10 +183,11 @@ function seed(): Store {
       name: 'Bookkeeping review',
       durationMinutes: 60,
       locationKind: 'IN_PERSON',
-      cancelCutoffHours: 48,
     }),
-    type(3, { name: 'Internal planning', clientBookable: false, cancelCutoffHours: 0 }),
+    type(3, { name: 'Internal planning', clientBookable: false }),
     type(4, { name: 'Old intake call', archivedAt: at }),
+    // R16: open to client booking, but its service is not active, so clients never see it.
+    type(5, { name: 'Payroll setup call', serviceInactive: true }),
   ];
   const hours = new Map<string, WorkingHoursRange[]>([
     [
@@ -216,6 +217,7 @@ function seed(): Store {
     return Appointment.parse({
       id: id('3', n),
       client,
+      lead: null,
       staff: mockStaff,
       type: { id: types[0]!.id, name: types[0]!.name },
       engagementId: null,
@@ -288,6 +290,48 @@ const copy = <T>(value: T): T => structuredClone(value);
 let store: Store | undefined;
 const db = () => (store ??= seed());
 
+/** S12: an appointment type of the mock firm, for a package's Booking type (services-pricing mock). */
+export const mockAppointmentType = (typeId: string): AppointmentType | undefined =>
+  copy(db().types.find((t) => t.id === typeId));
+
+/**
+ * Business Advisory A-X11 (mock only): an upcoming advisory meeting of the advisory mock made an
+ * appointment of this store, so Cancel Meeting on an advisory client's Meetings tab cancels it
+ * here, as the API's advisory meetings are appointments. A copy of a seeded client appointment at
+ * the meeting's time and client name; an id already here is left as it is.
+ */
+export function mockAdoptAdvisoryMeeting(m: {
+  id: string;
+  clientName: string;
+  startsAt: string;
+  endsAt: string;
+}): void {
+  const s = db();
+  if (s.appointments.some((a) => a.id === m.id)) return;
+  const template = s.appointments.find((a) => a.client && a.status === 'SCHEDULED');
+  if (!template?.client) return;
+  const isMe = m.clientName === client.displayName;
+  s.appointments.push({
+    ...copy(template),
+    id: m.id,
+    client: {
+      ...template.client,
+      id: isMe ? template.client.id : id('1', s.next++),
+      displayName: m.clientName,
+    },
+    startsAt: m.startsAt,
+    endsAt: m.endsAt,
+    status: 'SCHEDULED',
+    rescheduleCount: 0,
+    cancelledAt: null,
+    cancelReason: null,
+  });
+}
+
+/** Business Advisory A-X11 (mock only): an appointment's status in this store, if it is here. */
+export const mockAppointmentStatus = (id: string): Appointment['status'] | undefined =>
+  db().appointments.find((a) => a.id === id)?.status;
+
 /** Free starts on a 15-minute grid for one member, within hours, outside blocks and appointments. */
 function freeStarts(
   s: Store,
@@ -320,7 +364,8 @@ function freeStarts(
             (a) =>
               a.id !== excludeAppointmentId &&
               a.status === 'SCHEDULED' &&
-              (a.staff.userId === member.userId || a.client.id === clientId) &&
+              (a.staff.userId === member.userId ||
+                (clientId !== null && a.client?.id === clientId)) &&
               overlaps(a, slot),
           ) ||
           s.blocks.some(
@@ -334,6 +379,17 @@ function freeStarts(
 }
 
 const members = () => [mockMe, mockStaff];
+/** Client Portal Review 3 R16, as the API: a type's own staff, or everyone when none is chosen. */
+const bookableMembers = (typeId: string | undefined) => {
+  const chosen = db().types.find((t) => t.id === typeId)?.staff ?? [];
+  return members().filter((m) => !chosen.length || chosen.some((c) => c.userId === m.userId));
+};
+const typeStaff = (userIds: string[]) =>
+  userIds.map((userId) => {
+    const m = member(userId);
+    if (!m) throw fail(400, 'VALIDATION_FAILED', 'Choose active members of your team');
+    return { ...m, active: true };
+  });
 const member = (userId: string) => members().find((m) => m.userId === userId);
 const linkOf = (s: Store, userId: string) => s.links.get(userId) ?? null;
 const memberAvailability = (s: Store, m: MemberRef) => ({
@@ -359,7 +415,8 @@ function assertFree(
   s: Store,
   range: { startsAt: string; endsAt: string },
   staffId: string,
-  clientId: string,
+  /** Null for a lead's own appointment (P4-1). */
+  clientId: string | null,
   except?: string,
 ) {
   const clash =
@@ -367,7 +424,7 @@ function assertFree(
       (a) =>
         a.id !== except &&
         a.status === 'SCHEDULED' &&
-        (a.staff.userId === staffId || a.client.id === clientId) &&
+        (a.staff.userId === staffId || (clientId !== null && a.client?.id === clientId)) &&
         overlaps(a, range),
     ) ||
     s.blocks.some((b) => (b.member === null || b.member.userId === staffId) && overlaps(b, range));
@@ -423,13 +480,15 @@ export function createAppointmentTypesMock(
       await mockDelay();
       const input = parseInput(CreateAppointmentTypeRequest, body);
       manager();
-      onlyDayCutoff(input.cancelCutoffHours);
       const s = db();
       if (s.types.some((t) => t.name.toLowerCase() === input.name.toLowerCase()))
         throw errors.duplicate();
+      const { staffUserIds, ...fields } = input;
       const created: AppointmentType = {
         id: id('2', s.next++),
-        ...input,
+        ...fields,
+        staff: typeStaff(staffUserIds),
+        serviceInactive: false,
         sortOrder: input.sortOrder ?? s.types.length,
         archivedAt: null,
       };
@@ -440,7 +499,6 @@ export function createAppointmentTypesMock(
       await mockDelay();
       const input = parseInput(UpdateAppointmentTypeRequest, body);
       manager();
-      onlyDayCutoff(input.cancelCutoffHours);
       const t = find(typeId);
       if (
         input.name &&
@@ -448,8 +506,8 @@ export function createAppointmentTypesMock(
       ) {
         throw errors.duplicate();
       }
-      const { methods, ...rest } = input;
-      Object.assign(t, rest);
+      const { methods, staffUserIds, ...rest } = input;
+      Object.assign(t, rest, staffUserIds ? { staff: typeStaff(staffUserIds) } : {});
       // As the database: new methods replace the old and their first is the location kind; the
       // location kind alone becomes the first method and keeps the others.
       if (methods?.[0]) Object.assign(t, { methods, locationKind: methods[0] });
@@ -482,7 +540,8 @@ export function createAppointmentTypesMock(
         kind: 'APPOINTMENT_TYPE',
         itemId: t.id,
         url,
-        embedCode: publicButtonCode(url, `Book ${t.name}`),
+        embedCode: publicIframeCode(url, `Book ${t.name}`),
+        buttonCode: publicButtonCode(url, `Book ${t.name}`),
         state: publicState(t),
       };
     },
@@ -493,7 +552,10 @@ export function createAppointmentTypesMock(
 const MOCK_PORTAL = process.env.NEXT_PUBLIC_PORTAL_BASE_URL ?? 'http://portal.localhost:3000';
 /** Whether a type's booking link takes bookings, as the API decides it. */
 const publicState = (t: AppointmentType) =>
-  t.archivedAt ? 'ARCHIVED' : t.clientBookable ? 'LIVE' : 'HIDDEN';
+  t.archivedAt ? 'ARCHIVED' : openToClients(t) ? 'LIVE' : 'HIDDEN';
+/** R16, as the API: open to client booking, and its service (if any) is active. */
+const openToClients = (t: AppointmentType) =>
+  t.clientBookable && !t.archivedAt && !t.serviceInactive;
 
 /**
  * `api.publicBooking(slug)` in mock mode: the types of the mock firm (every slug reads the same
@@ -544,7 +606,7 @@ export function createAvailabilityMock(options: { role?: MockFirmRole } = {}): A
         startsAt: a.startsAt,
         endsAt: a.endsAt,
         member: a.staff,
-        clientName: a.client.displayName,
+        clientName: appointmentWith(a),
       }));
   return {
     get: async () => {
@@ -694,7 +756,7 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
   const assigned = (clientId: string) =>
     clientFixtures().some((c) => c.id === clientId && c.assignedTo?.userId === me.userId);
   const inFull = (a: Appointment) =>
-    !staffOnly || a.staff.userId === me.userId || assigned(a.client.id);
+    !staffOnly || a.staff.userId === me.userId || (a.client !== null && assigned(a.client.id));
   const entry = (a: Appointment): CalendarAppointment =>
     inFull(a)
       ? { ...a, restricted: false }
@@ -715,11 +777,39 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
   const open = (a: Appointment) => {
     if (a.status !== 'SCHEDULED') throw errors.closed();
   };
-  const finish = async (appointmentId: string, status: 'COMPLETED' | 'NO_SHOW') => {
+  const finish = async (
+    appointmentId: string,
+    status: 'COMPLETED' | 'NO_SHOW',
+    body: CompleteAppointmentRequest = {},
+  ) => {
     await mockDelay();
+    // P4-2: the Appointments workspace's records (its detail page) are the scheduling mock's.
+    if (status === 'COMPLETED') {
+      const record = completeMockRecord(appointmentId, body, options.role ?? 'OWNER');
+      if (record) return record;
+    }
     const a = find(appointmentId);
     open(a);
     if (Date.now() < Date.parse(a.startsAt)) throw errors.notStarted();
+    // P4-2, as the API: a lead's own appointment needs its outcome; a client's takes none.
+    const input = parseInput(CompleteAppointmentRequest, body);
+    const leadOwn = a.client === null && a.lead !== null;
+    if (status === 'COMPLETED' && leadOwn !== !!input.outcome)
+      throw new ApiRequestError(
+        400,
+        'VALIDATION_FAILED',
+        'Check the outcome',
+        undefined,
+        undefined,
+        [
+          {
+            path: 'outcome',
+            message: leadOwn
+              ? 'Choose what came of the appointment with this lead'
+              : 'Only an appointment with a lead has an outcome',
+          },
+        ],
+      );
     const before = copy(a);
     a.status = status;
     record(db(), a, status, staffBy, before, null);
@@ -736,7 +826,7 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
             (a) =>
               overlaps(a, { startsAt: q.from, endsAt: q.to }) &&
               (!q.staffUserId || a.staff.userId === q.staffUserId) &&
-              (!q.clientId || a.client.id === q.clientId) &&
+              (!q.clientId || a.client?.id === q.clientId) &&
               (!q.status || a.status === q.status),
           )
           .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
@@ -763,7 +853,7 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
       const minutes = moving
         ? (Date.parse(moving.endsAt) - Date.parse(moving.startsAt)) / MINUTE
         : t.durationMinutes;
-      const clientId = moving?.client.id ?? q.clientId;
+      const clientId = moving?.client?.id ?? q.clientId;
       const [from, to] = dayRange(q.from, q.to);
       const who = q.staffUserId
         ? [member(q.staffUserId)].filter((m) => m !== undefined)
@@ -794,6 +884,7 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
       const created: Appointment = {
         id: id('3', s.next++),
         client: { id: booked.id, displayName: booked.displayName },
+        lead: null,
         staff,
         type: t ? { id: t.id, name: t.name } : null,
         engagementId: input.engagementId ?? null,
@@ -828,7 +919,7 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
       const moved = startsAt !== new Date(a.startsAt).toISOString();
       // The same time and member: nothing changes, nothing is recorded (as the API).
       if (!moved && staff.userId === a.staff.userId) return copy(a);
-      assertFree(s, range, staff.userId, a.client.id, a.id);
+      assertFree(s, range, staff.userId, a.client?.id ?? null, a.id);
       const before = copy(a);
       // As the database: the count follows time changes, not a change of member only.
       Object.assign(a, range, {
@@ -880,7 +971,7 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
       record(db(), a, 'CANCELLED', staffBy, before, reason ?? null);
       return copy(a);
     },
-    complete: (appointmentId) => finish(appointmentId, 'COMPLETED'),
+    complete: (appointmentId, body) => finish(appointmentId, 'COMPLETED', body),
     noShow: (appointmentId) => finish(appointmentId, 'NO_SHOW'),
   };
 }
@@ -888,22 +979,49 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
 /**
  * An in-memory `api.myAppointments(slug)` for the signed-in client (Jamie Sample). Bookable types
  * only; the staff member is the client's (Sam Staff) when free, else the free member with the
- * fewest appointments that day. After a type's cutoff: 409 CHANGE_WINDOW_CLOSED.
+ * fewest appointments that day. A reschedule after a type's cutoff: 409 CHANGE_WINDOW_CLOSED.
  */
 export function createMyAppointmentsMock(): MyAppointmentsClient {
   const clientBy = { kind: 'CLIENT' as const, name: client.displayName };
+  /**
+   * Appointments Review 4 R13, as the API: the firm blocks moving an appointment to another time
+   * on the same day (mock switch: sessionStorage `firmivra-mock:same-day-block` = 'on').
+   */
+  const sameDayBlocked = () =>
+    typeof window !== 'undefined' &&
+    sessionStorage.getItem('firmivra-mock:same-day-block') === 'on';
+  /** A client with no appointments (mock switch: `firmivra-mock:my-appointments` = 'none'). */
+  const hasNone = () =>
+    typeof window !== 'undefined' &&
+    sessionStorage.getItem('firmivra-mock:my-appointments') === 'none';
+  /** The firm's calendar date of an instant ('YYYY-MM-DD'). */
+  const dateOf = (iso: string) => new Date(localDay(Date.parse(iso))).toISOString().slice(0, 10);
   const bookable = (typeId: string) => {
-    const t = db().types.find((x) => x.id === typeId && x.clientBookable && !x.archivedAt);
+    const t = db().types.find((x) => x.id === typeId && openToClients(x));
     if (!t) throw errors.notFound();
     return t;
   };
-  const cutoffOf = (a: Appointment) =>
-    db().types.find((t) => t.id === a.type?.id)?.cancelCutoffHours ?? 24;
-  const until = (a: Appointment) => {
+  // Client Portal Review 3 R17, as the API: the client cancels until the start, and reschedules
+  // until the type's cutoff to a time at least its notice away. The mock switch
+  // `firmivra-mock:reschedule-rule` ("cutoff,notice" in hours) sets both for every type.
+  const rule = (a: Appointment) => {
+    const set =
+      typeof window === 'undefined'
+        ? null
+        : sessionStorage.getItem('firmivra-mock:reschedule-rule');
+    const [cutoff = 0, notice = 0] = (set ?? '').split(',').map(Number);
+    const t = db().types.find((x) => x.id === a.type?.id);
+    return set
+      ? { cutoff, notice }
+      : { cutoff: t?.rescheduleCutoffHours ?? 0, notice: t?.rescheduleNoticeHours ?? 0 };
+  };
+  const until = (a: Appointment, hours = 0) => {
     if (a.status !== 'SCHEDULED') return null;
-    const last = Date.parse(a.startsAt) - cutoffOf(a) * 60 * MINUTE;
+    const last = Date.parse(a.startsAt) - hours * 60 * MINUTE;
     return last > Date.now() ? new Date(last).toISOString() : null;
   };
+  const inNotice = (a: Appointment, startsAt: string) =>
+    Date.parse(startsAt) <= Date.now() + rule(a).notice * 60 * MINUTE;
   /** The appointments this client confirmed (row 8), for this page. */
   const confirmed = new Set<string>();
   const view = (a: Appointment): MyAppointment => ({
@@ -915,7 +1033,8 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
     status: a.status,
     locationKind: a.locationKind,
     locationDetails: a.locationDetails,
-    changeableUntil: until(a),
+    cancellableUntil: until(a),
+    reschedulableUntil: until(a, rule(a).cutoff),
     instructions: null,
     // Appointments A1: the mock client attends no other client's appointment.
     attending: false,
@@ -927,15 +1046,15 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       Date.parse(a.startsAt) > Date.now(),
   });
   const mine = (appointmentId: string) => {
-    const a = db().appointments.find((x) => x.id === appointmentId && x.client.id === client.id);
+    const a = db().appointments.find((x) => x.id === appointmentId && x.client?.id === client.id);
     if (!a) throw errors.notFound();
     return a;
   };
   /** The client's staff member if free, else the free member with the fewest appointments that day. */
-  const pick = (minutes: number, startsAt: string) => {
+  const pick = (minutes: number, startsAt: string, typeId: string | undefined) => {
     const s = db();
     const day = localDay(Date.parse(startsAt));
-    const free = members().filter((m) =>
+    const free = bookableMembers(typeId).filter((m) =>
       freeStarts(s, m, minutes, day, day).some(
         (slot) => slot.startsAt === new Date(startsAt).toISOString(),
       ),
@@ -955,13 +1074,14 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
   const changeable = (a: Appointment) => {
     if (a.status !== 'SCHEDULED') throw errors.closed();
     if (until(a) === null) throw errors.windowClosed();
+    if (until(a, rule(a).cutoff) === null) throw errors.rescheduleClosed();
   };
   return {
     list: async (query = {}) => {
       await mockDelay();
       const { when } = parseInput(MyAppointmentsQuery, query);
       const now = Date.now();
-      const all = db().appointments.filter((a) => a.client.id === client.id);
+      const all = hasNone() ? [] : db().appointments.filter((a) => a.client?.id === client.id);
       const upcoming = (a: Appointment) => a.status === 'SCHEDULED' && Date.parse(a.endsAt) > now;
       const items =
         when === 'upcoming'
@@ -973,15 +1093,24 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       await mockDelay();
       return copy(
         db()
-          .types.filter((t) => t.clientBookable && !t.archivedAt)
+          .types.filter(openToClients)
           .map(
-            ({ id: typeId, name, durationMinutes, locationKind, methods, cancelCutoffHours }) => ({
+            ({
               id: typeId,
               name,
               durationMinutes,
               locationKind,
               methods,
-              cancelCutoffHours,
+              rescheduleCutoffHours,
+            }) => ({
+              id: typeId,
+              name,
+              // R16: the mock's Tax consultation is for a service the firm shows to clients.
+              serviceName: name === 'Tax consultation' ? 'Tax Preparation' : null,
+              durationMinutes,
+              locationKind,
+              methods,
+              rescheduleCutoffHours,
             }),
           ),
       );
@@ -991,15 +1120,20 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       const q = parseInput(MySlotsQuery, query);
       const t = bookable(q.typeId);
       const [from, to] = dayRange(q.from, q.to);
+      // R13: no other time on the moving appointment's own day.
+      const moving = q.excludeAppointmentId ? mine(q.excludeAppointmentId) : undefined;
+      const blockedDay = moving && sameDayBlocked() ? dateOf(moving.startsAt) : undefined;
       const starts = new Map<string, string>();
-      for (const m of members()) {
+      for (const m of bookableMembers(t.id)) {
         for (const slot of freeStarts(db(), m, t.durationMinutes, from, to, q.excludeAppointmentId))
           starts.set(slot.startsAt, slot.endsAt);
       }
       const slots = [...starts]
+        .filter(([startsAt]) => !blockedDay || dateOf(startsAt) !== blockedDay)
+        .filter(([startsAt]) => !moving || !inNotice(moving, startsAt))
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([startsAt, endsAt]) => ({ startsAt, endsAt }));
-      return copy({ timezone: TIMEZONE, slots });
+      return copy({ timezone: TIMEZONE, slots, ...(blockedDay ? { blockedDay } : {}) });
     },
     book: async (body) => {
       await mockDelay();
@@ -1008,13 +1142,14 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       const t = bookable(input.typeId);
       const kind = input.locationKind ?? t.methods[0] ?? t.locationKind;
       requireOffered(t, kind, 'locationKind');
-      const staff = pick(t.durationMinutes, input.startsAt);
+      const staff = pick(t.durationMinutes, input.startsAt, t.id);
       const startsAt = new Date(input.startsAt).toISOString();
       const range = { startsAt, endsAt: plus(startsAt, t.durationMinutes) };
       assertFree(s, range, staff.userId, client.id);
       const created: Appointment = {
         id: id('3', s.next++),
         client,
+        lead: null,
         staff,
         type: { id: t.id, name: t.name },
         engagementId: null,
@@ -1041,8 +1176,20 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       changeable(a);
       const minutes = (Date.parse(a.endsAt) - Date.parse(a.startsAt)) / MINUTE;
       const startsAt = new Date(input.startsAt).toISOString();
+      if (
+        sameDayBlocked() &&
+        startsAt !== new Date(a.startsAt).toISOString() &&
+        dateOf(startsAt) === dateOf(a.startsAt)
+      ) {
+        throw fail(409, 'SAME_DAY_RESCHEDULE_BLOCKED', SAME_DAY_RESCHEDULE_MESSAGE);
+      }
+      if (startsAt !== new Date(a.startsAt).toISOString() && inNotice(a, startsAt)) {
+        throw errors.slotUnavailable();
+      }
       const range = { startsAt, endsAt: plus(startsAt, minutes) };
       // Keep the same staff member when free; otherwise pick again.
+      const typeId = a.type?.id;
+      const suits = bookableMembers(typeId).some((m) => m.userId === a.staff.userId);
       const sameFree = freeStarts(
         s,
         a.staff,
@@ -1050,7 +1197,7 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
         localDay(Date.parse(startsAt)),
         localDay(Date.parse(startsAt)),
       ).some((slot) => slot.startsAt === startsAt);
-      const staff = sameFree ? a.staff : pick(minutes, startsAt);
+      const staff = suits && sameFree ? a.staff : pick(minutes, startsAt, typeId);
       assertFree(s, range, staff.userId, client.id, a.id);
       const before = copy(a);
       const moved = startsAt !== new Date(a.startsAt).toISOString();
@@ -1074,7 +1221,8 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       await mockDelay();
       const { reason } = parseInput(CancelMyAppointmentRequest, body);
       const a = mine(appointmentId);
-      changeable(a);
+      if (a.status !== 'SCHEDULED') throw errors.closed();
+      if (Date.parse(a.startsAt) <= Date.now()) throw errors.windowClosed();
       const before = copy(a);
       Object.assign(a, {
         status: 'CANCELLED',
@@ -1095,7 +1243,27 @@ export function myAppointmentsMock(firmSlug: string): MyAppointmentsClient {
   const key = firmSlug.toLowerCase();
   const found = myAppointmentsMocks.get(key);
   if (found) return found;
-  const created = createMyAppointmentsMock();
+  const created = hiddenAreaGuard(createMyAppointmentsMock());
   myAppointmentsMocks.set(key, created);
   return created;
+}
+
+/**
+ * As the API: with Appointments hidden for this client (the Client Portal module's Portal
+ * Content; the portal-tabs mock's `more`), every portal appointments call is 403 MODULE_OFF.
+ */
+function hiddenAreaGuard(client: MyAppointmentsClient): MyAppointmentsClient {
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      return async (...args: unknown[]) => {
+        if (!mockAreaOn('APPOINTMENTS')) {
+          await mockDelay();
+          throw fail(403, 'MODULE_OFF', 'Appointments are not available in your portal');
+        }
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
 }

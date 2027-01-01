@@ -7,6 +7,9 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
+import { TaxIdReveal } from '../../../../../../components/tax-id-reveal';
+import { api } from '../../../../../../lib/api';
+import { useApiQuery } from '../../../../../../lib/query';
 import { PortalAccessCard } from '../../../business-advisory/_components/portal-invitation';
 import { clientKey, dateText, formatPhone } from '../../_components/client-parts';
 import { RecentActivityCard } from '../activity/_components/client-activity-screen';
@@ -14,6 +17,8 @@ import { BillingCard } from './client-billing';
 import { LinkedProfilesCard } from './client-links';
 import { LocalOfficeCard } from './client-office';
 import { ActiveServicesCard } from './client-services';
+import { ClientSummaryCards, NeedsAttention } from './client-summary';
+import { ClientTabHeader } from './client-tab-header';
 import { ClientTagsCard } from './client-tags';
 import { useClientRecord } from './use-client-record';
 
@@ -65,11 +70,28 @@ function addressLines(address: Address) {
   ));
 }
 
-/** Only the last 4 digits ever reach the browser; the rest is shown as dots. */
-const masked = (last4: string | null, pattern: string) => (last4 ? `${pattern}${last4}` : null);
+/**
+ * Only the last 4 digits come with the record; the rest is shown as dots. Tax Returns F31/F32:
+ * the Owner, an Admin and a Tax Preparer also get Show, one audited view of the full number.
+ */
+function TaxId({ client, field }: { client: ClientRecord; field: 'ssn' | 'ein' }) {
+  const last4 = field === 'ssn' ? client.profile.ssnLast4 : client.profile.einLast4;
+  if (!last4) return null;
+  return (
+    <TaxIdReveal
+      field={field}
+      masked={`${field === 'ssn' ? '•••-••-' : '••-•••'}${last4}`}
+      allowed={client.taxIdFullViewAllowed}
+      reveal={() => api.clients.revealTaxId(client.id, { field })}
+    />
+  );
+}
 
 function Profile({ client }: { client: ClientRecord }) {
   const { profile } = client;
+  const customFields = useApiQuery(['automations', 'custom-fields'], () =>
+    api.automations.customFields(),
+  );
   const legalName = [profile.firstName, profile.middleName, profile.lastName]
     .filter(Boolean)
     .join(' ');
@@ -81,7 +103,9 @@ function Profile({ client }: { client: ClientRecord }) {
           <>
             <Field label="Business name">{profile.businessName}</Field>
             <Field label="Entity type">{profile.entityType}</Field>
-            <Field label="EIN">{masked(profile.einLast4, '••-•••')}</Field>
+            <Field label="EIN">
+              {profile.einLast4 ? <TaxId client={client} field="ein" /> : null}
+            </Field>
             <Field label="Contact person">{legalName || null}</Field>
             {/* E5: the person linked to the business, not replacing it. */}
             <Field label="Responsible party">
@@ -105,9 +129,21 @@ function Profile({ client }: { client: ClientRecord }) {
                 birthDate(profile.dateOfBirth)
               ) : null}
             </Field>
-            <Field label="SSN">{masked(profile.ssnLast4, '•••-••-')}</Field>
+            <Field label="SSN">
+              {profile.ssnLast4 ? <TaxId client={client} field="ssn" /> : null}
+            </Field>
           </>
         )}
+        {customFields.data
+          ?.filter((definition) => !definition.archivedAt)
+          .map((definition) => {
+            const value = profile.customFields[definition.key];
+            return value === undefined || value === null ? null : (
+              <Field key={definition.key} label={definition.label}>
+                {String(value)}
+              </Field>
+            );
+          })}
       </dl>
     </Card>
   );
@@ -187,29 +223,35 @@ function FirmDetails({ client }: { client: ClientRecord }) {
 /**
  * Overview: profile (SSN and EIN as the last 4 only), contact, portal logins, firm details, the
  * client's tags, and (Octavia's E4) the services the client is enrolled in, separate from tags,
- * with Recent Activity at the bottom.
+ * with Recent Activity at the bottom. Clients Review 2 N8-12: the client's summaries first, each
+ * opening the place it counts.
  */
 export function ClientOverview() {
   const { id } = useParams<{ id: string }>();
   const record = useClientRecord(id);
   return (
-    <PageState query={record}>
-      {(client) => (
-        <div data-testid="client-overview" className="grid gap-5 lg:grid-cols-2">
-          <Profile client={client} />
-          <Contact client={client} />
-          <ActiveServicesCard clientId={client.id} />
-          <PortalAccess client={client} />
-          <LocalOfficeCard clientId={client.id} />
-          <FirmDetails client={client} />
-          <ClientTagsCard client={client} />
-          <BillingCard clientId={client.id} />
-          <LinkedProfilesCard client={client} />
-          <div className="lg:col-span-2">
-            <RecentActivityCard clientId={client.id} />
+    <div className="flex flex-col gap-4">
+      <ClientTabHeader title="Overview" />
+      <PageState query={record}>
+        {(client) => (
+          <div data-testid="client-overview" className="grid gap-5 lg:grid-cols-2">
+            <NeedsAttention clientId={client.id} />
+            <ClientSummaryCards clientId={client.id} />
+            <Profile client={client} />
+            <Contact client={client} />
+            <ActiveServicesCard clientId={client.id} />
+            <PortalAccess client={client} />
+            <LocalOfficeCard clientId={client.id} />
+            <FirmDetails client={client} />
+            <ClientTagsCard client={client} />
+            <BillingCard clientId={client.id} />
+            <LinkedProfilesCard client={client} />
+            <div className="lg:col-span-2">
+              <RecentActivityCard clientId={client.id} />
+            </div>
           </div>
-        </div>
-      )}
-    </PageState>
+        )}
+      </PageState>
+    </div>
   );
 }

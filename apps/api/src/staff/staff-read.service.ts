@@ -1,3 +1,5 @@
+import { toXlsx } from '../reports/report-formats.js';
+import { namesOf } from './staff-names.js';
 import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
@@ -23,10 +25,13 @@ import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { ROLE_DESCRIPTIONS } from '../roles/roles-catalog.js';
 import { notFound } from '../workspaces/common.js';
 import type { StaffListQ } from './staff-input.js';
+import { StaffPhotoService } from './staff-photo.service.js';
 import { memberGrid, toPermissions } from './staff-permissions.service.js';
-import { originalOwnerOf } from './staff.common.js';
+import { lastLoginsOf, originalOwnerOf } from './staff.common.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
+/** What a transaction read, with each member's photo key (never returned). */
+type Keyed<T> = { value: T; keys: Map<string, string | null> };
 
 /** The work schedules the form offers; a firm's own text is allowed too. */
 export const WORK_SCHEDULES = [
@@ -69,11 +74,6 @@ export const mfaOf = (status: string): StaffMfaState =>
 
 const BOM = String.fromCharCode(0xfeff);
 
-const split = (name: string): { firstName: string; lastName: string } => {
-  const [first = '', ...rest] = name.trim().split(/\s+/);
-  return { firstName: first, lastName: rest.join(' ') };
-};
-
 /** The Staff Management directory: list, summary, form options and one member's details. */
 @Injectable()
 export class StaffReadService {
@@ -81,6 +81,7 @@ export class StaffReadService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly grants: PermissionGrantsService,
     private readonly custom: CustomRolesService,
+    private readonly photos: StaffPhotoService,
   ) {}
 
   /**
@@ -109,14 +110,15 @@ export class StaffReadService {
         acceptedAt: null,
         revokedAt: null,
       },
-      select: { membershipId: true, createdAt: true, expiresAt: true },
+      select: { membershipId: true, emailedAt: true, expiresAt: true },
       orderBy: { createdAt: 'desc' },
     });
-    const out = new Map<string, { sentAt: string; expiresAt: string }>();
+    // SM21: sent only when its email went out (invites.emailed_at).
+    const out = new Map<string, { sentAt: string | null; expiresAt: string }>();
     for (const r of rows)
       if (r.membershipId && !out.has(r.membershipId))
         out.set(r.membershipId, {
-          sentAt: r.createdAt.toISOString(),
+          sentAt: r.emailedAt?.toISOString() ?? null,
           expiresAt: r.expiresAt.toISOString(),
         });
     return out;
@@ -134,6 +136,28 @@ export class StaffReadService {
     searchRoles: MembershipRole[] = [],
     ids?: readonly string[],
   ): Promise<StaffListResponse> {
+    return this.withPhotos(this.listIn(tenant, userId, q, searchRoles, ids));
+  }
+
+  /** Staff Review 3 R05: the photo links, signed once the transaction is over. */
+  private async withPhotos(reading: Promise<Keyed<StaffListResponse>>): Promise<StaffListResponse> {
+    const { value, keys } = await reading;
+    const items = await Promise.all(
+      value.items.map(async (item) => ({
+        ...item,
+        avatarUrl: await this.photos.link(keys.get(item.id)),
+      })),
+    );
+    return { ...value, items };
+  }
+
+  private listIn(
+    tenant: TenantContext,
+    userId: string,
+    q: Out<typeof StaffListQ> & { customRoleId?: string },
+    searchRoles: MembershipRole[],
+    ids?: readonly string[],
+  ): Promise<Keyed<StaffListResponse>> {
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
       const and: Prisma.MembershipWhereInput[] = [{ businessId }];
@@ -171,19 +195,20 @@ export class StaffReadService {
           take: q.pageSize,
         }),
       ]);
-      const [invites, logins] = await Promise.all([
+      const [invites, login] = await Promise.all([
         this.openInvites(
           tx,
           businessId,
           rows.filter((r) => r.status === 'INVITED').map((r) => r.id),
         ),
-        tx.staffSecuritySettings.findMany({
-          where: { businessId, membershipId: { in: rows.map((r) => r.id) } },
-          select: { membershipId: true, lastLoginAt: true },
-        }),
+        // SM12: the newest sign-in, as everywhere.
+        lastLoginsOf(
+          tx,
+          businessId,
+          rows.map((r) => r.id),
+        ),
       ]);
-      const login = new Map(logins.map((l) => [l.membershipId, l.lastLoginAt]));
-      return {
+      const value: StaffListResponse = {
         items: rows.map((r) => ({
           id: r.id,
           userId: r.userId,
@@ -207,6 +232,7 @@ export class StaffReadService {
         page: q.page,
         pageSize: q.pageSize,
       };
+      return { value, keys: new Map(rows.map((r) => [r.id, r.photoKey])) };
     });
   }
 
@@ -224,7 +250,8 @@ export class StaffReadService {
       const n = (s: string) => by.find((b) => b.status === s)?._count._all ?? 0;
       const [added, departments] = await Promise.all([
         tx.membership.count({ where: { businessId, createdAt: { gte: monthStart } } }),
-        tx.department.count({ where: { businessId, status: { not: 'ARCHIVED' } } }),
+        // The contract's count (ACTIVE departments): the card opens the list of exactly these.
+        tx.department.count({ where: { businessId, status: 'ACTIVE' } }),
       ]);
       return {
         total: by.reduce((a, b) => a + b._count._all, 0),
@@ -306,7 +333,16 @@ export class StaffReadService {
     });
   }
 
-  get(tenant: TenantContext, userId: string, id: string): Promise<StaffDetail> {
+  async get(tenant: TenantContext, userId: string, id: string): Promise<StaffDetail> {
+    const { value, key } = await this.getIn(tenant, userId, id);
+    return { ...value, avatarUrl: await this.photos.link(key) };
+  }
+
+  private getIn(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<{ value: StaffDetail; key: string | null }> {
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
       const m = await tx.membership.findFirst({
@@ -331,10 +367,7 @@ export class StaffReadService {
       if (!m) throw notFound();
       const [invites, security, original] = await Promise.all([
         m.status === 'INVITED' ? this.openInvites(tx, businessId, [m.id]) : new Map(),
-        tx.staffSecuritySettings.findUnique({
-          where: { businessId_membershipId: { businessId, membershipId: m.id } },
-          select: { lastLoginAt: true },
-        }),
+        lastLoginsOf(tx, businessId, [m.id]).then((l) => ({ lastLoginAt: l.get(m.id) ?? null })),
         originalOwnerOf(tx, businessId),
       ]);
       // SM14: what the viewer may do to this member, by the rule the changes check.
@@ -344,9 +377,10 @@ export class StaffReadService {
         const t = m.teamMemberships.find((x) => x.kind === kind && x.team.status !== 'ARCHIVED');
         return t ? { id: t.team.id, name: t.team.name } : null;
       };
-      const { firstName, lastName } = split(m.user.name);
+      // SM20: the names as kept apart, while they still match users.name.
+      const { firstName, lastName } = namesOf(m.user.name, p);
       const day = (d: Date | null | undefined) => d?.toISOString().slice(0, 10) ?? null;
-      return {
+      const value: StaffDetail = {
         id: m.id,
         userId: m.userId,
         name: m.user.name,
@@ -381,6 +415,7 @@ export class StaffReadService {
           backupTeam: team('BACKUP'),
           primarySpecialty: p?.primarySpecialty ?? null,
           maxWorkload: p?.maxWorkload ?? null,
+          workloadLimitEnabled: p?.workloadLimitEnabled ?? false,
           acceptsNewClients: p?.acceptsNewClients ?? true,
         },
         mfa: mfaOf(m.status),
@@ -405,6 +440,7 @@ export class StaffReadService {
         ),
         version: (p && p.updatedAt > m.updatedAt ? p.updatedAt : m.updatedAt).toISOString(),
       };
+      return { value, key: m.photoKey };
     });
   }
 
@@ -425,7 +461,8 @@ export class StaffReadService {
   }
 
   /** The CSV a firm fills in to import staff: the columns the import maps, and one made-up row. */
-  importTemplate(): string {
+  /** The import template's columns and one sample row (CSV and XLSX alike). */
+  private templateRows(): { head: string[]; sample: string[] } {
     const head = [
       'firstName',
       'lastName',
@@ -452,6 +489,30 @@ export class StaffReadService {
       '2026-01-15',
       'E-1001',
     ];
+    return { head, sample };
+  }
+
+  importTemplate(): string {
+    const { head, sample } = this.templateRows();
     return `${BOM}${head.join(',')}\r\n${sample.join(',')}\r\n`;
+  }
+
+  /** SM09 (Staff Management Review 2): the same template as an Excel workbook. */
+  importTemplateXlsx(): Buffer {
+    const { head, sample } = this.templateRows();
+    return toXlsx(
+      {
+        columns: head.map((key) => ({
+          key,
+          label: key,
+          type: 'TEXT' as const,
+          locked: false,
+          sortable: false,
+        })),
+        all: [{ cells: Object.fromEntries(head.map((k, n) => [k, sample[n] ?? null])), links: [] }],
+        totals: null,
+      },
+      'Staff import',
+    );
   }
 }

@@ -204,7 +204,15 @@ export class TaxScreeningService {
           effectiveRateBeforeBp: effectiveRateBp(taxYear, plan.filingStatus, taxable),
           effectiveRateAfterBp: effectiveRateBp(taxYear, plan.filingStatus, taxable - used),
           recommendedActions: rule.actions,
-          eligibility: [{ text: rule.eligibility, met: true }],
+          // R13 (Review 3): the check keeps why it is met: what was read, never the amounts
+          // (those are Client Data Used, which needs "View Financial Inputs").
+          eligibility: [
+            {
+              text: rule.eligibility,
+              met: true,
+              reason: `Screened on ${today}: the plan's ${taxYear} figure for ${rule.contributedLabel.toLowerCase()} is under the ${taxYear} limit.`,
+            },
+          ],
         } satisfies Prisma.TaxOpportunityUncheckedUpdateInput;
         if (prior && prior.status === 'NEW') {
           const changed =

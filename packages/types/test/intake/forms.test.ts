@@ -41,9 +41,13 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     businessStructure: 'LLC_SINGLE_MEMBER',
     hasPartners: false,
     productsOrServices: 'Office cleaning',
+    taxYear: 2026,
     quarters: ['Q1'],
     firstTimeQuarterly: true,
-    paidEstimated: false,
+    // Intake guide A QT-01.2 and QT-02.1: the service and the agencies on Step 1.
+    serviceScope: ['PREPARATION'],
+    jurisdictions: ['FEDERAL'],
+    estimatedPaidTo: ['NONE'],
     filedBefore: false,
     expectedIncome: 5_000_000,
     expectsChanges: false,
@@ -51,10 +55,9 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     recordsOrganized: 'SOMEWHAT',
     multipleLocations: false,
     multipleStates: false,
-    taxYearStart: '2026-01-01',
-    taxYearEnd: '2026-12-31',
     calendarYear: 'CALENDAR',
     multipleStreams: false,
+    lastYearKnown: 'KNOWN',
     lastYearIncome: 0,
     lastYearLiability: 0,
     filedLastYear: false,
@@ -80,7 +83,9 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     goodsOrServices: 'Handmade candles',
     startDate: '2023-03-01',
     startMonth: '2026-11',
+    documentsTiming: 'NOW',
     needsCatchUp: false,
+    needsCleanup: 'NO',
     hadBookkeeperBefore: false,
     checkingAccounts: 1,
     creditCards: 1,
@@ -135,9 +140,14 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     payFrequency: 'BIWEEKLY',
     payDay: 'FRI',
     startDate: '2026-11-01',
+    firstPayDate: '2026-11-13',
+    payrollApprover: 'PRIMARY_CONTACT',
     processesPayroll: false,
     usesPayrollSystem: false,
     transitioning: false,
+    workStates: ['GA'],
+    workLocations: [{ id: 'r1', state: 'GA', workTypes: ['ON_SITE'] }],
+    multiStateEmployees: 'NO',
     funding: 'BUSINESS_ACCOUNT',
     payrollTaxes: 'INCLUDED',
     payMethods: ['DIRECT_DEPOSIT'],
@@ -149,7 +159,6 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     phone: '404-555-0104',
     email: 'riley@example.test',
     planningFor: 'INDIVIDUAL',
-    accountingMethod: 'CASH',
     planningTaxYear: 2026,
     hasBookkeeper: 'NO',
     services: ['INDIVIDUAL'],
@@ -163,11 +172,13 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     fullName: 'Casey Example',
     phone: '404-555-0105',
     email: 'casey@example.test',
+    authorizedRequester: 'ME',
     services: ['FORMATION', 'EIN'],
     currentStatus: 'STARTING',
     businessType: 'LLC',
     hasNameInMind: false,
-    accountingYear: 'CALENDAR',
+    businessTaxYear: 'CALENDAR',
+    accountingMethod: 'CASH',
     usesSoftware: 'NOT_YET',
     hasBookkeeper: 'NO',
     productsOrServices: 'Mobile coffee cart',
@@ -175,6 +186,7 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     unique: 'Locally roasted beans',
     nearTermVision: 'Two carts',
     primaryState: 'GA',
+    formationPlace: 'NOT_YET',
     mainGoals: 'Launch by spring',
     timeframe: 'ASAP',
     longTermVision: 'A storefront',
@@ -261,15 +273,47 @@ describe('the follow-up questions show only for the answer they follow', () => {
     expect(cleaned.answers).not.toHaveProperty('ownerDetails');
   });
 
-  it('Quarterly Tax: one row of state payments per state, a state required', () => {
+  it('Quarterly Tax: one row of state payments per state chosen on Step 1', () => {
     const row = { id: 'r1', q1Amount: 50_000, q1Date: '2026-04-15' };
-    const missing = submit(QUARTERLY_TAX_FORM, { ...minimal.QUARTERLY_TAX, statePayments: [row] });
-    expect(issuePaths(missing)).toEqual(['statePayments.0.state']);
-    const ok = submit(QUARTERLY_TAX_FORM, {
+    // Intake guide A QT-02.2: the state payments show once a state payment was made.
+    const paidState = {
       ...minimal.QUARTERLY_TAX,
+      jurisdictions: ['STATE'],
+      jurisdictionStates: ['GA'],
+      estimatedPaidTo: ['STATE'],
+    };
+    const missing = submit(QUARTERLY_TAX_FORM, { ...paidState, statePayments: [row] });
+    // A row without its state is no row of GA (QT-02.4: the rows follow Step 1's states).
+    expect(issuePaths(missing)).toEqual(['statePayments.0.state', 'statePayments']);
+    expect(issuePaths(submit(QUARTERLY_TAX_FORM, paidState))).toEqual(['statePayments']);
+    expect(
+      submit(QUARTERLY_TAX_FORM, { ...minimal.QUARTERLY_TAX, statePayments: [row] }).answers,
+    ).not.toHaveProperty('statePayments');
+    const ok = submit(QUARTERLY_TAX_FORM, {
+      ...paidState,
       statePayments: [{ ...row, state: 'GA' }],
     });
     expect(ok.issues).toEqual([]);
+    // A row of a state no longer chosen is dropped; a chosen state listed twice is refused.
+    const moved = submit(QUARTERLY_TAX_FORM, {
+      ...paidState,
+      statePayments: [
+        { ...row, state: 'FL' },
+        { ...row, id: 'r2', state: 'GA' },
+      ],
+    });
+    expect(moved.issues).toEqual([]);
+    expect((moved.answers['statePayments'] as { state: string }[]).map((r) => r.state)).toEqual([
+      'GA',
+    ]);
+    const twice = submit(QUARTERLY_TAX_FORM, {
+      ...paidState,
+      statePayments: [
+        { ...row, state: 'GA' },
+        { ...row, id: 'r2', state: 'GA' },
+      ],
+    });
+    expect(twice.issues.map((i) => i.message)).toEqual(['Georgia is listed twice']);
   });
 
   it('Bookkeeping: the inventory questions and slot only for a business with inventory', () => {
@@ -318,7 +362,12 @@ describe('the follow-up questions show only for the answer they follow', () => {
     expect(shown(TAX_PLANNING_FORM, t).has('businessStructure')).toBe(false);
     expect(shown(TAX_PLANNING_FORM, t).has('businessRevenue')).toBe(false);
     const both = submit(TAX_PLANNING_FORM, { ...t, planningFor: 'BOTH' });
-    expect(issuePaths(both)).toEqual(['businessStructure', 'industry', 'operatingStates']);
+    expect(issuePaths(both)).toEqual([
+      'businessStructure',
+      'industry',
+      'operatingStates',
+      'accountingMethod',
+    ]);
   });
 
   it('Tax Planning: a prior-year amount owed is a negative amount', () => {
@@ -332,11 +381,12 @@ describe('the follow-up questions show only for the answer they follow', () => {
 
   it('Business Development: a proposed name only when one is in mind', () => {
     const d = minimal.BUSINESS_DEVELOPMENT;
-    expect(issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, hasNameInMind: true }))).toEqual([
-      'proposedName',
-    ]);
+    expect(shown(BUSINESS_DEVELOPMENT_FORM, d).has('proposedName')).toBe(false);
     expect(
-      issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, accountingYear: 'FISCAL' })),
-    ).toEqual(['fiscalStartMonth']);
+      shown(BUSINESS_DEVELOPMENT_FORM, { ...d, hasNameInMind: true }).has('proposedName'),
+    ).toBe(true);
+    expect(
+      issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, businessTaxYear: 'FISCAL' })),
+    ).toEqual(['fiscalYearEndMonth']);
   });
 });

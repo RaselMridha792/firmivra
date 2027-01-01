@@ -14,6 +14,7 @@ import {
   type ChartTone,
 } from '@firmivra/ui';
 import {
+  Archive,
   ArrowsClockwise,
   ChartBar,
   CreditCard,
@@ -40,8 +41,8 @@ import {
   SoftwareTile,
   StatusPill,
   card,
-  dateTimeText,
-  dayText,
+  useFirmDateTime,
+  ReportDue,
   linkBtn,
   moneyWhole,
   outlined,
@@ -50,9 +51,11 @@ import {
   subtle,
   trendOf,
 } from './bookkeeping-shared';
+import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { pageOf, readListQuery, writeListQuery } from '../../../../../lib/list-query';
 import { BOOKKEEPING_VIEW, type BookkeepingView, dueRange } from './list-view';
+import { syncAllNotice } from './sync-notice';
 import {
   ServiceDocumentsProvider,
   useServiceDocuments,
@@ -102,6 +105,7 @@ export function BookkeepingScreen({
 }: {
   initial?: BookkeepingView;
 }) {
+  const at = useFirmDateTime(); // C05: the firm's time zone
   // Review 2 (as Payroll F10): Browser Back restores this page with its first load's props, while
   // the address holds the newest view; reading the address keeps the newest filters.
   const params = useSearchParams();
@@ -122,6 +126,10 @@ export function BookkeepingScreen({
   const custom = dueRange(due, dueFrom, dueTo);
   const [search, setSearch] = useState(initial.q);
   const [filters, setFilters] = useState(true);
+  // Review 3 (L02): Owner and Admin can list the archived clients and restore one.
+  const { role } = useFirm();
+  const canManage = role === 'OWNER' || role === 'ADMIN';
+  const [archived, setArchived] = useState(initial.archived === '1');
   const [page, setPage] = useState(pageOf(initial.page));
   const [pageSize, setPageSize] = useState(pageOf(initial.size, 10));
   const [sort, setSort] = useState<{ id: string; descending: boolean }>({
@@ -152,6 +160,7 @@ export function BookkeepingScreen({
         size: String(pageSize),
         sort: sort.id,
         desc: sort.descending ? '1' : '0',
+        archived: archived ? '1' : '',
       },
       BOOKKEEPING_VIEW,
     );
@@ -169,6 +178,7 @@ export function BookkeepingScreen({
     page,
     pageSize,
     sort,
+    archived,
   ]);
   const [dialog, setDialog] = useState<'connect' | 'add'>();
   const [connectFor, setConnectFor] = useState<{ id: string; name: string }>();
@@ -207,10 +217,12 @@ export function BookkeepingScreen({
       pageSize,
       sort.id,
       sort.descending,
+      archived,
     ],
     () =>
       api.bookkeeping.clients({
         ...listFilters,
+        ...(archived ? { archived: 'true' as const } : {}),
         sort: SORT_KEY[sort.id] ?? 'clientName',
         direction: sort.descending ? 'desc' : 'asc',
         page,
@@ -304,18 +316,25 @@ export function BookkeepingScreen({
       id: 'status',
       label: 'Status',
       sortable: true,
-      cell: (r) => <StatusPill status={r.status} reason={r.statusReason} />,
+      cell: (r) => (
+        <StatusPill
+          status={r.status}
+          reason={r.statusReason}
+          clientId={r.client.id}
+          engagementId={r.engagementId}
+        />
+      ),
     },
     {
       id: 'synced',
       label: 'Last Synced',
-      cell: (r) => (r.lastSyncedAt ? dateTimeText(r.lastSyncedAt) : '—'),
+      cell: (r) => (r.lastSyncedAt ? at(r.lastSyncedAt) : '—'),
     },
     {
       id: 'due',
       label: 'Next Report Due',
       sortable: true,
-      cell: (r) => (r.nextReportDueOn ? dayText(r.nextReportDueOn) : '—'),
+      cell: (r) => <ReportDue dueOn={r.nextReportDueOn} />,
     },
   ];
 
@@ -378,7 +397,7 @@ export function BookkeepingScreen({
               onClick={() =>
                 void act(
                   () => api.bookkeeping.syncAll(),
-                  'Sync requested for every connected client.',
+                  (r) => syncAllNotice(r.queued),
                 )
               }
             >
@@ -686,6 +705,21 @@ export function BookkeepingScreen({
               >
                 <Funnel aria-hidden weight="fill" className="size-4" /> Filters
               </button>
+              {canManage ? (
+                <button
+                  type="button"
+                  aria-pressed={archived}
+                  className={outlined}
+                  data-testid="bk-show-archived"
+                  onClick={() => {
+                    setArchived(!archived);
+                    setPage(1);
+                  }}
+                >
+                  <Archive aria-hidden weight="fill" className="size-4" />{' '}
+                  {archived ? 'Hide Archived Clients' : 'Show Archived Clients'}
+                </button>
+              ) : null}
             </div>
           </div>
           {filters ? (
@@ -830,7 +864,9 @@ export function BookkeepingScreen({
                     ? 'Try another tab or clear the filters.'
                     : 'Add a client to start tracking their bookkeeping.'
               }
-              rowActions={(r) => <ClientMenu row={r} onNotice={notice} />}
+              rowActions={(r) => (
+                <ClientMenu row={archived ? { ...r, archived: true } : r} onNotice={notice} />
+              )}
               server={{
                 page: list.data?.page ?? 1,
                 total: list.data?.total ?? 0,

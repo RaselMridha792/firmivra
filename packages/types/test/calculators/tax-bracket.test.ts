@@ -280,7 +280,7 @@ const GOLDEN: Golden[] = [
     marginal: 0.1,
   },
   {
-    // The entered itemized amount is used (bracket guide), with a notice: 40,000 taxable.
+    // Client Portal Review 3 R14: the chosen itemized amount is kept, with a notice.
     name: 'HOH itemized below the standard deduction',
     input: {
       filingStatus: 'HEAD_OF_HOUSEHOLD',

@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { inJobSlot } from '../../common/job-slots.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { DATABASE } from '../../database/database.module.js';
 import { InvoiceNotices } from './invoice-notices.js';
@@ -145,7 +146,7 @@ export class InvoiceJobs implements OnApplicationBootstrap, OnModuleDestroy {
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {
@@ -250,6 +251,14 @@ export class InvoiceJobs implements OnApplicationBootstrap, OnModuleDestroy {
               businessId,
               status: 'OPEN',
               dueOn: { gte: toDate(addDays(today, -behind)), lte: toDate(addDays(today, ahead)) },
+              // Q23 (IP-041): none while a payment is processing (a bank debit Stripe is settling,
+              // shown as Processing): the client already paid and waits for the bank.
+              payments: {
+                none: {
+                  status: 'PENDING',
+                  events: { some: { type: 'checkout.session.completed' } },
+                },
+              },
             },
             select: { id: true, clientId: true, dueOn: true },
             orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
@@ -322,8 +331,15 @@ export class InvoiceJobs implements OnApplicationBootstrap, OnModuleDestroy {
   private async openFirm(businessId: string, now: Date): Promise<string[]> {
     return this.database.withScope({ kind: 'business', businessId }, async (tx) => {
       const { today } = await firmToday(tx, businessId, now);
+      // One with nothing to pay stays SCHEDULED: the database refuses to open it, and that would
+      // undo the whole firm's run.
       const due = await tx.invoice.findMany({
-        where: { businessId, status: 'SCHEDULED', scheduledFor: { lte: toDate(today) } },
+        where: {
+          businessId,
+          status: 'SCHEDULED',
+          scheduledFor: { lte: toDate(today) },
+          totalCents: { gt: 0 },
+        },
         select: { id: true, clientId: true, number: true, totalCents: true },
         orderBy: [{ scheduledFor: 'asc' }, { id: 'asc' }],
         take: BATCH,

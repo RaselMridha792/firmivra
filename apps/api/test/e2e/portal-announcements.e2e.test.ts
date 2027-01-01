@@ -252,6 +252,34 @@ describe('GET /portal/{firmSlug}/me/announcements', () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
+  it("CP-3c, CP-3i: the firm's switches: off shows none (none deleted); off the dashboard drops those", async () => {
+    const db = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+    const set = (data: { announcementsEnabled?: boolean; announcementsOnDashboard?: boolean }) =>
+      runInScope(db, { kind: 'business', businessId: ids.firm! }, (tx) =>
+        tx.clientPortalSettings.upsert({
+          where: { businessId: ids.firm! },
+          create: { businessId: ids.firm!, ...data },
+          update: data,
+        }),
+      );
+    try {
+      await set({ announcementsEnabled: false });
+      expect(MyAnnouncementList.parse((await mine(reader)).body).items).toEqual([]);
+      await set({ announcementsEnabled: true, announcementsOnDashboard: false });
+      const items = MyAnnouncementList.parse((await mine(reader)).body).items;
+      expect(items.map((i) => i.id)).toEqual([ids.b]);
+      expect(items.every((i) => i.where !== 'dashboard')).toBe(true);
+    } finally {
+      await set({ announcementsEnabled: true, announcementsOnDashboard: true });
+      await db.$disconnect();
+    }
+    expect(MyAnnouncementList.parse((await mine(reader)).body).items.map((i) => i.id)).toEqual([
+      ids.b,
+      ids.a,
+      ids.d,
+    ]);
+  });
+
   it('shows another client only theirs (an unknown place reads as the dashboard)', async () => {
     const items = MyAnnouncementList.parse((await mine(other)).body).items;
     expect(items.map((i) => [i.id, i.where])).toEqual([[ids.c, 'dashboard']]);
@@ -307,17 +335,20 @@ describe('POST /portal/{firmSlug}/me/announcements/{id}/opened (C26)', () => {
     }
   };
 
-  it("records the client's open of their live announcement, every time, the first kept", async () => {
-    const first = await open(reader, ids.a);
+  it("records the client's first view of their live announcement once (R02)", async () => {
+    // Lead follow-up: two views at the same moment (a card and the page) still record one open.
+    const [first, same] = await Promise.all([open(reader, ids.a), open(reader, ids.a)]);
     expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(same.status, JSON.stringify(same.body)).toBe(200);
     expect(first.body).toEqual({ ok: true });
     const once = await rowOf();
     expect(once.recipient).toMatchObject({ status: 'OPENED', openCount: 1 });
     expect(once.recipient.firstOpenedAt).not.toBeNull();
     expect(once.events).toBe(1);
+    // Communications Review 3 R02: a later view (a card, the page, a refresh) is already counted.
     expect((await open(reader, ids.a)).status).toBe(200);
     const twice = await rowOf();
-    expect([twice.recipient.openCount, twice.events]).toEqual([2, 2]);
+    expect([twice.recipient.openCount, twice.events]).toEqual([1, 1]);
     expect(twice.recipient.firstOpenedAt).toEqual(once.recipient.firstOpenedAt);
   });
 

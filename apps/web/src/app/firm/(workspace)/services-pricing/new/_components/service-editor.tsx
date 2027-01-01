@@ -27,7 +27,10 @@ import {
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
-import { activationGap, CATALOG_ERRORS } from '../../_components/catalog-shared';
+import { activationGap, CATALOG_ERRORS, recurringPrice } from '../../_components/catalog-shared';
+import { InvoiceEntitySelect } from '../../_components/invoice-entity-select';
+import { ServiceAgreementSection } from '../../_components/service-agreement';
+import { ServiceReadiness } from '../../_components/service-readiness';
 import { lineCents, serviceTotalCents } from '../../_components/service-total';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { CatalogHeader, ClientPreview, IconPicker, money, Panel, TextList } from './service-parts';
@@ -35,6 +38,7 @@ import { CatalogHeader, ClientPreview, IconPicker, money, Panel, TextList } from
 type Values = CreateCatalogServiceRequest;
 const defaults: Values = {
   name: '',
+  entityId: null,
   categoryId: '',
   shortDescription: '',
   pricingType: 'FIXED',
@@ -44,6 +48,8 @@ const defaults: Values = {
   activate: false,
   taxable: false,
   requireClientApproval: false,
+  // Appointments Review 4 (R10): clients sign the agreements that apply, unless turned off.
+  agreementOff: false,
   fullDescription: '',
   included: [],
   notIncluded: [],
@@ -111,6 +117,7 @@ export function ServiceEditor({
       reset({
         ...defaults,
         name: initial.name,
+        entityId: initial.entityId,
         categoryId: initial.category?.id ?? '',
         shortDescription: initial.shortDescription ?? '',
         pricingType: initial.price.type,
@@ -119,6 +126,7 @@ export function ServiceEditor({
         icon: initial.icon,
         taxable: initial.taxable,
         requireClientApproval: initial.requireClientApproval,
+        agreementOff: initial.agreementOff,
         fullDescription: initial.fullDescription ?? '',
         included: initial.included,
         notIncluded: initial.notIncluded,
@@ -188,7 +196,7 @@ export function ServiceEditor({
         : value.pricingType === 'STARTING_AT'
           ? `Starting at ${currency}`
           : value.pricingType === 'RECURRING'
-            ? `${currency} / ${frequencies.find((f) => f.value === value.billingFrequency)?.label.toLowerCase() ?? 'billing period'}`
+            ? recurringPrice(currency, value.billingFrequency)
             : currency;
   return (
     <div className="min-w-0 space-y-4" data-testid="service-editor">
@@ -218,7 +226,11 @@ export function ServiceEditor({
                   <Select
                     label="Service Category *"
                     options={categoryOptions}
-                    {...register('categoryId')}
+                    // R7: controlled, so a saved category shows even when the categories arrive
+                    // after the service (an uncontrolled select stayed blank).
+                    name="categoryId"
+                    value={value.categoryId ?? ''}
+                    onChange={(event) => put('categoryId', event.target.value)}
                     error={
                       errors.categoryId?.message ??
                       (categories.isError && !categories.data
@@ -251,6 +263,14 @@ export function ServiceEditor({
                     </p>
                   </div>
                 </div>
+                <InvoiceEntitySelect
+                  value={value.entityId}
+                  initialId={initial?.entityId}
+                  autoDefault={!initial}
+                  onDefault={(entityId) => setValue('entityId', entityId, { shouldValidate: true })}
+                  onChange={(entityId) => put('entityId', entityId)}
+                  error={errors.entityId?.message}
+                />
               </div>
               <div className="space-y-3">
                 <div className="space-y-2">
@@ -503,6 +523,13 @@ export function ServiceEditor({
               </p>
             </div>
           </Panel>
+          <Panel title="Client Agreement" marker={5}>
+            <ServiceAgreementSection
+              serviceId={initial?.id ?? null}
+              off={!!value.agreementOff}
+              onChange={(next) => put('agreementOff', next)}
+            />
+          </Panel>
         </div>
         <aside className="min-w-0 space-y-3">
           <ClientPreview
@@ -517,6 +544,7 @@ export function ServiceEditor({
             )}
             fullDescription={value.fullDescription}
           />
+          <ServiceReadiness value={value} status={initial?.status ?? null} />
           <ServiceAddOns items={value.addOns ?? []} onChange={(next) => put('addOns', next)} />
           <Panel title="Internal Settings" marker={<Gear weight="fill" className="size-4" />}>
             <Textarea

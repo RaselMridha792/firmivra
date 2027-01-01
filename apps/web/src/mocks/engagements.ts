@@ -20,6 +20,7 @@ import {
   UpdateEngagementRequest,
 } from '@firmivra/types';
 import { clientFixtures, firstClientId, mockStaff, type MockFirmRole } from './clients';
+import { MOCK_BILLING_SCHEDULE_ID, mockBillingStops } from './service-billing-link';
 import {
   type ServiceMockEngagement,
   serviceMockClient,
@@ -235,6 +236,16 @@ export function createEngagementsMock(options: { role?: MockFirmRole } = {}): En
       billingInterval: 'MONTHLY',
       recurring: true,
       nextBillingOn: addDays(today(), 20),
+      // F13: a Payroll service is billed by the mock's monthly recurring invoice.
+      ...(e.kind === 'PAYROLL'
+        ? {
+            billingSchedule: {
+              id: MOCK_BILLING_SCHEDULE_ID,
+              status: 'ACTIVE' as const,
+              nextSendOn: addDays(today(), 20),
+            },
+          }
+        : {}),
       ...billingStops.get(e.id),
     });
   return {
@@ -397,6 +408,16 @@ export function createEngagementsMock(options: { role?: MockFirmRole } = {}): En
       }
       const next = { stopFutureBilling: b.stop, billingStopsOn: stopsOn };
       log(key, b.stop ? 'BILLING_STOPPED' : 'BILLING_RESUMED', { stopsOn });
+      // F13: the recurring invoice that bills it says so.
+      if (row.billingSchedule) {
+        if (stopsOn) {
+          mockBillingStops().set(row.billingSchedule.id, {
+            engagementId: key,
+            service: row.title,
+            stopsOn,
+          });
+        } else mockBillingStops().delete(row.billingSchedule.id);
+      }
       if (extra) {
         billingStops.set(key, next);
         return serviceRecord(extra);
@@ -488,6 +509,7 @@ const toMyService = (r: Engagement): MyService =>
     cancelRequestedAt: r.cancelRequestedAt,
     cancelledAt: r.cancelledAt,
     documentAccessUntil: r.cancelledAt ? addDays(r.cancelledAt.slice(0, 10), 60) : null,
+    history: [],
   });
 
 /**
@@ -499,10 +521,22 @@ export function createMyServicesMock(
 ): MyServicesClient {
   const primary = (options.portalRole ?? 'PRIMARY') === 'PRIMARY';
   const { all, find, save } = createStore(new Set([client]));
+  // BA-CP: the client's Business Advisory engagement (My Services only; no other mock lists it).
+  // Recurring with no billing date yet, so no cancellation deadline applies.
+  const advisory = fixture(5, {
+    title: 'Business Advisory',
+    service: {
+      id: '0199b6a2-0000-7000-8000-0000000000a5',
+      name: 'Business Planning',
+      kind: 'BUSINESS_DEVELOPMENT',
+    },
+    billingInterval: 'MONTHLY',
+    recurring: true,
+  });
   return {
     list: async () => {
       await pause();
-      return all().sort(newestFirst).map(toMyService);
+      return [...all(), advisory].sort(newestFirst).map(toMyService);
     },
     requestCancellation: async (id, body = {}) => {
       await pause();

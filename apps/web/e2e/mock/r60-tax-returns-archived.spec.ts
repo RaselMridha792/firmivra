@@ -18,7 +18,8 @@ async function archiveFirst(page: Page) {
   const first = page.getByRole('row').nth(1);
   const button = first.getByRole('button', { name: /^Actions for/ });
   const label = (await button.getAttribute('aria-label')) ?? '';
-  const status = await first.getByRole('cell').nth(4).innerText();
+  // The cell's text as toHaveText reads it (its parts without line breaks).
+  const status = (await first.getByRole('cell').nth(4).textContent()) ?? '';
   await button.click();
   await page.getByRole('menuitem', { name: 'Archive' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Archive' }).click();

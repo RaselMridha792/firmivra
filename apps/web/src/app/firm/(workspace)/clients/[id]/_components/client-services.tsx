@@ -4,13 +4,16 @@ import type { ClientService, ClientServiceWorkspace, EngagementStatus } from '@f
 import { Badge, Button, Card, Toast } from '@firmivra/ui';
 import { Plus } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../../../components/firm-context';
 import { OriginLink } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
-import { dateText } from '../../_components/client-parts';
+import { StatusConflictFlag } from '../../../tax-planning/_components/tp-shared';
+import { startedText } from '../../_components/client-parts';
 import { EnrollDialog, type ServiceDialog, ServiceRowActions } from './service-manage';
+import { ClientTabHeader } from './client-tab-header';
 import { useClientRecord } from './use-client-record';
 
 // Octavia's E4: the client's services (GET /business/clients/{id}/services) on the profile: the
@@ -50,7 +53,9 @@ export function workspaceHref(w: ClientServiceWorkspace): string {
     case 'PAYROLL':
       return w.id ? `/payroll/clients/${w.id}` : '/payroll';
     case 'TAX_PLANNING':
-      return w.id ? `/tax-planning/plans/${w.id}` : '/tax-planning';
+      // C20 (Tax Planning Review 3 R06): the plan opens where the module opens it (the editor);
+      // /tax-planning/plans/{id} alone had no page, so Open Tax Planning said "Page not found".
+      return w.id ? `/tax-planning/plans/${w.id}/edit` : '/tax-planning';
     case 'BUSINESS_ADVISORY':
       return w.id ? `/business-advisory/clients/${w.id}` : '/business-advisory';
   }
@@ -77,15 +82,25 @@ export function serviceTabs(items: ClientService[] | undefined): { label: string
   }));
 }
 
+/**
+ * Clients Review 3 R05: "Open Bookkeeping" / "Open Payroll" only go to this client's own record.
+ * With no record in that module yet, the link says so instead of opening the module's list as if
+ * it were the client.
+ */
 function OpenLink({ service }: { service: ClientService }) {
-  return service.workspace ? (
+  const w = service.workspace;
+  if (!w) return null;
+  const label = MODULE_LABEL[w.module];
+  const notSetUp = !w.id && (w.module === 'BOOKKEEPING' || w.module === 'PAYROLL');
+  return (
     <OriginLink
-      href={workspaceHref(service.workspace)}
+      href={workspaceHref(w)}
       className="text-sm font-medium text-link hover:underline"
+      {...(notSetUp ? { title: `This client is not set up in ${label} yet` } : {})}
     >
-      Open {MODULE_LABEL[service.workspace.module]}
+      {notSetUp ? `Set up in ${label}` : `Open ${label}`}
     </OriginLink>
-  ) : null;
+  );
 }
 
 /** Overview's Active Services: enrolled services, with their status and the way into each. */
@@ -126,10 +141,11 @@ export function ActiveServicesCard({ clientId }: { clientId: string }) {
                   <span className="block text-sm font-medium wrap-anywhere text-text">
                     {s.service.name}
                   </span>
-                  <span className="block text-xs text-muted">Since {dateText(s.since)}</span>
+                  <span className="block text-xs text-muted">Since {startedText(s)}</span>
                 </span>
                 <span className="flex items-center gap-3">
                   <Badge tone={STATUS[s.status].tone}>{STATUS[s.status].label}</Badge>
+                  <StatusConflictFlag conflict={s.workspace?.statusConflict} />
                   <OpenLink service={s} />
                 </span>
               </li>
@@ -163,6 +179,14 @@ export function ServicesTable({ clientId }: { clientId: string }) {
   const [opened, setOpened] = useState<{ id: string; dialog: ServiceDialog }>();
   const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'error' }>();
   const onNotice = (text: string, tone: 'success' | 'error') => setNotice({ text, tone });
+  // Tasks Review 3 R02: a task's Related To opens this tab at its service (?engagement=<id>);
+  // that row is marked and scrolled to.
+  const wanted = useSearchParams().get('engagement')?.toLowerCase() ?? null;
+  const wantedRowRef = useRef<HTMLTableRowElement>(null);
+  const loaded = items.length > 0;
+  useEffect(() => {
+    if (wanted && loaded) wantedRowRef.current?.scrollIntoView({ block: 'center' });
+  }, [wanted, loaded]);
   const editLink = (id: string, text: string, label: string) =>
     archived ? (
       text
@@ -177,131 +201,148 @@ export function ServicesTable({ clientId }: { clientId: string }) {
       </button>
     );
   return (
-    <Card
-      title={
-        <span className="flex flex-wrap items-center justify-between gap-2">
-          Services
-          {archived ? null : (
-            <Button
-              data-testid="enroll-service"
-              className="!min-h-9"
-              onClick={() => setEnrolling(true)}
-            >
+    <div className="flex flex-col gap-4">
+      <ClientTabHeader
+        title="Services"
+        primary={
+          archived ? null : (
+            <Button data-testid="enroll-service" onClick={() => setEnrolling(true)}>
               <Plus aria-hidden weight="bold" className="size-4" />
               Enroll in Service
             </Button>
-          )}
-        </span>
-      }
-    >
-      <div data-testid="client-services">
-        {notice ? (
-          <Toast message={notice.text} tone={notice.tone} onDismiss={() => setNotice(undefined)} />
-        ) : null}
-        {q.isError ? (
-          <p role="alert" className="text-sm text-danger">
-            Services are not available right now.
-          </p>
-        ) : q.isPending ? (
-          <p className="text-sm text-muted">Loading…</p>
-        ) : items.length === 0 ? (
-          <p className="text-sm text-muted">
-            No services yet.{archived ? '' : ' Enroll the client in a service to start.'}
-          </p>
-        ) : (
-          // The table scrolls inside the card instead of widening the page (relative: its sr-only
-          // header labels stay inside too).
-          <div className="relative w-0 min-w-full overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <caption className="sr-only">The client&apos;s services</caption>
-              <thead className="bg-table-head">
-                <tr>
-                  {['Service', 'Engagement', 'Package', 'Status', 'Since', 'Assigned', '', ''].map(
-                    (h, i) => (
+          )
+        }
+      />
+      <Card>
+        <div data-testid="client-services">
+          {notice ? (
+            <Toast
+              message={notice.text}
+              tone={notice.tone}
+              onDismiss={() => setNotice(undefined)}
+            />
+          ) : null}
+          {q.isError ? (
+            <p role="alert" className="text-sm text-danger">
+              Services are not available right now.
+            </p>
+          ) : q.isPending ? (
+            <p className="text-sm text-muted">Loading…</p>
+          ) : items.length === 0 ? (
+            <p className="text-sm text-muted">
+              No services yet.{archived ? '' : ' Enroll the client in a service to start.'}
+            </p>
+          ) : (
+            // The table scrolls inside the card instead of widening the page (relative: its sr-only
+            // header labels stay inside too).
+            <div className="relative w-0 min-w-full overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <caption className="sr-only">The client&apos;s services</caption>
+                <thead className="bg-table-head">
+                  <tr>
+                    {[
+                      'Service',
+                      'Engagement',
+                      'Package',
+                      'Status',
+                      'Since',
+                      'Assigned',
+                      '',
+                      '',
+                    ].map((h, i) => (
                       <th key={h || `blank-${i}`} scope="col" className="px-3 py-2 font-medium">
                         {h || <span className="sr-only">{i === 6 ? 'Open' : 'Actions'}</span>}
                       </th>
-                    ),
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((s) => {
-                  const e = byId.get(s.id);
-                  const live = !!e && (e.status === 'ACTIVE' || e.status === 'PENDING');
-                  return (
-                    <tr key={s.id} className="border-b border-divider" data-testid="client-service">
-                      <td className="px-3 py-2 font-medium text-text">{s.service.name}</td>
-                      <td className="px-3 py-2 wrap-anywhere text-text">{s.title}</td>
-                      <td className="px-3 py-2 text-text">
-                        {e && live
-                          ? editLink(
-                              s.id,
-                              e.package ?? 'Add package',
-                              `Edit the package of ${s.service.name}`,
-                            )
-                          : (e?.package ?? '—')}
-                      </td>
-                      <td className="px-3 py-2">
-                        <span className="flex flex-wrap items-center gap-1">
-                          <Badge tone={STATUS[s.status].tone}>{STATUS[s.status].label}</Badge>
-                          {/* G8: on hold, any service (the reason is in its History). */}
-                          {e?.pausedAt && live ? <Badge tone="warning">Paused</Badge> : null}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap text-text">{dateText(s.since)}</td>
-                      <td className="px-3 py-2 text-text">
-                        {e && live
-                          ? editLink(
-                              s.id,
-                              s.assignedTo?.name ?? 'Unassigned',
-                              `Edit who works ${s.service.name}`,
-                            )
-                          : (s.assignedTo?.name ?? '—')}
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        <OpenLink service={s} />
-                      </td>
-                      <td className="px-3 py-2">
-                        {e && !archived ? (
-                          <ServiceRowActions
-                            clientId={clientId}
-                            clientName={clientName}
-                            service={s}
-                            engagement={e}
-                            manager={manager}
-                            onNotice={onNotice}
-                            {...(opened?.id === s.id
-                              ? {
-                                  open: {
-                                    dialog: opened.dialog,
-                                    onClosed: () => setOpened(undefined),
-                                  },
-                                }
-                              : {})}
-                          />
-                        ) : null}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-      {enrolling ? (
-        <EnrollDialog
-          clientId={clientId}
-          clientName={clientName}
-          manager={manager}
-          onClose={() => setEnrolling(false)}
-          onDone={(text) => {
-            setEnrolling(false);
-            onNotice(text, 'success');
-          }}
-        />
-      ) : null}
-    </Card>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((s) => {
+                    const e = byId.get(s.id);
+                    const live = !!e && (e.status === 'ACTIVE' || e.status === 'PENDING');
+                    return (
+                      <tr
+                        key={s.id}
+                        ref={s.id.toLowerCase() === wanted ? wantedRowRef : undefined}
+                        aria-current={s.id.toLowerCase() === wanted ? 'true' : undefined}
+                        className={`border-b border-divider ${s.id.toLowerCase() === wanted ? 'bg-accent-soft' : ''}`}
+                        data-testid="client-service"
+                      >
+                        <td className="px-3 py-2 font-medium text-text">{s.service.name}</td>
+                        <td className="px-3 py-2 wrap-anywhere text-text">{s.title}</td>
+                        <td className="px-3 py-2 text-text">
+                          {e && live
+                            ? editLink(
+                                s.id,
+                                e.package ?? 'Add package',
+                                `Edit the package of ${s.service.name}`,
+                              )
+                            : (e?.package ?? '—')}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className="flex flex-wrap items-center gap-1">
+                            <Badge tone={STATUS[s.status].tone}>{STATUS[s.status].label}</Badge>
+                            {/* G8: on hold, any service (the reason is in its History). */}
+                            {e?.pausedAt && live ? <Badge tone="warning">Paused</Badge> : null}
+                            {/* Tax Planning Review 3 R10: the plan's status and its record
+                                disagree; the plan (Open Tax Planning) says how to put it right. */}
+                            <StatusConflictFlag conflict={s.workspace?.statusConflict} />
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap text-text">{startedText(s)}</td>
+                        <td className="px-3 py-2 text-text">
+                          {e && live
+                            ? editLink(
+                                s.id,
+                                s.assignedTo?.name ?? 'Unassigned',
+                                `Edit who works ${s.service.name}`,
+                              )
+                            : (s.assignedTo?.name ?? '—')}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <OpenLink service={s} />
+                        </td>
+                        <td className="px-3 py-2">
+                          {e && !archived ? (
+                            <ServiceRowActions
+                              clientId={clientId}
+                              clientName={clientName}
+                              service={s}
+                              engagement={e}
+                              manager={manager}
+                              onNotice={onNotice}
+                              {...(opened?.id === s.id
+                                ? {
+                                    open: {
+                                      dialog: opened.dialog,
+                                      onClosed: () => setOpened(undefined),
+                                    },
+                                  }
+                                : {})}
+                            />
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+        {enrolling ? (
+          <EnrollDialog
+            clientId={clientId}
+            clientName={clientName}
+            manager={manager}
+            onClose={() => setEnrolling(false)}
+            onDone={(text) => {
+              setEnrolling(false);
+              onNotice(text, 'success');
+            }}
+          />
+        ) : null}
+      </Card>
+    </div>
   );
 }

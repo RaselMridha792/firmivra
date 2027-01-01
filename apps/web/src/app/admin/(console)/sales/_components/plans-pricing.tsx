@@ -4,6 +4,7 @@ import { Button, Modal } from '@firmivra/ui';
 import {
   ArrowRight,
   BuildingOffice,
+  PencilSimple,
   Check,
   Crown,
   FileText,
@@ -18,6 +19,42 @@ import { FrameState, moneyExact, SALES_KEY } from './sales-ui';
 
 /** Each plan's colour: icon tile, ticks and its main button (white text only where it reads). */
 const PLAN_STYLE: Record<PlanId, { icon: Icon; tile: string; tick: string; button: string }> = {
+  SOLOFIRM: {
+    icon: User,
+    tile: 'bg-info-soft text-[#2778D9]',
+    tick: 'text-[#2778D9]',
+    button: 'bg-[#2778D9] text-white hover:bg-[#2778D9]/90',
+  },
+  SOLOFIRM_PRO: {
+    icon: User,
+    tile: 'bg-success-soft text-[#00878C]',
+    tick: 'text-[#00878C]',
+    button: 'bg-[#00878C] text-white hover:bg-[#00878C]/90',
+  },
+  DUOFIRM: {
+    icon: Users,
+    tile: 'bg-purple-soft text-[#7059A6]',
+    tick: 'text-[#7059A6]',
+    button: 'bg-[#7059A6] text-white hover:bg-[#7059A6]/90',
+  },
+  TEAMFIRM: {
+    icon: Users,
+    tile: 'bg-warning-soft text-[#E06A3B]',
+    tick: 'text-[#E06A3B]',
+    button: 'bg-[#E06A3B] text-white hover:bg-[#E06A3B]/90',
+  },
+  GROWFIRM: {
+    icon: FileText,
+    tile: 'bg-success-soft text-[#2E8540]',
+    tick: 'text-[#2E8540]',
+    button: 'bg-[#2E8540] text-white hover:bg-[#2E8540]/90',
+  },
+  SCALEFIRM: {
+    icon: BuildingOffice,
+    tile: 'bg-danger-soft text-[#C44D7A]',
+    tick: 'text-[#C44D7A]',
+    button: 'bg-[#C44D7A] text-white hover:bg-[#C44D7A]/90',
+  },
   SOLO_CORE: {
     icon: User,
     tile: 'bg-info-soft text-action',
@@ -40,7 +77,6 @@ const PLAN_STYLE: Record<PlanId, { icon: Icon; tile: string; tick: string; butto
     icon: Users,
     tile: 'bg-warning-soft text-gold',
     tick: 'text-gold',
-    // Navy text: white on this amber would not meet the contrast minimum.
     button: 'bg-gold text-heading hover:bg-gold/90',
   },
   BUSINESS: {
@@ -170,22 +206,29 @@ export function PlansPricing({
   );
 }
 
-/** One plan in full: outcome, capacity, every feature and when to move up. */
+/** One plan in full: outcome, capacity, every feature and when to move up; Edit Plan opens here. */
 export function PlanDetailsModal({
   plan,
   onClose,
   onTrial,
   onContactSales,
+  onEdit,
 }: {
   plan: SalesPlan;
   onClose: () => void;
   onTrial: (plan: PlanId) => void;
   onContactSales: (plan: PlanId) => void;
+  onEdit: (plan: PlanId) => void;
 }) {
-  // The API stores no plan copy (outcome, best fit, when to move up): those lines stay out.
+  const annualTotalCents = Math.round(plan.priceCents * 12 * 0.85);
+  const monthlyEquivalentCents = Math.round(annualTotalCents / 12);
   const rows = (
     [
-      ['Price', `${plan.priceFrom ? 'From ' : ''}${moneyExact(plan.priceCents)} a month`],
+      ['Monthly Base', `${plan.priceFrom ? 'From ' : ''}${moneyExact(plan.priceCents)} / month`],
+      [
+        'Annual Total',
+        `${plan.priceFrom ? 'From ' : ''}${moneyExact(annualTotalCents)} / year (${moneyExact(monthlyEquivalentCents)}/mo equivalent)`,
+      ],
       ['Capacity', plan.capacity],
       ['Expansion', plan.expansion],
       ['Locations', plan.locations],
@@ -202,6 +245,10 @@ export function PlanDetailsModal({
         <>
           <Button variant="secondary" onClick={onClose}>
             Close
+          </Button>
+          <Button variant="outline" onClick={() => onEdit(plan.id)}>
+            <PencilSimple aria-hidden weight="fill" className="size-4" />
+            Edit Plan
           </Button>
           <Button onClick={() => (plan.trial ? onTrial(plan.id) : onContactSales(plan.id))}>
             {plan.trial ? 'Start 14-Day Trial' : 'Contact Sales'}
@@ -266,6 +313,9 @@ export function ComparePackagesModal({ onClose }: { onClose: () => void }) {
                     Base price
                   </th>
                   <th scope="col" className={head}>
+                    Annual total (15% off)
+                  </th>
+                  <th scope="col" className={head}>
                     Users
                   </th>
                   <th scope="col" className={head}>
@@ -286,6 +336,10 @@ export function ComparePackagesModal({ onClose }: { onClose: () => void }) {
                     <td className="px-2 py-2 whitespace-nowrap">
                       {plan.priceFrom ? 'From ' : ''}
                       {wholeDollars(plan.priceCents)}/mo
+                    </td>
+                    <td className="px-2 py-2 whitespace-nowrap text-muted">
+                      {plan.priceFrom ? 'From ' : ''}
+                      {wholeDollars(Math.round(plan.priceCents * 12 * 0.85))}/yr
                     </td>
                     <td className="px-2 py-2">{plan.capacity}</td>
                     <td className="px-2 py-2">{plan.expansion}</td>

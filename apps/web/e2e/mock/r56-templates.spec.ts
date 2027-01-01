@@ -118,7 +118,7 @@ test('Library: categories, filters, favorite, preview and bulk tag', async ({ pa
     'Jamie',
   );
   await page.getByLabel('Send a test to').fill('me@example.test');
-  await page.getByRole('button', { name: 'Test Send' }).click();
+  await page.getByRole('button', { name: 'Test Send', exact: true }).click();
   await expect(page.getByText('Test sent. The template was not changed.')).toBeVisible();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
 
@@ -130,7 +130,7 @@ test('Library: categories, filters, favorite, preview and bulk tag', async ({ pa
     .getByRole('toolbar', { name: 'Bulk actions' })
     .getByRole('button', { name: 'Add Tag' })
     .click();
-  await page.getByRole('dialog').getByLabel('Tag').fill('Priority');
+  await page.getByRole('dialog').getByLabel('Tag', { exact: true }).fill('Priority');
   await page.getByRole('dialog').getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText(/2 tagged/)).toBeVisible();
 });

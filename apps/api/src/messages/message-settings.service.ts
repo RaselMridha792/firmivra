@@ -1,4 +1,10 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   MESSAGE_SETTINGS_DEFAULTS,
@@ -40,6 +46,7 @@ const select = {
   clientEmailNotice: true,
   clientEmailIncludesBody: true,
   clientEmailIncludesDocuments: true,
+  clientEmailAttachesDocuments: true,
   updatedAt: true,
   defaultAssignee: { select: { userId: true, user: { select: { name: true } } } },
   updatedBy: { select: { userId: true, user: { select: { name: true } } } },
@@ -76,6 +83,7 @@ const FIELDS = [
   'bulkRequiresManager',
   'clientEmailIncludesBody',
   'clientEmailIncludesDocuments',
+  'clientEmailAttachesDocuments',
 ] as const;
 
 /**
@@ -127,6 +135,8 @@ export class MessageSettingsService {
       clientEmailIncludesBody: row?.clientEmailIncludesBody ?? d.clientEmailIncludesBody,
       clientEmailIncludesDocuments:
         row?.clientEmailIncludesDocuments ?? d.clientEmailIncludesDocuments,
+      clientEmailAttachesDocuments:
+        row?.clientEmailAttachesDocuments ?? d.clientEmailAttachesDocuments,
       clientEmailBodyAllowed: this.env.MESSAGE_EMAIL_BODY === 'on',
       timezone,
       updatedAt: row?.updatedAt.toISOString() ?? null,
@@ -158,7 +168,7 @@ export class MessageSettingsService {
       }
       const current = await tx.messageSettings.findUnique({
         where: { businessId },
-        select: { updatedAt: true },
+        select: { updatedAt: true, clientEmailIncludesDocuments: true },
       });
       if (version !== undefined && (current?.updatedAt.toISOString() ?? null) !== version) {
         throw new ConflictException({
@@ -166,6 +176,21 @@ export class MessageSettingsService {
           message: 'Someone saved these settings since you opened them. Reload to see them.',
         });
       }
+      // Review 3 F05: PDFs are attached only with their links. Turning the links off turns the
+      // attachments off; turning the attachments on needs the links on.
+      const links =
+        change.clientEmailIncludesDocuments ??
+        current?.clientEmailIncludesDocuments ??
+        MESSAGE_SETTINGS_DEFAULTS.clientEmailIncludesDocuments;
+      if (change.clientEmailAttachesDocuments === true && !links) {
+        throw new BadRequestException({
+          code: 'VALIDATION_FAILED',
+          message: 'Turn on the document links before attaching the PDFs',
+          path: 'clientEmailAttachesDocuments',
+        });
+      }
+      if (change.clientEmailIncludesDocuments === false)
+        change.clientEmailAttachesDocuments = false;
       const data = {
         ...change,
         // TR-4: the email is always on; a firm saved with it off is turned back on, so the

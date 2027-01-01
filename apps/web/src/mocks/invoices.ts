@@ -7,7 +7,14 @@ import {
   type FirmInvoicePayment,
   Invoice,
   type InvoiceHistoryItem,
+  type InvoiceTimelineEvent,
+  type InvoiceTimelineItem,
+  type InvoiceTimelineOutcome,
+  type InvoiceWorkQueueItem,
+  type InvoiceWorkQueueView,
   InvoiceId,
+  INVOICE_LIMITS,
+  PayInvoiceRequest,
   type InvoiceListItem,
   type InvoiceRefund,
   type InvoicesClient,
@@ -34,20 +41,26 @@ import {
   PaymentMethodsQuery,
   RecordOfflinePaymentRequest,
   RefundPaymentRequest,
+  SendInvoiceRequest,
   UpdateInvoiceRequest,
   VoidOfflinePaymentRequest,
   type PaymentTerm,
   type InvoiceRecurrence,
+  recurrenceLocked,
+  recurrenceProblem,
+  recurrenceWaiting,
   recurringPeriodOn,
   type InvoiceAttachment,
   invoiceTaxCents,
+  invoiceNumber,
   type RecurringInvoiceDetail,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import lvpLogoLight from './assets/lvp-logo-light.png';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { engagementFixtures } from './engagements';
-import { catalogServiceRef } from './services-pricing';
+import { catalogPackageRef, catalogServiceRef } from './services-pricing';
 import { documentFixtures } from './documents';
 import {
   mockLiveDepositAccount,
@@ -55,8 +68,10 @@ import {
   mockLiveTaxRate,
   mockLiveTemplate,
 } from './payment-preferences';
+import { mockBillingStops } from './service-billing-link';
 import { mockOffset } from './tasks';
 import { teamFixtures } from './team';
+import { settingsFixture } from './settings';
 
 /**
  * Mock data for `api.invoices` (firm) and `api.myInvoices(slug)` (portal), R7. Synthetic data
@@ -88,7 +103,24 @@ const offlineId = (n: number) => `0199b6e5-0000-7000-8000-${String(n).padStart(1
 const recurringId = (n: number) => `0199b6e6-0000-7000-8000-${String(n).padStart(12, '0')}`;
 
 /** A payment as the database keeps it; what is refunded and refundable is computed from it. */
-type Payment = Omit<FirmInvoicePayment, 'refundedCents' | 'refundableCents' | 'receiptSentAt'>;
+type Payment = Omit<
+  FirmInvoicePayment,
+  | 'refundedCents'
+  | 'refundableCents'
+  | 'receiptSentAt'
+  | 'tipCents'
+  | 'methodType'
+  | 'last4'
+  | 'disputed'
+> & {
+  /** Q23: the client disputed it with their bank (left out: no). */
+  disputed?: boolean;
+  /** Q22: the tip charged with it (none: 0). */
+  tipCents?: number;
+  /** Q23: how it was paid (left out: a card ending 4242 once it went through). */
+  methodType?: string | null;
+  last4?: string | null;
+};
 /** An invoice as the database keeps it: amounts and the client's view are computed from it. */
 interface Row {
   id: string;
@@ -104,8 +136,11 @@ interface Row {
     quantity: number;
     unitAmountCents: number;
     taxable?: boolean;
+    /** R03: the package or plan the line bills, with the name it had then. */
+    package?: { id: string; name: string } | null;
   }[];
   discountCents: number;
+  discountReason?: string | null;
   scheduledFor: string | null;
   dueOn: string | null;
   issuedAt: string | null;
@@ -179,6 +214,7 @@ function built() {
       engagementId: null,
       status: 'OPEN',
       discountCents: 0,
+      discountReason: null,
       scheduledFor: null,
       dueOn: null,
       issuedAt: null,
@@ -198,11 +234,17 @@ function built() {
       number: 'INV-2026-0101',
       engagementId: service(2),
       lines: lines(['Monthly bookkeeping, September', 1, 30_000]),
+      discountCents: 2_500,
+      discountReason: 'Fake early-payment courtesy',
       issuedAt: noonOn(day(-20)),
       dueOn: day(20),
+      // Set before I-D01 withdrew it: stored, and shown nowhere.
+      requirePaymentBeforeDue: true,
     }),
     row(2, {
       number: 'INV-2026-0102',
+      // Q22: offers a tip at Pay Now while Tipping is on.
+      allowTip: true,
       engagementId: service(1),
       lines: lines(
         ['Individual tax preparation (Form 1040)', 1, 40_000],
@@ -229,6 +271,9 @@ function built() {
           amountCents: 30_000,
           currency: 'usd',
           status: 'PENDING',
+          // Q23: a bank debit (ACH) the bank is still settling.
+          methodType: 'us_bank_account',
+          last4: '6789',
           paidAt: null,
           createdAt: noonOn(day(-1)),
           failureCode: null,
@@ -254,7 +299,8 @@ function built() {
       issuedAt: noonOn('2026-03-01'),
       dueOn: '2026-03-15',
       paidAt: noonOn('2026-03-10'),
-      payments: [paid(6, 25_000, '2026-03-10')],
+      // Q22: paid with a 15% tip at Pay Now.
+      payments: [{ ...paid(6, 25_000, '2026-03-10'), tipCents: 3_750 }],
     }),
     row(7, {
       number: 'INV-2026-0012',
@@ -286,7 +332,13 @@ function built() {
       dueOn: '2025-12-20',
       paidAt: noonOn('2025-12-15'),
       payments: [
-        paid(9, 27_500, '2025-12-15'),
+        // Q23 (IP-041): paid by bank (ACH), then disputed by the client with their bank.
+        {
+          ...paid(9, 27_500, '2025-12-15'),
+          methodType: 'us_bank_account',
+          last4: '6789',
+          disputed: true,
+        },
         {
           id: paymentId(8),
           amountCents: 27_500,
@@ -419,7 +471,7 @@ const plusMonths = (d: string, n: number) => {
 };
 let schedules: Map<string, RecurringInvoiceDetail> | null = null;
 /** IP-F18: the mock's recurring invoices (an active monthly one, a paused quarterly one), per page. */
-function mockSchedules(): Map<string, RecurringInvoiceDetail> {
+export function mockSchedules(): Map<string, RecurringInvoiceDetail> {
   if (schedules) return schedules;
   const [a, b] = clientFixtures();
   const first = `${today().slice(0, 8)}01`;
@@ -451,6 +503,10 @@ function mockSchedules(): Map<string, RecurringInvoiceDetail> {
     lines: [
       { description: 'Monthly bookkeeping', quantity: 1, unitAmountCents: 45_000, taxable: false },
     ],
+    pausedReason: null,
+    taxRateRemoved: false,
+    discountCents: 0,
+    discountReason: null,
     invoices: [0, 1, 2].map((k) => ({
       id: `0199c3b1-0000-7000-8000-${String(k + 1).padStart(12, '0')}`,
       number: `INV-2026-R${k + 1}`,
@@ -501,15 +557,26 @@ const refunded = (p: Payment) =>
 /** What a new refund may take: the amount less refunds that are not FAILED, while SUCCEEDED. */
 const refundable = (p: Payment) =>
   p.status === 'SUCCEEDED'
-    ? p.amountCents - sum(p.refunds.filter((x) => x.status !== 'FAILED').map((x) => x.amountCents))
+    ? // Q22: the tip is refundable with the payment.
+      p.amountCents +
+      (p.tipCents ?? 0) -
+      sum(p.refunds.filter((x) => x.status !== 'FAILED').map((x) => x.amountCents))
     : 0;
 /** The firm's view of a payment. */
-const firmPayment = (p: Payment): FirmInvoicePayment => ({
-  ...p,
-  refundedCents: refunded(p),
-  refundableCents: refundable(p),
-  receiptSentAt: receiptsSent().get(p.id) ?? null,
-});
+const firmPayment = (p: Payment): FirmInvoicePayment => {
+  // Q23: a payment that went through shows how it was paid (the mock's default: card 4242).
+  const done = p.status === 'SUCCEEDED' || p.status === 'REFUNDED';
+  return {
+    ...p,
+    tipCents: p.tipCents ?? 0,
+    methodType: p.methodType ?? (done ? 'card' : null),
+    last4: p.last4 ?? (done ? '4242' : null),
+    disputed: p.disputed ?? false,
+    refundedCents: refunded(p),
+    refundableCents: refundable(p),
+    receiptSentAt: receiptsSent().get(p.id) ?? null,
+  };
+};
 /** IP-F12: the last receipt sent for each payment (Stripe or offline), by payment id. */
 let receiptTimes: Map<string, string> | undefined;
 const receiptsSent = () => (receiptTimes ??= new Map());
@@ -542,6 +609,7 @@ function figures(r: Row) {
     lines,
     subtotalCents,
     discountCents: r.discountCents,
+    discountReason: r.discountReason ?? null,
     tax: r.tax
       ? { name: r.tax.name, rateBps: r.tax.rateBps, taxableSubtotalCents, cents: taxCents }
       : null,
@@ -560,6 +628,38 @@ const serviceOf = (r: Row) => {
   return r.requested && r.requested.id === r.engagementId ? { ...r.requested } : null;
 };
 const titleOf = (r: Row) => serviceOf(r)?.title ?? r.lines[0]?.description ?? '';
+
+/** R04, as the API: the invoice template's memo, footer and logo switch, on every copy. */
+function templateText(r: Row) {
+  const t = r.template ? mockLiveTemplate(r.template.id) : undefined;
+  return { memo: t?.memo ?? null, footer: t?.footer ?? null, showLogo: t?.showLogo !== false };
+}
+
+/**
+ * `firmSide`: the firm's screens read the logo from the invoice's issuer (R04), so it carries the
+ * firm's uploaded logo or else the mock firm's own, as the workspace's branding does.
+ */
+/** The mock firm's own logo, as an absolute address on whatever site shows it. */
+const mockFirmLogo = () =>
+  new URL(
+    lvpLogoLight.src,
+    typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
+  ).href;
+
+function invoiceIssuer(showLogo = true, firmSide = false) {
+  const settings = settingsFixture();
+  const logoUrl = settings.logoLightUrl ?? settings.logoUrl ?? (firmSide ? mockFirmLogo() : null);
+  return {
+    legalName: settings.business.legalName ?? settings.name,
+    addressLine1: settings.addressLine1,
+    addressLine2: settings.addressLine2,
+    city: settings.city,
+    state: settings.state,
+    postalCode: settings.postalCode,
+    country: settings.country,
+    logoUrl: showLogo ? logoUrl : null,
+  };
+}
 
 function toListItem(r: Row, day: string): InvoiceListItem {
   const c = clientFixtures().find((x) => x.id === r.clientId);
@@ -608,6 +708,9 @@ function toInvoice(r: Row, day: string): Invoice {
   return copy({
     ...toListItem(r, day),
     ...f,
+    issuer: invoiceIssuer(templateText(r).showLogo, true),
+    memo: templateText(r).memo,
+    footer: templateText(r).footer,
     payments: r.payments.map(firmPayment),
     offlinePayments: r.offline,
     cancelReason: r.cancelReason,
@@ -624,12 +727,31 @@ function toInvoice(r: Row, day: string): Invoice {
   });
 }
 
+/**
+ * Q22: Settings > Payments' Tipping. A portal spec turns it on for its tab with sessionStorage
+ * 'firmivra-mock:tipping' = 'on' (the portal runs without the firm's settings page).
+ */
+function mockTipping(): boolean {
+  try {
+    if (typeof window !== 'undefined' && sessionStorage.getItem('firmivra-mock:tipping') === 'on')
+      return true;
+  } catch {
+    // No storage: the settings' switch.
+  }
+  return mockLivePreferences().taxesAndFees.tippingEnabled;
+}
+
 /** The client's view; only for invoices the portal shows. */
 function toMine(r: Row, day: string, paymentsEnabled: boolean): MyInvoice {
   const status = myInvoiceStatus(r, day);
   if (!status) throw notFound();
   const f = figures(r);
   const paymentProcessing = processing(r);
+  // Invoices Review 3 R01: the firm's due rule, as the API.
+  const dueState = invoiceDueState(
+    { status: r.status, dueOn: r.dueOn, balanceDueCents: f.balanceDueCents },
+    day,
+  );
   return {
     id: r.id,
     number: r.number,
@@ -642,11 +764,14 @@ function toMine(r: Row, day: string, paymentsEnabled: boolean): MyInvoice {
     balanceDueCents: f.balanceDueCents,
     issuedOn: r.issuedAt ? dateOf(r.issuedAt) : (r.scheduledFor ?? day),
     dueOn: r.dueOn,
-    overdue: isInvoiceOverdue(r, day),
+    overdue: dueState === 'OVERDUE',
+    dueState,
     paidAt: r.paidAt,
     canceledAt: r.canceledAt,
     paymentProcessing,
     canPay: r.status === 'OPEN' && f.balanceDueCents > 0 && !paymentProcessing && paymentsEnabled,
+    // Q22: as the API, the invoice allows a tip and Settings > Payments' Tipping is on now.
+    tipOffered: !!r.allowTip && mockTipping(),
   };
 }
 
@@ -655,14 +780,21 @@ function toMyDetail(r: Row, day: string, paymentsEnabled: boolean): MyInvoiceDet
   return copy({
     ...toMine(r, day, paymentsEnabled),
     ...f,
+    // R03, as the API: the package reference is the firm's; the client's lines carry none.
+    lines: f.lines.map(({ package: _p, ...l }) => l),
+    issuer: invoiceIssuer(templateText(r).showLogo),
+    memo: templateText(r).memo,
+    footer: templateText(r).footer,
     // The client's: never the firm's internal note.
     paymentTerms: r.paymentTerms ?? null,
     notesToClient: r.notesToClient ?? null,
     // No failure codes or refund rows for the client: the page says a payment failed and offers
     // Pay again, and shows what was refunded.
     payments: r.payments.map((p) => {
-      const { failureCode: _f, refunds: _r, ...rest } = p;
-      return { ...rest, refundedCents: refunded(p) };
+      const { failureCode: _f, refunds: _r, methodType, last4: _l, disputed: _d, ...rest } = p;
+      const method =
+        methodType === 'card' ? 'CARD' : methodType === 'us_bank_account' ? 'ACH' : null;
+      return { ...rest, method, tipCents: p.tipCents ?? 0, refundedCents: refunded(p) };
     }),
     // Live ones only: method, amount and day (no reference, note or who recorded it).
     offlinePayments: live(r).map(({ id, method, amountCents, currency, receivedOn }) => ({
@@ -692,17 +824,51 @@ function store() {
     offlineKeys: new Map<string, string>(),
     /** `{paymentId}:{idempotencyKey}` of the refunds made through this mock (keys are per payment). */
     refunds: new Set<string>(),
-    /** The API numbers invoices; the mock goes on from the fixtures' numbers. */
+    /** R10: the invoices whose emailed links were turned off. */
+    endedLinks: new Set<string>(),
+    /**
+     * The API numbers invoices: Invoices Review 3 R16, `{prefix}{year}-{4 digits}` with the firm's
+     * saved prefix (Settings > Payments), after the last number of that prefix and year.
+     */
     add: (data: Omit<Row, 'id' | 'number'>): Row => {
       const n = next++;
-      const r = { ...data, id: invoiceId(n), number: `INV-${today().slice(0, 4)}-0${n}` };
+      const prefix = mockLivePreferences().invoiceDefaults.invoicePrefix;
+      const year = today().slice(0, 4);
+      const last = Math.max(
+        0,
+        ...rows.map((x) =>
+          x.number.startsWith(`${prefix}${year}-`)
+            ? Number(x.number.slice(prefix.length + 5)) || 0
+            : 0,
+        ),
+      );
+      const r = { ...data, id: invoiceId(n), number: invoiceNumber(prefix, year, last + 1) };
       rows.unshift(r);
       return r;
     },
     /** A draft's fields from a parsed create or update body. */
-    draft: (b: ReturnType<typeof UpdateInvoiceRequest.parse>) => ({
-      lines: b.lines.map((l) => ({ ...l, id: lineId(nextLine++) })),
+    draft: (
+      b: ReturnType<typeof UpdateInvoiceRequest.parse>,
+      currentReason?: string | null,
+      current: Row['lines'] = [],
+    ) => ({
+      // R03, as the API: a live package of the firm, or the one the invoice already carries.
+      lines: b.lines.map(({ packageId, ...l }) => {
+        const kept = current.find((c) => c.package?.id === packageId)?.package;
+        const found = packageId ? catalogPackageRef(packageId) : undefined;
+        if (packageId && !(found?.live || kept)) throw fail(404, 'NOT_FOUND', 'Not found');
+        return {
+          ...l,
+          id: lineId(nextLine++),
+          package: packageId
+            ? found?.live
+              ? { id: found.id, name: found.name }
+              : (kept ?? null)
+            : null,
+        };
+      }),
       discountCents: b.discountCents,
+      discountReason: b.discountCents === 0 ? null : (b.discountReason ?? currentReason ?? null),
       dueOn: b.dueOn,
       scheduledFor: b.scheduledFor ?? null,
       paymentTerms: b.paymentTerms ?? null,
@@ -710,6 +876,16 @@ function store() {
       internalNote: b.internalNote ?? null,
     }),
   };
+}
+
+let liveRows: Row[] | null = null;
+/**
+ * Invoices Review 3 R06 (mock mode): an invoice by id, as the appointments mock links it: its
+ * number and client, from the page's own invoices (ones made in this session included).
+ */
+export function mockInvoiceRef(id: string) {
+  const r = (liveRows ?? built().rows).find((x) => x.id === id);
+  return r ? { id: r.id, number: r.number, clientId: r.clientId } : undefined;
 }
 
 /**
@@ -721,6 +897,7 @@ export function createInvoicesMock(
   options: { role?: MockFirmRole; paymentsEnabled?: boolean } = {},
 ): InvoicesClient {
   const s = store();
+  liveRows = s.rows;
   const staffOnly = options.role === 'STAFF';
   const paymentsEnabled = options.paymentsEnabled ?? true;
   const forbidden = () => fail(403, 'FORBIDDEN', 'This action is not permitted');
@@ -738,6 +915,75 @@ export function createInvoicesMock(
     !staffOnly ||
     clientFixtures().some((c) => c.id === r.clientId && c.assignedTo?.userId === mockStaff.userId);
   const histories = new Map<string, InvoiceHistoryItem[]>();
+  // Invoices Review 3 R07: each invoice's sends (the invoice, reminders, receipts), newest first.
+  const timelines = new Map<string, InvoiceTimelineItem[]>();
+  /** The client's address, masked as the API masks it. */
+  const maskedEmail = (clientId: string) => {
+    const email = clientFixtures().find((c) => c.id === clientId)?.email ?? 'client@example.test';
+    return `${email[0]}\u2022\u2022\u2022${email.slice(email.lastIndexOf('@'))}`;
+  };
+  const timelineItem = (
+    r: Row,
+    event: InvoiceTimelineEvent,
+    at: string,
+    extra: { automatic?: boolean; outcome?: InvoiceTimelineOutcome } = {},
+  ): InvoiceTimelineItem => {
+    // As the API: an invoice with its email off reaches the client in the portal only.
+    const emailed = (r.emailClient ?? true) || event === 'RECEIPT';
+    return {
+      id: crypto.randomUUID(),
+      event,
+      actor: extra.automatic ? null : { userId: mockMe.userId, name: mockMe.name },
+      automatic: extra.automatic ?? false,
+      at,
+      channel: emailed ? 'EMAIL' : 'PORTAL',
+      destination: emailed ? maskedEmail(r.clientId) : 'Client portal notice',
+      outcome: emailed ? (extra.outcome ?? 'SENT') : 'NOT_EMAILED',
+    };
+  };
+  /** The invoice's timeline: what the fixtures imply (it was sent when issued) until it changes. */
+  const timelineOf = (r: Row): InvoiceTimelineItem[] => {
+    const known = timelines.get(r.id);
+    if (known) return known;
+    const items: InvoiceTimelineItem[] = [];
+    // Invoices Review 3 R10: INV-2026-0104's invoice email failed (a Failed Sends row).
+    if (r.issuedAt)
+      items.push(
+        timelineItem(r, 'INVOICE_SENT', r.issuedAt, {
+          ...(r.id === invoiceId(12) ? { outcome: 'FAILED' as const } : {}),
+        }),
+      );
+    // The overdue fixture (INV-2026-0098) has one of each outcome, oldest first.
+    if (r.id === invoiceId(3) && r.dueOn) {
+      const sys = { automatic: true };
+      items.push(
+        timelineItem(r, 'REMINDER', noonOn(addDays(r.dueOn, -3)), sys),
+        timelineItem(r, 'OVERDUE_NOTICE', noonOn(addDays(r.dueOn, 1)), {
+          ...sys,
+          outcome: 'FAILED',
+        }),
+        {
+          ...timelineItem(r, 'OVERDUE_NOTICE', noonOn(addDays(r.dueOn, 8)), sys),
+          channel: 'PORTAL',
+          destination: 'Client portal notice',
+          outcome: 'NOT_EMAILED',
+        },
+        timelineItem(r, 'OVERDUE_NOTICE', noonOn(addDays(r.dueOn, 15)), {
+          ...sys,
+          outcome: 'QUEUED',
+        }),
+      );
+    }
+    items.reverse();
+    timelines.set(r.id, items);
+    return items;
+  };
+  /** A send made here goes on top; the first for the invoice is the send, later ones resends. */
+  const addSend = (r: Row, at: string) => {
+    const items = timelineOf(r);
+    const again = items.some((i) => i.event === 'INVOICE_SENT' || i.event === 'INVOICE_RESENT');
+    items.unshift(timelineItem(r, again ? 'INVOICE_RESENT' : 'INVOICE_SENT', at));
+  };
   const find = (id: string) => {
     const r = s.rows.find((x) => x.id === id && visible(x));
     if (!r) throw notFound();
@@ -810,22 +1056,15 @@ export function createInvoicesMock(
     if (docs.some((d) => d && (d.direction === 'INTERNAL' || d.scanStatus !== 'CLEAN'))) {
       throw fail(409, 'ATTACHMENT_NOT_SHAREABLE', 'The file is internal or not checked yet');
     }
-    // IP-F04: the tip and payment-before-due options while Settings has them on.
+    // IP-F04: the tip while Settings has it on. As the API (I-D01): requirePaymentBeforeDue is
+    // accepted and ignored, so a stored one stays as it is.
     const fees = mockLivePreferences().taxesAndFees;
-    if (
-      (b.allowTip && !current?.allowTip && !fees.tippingEnabled) ||
-      (b.requirePaymentBeforeDue &&
-        !current?.requirePaymentBeforeDue &&
-        !fees.requirePaymentBeforeDue)
-    ) {
+    if (b.allowTip && !current?.allowTip && !fees.tippingEnabled) {
       throw fail(409, 'OPTION_NOT_ENABLED', 'Turn this option on in Settings > Payments first.');
     }
     return {
       ...(b.emailClient === undefined ? {} : { emailClient: b.emailClient }),
       ...(b.allowTip === undefined ? {} : { allowTip: b.allowTip }),
-      ...(b.requirePaymentBeforeDue === undefined
-        ? {}
-        : { requirePaymentBeforeDue: b.requirePaymentBeforeDue }),
       tax: rate ? { id: rate.id, name: rate.name, rateBps: rate.rateBps } : null,
       template: template ? { id: template.id, name: template.name } : null,
       assignedTo: member ? { userId: member.user.id, name: member.user.name } : null,
@@ -882,9 +1121,74 @@ export function createInvoicesMock(
     };
     return { ...rule, nextSendOn: nextAfter(startOn, rule, endOn) };
   };
+  /** R05, as the API: a recurring invoice of $0 is refused before anything is saved. */
+  const zeroRecurring = (b: {
+    recurring?: unknown;
+    lines: { quantity: number; unitAmountCents: number; taxable: boolean }[];
+    discountCents: number;
+    taxRateId?: string | null;
+  }) => {
+    if (!b.recurring) return;
+    const rateBps = b.taxRateId ? (mockLiveTaxRate(b.taxRateId)?.rateBps ?? 0) : 0;
+    const amounts = b.lines.map((l) => ({
+      taxable: l.taxable,
+      cents: lineAmountCents(l.quantity, l.unitAmountCents),
+    }));
+    const subtotal = sum(amounts.map((a) => a.cents));
+    const taxable = sum(amounts.filter((a) => a.taxable).map((a) => a.cents));
+    const totalCents =
+      subtotal - b.discountCents + invoiceTaxCents(taxable, subtotal, b.discountCents, rateBps);
+    if (totalCents <= 0) {
+      throw fail(409, 'RECURRING_ZERO_TOTAL', 'A recurring invoice needs a total above $0');
+    }
+  };
+  /** R05, as the API's list: the schedules of drafts not sent yet, waiting PAUSED. */
+  const waitingSchedules = (): RecurringInvoiceDetail[] =>
+    s.rows
+      .filter((r) => r.status === 'DRAFT' && r.recurring?.status === 'PAUSED')
+      .filter((r) => r.recurring!.occurrences === 0 && visible(r))
+      .map((r) => {
+        const rule = r.recurring!;
+        const c = clientFixtures().find((x) => x.id === r.clientId);
+        return {
+          id: rule.id,
+          name: titleOf(r).slice(0, 100),
+          client: { id: r.clientId, displayName: c?.displayName ?? '' },
+          frequency: rule.frequency,
+          interval:
+            rule.frequency === 'CUSTOM' && rule.intervalCount && rule.intervalUnit
+              ? { count: rule.intervalCount, unit: rule.intervalUnit }
+              : null,
+          nextSendOn: rule.nextSendOn,
+          status: 'PAUSED' as const,
+          amountCents: figures(r).totalCents,
+          autoSend: false,
+          autopay: false,
+          startOn: rule.startOn,
+          endOn: rule.endOn,
+          maxOccurrences: rule.maxOccurrences,
+          occurrences: 0,
+          delivery: r.emailClient === false ? ('PORTAL' as const) : ('EMAIL_AND_PORTAL' as const),
+          waiting: true,
+          timezone: 'America/New_York',
+          upcoming: [],
+          lines: r.lines.map((l) => ({
+            description: l.description,
+            quantity: l.quantity,
+            unitAmountCents: l.unitAmountCents,
+            taxable: l.taxable ?? false,
+          })),
+          pausedReason: null,
+          taxRateRemoved: false,
+          discountCents: r.discountCents,
+          discountReason: r.discountReason ?? null,
+          invoices: [],
+          history: [{ action: 'created', at: r.createdAt, by: r.createdBy?.name ?? null }],
+        };
+      });
   /** Sending starts it from the day the invoice opens. */
   const startSchedule = (r: InvoiceRecurrence | null, openOn: string) =>
-    r && r.status === 'PAUSED' && r.occurrences === 0
+    r && recurrenceWaiting(r)
       ? {
           ...r,
           status: 'ACTIVE' as const,
@@ -921,6 +1225,77 @@ export function createInvoicesMock(
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number.localeCompare(a.number));
       return copy({ ...page(found, q), paymentsEnabled, today: day });
     },
+    // Invoices Review 3 R10: the billing work queue, as the API builds it: drafts, scheduled
+    // invoices, overdue balances and invoices whose newest email failed (never archived,
+    // canceled or paid ones; Staff: their own clients).
+    workQueue: async () => {
+      await mockDelay();
+      const day = today();
+      const live = s.rows.filter((r) => visible(r) && !r.archivedAt);
+      const item = (r: Row) => toListItem(r, day);
+      const entry = (
+        view: InvoiceWorkQueueView,
+        r: Row,
+        failedSend: InvoiceWorkQueueItem['failedSend'] = null,
+      ): InvoiceWorkQueueItem => ({
+        view,
+        invoice: item(r),
+        nextAction: (
+          {
+            DRAFTS: 'SEND',
+            SCHEDULED: 'WAIT_FOR_SEND',
+            OVERDUE: 'REMIND_OR_RECORD',
+            FAILED_SENDS: 'RESEND',
+          } as const
+        )[view],
+        failedSend,
+      });
+      const drafts = live
+        .filter((r) => r.status === 'DRAFT')
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .map((r) => entry('DRAFTS', r));
+      const scheduled = live
+        .filter((r) => r.status === 'SCHEDULED')
+        .sort((a, b) => (a.scheduledFor ?? '9999').localeCompare(b.scheduledFor ?? '9999'))
+        .map((r) => entry('SCHEDULED', r));
+      const overdue = live
+        .filter((r) => r.status === 'OPEN')
+        .filter((r) => {
+          const i = item(r);
+          return i.dueState === 'OVERDUE' && i.balanceDueCents > 0;
+        })
+        .sort((a, b) => (a.dueOn ?? '').localeCompare(b.dueOn ?? ''))
+        .map((r) => entry('OVERDUE', r));
+      const failed = live
+        .filter((r) => r.status === 'OPEN')
+        .flatMap((r) => {
+          const last = timelineOf(r).find((i) => i.channel === 'EMAIL');
+          return last?.outcome === 'FAILED'
+            ? [
+                entry('FAILED_SENDS', r, {
+                  event:
+                    last.event === 'REMINDER'
+                      ? 'REMINDER'
+                      : last.event === 'OVERDUE_NOTICE'
+                        ? 'OVERDUE_NOTICE'
+                        : 'INVOICE',
+                  at: last.at,
+                  destination: last.destination,
+                }),
+              ]
+            : [];
+        });
+      return copy({
+        items: [...drafts, ...scheduled, ...overdue, ...failed],
+        counts: {
+          DRAFTS: drafts.length,
+          SCHEDULED: scheduled.length,
+          OVERDUE: overdue.length,
+          FAILED_SENDS: failed.length,
+        },
+        today: day,
+      });
+    },
     // IP-F20: the money collected by method, as the API sums it (mock Stripe payments are card).
     paymentMethods: async (query = {}) => {
       await mockDelay();
@@ -929,27 +1304,42 @@ export function createInvoicesMock(
       const from = q.from ?? `${now.slice(0, 4)}-01-01`;
       const to = q.to ?? now;
       const totals = new Map<PaymentMethodKey, { amountCents: number; count: number }>();
+      // R17, as the API: the same money by month, every method together.
+      const months = new Map<string, number>();
       // As the API (Dashboard Review 2): a payment on the day paid, a refund off on its own day.
-      const add = (method: PaymentMethodKey, cents: number, payments: number) => {
+      const add = (method: PaymentMethodKey, cents: number, payments: number, on: string) => {
         const t = totals.get(method) ?? { amountCents: 0, count: 0 };
         totals.set(method, { amountCents: t.amountCents + cents, count: t.count + payments });
+        months.set(on.slice(0, 7), (months.get(on.slice(0, 7)) ?? 0) + cents);
       };
-      const inRange = (on: string | null) => on !== null && on >= from && on <= to;
+      const inRange = (on: string | null): on is string => on !== null && on >= from && on <= to;
       for (const r of s.rows.filter(visible)) {
         for (const p of r.payments) {
           if (p.status !== 'SUCCEEDED') continue;
-          if (inRange(p.paidAt ? dateOf(p.paidAt) : null)) add('CARD', p.amountCents, 1);
-          for (const x of p.refunds)
-            if (x.status === 'SUCCEEDED' && inRange(x.refundedAt ? dateOf(x.refundedAt) : null))
-              add('CARD', -x.amountCents, 0);
+          const paidOn = p.paidAt ? dateOf(p.paidAt) : null;
+          if (inRange(paidOn)) add('CARD', p.amountCents, 1, paidOn);
+          for (const x of p.refunds) {
+            const refundedOn = x.refundedAt ? dateOf(x.refundedAt) : null;
+            if (x.status === 'SUCCEEDED' && inRange(refundedOn))
+              add('CARD', -x.amountCents, 0, refundedOn);
+          }
         }
         for (const o of live(r))
-          if (o.receivedOn >= from && o.receivedOn <= to) add(o.method, o.amountCents, 1);
+          if (inRange(o.receivedOn)) add(o.method, o.amountCents, 1, o.receivedOn);
       }
       const items = PaymentMethodKey.options
         .filter((m) => (totals.get(m)?.amountCents ?? 0) > 0)
         .map((method) => ({ method, ...totals.get(method)! }));
-      return copy({ from, to, items, totalCents: items.reduce((n, i) => n + i.amountCents, 0) });
+      return copy({
+        from,
+        to,
+        items,
+        totalCents: items.reduce((n, i) => n + i.amountCents, 0),
+        months: [...months]
+          .filter(([, amountCents]) => amountCents !== 0)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([month, amountCents]) => ({ month, amountCents })),
+      });
     },
     get: async (id) => {
       await mockDelay();
@@ -962,6 +1352,7 @@ export function createInvoicesMock(
       const client = reachable(b.clientId);
       engagementOf(client.id, b.engagementId);
       if (client.archivedAt) throw archived();
+      zeroRecurring(b);
       const link = linkOf(client.id, b);
       const at = now();
       const r = s.add({
@@ -970,6 +1361,14 @@ export function createInvoicesMock(
         requested: link.requested,
         status: 'DRAFT',
         ...s.draft(b),
+        // R16, as the API: left out, the note to the client is the firm's Default memo, unless the
+        // chosen template has its own.
+        notesToClient:
+          b.notesToClient !== undefined
+            ? b.notesToClient
+            : b.templateId && mockLiveTemplate(b.templateId)?.memo?.trim()
+              ? null
+              : mockLivePreferences().invoiceDefaults.defaultMemo?.trim() || null,
         ...extras(client.id, null, b),
         recurring: waitingSchedule(null, b.recurring, b.scheduledFor ?? null),
         issuedAt: null,
@@ -998,6 +1397,20 @@ export function createInvoicesMock(
         throw fail(409, 'INVOICE_CLOSED', 'This invoice is paid or canceled');
       if (r.archivedAt) throw fail(409, 'INVOICE_ARCHIVED', 'Restore this invoice first');
       if (isArchived(r)) throw archived();
+      // R05, as the API: the same rule for a started schedule and a one-time invoice past its draft.
+      const held = { status: r.status, recurring: r.recurring ?? null };
+      const locked = recurrenceLocked(held);
+      const problem = recurrenceProblem(held, b.recurring);
+      if (problem) {
+        throw new ApiRequestError(
+          400,
+          'VALIDATION_FAILED',
+          'The request is not valid',
+          undefined,
+          undefined,
+          [{ path: 'recurring', message: problem }],
+        );
+      }
       const sent = r.status === 'OPEN';
       if (r.status !== 'DRAFT' && !b.reason) {
         throw new ApiRequestError(
@@ -1024,13 +1437,16 @@ export function createInvoicesMock(
         )
           throw fail(409, 'HAS_PAYMENTS', 'This invoice has a payment on it');
       }
+      if (!locked) zeroRecurring(b);
       const link = linkOf(r.clientId, b);
       const before = figures(r).totalCents;
       const was = { ...r };
+      // R07: the earlier sends keep the channel they went by, whatever this edit sets.
+      timelineOf(r);
       const change: Partial<Row> = {
-        ...s.draft(b),
+        ...s.draft(b, r.discountReason, r.lines),
         ...extras(r.clientId, r, b),
-        ...(sent
+        ...(locked
           ? {}
           : {
               recurring: waitingSchedule(r.recurring ?? null, b.recurring, b.scheduledFor ?? null),
@@ -1041,7 +1457,7 @@ export function createInvoicesMock(
       };
       Object.assign(r, change);
       const after = figures(r).totalCents;
-      if (sent && after <= 0) {
+      if (r.status !== 'DRAFT' && after <= 0) {
         Object.assign(r, was);
         throw new ApiRequestError(
           400,
@@ -1049,7 +1465,12 @@ export function createInvoicesMock(
           'The request is not valid',
           undefined,
           undefined,
-          [{ path: 'lines', message: 'A sent invoice must leave something to pay' }],
+          [
+            {
+              path: 'lines',
+              message: `A ${sent ? 'sent' : 'scheduled'} invoice must leave something to pay`,
+            },
+          ],
         );
       }
       if (r.status !== 'DRAFT') {
@@ -1059,14 +1480,32 @@ export function createInvoicesMock(
         const item = {
           id: crypto.randomUUID(),
           type: 'ACTIVITY_LOGGED' as const,
-          body: `Invoice edited${total}: ${b.reason ?? ''}`,
+          // Invoices Review 3 R02: a sent invoice's history says whether the client was told.
+          body: `Invoice edited${total}: ${b.reason ?? ''}${
+            sent
+              ? b.sendUpdate === false
+                ? ' (saved only, client not notified)'
+                : ' (saved and sent to the client)'
+              : ''
+          }`,
           actor: { userId: mockMe.userId, name: mockMe.name },
           createdAt: now(),
         };
         histories.set(key, [item, ...(histories.get(key) ?? [])]);
       }
       link.keep();
+      // R07: Save & Notify sends the updated invoice again (the API's default for a sent one).
+      if (sent && b.sendUpdate !== false) addSend(r, now());
       return toInvoice(r, today());
+    },
+    // R10: as the API, how many emailed links were turned off (one per invoice here, then none).
+    revokePayLinks: async (id) => {
+      await mockDelay();
+      manager();
+      const r = find(parseInput(InvoiceId, id));
+      const revoked = s.endedLinks.has(r.id) ? 0 : 1;
+      s.endedLinks.add(r.id);
+      return { revoked };
     },
     resend: async (id) => {
       await mockDelay();
@@ -1081,12 +1520,37 @@ export function createInvoicesMock(
         );
       }
       if (isArchived(r)) throw archived();
+      addSend(r, now());
       return view;
     },
-    send: async (id) => {
+    send: async (id, body = {}) => {
       await mockDelay();
       manager();
       const r = find(parseInput(InvoiceId, id));
+      // R08: Send to Client (email too) or Publish to Portal (no email), kept on the invoice.
+      const channel = parseInput(SendInvoiceRequest, body).emailClient;
+      const chosen = channel === undefined ? {} : { emailClient: channel };
+      // Q24 (I-N03, Send Now): a scheduled invoice opens now; its schedule keeps its days.
+      if (r.status === 'SCHEDULED') {
+        if (isArchived(r)) throw archived();
+        if (figures(r).totalCents <= 0) {
+          throw fail(409, 'ZERO_TOTAL', 'There is nothing to pay on this invoice');
+        }
+        const day = today();
+        if (r.dueOn !== null && r.dueOn < day) {
+          throw fail(409, 'DUE_DATE_PASSED', 'The due date has passed; change it first');
+        }
+        const at = now();
+        Object.assign(r, {
+          status: 'OPEN',
+          issuedAt: at,
+          scheduledFor: null,
+          updatedAt: at,
+          ...chosen,
+        });
+        timelines.set(r.id, [timelineItem(r, 'INVOICE_SENT', at)]);
+        return toInvoice(r, day);
+      }
       if (r.status !== 'DRAFT') throw notDraft();
       if (r.archivedAt) throw fail(409, 'INVOICE_ARCHIVED', 'Restore this invoice first');
       if (isArchived(r)) throw archived();
@@ -1099,12 +1563,37 @@ export function createInvoicesMock(
         throw fail(409, 'DUE_DATE_PASSED', 'The due date has passed; change it first');
       }
       const at = now();
+      // R05: once started it is a schedule of its own, in Recurring Invoices.
+      const waited = waitingSchedules().find((w) => w.id === r.recurring?.id);
       const recurring = startSchedule(r.recurring ?? null, later ? r.scheduledFor! : day);
+      if (waited && recurring) {
+        const { status, startOn, nextSendOn, occurrences } = recurring;
+        mockSchedules().set(waited.id, {
+          ...waited,
+          status,
+          startOn,
+          nextSendOn,
+          occurrences,
+          waiting: false,
+          upcoming: nextSendOn ? [nextSendOn] : [],
+          invoices: [
+            {
+              id: r.id,
+              number: r.number,
+              periodOn: startOn,
+              status: later ? 'SCHEDULED' : 'OPEN',
+              totalCents: figures(r).totalCents,
+            },
+          ],
+          history: [{ action: 'started', at, by: mockMe.name }, ...waited.history],
+        });
+      }
       // A scheduled one opens on its day (the API's daily job); otherwise it opens now.
       const change: Partial<Row> = later
-        ? { status: 'SCHEDULED', recurring, updatedAt: at }
-        : { status: 'OPEN', issuedAt: at, scheduledFor: null, recurring, updatedAt: at };
+        ? { status: 'SCHEDULED', recurring, updatedAt: at, ...chosen }
+        : { status: 'OPEN', issuedAt: at, scheduledFor: null, recurring, updatedAt: at, ...chosen };
       Object.assign(r, change);
+      if (!later) timelines.set(r.id, [timelineItem(r, 'INVOICE_SENT', at)]);
       return toInvoice(r, day);
     },
     // IP-F17: every payment in the range, as the API lists them (mock Stripe payments are card).
@@ -1193,7 +1682,7 @@ export function createInvoicesMock(
     recurring: async () => {
       await mockDelay();
       return copy({
-        items: [...mockSchedules().values()].map((d) => ({
+        items: [...mockSchedules().values(), ...waitingSchedules()].map((d) => ({
           id: d.id,
           name: d.name,
           client: d.client,
@@ -1204,21 +1693,47 @@ export function createInvoicesMock(
           amountCents: d.amountCents,
           autoSend: d.autoSend,
           autopay: d.autopay,
+          waiting: d.waiting,
         })),
       });
     },
     recurringOne: async (id) => {
       await mockDelay();
-      const d = mockSchedules().get(id);
+      const d = mockSchedules().get(id) ?? waitingSchedules().find((w) => w.id === id);
       if (!d) throw fail(404, 'NOT_FOUND', 'Not found');
-      return copy(d);
+      // F13: the billed service's Stop Future Billing (mocks/service-billing-link.ts).
+      const stop = mockBillingStops().get(id) ?? null;
+      return copy({
+        ...d,
+        billingStop: stop,
+        // A spec removes the schedule's tax rate with 'firmivra-mock:recurring-tax-removed' = 'on'.
+        taxRateRemoved: sessionStorage.getItem('firmivra-mock:recurring-tax-removed') === 'on',
+        upcoming: stop ? d.upcoming.filter((on) => on < stop.stopsOn) : d.upcoming,
+      });
     },
     recurringAction: async (id, action) => {
       await mockDelay();
       manager();
+      const state = (m: string) => fail(409, 'RECURRING_STATE', m);
+      // R05, as the API: one waiting for its draft can only be ended; the draft stays, one-time.
+      const waitingOne = waitingSchedules().find((w) => w.id === id);
+      if (waitingOne) {
+        if (action !== 'end') throw state('This recurring invoice has not started');
+        const draft = s.rows.find((r) => r.recurring?.id === id);
+        if (draft) draft.recurring = null;
+        const ended: RecurringInvoiceDetail = {
+          ...waitingOne,
+          status: 'ENDED',
+          waiting: false,
+          nextSendOn: null,
+          upcoming: [],
+          history: [{ action: 'ended', at: now(), by: mockMe.name }, ...waitingOne.history],
+        };
+        mockSchedules().set(id, ended);
+        return copy(ended);
+      }
       const d = mockSchedules().get(id);
       if (!d) throw fail(404, 'NOT_FOUND', 'Not found');
-      const state = (m: string) => fail(409, 'RECURRING_STATE', m);
       if (action === 'send-now') {
         if (d.status !== 'ACTIVE' || !d.nextSendOn) {
           throw state('Only an active recurring invoice can send its next invoice now');
@@ -1245,6 +1760,7 @@ export function createInvoicesMock(
         Object.assign(d, { status: 'PAUSED', upcoming: [] });
       } else if (action === 'resume') {
         if (d.status !== 'PAUSED') throw state('Only a paused recurring invoice can resume');
+        d.pausedReason = null;
         const next =
           d.nextSendOn && d.nextSendOn >= today() ? d.nextSendOn : plusMonths(today(), 1);
         Object.assign(d, {
@@ -1281,6 +1797,18 @@ export function createInvoicesMock(
       await mockDelay();
       find(parseInput(InvoiceId, id));
       return copy({ items: histories.get(id) ?? [] });
+    },
+    timeline: async (id) => {
+      await mockDelay();
+      const r = find(parseInput(InvoiceId, id));
+      const items = timelineOf(r);
+      return copy({
+        items,
+        lastSend:
+          items.find((i) => i.event === 'INVOICE_SENT' || i.event === 'INVOICE_RESENT') ?? null,
+        recipients: [maskedEmail(r.clientId)],
+        emailClient: r.emailClient ?? true,
+      });
     },
     addHistory: async (id, body) => {
       await mockDelay();
@@ -1420,6 +1948,13 @@ export function createInvoicesMock(
       if (b.amountCents > refundable(p)) {
         throw fail(409, 'REFUND_TOO_LARGE', 'The refund is more than what is left of the payment');
       }
+      // Q23 (IP-041): a bank payment is refunded in full only, once.
+      if (
+        p.methodType === 'us_bank_account' &&
+        (p.refunds.some((x) => x.status !== 'FAILED') || b.amountCents !== refundable(p))
+      ) {
+        throw fail(409, 'BANK_REFUND_FULL_ONLY', 'A bank payment can only be refunded in full');
+      }
       s.refunds.add(retryKey);
       // PENDING until Stripe's webhook confirms it; the mock has no webhook, so it stays so.
       p.refunds.unshift({
@@ -1530,6 +2065,7 @@ export function createInvoicesMock(
         }
         receiptsSent().set(p.id, at);
       }
+      timelineOf(r).unshift(timelineItem(r, 'RECEIPT', at));
       return toInvoice(r, today());
     },
   };
@@ -1596,16 +2132,75 @@ export function createMyInvoicesMock(
             m.title.toLowerCase().includes(search),
         )
         .sort(portalOrder);
-      return copy({ ...page(found, q), paymentsEnabled });
+      // R10: 'firmivra-mock:portal-invoices' = 'many' adds 120 older paid invoices to the list.
+      try {
+        const paidOne = found.find((m) => m.status === 'PAID');
+        if (paidOne && sessionStorage.getItem('firmivra-mock:portal-invoices') === 'many') {
+          for (let n = 1; n <= 120; n++) {
+            found.push({
+              ...paidOne,
+              id: invoiceId(9_000 + n),
+              number: `INV-2020-${String(n).padStart(4, '0')}`,
+            });
+          }
+        }
+      } catch {
+        // No storage: only the usual invoices.
+      }
+      // Q23: a spec turns the firm's bank payments on with sessionStorage 'firmivra-mock:ach'.
+      let bankPayments = false;
+      try {
+        bankPayments = paymentsEnabled && sessionStorage.getItem('firmivra-mock:ach') === 'active';
+      } catch {
+        // No storage: cards only.
+      }
+      return copy({ ...page(found, q), paymentsEnabled, bankPayments });
     },
     get: async (id) => {
       await mockDelay();
       const day = today();
-      return toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      const detail = toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      // R03 entity rollout: let portal specs model an older server response with no issuer field.
+      try {
+        if (sessionStorage.getItem('firmivra-mock:legacy-invoice-issuer') === 'active') {
+          return { ...detail, issuer: null };
+        }
+      } catch {
+        // No storage: return the current response.
+      }
+      return detail;
     },
-    pay: async (id) => {
+    // R10: as the API, a link to the invoice's PDF; one not shown to this client is 404.
+    pdf: async (id) => {
+      await mockDelay();
+      const r = findMine(parseInput(InvoiceId, id), today());
+      return {
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock invoice ${r.number}`)}`,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+    },
+    // Invoices Review 3 R09: as the API, one payment's receipt PDF: a card payment that went
+    // through or one the firm recorded, on one of this client's invoices; any other is 404.
+    receiptPdf: async (id, paymentId) => {
       await mockDelay();
       const day = today();
+      const d = toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      const wanted = paymentId.toLowerCase();
+      const has =
+        d.payments.some(
+          (p) => p.id === wanted && (p.status === 'SUCCEEDED' || p.status === 'REFUNDED'),
+        ) || d.offlinePayments.some((p) => p.id === wanted);
+      if (!has) throw notFound();
+      const short = wanted.replace(/-/g, '').slice(-8).toUpperCase();
+      return {
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock receipt ${short} for ${d.number}`)}`,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+    },
+    pay: async (id, body = {}) => {
+      await mockDelay();
+      const day = today();
+      const { tipCents = 0 } = parseInput(PayInvoiceRequest, body);
       const r = findMine(parseInput(InvoiceId, id), day);
       const m = toMine(r, day, paymentsEnabled);
       if (r.status !== 'OPEN' || m.balanceDueCents === 0) {
@@ -1616,6 +2211,22 @@ export function createMyInvoicesMock(
       }
       if (!paymentsEnabled) {
         throw fail(409, 'PAYMENTS_NOT_SET_UP', 'Online payment is not available yet');
+      }
+      // Q22, as the API: a tip only where one is offered, at most the balance.
+      if (tipCents > 0 && !m.tipOffered) {
+        throw fail(409, 'TIP_NOT_OFFERED', 'A tip cannot be added to this invoice');
+      }
+      if (tipCents > m.balanceDueCents || m.balanceDueCents + tipCents > INVOICE_LIMITS.maxCents) {
+        throw fail(400, 'VALIDATION_FAILED', 'The tip can be at most the balance due');
+      }
+      // A spec reads what Pay Now sent (there is no Stripe to look at).
+      try {
+        sessionStorage.setItem(
+          'firmivra-mock:last-checkout',
+          JSON.stringify({ invoice: r.number, tipCents }),
+        );
+      } catch {
+        // No storage: nothing to read back.
       }
       // No Stripe behind it: the link opens nothing, and nothing is charged or marked paid. The
       // API's Checkout Sessions last 60 minutes.

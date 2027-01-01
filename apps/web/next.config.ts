@@ -18,6 +18,10 @@ const nextConfig: NextConfig = {
     // Off for `next dev` only: the on-disk dev cache kept stale routes after pages were added or
     // moved ("Page not found" for pages that exist, Oct 6-7). Builds keep their cache.
     turbopackFileSystemCacheForDev: false,
+    // The mock e2e run on CI (NEXT_MOCK_BUILD=1): a development build that `next start` serves, so
+    // mock mode stays on (NODE_ENV 'production' turns it off) and no route compiles on its first
+    // visit. Next refuses the option unless NODE_ENV is 'development' (scripts/next.mjs sets it).
+    ...(process.env['NEXT_MOCK_BUILD'] === '1' ? { allowDevelopmentBuild: true as const } : {}),
   },
 };
 

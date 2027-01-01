@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { ESIGN_COPY_LINK_DAYS } from '@firmivra/types';
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { ESIGN_COPY_LINK_DAYS, ESIGN_ERRORS, type OkResponse } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
 import type { Env } from '../../config/env.js';
+import { Notifier } from '../../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../../notify/notify.types.js';
 import { readBudget } from '../../storage/read-budget.js';
 import { safeTimeZone } from '../engine/certificate.js';
@@ -57,14 +66,28 @@ export class EsignCompletionService {
       EsignRepository,
       'findRequest' | 'parts' | 'events' | 'emailOutcome'
     >,
-    @Inject(ESIGN_DIRECTORY) private readonly directory: Pick<EsignDirectory, 'firm'>,
+    @Inject(ESIGN_DIRECTORY) private readonly directory: Pick<EsignDirectory, 'firm' | 'member'>,
     @Inject(engine.PDF_ENGINE) private readonly pdf: Pick<PdfEngine, 'finalize' | 'certificate'>,
     @Inject(engine.ESIGN_STORE) private readonly store: Pick<EsignStore, 'keyFor' | 'read' | 'put'>,
     @Inject(engine.LINK_TOKENS) private readonly tokens: Pick<LinkTokens, 'issue'>,
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(ENV) private readonly env: Pick<Env, 'PORTAL_BASE_URL'>,
+    // FS-R31 / FS-N10: the firm's in-app alert when the last required signature is in. Given
+    // directly in unit tests; in the app it is looked up in the app's graph (notifierOf), so this
+    // module still stands alone without importing NotificationsModule's config.
+    @Optional() @Inject(Notifier) private readonly notifier?: Pick<Notifier, 'notify'>,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  private notifierOf(): Pick<Notifier, 'notify'> | undefined {
+    if (this.notifier) return this.notifier;
+    try {
+      return this.moduleRef?.get(Notifier, { strict: false });
+    } catch {
+      return undefined;
+    }
+  }
 
   /** Completes the request if it is due; never throws. */
   async complete(businessId: string, requestId: string): Promise<CompletionOutcome> {
@@ -151,10 +174,114 @@ export class EsignCompletionService {
     const ids = { clientId: q.clientId, engagementId: q.engagementId, ...result };
     const entity = { type: 'esign_request', id };
     await this.audit.log('esign.request_completed', entity, ids, { businessId });
+    await this.bell(businessId, id);
     for (const [i, n] of notices.entries()) {
       if (result.emailIds[i]) await this.email(businessId, result.emailIds[i], q, n);
     }
     return 'COMPLETED';
+  }
+
+  /**
+   * FS-R31 / FS-N10 (Firm Sign Review 3): one in-app alert to the firm's staff once the last
+   * required signature is in, never at Partially Signed (this runs only after the first
+   * `complete` write lands). The fixed event key keeps a retried run from writing a second bell
+   * item; the item shows the request's title and client and opens the request. Best effort: a
+   * failure is logged by id and error name and never undoes the completion.
+   */
+  private async bell(businessId: string, id: string) {
+    const notifier = this.notifierOf();
+    if (!notifier) return;
+    try {
+      const out = await notifier.notify({
+        businessId,
+        event: 'esign.completed',
+        recordId: id,
+        actorUserId: null,
+        eventKey: `esign.completed:${id}`,
+      });
+      if (out.failed) this.logger.warn(`esign.completed alert for ${id} not written`);
+    } catch (error) {
+      this.logger.warn(`esign.completed alert for ${id} failed (${errorName(error)})`);
+    }
+  }
+
+  /**
+   * Firm Sign Review 3 (FS-D04): POST .../resend-copy. A COMPLETED request only: a fresh
+   * 30-day copy link (only its hash is stored), one COPY_SENT event and one queued email per
+   * selected recipient. The link and email are written together under the request's lock, so a
+   * failed send can be retried without a stale link or a missing audit event. The controller
+   * checks the caller may change the request first; here a request not in this firm, or a
+   * recipient not on it, is 404 before its state is said (409), so nothing leaks across firms.
+   */
+  async resendCopy(
+    businessId: string,
+    actor: { userId: string },
+    id: string,
+    recipientId?: string,
+  ): Promise<OkResponse> {
+    const [q, parts] = await Promise.all([
+      this.requests.findRequest(businessId, id),
+      this.requests.parts(businessId, id),
+    ]);
+    if (!q || (recipientId && !parts.recipients.some((r) => r.id === recipientId))) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
+    }
+    if (q.status !== 'COMPLETED') {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: ESIGN_ERRORS.INVALID_STATE,
+      });
+    }
+    const [firm, member] = await Promise.all([
+      this.directory.firm(businessId),
+      this.directory.member(businessId, actor.userId),
+    ]);
+    const targets = this.notices(firm.slug, parts.recipients).filter((n) =>
+      recipientId ? n.r.id === recipientId : true,
+    );
+    if (targets.length === 0) {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: ESIGN_ERRORS.INVALID_STATE,
+      });
+    }
+    const at = new Date();
+    const expiresAt = new Date(at.getTime() + ESIGN_COPY_LINK_DAYS * DAY_MS);
+    const event: EsignEventRecord = {
+      id: randomUUID(),
+      type: 'COPY_SENT',
+      createdAt: at,
+      actorKind: 'STAFF',
+      actorName: member?.name ?? '',
+      recipient: null,
+      reason: null,
+      authMethod: null,
+    };
+    const written = await this.repo.resendCopy(businessId, id, {
+      at,
+      copyLinks: targets.flatMap((n) =>
+        n.hash ? [{ recipientId: n.r.id, tokenHash: n.hash, expiresAt }] : [],
+      ),
+      emails: targets.map((n) => ({ recipientId: n.r.id, template: 'esign.completed' as const })),
+      event,
+    });
+    if (!written) {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: ESIGN_ERRORS.INVALID_STATE,
+      });
+    }
+    await this.audit.log(
+      'esign.copy_resent',
+      { type: 'esign_request', id },
+      { recipientIds: targets.map((n) => n.r.id), emailIds: written.emailIds },
+      { businessId },
+    );
+    for (const [i, n] of targets.entries()) {
+      const emailId = written.emailIds[i];
+      if (emailId) await this.email(businessId, emailId, q, n);
+    }
+    return { ok: true };
   }
 
   /**

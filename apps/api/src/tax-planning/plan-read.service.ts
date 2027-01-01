@@ -21,14 +21,17 @@ import {
   entityLabel,
   estimateView,
   figuresOf,
+  frozenReason,
   iso,
   isStale,
+  OPEN_FOR_WORK,
   type Perms,
   permsOf,
   planTotals,
 } from './tax-planning.common.js';
 import { estimateStrategy } from './tax-tables.js';
-import { workflowOf } from './workflow.js';
+import { loadStatusConflicts } from './status-conflicts.js';
+import { type StatusConflict, workflowOf } from './workflow.js';
 
 /** What a caller is, for every Tax Planning request. */
 export interface TaxCtx {
@@ -120,7 +123,15 @@ export class TaxPlanReadService {
     return plan;
   }
 
-  row(plan: PlanShape): TaxPlanRow {
+  /**
+   * Review 3 R10: each plan's status set against its record (its finalized and sent versions, the
+   * client's approval, the staff sign-off and its history), for the list and the plan alike.
+   */
+  statusConflicts(ctx: TaxCtx, plans: PlanShape[]): Promise<Map<string, StatusConflict>> {
+    return loadStatusConflicts(ctx.tx, ctx.businessId, plans);
+  }
+
+  row(plan: PlanShape, conflict: StatusConflict | null = null): TaxPlanRow {
     return {
       id: plan.id,
       client: clientRef(plan.client),
@@ -137,6 +148,7 @@ export class TaxPlanReadService {
       ).cents,
       strategyCount: plan.strategies.length,
       version: plan.taxPlanVersions[0]?.version ?? 0,
+      statusConflict: conflict?.message ?? null,
       archived: plan.archivedAt !== null,
       updatedAt: plan.updatedAt.toISOString(),
     };
@@ -157,7 +169,7 @@ export class TaxPlanReadService {
       tx.taxPlanDocument.findMany({
         where: { businessId, planId: plan.id },
         orderBy: { createdAt: 'asc' },
-        include: { document: { select: { fileName: true } } },
+        include: { document: { select: { fileName: true, direction: true } } },
       }),
       // C15 (Review 2): the plan's implementation tasks, due first.
       tx.task.findMany({
@@ -224,7 +236,7 @@ export class TaxPlanReadService {
     const inputs: PlanInput[] | null = ctx.perms.viewInputs
       ? rows.map((r) => ({
           key: r.key,
-          label: inputDef(r.key)?.label ?? r.key,
+          label: inputDef(r.key, r.textValue)?.label ?? r.key,
           kind: r.kind,
           taxYear: r.taxYear,
           amountCents: r.amountCents,
@@ -234,12 +246,14 @@ export class TaxPlanReadService {
           note: r.note,
         }))
       : null;
+    const conflict = (await this.statusConflicts(ctx, [plan])).get(plan.id) ?? null;
     return {
-      ...this.row(plan),
+      ...this.row(plan, conflict),
       filingStatus: plan.filingStatus,
       entityType: plan.entityType,
       goals: plan.goals,
       otherGoal: plan.otherGoal,
+      customGoals: plan.customGoals,
       notes: plan.notes,
       clientNotes: plan.clientNotes,
       inputs,
@@ -249,6 +263,9 @@ export class TaxPlanReadService {
         fileName: d.document.fileName,
         category: d.category,
         planStrategyId: d.planStrategyId,
+        sharedWithClient: d.sharedWithClient,
+        // R04: a firm-only document is never shown to a client.
+        shareable: d.document.direction !== 'INTERNAL',
         addedBy: memberRef(names, d.addedByUserId),
         addedAt: d.createdAt.toISOString(),
       })),
@@ -276,12 +293,35 @@ export class TaxPlanReadService {
         dueOn: day(t.dueOn),
         assignedTo: assignee(t.assignedMember),
       })),
-      workflow: await this.workflow(ctx, plan, rows, discussions.length, names),
+      workflow: await this.workflow(ctx, plan, rows, discussions.length, names, conflict),
       canOverride: ctx.perms.override,
       canSend: ctx.perms.send,
       createdAt: plan.createdAt.toISOString(),
       etag: plan.updatedAt.toISOString(),
     };
+  }
+
+  /**
+   * R10: the plan's content was frozen from this version on. What moves updated_at then (the
+   * client's approval or request, a new assignee) is not a change to it. A plan opened for work
+   * since then may have changed, whatever its status is now.
+   */
+  private async frozenSince(
+    ctx: TaxCtx,
+    plan: PlanShape,
+    finalized: { createdAt: Date },
+  ): Promise<boolean> {
+    if (frozenReason(plan.status) === null) return false;
+    const opened = await ctx.tx.taxPlanEvent.findFirst({
+      where: {
+        businessId: ctx.businessId,
+        planId: plan.id,
+        createdAt: { gt: finalized.createdAt },
+        OR: [{ kind: { in: ['REVISE', 'REOPEN'] } }, { toStatus: { in: [...OPEN_FOR_WORK] } }],
+      },
+      select: { id: true },
+    });
+    return opened === null;
   }
 
   /**
@@ -292,16 +332,17 @@ export class TaxPlanReadService {
   private async workflow(
     ctx: TaxCtx,
     plan: PlanShape,
-    inputs: { key: string; taxYear: number; asOf: Date | null }[],
+    inputs: { key: string; taxYear: number; asOf: Date | null; textValue?: string | null }[],
     discussions: number,
     names: Map<string, string>,
+    conflict: StatusConflict | null,
   ): Promise<PlanWorkflow> {
     const { tx, businessId } = ctx;
-    const [finalized, sent, approvals, requests] = await Promise.all([
+    const [finalized, sent, approvals, requests, staffApprovals] = await Promise.all([
       tx.taxPlanVersion.findFirst({
         where: { businessId, planId: plan.id, event: 'FINALIZED' },
         orderBy: { version: 'desc' },
-        select: { createdAt: true },
+        select: { createdAt: true, version: true },
       }),
       tx.taxPlanVersion.findFirst({
         where: { businessId, planId: plan.id, event: 'SENT' },
@@ -317,41 +358,67 @@ export class TaxPlanReadService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 100,
       }),
+      tx.taxPlanStaffApproval.findMany({
+        where: { businessId, planId: plan.id },
+        orderBy: { version: 'desc' },
+      }),
     ]);
     const people = await memberNames(tx, businessId, [
       ...approvals.map((a) => a.recordedByUserId),
+      ...staffApprovals.map((a) => a.approvedByUserId),
       ...requests.map((r) => r.requestedByUserId),
     ]);
     for (const [k, v] of names) people.set(k, v);
     const blockers = finalBlockersOf(
       plan,
       inputs.map((r) => ({
-        label: inputDef(r.key)?.label ?? r.key,
+        label: inputDef(r.key, r.textValue)?.label ?? r.key,
         taxYear: r.taxYear,
         asOf: r.asOf,
       })),
     );
+    const staffApproved =
+      finalized !== null &&
+      [
+        'FINALIZED',
+        'UNDER_REVIEW',
+        'AWAITING_CLIENT',
+        'READY_FOR_REVIEW',
+        'CLIENT_APPROVED',
+        'IMPLEMENTED',
+      ].includes(plan.status) &&
+      staffApprovals.some((a) => a.version === finalized.version);
     const view = workflowOf({
       status: plan.status,
       canEdit: ctx.perms.edit,
       canSend: ctx.perms.send,
+      canStaffApprove:
+        ctx.perms.review &&
+        (ctx.perms.admin ||
+          plan.reviewerUserId === null ||
+          plan.reviewerUserId === ctx.actor.userId),
+      staffApproved,
       assigned: plan.assignedUserId !== null,
       targetSet: plan.targetCompletionOn !== null,
       discussions,
       finalBlockers: blockers,
-      finalizedCurrent: finalized !== null && plan.updatedAt <= finalized.createdAt,
+      finalizedCurrent:
+        finalized !== null &&
+        (plan.updatedAt <= finalized.createdAt || (await this.frozenSince(ctx, plan, finalized))),
       sentVersion: sent?.version ?? null,
       approvedVersion: approvals[0]?.version ?? null,
       delivered: plan.deliveredAt !== null,
       openClientRequests: requests.filter(
         (r) => r.direction === 'CLIENT_TO_FIRM' && r.status === 'OPEN',
       ).length,
+      conflict,
     });
     return {
       nextAction: view.nextAction,
+      conflict: conflict?.message ?? null,
       owner:
         view.ownerIs === 'REVIEWER'
-          ? assignee(plan.reviewerMember)
+          ? (assignee(plan.reviewerMember) ?? assignee(plan.assignedMember))
           : view.ownerIs === 'ASSIGNEE'
             ? assignee(plan.assignedMember)
             : null,
@@ -360,12 +427,20 @@ export class TaxPlanReadService {
       readiness: view.readiness,
       reviewer: assignee(plan.reviewerMember),
       reviewRequestedAt: iso(plan.reviewRequestedAt),
+      finalizedVersion: finalized?.version ?? null,
+      staffApproved,
+      staffApprovals: staffApprovals.map((a) => ({
+        version: a.version,
+        approvedBy: memberRef(people, a.approvedByUserId),
+        approvedAt: a.approvedAt.toISOString(),
+      })),
       sentVersion: sent?.version ?? null,
       approvedVersion: approvals[0]?.version ?? null,
       approvals: approvals.map((a) => ({
         id: a.id,
         version: a.version,
         method: a.method,
+        manualMethod: a.manualMethod,
         approvedOn: day(a.approvedOn)!,
         note: a.note,
         documentId: a.documentId,

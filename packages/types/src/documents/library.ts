@@ -241,6 +241,8 @@ export const DocumentActivity = z.object({
     'SHARED',
     'SHARE_CHANGED',
     'SHARE_REVOKED',
+    /** Clients Review 3 R13: the share email sent again, with what became of it. */
+    'SHARE_RESENT',
     'ARCHIVED',
     'RESTORED',
     'TRASHED',
@@ -325,6 +327,12 @@ export const DocumentAccess = z.object({
   clientLogins: z.array(
     z.object({ id: z.uuid(), name: z.string(), email: z.string(), primary: z.boolean() }),
   ),
+  /**
+   * Client Portal Review 3 R08: who has access without a grant, and why (their role, assigned to
+   * the client, a household login for a file shared with the client, the login that uploaded it).
+   * Listed apart from `shares`, the explicit grants.
+   */
+  inherited: z.array(z.object({ name: z.string(), reason: z.string() })).default([]),
 });
 export type DocumentAccess = z.infer<typeof DocumentAccess>;
 
@@ -354,6 +362,23 @@ export const UpdateDocumentShareRequest = z
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'Change something first');
 export type UpdateDocumentShareRequest = z.input<typeof UpdateDocumentShareRequest>;
+
+/**
+ * POST /business/documents/{id}/shares/{shareId}/resend (Clients Review 3 R13): the share email
+ * again for a client's live grant, the grant and the file untouched. It goes where the first one
+ * went, the client's main (PRIMARY) portal login, with a portal notice, and says what became of
+ * it: SENT (the mail service took it), RETRYING (tried again automatically), SKIPPED (on purpose,
+ * `reason` says why) or FAILED (nothing sent). `to` is the address it went to, null when none.
+ * Audited (`document.share_resent`, the status only) and listed in the access history.
+ */
+export const ShareEmailResult = z.object({
+  shareId: z.uuid(),
+  status: z.enum(['SENT', 'RETRYING', 'SKIPPED', 'FAILED']),
+  to: z.string().nullable(),
+  reason: z.string().nullable(),
+  at: DateTime,
+});
+export type ShareEmailResult = z.infer<typeof ShareEmailResult>;
 
 // ---------- Folders and categories (Frame 6) ----------
 

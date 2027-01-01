@@ -1,6 +1,6 @@
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { OkResponse } from '../schemas.js';
-import { DocumentId } from '../documents/schemas.js';
+import { DocumentId, DownloadLink } from '../documents/schemas.js';
 import { TaxReturnId } from './schemas.js';
 import {
   AmendTaxReturnRequest,
@@ -52,6 +52,7 @@ import {
   WetSignatureRequest,
   TaxAmountHistory,
 } from './workspace.js';
+import { RevealedTaxId } from '../clients/tax-ids.js';
 
 const BASE = '/business/tax-returns';
 const ret = (id: string) => `${BASE}/${parseInput(TaxReturnId, id)}`;
@@ -125,6 +126,13 @@ export function createTaxReturnWorkspaceClient(request: ApiRequest) {
         method: 'PUT',
         body: parseInput(CorrectTaxReturnBusinessIdentityRequest, body),
       }),
+    /**
+     * Tax Returns F31/F32: one view of a business return's own full EIN (Owner, Admin, Tax
+     * Preparer; each view audited). 403 TAX_ID_FULL_VIEW_DENIED for any other role, 404 when the
+     * return has none, 503 ENCRYPTION_UNAVAILABLE when it can't be read now. Never cache it.
+     */
+    revealBusinessEin: async (id: string): Promise<RevealedTaxId> =>
+      request(RevealedTaxId, `${ret(id)}/business-ein/reveal`, post()),
     /**
      * 409 STATUS_BLOCKED (with `details.blockers`), 400 REASON_REQUIRED going back, 409
      * REJECTION_NOT_RECORDED for Rejected without a recorded rejection.
@@ -370,6 +378,9 @@ export function createTaxReturnWorkspaceClient(request: ApiRequest) {
     // Documents
     documents: async (id: string): Promise<TaxReturnDocumentList['items']> =>
       (await request(TaxReturnDocumentList, `${ret(id)}/documents`)).items,
+    /** R09: the files the client uploaded for this return that are not linked to it yet. */
+    clientUploads: async (id: string): Promise<TaxReturnDocumentList['clientUploads']> =>
+      (await request(TaxReturnDocumentList, `${ret(id)}/documents`)).clientUploads,
     linkDocument: async (
       id: string,
       body: LinkTaxReturnDocumentRequest,
@@ -381,6 +392,12 @@ export function createTaxReturnWorkspaceClient(request: ApiRequest) {
           post(parseInput(LinkTaxReturnDocumentRequest, body)),
         )
       ).items,
+    /**
+     * F18: a 5-minute link to a document linked to the return (or, R09, uploaded for it), by the return's reach (its
+     * preparer or reviewer too). 409 SCAN_PENDING or FILE_BLOCKED.
+     */
+    documentDownload: async (id: string, documentId: string): Promise<DownloadLink> =>
+      request(DownloadLink, `${sub(id, 'documents', documentId, DocumentId)}/download`),
     /** 409 DOCUMENT_LOCKED for a filed return or an acknowledgment. */
     unlinkDocument: async (id: string, documentId: string): Promise<OkResponse> =>
       request(OkResponse, sub(id, 'documents', documentId, DocumentId), { method: 'DELETE' }),

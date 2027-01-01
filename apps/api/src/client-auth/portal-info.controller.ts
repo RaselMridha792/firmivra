@@ -17,7 +17,8 @@ import {
   type PortalInfo,
   type PortalOffices,
 } from '@firmivra/types';
-import { timeOfDayFromDb } from '../appointments/calendar.js';
+import { timeOfDayFromDb, usableTimeZone } from '../appointments/calendar.js';
+import { generalOf } from '../admin-settings/settings.mappers.js';
 import { Public } from '../auth/decorators.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
@@ -32,6 +33,11 @@ import { logoUrl } from '../settings/logo-checks.js';
 export const DEFAULT_PRIMARY_COLOR = '#1F3A6B';
 /** Until the firm picks its own accent (settings or the setup wizard): the mockups' gold. */
 export const DEFAULT_ACCENT_COLOR = '#C9A227';
+// Prelaunch-N1: the platform support contact the public package pages show until a Super Admin
+// saves the real one in System Settings > General. The phone is a synthetic placeholder; the lead
+// replaces it (in settings or here) before launch.
+export const DEFAULT_PLATFORM_SUPPORT_PHONE = '(404) 555-0100';
+export const DEFAULT_PLATFORM_SUPPORT_EMAIL = 'admin@firmivra.com';
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 const KIND = { terms: 'TERMS', privacy: 'PRIVACY' } as const;
@@ -130,10 +136,27 @@ export class PortalInfoService {
     return { open, terms, privacy };
   }
 
+  /**
+   * Prelaunch-N1: Firmivra's own support contact, from System Settings > General (the
+   * `platform_settings` 'general' row, which Super Admins edit). Until one is saved there, the
+   * prelaunch placeholders, so the public package pages always have a platform contact to show.
+   */
+  async platformContact(): Promise<{ phone: string | null; email: string | null }> {
+    const row = await this.db.forPlatform().platformSetting.findUnique({
+      where: { key: 'general' },
+      select: { value: true },
+    });
+    const general = generalOf(row?.value);
+    return {
+      phone: general.supportPhone ?? DEFAULT_PLATFORM_SUPPORT_PHONE,
+      email: general.supportEmail ?? DEFAULT_PLATFORM_SUPPORT_EMAIL,
+    };
+  }
+
   async info(firmSlug: string): Promise<PortalInfo> {
     const firm = await this.activeFirm(firmSlug);
     const scope = this.db.forBusiness(firm.id);
-    const [settings, terms, privacy, mainOffice] = await Promise.all([
+    const [settings, terms, privacy, mainOffice, intake, platformContact] = await Promise.all([
       scope.businessSettings.findUnique({
         where: { businessId: firm.id },
         select: {
@@ -151,6 +174,8 @@ export class PortalInfoService {
           portalName: true,
           portalHeader: true,
           welcomeMessage: true,
+          portalSignInLabel: true,
+          portalSignUpLabel: true,
           contactPhone: true,
           contactEmail: true,
           addressLine1: true,
@@ -158,6 +183,7 @@ export class PortalInfoService {
           city: true,
           state: true,
           postalCode: true,
+          timezone: true,
         },
       }),
       this.currentVersion(firm.id, 'TERMS'),
@@ -178,6 +204,12 @@ export class PortalInfoService {
           },
         },
       }),
+      // Intake Review 2 23-g: whether the forms outside the portal carry the firm's branding.
+      scope.intakeSettings.findUnique({
+        where: { businessId: firm.id },
+        select: { useFirmBranding: true },
+      }),
+      this.platformContact(),
     ]);
     return {
       business: { slug: firm.slug, name: firm.name },
@@ -197,11 +229,18 @@ export class PortalInfoService {
         portalName: settings?.portalName ?? `${firm.name} Client Portal`,
         header: settings?.portalHeader ?? null,
         welcomeMessage: settings?.welcomeMessage ?? null,
+        signInLabel: settings?.portalSignInLabel ?? null,
+        signUpLabel: settings?.portalSignUpLabel ?? null,
+        formBranding: intake?.useFirmBranding ?? true,
       },
       // Sign-up needs both documents to accept, and the firm's say-so.
       signUpOpen: (settings?.clientSignUpEnabled ?? true) && terms !== null && privacy !== null,
       legal: { terms: shown(terms), privacy: shown(privacy) },
       contact: contactOf(settings, mainOffice),
+      // Prelaunch-N1: Firmivra's support contact for the public package pages.
+      platformContact,
+      // SM10: the portal header's clock shows the firm's zone, named.
+      timezone: usableTimeZone(settings?.timezone),
     };
   }
 

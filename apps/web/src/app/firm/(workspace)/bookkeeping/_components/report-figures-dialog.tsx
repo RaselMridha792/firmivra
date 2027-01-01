@@ -1,12 +1,20 @@
 'use client';
 
-import type { BookkeepingReportFigures, BookkeepingReportRow } from '@firmivra/types';
+import type {
+  BookkeepingFigureSource,
+  BookkeepingReportFigures,
+  BookkeepingReportRow,
+} from '@firmivra/types';
 import { Button, Modal } from '@firmivra/ui';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { BK_ERRORS, BK_KEY, dayText, money } from './bookkeeping-shared';
+import { BK_ERRORS, BK_KEY, dayText, money, useFirmDateTime } from './bookkeeping-shared';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
+import { FigureChangeList } from './report-changes-list';
+import { ReportRecords } from './report-records';
+import { sourceHref } from './report-source';
 
 // BK-RPT (Octavia's Oct 25 Bookkeeping review): a report's figures from the client's ledger,
 // statements, refunds, settlements and close for its period, previewed before anything is stored;
@@ -63,7 +71,24 @@ function sourceText(f: BookkeepingReportFigures): string {
   return "Source: this client's Firmivra ledger (synced or entered transactions)";
 }
 
-function Figures({ f }: { f: BookkeepingReportFigures }) {
+/** Review 3 (RP01): the accounting basis in words. */
+function basisText(basis: 'CASH' | 'ACCRUAL' | null | undefined): string {
+  if (basis === 'ACCRUAL') return 'Accrual basis';
+  return 'Cash basis';
+}
+
+export function Figures({
+  f,
+  clientName,
+  basis,
+  linkOf,
+}: {
+  f: BookkeepingReportFigures;
+  clientName: string;
+  basis: 'CASH' | 'ACCRUAL' | null | undefined;
+  /** Review 3 (Flow-N11): where a row's source lines open, when it has one filter. */
+  linkOf?: (source: BookkeepingFigureSource) => string;
+}) {
   return (
     <div className="flex flex-col gap-3 text-sm" data-testid="report-figures">
       {f.basisNote ? <p className="rounded-lg bg-info-soft p-2 text-info">{f.basisNote}</p> : null}
@@ -87,7 +112,21 @@ function Figures({ f }: { f: BookkeepingReportFigures }) {
               <tbody>
                 {s.rows.map((r) => (
                   <tr key={r.label} className="border-b border-divider">
-                    <td className="py-1 pr-2 text-heading">{r.label}</td>
+                    <td className="py-1 pr-2 text-heading">
+                      {r.source && linkOf ? (
+                        // A full load: the workspace reads its tab and filters from the address.
+                        <a
+                          href={linkOf(r.source)}
+                          className="text-link underline"
+                          data-testid="figure-source"
+                          title={`Open the transactions behind ${r.label}`}
+                        >
+                          {r.label}
+                        </a>
+                      ) : (
+                        r.label
+                      )}
+                    </td>
                     {r.debitCents !== undefined ? (
                       <>
                         <td className="py-1 pr-2 text-right">{money(r.debitCents)}</td>
@@ -118,7 +157,7 @@ function Figures({ f }: { f: BookkeepingReportFigures }) {
         </p>
       )}
       <p className="text-xs text-muted" data-testid="report-source">
-        {sourceText(f)} · Cash basis
+        Client: {clientName} · {sourceText(f)} · {basisText(basis)}
       </p>
     </div>
   );
@@ -131,6 +170,9 @@ export function ReportFiguresDialog({
   row: BookkeepingReportRow;
   onClose: () => void;
 }) {
+  // C05: version times in the firm's time zone.
+  const at = useFirmDateTime();
+  const timeZone = useFirmTimeZone();
   const qc = useQueryClient();
   const preview = useQuery({
     queryKey: [...BK_KEY, 'report-preview', row.id],
@@ -155,12 +197,22 @@ export function ReportFiguresDialog({
     }
   };
   const p = preview.data;
+  // Flow-N11 Refresh: work the figures out again (after a source line is corrected) and say what
+  // differs from the latest version before a new one is generated.
+  const latest = versions.data?.items[0];
+  const refresh = () => {
+    setError(undefined);
+    void preview.refetch();
+    void versions.refetch();
+  };
   return (
     <Modal
       open
       title={`${row.name}: Figures & Versions`}
       subtitle={
-        p?.period ? `${dayText(p.period.start)} – ${dayText(p.period.end)}` : row.periodLabel
+        p?.period
+          ? `${row.client.displayName} · ${dayText(p.period.start)} – ${dayText(p.period.end)}`
+          : `${row.client.displayName} · ${row.periodLabel}`
       }
       onClose={onClose}
       footer={
@@ -186,14 +238,56 @@ export function ReportFiguresDialog({
           </p>
         ) : p?.figures ? (
           <>
-            <p className="text-xs text-muted">Preview: not stored until you generate a version.</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-muted">
+                Preview: not stored until you generate a version.
+              </p>
+              <Button
+                variant="secondary"
+                disabled={preview.isFetching}
+                onClick={refresh}
+                data-testid="refresh-figures"
+              >
+                {preview.isFetching ? 'Refreshing…' : 'Refresh figures'}
+              </Button>
+            </div>
             {p.missingStatements.length ? (
               <p className="text-sm text-text" data-testid="figures-waiting">
                 Generate Version waits for the period&apos;s statement of{' '}
                 {p.missingStatements.join(', ')}: balances come from statements, never estimates.
               </p>
             ) : null}
-            <Figures f={p.figures} />
+            <Figures
+              f={p.figures}
+              clientName={row.client.displayName}
+              basis={row.basis ?? undefined}
+              {...(p.period
+                ? {
+                    linkOf: (s: BookkeepingFigureSource) =>
+                      sourceHref(row.bookkeepingClientId, s, p.period!),
+                  }
+                : {})}
+            />
+            {p.period && (p.figures.type === 'REFUND' || p.figures.type === 'SETTLEMENT') ? (
+              <ReportRecords
+                kind={p.figures.type}
+                bookkeepingClientId={row.bookkeepingClientId}
+                period={p.period}
+              />
+            ) : null}
+            {latest ? (
+              <section aria-label={`Changes since Version ${latest.version}`}>
+                <h3 className="mb-1 text-sm font-semibold text-heading">
+                  Changes since Version {latest.version}
+                </h3>
+                <FigureChangeList
+                  before={latest.figures}
+                  after={p.figures}
+                  empty={`No changes since Version ${latest.version}: generating would store the same figures.`}
+                  testId="changes-since-latest"
+                />
+              </section>
+            ) : null}
           </>
         ) : null}
         {error ? (
@@ -207,12 +301,14 @@ export function ReportFiguresDialog({
             <p className="text-sm text-muted">None generated yet.</p>
           ) : (
             <ul className="flex flex-col gap-1 text-sm" data-testid="report-versions">
-              {versions.data!.items.map((v) => (
+              {versions.data!.items.map((v, i, all) => (
                 <li key={v.version} className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-heading">
-                    Version {v.version} · {new Date(v.generatedAt).toLocaleString('en-US')}
+                    Version {v.version} · {at(v.generatedAt)}
                     {v.generatedBy ? ` · ${v.generatedBy}` : ''}
-                    {v.sentAt ? ` · Sent ${new Date(v.sentAt).toLocaleDateString('en-US')}` : ''}
+                    {v.sentAt
+                      ? ` · Sent ${new Date(v.sentAt).toLocaleDateString('en-US', { timeZone })}`
+                      : ''}
                   </span>
                   <a
                     href={`/api/v1/business/bookkeeping/reports/${row.id}/versions/${v.version}/csv`}
@@ -221,6 +317,33 @@ export function ReportFiguresDialog({
                   >
                     Download CSV
                   </a>
+                  <a
+                    href={`/api/v1/business/bookkeeping/reports/${row.id}/versions/${v.version}/xlsx`}
+                    className="font-medium text-link underline ml-2"
+                    download
+                  >
+                    Download Excel
+                  </a>
+                  <a
+                    href={`/api/v1/business/bookkeeping/reports/${row.id}/versions/${v.version}/pdf`}
+                    className="font-medium text-link underline ml-2"
+                    download
+                  >
+                    Download PDF
+                  </a>
+                  {all[i + 1] ? (
+                    <details className="w-full" data-testid="version-changes">
+                      <summary className="cursor-pointer text-link">
+                        What changed from Version {all[i + 1]!.version}
+                      </summary>
+                      <FigureChangeList
+                        before={all[i + 1]!.figures}
+                        after={v.figures}
+                        empty={`Same figures as Version ${all[i + 1]!.version}.`}
+                        testId={`changes-version-${v.version}`}
+                      />
+                    </details>
+                  ) : null}
                 </li>
               ))}
             </ul>

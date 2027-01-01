@@ -1,19 +1,22 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import type {
-  AgendaPage,
-  AgendaQuery,
-  AppointmentContact,
-  AppointmentRecord,
-  AppointmentsSummary,
-  AppointmentsSummaryQuery,
-  ContactSearchQuery,
-  SchedulingOptions,
+import {
+  type AgendaPage,
+  type AgendaQuery,
+  type AppointmentContact,
+  type AppointmentRecord,
+  type AppointmentsSummary,
+  type AppointmentsSummaryQuery,
+  type ContactSearchQuery,
+  type SchedulingOptions,
+  TextsStoppedReason,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { PreferenceSource } from '../notify/preferences.js';
 import { AppointmentHistory } from './appointment-history.service.js';
+import { reachesLead } from './appointment-party.js';
 import { DAY, zonedDate, zonedInstant } from './calendar.js';
 import { activeMembers, type FirmActor, firmTimeZone, inFullWhere } from './calendar-data.js';
 import { errors } from './errors.js';
@@ -53,6 +56,38 @@ const CLIENT_NUMBER = /^(?:cl-?)?(\d{1,9})$/i;
  * Busy, and get 404 for anything else about those. Every read is audited with counts and ids
  * only, never the search text.
  */
+
+/**
+ * A-X07 (B21): the clients among `clientIds` whose texts are stopped at this firm
+ * (communication_consents, SMS), and why.
+ */
+async function textsStoppedOf(
+  tx: TxClient,
+  businessId: string,
+  clientIds: readonly string[],
+): Promise<Map<string, TextsStoppedReason>> {
+  if (clientIds.length === 0) return new Map();
+  const rows = await tx.communicationConsent.findMany({
+    where: {
+      businessId,
+      channel: 'SMS',
+      clientId: { in: [...clientIds] },
+      status: { in: [...TextsStoppedReason.options] },
+    },
+    select: { clientId: true, status: true },
+  });
+  return new Map(
+    rows.flatMap((r) => {
+      const reason = TextsStoppedReason.safeParse(r.status);
+      return r.clientId && reason.success ? [[r.clientId, reason.data] as const] : [];
+    }),
+  );
+}
+const withTextsStopped = (stopped: Map<string, TextsStoppedReason>, clientId: string) => {
+  const reason = stopped.get(clientId);
+  return reason ? { textsStopped: reason } : {};
+};
+
 @Injectable()
 export class SchedulingReadService {
   constructor(
@@ -171,6 +206,12 @@ export class SchedulingReadService {
             { client: { email: term } },
             { client: { phone: term } },
             { client: { profile: { businessName: term } } },
+            // P4-1: a lead's own appointment, by its lead.
+            { clientId: null, lead: { firstName: term } },
+            { clientId: null, lead: { lastName: term } },
+            { clientId: null, lead: { email: term } },
+            { clientId: null, lead: { phone: term } },
+            { clientId: null, lead: { businessName: term } },
             { service: { name: term } },
             { type: { name: term } },
             { staff: { user: { name: term } } },
@@ -219,6 +260,7 @@ export class SchedulingReadService {
           serviceId: true,
           locationKind: true,
           meetingMethods: true,
+          requiredIntakeTemplateId: true,
         },
       });
       const services = await tx.service.findMany({
@@ -263,6 +305,29 @@ export class SchedulingReadService {
         orderBy: { connectedAt: 'asc' },
         select: { provider: true },
       });
+      // Review 2 (row 9): the forms Send Intake Form Before Appointment offers: live, published.
+      const templates = await tx.intakeTemplate.findMany({
+        where: { businessId, archivedAt: null, forms: { some: { status: 'PUBLISHED' } } },
+        select: {
+          id: true,
+          serviceId: true,
+          serviceDefault: true,
+          forms: {
+            where: { status: 'PUBLISHED' },
+            orderBy: { version: 'desc' },
+            take: 1,
+            select: { title: true },
+          },
+        },
+      });
+      const intakeForms = templates
+        .map((t) => ({
+          id: t.id,
+          name: t.forms[0]?.title ?? '',
+          serviceId: t.serviceId,
+          serviceDefault: t.serviceDefault,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
       const staff = await activeMembers(tx, businessId);
       const links = await this.links.get(
         tx,
@@ -278,8 +343,10 @@ export class SchedulingReadService {
           color: colorHex(t.color),
           serviceId: t.serviceId,
           methods: typeMethods(t).map(methodOf),
+          requiredIntakeFormId: t.requiredIntakeTemplateId,
         })),
         services,
+        intakeForms,
         staff,
         offices,
         rooms,
@@ -302,7 +369,7 @@ export class SchedulingReadService {
     actor: FirmActor,
     q: ContactQ,
   ): Promise<{ items: AppointmentContact[] }> {
-    const items = await this.inFirm(businessId, async (tx) => {
+    const found = await this.inFirm(businessId, async (tx) => {
       const search = q.search.trim();
       if (!search) return [];
       const term = { contains: search, mode: 'insensitive' as const };
@@ -329,39 +396,78 @@ export class SchedulingReadService {
           phone: true,
           accountType: true,
           profile: { select: { businessName: true } },
+          // Review 2 (B9): the portal logins, for Show client instructions in.
+          accounts: {
+            where: { status: 'ACTIVE' },
+            orderBy: [{ portalRole: 'asc' }, { id: 'asc' }],
+            select: { id: true, portalRole: true },
+          },
         },
       });
-      return rows.map((c): AppointmentContact => ({
-        kind: 'CLIENT',
-        id: c.id,
-        name: c.displayName,
-        businessName:
-          c.profile?.businessName ?? (c.accountType === 'BUSINESS' ? c.displayName : null),
-        email: c.email,
-        phone: c.phone,
-        clientType: c.accountType,
+      const stopped = await textsStoppedOf(
+        tx,
+        businessId,
+        rows.map((c) => c.id),
+      );
+      return rows.map((c) => ({
+        contact: {
+          kind: 'CLIENT',
+          id: c.id,
+          name: c.displayName,
+          businessName:
+            c.profile?.businessName ?? (c.accountType === 'BUSINESS' ? c.displayName : null),
+          email: c.email,
+          phone: c.phone,
+          clientType: c.accountType,
+          portal: c.accounts.length > 0,
+          ...withTextsStopped(stopped, c.id),
+        } satisfies AppointmentContact,
+        primary: c.accounts.find((a) => a.portalRole === 'PRIMARY')?.id ?? null,
       }));
     });
+    // Review 2 (B9): agreed to appointment texts: the primary login's SMS choice (and its texts
+    // not stopped), as a Text reminder asks.
+    const preferences = new PreferenceSource(this.database);
+    const contacts: AppointmentContact[] = [];
+    for (const { contact, primary } of found) {
+      const textOptIn = primary
+        ? await preferences.allows(businessId, { clientAccountId: primary }, 'APPOINTMENTS', 'sms')
+        : false;
+      contacts.push({ ...contact, textOptIn });
+    }
     await this.audit.log(
       'appointment_contacts.searched',
       { type: 'client' },
       {
-        count: items.length,
+        count: contacts.length,
       },
     );
-    return { items };
+    return { items: contacts };
   }
 
   async record(businessId: string, actor: FirmActor, id: string): Promise<AppointmentRecord> {
     const record = await this.inFirm(businessId, async (tx) => {
       const row = await findSchedulingRow(tx, businessId, actor, id);
       if (!row) throw errors.notFound();
-      return toRecord(
+      const record = toRecord(
         row,
         await firmTimeZone(tx, businessId),
         await this.history.events(tx, businessId, row),
         await this.history.sentNotices(tx, businessId, row),
+        await this.history.intakeWarning(tx, businessId, row),
       );
+      // P4-2: whether this member may convert the lead (Convert to New client when completing).
+      if (record.contact.kind === 'LEAD' && row.lead)
+        return {
+          ...record,
+          contact: { ...record.contact, leadReach: reachesLead(actor, row.lead) },
+        };
+      // A-X07: a client whose texts are stopped, so Edit offers no text reminder.
+      const clientId = record.contact.kind === 'CLIENT' ? record.contact.id : null;
+      const stopped = clientId ? await textsStoppedOf(tx, businessId, [clientId]) : new Map();
+      return clientId && stopped.has(clientId)
+        ? { ...record, contact: { ...record.contact, ...withTextsStopped(stopped, clientId) } }
+        : record;
     });
     await this.audit.log('appointment.viewed', { type: 'appointment', id });
     return record;

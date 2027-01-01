@@ -1,12 +1,21 @@
 'use client';
 
-import type { PlanAction, PlanRequest, TaxPlanDetail } from '@firmivra/types';
+import {
+  type PlanAction,
+  type PlanRequest,
+  RecordPlanApprovalRequest,
+  TAX_PLAN_APPROVAL_METHOD_LABELS,
+  TaxPlanApprovalManualMethod,
+  type TaxPlanDetail,
+} from '@firmivra/types';
 import { Badge, Button, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedDayKey } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
-import { TP_KEY, card, dateTimeText, dayText, outlined, planError, primary } from './tp-shared';
+import { TP_KEY, card, useWhen, dayText, outlined, planError, primary } from './tp-shared';
+import { NextFields } from './plan-steps';
 
 /**
  * Tax Planning Review 2, the approved workflow: where the plan stands, the next action and whose
@@ -23,10 +32,12 @@ const ACTION_LABEL: Record<PlanAction, string> = {
   SEND_TO_CLIENT: 'Send to Client',
   REQUEST_INFORMATION: 'Request Information',
   RECORD_CLIENT_REQUEST: "Record Client's Request",
+  STAFF_SIGN_OFF: 'Staff Sign-off',
   START_REVISION: 'Start Revision',
   RECORD_APPROVAL: 'Record Client Approval',
   MARK_IMPLEMENTED: 'Mark Implemented',
   DELIVER: 'Deliver to Client',
+  CONFIRM_SENT: 'Mark as Awaiting Client Review',
   REVISE: 'Revise Plan',
   CLOSE: 'Close Plan',
   REOPEN: 'Reopen Plan',
@@ -61,6 +72,7 @@ export function PlanWorkflow({
   onNotice: Notice;
   onSaved: () => Promise<unknown>;
 }) {
+  const when = useWhen();
   const router = useRouter();
   const w = plan.workflow;
   const [dialog, setDialog] = useState<Dialog>();
@@ -95,7 +107,21 @@ export function PlanWorkflow({
       'Revision started: the plan is In Progress.',
     ],
     FINALIZE: [() => api.taxPlanning.finalize(plan.id, { etag: plan.etag }), 'Plan finalized.'],
+    // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+    CONFIRM_SENT: [
+      () => api.taxPlanning.setStatus(plan.id, { status: 'AWAITING_CLIENT', etag: plan.etag }),
+      'The plan is Awaiting Client Review.',
+    ],
   };
+  if (w.finalizedVersion !== null)
+    direct.STAFF_SIGN_OFF = [
+      () =>
+        api.taxPlanning.staffApprovePlan(plan.id, {
+          version: w.finalizedVersion!,
+          etag: plan.etag,
+        }),
+      'Staff sign-off recorded.',
+    ];
   const pick = (a: PlanAction) => {
     const d = direct[a];
     if (d) void run(...d);
@@ -109,12 +135,27 @@ export function PlanWorkflow({
       className={`${card} flex flex-col gap-3`}
       aria-label="Plan workflow"
       data-testid="plan-workflow"
+      // Review 3 R03: the next action's link to Finalize lands here.
+      id="plan-workflow"
+      tabIndex={-1}
     >
+      {/* Review 3 R10: the status and the plan's record disagree; the next action puts it right. */}
+      {w.conflict ? (
+        <p
+          role="alert"
+          data-testid="status-conflict"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+        >
+          <span className="font-semibold">Status needs attention.</span> {w.conflict}
+        </p>
+      ) : null}
       <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]">
         <dt className="text-muted">Next action</dt>
         <dd className="font-medium text-heading" data-testid="workflow-next">
           {w.nextAction}
         </dd>
+        {/* Review 3 R03: the exact fields the first unfinished step still needs. */}
+        {plan.archived ? null : <NextFields planId={plan.id} plan={plan} />}
         <dt className="text-muted">Owner</dt>
         <dd className="text-heading" data-testid="workflow-owner">
           {owner}
@@ -124,7 +165,7 @@ export function PlanWorkflow({
             <dt className="text-muted">Reviewer</dt>
             <dd className="text-heading" data-testid="workflow-reviewer">
               {w.reviewer.name}
-              {w.reviewRequestedAt ? ` · asked ${dateTimeText(w.reviewRequestedAt)}` : ''}
+              {w.reviewRequestedAt ? ` · asked ${when(w.reviewRequestedAt)}` : ''}
             </dd>
           </>
         ) : null}
@@ -135,7 +176,7 @@ export function PlanWorkflow({
               Version {sent} sent for review
               {w.approvedVersion !== null ? ` · version ${w.approvedVersion} approved` : ''}
               {w.delivered
-                ? ` · version ${w.delivered.version} delivered ${dateTimeText(w.delivered.at)}`
+                ? ` · version ${w.delivered.version} delivered ${when(w.delivered.at)}`
                 : ''}
             </dd>
           </>
@@ -185,6 +226,22 @@ export function PlanWorkflow({
               )
             }
           />
+          {w.staffApprovals.length > 0 ? (
+            <div data-testid="plan-staff-approvals">
+              <h3 className="mb-1 font-semibold text-heading">Staff sign-offs</h3>
+              <ul>
+                {w.staffApprovals.map((a) => (
+                  <li key={a.version} className="border-t border-divider py-1 first:border-t-0">
+                    <span className="text-heading">
+                      Version {a.version} signed off by {a.approvedBy?.name ?? 'a staff member'}
+                      {' · '}
+                      {when(a.approvedAt)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {w.approvals.length > 0 ? (
             <div data-testid="plan-approvals">
               <h3 className="mb-1 font-semibold text-heading">Client approvals</h3>
@@ -194,10 +251,16 @@ export function PlanWorkflow({
                     <span className="text-heading">
                       Version {a.version} approved {dayText(a.approvedOn)} ·{' '}
                       {a.method === 'PORTAL' ? 'in the portal' : 'documented manual approval'}
+                      {a.manualMethod ? (
+                        <span data-testid="approval-method">
+                          {' · '}
+                          {TAX_PLAN_APPROVAL_METHOD_LABELS[a.manualMethod]}
+                        </span>
+                      ) : null}
                     </span>
                     {a.note ? <span className="block text-muted">{a.note}</span> : null}
                     <span className="block text-xs text-muted">
-                      Recorded by {a.recordedBy?.name ?? 'the client'} · {dateTimeText(a.createdAt)}
+                      Recorded by {a.recordedBy?.name ?? 'the client'} · {when(a.createdAt)}
                     </span>
                   </li>
                 ))}
@@ -367,6 +430,7 @@ function Requests({
   onAnswer: (r: PlanRequest) => void;
   onClose: (r: PlanRequest) => void;
 }) {
+  const when = useWhen();
   const items = plan.workflow.requests;
   if (items.length === 0) return null;
   return (
@@ -384,10 +448,15 @@ function Requests({
                 {REQUEST_KIND[r.kind]}
               </span>
               <span className="block break-words text-text">{r.body}</span>
-              {r.response ? <span className="block text-muted">Answer: {r.response}</span> : null}
+              {r.response ? (
+                <span className="block break-words text-muted">
+                  Answer: {r.response}
+                  {r.answeredAt ? ` · answered ${when(r.answeredAt)}` : ''}
+                </span>
+              ) : null}
               <span className="block text-xs text-muted">
                 {r.requestedBy ? `${r.requestedBy.name} · ` : ''}
-                {dateTimeText(r.createdAt)}
+                {when(r.createdAt)}
               </span>
             </span>
             <span className="flex flex-wrap items-center gap-2">
@@ -610,6 +679,12 @@ function RequestDialog({
   );
 }
 
+/**
+ * Review 3 R11-R12: how a documented approval reached the firm. Staff choose it (nothing is
+ * chosen for them) and it is kept with the approval, apart from the note.
+ */
+const APPROVAL_METHODS = TaxPlanApprovalManualMethod.options;
+
 function ApprovalDialog({
   plan,
   onClose,
@@ -617,55 +692,94 @@ function ApprovalDialog({
 }: {
   plan: TaxPlanDetail;
   onClose: () => void;
-  onSubmit: (body: { version?: number; approvedOn: string; note: string }) => Promise<void>;
+  onSubmit: (body: {
+    version?: number;
+    manualMethod: TaxPlanApprovalManualMethod;
+    approvedOn: string;
+    note: string;
+  }) => Promise<void>;
 }) {
-  const versions = useApiQuery([...TP_KEY, 'versions', plan.id, plan.version, plan.etag], () =>
-    api.taxPlanning.versions(plan.id),
-  );
-  const sent = [
-    ...new Set((versions.data ?? []).filter((v) => v.event === 'SENT').map((v) => v.version)),
-  ];
-  const [today] = useState(() => new Date().toLocaleDateString('en-CA'));
-  const [version, setVersion] = useState(String(plan.workflow.sentVersion ?? ''));
-  const [on, setOn] = useState(today);
+  // R11: the approval is of the version sent last, the one the client has in front of them.
+  const version = plan.workflow.sentVersion;
+  // R03: today in the firm's time zone, the day the API checks the approval date against.
+  const zone = useFirmZone();
+  const [now] = useState(() => new Date().toISOString());
+  const today = zonedDayKey(now, zone);
+  const [picked, setPicked] = useState<string>();
+  const on = picked ?? today;
+  const [method, setMethod] = useState<TaxPlanApprovalManualMethod | ''>('');
   const [note, setNote] = useState('');
+  const [tried, setTried] = useState(false);
+  // The same rule the API applies (packages/types): the method is one of the five, the date is
+  // a day, the note has words.
+  const checked = RecordPlanApprovalRequest.safeParse({
+    ...(version !== null ? { version } : {}),
+    manualMethod: method,
+    approvedOn: on,
+    note,
+    etag: plan.etag,
+  });
   return (
     <Shell
       title="Record Client Approval"
       subtitle="The client’s approval of one exact version, with the date and how it was given."
       testId="approval-dialog"
       submit="Record Approval"
-      disabled={!on || !note.trim()}
+      disabled={version === null}
       onClose={onClose}
-      onSubmit={() =>
-        onSubmit({
-          ...(version ? { version: Number(version) } : {}),
+      onSubmit={async () => {
+        if (!checked.success || method === '') {
+          setTried(true);
+          return;
+        }
+        await onSubmit({
+          ...(version !== null ? { version } : {}),
+          manualMethod: method,
           approvedOn: on,
           note: note.trim(),
-        })
-      }
+        });
+      }}
     >
       <Select
         label="Approved version *"
-        value={version}
-        onChange={(e) => setVersion(e.target.value)}
-        options={(sent.length ? sent : [plan.workflow.sentVersion ?? 0])
-          .filter((v) => v > 0)
-          .map((v) => ({ value: String(v), label: `Version ${v}` }))}
+        hint="The version sent to the client last. An earlier version is not approved in its place."
+        value={version === null ? '' : String(version)}
+        onChange={() => undefined}
+        options={
+          version === null
+            ? [{ value: '', label: 'No version was sent' }]
+            : [{ value: String(version), label: `Version ${version}` }]
+        }
       />
       <Input
         label="Approved on *"
         type="date"
         max={today}
         value={on}
-        onChange={(e) => setOn(e.target.value)}
+        error={tried && !on ? 'Choose the day the client approved' : undefined}
+        onChange={(e) => setPicked(e.target.value)}
+      />
+      <Select
+        label="Approval method *"
+        hint="How the client’s approval reached the firm."
+        value={method}
+        error={tried && method === '' ? 'Choose how the approval reached the firm' : undefined}
+        onChange={(e) => setMethod(e.target.value as TaxPlanApprovalManualMethod | '')}
+        options={[
+          { value: '', label: 'Choose a method…' },
+          ...APPROVAL_METHODS.map((m) => ({
+            value: m,
+            label: TAX_PLAN_APPROVAL_METHOD_LABELS[m],
+          })),
+        ]}
       />
       <Textarea
         label="How it was approved *"
         rows={3}
         maxLength={2000}
-        placeholder="For example: by phone with the client, confirmed by email."
+        placeholder="For example: confirmed in a reply to the plan’s message."
         value={note}
+        error={tried && !note.trim() ? 'Write how the approval was documented' : undefined}
         onChange={(e) => setNote(e.target.value)}
       />
     </Shell>

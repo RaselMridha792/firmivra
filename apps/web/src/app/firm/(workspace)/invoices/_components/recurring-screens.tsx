@@ -22,6 +22,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
@@ -48,26 +49,46 @@ const DONE: Record<Action, string> = {
   'send-now': 'The next invoice was made and sent to the client.',
 };
 
+/** Invoices Review 3 R05: the status each action must leave; anything else is not a success. */
+const LEAVES: Record<Action, readonly RecurringInvoiceDetail['status'][]> = {
+  pause: ['PAUSED'],
+  resume: ['ACTIVE', 'COMPLETED'],
+  end: ['ENDED'],
+  'send-now': ['ACTIVE', 'COMPLETED'],
+};
+
 /**
  * Send Now, Pause, Resume and End for Owner and Admin; Send Now and End ask first. `onDone` gets
- * the new state.
+ * the new state, and only when the schedule really is in it (R05); `onStart` clears an older
+ * message, so a success shown earlier never stands beside a change that failed.
  */
-function useScheduleActions(onDone: (d: RecurringInvoiceDetail, text: string) => void) {
+function useScheduleActions(
+  onDone: (d: RecurringInvoiceDetail, text: string) => void,
+  onStart: () => void,
+) {
   const qc = useQueryClient();
-  const [ending, setEnding] = useState<{ id: string; name: string }>();
+  const [ending, setEnding] = useState<{ id: string; name: string; waiting: boolean }>();
   const [sending, setSending] = useState<{ id: string; name: string; client: string }>();
   const [error, setError] = useState<string>();
   const run = async (id: string, action: Action) => {
     setError(undefined);
+    onStart();
     try {
       const d = await api.invoices.recurringAction(id, action);
       await qc.invalidateQueries({ queryKey: [...INV_KEY] });
+      if (!LEAVES[action].includes(d.status)) {
+        setError(
+          `This recurring invoice did not change: it is still ${RECURRING_LABEL[d.status].toLowerCase()}. Reload and try again.`,
+        );
+        return;
+      }
       onDone(d, DONE[action]);
     } catch (e) {
       setError(errorMessage(e, INVOICE_ERRORS));
     }
   };
-  const items = (r: Pick<RecurringInvoiceRow, 'id' | 'name' | 'status' | 'client'>) => [
+  // R05: one still waiting for its draft has not started: it can be ended, nothing else.
+  const items = (r: Pick<RecurringInvoiceRow, 'id' | 'name' | 'status' | 'client' | 'waiting'>) => [
     ...(r.status === 'ACTIVE'
       ? [
           {
@@ -77,11 +98,17 @@ function useScheduleActions(onDone: (d: RecurringInvoiceDetail, text: string) =>
         ]
       : []),
     ...(r.status === 'ACTIVE' ? [{ label: 'Pause', onSelect: () => void run(r.id, 'pause') }] : []),
-    ...(r.status === 'PAUSED'
+    ...(r.status === 'PAUSED' && !r.waiting
       ? [{ label: 'Resume', onSelect: () => void run(r.id, 'resume') }]
       : []),
     ...(r.status === 'ACTIVE' || r.status === 'PAUSED'
-      ? [{ label: 'End', danger: true, onSelect: () => setEnding({ id: r.id, name: r.name }) }]
+      ? [
+          {
+            label: 'End',
+            danger: true,
+            onSelect: () => setEnding({ id: r.id, name: r.name, waiting: r.waiting === true }),
+          },
+        ]
       : []),
   ];
   const dialog = ending ? (
@@ -107,8 +134,9 @@ function useScheduleActions(onDone: (d: RecurringInvoiceDetail, text: string) =>
       }
     >
       <p className="text-sm text-text" data-testid="end-confirm">
-        {ending.name} makes no more invoices. The invoices it already made stay as they are, and its
-        history is kept. This cannot be undone: set up a new recurring invoice to start again.
+        {ending.waiting
+          ? `${ending.name} has not started, and ending it means it never will. Its draft invoice stays as a one-time draft. This cannot be undone: turn Recurring on again on the draft to set up a new one.`
+          : `${ending.name} makes no more invoices. The invoices it already made stay as they are, and its history is kept. This cannot be undone: set up a new recurring invoice to start again.`}
       </p>
     </Modal>
   ) : sending ? (
@@ -150,7 +178,10 @@ export function RecurringInvoicesScreen() {
   const q = useApiQuery([...INV_KEY, 'recurring'], () => api.invoices.recurring());
   const [tab, setTab] = useState<(typeof TABS)[number]['id']>('ALL');
   const [notice, setNotice] = useState<string>();
-  const actions = useScheduleActions((_, text) => setNotice(text));
+  const actions = useScheduleActions(
+    (_, text) => setNotice(text),
+    () => setNotice(undefined),
+  );
   const all = q.data?.items ?? [];
   const inTab = (r: RecurringInvoiceRow) =>
     tab === 'ALL' || r.status === tab || (tab === 'ENDED' && r.status === 'COMPLETED');
@@ -180,7 +211,14 @@ export function RecurringInvoicesScreen() {
     {
       id: 'status',
       label: 'Status',
-      cell: (r) => <Badge tone={RECURRING_TONE[r.status]}>{RECURRING_LABEL[r.status]}</Badge>,
+      cell: (r) => (
+        <span className="flex flex-col items-start gap-1">
+          <Badge tone={RECURRING_TONE[r.status]}>{RECURRING_LABEL[r.status]}</Badge>
+          {r.waiting ? (
+            <span className="text-xs text-muted">Not started: draft not sent</span>
+          ) : null}
+        </span>
+      ),
     },
     {
       id: 'actions',
@@ -291,6 +329,7 @@ const ACTION_WORD: Record<string, string> = {
   started: 'Started (its first invoice sent)',
   updated: 'Changed',
   paused: 'Paused',
+  paused_client_archived: 'Paused because the client was archived',
   resumed: 'Resumed',
   ended: 'Ended',
   invoice_made: 'Invoice made',
@@ -299,16 +338,20 @@ const ACTION_WORD: Record<string, string> = {
 
 /** /invoices/recurring/[id]: one recurring invoice. */
 export function RecurringDetailScreen({ id }: { id: string }) {
+  const timeZone = useFirmZone();
   const { role } = useFirm();
   const canChange = role === 'OWNER' || role === 'ADMIN';
   const qc = useQueryClient();
   const q = useApiQuery([...INV_KEY, 'recurring', id], () => api.invoices.recurringOne(id));
   const [notice, setNotice] = useState<string>();
   const [saveError, setSaveError] = useState<string>();
-  const actions = useScheduleActions((d, text) => {
-    qc.setQueryData([...INV_KEY, 'recurring', id], d);
-    setNotice(text);
-  });
+  const actions = useScheduleActions(
+    (d, text) => {
+      qc.setQueryData([...INV_KEY, 'recurring', id], d);
+      setNotice(text);
+    },
+    () => setNotice(undefined),
+  );
   const d = q.data;
   const autoSend = async (on: boolean) => {
     setSaveError(undefined);
@@ -352,7 +395,7 @@ export function RecurringDetailScreen({ id }: { id: string }) {
     ],
     ['Time zone', d.timezone],
   ];
-  const menu = canChange && !d.waiting ? actions.items(d) : [];
+  const menu = canChange ? actions.items(d) : [];
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="recurring-detail">
       <SubHeader icon={ArrowsClockwise} title={d.name} subtitle={d.client.displayName} />
@@ -364,7 +407,40 @@ export function RecurringDetailScreen({ id }: { id: string }) {
       ) : null}
       {d.waiting ? (
         <p role="status" className="rounded-lg bg-info-soft p-3 text-sm text-info">
-          This recurring invoice starts when its draft invoice is sent. Change it on that draft.
+          This recurring invoice has not started: it starts when its draft invoice is sent. Change
+          it on that draft, or end it here to keep the draft as a one-time invoice.
+        </p>
+      ) : null}
+      {d.pausedReason === 'CLIENT_ARCHIVED' ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-client-archived"
+        >
+          Paused because this client was archived. No invoice is made. Restoring the client does not
+          start it again: restore the client, then choose Resume here.
+        </p>
+      ) : null}
+      {d.billingStop ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-billing-stop"
+        >
+          Billing for {d.billingStop.service} is paused from {dayText(d.billingStop.stopsOn)}: no
+          invoice is made for a send day on or after it until billing resumes in that service&apos;s
+          Service &amp; Billing. Invoices already made are not changed.
+        </p>
+      ) : null}
+      {d.taxRateRemoved && (d.status === 'ACTIVE' || d.status === 'PAUSED') ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-tax-removed"
+        >
+          The tax rate of this recurring invoice was removed. Each new invoice is made as a draft
+          without tax, for you to add a current rate and send. To bill automatically again, end this
+          one and start a new one with a current rate.
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
@@ -421,7 +497,11 @@ export function RecurringDetailScreen({ id }: { id: string }) {
             </ul>
           ) : (
             <p className={quiet}>
-              {d.status === 'PAUSED' ? 'None while paused.' : 'No more invoices.'}
+              {d.status === 'PAUSED'
+                ? 'None while paused.'
+                : d.billingStop
+                  ? "None while the service's billing is paused."
+                  : 'No more invoices.'}
             </p>
           )}
         </section>
@@ -438,6 +518,18 @@ export function RecurringDetailScreen({ id }: { id: string }) {
             </li>
           ))}
         </ul>
+        {d.discountCents > 0 ? (
+          <div className="mt-3 flex flex-wrap justify-between gap-3 border-t border-divider pt-2 text-sm">
+            <span>Discount</span>
+            <span>-{money(d.discountCents)}</span>
+          </div>
+        ) : null}
+        {d.discountCents > 0 && d.discountReason ? (
+          <p className="mt-2 rounded-lg bg-canvas p-3 text-sm" data-testid="discount-reason">
+            <span className="block text-xs text-muted">Discount reason</span>
+            {d.discountReason}
+          </p>
+        ) : null}
       </section>
       <section className={card} aria-label="Invoices made" data-testid="recurring-invoices-made">
         <h2 className="mb-3 font-display text-lg font-bold text-heading">Invoices made</h2>
@@ -462,7 +554,7 @@ export function RecurringDetailScreen({ id }: { id: string }) {
         <ul className="flex flex-col gap-1 text-sm text-heading">
           {d.history.map((h, i) => (
             <li key={`${h.at}${i}`}>
-              {ACTION_WORD[h.action] ?? h.action} · {new Date(h.at).toLocaleString('en-US')}
+              {ACTION_WORD[h.action] ?? h.action} · {zonedWhen(h.at, timeZone)}
               {h.by ? ` · ${h.by}` : ''}
             </li>
           ))}

@@ -10,6 +10,7 @@ import {
   type FormCategory,
   INTAKE_FILE_SIZE_CHOICES,
   INTAKE_FORMS,
+  intakeFields,
   type IntakeAnswers,
   type IntakeFormDetail,
   type IntakeFormKey,
@@ -22,7 +23,10 @@ import {
   type IntakeView,
   type MemberRef,
   parseInput,
-  publicEmbedCode,
+  type PermissionCapability,
+  publicIntakeEmbedCode,
+  publicButtonCode,
+  publicPortalEntryUrl,
   type IntakeShare,
   SaveIntakeShareRequest,
   RequestIntakeCorrectionRequest,
@@ -33,10 +37,88 @@ import {
   SendIntakeFormRequest,
   UpdateAssignedFormRequest,
   UpdateIntakeSettingsRequest,
+  submissionIdOf,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockGrantsOf } from '../lib/mock';
 import { appointmentIntakes } from './appointment-intakes';
 import { mockIntakeAnswers } from './intake-forms-answers';
+import { teamFixtures } from './team';
+import { taxReturnMockOf, taxReturnMockRef } from './tax-return-workspace';
+
+/**
+ * Tax Returns Review 3 Missing 05 (mock mode): the forms sent from a tax return, with the return
+ * and when the first submission reached it (set once, as intakes.return_received_at).
+ */
+interface ReturnLink {
+  clientId: string;
+  taxReturn: { id: string; taxYear: number; formType: string | null };
+  receivedAt: string | null;
+}
+let linkedReturns: Map<string, ReturnLink> | undefined;
+const returnLinks = () => (linkedReturns ??= new Map());
+/** "2025 1040 Return" (the mock return's label) gives "1040"; "2025 Tax Return" none. */
+const formTypeOf = (label: string) => {
+  const form = label.split(' ').slice(1, -1).join(' ');
+  return form && form !== 'Tax' ? form : null;
+};
+
+/** The files of the submitted sample forms, each with the upload question it answers. */
+const ANNUAL_FILES: [string, string][] = [
+  ['W-2_2025.pdf', 'incomeDocuments'],
+  ['Driver_License.jpg', 'governmentId'],
+  ['Social_Security_Card.pdf', 'socialSecurityCard'],
+  ['Birth_Certificate.pdf', 'dependentDocuments'],
+];
+const BOOKKEEPING_FILES: [string, string][] = [['EIN_Letter.pdf', 'einDocument']];
+const questionOf = (slot: string) =>
+  [INTAKE_FORMS.ANNUAL_TAX!, INTAKE_FORMS.BOOKKEEPING!]
+    .flatMap(intakeFields)
+    .find((f) => f.key === slot)?.label ?? null;
+
+/** A submitted Bookkeeping form of a client who provides some documents later. */
+const bookkeepingAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeAnswers => ({
+  firstName: base['firstName'] ?? null,
+  lastName: base['lastName'] ?? null,
+  email: base['email'] ?? null,
+  phone: base['phone'] ?? null,
+  businessName: `${r.recipient.name.split(' ').at(-1) ?? 'Sample'} Pottery Studio (sample)`,
+  entityType: 'LLC',
+  commonExpenses: ['NONE'],
+  startMonth: '2026-10',
+  needsCatchUp: false,
+  needsCleanup: 'NOT_SURE',
+  documentsTiming: 'LATER',
+  lastYearReturn: { notAvailable: true, reason: 'The return is still being prepared.' },
+});
+
+/** A submitted Business Development form (BD-02.3), its answers as the client gave them. */
+const advisoryAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeAnswers => ({
+  fullName: r.recipient.name,
+  phone: base['phone'] ?? null,
+  email: base['email'] ?? null,
+  authorizedRequester: 'ME',
+  requesterRole: 'Founder',
+  services: ['FORMATION', 'EIN'],
+  currentStatus: 'STARTING',
+  businessType: 'LLC',
+  hasNameInMind: false,
+  businessTaxYear: 'CALENDAR',
+  accountingMethod: 'CASH',
+  usesSoftware: 'NOT_YET',
+  hasBookkeeper: 'NO',
+  productsOrServices: 'Mobile coffee cart (sample)',
+  targetMarket: 'Office parks',
+  unique: 'Locally roasted beans',
+  nearTermVision: 'Two carts',
+  primaryState: 'GA',
+  formationPlace: 'ANOTHER_STATE',
+  formationState: 'DE',
+  registeredAgentStates: ['AL', 'FL'],
+  mainGoals: 'Launch by spring',
+  timeframe: 'ASAP',
+  longTermVision: 'A storefront',
+  stage: 'IDEA',
+});
 
 /** The categories with a mock service, and the service kind (one of the built-in forms' six). */
 const KIND_OF_CATEGORY: Partial<Record<FormCategory, IntakeFormKey>> = {
@@ -63,6 +145,10 @@ const PORTAL = process.env.NEXT_PUBLIC_PORTAL_BASE_URL ?? 'http://portal.localho
  * no sent forms and only the starter templates.
  */
 
+/** A made-up drawn signature (PNG, base64). */
+const SAMPLE_DRAWING =
+  'iVBORw0KGgoAAAANSUhEUgAAASwAAABkAQMAAAAGz5+DAAAABlBMVEX///8LHEjH56hgAAAAAnRSTlMA/1uRIrUAAAJrSURBVHja7ZY9ctswEIWB2QIlLpAJruHCQ1xJJQuNyM6lj5CbZJgT5AjGEVCiwBDetyRhiqJkFelCeGYlUx/eYn+0kFLHOtax/svlh2coU8ZnMFfKM3JdKlFRSY8pXZRNypfyGKOk9KhKKYF33PduA/ul0ntI3g/GsYJ7S8pkSPZ3swbFD5YsVP5wMG4/mIukjlX8e+JgdNkPJiPaUfLHQYxGgrHbYHRaWAOV7ldWHpKbYHSEAUaT5KDMaMu2MhQWQnQtJIsfdYks+RWMwS4DjPJiPEvZ7Nb5mbAPGDmgSI6oYcdYrEXABvsO8xumspD0uWJSCcDO4Z3EkeYNVFPoxMC1xw7fwEDEwWG3xPsTpiH+t4Fkg20dKuMh6cKMYbd6BXY2jJ3BnvHwUk8pBMxZ864WbAKWIJkvS94r1gJLwCKfUkdmdfJLYwgxGcYiszoSMHZPwdUzLVjkvwkLjFEwMJJRV7GXCdNBMDY0MGsG0y/Z53WasBMT/EJDxfqpjGssXGGm14wpWmNxwlrFHwFTgnH/ThitMD1jJzytmP4OU7dY4ATz05crTFXMrLFhgy1no/4R1ku4wAZXsR/72IBSxE7tYpIQSS+KRXUCbEKoVaDI/nTJ11g7V0FqitLrUYZAXGGqYtwhXH/pzevx8FUswaTfsmesyzcYOkT6TSX0hRzchjV2WvqNm5w/yEiUv52tLfo3ActoiQ5jw6Z9rMX4ulh8p+/M/RZCZ/jz8OfyPvYKrDEBExBfzLCPNfDn4c8+uuE8iVA/T8C7t8dbmEfpw2X/DvPs/ebS7Z+5dKk8ddHrfPzYOdax/u36BCr5avdkyqOGAAAAAElFTkSuQmCC';
+
 type MockRole = 'OWNER' | 'ADMIN' | 'STAFF';
 interface Options {
   role?: MockRole;
@@ -78,6 +164,9 @@ const LATER = 'Choose an expiration date and time later than now.';
 const copy = <T>(value: T): T => structuredClone(value);
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
 const day = (hours: number) => ago(hours).slice(0, 10);
+/** The team mock's Sam Staff, who works with the first form's client (USABILITY-03). */
+const samStaffId = () => teamFixtures().find((m) => m.user.name === 'Sam Staff')!.user.id;
+
 const staff = (n: number, name: string): MemberRef => ({
   userId: `0199c0a0-0b00-7000-8000-${String(n).padStart(12, '0')}`,
   name,
@@ -116,7 +205,7 @@ function defaultSettings(): IntakeSettings {
     general: {
       defaultExpirationDays: 14,
       allowSaveAndResume: true,
-      requireSignature: true,
+      requireSignature: false,
       autoSubmissionId: true,
       defaultOwner: null,
     },
@@ -204,6 +293,7 @@ function seed(empty: boolean): Store {
     lastUsedAt: empty ? null : ago(24 * (3 + i * 2)),
     updatedAt: ago(24 * (5 + i)),
     owner: people[i % people.length] ?? null,
+    archived: false,
     internalNotes: null,
     sections: [
       section('personal', 'Personal Information', [
@@ -251,7 +341,7 @@ function seed(empty: boolean): Store {
     ['Ravi Greenwood', 1, 'EXPIRED', 400, 330, 1],
     ['Kendra Gill', 2, 'COMPLETED', 150, 130, 0],
     ['Jonah Yates', 0, 'IN_PROGRESS', 40, 10, 1],
-    ['Clara Voss', 1, 'SUBMITTED', 30, 12, 2],
+    ['Clara Voss', 7, 'SUBMITTED', 30, 12, 2],
     ['Owen Hartley', 4, 'SENT', 20, null, 3],
     ['Grace Pruitt', 3, 'UNDER_REVIEW', 90, 30, 0],
   ];
@@ -302,6 +392,27 @@ function seed(empty: boolean): Store {
                 },
               ]
             : []),
+          // Clients Review 3 R01: the mail service's events, as the API's History words them:
+          // Selma's Resend was delivered; the later reminder bounced.
+          ...(name === 'Selma Shields'
+            ? [
+                {
+                  id: uuid('0e00', i * 10 + 5),
+                  at: ago(30),
+                  kind: 'RESENT' as const,
+                  label: 'Form resent: the email was delivered',
+                  by: people[who]?.name ?? null,
+                },
+                {
+                  id: uuid('0e00', i * 10 + 6),
+                  at: ago(6),
+                  kind: 'REMINDER' as const,
+                  label:
+                    'Reminder email bounced: the mailbox did not take it (it may be full or unavailable)',
+                  by: people[who]?.name ?? null,
+                },
+              ]
+            : []),
         ];
         return {
           id: uuid('0a00', i + 1),
@@ -311,6 +422,8 @@ function seed(empty: boolean): Store {
             name,
             email: `${first.toLowerCase()}@example.test`,
             phone: `(555) 040-${String(1000 + i)}`,
+            // USABILITY-03: the first form's client works with the team mock's Sam Staff.
+            assignedUserId: i === 0 ? samStaffId() : null,
           },
           form: { id: form?.id ?? uuid('0f00', 1), name: form?.name ?? 'Form' },
           service: {
@@ -337,35 +450,52 @@ function seed(empty: boolean): Store {
           progress: {
             percent: submitted ? 100 : status === 'IN_PROGRESS' ? 45 : 0,
             allQuestionsAnswered: submitted,
-            requiredDocumentsUploaded: submitted,
+            // BK-02.2: Kendra's Bookkeeping form was sent with two documents still to come.
+            requiredDocumentsUploaded: submitted && name !== 'Kendra Gill',
             submitted,
             readyForReview: status === 'SUBMITTED' || status === 'UNDER_REVIEW',
           },
           documents: submitted
-            ? ['W-2_2025.pdf', 'Driver_License.jpg', 'Prior_Year_Return.pdf', '1099-INT.pdf'].map(
-                (fileName, k) => ({
-                  id: uuid('0d00', i * 10 + k),
-                  fileName,
-                  contentType: fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
-                  questionLabel: 'Tax documents',
-                  uploadedAt: ago((last ?? 0) + 1),
-                  scanStatus: 'CLEAN' as const,
-                }),
-              )
+            ? (name === 'Kendra Gill'
+                ? BOOKKEEPING_FILES
+                : name === 'Clara Voss'
+                  ? []
+                  : ANNUAL_FILES
+              ).map(([fileName, slot], k) => ({
+                id: uuid('0d00', i * 10 + k),
+                fileName,
+                contentType: fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
+                questionLabel: questionOf(slot),
+                slot,
+                uploadedAt: ago((last ?? 0) + 1),
+                scanStatus: 'CLEAN' as const,
+              }))
             : [],
           notes: submitted
             ? [
                 {
                   id: uuid('0c00', i),
-                  text: 'Client provided all requested documents. Looks complete.',
+                  text:
+                    name === 'Kendra Gill'
+                      ? 'Client will send the remaining documents later.'
+                      : 'Client provided all requested documents. Looks complete.',
                   by: people[who] ?? null,
                   at: ago(last ?? 0),
                 },
               ]
             : [],
           history,
-          communications: history.filter((h) => h.kind === 'SENT'),
+          communications: history.filter((h) => ['SENT', 'RESENT', 'REMINDER'].includes(h.kind)),
           revisionNote: null,
+          // Intake Review 2 23-g: the mock firm numbers its forms (Auto-generate submission ID on).
+          submissionId: submissionIdOf(i + 1),
+          // R2-19b/21: an open form sent by email has its secure link on (Owen: none, no login).
+          secureLink: ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(status)
+            ? {
+                active: name !== 'Owen Hartley',
+                expiresAt: name !== 'Owen Hartley' ? ago(-24 * 20) : null,
+              }
+            : { active: false, expiresAt: null },
         };
       });
   return {
@@ -399,6 +529,16 @@ function storeFor(options: Options): Store {
     stores.set(key, s);
   }
   return s;
+}
+
+/**
+ * The intake forms sent to one client, as `api.intakeForms` holds them: the Client Portal's form
+ * counts are made from these, as the API counts the client's intakes.
+ */
+export function mockIntakeFormsOfClient(clientId: string): readonly { status: IntakeStatus }[] {
+  return storeFor({}).assigned.filter(
+    (r) => r.recipient.kind === 'CLIENT' && r.recipient.id === clientId,
+  );
 }
 
 // As the API's TAB_STATUSES: "all" is every sent form that is not archived.
@@ -463,7 +603,9 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       kind: 'INTAKE_FORM' as const,
       itemId: f.id,
       url,
-      embedCode: publicEmbedCode(url, f.name),
+      embedCode: publicIntakeEmbedCode(url, f.name),
+      buttonCode: publicButtonCode(url, f.name),
+      portalEntryUrl: publicPortalEntryUrl(PORTAL, 'lvp'),
       state: !s.live.has(f.id)
         ? ('DRAFT' as const)
         : kind === MOCK_NOT_ON_BEGIN_ONLINE
@@ -471,13 +613,16 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
           : ('LIVE' as const),
     };
   };
+  /** Intake Review 2 P4-16: each form's share link generation (Make a New Link adds one). */
+  const linkVersions = new Map<string, number>();
   const shareOf = (id: string): IntakeShare => {
     const f = findForm(id);
     const shareable = s.live.has(f.id) && f.status !== 'RETIRED';
     const main = mainLinkOf(f);
     const set = shares.get(id) ?? { sharing: shareable && !main, portalPublished: false };
-    // The share link's token: 43 base64url characters, as the API's.
-    const url = `${PORTAL}/lvp/start/${f.id.replace(/-/g, '')}mockshare00`;
+    // The share link's token: 43 base64url characters, as the API's; its generation (P4-16) last.
+    const version = String(linkVersions.get(id) ?? 0).padStart(2, '0');
+    const url = `${PORTAL}/lvp/start/${f.id.replace(/-/g, '')}mockshare${version}`;
     return {
       templateId: f.id,
       main: main !== null,
@@ -491,7 +636,9 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
               kind: 'INTAKE_FORM',
               itemId: f.id,
               url,
-              embedCode: publicEmbedCode(url, f.name),
+              embedCode: publicIntakeEmbedCode(url, f.name),
+              buttonCode: publicButtonCode(url, f.name),
+              portalEntryUrl: publicPortalEntryUrl(PORTAL, 'lvp'),
               state: 'LIVE',
             }
           : null),
@@ -499,6 +646,11 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
   };
   const managers = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+  };
+  /** Intake Forms Review 3 (R2-24c), as the API: each builder action by its own permission. */
+  const needs = (capability: PermissionCapability) => {
+    if (!mockGrantsOf('INTAKE_FORMS', role).includes(capability))
+      throw fail(403, 'FORBIDDEN', 'You do not have access to this action');
   };
   const event = (r: AssignedFormRecord, kind: AssignedFormEvent['kind'], label: string) => {
     const e: AssignedFormEvent = {
@@ -519,8 +671,14 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
    */
   const payroll = (r: AssignedFormRecord) =>
     s.forms.find((f) => f.id === r.form.id)?.category === 'PAYROLL';
+  /** BK-02.2: one record holds a real Bookkeeping form, its documents to be provided later. */
+  const bookkeeping = (r: AssignedFormRecord) => r.recipient.name === 'Kendra Gill';
+  /** BD-02.3: one record holds a real Business Development form. */
+  const advisory = (r: AssignedFormRecord) => r.recipient.name === 'Clara Voss';
   const answersOf = (r: AssignedFormRecord): IntakeAnswers => {
     const answers = mockIntakeAnswers(r);
+    if (bookkeeping(r)) return bookkeepingAnswers(r, answers);
+    if (advisory(r)) return advisoryAnswers(r, answers);
     if (!payroll(r) || Object.keys(answers).length === 0) return answers;
     return {
       fullName: r.recipient.name,
@@ -530,6 +688,15 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       totalEmployees: 12,
       fullTimeEmployees: 9,
       partTimeEmployees: 3,
+      workStates: ['GA', 'AL'],
+      workLocations: [
+        { id: 'w1', state: 'GA', workTypes: ['ON_SITE', 'REMOTE'], localities: 'Atlanta' },
+        { id: 'w2', state: 'AL', workTypes: ['REMOTE'], localities: null },
+      ],
+      multiStateEmployees: 'NO',
+      startDate: '2026-10-01',
+      firstPayDate: '2026-10-16',
+      payrollApprover: 'PRIMARY_CONTACT',
     };
   };
   const toView = (r: AssignedFormRecord): IntakeView => ({
@@ -538,7 +705,13 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     service: {
       id: r.service?.id ?? uuid('0e10', 1),
       name: r.service?.name ?? 'Personal Tax',
-      kind: payroll(r) ? 'PAYROLL' : 'ANNUAL_TAX',
+      kind: bookkeeping(r)
+        ? 'BOOKKEEPING'
+        : advisory(r)
+          ? 'BUSINESS_DEVELOPMENT'
+          : payroll(r)
+            ? 'PAYROLL'
+            : 'ANNUAL_TAX',
     },
     engagement: {
       id: uuid('1e00', 1),
@@ -551,21 +724,42 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     correctionNote: r.status === 'NEEDS_CORRECTION' ? r.revisionNote : null,
     correctionRequestedAt: r.status === 'NEEDS_CORRECTION' ? r.lastActivityAt : null,
     submittedAt: r.submittedAt,
+    // Review 3 Missing 05: the return it was sent from, and when the first submission reached it.
+    taxReturn: returnLinks().get(r.id)?.taxReturn ?? null,
+    returnReceivedAt: returnLinks().get(r.id)?.receivedAt ?? null,
     createdAt: r.sentAt ?? new Date().toISOString(),
     updatedAt: r.lastActivityAt ?? new Date().toISOString(),
-    definition: payroll(r) ? INTAKE_FORMS.PAYROLL! : INTAKE_FORMS.ANNUAL_TAX!,
+    definition: bookkeeping(r)
+      ? INTAKE_FORMS.BOOKKEEPING!
+      : advisory(r)
+        ? INTAKE_FORMS.BUSINESS_DEVELOPMENT!
+        : payroll(r)
+          ? INTAKE_FORMS.PAYROLL!
+          : INTAKE_FORMS.ANNUAL_TAX!,
     answers: answersOf(r),
     savedSteps: [],
     locked: !['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(r.status),
     uploads: r.documents.map((d) => ({
       documentId: d.id,
-      slot: 'documents',
+      slot: d.slot ?? '',
       fileName: d.fileName,
       contentType: d.contentType,
       sizeBytes: 120_000,
       scanStatus: d.scanStatus,
       createdAt: d.uploadedAt,
     })),
+    // Intake guide A SH-04.1: a payroll form is signed by drawing here, any other by typing.
+    signature: r.submittedAt
+      ? {
+          printedName: r.recipient.name,
+          typedSignature: r.recipient.name,
+          method: payroll(r) ? 'DRAWN' : 'TYPED',
+          title: null,
+          signedAt: r.submittedAt,
+          agreements: [{ title: 'Client Intake Agreement (sample)', version: 2 }],
+          imagePng: payroll(r) ? SAMPLE_DRAWING : null,
+        }
+      : null,
   });
   const setStatus = (r: AssignedFormRecord, status: IntakeStatus) => {
     r.status = status;
@@ -599,8 +793,15 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
             status: 'FAILED',
             reason:
               'Nothing was sent: this client has no client portal login yet, and the form opens in the portal. Invite them to the portal, then use Resend.',
+            acceptedAt: null,
+            providerRef: null,
           }
-        : { status: 'SENT', reason: null },
+        : {
+            status: 'SENT',
+            reason: null,
+            acceptedAt: new Date().toISOString(),
+            providerRef: 'mock-message-id',
+          },
     };
   };
 
@@ -687,6 +888,8 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
             to: 'c***@example.test',
             portalNotice: true,
             reason: null,
+            acceptedAt: null,
+            providerRef: null,
           },
         };
       }
@@ -704,6 +907,13 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         throw fail(409, 'FORM_NOT_PUBLISHED', 'Publish this form before sending it');
       // Clients Review Two N8-23 as the API: no active service is needed (the API links the form
       // to a pending request for the service), so a send is never refused for that.
+      // Review 3 Missing 05, as the API: only the client's own return (400 on taxReturnId).
+      const forReturn =
+        input.taxReturnId && rc.kind === 'CLIENT' && taxReturnMockOf(rc.id, input.taxReturnId)
+          ? taxReturnMockRef(input.taxReturnId)
+          : null;
+      if (input.taxReturnId && !forReturn)
+        throw fail(400, 'VALIDATION_FAILED', "That tax return is not this client's");
       const open = s.assigned.find(
         (r) =>
           r.recipient.id === rc.id &&
@@ -727,6 +937,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
           name: 'Selected recipient',
           email: null,
           phone: null,
+          assignedUserId: null,
         },
         form: { id: form.id, name: form.name },
         service: form.service,
@@ -750,6 +961,10 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
               ? null
               : `${input.expiresOn ?? day(-24 * 14)}T23:59:59.999Z`,
         formVersionId: form.id,
+        // 23-g, as the database: numbered while Auto-generate submission ID is on.
+        submissionId: s.settings.general.autoSubmissionId
+          ? submissionIdOf(s.assigned.length + 1)
+          : null,
         submittedAt: null,
         completedAt: null,
         completedBy: null,
@@ -765,9 +980,34 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         history: [],
         communications: [],
         revisionNote: null,
+        // R2-19b/21: an emailed form carries a secure link of up to 30 days.
+        secureLink:
+          input.channel === 'EMAIL'
+            ? { active: true, expiresAt: ago(-24 * 14) }
+            : { active: false, expiresAt: null },
       };
       event(r, 'SENT', `Form sent by ${input.channel.toLowerCase()}`);
       s.assigned.unshift(r);
+      if (forReturn && input.taxReturnId) {
+        // The portal is another site in mock mode: "autosubmit" in the subject stands for the
+        // client submitting at once. As the API, the first submission marks it received, once.
+        const submitted = input.subject.toLowerCase().includes('autosubmit');
+        if (submitted) {
+          setStatus(r, 'SUBMITTED');
+          r.submittedAt = at;
+          r.progress.submitted = true;
+          event(r, 'SUBMITTED', 'Form submitted by the client');
+        }
+        returnLinks().set(r.id, {
+          clientId: rc.id,
+          taxReturn: {
+            id: input.taxReturnId,
+            taxYear: forReturn.taxYear,
+            formType: formTypeOf(forReturn.taxReturn.label),
+          },
+          receivedAt: submitted ? at : null,
+        });
+      }
       // A9: a form sent for an appointment shows on that appointment.
       if (input.appointmentId)
         appointmentIntakes().set(input.appointmentId, {
@@ -789,6 +1029,9 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
           to: input.channel === 'PORTAL' ? 'Client portal' : 'c***@example.test',
           // 19b: the portal notice and, when nothing went out, why (as the API says it).
           portalNotice: !undelivered,
+          // 19b: the mail service's acceptance of the email: its time and short reference.
+          acceptedAt: !undelivered && input.channel === 'EMAIL' ? '2026-11-19T15:04:00.000Z' : null,
+          providerRef: !undelivered && input.channel === 'EMAIL' ? '0100019a' : null,
           reason: undelivered
             ? 'Nothing was sent: this client has no client portal login yet, and the form opens in the portal. Invite them to the portal, then use Resend.'
             : null,
@@ -835,6 +1078,18 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       await mockDelay();
       const input = parseInput(UpdateAssignedFormRequest, body);
       const r = find(id);
+      if (input.assignedUserId) {
+        // As the API: a Staff member takes only a form of their own client or lead.
+        const member = teamFixtures().find((m) => m.user.id === input.assignedUserId);
+        if (!member || member.status !== 'ACTIVE')
+          throw new ApiRequestError(409, 'NOT_A_MEMBER', 'The assignee is not an active member');
+        if (member.role === 'STAFF' && member.user.id !== r.recipient.assignedUserId)
+          throw new ApiRequestError(
+            409,
+            'CLIENT_NOT_ASSIGNED',
+            'This client is not assigned to that staff member',
+          );
+      }
       if (input.assignedUserId !== undefined) {
         r.assignedTo = input.assignedUserId
           ? { userId: input.assignedUserId, name: 'Assigned member' }
@@ -865,6 +1120,17 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     // 19b as the API: only an open form, and the answer says what really happened.
     resend: async (id) => nudge(id, 'resend'),
     remind: async (id) => nudge(id, 'remind'),
+    // R2-19b/21 as the API: the emailed link off at once, kept in History.
+    turnOffSecureLink: async (id) => {
+      await mockDelay();
+      const r = find(id);
+      needs('EDIT');
+      if (r.secureLink.expiresAt) {
+        r.secureLink = { active: false, expiresAt: null };
+        event(r, 'LINK_OFF', 'Secure link turned off');
+      }
+      return copy(r);
+    },
     markReviewed: async (id) => {
       await mockDelay();
       const r = find(id);
@@ -908,6 +1174,16 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       event(r, 'ARCHIVED', 'Form archived');
       return copy(r);
     },
+    // Intake Forms Review 3 (R2-24c), as the API: the same record back, by its own facts.
+    restore: async (id) => {
+      await mockDelay();
+      const r = find(id);
+      if (r.status === 'ARCHIVED') {
+        setStatus(r, r.submittedAt ? 'SUBMITTED' : 'SENT');
+        event(r, 'RESTORED' as never, 'Form restored');
+      }
+      return copy(r);
+    },
     exportPdf: async (id) => {
       await mockDelay();
       const r = find(id);
@@ -926,6 +1202,8 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         f.status === 'DRAFT' && s.live.has(f.id) ? { ...f, status: 'PUBLISHED' as const } : f;
       const rows = s.forms
         .map(shown)
+        // Intake Review 2 24c-i, as the API: the Archived view lists only the archived ones.
+        .filter((f) => f.archived === (q.archived === 'true'))
         .filter((f) => q.templates === 'all' || String(f.isTemplate) === q.templates)
         .filter((f) => !q.category || f.category === q.category)
         .filter((f) => !q.status || f.status === q.status)
@@ -974,7 +1252,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     createForm: async (body) => {
       await mockDelay();
-      managers();
+      needs('CREATE');
       const input = parseInput(SaveIntakeFormRequest, body);
       const source =
         input.startFrom && input.startFrom.kind !== 'SCRATCH'
@@ -1009,6 +1287,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         category: filed.category,
         service: filed.service ?? null,
         description: input.description ?? null,
+        archived: false,
         isTemplate: input.isTemplate,
         custom: true,
         status: 'DRAFT',
@@ -1032,6 +1311,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
           showProgressBar: input.settings?.showProgressBar ?? true,
           expiresAfterDays: input.settings?.expiresAfterDays ?? null,
           successMessage: input.settings?.successMessage ?? null,
+          colors: input.settings?.colors ?? null,
         },
         version: 1,
         publishedAt: null,
@@ -1041,10 +1321,14 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     saveForm: async (id, body) => {
       await mockDelay();
-      managers();
+      needs('EDIT');
       const input = parseInput(SaveIntakeFormRequest, body);
       const f = findForm(id);
       if (f.status === 'RETIRED') throw fail(409, 'INVALID_STATUS', 'This form is archived');
+      // Intake guide A SH-02.2, as the API: a form stays with its service and so its agreement.
+      if (input.category !== f.category || (input.serviceId && input.serviceId !== f.service?.id)) {
+        throw fail(400, 'VALIDATION_FAILED', "A form's service cannot change");
+      }
       // As the API: a published version stays as it is; the changes are the next draft version.
       if (f.status === 'PUBLISHED') {
         f.version += 1;
@@ -1052,7 +1336,6 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         f.publishedAt = null;
       }
       f.name = input.name;
-      f.category = input.category;
       f.description = input.description ?? null;
       f.internalNotes = input.internalNotes ?? null;
       if (input.sections) {
@@ -1077,7 +1360,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     publishForm: async (id) => {
       await mockDelay();
-      managers();
+      needs('EDIT');
       const f = findForm(id);
       const bad = f.sections
         .flatMap((sec) => sec.questions)
@@ -1095,7 +1378,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     duplicateForm: async (id, asTemplate = false, formId?: string) => {
       void formId;
       await mockDelay();
-      managers();
+      needs('CREATE');
       const f = findForm(id);
       const d: IntakeFormDetail = {
         ...copy(f),
@@ -1115,10 +1398,23 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     archiveForm: async (id) => {
       await mockDelay();
-      managers();
+      needs('DELETE');
       const f = findForm(id);
       f.status = 'RETIRED';
+      f.archived = true;
       s.live.delete(f.id);
+      return copy(f);
+    },
+    // Intake Review 2 24c-i, as the API: Delete brings it back as a draft to publish.
+    restoreForm: async (id) => {
+      await mockDelay();
+      needs('DELETE');
+      const f = findForm(id);
+      if (f.archived) {
+        f.archived = false;
+        f.status = 'DRAFT';
+        f.updatedAt = new Date().toISOString();
+      }
       return copy(f);
     },
     publicLink: async (id) => {
@@ -1133,7 +1429,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     saveShare: async (id, body) => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       const input = parseInput(SaveIntakeShareRequest, body);
       const before = shareOf(id);
       if ((input.sharing || input.portalPublished) && !before.shareable) {
@@ -1145,6 +1441,16 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       });
       return shareOf(id);
     },
+    // P4-16, as the API: a new link generation; a main form has no link of its own (409).
+    rotateShare: async (id) => {
+      await mockDelay();
+      needs('MANAGE');
+      const before = shareOf(id);
+      if (before.main)
+        throw fail(409, 'NOT_SHAREABLE', 'This form is reached through its Begin Online page');
+      linkVersions.set(id, (linkVersions.get(id) ?? 0) + 1);
+      return shareOf(id);
+    },
 
     settings: async () => {
       await mockDelay();
@@ -1152,7 +1458,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     updateSettings: async (body) => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       const input = parseInput(UpdateIntakeSettingsRequest, body);
       if (input.version !== s.settings.version)
         throw fail(409, 'SAVE_CONFLICT', 'Someone saved the settings first');
@@ -1216,7 +1522,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     resetSettings: async (body) => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       parseInput(ResetIntakeSettingsRequest, body);
       const version = s.settings.version;
       s.settings = {
@@ -1234,7 +1540,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     testReminder: async () => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       return { ok: true };
     },
     settingsChanges: async () => {
@@ -1250,6 +1556,48 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
  * submitted intake and the season before's completed one; their ids are records of the intake
  * forms mock, so Open shows that form's page and Request Correction goes through `api.intakeForms`.
  */
+/**
+ * Intake Review 2 23-g (mock mode): Intake Form Settings > Use this branding on client-facing
+ * forms, as the portal info reads it for the forms outside the portal.
+ */
+export const mockFormBranding = (): boolean => storeFor({}).settings.branding.useFirmBranding;
+
+/**
+ * Clients Review 3 R22: the client's intake forms as the client's Activity lists them (sent,
+ * submitted, completed), the same forms its Intake Forms tab lists (`createIntakesMock`).
+ */
+export function mockClientIntakeActivity(clientId: string): readonly {
+  id: string;
+  title: string;
+  sentAt: string | null;
+  submittedAt: string | null;
+  completedAt: string | null;
+}[] {
+  const s = storeFor({});
+  const linked = s.assigned
+    .filter((r) => returnLinks().get(r.id)?.clientId === clientId)
+    .map((r) => ({
+      id: r.id,
+      title: r.form.name,
+      sentAt: r.sentAt,
+      submittedAt: r.submittedAt,
+      completedAt: r.status === 'COMPLETED' ? (r.lastActivityAt ?? r.sentAt) : null,
+    }));
+  const fixed = [3, 6].map((n) => {
+    const record = s.assigned.find((r) => r.id === uuid('0a00', n));
+    const status = record?.status ?? (n === 6 ? 'COMPLETED' : 'SUBMITTED');
+    return {
+      id: uuid('0a00', n),
+      title: record?.form.name ?? 'Intake form',
+      // Two forms with one name: sent and submitted on different days, so they read apart.
+      sentAt: ago(n === 6 ? 150 : 120),
+      submittedAt: ago(n === 6 ? 90 : 60),
+      completedAt: status === 'COMPLETED' ? ago(40) : null,
+    };
+  });
+  return [...linked, ...fixed];
+}
+
 export function createIntakesMock(): IntakesClient {
   const season = new Date().getFullYear() - 1;
   // The same store as `api.intakeForms` in mock mode, so a correction requested there shows here.
@@ -1267,15 +1615,47 @@ export function createIntakesMock(): IntakesClient {
       correctionNote: record?.status === 'NEEDS_CORRECTION' ? (record.revisionNote ?? null) : null,
       correctionRequestedAt: null,
       submittedAt: ago(60),
+      taxReturn: null,
+      returnReceivedAt: null,
       createdAt: ago(120),
       updatedAt: ago(40),
     };
   };
+  /** Review 3 Missing 05: a form sent from one of the client's returns, as the API lists it. */
+  const linked = (r: AssignedFormRecord, link: ReturnLink): IntakeSummary => ({
+    id: r.id,
+    status: r.status,
+    service: {
+      id: r.service?.id ?? uuid('5e00', 1),
+      name: r.service?.name ?? r.form.name,
+      kind: 'ANNUAL_TAX',
+    },
+    // The return's engagement, as the tax returns mock registers it.
+    engagement: {
+      id: `0199c1e0-0000-7000-8000-${link.taxReturn.id.slice(-12)}`,
+      title: `${link.taxReturn.taxYear} Tax Return`,
+      taxYear: link.taxReturn.taxYear,
+    },
+    formVersion: 1,
+    version: 1,
+    dueOn: r.dueOn,
+    correctionNote: r.status === 'NEEDS_CORRECTION' ? r.revisionNote : null,
+    correctionRequestedAt: null,
+    submittedAt: r.submittedAt,
+    taxReturn: link.taxReturn,
+    returnReceivedAt: link.receivedAt,
+    createdAt: r.sentAt ?? ago(1),
+    updatedAt: r.lastActivityAt ?? ago(1),
+  });
   const notHere = () => Promise.reject(fail(501, 'NOT_MOCKED', 'Not in the intakes mock'));
   return {
-    listForClient: async () => {
+    listForClient: async (clientId) => {
       await mockDelay();
-      return [intake(3, season, 'SUBMITTED'), intake(6, season - 1, 'COMPLETED')];
+      const sent = s.assigned.flatMap((r) => {
+        const link = returnLinks().get(r.id);
+        return link && link.clientId === clientId ? [linked(r, link)] : [];
+      });
+      return [...sent, intake(3, season, 'SUBMITTED'), intake(6, season - 1, 'COMPLETED')];
     },
     send: notHere,
     get: notHere,

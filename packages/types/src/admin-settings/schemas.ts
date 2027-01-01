@@ -227,7 +227,17 @@ export const AdminEmailSection = section(AdminEmailSettings).extend({
   smtpConfigured: z.boolean(),
 });
 export type AdminEmailSection = z.infer<typeof AdminEmailSection>;
-export const SaveAdminEmailRequest = saveSection(AdminEmailSettings);
+const SaveAdminEmailSettings = AdminEmailSettings.superRefine((value, context) => {
+  for (const key of ['billing', 'securityAlerts'] as const) {
+    if (value.recipients[key] === 'NOBODY')
+      context.addIssue({
+        code: 'custom',
+        path: ['recipients', key],
+        message: 'Choose an administrator group for this alert.',
+      });
+  }
+});
+export const SaveAdminEmailRequest = saveSection(SaveAdminEmailSettings);
 export type SaveAdminEmailRequest = z.input<typeof SaveAdminEmailRequest>;
 
 /** Send Test Email: the provider's answer; nothing is saved. */
@@ -269,7 +279,11 @@ export const AdminSystemHealth = z.object({
   checkedAt: DateTime,
   services: z.array(
     z.object({
-      key: z.enum(['api', 'database', 'storage', 'email', 'sms', 'payments']),
+      /**
+       * `campaign_email` (Leads Review 3, Original 14): whether firms' email campaigns reach their
+       * clients (on) or are held for everyone but the firm's own team (a test site).
+       */
+      key: z.enum(['api', 'database', 'storage', 'email', 'sms', 'payments', 'campaign_email']),
       status: AdminServiceStatus,
       /** What was checked or why it is not ("SES", "EMAIL_MODE is log"); never a secret. */
       detail: z.string().nullable(),

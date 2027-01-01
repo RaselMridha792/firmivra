@@ -35,10 +35,11 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { HtmlFrame } from '../../templates/_components/html-preview';
 import { CommsHelp } from './communications-help';
@@ -49,14 +50,14 @@ import {
   StatusPill,
   card,
   channelOf,
-  dateTimeText,
   dayText,
   linkBtn,
   percent,
   plain,
   quiet,
   subtle,
-  timeText,
+  useFirmTime,
+  zonedText,
 } from './communications-shared';
 
 const TABS = ['Overview', 'Recipients', 'Activity', 'Message', 'Settings'] as const;
@@ -87,6 +88,7 @@ const RECIPIENT_TONE: Record<string, 'success' | 'info' | 'danger' | 'warning' |
 
 /** /communications/[id]: Communication Details & Results. */
 export function ResultsScreen({ id }: { id: string }) {
+  const cameFrom = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
   const router = useRouter();
   const [tab, setTab] = useState<TabId>('Overview');
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
@@ -100,9 +102,11 @@ export function ResultsScreen({ id }: { id: string }) {
   if (results.isError)
     return (
       <div className="flex flex-col gap-3" data-testid="results-error">
-        <Link href="/communications" className="text-sm font-medium text-link">
-          ← Back to Communications
-        </Link>
+        {cameFrom ? null : (
+          <Link href="/communications" className="text-sm font-medium text-link">
+            ← Back to Communications
+          </Link>
+        )}
         <p role="alert" className={quiet}>
           These results are not available. The communication may have been removed, or we could not
           load it.
@@ -130,11 +134,15 @@ export function ResultsScreen({ id }: { id: string }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="results-page">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
-        <Link href="/communications" className="text-link">
-          ← Sent History
-        </Link>
-      </nav>
+      {/* Communications Review 3 R07: opened from a list, the page's Back (above) returns to
+          that exact list; opened directly, this goes to Sent History, not the Overview. */}
+      {cameFrom ? null : (
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
+          <Link href="/communications?tab=sent" className="text-link">
+            ← Sent History
+          </Link>
+        </nav>
+      )}
       {/* Leads row 14: Firmivra Mail on a test site sends only to the firm's own team. */}
       {r.note ? (
         <p
@@ -156,43 +164,49 @@ export function ResultsScreen({ id }: { id: string }) {
           </div>
           <p className="mt-1 text-sm text-muted">
             {when
-              ? `${d.sentAt ? 'Sent' : 'Scheduled for'} ${dayText(when)} at ${timeText(when)}`
+              ? `${d.sentAt ? 'Sent' : 'Scheduled for'} ${zonedText(when, d.timezone)}`
               : 'Not sent yet'}{' '}
             · Created by {d.createdBy.name}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Actions">
-          <button type="button" className={subtle} onClick={duplicate}>
-            <Copy aria-hidden weight="bold" className="size-4" /> Duplicate
-          </button>
+          {/* Communications follow-up B01: write actions only for a member who may write. */}
+          {r.canWrite ? (
+            <button type="button" className={subtle} onClick={duplicate}>
+              <Copy aria-hidden weight="bold" className="size-4" /> Duplicate
+            </button>
+          ) : null}
           {r.canExport ? (
             <button type="button" className={subtle} onClick={() => void exportResults()}>
               <DownloadSimple aria-hidden weight="bold" className="size-4" /> Export Results
             </button>
           ) : null}
-          {d.status === 'SCHEDULED' ? (
+          {r.canWrite && d.status === 'SCHEDULED' ? (
             <button type="button" className={subtle} onClick={() => setDialog('reschedule')}>
               Reschedule
             </button>
           ) : null}
-          <ActionMenu
-            label="More actions"
-            trigger={<DotsThreeVertical aria-hidden weight="bold" className="size-5" />}
-            align="right"
-            sections={[
-              {
-                items: d.archived
-                  ? [
-                      {
-                        label: 'Restore',
-                        icon: Archive,
-                        onSelect: () => void act(() => api.communications.restore(id), 'Restored.'),
-                      },
-                    ]
-                  : [{ label: 'Archive', icon: Archive, danger: true, onSelect: archive }],
-              },
-            ]}
-          />
+          {r.canWrite ? (
+            <ActionMenu
+              label="More actions"
+              trigger={<DotsThreeVertical aria-hidden weight="bold" className="size-5" />}
+              align="right"
+              sections={[
+                {
+                  items: d.archived
+                    ? [
+                        {
+                          label: 'Restore',
+                          icon: Archive,
+                          onSelect: () =>
+                            void act(() => api.communications.restore(id), 'Restored.'),
+                        },
+                      ]
+                    : [{ label: 'Archive', icon: Archive, danger: true, onSelect: archive }],
+                },
+              ]}
+            />
+          ) : null}
         </div>
       </header>
       {message ? (
@@ -393,8 +407,19 @@ export function ResultsScreen({ id }: { id: string }) {
                     }
                   >
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-4" /> Resend to{' '}
-                    {m.failed.count} Failed Recipients
+                    {r.resendableCount} Failed{' '}
+                    {r.resendableCount === 1 ? 'Recipient' : 'Recipients'}
                   </button>
+                ) : null}
+                {r.hardBouncedCount > 0 ? (
+                  // Communications Review 3 R09: a permanent bounce is not retried.
+                  <p className="mt-3 text-sm text-muted" data-testid="hard-bounce-note">
+                    {r.hardBouncedCount === 1
+                      ? '1 address bounced for good and is left out of Resend.'
+                      : `${r.hardBouncedCount} addresses bounced for good and are left out of Resend.`}{' '}
+                    Fix the address on the client&apos;s or lead&apos;s profile first; the next
+                    message then goes to the new address.
+                  </p>
                 ) : null}
               </section>
             </>
@@ -460,43 +485,49 @@ export function ResultsScreen({ id }: { id: string }) {
               View Full Message <ArrowRight aria-hidden weight="bold" className="size-3" />
             </button>
           </section>
-          <section className={card} aria-label="Actions" data-testid="side-actions">
-            <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
-              Actions <CommsHelp area="actions" />
-            </h2>
-            <ul className="flex flex-col gap-1.5">
-              {[
-                { label: 'Duplicate Campaign', icon: Copy, onClick: duplicate, show: true },
-                {
-                  label: 'Save as Template',
-                  icon: FileText,
-                  onClick: () => setDialog('template'),
-                  show: true,
-                },
-                {
-                  label: 'Send Follow-Up',
-                  icon: Repeat,
-                  onClick: () => setDialog('follow'),
-                  show: d.status === 'SENT',
-                },
-                { label: 'Archive Campaign', icon: Archive, onClick: archive, show: !d.archived },
-              ]
-                .filter((a) => a.show)
-                .map((a) => (
-                  <li key={a.label}>
-                    <button
-                      type="button"
-                      onClick={a.onClick}
-                      className="flex w-full items-center gap-3 rounded-lg border border-divider p-2 text-left text-sm font-medium text-heading hover:bg-canvas"
-                    >
-                      <a.icon aria-hidden weight="fill" className="size-5 shrink-0 text-action" />
-                      {a.label}
-                      <CaretRight aria-hidden weight="bold" className="ml-auto size-3 text-muted" />
-                    </button>
-                  </li>
-                ))}
-            </ul>
-          </section>
+          {r.canWrite ? (
+            <section className={card} aria-label="Actions" data-testid="side-actions">
+              <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
+                Actions <CommsHelp area="actions" />
+              </h2>
+              <ul className="flex flex-col gap-1.5">
+                {[
+                  { label: 'Duplicate Campaign', icon: Copy, onClick: duplicate, show: true },
+                  {
+                    label: 'Save as Template',
+                    icon: FileText,
+                    onClick: () => setDialog('template'),
+                    show: true,
+                  },
+                  {
+                    label: 'Send Follow-Up',
+                    icon: Repeat,
+                    onClick: () => setDialog('follow'),
+                    show: d.status === 'SENT',
+                  },
+                  { label: 'Archive Campaign', icon: Archive, onClick: archive, show: !d.archived },
+                ]
+                  .filter((a) => a.show)
+                  .map((a) => (
+                    <li key={a.label}>
+                      <button
+                        type="button"
+                        onClick={a.onClick}
+                        className="flex w-full items-center gap-3 rounded-lg border border-divider p-2 text-left text-sm font-medium text-heading hover:bg-canvas"
+                      >
+                        <a.icon aria-hidden weight="fill" className="size-5 shrink-0 text-action" />
+                        {a.label}
+                        <CaretRight
+                          aria-hidden
+                          weight="bold"
+                          className="ml-auto size-3 text-muted"
+                        />
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            </section>
+          ) : null}
           <p className="flex items-start gap-3 rounded-xl bg-info-soft p-4 text-sm text-info">
             <InfoIcon aria-hidden weight="fill" className="mt-0.5 size-5 shrink-0" />
             Delivery and engagement data is retained according to company communication and
@@ -751,6 +782,7 @@ function RecipientTable({
 }
 
 function ActivityPanel({ id }: { id: string }) {
+  const firmTime = useFirmTime();
   const list = useApiQuery([...COMM_KEY, 'activity', id], () =>
     api.communications.activity(id, { page: 1, pageSize: 50 }),
   );
@@ -765,7 +797,7 @@ function ActivityPanel({ id }: { id: string }) {
             className="flex flex-wrap justify-between gap-2 border-t border-divider py-2 text-sm first:border-t-0"
           >
             <span className="text-heading">{a.message}</span>
-            <span className="text-muted">{dateTimeText(a.occurredAt)}</span>
+            <span className="text-muted">{firmTime(a.occurredAt)}</span>
           </li>
         ))}
       </ul>

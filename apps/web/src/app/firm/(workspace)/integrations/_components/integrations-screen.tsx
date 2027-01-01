@@ -29,6 +29,7 @@ import { useEffect, useState } from 'react';
 import { PageState } from '../../../../../components/page-state';
 import { api } from '../../../../../lib/api';
 import { EnvironmentSwitch } from './environment-switch';
+import { IntegrationsNav, placeHref } from './integrations-nav';
 import { ProviderCard } from './provider-card';
 import { dateLabel, linkClass } from './integration-shared';
 import { useApiQuery } from '../../../../../lib/query';
@@ -134,6 +135,8 @@ export function IntegrationsScreen({
   // Status panels stay inside the complete frame; a failed request never replaces the page.
   const data = overview.isError || overview.isPending ? undefined : overview.data;
   const summary = data?.summary;
+  // Integrations Review 3 (R02): the Connected counter and tab count what the Connected tab lists.
+  const connectedShown = (summary?.connected ?? 0) + (summary?.paused ?? 0);
   const mappingConnection = data?.items.flatMap((item) => item.connections)[0];
   const mappingHref = mappingConnection
     ? `/integrations/${mappingConnection.id}/data-mapping`
@@ -197,6 +200,8 @@ export function IntegrationsScreen({
             </div>
           </div>
         </header>
+        {/* I-UA02: browse, manage and follow requests, in the same environment. */}
+        <IntegrationsNav current="connections" environment={environment} />
         <section
           aria-label="Integration summary"
           className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
@@ -204,8 +209,16 @@ export function IntegrationsScreen({
           <SummaryCard
             icon={Plug}
             label="Connected"
-            value={summary?.connected ?? 0}
-            note="Tools actively syncing"
+            // Integrations Review 3 (R02): the same tools the Connected tab lists (paused too).
+            value={connectedShown}
+            // R02: only tools a finished sync shows are called syncing.
+            note={
+              summary?.activelySyncing
+                ? `${summary.activelySyncing} actively syncing`
+                : summary?.connected
+                  ? 'None has synced yet'
+                  : 'Nothing connected yet'
+            }
             tone="green"
           />
           <SummaryCard
@@ -242,7 +255,7 @@ export function IntegrationsScreen({
               onChange={(id) => setTab(id as IntegrationTab)}
               items={[
                 { id: 'all', label: `All Integrations (${summary?.total ?? 0})` },
-                { id: 'connected', label: `Connected (${summary?.connected ?? 0})` },
+                { id: 'connected', label: `Connected (${connectedShown})` },
                 {
                   // IN-Y01: every provider not connected, ready or not (Ready to Connect is the card).
                   id: 'available',
@@ -382,7 +395,7 @@ export function IntegrationsScreen({
               {data?.canManage ? (
                 <Link
                   className={`${linkClass} !bg-action !text-on-action`}
-                  href="/integrations/marketplace"
+                  href={placeHref('/integrations/marketplace', environment)}
                 >
                   <Plus weight="fill" />
                   Add Integration
@@ -399,7 +412,7 @@ export function IntegrationsScreen({
               )}
               <Link
                 className="text-center text-xs font-semibold text-link underline"
-                href="/integrations/marketplace"
+                href={placeHref('/integrations/marketplace', environment)}
               >
                 View Integration Marketplace
               </Link>

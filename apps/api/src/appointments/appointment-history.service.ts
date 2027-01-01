@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { TxClient } from '@firmivra/db';
-import type { AppointmentAction, AppointmentEvent } from '@firmivra/types';
+import type { AppointmentAction, AppointmentEvent, AppointmentRecord } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
+import { APPOINTMENT_NOTICE_SENT, CONFIRMATION_SENT } from './appointment-notices.js';
 import { type AppointmentRow, memberNames } from './calendar-data.js';
 import type { SentNotice } from './scheduling-data.js';
 import {
@@ -12,6 +13,7 @@ import {
   historyUserIds,
   placement,
 } from './history.js';
+import { clientOrLeadName } from './appointment-party.js';
 
 type Placed = { startsAt: Date; endsAt: Date; staffUserId: string };
 
@@ -35,12 +37,16 @@ export class AppointmentHistory {
   async record(
     tx: TxClient,
     action: AppointmentAction,
-    appointment: { id: string; clientId: string },
+    /** P4-1: a lead's own appointment (no client yet) names its lead's id. */
+    appointment: { id: string; clientId: string | null; leadId?: string | null },
     change: { by: 'STAFF' | 'CLIENT'; from: Placed | null; to: Placed | null; reason?: unknown },
   ): Promise<void> {
     const metadata: HistoryMetadata = {
       by: change.by,
       clientId: appointment.clientId,
+      ...(appointment.clientId === null && appointment.leadId
+        ? { leadId: appointment.leadId }
+        : {}),
       from: change.from && placement(change.from),
       to: change.to && placement(change.to),
       ...(action === 'CANCELLED' ? { reasonGiven: typeof change.reason === 'string' } : {}),
@@ -68,23 +74,72 @@ export class AppointmentHistory {
         createdAt: { gte: new Date(appointment.createdAt.getTime() - HISTORY_CLOCK_SLACK_MS) },
         entityType: 'appointment',
         entityId: appointment.id,
-        action: 'appointment.reminder_sent',
+        // Review 2 (B8): the confirmation (and its request to confirm) too, not only reminders.
+        action: { in: ['appointment.reminder_sent', CONFIRMATION_SENT, APPOINTMENT_NOTICE_SENT] },
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { createdAt: true, metadata: true },
+      select: { createdAt: true, metadata: true, action: true },
     });
     return rows.flatMap((r) => {
-      const m = (r.metadata ?? {}) as { channels?: unknown; delivered?: unknown };
+      const m = (r.metadata ?? {}) as { channels?: unknown; delivered?: unknown; kind?: unknown };
+      const kind =
+        r.action === CONFIRMATION_SENT
+          ? ('CONFIRMATION' as const)
+          : r.action === APPOINTMENT_NOTICE_SENT
+            ? m.kind
+            : ('REMINDER' as const);
       const channels = Array.isArray(m.channels) ? m.channels : ['EMAIL'];
       return channels
         .filter((c): c is SentNotice['channel'] => c === 'EMAIL' || c === 'SMS' || c === 'PORTAL')
+        .filter(
+          () =>
+            kind === 'CONFIRMATION' ||
+            kind === 'REMINDER' ||
+            kind === 'UPDATE' ||
+            kind === 'RESCHEDULE' ||
+            kind === 'COMPLETED' ||
+            kind === 'NO_SHOW',
+        )
         .map((channel) => ({
           at: r.createdAt.toISOString(),
-          kind: 'REMINDER' as const,
+          kind: kind as SentNotice['kind'],
           channel,
           status: m.delivered === true ? ('SENT' as const) : ('FAILED' as const),
         }));
     });
+  }
+
+  /** R09: the latest automatic intake send outcome, stored as a reason code only. */
+  async intakeWarning(
+    tx: TxClient,
+    businessId: string,
+    appointment: { id: string; createdAt: Date },
+  ): Promise<AppointmentRecord['intakeWarning']> {
+    const row = await tx.auditLog.findFirst({
+      where: {
+        businessId,
+        entityType: 'appointment',
+        entityId: appointment.id,
+        action: 'appointment.intake_not_sent',
+        createdAt: { gte: new Date(appointment.createdAt.getTime() - HISTORY_CLOCK_SLACK_MS) },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { metadata: true },
+    });
+    const reason = (row?.metadata as { reason?: unknown } | null)?.reason;
+    return [
+      'LEAD_APPOINTMENT',
+      'NOT_SCHEDULED',
+      'ALREADY_SENT',
+      'PORTAL_UNAVAILABLE',
+      'FORM_ALREADY_OPEN',
+      'FORM_NOT_PUBLISHED',
+      'APPOINTMENT_MISMATCH',
+      'NOT_FOUND',
+      'SEND_FAILED',
+    ].includes(reason as string)
+      ? (reason as NonNullable<AppointmentRecord['intakeWarning']>)
+      : null;
   }
 
   /** The appointment's changes, oldest first, with the names of who acted and of staff. */
@@ -121,7 +176,7 @@ export class AppointmentHistory {
       {
         users: new Map(users.map((u) => [u.id, u.name])),
         members: await memberNames(tx, businessId, ids.staff),
-        clientName: appointment.client.displayName,
+        clientName: clientOrLeadName(appointment),
       },
       appointment.cancelReason,
     );

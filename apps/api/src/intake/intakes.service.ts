@@ -1,3 +1,4 @@
+import { LIVE_DOCUMENT } from '../storage/document-records.js';
 import {
   BadRequestException,
   ConflictException,
@@ -12,6 +13,7 @@ import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type { z } from 'zod';
 import {
   COUNTED_UPLOAD_STATUSES,
+  clientFormTitle,
   INTAKE_UPLOAD_STATUS,
   type IntakeAnswersInput,
   IntakeFormKey,
@@ -37,7 +39,13 @@ import {
 } from '../intake-workspace/submitted-notice.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
-import { requireFirmWideAgreement } from './intake-agreement.js';
+import { currentAgreements } from '../agreements/agreements.service.js';
+import { endClientLink } from '../intake-link/client-link.js';
+import {
+  portalSignatureRequired,
+  requireFirmWideAgreement,
+  signatureMissing,
+} from './intake-agreement.js';
 import { activateNewClient } from '../clients/client-activation.js';
 import { intakeFileSizeMb } from './intake-file-size.js';
 import {
@@ -47,10 +55,11 @@ import {
   intakeConsentRequired,
   submittedNoticeExcludes,
 } from './intake-completion.js';
-import { publishedForm, readDefinition } from './intake-forms.js';
+import { publishedForm, readDefinition, showsProgressBar } from './intake-forms.js';
 import { maskStoredNumbers } from './intake-numbers.js';
 import type { IntakeSigner } from './intake-signing.js';
 import { intakeLocked, OPEN_STATUSES, requireOpen, saveIntakeStep } from './intake-step.js';
+import { IntakeAutomations } from '../intake-workspace/intake-automations.js';
 import { lockVersion, prepareSubmit, type SlotFile } from './intake-submit.js';
 
 export { OPEN_STATUSES, requireOpen };
@@ -85,6 +94,13 @@ export interface PortalClient {
   primary: boolean;
 }
 
+/** How a submit came: the portal (none), or a client's secure link (R2-19b/21). */
+export interface SubmitOptions {
+  via?: 'link';
+  /** Run in the submit's transaction once the intake row is held; throws to refuse it. */
+  recheck?: (tx: TxClient) => Promise<void>;
+}
+
 /** Who may reach an intake: the client of its engagement (portal) or a member (firm). */
 export type IntakeReach = PortalClient | { kind: 'staff'; actor: ClientsActor };
 
@@ -96,6 +112,11 @@ const summarySelect = {
   correctionRequestedAt: true,
   createdAt: true,
   updatedAt: true,
+  // Intake Review 2 23-g: the Submission ID on the done screen.
+  referenceNumber: true,
+  // Tax Returns Review 3 Missing 05: the return it is for, and when it reached it.
+  returnReceivedAt: true,
+  taxReturn: { select: { id: true, taxYear: true, formType: true } },
   form: { select: { version: true, title: true, definition: true } },
   engagement: {
     select: {
@@ -163,21 +184,29 @@ export function toIntakeUpload(u: UploadRow): IntakeUpload {
 }
 
 /** The firm's summary (intakes.ts). */
-function toSummary(row: Row): IntakeSummary {
-  const engagement = row.engagement!;
+/** A summary; for a lead's form (18d: no engagement) the form's service and no engagement. */
+function toSummary(
+  row: Row,
+  formService?: IntakeSummary['service'],
+): Omit<IntakeSummary, 'engagement'> & { engagement: IntakeSummary['engagement'] | null } {
+  const engagement = row.engagement;
   const current = row.submissions[0];
   const sent = row.submissions.find((s) => s.submittedAt);
   return {
     id: row.id,
     status: row.status,
-    service: engagement.service,
-    engagement: { id: engagement.id, title: engagement.title, taxYear: engagement.taxYear },
+    service: engagement?.service ?? formService!,
+    engagement: engagement
+      ? { id: engagement.id, title: engagement.title, taxYear: engagement.taxYear }
+      : null,
     formVersion: row.form.version,
     version: current?.version ?? 1,
     dueOn: row.dueOn?.toISOString().slice(0, 10) ?? null,
     correctionNote: row.correctionNote,
     correctionRequestedAt: iso(row.correctionRequestedAt),
     submittedAt: iso(sent?.submittedAt ?? null),
+    taxReturn: row.taxReturn,
+    returnReceivedAt: iso(row.returnReceivedAt),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -195,7 +224,8 @@ function toListItem(row: ListRow): MyIntakeListItem {
   return {
     id: row.id,
     form: IntakeFormKey.parse(engagement.service.kind),
-    title: row.form.title,
+    // R03: never "Untitled Intake Form" to the client.
+    title: clientFormTitle(row.form.title, IntakeFormKey.parse(engagement.service.kind)),
     service: { id: engagement.id, title: engagement.title },
     status: row.status,
     dueOn: row.dueOn?.toISOString().slice(0, 10) ?? null,
@@ -235,6 +265,7 @@ export class IntakesService {
     private readonly notifier: Notifier,
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(ENV) private readonly env: Env,
+    private readonly automations: IntakeAutomations,
   ) {}
 
   /**
@@ -300,20 +331,59 @@ export class IntakesService {
   }
 
   private uploadsOf(tx: TxClient, businessId: string, intakeId: string) {
+    // CP-PT-03: never a file the firm trashed, archived or replaced.
     return tx.document.findMany({
-      where: { businessId, intakeId },
+      where: { businessId, intakeId, ...LIVE_DOCUMENT },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: uploadSelect,
     });
   }
 
+  /**
+   * Intake Review 2 18d: a form sent to a lead (no engagement), with the reach of the form's
+   * record pages (workspace.common.ts reachOf): the Owner and Admins, or Staff assigned to the
+   * form or to the lead. Read-only: the firm's actions on a form stay with its client's
+   * engagement (`row`).
+   */
+  private leadRow(tx: TxClient, businessId: string, actor: ClientsActor, id: string) {
+    return tx.intake.findFirst({
+      where: {
+        businessId,
+        id,
+        engagementId: null,
+        leadId: { not: null },
+        ...(actor.role === 'STAFF'
+          ? { OR: [{ assignedUserId: actor.userId }, { lead: { assignedUserId: actor.userId } }] }
+          : {}),
+      },
+      select: {
+        ...summarySelect,
+        form: {
+          select: {
+            version: true,
+            title: true,
+            definition: true,
+            service: { select: { id: true, name: true, kind: true } },
+          },
+        },
+      },
+    });
+  }
+
   /** The firm's view (intakes.ts), parsed before it leaves as MyIntake is. */
-  private async view(tx: TxClient, businessId: string, row: Row): Promise<IntakeView> {
-    const definition = readDefinition(row.form, row.engagement!.service.kind);
+  private async view(
+    tx: TxClient,
+    businessId: string,
+    row: Row,
+    formService?: IntakeSummary['service'],
+  ): Promise<IntakeView> {
+    const service = row.engagement?.service ?? formService!;
+    const definition = readDefinition(row.form, service.kind);
     const current = row.submissions[0];
     const uploads = await this.uploadsOf(tx, businessId, row.id);
+    const submitted = row.submissions.find((s) => s.submittedAt);
     return IntakeView.parse({
-      ...toSummary(row),
+      ...toSummary(row, formService),
       definition,
       answers: await maskStoredNumbers(definition, answersOf(current?.answers)),
       savedSteps: current?.savedSteps ?? [],
@@ -327,7 +397,40 @@ export class IntakesService {
         scanStatus: u.scanStatus,
         createdAt: u.createdAt.toISOString(),
       })),
+      signature: submitted ? await this.signatureOf(tx, businessId, submitted.id) : null,
     });
+  }
+
+  /** Intake guide A SH-04.1: how a submitted version was signed, for the firm; null if it wasn't. */
+  private async signatureOf(
+    tx: TxClient,
+    businessId: string,
+    submissionId: string,
+  ): Promise<IntakeView['signature']> {
+    const s = await tx.intakeSignature.findFirst({
+      where: { businessId, submissionId },
+      select: {
+        printedName: true,
+        signatureText: true,
+        signatureMethod: true,
+        signerTitle: true,
+        signedAt: true,
+        signaturePng: true,
+        agreements: {
+          select: { agreementVersion: { select: { title: true, version: true } } },
+        },
+      },
+    });
+    if (!s) return null;
+    return {
+      printedName: s.printedName,
+      typedSignature: s.signatureText,
+      method: s.signatureMethod,
+      title: s.signerTitle,
+      signedAt: s.signedAt.toISOString(),
+      agreements: s.agreements.map((a) => a.agreementVersion),
+      imagePng: s.signaturePng ? Buffer.from(s.signaturePng).toString('base64') : null,
+    };
   }
 
   /**
@@ -365,7 +468,8 @@ export class IntakesService {
       canEdit: open,
       canSubmit: open,
       consentRequired: await intakeConsentRequired(tx, businessId),
-      completion: await intakeCompletion(tx, businessId, row.form.definition),
+      completion: await intakeCompletion(tx, businessId, row.form.definition, row.referenceNumber),
+      showProgressBar: showsProgressBar(row.form.definition),
     });
   }
 
@@ -417,9 +521,13 @@ export class IntakesService {
   }
 
   async get(businessId: string, reach: IntakeReach, id: string): Promise<IntakeView> {
-    const view = await this.inFirm(businessId, async (tx) =>
-      this.view(tx, businessId, await this.row(tx, businessId, reach, id)),
-    );
+    const view = await this.inFirm(businessId, async (tx) => {
+      // 18d: a lead's form is read too (its Overview and Responses), never a client's view.
+      const lead =
+        reach.kind === 'staff' ? await this.leadRow(tx, businessId, reach.actor, id) : null;
+      if (lead) return this.view(tx, businessId, lead, lead.form.service);
+      return this.view(tx, businessId, await this.row(tx, businessId, reach, id));
+    });
     await this.audit.log('intake.viewed', { type: 'intake', id });
     return view;
   }
@@ -520,6 +628,8 @@ export class IntakesService {
       const row = await this.lockRow(tx, businessId, reach, id);
       if (!from.includes(row.status)) throw invalidStatus();
       await tx.intake.update({ where: { id }, data: { status: to } });
+      // R2-19b/21: no client secure link outlives the submit (lockVersion ends it); this keeps it so.
+      await endClientLink(tx, businessId, id);
       return this.view(tx, businessId, await this.row(tx, businessId, reach, id));
     });
     await this.audit.log(to === 'COMPLETED' ? 'intake.completed' : 'intake.review_started', {
@@ -541,6 +651,7 @@ export class IntakesService {
       const row = await this.lockRow(tx, businessId, reach, id);
       if (row.status !== 'SUBMITTED' && row.status !== 'UNDER_REVIEW') throw invalidStatus();
       await tx.intake.update({ where: { id }, data: { status: 'COMPLETED' } });
+      await endClientLink(tx, businessId, id);
       const owner = await tx.intake.findFirst({
         where: { businessId, id },
         select: { engagement: { select: { clientId: true } } },
@@ -630,7 +741,9 @@ export class IntakesService {
    * takes no Terms and Privacy acceptance (400 VALIDATION_FAILED). A save or an upload that lands
    * between the check and the lock starts the submit again (at most SUBMIT_ATTEMPTS times, then
    * 409 INTAKE_CHANGED), so what was checked is what is locked; one that comes while the submit
-   * holds the row waits and then finds it locked.
+   * holds the row waits and then finds it locked. `options`: Intake Forms Review 3 R2-19b/21's
+   * secure link submits through here too (`via: 'link'` in the audit), its link checked again by
+   * `recheck` once the row is held (it throws when the link is no longer live).
    */
   async submit(
     businessId: string,
@@ -639,13 +752,14 @@ export class IntakesService {
     login: { userId: string; clientAccountId: string },
     body: {
       answers?: IntakeAnswersInput;
-      signature: z.output<typeof IntakeSignatureInput>;
+      signature?: z.output<typeof IntakeSignatureInput>;
       consent?: true;
     },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
+    options: SubmitOptions = {},
   ): Promise<MyIntake> {
-    if (body.signature.acceptLegal) {
+    if (body.signature?.acceptLegal) {
       throw new BadRequestException({
         code: 'VALIDATION_FAILED',
         message: 'A portal intake takes no Terms and Privacy acceptance',
@@ -667,7 +781,7 @@ export class IntakesService {
     }
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.submitOnce(businessId, who, id, login, body, signer, source);
+        return await this.submitOnce(businessId, who, id, login, body, signer, source, options);
       } catch (error) {
         const again =
           error instanceof HttpException &&
@@ -682,9 +796,10 @@ export class IntakesService {
     who: PortalClient,
     id: string,
     login: { userId: string; clientAccountId: string },
-    body: { signature: z.output<typeof IntakeSignatureInput>; consent?: true },
+    body: { signature?: z.output<typeof IntakeSignatureInput>; consent?: true },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
+    options: SubmitOptions,
   ): Promise<MyIntake> {
     const before = await this.inFirm(businessId, async (tx) => ({
       row: await this.row(tx, businessId, who, id),
@@ -709,6 +824,7 @@ export class IntakesService {
       await tx.$queryRaw`SELECT 1 FROM intakes WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
       const row = await this.row(tx, businessId, who, id);
       requireOpen(row.status);
+      await options.recheck?.(tx);
       const current = row.submissions[0];
       if (current?.id !== draft.id || current.submittedAt) throw locked();
       const files = await this.slotFiles(tx, businessId, id);
@@ -720,7 +836,26 @@ export class IntakesService {
       const same = (a: SlotFile[], b: SlotFile[]) => key(a) === key(b);
       if (JSON.stringify(current.answers) !== JSON.stringify(draft.answers)) throw changed();
       if (!same(files, before.files)) throw changed();
-      await requireFirmWideAgreement(tx, businessId);
+      // Intake Forms Review 3 (R3/Appt-R10): signed only when an agreement applies (see
+      // portalSignatureRequired); a form with none is submitted without a signature.
+      // Appointments Review 4 (R10): nor when the form's service has its agreement turned off
+      // (the service the database's submit rule reads).
+      const { form } = await tx.intake.findUniqueOrThrow({
+        where: { id },
+        select: { form: { select: { serviceId: true } } },
+      });
+      const signed = await portalSignatureRequired(
+        tx,
+        businessId,
+        (await currentAgreements(tx, service.id)).ready,
+        before.row.form.definition,
+        form.serviceId,
+      );
+      const signature = body.signature;
+      if (signed && !signature) throw signatureMissing();
+      // A signature that was sent is always checked in full (nothing published to sign: 409).
+      const signing = signed || signature !== undefined;
+      if (signing) await requireFirmWideAgreement(tx, businessId);
       if (hidden.length > 0) {
         await tx.document.updateMany({
           where: { businessId, id: { in: hidden.map((f) => f.id) } },
@@ -728,21 +863,43 @@ export class IntakesService {
         });
       }
       const ids = { businessId, intakeId: id, submissionId: draft.id };
-      await lockVersion(tx, ids, answers, login.userId, () =>
-        signer.sign(tx, {
-          ...ids,
-          serviceId: service.id,
-          signer: { kind: 'client', clientAccountId: login.clientAccountId },
-          signature: body.signature,
-          ...source,
-        }),
+      await lockVersion(
+        tx,
+        this.audit,
+        ids,
+        answers,
+        login.userId,
+        signing && signature
+          ? () =>
+              signer.sign(tx, {
+                ...ids,
+                serviceId: service.id,
+                signer: { kind: 'client', clientAccountId: login.clientAccountId },
+                signature,
+                ...source,
+              })
+          : null,
       );
-      return this.myIntake(tx, businessId, await this.row(tx, businessId, who, id), who);
+      // Tax Returns Review 3 Missing 05: with the submission, its return (linked and received
+      // once), so the answer already shows it and a later read does not differ.
+      const received = await this.receiveOnReturn(tx, businessId, id, draft.version);
+      const view = await this.myIntake(
+        tx,
+        businessId,
+        await this.row(tx, businessId, who, id),
+        who,
+      );
+      return { view, received };
     });
     await this.audit.log(
       'intake.submitted',
       { type: 'intake', id },
-      { version: draft.version, detached: hidden.length, ...consentEvidence(body.consent) },
+      {
+        version: draft.version,
+        detached: hidden.length,
+        ...(options.via ? { via: options.via } : {}),
+        ...consentEvidence(body.consent),
+      },
     );
     // Row 23: Notify assigned staff member off leaves the assigned staff out of the notice.
     const excludes = await this.inFirm(businessId, (tx) =>
@@ -755,21 +912,109 @@ export class IntakesService {
       notify: this.notify,
       env: this.env,
       logger: this.logger,
+      audit: this.audit,
     };
-    await sendSubmittedNotice(deps, businessId, id);
-    // Send confirmation email to client: to the login that sent it, when the firm has it on.
     const account = await this.database.forBusiness(businessId).clientAccount.findFirst({
       where: { businessId, id: login.clientAccountId },
       select: { email: true },
     });
+    // Intake guide A SH-06.2: the office's Reply-To is the client who submitted.
+    await sendSubmittedNotice(deps, businessId, id, account?.email ?? null);
+    // Send confirmation email to client: to the login that sent it, when the firm has it on.
     await sendClientConfirmation(deps, businessId, id, account?.email ?? null);
-    return intake;
+    // Intake Review 2 23-c to 23-f: the firm's Automation Rules (a follow-up task), once per form.
+    await this.automations.afterSubmit(businessId, id);
+    // Tax Returns Review 3 Missing 05: the client's notice that their return has the intake, once.
+    if (intake.received) await this.tellReceived(businessId, intake.received);
+    return intake.view;
+  }
+
+  /**
+   * Tax Returns Review 3 Missing 05, in the submission's own transaction (the intake row already
+   * locked): the client's tax return the intake is for. One not linked yet (not sent from a
+   * return) is linked to its engagement's annual return, else to the one of the engagement's tax
+   * year: exactly one, not archived, the same client; otherwise it stays unlinked. The first
+   * submission that reaches the return marks it received, once (intakes.return_received_at) and
+   * writes the return's history; a step save never comes here, and a later version finds it
+   * already received. Returns the return to notify, or null.
+   */
+  private async receiveOnReturn(
+    tx: TxClient,
+    businessId: string,
+    id: string,
+    version: number,
+  ): Promise<string | null> {
+    const intake = await tx.intake.findFirst({
+      where: { businessId, id },
+      select: {
+        taxReturnId: true,
+        returnReceivedAt: true,
+        form: { select: { title: true } },
+        engagement: { select: { id: true, clientId: true, taxYear: true } },
+      },
+    });
+    const engagement = intake?.engagement;
+    if (!intake || !engagement || intake.returnReceivedAt) return null;
+    const annual = {
+      businessId,
+      clientId: engagement.clientId,
+      quarter: null,
+      archivedAt: null,
+    } satisfies Prisma.TaxReturnWhereInput;
+    const onlyOne = async (where: Prisma.TaxReturnWhereInput) => {
+      const rows = await tx.taxReturn.findMany({
+        where: { ...annual, ...where },
+        select: { id: true },
+        take: 2,
+      });
+      return rows.length === 1 ? rows[0]!.id : null;
+    };
+    const linked =
+      intake.taxReturnId ??
+      (await onlyOne({ engagementId: engagement.id })) ??
+      (engagement.taxYear === null ? null : await onlyOne({ taxYear: engagement.taxYear }));
+    if (!linked) return null;
+    await tx.intake.update({
+      where: { id },
+      data: { taxReturnId: linked, returnReceivedAt: new Date() },
+    });
+    await this.audit.logIn(
+      tx,
+      'tax_return.intake_received',
+      { type: 'tax_return', id: linked },
+      {
+        intakeId: id,
+        version,
+        formTitle: intake.form.title,
+        linkedAt: intake.taxReturnId ? 'send' : 'submit',
+      },
+      { businessId },
+    );
+    return linked;
+  }
+
+  /** The client's portal notice that their return received the intake (its event key: once). */
+  private async tellReceived(businessId: string, returnId: string): Promise<void> {
+    // No actor: the client who submitted gets the notice on their own bell.
+    try {
+      await this.notifier.notify({
+        businessId,
+        event: 'tax-return.intake-received',
+        recordId: returnId,
+        audience: 'client',
+        eventKey: `tax-return:${returnId}:intake-received`,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `intake-received notice for return ${returnId} not sent (${errorName(error)})`,
+      );
+    }
   }
 
   /** The files in the intake's upload slots, oldest first. */
   private async slotFiles(tx: TxClient, businessId: string, intakeId: string): Promise<SlotFile[]> {
     const docs = await tx.document.findMany({
-      where: { businessId, intakeId },
+      where: { businessId, intakeId, ...LIVE_DOCUMENT },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true, intakeSlot: true, scanStatus: true },
     });

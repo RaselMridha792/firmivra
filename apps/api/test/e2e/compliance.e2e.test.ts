@@ -140,8 +140,20 @@ const auditActions = (entityId: string, businessId = ids.firmA) =>
     ),
   );
 
+/** The metadata of a record's rows of one action, oldest first (Audit Log Review 2, R03). */
+const auditMetadata = (entityId: string, action: string, businessId = ids.firmA) =>
+  asOwner(businessId, async (tx) =>
+    (
+      await tx.auditLog.findMany({ where: { entityId, action }, orderBy: { createdAt: 'asc' } })
+    ).map((r) => r.metadata as Record<string, unknown>),
+  );
+
 const DAY = 86_400_000;
-const today = () => new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+// The firm's own day (New York unless it set another zone): what the API judges dates by.
+const today = () =>
+  new Date(
+    `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())}T00:00:00.000Z`,
+  );
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 /** The calendar day `n` days from today. */
 const plus = (n: number) => iso(new Date(today().getTime() + n * DAY));
@@ -474,6 +486,12 @@ describe('settings', () => {
       tx.task.findFirstOrThrow({ where: { id: d.tasks[0]!.id } }),
     );
     expect(task).toMatchObject({ templateId: s.tpl, deadlineId: d.id, clientId: s.c1 });
+    const taskGet = await call('get', `/tasks/${d.tasks[0]!.id}`, people.ownerA);
+    expect(taskGet.status).toBe(200);
+    expect((taskGet.body as { deadline: { id: string; name: string } }).deadline).toEqual({
+      id: d.id,
+      name: d.name,
+    });
     await call('patch', '/compliance/settings', people.ownerA, { taskTemplates: [] });
   });
 });
@@ -520,6 +538,7 @@ describe('creating and reading deadlines', () => {
       reminders: [{ daysBefore: 3, inApp: false, channels: ['SMS'] }],
     });
     expect(own.reminders).toEqual([{ daysBefore: 3, inApp: false, channels: ['SMS'] }]);
+    expect(own.remindersInherited).toBe(false);
   });
 
   it('refuses a bad request', async () => {
@@ -1051,6 +1070,37 @@ describe('status actions', () => {
       'compliance.deadline.not-applicable',
       'compliance.deadline.reopened',
     ]);
+    // Audit Log Review 2, R04a: each row holds the status before and after and each value it set
+    // or cleared; the confirmation number is written old to new (R04: her actual values);
+    // Reopen keeps the filed-on day and the number, and says so.
+    const [completed] = await auditMetadata(d.id, 'compliance.deadline.completed');
+    expect(completed).toMatchObject({
+      from: 'WAITING_ON_CLIENT',
+      to: 'COMPLETED',
+      changes: {
+        filedOn: { from: null, to: `${plus(-1)}T00:00:00.000Z` },
+        confirmationNumber: { from: null, to: 'FAKE-123' },
+        completedByUserId: { from: null, to: people.staffA.id },
+        completedAt: { from: null, to: expect.any(String) },
+      },
+    });
+    const [reopenedRow] = await auditMetadata(d.id, 'compliance.deadline.reopened');
+    expect(reopenedRow).toMatchObject({
+      from: 'COMPLETED',
+      to: 'UPCOMING',
+      changes: {
+        completedByUserId: { from: people.staffA.id, to: null },
+        completedAt: { from: expect.any(String), to: null },
+      },
+      kept: ['filedOn', 'confirmationNumber'],
+    });
+    const [notApplicable] = await auditMetadata(d.id, 'compliance.deadline.not-applicable');
+    expect(notApplicable).toMatchObject({
+      from: 'UPCOMING',
+      to: 'NOT_APPLICABLE',
+      changes: { notApplicableReason: 'changed' },
+    });
+    expect(JSON.stringify(notApplicable)).not.toContain('dissolved');
   });
 
   it('shows Overdue and Due Soon from the date, and completing never completes its tasks', async () => {
@@ -1971,15 +2021,31 @@ describe('the overview, lists, calendar and exports', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     const lines = res.text.trim().split('\r\n');
     expect(lines[0]).toBe(
-      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to',
+      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to,' +
+        'Official due date,Internal target,Official payment date,Payment internal target',
     );
     expect(lines).toHaveLength(1 + 4);
     expect(lines.slice(1).every((l) => l.includes("'=SUM(A1)"))).toBe(true);
     expect(res.text).not.toMatch(/,=SUM/);
+    // R09: statuses in the screens' words, so a passed date reads Past Due.
+    const past = await call(
+      'get',
+      '/compliance/deadlines/export?status=OVERDUE',
+      people.ownerA,
+      undefined,
+      ids.firmC,
+    );
+    const pastLines = past.text.trim().split('\r\n').slice(1);
+    expect(pastLines).toHaveLength(2);
+    expect(pastLines.every((l) => l.includes(',Past Due,'))).toBe(true);
+    expect(past.text).not.toMatch(/overdue,/i);
     expect(
       (
         await asOwner(ids.firmD, (tx) =>
-          tx.auditLog.findMany({ where: { action: 'compliance.deadlines.exported' } }),
+          tx.auditLog.findMany({
+            // The database owner reads every firm's rows, and firm C was exported above.
+            where: { businessId: ids.firmD, action: 'compliance.deadlines.exported' },
+          }),
         )
       ).length,
     ).toBe(1);
@@ -2898,6 +2964,22 @@ describe('recurring definitions', () => {
     }
   });
 
+  it('Audit Log R03: a changed description is logged old to new, and updating with a blank description clears it to null', async () => {
+    const r = await mk();
+    const patch = (body: object) =>
+      call('patch', `/compliance/recurrences/${r.id}`, people.ownerA, body);
+    expect((await patch({ description: 'Fake first words' })).status).toBe(200);
+    expect((await patch({ description: '   ' })).status).toBe(200);
+    const updated = exact(
+      ComplianceRecurrence,
+      await call('get', `/compliance/recurrences/${r.id}`, people.ownerA),
+    );
+    expect(updated.description).toBeNull();
+    const rows = await auditMetadata(r.id, 'compliance.recurrence.updated');
+    const last = rows.at(-1)?.['changes'] as Record<string, unknown>;
+    expect(last['description']).toEqual({ from: 'Fake first words', to: null });
+  });
+
   it('edits a definition, checking the whole of it', async () => {
     const r = await mk();
     const patch = (body: object, who: Who = people.ownerA) =>
@@ -2939,6 +3021,20 @@ describe('recurring definitions', () => {
     const other = await mk();
     expectError(await patch({ name: other.name }), 409, 'DUPLICATE');
     expect(await auditActions(r.id)).toContain('compliance.recurrence.updated');
+    // R03a: the first edit's row holds each changed field's old and new value, free text as
+    // "changed", and nothing that did not change.
+    const [first] = await auditMetadata(r.id, 'compliance.recurrence.updated');
+    expect(first).toMatchObject({
+      changes: {
+        name: { from: r.name, to: `Renamed ${run}` },
+        holidayRule: { from: r.holidayRule, to: 'PREVIOUS_BUSINESS_DAY' },
+      },
+    });
+    const changes = first?.['changes'] as Record<string, unknown>;
+    expect(Object.keys(changes).sort()).toEqual(first?.['fields']);
+    expect(changes['frequency']).toBeUndefined();
+    if (r.description) expect(changes['description']).toBe('changed');
+    expect(JSON.stringify(first)).not.toContain(r.description ?? 'no description');
   });
 
   it('pauses, resumes, ends and archives', async () => {
@@ -3281,6 +3377,37 @@ describe('applicability rules and suggestions', () => {
     );
     rule = back;
     expect(await auditActions(rule.id)).toContain('compliance.rule.updated');
+    const rows = await auditMetadata(rule.id, 'compliance.rule.updated');
+    expect(rows).toEqual([
+      expect.objectContaining({
+        fields: ['name'],
+        changes: { name: { from: expect.any(String), to: `Renamed ${run}` } },
+        version: 2,
+      }),
+      // The same states again: nothing changed, nothing listed.
+      expect.objectContaining({ fields: [], changes: {}, version: 2 }),
+      expect.objectContaining({
+        changes: { states: { from: ['GA'], to: ['GA', 'FL'] } },
+        version: 3,
+      }),
+      expect.objectContaining({
+        changes: { states: { from: ['GA', 'FL'], to: ['GA'] } },
+        version: 4,
+      }),
+    ]);
+    // R03b: the active state's old and new value, on a rule of its own (the shared rule's
+    // version is checked below; this name stays out of the run's searches, and it ends inactive,
+    // so no later run of the active rules sees it).
+    const toggled = await mkRule({ name: `Toggle ${randomUUID().slice(0, 8)}` });
+    exact(
+      ComplianceApplicabilityRule,
+      await call('patch', `/compliance/applicability-rules/${toggled.id}`, people.ownerA, {
+        active: false,
+      }),
+    );
+    expect(
+      (await auditMetadata(toggled.id, 'compliance.rule.updated')).map((m) => m['changes']),
+    ).toEqual([{ active: { from: true, to: false } }]);
   });
 
   it('lists rules with filters', async () => {
@@ -3347,6 +3474,135 @@ describe('applicability rules and suggestions', () => {
     expect(ev2.needsReview[0]?.reason).toContain('election');
   });
 
+  it('R08 and R09: fiscal year and prior-year tax liability are stored and evaluated in applicability rules', async () => {
+    // 1. Update client c1 profile with fiscal year end (Month 6 / June 30) and prior-year liability $5,000
+    const profileRes = await call('put', `/clients/${s.c1}/profile`, people.ownerA, {
+      fiscalYearEndMonth: 6,
+      priorYearTaxLiabilityCents: 500000,
+      priorYearTaxYear: 2025,
+      priorYearTaxLiabilitySource: 'Form 1120-S line 22c',
+      priorYearTaxLiabilityAsOf: '2026-03-15',
+    });
+    expect(profileRes.status).toBe(200);
+
+    // 2. Read back client record and verify fields
+    const clientRec = (await call('get', `/clients/${s.c1}`, people.ownerA)).body as {
+      profile: {
+        fiscalYearEndMonth: number | null;
+        fiscalYearEndDay: number | null;
+        priorYearTaxLiabilityCents: number | null;
+        priorYearTaxYear: number | null;
+        priorYearTaxLiabilitySource: string | null;
+        priorYearTaxLiabilityAsOf: string | null;
+      };
+    };
+    expect(clientRec.profile).toMatchObject({
+      fiscalYearEndMonth: 6,
+      fiscalYearEndDay: 30,
+      priorYearTaxLiabilityCents: 500000,
+      priorYearTaxYear: 2025,
+      priorYearTaxLiabilitySource: 'Form 1120-S line 22c',
+      priorYearTaxLiabilityAsOf: '2026-03-15',
+    });
+
+    // 3. R09: Rule with priorYearLiabilityOverCents ($1,000 = 100000 cents)
+    const liabilityRule = await mkRule({
+      name: `R09 Liability Rule ${run}`,
+      priorYearLiabilityOverCents: 100000,
+    });
+    const evalMatch = exact(
+      ComplianceRuleEvaluation,
+      await call(
+        'post',
+        `/compliance/applicability-rules/${liabilityRule.id}/evaluate`,
+        people.ownerA,
+      ),
+    );
+    // Client c1 has $5,000 > $1,000 threshold -> MATCH!
+    expect(evalMatch.matching.map((c) => c.id)).toContain(s.c1);
+
+    // Update client c1 to $0 liability -> NO_MATCH (not REVIEW, distinguishing $0 from unknown)
+    await call('put', `/clients/${s.c1}/profile`, people.ownerA, {
+      priorYearTaxLiabilityCents: 0,
+      priorYearTaxYear: 2025,
+    });
+    const evalZero = exact(
+      ComplianceRuleEvaluation,
+      await call(
+        'post',
+        `/compliance/applicability-rules/${liabilityRule.id}/evaluate`,
+        people.ownerA,
+      ),
+    );
+    expect(evalZero.matching.map((c) => c.id)).not.toContain(s.c1);
+    expect(evalZero.needsReview.map((r) => r.client.id)).not.toContain(s.c1);
+
+    // Clear client c1 liability to null -> REVIEW (unknown)
+    await call('put', `/clients/${s.c1}/profile`, people.ownerA, {
+      priorYearTaxLiabilityCents: null,
+      priorYearTaxYear: null,
+    });
+    const evalUnknown = exact(
+      ComplianceRuleEvaluation,
+      await call(
+        'post',
+        `/compliance/applicability-rules/${liabilityRule.id}/evaluate`,
+        people.ownerA,
+      ),
+    );
+    expect(evalUnknown.needsReview.map((r) => r.client.id)).toContain(s.c1);
+    expect(evalUnknown.needsReview.find((r) => r.client.id === s.c1)?.reason).toContain(
+      'prior-year tax liability is not recorded',
+    );
+
+    // 4. R08: Rule with fiscalYearEndMonth = 6
+    const fiscalRule = await mkRule({
+      name: `R08 Fiscal Rule ${run}`,
+      criteria: { fiscalYearEndMonth: 6 },
+    });
+    // Client c1 still has fiscalYearEndMonth = 6 -> MATCH!
+    const evalFiscalMatch = exact(
+      ComplianceRuleEvaluation,
+      await call(
+        'post',
+        `/compliance/applicability-rules/${fiscalRule.id}/evaluate`,
+        people.ownerA,
+      ),
+    );
+    expect(evalFiscalMatch.matching.map((c) => c.id)).toContain(s.c1);
+
+    // Change client c1 to December (12) -> NO_MATCH
+    await call('put', `/clients/${s.c1}/profile`, people.ownerA, {
+      fiscalYearEndMonth: 12,
+    });
+    const evalFiscalDiff = exact(
+      ComplianceRuleEvaluation,
+      await call(
+        'post',
+        `/compliance/applicability-rules/${fiscalRule.id}/evaluate`,
+        people.ownerA,
+      ),
+    );
+    expect(evalFiscalDiff.matching.map((c) => c.id)).not.toContain(s.c1);
+
+    // Clear client c1 fiscal year end -> REVIEW
+    await call('put', `/clients/${s.c1}/profile`, people.ownerA, {
+      fiscalYearEndMonth: null,
+    });
+    const evalFiscalUnknown = exact(
+      ComplianceRuleEvaluation,
+      await call(
+        'post',
+        `/compliance/applicability-rules/${fiscalRule.id}/evaluate`,
+        people.ownerA,
+      ),
+    );
+    expect(evalFiscalUnknown.needsReview.map((r) => r.client.id)).toContain(s.c1);
+    expect(evalFiscalUnknown.needsReview.find((r) => r.client.id === s.c1)?.reason).toContain(
+      'fiscal year end is not recorded',
+    );
+  });
+
   it('records suggestions and flags clients for review, once per rule and date', async () => {
     const res = exact(GenerateSuggestionsResult, await generate(rule.id));
     expect(res).toEqual({
@@ -3356,7 +3612,10 @@ describe('applicability rules and suggestions', () => {
       needsReview: 1,
       applied: 0,
       alreadyDecided: 0,
+      // Compliance Review 3, R08: each client decided for, with its date.
+      items: expect.any(Array),
     });
+    expect(res.items.every((i) => i.dueOn === '2031-09-15' && i.basis === null)).toBe(true);
     expect(exact(GenerateSuggestionsResult, await generate(rule.id))).toMatchObject({
       suggested: 0,
       needsReview: 0,
@@ -3449,6 +3708,7 @@ describe('applicability rules and suggestions', () => {
       calendarEntry: { id: entry, authority: `Rules ${run}`, effectiveYear: 2031 },
     });
     expect(d.applicabilityReason).toContain('v4');
+    expect(d.remindersInherited).toBe(true);
     expect(d.reminders).toEqual(
       await call('get', '/compliance/settings', people.ownerA).then(
         (r) => (r.body as { defaultReminders: unknown[] }).defaultReminders,
@@ -3496,15 +3756,22 @@ describe('applicability rules and suggestions', () => {
     expectError(await dismiss(randomUUID()), 404, 'NOT_FOUND');
   });
 
-  it('never invents a date: a formula entry needs the date, a fixed one keeps its own', async () => {
+  it('never invents a date: a formula entry takes the date given or each client’s fiscal year-end, a fixed one keeps its own', async () => {
     const r = await mkRule({
       name: `Formula ${run}`,
       target: { kind: 'CALENDAR_ENTRY', id: formula },
     });
-    expectError(await generate(r.id), 409, 'DUE_DATE_REQUIRED');
     expect(
       exact(GenerateSuggestionsResult, await generate(r.id, { dueOn: '2031-03-15' })),
     ).toMatchObject({ dueOn: '2031-03-15', suggested: 3 });
+    // Compliance Review 3, R08: with no date, each client's own year-end; the clients that
+    // already have a record for the rule keep it (the historical date stays).
+    expect(exact(GenerateSuggestionsResult, await generate(r.id))).toMatchObject({
+      dueOn: null,
+      suggested: 0,
+      needsReview: 0,
+      applied: 0,
+    });
     expectError(await generate(rule.id, { dueOn: '2031-09-16' }), 400, 'VALIDATION_FAILED');
     expect(
       exact(GenerateSuggestionsResult, await generate(rule.id, { dueOn: '2031-09-15' })).suggested,
@@ -3607,6 +3874,7 @@ describe('applicability rules and suggestions', () => {
       recurrence: { id: r.id },
       assignedTo: { userId: people.adminA.id },
       reminders: [{ daysBefore: 5, inApp: true, channels: ['EMAIL'] }],
+      remindersInherited: false,
     });
     expect(detail.tasks).toHaveLength(1);
     expect((await get(d.id)).applicabilityReason).toContain('applies');

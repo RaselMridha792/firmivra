@@ -1,26 +1,62 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import type { Promotion, PromotionStatus, SavePromotionRequest } from '@firmivra/types';
+import type {
+  CheckPromotionCodeRequest,
+  Promotion,
+  PromotionCodeCheck,
+  PromotionStatus,
+  SavePromotionRequest,
+} from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { usableTimeZone } from '../appointments/calendar.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
-import { diff, errors, inFirm, isUniqueViolation, iso, lockRow } from './catalog.shared.js';
+import { CatalogPackagesService } from './catalog-packages.service.js';
+import { CatalogServicesService } from './catalog-services.service.js';
+import {
+  dayEnd,
+  dayOf,
+  dayStart,
+  diff,
+  errors,
+  inFirm,
+  isUniqueViolation,
+  iso,
+  lockRow,
+} from './catalog.shared.js';
+import {
+  type PromotionItem,
+  type PromotionRules,
+  promotionEligibility,
+} from './promotion-eligibility.js';
 
 type SaveBody = z.output<typeof SavePromotionRequest>;
+type CheckBody = z.output<typeof CheckPromotionCodeRequest>;
+
+/** A promotion row as the eligibility rule reads it. */
+const rulesOf = (
+  p: Prisma.PromotionGetPayload<{ include: { targets: true } }>,
+): PromotionRules => ({
+  id: p.id,
+  name: p.name,
+  status: p.status,
+  startsAt: p.startsAt,
+  endsAt: p.endsAt,
+  appliesTo: p.appliesTo,
+  targets: p.targets,
+  allowStacking: p.allowStacking,
+  discountType: p.discountType,
+  discountPercent: p.discountPercent === null ? null : Number(p.discountPercent),
+  discountCents: p.discountCents,
+});
 
 const promotionInclude = {
   targets: true,
-  _count: { select: { redemptions: true } },
+  // Review 3 R9: test orders that tried the promotion are counted apart from real redemptions.
+  _count: { select: { redemptions: true, packageOrders: { where: { isTest: true } } } },
 } satisfies Prisma.PromotionInclude;
 type PromotionShape = Prisma.PromotionGetPayload<{ include: typeof promotionInclude }>;
-
-/**
- * Promotion dates are calendar days. They are stored as instants in UTC: a start is the first
- * moment of its day and an end the last (the firm's own time zone is not applied yet).
- */
-const startOf = (d: string | null | undefined) => (d ? new Date(`${d}T00:00:00.000Z`) : null);
-const endOf = (d: string | null | undefined) => (d ? new Date(`${d}T23:59:59.999Z`) : null);
-const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 
 /** "Scheduled" before the start and "Expired" after the end are worked out from the dates. */
 export function promotionStatus(
@@ -33,7 +69,7 @@ export function promotionStatus(
   return 'ACTIVE';
 }
 
-export const toPromotion = (p: PromotionShape): Promotion => ({
+const toPromotion = (p: PromotionShape, timeZone: string): Promotion => ({
   id: p.id,
   name: p.name,
   discountType: p.discountType === 'PERCENT' ? 'PERCENTAGE' : 'FIXED',
@@ -45,20 +81,25 @@ export const toPromotion = (p: PromotionShape): Promotion => ({
   targetIds: p.targets
     .map((t) => t.categoryId ?? t.serviceId ?? t.packageId)
     .filter((x): x is string => !!x),
-  startsOn: dayOf(p.startsAt),
-  endsOn: dayOf(p.endsAt),
+  startsAt: p.startsAt ? iso(p.startsAt) : null,
+  endsAt: p.endsAt ? iso(p.endsAt) : null,
+  startsOn: dayOf(p.startsAt, timeZone),
+  endsOn: dayOf(p.endsAt, timeZone),
   eligibility: p.eligibility,
   promoCode: p.promoCode,
   stackable: p.allowStacking,
   status: promotionStatus(p),
   usageCount: p._count.redemptions,
+  testUsageCount: p._count.packageOrders,
+  usageLimit: p.usageLimit,
   updatedAt: iso(p.updatedAt),
 });
 
 /**
  * Discounts & promotions. Changing or ending a promotion never touches an invoice it already
- * discounted: the discount is on the invoice and in its redemption. Codes are unique in the firm;
- * a promotion that does not stack cannot be live together with another that overlaps it.
+ * discounted: the discount is on the invoice and in its redemption. Real redemptions serialize
+ * against the promotion's usage limit. Codes are unique in the firm; a promotion that does not
+ * stack cannot be live together with another that overlaps it.
  */
 @Injectable()
 export class CatalogPromotionsService {
@@ -66,7 +107,112 @@ export class CatalogPromotionsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly tenantPrisma: TenantPrisma,
     private readonly audit: AuditService,
+    private readonly services: CatalogServicesService,
+    private readonly packages: CatalogPackagesService,
   ) {}
+
+  /**
+   * R9/R13 (decided Nov 19), "Check a Code": whether `code` applies to one of the firm's services
+   * or packages today, by the shared rule (promotion-eligibility.ts). Staff only; it does not add
+   * a redemption or audit entry, but it reads real redemption counts to report an exhausted limit.
+   * 404 for an item that is not the firm's; an unknown code is an answer (UNKNOWN_CODE), never a 404.
+   */
+  async checkCode(businessId: string, body: CheckBody): Promise<PromotionCodeCheck> {
+    const db = this.tenantPrisma.db;
+    const item: PromotionItem =
+      body.itemType === 'SERVICE'
+        ? await this.services.get(businessId, body.itemId).then((s) => ({
+            kind: 'SERVICE' as const,
+            id: s.id,
+            categoryId: s.category?.id ?? null,
+            priceCents: s.price.type === 'CUSTOM_QUOTE' ? null : s.price.amountCents,
+          }))
+        : await this.packages.get(businessId, body.itemId).then((p) => ({
+            kind: 'PACKAGE' as const,
+            id: p.id,
+            categoryId: p.category?.id ?? null,
+            priceCents: p.pricing.packagePriceCents,
+          }));
+    const p = await db.promotion.findFirst({
+      where: { businessId, promoCode: body.code },
+      include: { targets: true, _count: { select: { redemptions: true } } },
+    });
+    // The firm's zone: a start or an end is read with its time in it (Review 3 R13).
+    const timeZone = await this.timeZone(businessId);
+    if (!p) {
+      return {
+        result: 'UNKNOWN_CODE',
+        promotion: null,
+        timeZone,
+        priceCents: item.priceCents,
+        discountCents: null,
+        conflict: null,
+        scope: [],
+      };
+    }
+    const automatic = await db.promotion.findMany({
+      where: { businessId, status: 'ACTIVE', promoCode: null, id: { not: p.id } },
+      include: { targets: true },
+    });
+    const verdict = promotionEligibility(rulesOf(p), item, new Date(), automatic.map(rulesOf));
+    const result =
+      verdict.result === 'APPLIES' && p.usageLimit !== null && p._count.redemptions >= p.usageLimit
+        ? 'USAGE_LIMIT_REACHED'
+        : verdict.result;
+    return {
+      result,
+      promotion: {
+        id: p.id,
+        name: p.name,
+        startsOn: dayOf(p.startsAt, timeZone),
+        endsOn: dayOf(p.endsAt, timeZone),
+        eligibility: p.eligibility,
+        usageLimit: p.usageLimit,
+        startsAt: p.startsAt ? iso(p.startsAt) : null,
+        endsAt: p.endsAt ? iso(p.endsAt) : null,
+      },
+      timeZone,
+      priceCents: item.priceCents,
+      discountCents: result === 'APPLIES' ? verdict.discountCents : null,
+      conflict: verdict.conflict,
+      scope: verdict.result.startsWith('WRONG_') ? await this.scopeOf(businessId, p.targets) : [],
+    };
+  }
+
+  private async timeZone(businessId: string): Promise<string> {
+    const settings = await this.tenantPrisma.db.businessSettings.findUnique({
+      where: { businessId },
+      select: { timezone: true },
+    });
+    return usableTimeZone(settings?.timezone);
+  }
+
+  /** The names of what a promotion is for (its categories, services or packages). */
+  private async scopeOf(
+    businessId: string,
+    targets: { categoryId: string | null; serviceId: string | null; packageId: string | null }[],
+  ): Promise<string[]> {
+    const db = this.tenantPrisma.db;
+    const ids = (pick: (t: (typeof targets)[number]) => string | null) =>
+      targets.map(pick).filter((x): x is string => !!x);
+    const [categories, services, packages] = await Promise.all([
+      db.serviceCategory.findMany({
+        where: { businessId, id: { in: ids((t) => t.categoryId) } },
+        select: { name: true },
+      }),
+      db.service.findMany({
+        where: { businessId, id: { in: ids((t) => t.serviceId) } },
+        select: { name: true },
+      }),
+      db.servicePackage.findMany({
+        where: { businessId, id: { in: ids((t) => t.packageId) } },
+        select: { name: true },
+      }),
+    ]);
+    return [...categories, ...services, ...packages]
+      .map((r) => r.name)
+      .sort((a, b) => a.localeCompare(b));
+  }
 
   async list(businessId: string): Promise<Promotion[]> {
     const rows = await this.tenantPrisma.db.promotion.findMany({
@@ -74,13 +220,19 @@ export class CatalogPromotionsService {
       include: promotionInclude,
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
-    return rows.map(toPromotion);
+    const timeZone = await this.timeZone(businessId);
+    return rows.map((p) => toPromotion(p, timeZone));
   }
 
   async create(businessId: string, body: SaveBody): Promise<Promotion> {
     const id = await this.write(businessId, async (tx) => {
+      const timeZone = await firmTimeZone(tx, businessId);
       const created = await tx.promotion.create({
-        data: { businessId, ...columns(body), status: body.activate ? 'ACTIVE' : 'DRAFT' },
+        data: {
+          businessId,
+          ...columns(body, timeZone),
+          status: body.activate ? 'ACTIVE' : 'DRAFT',
+        },
         select: { id: true },
       });
       await this.saveTargets(tx, businessId, created.id, body);
@@ -110,11 +262,15 @@ export class CatalogPromotionsService {
         include: promotionInclude,
       });
       if (!cur) throw errors.notFound();
+      const timeZone = await firmTimeZone(tx, businessId);
       // Targets go first: the database checks a target against the promotion's kind.
       await tx.promotionTarget.deleteMany({ where: { promotionId: id } });
       await tx.promotion.update({
         where: { id },
-        data: { ...columns(body), ...(body.activate ? { status: 'ACTIVE' as const } : {}) },
+        data: {
+          ...columns(body, timeZone),
+          ...(body.activate ? { status: 'ACTIVE' as const } : {}),
+        },
       });
       await this.saveTargets(tx, businessId, id, body);
       const after = await tx.promotion.findFirstOrThrow({
@@ -128,11 +284,12 @@ export class CatalogPromotionsService {
         value: p.discountType === 'PERCENT' ? p.discountPercent?.toString() : p.discountCents,
         appliesTo: p.appliesTo,
         targets: p.targets.map((t) => t.categoryId ?? t.serviceId ?? t.packageId).sort(),
-        startsOn: dayOf(p.startsAt),
-        endsOn: dayOf(p.endsAt),
+        startsAt: p.startsAt ? iso(p.startsAt) : null,
+        endsAt: p.endsAt ? iso(p.endsAt) : null,
         eligibility: p.eligibility,
         promoCode: p.promoCode,
         stackable: p.allowStacking,
+        usageLimit: p.usageLimit,
         status: p.status,
       });
       return diff(flat(cur), flat(after));
@@ -173,7 +330,7 @@ export class CatalogPromotionsService {
       include: promotionInclude,
     });
     if (!p) throw errors.notFound();
-    return toPromotion(p);
+    return toPromotion(p, await this.timeZone(businessId));
   }
 
   /** The categories, services or packages it applies to must be this firm's. */
@@ -237,8 +394,11 @@ export class CatalogPromotionsService {
         (mine.appliesTo === o.appliesTo &&
           mine.targets.some((t) => o.targets.some((u) => key(u) === key(t))));
       if (covers && !(mine.allowStacking && o.allowStacking)) {
+        // Y3: which promotion, and which rule: the one that does not stack, and the remedy.
         throw errors.promotionConflict(
-          'Another promotion that does not stack runs at the same time. Change the dates or let both stack.',
+          mine.allowStacking
+            ? `“${o.name}” does not stack and runs at the same time on the same services. Change the dates or what this applies to, or allow stacking on “${o.name}”.`
+            : `This promotion does not stack, and “${o.name}” runs at the same time on the same services. Change the dates or what it applies to, or allow stacking on both.`,
         );
       }
     }
@@ -248,14 +408,18 @@ export class CatalogPromotionsService {
     try {
       return await inFirm(this.database, businessId, fn);
     } catch (e) {
-      if (isUniqueViolation(e)) throw errors.promotionConflict('This promo code is already used');
+      // The promo code is the promotions' one unique column (promotions_one_code).
+      if (isUniqueViolation(e)) throw errors.promoCodeTaken();
       throw e;
     }
   }
 }
 
-/** The promotion columns of a request. promotions.name holds 100 characters (the contract 120). */
-function columns(b: SaveBody) {
+/**
+ * The promotion columns of a request. promotions.name holds 100 characters (the contract 120).
+ * New saves carry exact instants; a date alone means that whole day in the firm's time zone.
+ */
+function columns(b: SaveBody, timeZone: string) {
   if (b.name.length > 100) throw errors.invalid('name', 'Use at most 100 characters');
   return {
     name: b.name,
@@ -263,10 +427,11 @@ function columns(b: SaveBody) {
     discountPercent: b.discountType === 'PERCENTAGE' ? b.value / 100 : null,
     discountCents: b.discountType === 'FIXED' ? b.value : null,
     appliesTo: b.appliesTo,
-    startsAt: startOf(b.startsOn),
-    endsAt: endOf(b.endsOn),
+    startsAt: b.startsAt ? new Date(b.startsAt) : dayStart(b.startsOn, timeZone),
+    endsAt: b.endsAt ? new Date(b.endsAt) : dayEnd(b.endsOn, timeZone),
     eligibility: b.eligibility,
     promoCode: b.promoCode ?? null,
     allowStacking: b.stackable,
+    ...(b.usageLimit === undefined ? {} : { usageLimit: b.usageLimit }),
   };
 }

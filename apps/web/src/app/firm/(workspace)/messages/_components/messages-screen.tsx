@@ -36,6 +36,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { MessageFiles } from '../../../../../components/message-files';
 import { OriginLink } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedDayKey, zonedTime, zonedWhen } from '../../../../../lib/firm-zone';
 import { errorMessage } from '../../../../../lib/errors';
 import { shouldRetry, useApiQuery } from '../../../../../lib/query';
 import { AttachFiles, type ChosenFile, ChosenFiles } from './attach-files';
@@ -64,11 +65,9 @@ import {
 } from './messages-view';
 
 const KEY = ['messages'] as const;
-const when = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
-const hm = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
-const day = (iso: string) => {
-  const d = new Date(iso);
-  return d.toDateString() === new Date().toDateString() ? hm.format(d) : when.format(d);
+const day = (iso: string, timeZone?: string) => {
+  const today = zonedDayKey(new Date().toISOString(), timeZone);
+  return zonedDayKey(iso, timeZone) === today ? zonedTime(iso, timeZone) : zonedWhen(iso, timeZone);
 };
 /** M27: how often the open conversation and the inbox look for changes (only while visible). */
 const CONVERSATION_REFRESH_MS = 15_000;
@@ -134,6 +133,7 @@ export function MessagesScreen({
   /** The view from the address: tab, search, open thread, filters (MSG-F08), client (SH5). */
   initialView?: MessagesView;
 } = {}) {
+  const timeZone = useFirmZone();
   const qc = useQueryClient();
   const [view, setView] = useState(initialView);
   const update = (patch: Partial<MessagesView>) => setView((v) => ({ ...v, ...patch }));
@@ -383,7 +383,7 @@ export function MessagesScreen({
                         {contactOf(t).displayName}
                       </span>
                       <span className="shrink-0 text-xs text-muted">
-                        {day(t.lastMessage?.createdAt ?? t.createdAt)}
+                        {day(t.lastMessage?.createdAt ?? t.createdAt, timeZone)}
                       </span>
                     </span>
                     <span className="block truncate text-xs text-muted">
@@ -584,6 +584,7 @@ function Conversation({
   onChanged: () => void;
   onNotice: (t: string, tone: 'success' | 'error') => void;
 }) {
+  const timeZone = useFirmZone();
   // M27 (Messaging Review 2): the open conversation keeps itself current (new replies, and
   // Delivered turning Read when the client opens it) without a manual refresh.
   const detail = useQuery({
@@ -608,6 +609,7 @@ function Conversation({
   const send = async () => {
     // M22: files may go without text (the message then says what was sent).
     if (!body.trim() && files.length === 0) return;
+    if (choices.problem(files)) return;
     setBusy(true);
     try {
       await api.messages.send(thread.id, {
@@ -703,15 +705,21 @@ function Conversation({
                 }
               />
               <span className="mt-0.5 text-xs text-muted">
-                {m.sender.name} · {day(m.createdAt)}
-                {/* MSG-F10: every conversation message is a portal message. */}
+                {m.sender.name} · {day(m.createdAt, timeZone)}
                 {' · '}
-                <span data-testid="message-channel">Portal</span>
+                <span data-testid="message-channel">
+                  {m.channel === 'EMAIL' ? 'Email' : m.channel === 'SMS' ? 'Text' : 'Portal'}
+                </span>
                 {/* MSG-F17: a portal message is delivered once posted; read when the client
-                    opens it. */}
+                    opens it. Payroll Review 3 (F05): an email or text shows its own delivery
+                    state (Queued, Sent, Delivered, Not delivered…). */}
                 {mine ? (
                   <span data-testid="message-delivery">
-                    {m.readAt ? ` · Read ${day(m.readAt)}` : ' · Delivered'}
+                    {m.readAt
+                      ? ` · Read ${day(m.readAt, timeZone)}`
+                      : m.channel && m.channel !== 'PORTAL' && m.deliveryStatus
+                        ? ` · ${DELIVERY[m.deliveryStatus]}`
+                        : ' · Delivered'}
                   </span>
                 ) : null}
               </span>
@@ -731,8 +739,19 @@ function Conversation({
         files={files}
         onRemove={(id) => setFiles((list) => list.filter((f) => f.documentId !== id))}
       />
-      {/* Tax Returns Review 2 (Messaging): this reply's email to the client. */}
-      <EmailChoices choices={choices} clientName={thread.client.displayName} compact />
+      {/* Tax Returns Review 2 (Messaging): this reply's email to the client. Review 3 F05: with
+          the files chosen, for the protected PDFs. */}
+      <EmailChoices
+        choices={choices}
+        clientName={thread.client.displayName}
+        files={files}
+        compact
+      />
+      {choices.problem(files) ? (
+        <p className="text-xs text-danger" role="status" data-testid="protected-pdf-problem">
+          {choices.problem(files)}
+        </p>
+      ) : null}
       <form
         className="flex items-end gap-2"
         onSubmit={(e) => {
@@ -761,7 +780,7 @@ function Conversation({
         <button
           type="submit"
           aria-label="Send message"
-          disabled={busy || (!body.trim() && files.length === 0)}
+          disabled={busy || (!body.trim() && files.length === 0) || !!choices.problem(files)}
           className="flex size-12 shrink-0 items-center justify-center rounded-control bg-gold text-on-action disabled:opacity-50"
         >
           <PaperPlaneRight aria-hidden weight="fill" className="size-5" />
@@ -789,6 +808,7 @@ function LeadConversation({
   onChanged: () => void;
   onNotice: (t: string, tone: 'success' | 'error') => void;
 }) {
+  const timeZone = useFirmZone();
   const detail = useApiQuery([...KEY, 'lead-thread', thread.id], () =>
     api.messages.leads.get(thread.id),
   );
@@ -850,7 +870,7 @@ function LeadConversation({
               {m.body}
             </p>
             <span className="mt-0.5 text-xs text-muted">
-              {m.sender.name} · {day(m.createdAt)}
+              {m.sender.name} · {day(m.createdAt, timeZone)}
               {m.channel ? (
                 <>
                   {' · '}
@@ -991,6 +1011,7 @@ function ContactPanel({
   onNotice: (text: string, tone: 'success' | 'error') => void;
   onOpenThread: (threadId: string) => void;
 }) {
+  const timeZone = useFirmZone();
   const clientId = thread.client.id;
   const name = thread.client.displayName;
   const qc = useQueryClient();
@@ -1194,7 +1215,7 @@ function ContactPanel({
             <li key={n.id} className="rounded-lg bg-warning-soft p-2 text-sm text-heading">
               <p className="whitespace-pre-wrap">{n.body}</p>
               <p className="mt-1 text-xs text-muted">
-                {n.author.name} · {day(n.createdAt)}
+                {n.author.name} · {day(n.createdAt, timeZone)}
               </p>
             </li>
           ))}

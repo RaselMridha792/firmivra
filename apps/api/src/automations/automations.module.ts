@@ -20,8 +20,10 @@ import { AUTOMATION_FILES, S3AutomationFiles } from './automation-files.js';
 import { AutomationJob } from './automation.job.js';
 import { AutomationsController } from './automations.controller.js';
 import { ConfirmationsService } from './confirmations.service.js';
+import { AutomationIntegrationEventsService } from './integration-events.service.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { AutomationEngine } from './engine.service.js';
+import { AutomationExplainService } from './explain.service.js';
 import { AutomationsOverviewService } from './overview.service.js';
 import { RulesService } from './rules.service.js';
 import { RunsService } from './runs.service.js';
@@ -55,6 +57,9 @@ import { TemplatesService } from './templates.service.js';
     RunsService,
     AutomationsOverviewService,
     ConfirmationsService,
+    AutomationIntegrationEventsService,
+    // Automations Review 3 R28: why a rule did or didn't act for a record.
+    AutomationExplainService,
     NotesService,
     // The documents bucket and settings, as DocumentsModule builds them (that module exports none).
     { provide: DOCUMENTS_CONFIG, useFactory: () => loadDocumentsConfig() },
@@ -71,6 +76,6 @@ import { TemplatesService } from './templates.service.js';
         new S3AutomationFiles(createS3Client(config), config.bucket, storage),
     },
   ],
-  exports: [AutomationEngine, AutomationJob],
+  exports: [AutomationEngine, AutomationJob, AutomationIntegrationEventsService],
 })
 export class AutomationsModule {}

@@ -16,6 +16,9 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { PublicLinkSection } from '../../../../../components/public-link';
+import { PackageChangeConfirm } from './package-change-confirm';
+import { DISCOUNT_PROBLEM_TEXT } from './package-discount-rules';
 import {
   CATALOG_ERRORS,
   CATALOG_KEY,
@@ -24,6 +27,7 @@ import {
   STATUS_LABEL,
   STATUS_TONE,
   money,
+  packageServicePrice,
   percent,
   tone,
 } from './catalog-shared';
@@ -35,6 +39,7 @@ import {
   ViewFullPage,
   type PreviewData,
 } from './package-parts';
+import { TestCheckoutPanel } from './test-checkout';
 
 const yes = (v: boolean) => (v ? 'Yes' : 'No');
 
@@ -42,11 +47,20 @@ const yes = (v: boolean) => (v ? 'Yes' : 'No');
 export function PackageDetailScreen({ id }: { id: string }) {
   const router = useRouter();
   const query = useApiQuery([...CATALOG_KEY, 'package', id], () => api.servicesPricing.package(id));
+  // SP-1 (S12): the package's booking link, whatever its state (the block says when it is off).
+  const link = useApiQuery([...CATALOG_KEY, 'package', id, 'public-link'], () =>
+    api.servicesPricing.packagePublicLink(id),
+  );
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const p: ServicePackage | undefined = query.data;
   const options = { invalidate: [...CATALOG_KEY] };
   const activate = useApiMutation(() => api.servicesPricing.activatePackage(id), options);
   const deactivate = useApiMutation(() => api.servicesPricing.deactivatePackage(id), options);
+  // R12: deactivating a live package asks first.
+  const [asking, setAsking] = useState(false);
+  // R9: Test Checkout opens from its own panel and from Preview as Client.
+  const [testing, setTesting] = useState(false);
+  const deactivated = () => setMessage({ text: 'Package deactivated.', tone: 'success' });
   const duplicate = useApiMutation(() => api.servicesPricing.duplicatePackage(id), options);
   const fail = (e: unknown) => setMessage({ text: errorMessage(e, CATALOG_ERRORS), tone: 'error' });
   const note = query.isPending ? 'Loading…' : 'This package is not available right now.';
@@ -64,12 +78,26 @@ export function PackageDetailScreen({ id }: { id: string }) {
       .filter((a) => a.offered)
       .map((a) => ({ name: a.name, priceCents: a.priceCents, description: a.description })),
     allowClientAddOns: p?.allowClientAddOns ?? false,
+    bookable: !!p?.bookingType?.bookable && p?.packagePriceCents !== null,
   };
   const btn =
     'inline-flex min-h-10 items-center gap-2 rounded-control border border-border bg-surface px-4 text-sm font-medium text-text hover:bg-canvas disabled:opacity-50';
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="package-detail">
+      {asking && p ? (
+        <PackageChangeConfirm
+          name={p.name}
+          packageId={p.id}
+          action="deactivate"
+          pending={deactivate.isPending}
+          onCancel={() => setAsking(false)}
+          onConfirm={() => {
+            setAsking(false);
+            deactivate.mutate(undefined, { onSuccess: deactivated, onError: fail });
+          }}
+        />
+      ) : null}
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm">
         <Link href="/services-pricing" className="text-link">
           Services &amp; Pricing
@@ -141,14 +169,13 @@ export function PackageDetailScreen({ id }: { id: string }) {
                 type="button"
                 className={btn}
                 onClick={() =>
-                  (p.status === 'ACTIVE' ? deactivate : activate).mutate(undefined, {
-                    onSuccess: () =>
-                      setMessage({
-                        text: p.status === 'ACTIVE' ? 'Package deactivated.' : 'Package activated.',
-                        tone: 'success',
-                      }),
-                    onError: fail,
-                  })
+                  p.status === 'ACTIVE'
+                    ? setAsking(true)
+                    : activate.mutate(undefined, {
+                        onSuccess: () =>
+                          setMessage({ text: 'Package activated.', tone: 'success' }),
+                        onError: fail,
+                      })
                 }
               >
                 <Power aria-hidden weight="fill" className="size-4" />
@@ -219,11 +246,7 @@ export function PackageDetailScreen({ id }: { id: string }) {
                             '—'
                           )}
                         </td>
-                        <td className="px-3 py-2 text-heading">
-                          {s.individualPriceCents === null
-                            ? 'Quote required'
-                            : money(s.individualPriceCents)}
-                        </td>
+                        <td className="px-3 py-2 text-heading">{packageServicePrice(s)}</td>
                         <td className="px-3 py-2 text-heading">{yes(s.included)}</td>
                       </tr>
                     ))}
@@ -240,7 +263,11 @@ export function PackageDetailScreen({ id }: { id: string }) {
                   {selectedTotal(p.pricing)}
                 </dd>
                 <dt className="text-text">Package Price</dt>
-                <dd className="font-semibold text-heading">{money(p.pricing.packagePriceCents)}</dd>
+                <dd className="font-semibold text-heading">
+                  {p.pricing.packagePriceCents === 0
+                    ? `${money(0)} (free)`
+                    : money(p.pricing.packagePriceCents)}
+                </dd>
                 <dt className="text-text">Discount</dt>
                 <dd className="text-heading">
                   {p.pricing.discountType === 'NONE' || p.pricing.discountValue === null
@@ -259,6 +286,17 @@ export function PackageDetailScreen({ id }: { id: string }) {
             ) : (
               <Quiet>{note}</Quiet>
             )}
+            {p?.pricing.discountProblem ? (
+              <p
+                role="status"
+                className="mt-3 flex items-center gap-2 rounded-lg bg-danger-soft p-3 text-sm text-danger"
+                data-testid="detail-discount-problem"
+              >
+                <Warning aria-hidden weight="fill" className="size-5 shrink-0" />
+                {DISCOUNT_PROBLEM_TEXT[p.pricing.discountProblem]} Open Edit to fix the discount;
+                until then the package price is not worked out.
+              </p>
+            ) : null}
             {p?.pricing.quoteRequired ? (
               <QuoteRequiredNote />
             ) : p?.pricing.variablePrice ? (
@@ -296,7 +334,12 @@ export function PackageDetailScreen({ id }: { id: string }) {
           <Panel
             title="Package Preview (Client View)"
             testId="detail-preview"
-            aside={<ViewFullPage data={preview} />}
+            aside={
+              <ViewFullPage
+                data={preview}
+                onTestCheckout={p && p.status !== 'ARCHIVED' ? () => setTesting(true) : undefined}
+              />
+            }
           >
             <PackagePreview data={preview} />
           </Panel>
@@ -305,6 +348,20 @@ export function PackageDetailScreen({ id }: { id: string }) {
               {p?.internalNotes || <span className="text-muted">No internal notes.</span>}
             </p>
           </Panel>
+          <div data-testid="detail-link">
+            <PublicLinkSection
+              kind="PACKAGE"
+              link={link.data}
+              emptyText={
+                link.isError
+                  ? 'The booking link is not available right now. Try again in a moment.'
+                  : link.isPending
+                    ? 'Loading the booking link…'
+                    : undefined
+              }
+            />
+          </div>
+          <TestCheckoutPanel pkg={p} open={testing} onOpenChange={setTesting} />
           <Panel title="Package Settings" testId="detail-settings">
             {p ? (
               <dl className="grid grid-cols-[1fr_auto] gap-y-2 text-sm">
@@ -314,6 +371,12 @@ export function PackageDetailScreen({ id }: { id: string }) {
                 <dd className="text-heading">{yes(p.allowClientAddOns)}</dd>
                 <dt className="text-text">Display on Website/Portal</dt>
                 <dd className="text-heading">{yes(p.displayOnWebsite)}</dd>
+                <dt className="text-text">Booking Type</dt>
+                <dd data-testid="detail-booking-type" className="text-right text-heading">
+                  {p.bookingType
+                    ? `${p.bookingType.name}${p.bookingType.bookable ? '' : ' (not booked online)'}`
+                    : 'None'}
+                </dd>
               </dl>
             ) : (
               <Quiet>{note}</Quiet>

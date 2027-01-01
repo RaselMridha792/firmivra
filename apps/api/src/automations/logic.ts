@@ -7,7 +7,7 @@ import type {
   AutomationEventSource,
   AutomationOperator,
 } from '@firmivra/types';
-import { actionOf, eventOf, OPERATORS, VARIABLE_KEYS } from './catalog.js';
+import { actionOf, eventOf, OPERATORS, VARIABLE_KEYS, variableRecordKind } from './catalog.js';
 
 // The pure parts of Automations: checking a definition against the catalog, putting it in words,
 // testing a record against its conditions, finding loops and keeping a template free of secrets.
@@ -21,6 +21,8 @@ export const invalidDefinition = (details: Detail[]) =>
     message: 'The rule is not valid for the catalog',
     details,
   });
+
+const USD = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
 const TOKEN = /\{\{\s*([a-zA-Z.]+)\s*\}\}/g;
 /** A real calendar day, YYYY-MM-DD (never the 13th month or February 30th). */
@@ -45,6 +47,9 @@ export function structureProblems(def: Def): Detail[] {
       add('trigger.timing', 'This event does not support this timing');
     if (def.trigger.source && !event.confirmation)
       add('trigger.source', 'Only a confirmed external outcome has a source to choose');
+    // Automations Review 3 R03: only "On a date you choose" names a day.
+    if (def.trigger.onDate && event.code !== ON_DATE)
+      add('trigger.onDate', 'Only "On a date you choose" has a date');
   }
   const checkCondition = (c: Def['conditions'][number], at: string) => {
     const f = event?.conditionFields.find((x) => x.field === c.field);
@@ -95,6 +100,12 @@ export function structureProblems(def: Def): Detail[] {
     (a.onlyIf ?? []).forEach((c, j) => checkCondition(c, `${at}.onlyIf.${j}`));
     if (a.dependsOn != null && !def.actions.slice(0, i).some((x) => x.id === a.dependsOn))
       add(`${at}.dependsOn`, 'Depend on an earlier action of this rule');
+    // Automations Review 3 R20, R21: business days are whole days; the first action has no
+    // previous one to count from.
+    if (a.delayUnit === 'BUSINESS_DAYS' && a.delayMinutes % 1_440 !== 0)
+      add(`${at}.delayMinutes`, 'Enter a whole number of business days');
+    if (a.delayFrom === 'PREVIOUS_ACTION' && i === 0)
+      add(`${at}.delayFrom`, 'The first action can only count from the trigger');
     const info = actionOf(a.type);
     if (!info) return add(`${at}.type`, 'This action is not in the catalog');
     // AU-F18 to F20: an event about the firm itself has no client to act for.
@@ -116,9 +127,14 @@ export function structureProblems(def: Def): Detail[] {
         case 'LONG_TEXT':
           if (typeof value !== 'string') add(path, 'Enter text');
           else
-            for (const m of value.matchAll(TOKEN))
-              if (!VARIABLE_KEYS.has(m[1] as string))
-                add(path, `{{${m[1]}}} is not an approved merge field`);
+            for (const m of value.matchAll(TOKEN)) {
+              const key = m[1] as string;
+              const kind = variableRecordKind(key);
+              if (!VARIABLE_KEYS.has(key)) add(path, `{{${key}}} is not an approved merge field`);
+              // Automations Review 3 R15: an invoice's values only exist on an invoice trigger.
+              else if (kind && event && event.recordKind !== kind)
+                add(path, `{{${key}}} only works with a trigger about one ${kind}`);
+            }
           break;
         case 'NUMBER':
           if (typeof value !== 'number' || value < 0 || value > 3_650)
@@ -173,8 +189,13 @@ export function structureProblems(def: Def): Detail[] {
 }
 
 /** Settings an action needs that are not there yet (a draft may lack them; activation may not). */
+/** Automations Review 3 R03: the event whose rule runs on a day it names. */
+export const ON_DATE = 'client.on_date';
+
 export function missingSettings(def: Def): Detail[] {
   const out: Detail[] = [];
+  if (def.trigger.event === ON_DATE && !def.trigger.onDate)
+    out.push({ path: 'trigger.onDate', message: 'Choose the date the rule runs on' });
   def.actions.forEach((a, i) => {
     const info = actionOf(a.type);
     if (!info) return;
@@ -221,15 +242,88 @@ const OPERATOR_WORDS: Record<AutomationOperator, string> = {
   NOT_CONTAINS: 'does not contain',
 };
 
+/**
+ * Automations Review 3 R06: rules saved in the first shape (the R38 seed) wrote lower-case codes,
+ * such as `send_email` and `is`. They are read as today's codes everywhere (the rule, its runs and
+ * the engine), so their runs open instead of failing the page's check.
+ */
+const OLD_ACTION_TYPES: Record<string, string> = {
+  send_email: 'SEND_CLIENT_EMAIL',
+  send_sms: 'SEND_CLIENT_SMS',
+  send_text: 'SEND_CLIENT_SMS',
+  send_message: 'SEND_CLIENT_MESSAGE',
+  add_note: 'ADD_CLIENT_NOTE',
+  add_tag: 'ADD_CLIENT_TAGS',
+  add_tags: 'ADD_CLIENT_TAGS',
+  remove_tag: 'REMOVE_CLIENT_TAGS',
+  remove_tags: 'REMOVE_CLIENT_TAGS',
+};
+const OLD_OPERATORS: Record<string, AutomationOperator> = {
+  EQUALS: 'IS',
+  NOT_EQUALS: 'IS_NOT',
+  IN: 'INCLUDES',
+  NOT_IN: 'EXCLUDES',
+};
+
+/**
+ * R24: settings the first shape named differently (its Create task wrote the task template as
+ * `templateId`). Read under today's names, so the engine applies them and a template exports.
+ */
+const OLD_CONFIG_KEYS: Record<string, Record<string, string>> = {
+  CREATE_TASK: { templateId: 'taskTemplateId' },
+};
+
+/** R24: condition fields the first shape named differently (`client.type` is `clientType`). */
+const OLD_FIELDS: Record<string, string> = { 'client.type': 'clientType' };
+export const currentField = (field: string): string => OLD_FIELDS[field] ?? field;
+
+export function currentConfig<T>(type: string, config: Record<string, T>): Record<string, T> {
+  const renames = OLD_CONFIG_KEYS[type];
+  if (!renames) return config;
+  const out = { ...config };
+  for (const [old, now] of Object.entries(renames)) {
+    if (old in out && !(now in out)) {
+      out[now] = out[old] as T;
+      delete out[old];
+    }
+  }
+  return out;
+}
+
+export function currentActionType(type: string): string {
+  const old = OLD_ACTION_TYPES[type];
+  if (old) return old;
+  const code = type
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, '_');
+  return /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : 'UNKNOWN_ACTION';
+}
+
+export function currentOperator(op: string): AutomationOperator {
+  const code = String(op)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, '_');
+  return code in OPERATOR_WORDS
+    ? (code as AutomationOperator)
+    : (OLD_OPERATORS[code] ?? (op as AutomationOperator));
+}
+
 export function triggerSummary(t: {
   event: string;
   timing: string;
   offsetValue: number | null;
   offsetUnit: string | null;
+  onDate?: string | null;
 }): string {
   const label = eventOf(t.event)?.label ?? t.event;
-  if (t.timing === 'BEFORE' || t.timing === 'AFTER')
-    return `${label}: ${t.offsetValue} ${(t.offsetUnit ?? '').toLowerCase()}${t.offsetValue === 1 ? '' : 's'} ${t.timing === 'BEFORE' ? 'before' : 'after'}`;
+  if (t.event === ON_DATE && t.onDate) return `${label}: ${t.onDate}`;
+  if (t.timing === 'BEFORE' || t.timing === 'AFTER') {
+    const unit =
+      t.offsetUnit === 'BUSINESS_DAY' ? 'business day' : (t.offsetUnit ?? '').toLowerCase();
+    return `${label}: ${t.offsetValue} ${unit}${t.offsetValue === 1 ? '' : 's'} ${t.timing === 'BEFORE' ? 'before' : 'after'}`;
+  }
   return label;
 }
 
@@ -237,19 +331,29 @@ export function appliesTo(
   event: string,
   conditions: AutomationCondition[],
   matchMode: string,
+  /**
+   * Automations Review Two R05: the firm's names for the records a condition names (tags,
+   * people, appointment types), by id; an id it lacks reads as "a removed choice", never the id.
+   */
+  labels: ReadonlyMap<string, string> = new Map(),
 ): string {
   if (conditions.length === 0) return 'All records';
   const e = eventOf(event);
   const parts = conditions.map((c) => {
     const f = e?.conditionFields.find((x) => x.field === c.field);
-    // AU-F01: a choice reads as its label ("Business"), not its code.
-    const word = (v: unknown) => f?.options.find((o) => o.value === v)?.label ?? String(v);
+    // AU-F01: a choice reads as its label ("Business"), not its code; money reads as dollars.
+    const word = (v: unknown) =>
+      (f?.type === 'MONEY' && typeof v === 'number' ? USD.format(v / 100) : undefined) ??
+      f?.options.find((o) => o.value === v)?.label ??
+      (typeof v === 'string' && labels.has(v) ? labels.get(v)! : undefined) ??
+      (typeof v === 'string' && UUID_ONLY.test(v) ? 'a removed choice' : String(v));
     const value =
       c.value === undefined
         ? ''
         : ` ${Array.isArray(c.value) ? c.value.map(word).join(', ') : word(c.value)}`;
-    const unit = c.operator === 'WITHIN_LAST' || c.operator === 'WITHIN_NEXT' ? ' days' : '';
-    return `${f?.label ?? c.field} ${OPERATOR_WORDS[c.operator]}${value}${unit}`;
+    const op = currentOperator(c.operator);
+    const unit = op === 'WITHIN_LAST' || op === 'WITHIN_NEXT' ? ' days' : '';
+    return `${f?.label ?? c.field} ${OPERATOR_WORDS[op] ?? op.toLowerCase()}${value}${unit}`;
   });
   return parts.join(matchMode === 'ANY' ? ' or ' : ' and ');
 }
@@ -261,14 +365,29 @@ export const actionsSummary = (actions: { type: string }[]) =>
 export function actionSummary(a: {
   type: string;
   delayMinutes: number;
+  delayUnit?: string;
+  delayFrom?: string;
   config: Record<string, unknown>;
 }) {
   const label = actionOf(a.type)?.label ?? a.type;
-  const delay =
-    a.delayMinutes > 0
-      ? `after ${a.delayMinutes >= 1_440 && a.delayMinutes % 1_440 === 0 ? `${a.delayMinutes / 1_440} day(s)` : `${a.delayMinutes} minute(s)`}`
-      : 'right away';
-  return `${label}, ${delay}`;
+  return `${label}, ${delayWords(a)}`;
+}
+
+/** Automations Review 3 R20, R21: a delay in words ("2 business days after the previous action"). */
+export function delayWords(a: { delayMinutes: number; delayUnit?: string; delayFrom?: string }) {
+  const from = a.delayFrom === 'PREVIOUS_ACTION' ? 'the previous action' : 'the trigger';
+  const n = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
+  if (a.delayUnit === 'BUSINESS_DAYS')
+    return `${n(Math.round(a.delayMinutes / 1_440), 'business day')} after ${from}`;
+  if (a.delayMinutes <= 0)
+    return a.delayFrom === 'PREVIOUS_ACTION' ? 'when the previous action finishes' : 'right away';
+  const amount =
+    a.delayMinutes % 1_440 === 0
+      ? n(a.delayMinutes / 1_440, 'day')
+      : a.delayMinutes % 60 === 0
+        ? n(a.delayMinutes / 60, 'hour')
+        : n(a.delayMinutes, 'minute');
+  return `${amount} after ${from}`;
 }
 
 // ---------- A definition as stored and as shown ----------
@@ -311,6 +430,9 @@ export function stored(def: Def, defaults: Defaults) {
       type: a.type,
       config: a.config,
       delayMinutes: a.delayMinutes,
+      // Automations Review 3 R20, R21: kept only when they differ from plain time from the trigger.
+      ...(a.delayUnit && a.delayUnit !== 'MINUTES' ? { delayUnit: a.delayUnit } : {}),
+      ...(a.delayFrom === 'PREVIOUS_ACTION' ? { delayFrom: a.delayFrom } : {}),
       dependsOn: a.dependsOn ?? null,
       // AU-F26 Conditional branch: kept with the action (and its version).
       ...(a.onlyIf?.length
@@ -330,8 +452,14 @@ export function stored(def: Def, defaults: Defaults) {
       addToCalendar: def.settings.addToCalendar,
       quietHours: def.settings.quietHours ?? null,
       safetyThreshold: def.settings.safetyThreshold ?? null,
+      missedRunPolicy: def.settings.missedRunPolicy ?? null,
+      missedRunWindowDays: def.settings.missedRunWindowDays ?? null,
       // The version's trigger columns hold no source; it travels with the settings.
       ...(source ? { triggerSource: source } : {}),
+      // Automations Review 3 R03: so does the day an "On a date you choose" rule runs on.
+      ...(def.trigger.event === ON_DATE && def.trigger.onDate
+        ? { triggerDate: def.trigger.onDate }
+        : {}),
     },
   };
 }
@@ -359,13 +487,15 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
       offsetValue: v.offsetValue,
       offsetUnit: v.offsetUnit,
       source: sourceOf(v.triggerEvent, s.triggerSource),
+      onDate:
+        v.triggerEvent === ON_DATE && typeof s.triggerDate === 'string' ? s.triggerDate : null,
     },
     matchMode: v.matchMode,
     conditions: (Array.isArray(v.conditions) ? v.conditions : []).map((c) => {
       const x = c as { field: string; operator: AutomationOperator; value?: unknown };
       return {
-        field: x.field,
-        operator: x.operator,
+        field: currentField(x.field),
+        operator: currentOperator(x.operator),
         value: (x.value ?? null) as string | number | boolean | string[] | null,
       };
     }),
@@ -375,20 +505,27 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
         type: string;
         config?: Record<string, never>;
         delayMinutes?: number;
+        delayUnit?: string;
+        delayFrom?: string;
         dependsOn?: string | null;
         onlyIf?: { field: string; operator: AutomationOperator; value?: unknown }[];
       };
+      const type = currentActionType(x.type);
       return {
         id: x.id,
-        type: x.type,
-        config: x.config ?? {},
+        type,
+        config: currentConfig(type, x.config ?? {}),
         delayMinutes: x.delayMinutes ?? 0,
+        ...(x.delayUnit === 'HOURS' || x.delayUnit === 'DAYS' || x.delayUnit === 'BUSINESS_DAYS'
+          ? { delayUnit: x.delayUnit }
+          : {}),
+        ...(x.delayFrom === 'PREVIOUS_ACTION' ? { delayFrom: x.delayFrom } : {}),
         dependsOn: x.dependsOn ?? null,
         ...(Array.isArray(x.onlyIf) && x.onlyIf.length
           ? {
               onlyIf: x.onlyIf.map((c) => ({
-                field: c.field,
-                operator: c.operator,
+                field: currentField(c.field),
+                operator: currentOperator(c.operator),
                 ...(c.value === undefined || c.value === null
                   ? {}
                   : { value: c.value as string | number | boolean | string[] }),
@@ -406,6 +543,13 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
       addToCalendar: s.addToCalendar === true,
       quietHours: q?.start && q.end ? { start: q.start, end: q.end } : null,
       safetyThreshold: typeof s.safetyThreshold === 'number' ? s.safetyThreshold : null,
+      missedRunPolicy:
+        s.missedRunPolicy === 'RUN_ONCE' ||
+        s.missedRunPolicy === 'SKIP' ||
+        s.missedRunPolicy === 'REPLAY_WINDOW'
+          ? s.missedRunPolicy
+          : null,
+      missedRunWindowDays: typeof s.missedRunWindowDays === 'number' ? s.missedRunWindowDays : null,
     },
   };
 }
@@ -420,6 +564,7 @@ export function defOf(view: AutomationDefinitionView): Def {
       offsetValue: view.trigger.offsetValue,
       offsetUnit: view.trigger.offsetUnit,
       ...(view.trigger.source ? { source: view.trigger.source } : {}),
+      ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
     },
     matchMode: view.matchMode,
     conditions: view.conditions.map((c) => ({
@@ -435,6 +580,8 @@ export function defOf(view: AutomationDefinitionView): Def {
       addToCalendar: view.settings.addToCalendar,
       quietHours: view.settings.quietHours,
       safetyThreshold: view.settings.safetyThreshold,
+      missedRunPolicy: view.settings.missedRunPolicy,
+      missedRunWindowDays: view.settings.missedRunWindowDays,
     },
   } as Def;
 }
@@ -455,7 +602,8 @@ export function conditionHolds(
   const v = fields[c.field] ?? null;
   const set = v !== null && v !== '' && !(Array.isArray(v) && v.length === 0);
   const want = c.value;
-  switch (c.operator) {
+  const op = currentOperator(c.operator);
+  switch (op) {
     case 'EXISTS':
       return set;
     case 'NOT_EXISTS':
@@ -469,7 +617,7 @@ export function conditionHolds(
       const wanted = Array.isArray(want) ? want : [want];
       const have = Array.isArray(v) ? v : [v];
       const hit = have.some((x) => wanted.some((w) => same(x, w)));
-      return c.operator === 'INCLUDES' ? hit : !hit;
+      return op === 'INCLUDES' ? hit : !hit;
     }
     case 'GREATER_THAN':
       return typeof v === 'number' && typeof want === 'number' && v > want;
@@ -498,7 +646,7 @@ export function conditionHolds(
       const diff = Math.round(
         (Date.parse(`${v}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000,
       );
-      return c.operator === 'WITHIN_LAST' ? diff <= 0 && -diff <= want : diff >= 0 && diff <= want;
+      return op === 'WITHIN_LAST' ? diff <= 0 && -diff <= want : diff >= 0 && diff <= want;
     }
   }
 }
@@ -524,6 +672,8 @@ export function produces(actions: { type: string; config: Record<string, unknown
     if (a.type === 'CREATE_TASK') {
       const days = a.config.dueInDays;
       if (typeof days !== 'number' || days <= 1) out.add('task.overdue');
+      // Automations Review 3 R18: a task made for a chosen assignee is an assignment.
+      if (typeof a.config.assigneeUserId === 'string') out.add('task.assigned');
     }
     // A tag added or removed is a tag change; a new assignee is an assignment change.
     if (a.type === 'ADD_CLIENT_TAGS' || a.type === 'REMOVE_CLIENT_TAGS')
@@ -595,10 +745,20 @@ export function loopProblems(
 
 const SECRET = /^(sk_|pk_|rk_|xox[abp]-|ghp_|gho_|AKIA|eyJ)|bearer\s+\S{10,}|[A-Za-z0-9_-]{40,}/i;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+/** A value that is a record id and nothing else. */
+const UUID_ONLY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const namesNoRecord = (c: { value?: unknown }) =>
+  !(Array.isArray(c.value) ? c.value : [c.value]).some(
+    (v) => typeof v === 'string' && UUID.test(v),
+  );
 
 /**
  * A definition for a template: the choices of a firm's own records (a template, a person) are left
- * out, a value that looks like a secret or token is removed, and one that names a record id is refused.
+ * out, and so is a value that looks like a secret or token; a record id typed into an action's
+ * text is refused. Automations Review Two R04: a condition that names one of the firm's records (a
+ * tag, a person, an appointment type) is left out, never refused, so a rule that passed review
+ * saves as a template; whoever uses the template chooses their own. An action's Only if too (R34).
  */
 export function forTemplate(def: Def): Def {
   const problems: Detail[] = [];
@@ -607,6 +767,8 @@ export function forTemplate(def: Def): Def {
     const config: Record<string, string | number | boolean | string[] | null> = {};
     for (const [key, value] of Object.entries(a.config)) {
       const f = info?.fields.find((x) => x.key === key);
+      // R24: a setting the action no longer has does nothing, so a template leaves it out.
+      if (info && !f) continue;
       if (
         f?.type === 'TEMPLATE' ||
         f?.type === 'MEMBER' ||
@@ -627,15 +789,18 @@ export function forTemplate(def: Def): Def {
         });
       config[key] = value;
     }
-    return { ...a, config };
+    const { onlyIf, ...rest } = a;
+    const kept = (onlyIf ?? []).filter(namesNoRecord);
+    return { ...rest, config, ...(kept.length ? { onlyIf: kept } : {}) };
   });
-  def.conditions.forEach((c, i) => {
-    const values = Array.isArray(c.value) ? c.value : [c.value];
-    if (values.some((v) => typeof v === 'string' && UUID.test(v)))
-      problems.push({ path: `conditions.${i}.value`, message: 'A template names no record' });
-  });
+  const conditions = def.conditions.filter(namesNoRecord);
   if (problems.length > 0) throw invalidDefinition(problems);
-  return { ...def, actions, settings: { ...def.settings, notifyOnFailureUserIds: [] } } as Def;
+  return {
+    ...def,
+    actions,
+    conditions,
+    settings: { ...def.settings, notifyOnFailureUserIds: [] },
+  } as Def;
 }
 
 // ---------- Merge fields ----------

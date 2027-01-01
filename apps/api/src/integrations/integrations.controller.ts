@@ -18,6 +18,7 @@ import {
   type CustomIntegrationEventList,
   type CustomIntegrationTestResult,
   type IntegrationActivityPage,
+  type IntegrationCompanies,
   type IntegrationConnectionDetail,
   type IntegrationConnectionHealth,
   IntegrationConnectionId,
@@ -31,6 +32,7 @@ import {
   type IntegrationRequestList,
   type IntegrationRequestRow,
   type IntegrationsOverview,
+  type IntegrationSyncPreview,
   type IntegrationSyncRun,
   type IntegrationSyncRunDetail,
   IntegrationSyncRunId,
@@ -39,6 +41,7 @@ import {
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { actorOf } from '../workspaces/common.js';
 import { CustomIntegrationService } from './custom-integration.service.js';
 import { IntegrationsReadService } from './integrations-read.service.js';
 import {
@@ -92,10 +95,11 @@ export class IntegrationsController {
 
   @Get()
   overview(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Query(new ZodValidationPipe(IntegrationsQueryInput)) q: Out<typeof IntegrationsQueryInput>,
   ): Promise<IntegrationsOverview> {
-    return this.reader.overview(tenant.businessId, tenant, q);
+    return this.reader.overview(tenant.businessId, tenant, q, auth.userId);
   }
 
   @Get('activity')
@@ -123,10 +127,21 @@ export class IntegrationsController {
 
   @Get('providers/:provider')
   provider(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('provider', providerPipe) provider: string,
   ): Promise<IntegrationProviderDetail> {
-    return this.reader.providerDetail(tenant.businessId, tenant, provider);
+    return this.reader.providerDetail(tenant.businessId, tenant, provider, auth.userId);
+  }
+
+  /** R06: the firm's own company, and the client companies for those who may view Bookkeeping. */
+  @Get('providers/:provider/companies')
+  companies(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('provider', providerPipe) provider: string,
+  ): Promise<IntegrationCompanies> {
+    return this.reader.companies(tenant.businessId, tenant, actorOf(auth, tenant), provider);
   }
 
   @Post('providers/:provider/connect')
@@ -163,10 +178,11 @@ export class IntegrationsController {
 
   @Get('connections/:id')
   connection(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
   ): Promise<IntegrationConnectionDetail> {
-    return this.reader.connection(tenant.businessId, tenant, id);
+    return this.reader.connection(tenant.businessId, tenant, id, auth.userId);
   }
 
   @Patch('connections/:id/settings')
@@ -190,6 +206,17 @@ export class IntegrationsController {
   ): Promise<IntegrationSyncRun> {
     const { userId } = staff(auth, tenant);
     return this.integrations.syncNow(tenant.businessId, tenant, userId, id, body);
+  }
+
+  /** Integrations Review 3 (R10): the first sync's preview; reads only, writes nothing. */
+  @Get('connections/:id/preview')
+  preview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<IntegrationSyncPreview> {
+    const { userId } = staff(auth, tenant);
+    return this.integrations.preview(tenant.businessId, tenant, userId, id);
   }
 
   @Post('connections/:id/pause')
@@ -275,6 +302,19 @@ export class IntegrationsController {
     @Param('runId', runPipe) runId: string,
   ): Promise<IntegrationSyncRunDetail> {
     return this.reader.run(tenant.businessId, id, runId);
+  }
+
+  /** Integrations Review 3 (R11): sends the run's failed records again, and only those. */
+  @Post('connections/:id/history/:runId/retry')
+  @HttpCode(200)
+  retryFailed(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('runId', runPipe) runId: string,
+  ): Promise<IntegrationSyncRun> {
+    const { userId } = staff(auth, tenant);
+    return this.integrations.retryFailed(tenant.businessId, tenant, userId, id, runId);
   }
 
   @Get('connections/:id/mappings')

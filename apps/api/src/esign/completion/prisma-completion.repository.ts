@@ -16,6 +16,7 @@ import type {
   CompletionResult,
   CompletionWrite,
   EsignCompletionRepository,
+  ResendCopyWrite,
 } from './completion.repository.js';
 
 /** The vault category Firm Sign files into (created on first use, kept for good). */
@@ -177,12 +178,30 @@ export class PrismaCompletionRepository implements EsignCompletionRepository {
     });
   }
 
+  async resendCopy(businessId: string, id: string, write: ResendCopyWrite) {
+    return inFirm(this.database, businessId, async (tx) => {
+      const locked = await lockRequest(tx, id);
+      if (locked?.status !== 'COMPLETED') return null;
+      await tx.esignRequest.update({
+        where: { id },
+        data: { lastActivityAt: nextActivity(locked.lastActivityAt, write.at) },
+      });
+      await addLinks(tx, businessId, id, write.copyLinks, 'COPY');
+      await addEvents(tx, businessId, id, [write.event]);
+      const emailIds = await queueEmails(tx, businessId, id, write.emails);
+      return { emailIds };
+    });
+  }
+
   async files(businessId: string, requestId: string) {
     const row = await this.database.forBusiness(businessId).esignRequest.findFirst({
       where: { id: requestId, status: 'COMPLETED' },
       select: { finalDocument: { select: FILE }, certificateDocument: { select: FILE } },
     });
     if (!row?.finalDocument || !row.certificateDocument) return null;
+    // CP-PT-03 (the lead, Nov 18): exempt from LIVE_DOCUMENT. The signed copy and its certificate
+    // are the signer's own legal record of what they signed: they stay downloadable here even when
+    // the firm trashes or archives the documents. Every other portal read keeps the rule.
     return {
       final: completedFile(row.finalDocument),
       certificate: completedFile(row.certificateDocument),

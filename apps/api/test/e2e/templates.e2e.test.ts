@@ -10,13 +10,16 @@ import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { z } from 'zod';
+
+// Force log mode for test sends so they don't need real SES/SNS credentials (CI default is SES).
+process.env.EMAIL_MODE = 'log';
+process.env.SMS_MODE = 'log';
 import {
   BulkTemplatesResult,
-  DownloadLink,
   EmailImage,
   ImportTemplateResult,
   InstallStartersResult,
@@ -24,6 +27,7 @@ import {
   MergeFieldList,
   MessageTemplateDetail as DetailShape,
   MessageTemplatePage,
+  TemplateTagList,
   OkResponse,
   RenderedTemplate,
   StarterTemplatesStatus,
@@ -38,6 +42,7 @@ import {
   UploadPutTicket,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { NOTIFY_SERVICE, type NotifyService } from '../../src/notify/notify.types.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { DOCUMENTS_CONFIG, type DocumentsConfig } from '../../src/storage/config.js';
@@ -1029,6 +1034,46 @@ describe('preview and test send', () => {
     ).toEqual({ characters: 8, parts: 1 });
   });
 
+  // Client Portal Review 3 R10: the link opened a page the portal does not have.
+  it('Payment Link opens the open invoice’s own portal page; a canceled one has none', async () => {
+    const t = await make({ body: '<p>Pay here: [Payment Link]</p>' });
+    const invoiceId = await inFirm('a', async (tx) => {
+      const { id } = await tx.invoice.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          number: `INV-T-${randomUUID().slice(0, 8)}`,
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms.a,
+          invoiceId: id,
+          description: 'Fake',
+          unitAmountCents: 10_000,
+        },
+      });
+      await tx.invoice.update({ where: { id }, data: { status: 'OPEN', issuedAt: new Date() } });
+      return id;
+    });
+    const shown = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
+    );
+    expect(shown.unresolved).toEqual([]);
+    expect(shown.body).toMatch(new RegExp(`/invoices/${invoiceId}(?![/\\w-])`));
+    await inFirm('a', (tx) =>
+      tx.invoice.update({
+        where: { id: invoiceId },
+        data: { status: 'CANCELED', canceledAt: new Date() },
+      }),
+    );
+    const canceled = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
+    );
+    expect(canceled.unresolved).toEqual(['Payment Link']);
+  });
+
   it('a client or record of another firm, or out of Staff’s reach, is not found', async () => {
     const t = await make();
     for (const clientId of [clients.cB, randomUUID()]) {
@@ -1062,7 +1107,7 @@ describe('preview and test send', () => {
     );
   });
 
-  it('a test goes only to the caller’s own address; the sending is not available yet', async () => {
+  it('a test goes only to the caller’s own address and now really sends', async () => {
     const t = await make();
     expectError(
       await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
@@ -1080,19 +1125,15 @@ describe('preview and test send', () => {
       400,
       'TEST_SEND_REFUSED',
     );
-    expectError(
-      await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
-        channel: 'EMAIL',
-        toEmail: people.ownerA.email,
-      }),
-      503,
-      'TEST_SEND_UNAVAILABLE',
-    );
-    expectError(
-      await call('post', `/templates/${t.id}/test-send`, people.ownerA, { channel: 'EMAIL' }),
-      503,
-      'TEST_SEND_UNAVAILABLE',
-    );
+    // R3-R03: a valid test send goes through the real outbound path, marked as a test.
+    for (const body of [
+      { channel: 'EMAIL' as const, toEmail: people.ownerA.email },
+      { channel: 'EMAIL' as const },
+    ]) {
+      const sent = await call('post', `/templates/${t.id}/test-send`, people.ownerA, body);
+      expect(sent.status).toBe(200);
+      expect(sent.body).toEqual({ ok: true });
+    }
     expectError(
       await call('post', `/templates/${randomUUID()}/test-send`, people.ownerA, {
         channel: 'EMAIL',
@@ -1100,6 +1141,34 @@ describe('preview and test send', () => {
       404,
       'NOT_FOUND',
     );
+  });
+
+  it('audits a test send by its real outcome and never reports a failed send as sent', async () => {
+    const t = await make();
+    const notify = app.get<NotifyService>(NOTIFY_SERVICE);
+    const success = await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
+      channel: 'EMAIL',
+      toEmail: people.ownerA.email,
+    });
+    expect(success.status).toBe(200);
+    expect((await auditActions(t.id)).map((a) => a.action)).toContain('message_template.test_sent');
+
+    const failed = vi.spyOn(notify, 'send').mockRejectedValueOnce(new Error('Fake provider down'));
+    try {
+      expectError(
+        await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
+          channel: 'EMAIL',
+          toEmail: people.ownerA.email,
+        }),
+        503,
+        'TEST_SEND_FAILED',
+      );
+    } finally {
+      failed.mockRestore();
+    }
+    const actions = (await auditActions(t.id)).map((a) => a.action);
+    expect(actions).toContain('message_template.test_send_failed');
+    expect(actions.filter((a) => a === 'message_template.test_sent')).toHaveLength(1);
   });
 });
 
@@ -1673,11 +1742,43 @@ describe('categories', () => {
         ok(await call('post', `/template-categories/${a.id}/restore`, people.ownerA)),
       ).archivedAt,
     ).toBeNull();
+    // Y05: a category that still has templates is not archived; once they leave, it is.
+    expectError(
+      await call('post', `/template-categories/${b.id}/archive`, people.adminA),
+      409,
+      'CATEGORY_IN_USE',
+    );
+    expect((await getT(t.id)).category?.id).toBe(b.id);
+    detail(await call('post', `/templates/${t.id}/archive`, people.ownerA, {}));
     expect(
       TemplateCategory.parse(
         ok(await call('post', `/template-categories/${b.id}/archive`, people.adminA)),
       ).archivedAt,
     ).not.toBeNull();
+  });
+
+  it('lists every tag the caller can see, and search finds part of a tag in any case (Y05)', async () => {
+    const u = randomUUID().slice(0, 6);
+    const tag = `YearEnd${u}`;
+    // Staff see their own templates and the team's, never an Owner's private one.
+    const kept = await make({ tags: [tag, `zeta${u}`] }, people.staffA);
+    await make({ access: 'PRIVATE', tags: [`private${u}`] }, people.ownerA);
+    const gone = await make({ tags: [`gone${u}`] }, people.staffA);
+    detail(await call('post', `/templates/${gone.id}/archive`, people.ownerA, {}));
+    const sms = await make({ kind: 'SMS', body: 'x', tags: [`text${u}`] }, people.staffA);
+    const tags = async (q = '') =>
+      TemplateTagList.parse(
+        ok(await call('get', `/templates/tags${q}`, people.staffA)),
+      ).items.filter((t) => t.endsWith(u));
+    expect(await tags('?kind=EMAIL')).toEqual([tag, `zeta${u}`]);
+    // Another person's private template, and an archived one, give no tag.
+    expect((await tags()).sort()).toEqual([tag, `text${u}`, `zeta${u}`].sort());
+    const search = encodeURIComponent(`earend${u}`.toLowerCase());
+    const found = MessageTemplatePage.parse(
+      ok(await call('get', `/templates?search=${search}`, people.staffA)),
+    ).items.map((i) => i.id);
+    expect(found).toContain(kept.id);
+    expect(found).not.toContain(sms.id);
   });
 });
 
@@ -1813,6 +1914,50 @@ describe('merge fields and branding', () => {
       ).letterheadEnabled,
     ).toBe(true);
   });
+
+  it('a preview shows the branding as it goes out: a letter its letterhead and signature, an email the footer and disclaimer (Y10)', async () => {
+    const brand = { footer: `Footer ${run}`, disclaimer: `Disclaimer ${run}` };
+    ok(
+      await call('put', '/template-branding', people.ownerA, {
+        footerText: brand.footer,
+        disclaimer: brand.disclaimer,
+        signatureText: `Signed ${run}`,
+        letterheadEnabled: true,
+      }),
+    );
+    try {
+      const letter = await make({
+        kind: 'LETTER_NOTICE',
+        subject: 'Letter',
+        body: '<p>Dear client</p>',
+      });
+      const email = await make({});
+      const sms = await make({ kind: 'SMS', body: 'x' });
+      const brandingOf = async (id: string) =>
+        RenderedTemplate.parse(
+          ok(await call('post', `/templates/${id}/preview`, people.ownerA, {})),
+        ).branding;
+      expect(await brandingOf(letter.id)).toMatchObject({
+        letterhead: { name: expect.any(String) as string },
+        signature: `Signed ${run}`,
+        ...brand,
+      });
+      // An email: never the letterhead, never the firm signature (the sender's My Signature stays).
+      expect(await brandingOf(email.id)).toEqual({ letterhead: null, signature: null, ...brand });
+      expect(await brandingOf(sms.id)).toBeNull();
+      ok(await call('put', '/template-branding', people.ownerA, { letterheadEnabled: false }));
+      expect((await brandingOf(letter.id))?.letterhead).toBeNull();
+    } finally {
+      ok(
+        await call('put', '/template-branding', people.ownerA, {
+          footerText: null,
+          disclaimer: null,
+          signatureText: null,
+          letterheadEnabled: true,
+        }),
+      );
+    }
+  });
 });
 
 describe('images in the content (TP-F07)', () => {
@@ -1921,12 +2066,13 @@ describe('attachments', () => {
       'UPLOAD_EXPIRED',
     );
 
-    const link = DownloadLink.parse(
-      ok(
-        await call('get', `/templates/${t.id}/attachments/${confirmed.id}/download`, people.staffA),
-      ),
+    // The scan gap (Nov 19): no download until the file's virus check is recorded (the scan
+    // column comes with the db PR), so every download waits.
+    expectError(
+      await call('get', `/templates/${t.id}/attachments/${confirmed.id}/download`, people.staffA),
+      409,
+      'SCAN_PENDING',
     );
-    expect(link.url).toContain('?download');
     expectError(
       await call('get', `/templates/${t.id}/attachments/${randomUUID()}/download`, people.ownerA),
       404,

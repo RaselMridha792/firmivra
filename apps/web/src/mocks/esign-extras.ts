@@ -362,6 +362,15 @@ export function esignExtrasMock(
           averageCompletionHours: hours.length
             ? Math.round((hours.reduce((a, b) => a + b, 0) / hours.length) * 10) / 10
             : null,
+          pendingSigners: list.reduce(
+            (n, r) =>
+              n +
+              r.recipients.filter(
+                (x) => x.kind === 'SIGNER' && x.status !== 'SIGNED' && x.status !== 'DECLINED',
+              ).length,
+            0,
+          ),
+          deliveryFailures: 0,
         };
       };
       const senders = new Map<string, MemberRef>();

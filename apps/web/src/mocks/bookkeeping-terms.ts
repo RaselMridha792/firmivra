@@ -383,6 +383,64 @@ export function createBookkeepingTermsMock(): BookkeepingTermsClient {
       }
       return save({ ...t, documents: docs });
     },
+    // Review 3 (Flow-N5/N6): Services & Pricing's agreements and how the Terms went out. Green
+    // Leaf Café signed the firm-wide letter in the portal and version 1 of the bookkeeping
+    // agreement in Begin Online; version 2 is current. Every other client has signed neither.
+    agreement: async (id) => {
+      await mockDelay();
+      const isGreen = id === green();
+      const all = ofClient(id);
+      const out =
+        all.find((t) => t.status === 'SENT') ??
+        all.find((t) => t.status === 'ACTIVE') ??
+        all.find((t) => t.status === 'DRAFT');
+      return {
+        bookkeepingClientId: id,
+        agreements: [
+          {
+            agreementId: uid('b904', 2),
+            scope: 'SERVICE',
+            title: 'Bookkeeping Service Agreement',
+            currentVersion: 2,
+            effectiveDate: '2026-07-01',
+            archived: false,
+            signed: isGreen
+              ? {
+                  version: 1,
+                  signedAt: '2024-01-05T16:20:00.000Z',
+                  signerName: 'Maria Green (fake)',
+                  via: 'BEGIN_ONLINE',
+                }
+              : null,
+          },
+          {
+            agreementId: uid('b904', 1),
+            scope: 'ALL_INTAKES',
+            title: 'Engagement Letter',
+            currentVersion: 1,
+            effectiveDate: '2024-01-01',
+            archived: false,
+            signed: isGreen
+              ? {
+                  version: 1,
+                  signedAt: '2024-01-12T15:00:00.000Z',
+                  signerName: 'Maria Green (fake)',
+                  via: 'PORTAL',
+                }
+              : null,
+          },
+        ],
+        delivery: out
+          ? {
+              termsId: out.id,
+              termsVersion: out.version,
+              termsStatus: out.status,
+              sentAt: out.sentAt,
+              documents: structuredClone(out.documents),
+            }
+          : null,
+      };
+    },
     history: async (id) => {
       await mockDelay();
       const ids = new Set(ofClient(id).map((t) => t.id));

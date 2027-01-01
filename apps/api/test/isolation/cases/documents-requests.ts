@@ -117,6 +117,22 @@ export const records: CaseModule['records'] = {
       return share.id;
     },
   },
+  /** Clients Review 3 R13: a live grant of the shared document to client X's portal login. */
+  clientDocumentShare: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const share = await tx.documentShare.create({
+        data: {
+          businessId,
+          documentId: await get('document'),
+          recipientKind: 'CLIENT',
+          clientAccountId: await get('esignLogin'),
+          grantedByUserId: owner.id,
+        },
+      });
+      return share.id;
+    },
+  },
 };
 
 const packet = { id: 'requestPacket' };
@@ -136,6 +152,10 @@ export const cases: CaseModule['cases'] = {
   },
   'POST /api/v1/business/documents/:id/shares/:shareId/revoke': {
     params: { id: 'document', shareId: 'documentShare' },
+  },
+  // Clients Review 3 R13: the share email again.
+  'POST /api/v1/business/documents/:id/shares/:shareId/resend': {
+    params: { id: 'document', shareId: 'clientDocumentShare' },
   },
 
   // Request packets.

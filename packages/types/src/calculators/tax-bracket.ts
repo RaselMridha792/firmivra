@@ -59,8 +59,9 @@ export type TaxBracketInput = z.input<typeof TaxBracketInput>;
  * Notes for the screen:
  * - MFS_STANDARD_NOT_ALLOWED: MFS and the spouse itemizes, so the standard deduction is $0; ask
  *   for itemized deductions.
- * - ITEMIZED_BELOW_STANDARD: the entered itemized amount is used (the bracket guide), but the
- *   standard deduction would be larger.
+ * - ITEMIZED_BELOW_STANDARD: the entered itemized amount is below the standard deduction. The
+ *   person's explicit choice is kept and the screen explains that the standard deduction would
+ *   be larger (Client Portal Review 3 R14, decided: keep the Bracket Calculator's selection).
  */
 export type TaxBracketNotice = 'MFS_STANDARD_NOT_ALLOWED' | 'ITEMIZED_BELOW_STANDARD';
 
@@ -146,6 +147,7 @@ export function estimateTaxBracket(
   const useStandard = input.deductionType === 'STANDARD';
   if (!standardAllowed && useStandard) notices.push('MFS_STANDARD_NOT_ALLOWED');
   if (!useStandard && itemized < standardDeduction.amount) notices.push('ITEMIZED_BELOW_STANDARD');
+  // Client Portal Review 3 R14: the Bracket Calculator keeps the deduction the person chose.
   const deduction = {
     type: input.deductionType,
     amount: useStandard ? standardDeduction.amount : itemized,

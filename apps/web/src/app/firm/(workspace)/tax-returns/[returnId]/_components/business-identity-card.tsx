@@ -7,7 +7,8 @@ import type {
 } from '@firmivra/types';
 import { Input } from '@firmivra/ui';
 import { Buildings } from '@phosphor-icons/react';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
+import { TaxIdReveal } from '../../../../../../components/tax-id-reveal';
 import { api } from '../../../../../../lib/api';
 import { Dialog, useAct, type Notice } from '../../_components/return-actions';
 import { Panel, textButton } from '../../_components/review-panels';
@@ -19,7 +20,8 @@ const ADDRESS = ['addressLine1', 'addressLine2', 'city', 'state', 'postalCode'] 
  * The business on this return (Octavia's TX-F31, F32; R1's #1176): the return's own copy of the
  * business name, EIN and address, taken from the client's record when the return was created, so
  * later changes to the client never rewrite it. Correctable until the return is first filed;
- * after that it stays as filed. Only the EIN's last 4 are ever shown.
+ * after that it stays as filed. The EIN shows its last 4; the Owner, an Admin and a Tax Preparer
+ * also get Show, one audited view of the full number (Tax Returns F31/F32).
  */
 export function BusinessIdentityCard({
   detail,
@@ -35,9 +37,18 @@ export function BusinessIdentityCard({
   const place = [[b.city, b.state].filter(Boolean).join(', '), b.postalCode]
     .filter(Boolean)
     .join(' ');
-  const rows: [string, string | null][] = [
+  const ein = b.einLast4 ? (
+    <TaxIdReveal
+      field="ein"
+      label="business EIN"
+      masked={`••-•••${b.einLast4}`}
+      allowed={detail.taxIdFullViewAllowed}
+      reveal={() => api.taxReturnWorkspace.revealBusinessEin(detail.id)}
+    />
+  ) : null;
+  const rows: [string, ReactNode][] = [
     ['Business Name', b.name],
-    ['Business EIN', b.einLast4 ? `••-•••${b.einLast4}` : null],
+    ['Business EIN', ein],
     ['Business Address', [street, place].filter(Boolean).join('\n') || null],
   ];
   return (

@@ -20,7 +20,9 @@ import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/d
 import { type AuthContext, legacyFirmRole, type TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
+import { activityText } from '../bookkeeping/bookkeeping.mappers.js';
 import { memberNames } from '../workspaces/common.js';
+import { SERVICE_ACTIVITY } from './client-activity.js';
 
 // MSG-F16 and the client's Activity tab: the client's own timeline (R1's insert-only
 // client_timeline_entries). Read here; the features that make entries write them (New Message's
@@ -71,10 +73,28 @@ function hrefOf(r: EventRow, clientId: string): string | null {
       return r.ref ? `/firm-sign/requests/${r.ref}` : null;
     case 'note':
       return `/clients/${clientId}/notes`;
+    case 'bookkeeping':
+      return r.ref ? `/bookkeeping/clients/${r.ref}` : null;
+    case 'service':
+      return `/clients/${clientId}/services`;
+    case 'intake':
+      return r.ref ? `/intake-forms/${r.ref}` : null;
     default:
       return null;
   }
 }
+
+/** Review 2 (E01a A01): a note's type in words ("General note"), never its code. */
+const NOTE_TYPES: Record<string, string> = {
+  GENERAL: 'General note',
+  CALL: 'Call note',
+  MEETING: 'Meeting note',
+  FOLLOW_UP: 'Follow-up note',
+  DOCUMENT: 'Document note',
+  BILLING: 'Billing note',
+};
+const noteTypeText = (t: string) =>
+  NOTE_TYPES[t] ?? `${t.charAt(0)}${t.slice(1).toLowerCase().replace(/_+/g, ' ')} note`;
 
 /** A client change in words: "client.assignment_changed" is "Assigned staff changed". */
 const AUDIT_TITLES: Record<string, string> = {
@@ -90,6 +110,7 @@ const AUDIT_TITLES: Record<string, string> = {
   'client.tags_changed': 'Tags changed',
   'client.status_changed': 'Status changed',
   'client.office_changed': 'Office changed',
+  'client.custom_field_changed': 'Custom field updated',
 };
 export function auditTitle(action: string): string {
   const known = AUDIT_TITLES[action];
@@ -128,7 +149,9 @@ export class ClientTimelineService {
       // N8-05: every recorded client event: the timeline's entries (messages the firm added to
       // it), the client's own portal replies, documents, requests, completed tasks, held
       // appointments, invoices issued and paid, signed e-sign requests, notes and the client's
-      // own recorded changes (never a view, list or export). Last Activity counts these and also
+      // own recorded changes (never a view, list or export), (Clients Review 3 R16) each
+      // change to one of the client's services, and (R22) the client's intake forms sent,
+      // submitted and completed. Last Activity counts these and also
       // every firm message (the owner's rule); the feed shows a firm message only when it was
       // added to the timeline (her N8-05 opt-in). Newest first, paged by time and id.
       const b = businessId;
@@ -171,7 +194,12 @@ export class ClientTimelineService {
                  'invoice', NULL, i.id::text, i.created_by_user_id::text
             FROM invoices i WHERE i.business_id = ${b}::uuid AND i.client_id = ${c}::uuid
               AND i.issued_at IS NOT NULL
-          UNION ALL SELECT md5('paid:' || i.id::text)::uuid, i.paid_at, 'INVOICE',
+          -- Clients Review 2 (C2-043): the Paid row's own id, stable per invoice. An md5 cast as is
+          -- is not a valid UUID (its variant digit can be 0-7), which failed the Activity page's
+          -- response check for every client with a paid invoice; set the version (5) and the
+          -- variant (8) digits.
+          UNION ALL SELECT overlay(overlay(md5('paid:' || i.id::text) placing '5' from 13 for 1)
+                             placing '8' from 17 for 1)::uuid, i.paid_at, 'INVOICE',
                  'Invoice ' || i.number, 'Paid', 'invoice', NULL, i.id::text, NULL
             FROM invoices i WHERE i.business_id = ${b}::uuid AND i.client_id = ${c}::uuid
               AND i.paid_at IS NOT NULL
@@ -182,10 +210,65 @@ export class ClientTimelineService {
           UNION ALL SELECT n.id, n.created_at, 'NOTE', 'Note added', n.note_type,
                  'note', NULL, NULL, n.author_user_id::text
             FROM notes n WHERE n.business_id = ${b}::uuid AND n.client_id = ${c}::uuid
-          UNION ALL SELECT l.id, l.created_at, 'OTHER', l.action, NULL,
-                 'audit', NULL, NULL, l.actor_user_id::text
+          -- Review 2 (E01a A01): the client's Bookkeeping Activity, from the card's own source;
+          -- a note or an upload it copies is already listed above, so it is left out here.
+          UNION ALL SELECT ba.id, ba.created_at, 'OTHER', ba.summary, 'Bookkeeping',
+                 'bookkeeping', NULL, bp.id::text, ba.actor_user_id::text
+            FROM bookkeeping_activity ba
+            JOIN engagements en ON en.business_id = ba.business_id AND en.id = ba.engagement_id
+            LEFT JOIN bookkeeping_profiles bp
+              ON bp.business_id = ba.business_id AND bp.engagement_id = ba.engagement_id
+            WHERE ba.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND ba.details->>'noteId' IS NULL AND ba.details->>'documentId' IS NULL
+          -- R16: a change of the stage alone, or of the assignee alone, says so, not "Profile
+          -- updated" (Change Status and bulk Assign write client.updated with that one field).
+          UNION ALL SELECT l.id, l.created_at, 'OTHER',
+                 CASE WHEN l.action = 'client.updated' AND l.metadata->'fields' = '["status"]'::jsonb
+                        THEN 'client.status_changed'
+                      WHEN l.action = 'client.updated'
+                        AND l.metadata->'fields' = '["assignedUserId"]'::jsonb
+                        THEN 'client.assignment_changed'
+                      ELSE l.action END,
+                 NULL, 'audit', NULL, NULL, l.actor_user_id::text
             FROM audit_logs l WHERE l.business_id = ${b}::uuid AND l.entity_type = 'client'
               AND l.entity_id = ${c} AND l.action !~ '(viewed|listed|exported)$'
+          -- R16: a service added, requested, paused, resumed, completed, cancelled or changed,
+          -- with the service's name; it opens the client's Services.
+          UNION ALL SELECT l.id, l.created_at, 'OTHER', l.action, sv.name,
+                 'service', NULL, NULL, l.actor_user_id::text
+            FROM audit_logs l
+            JOIN engagements en ON en.business_id = l.business_id AND en.id::text = l.entity_id
+            JOIN services sv ON sv.business_id = en.business_id AND sv.id = en.service_id
+            WHERE l.business_id = ${b}::uuid AND l.entity_type = 'engagement'
+              AND l.entity_id IN (SELECT x.id::text FROM engagements x
+                WHERE x.business_id = ${b}::uuid AND x.client_id = ${c}::uuid)
+              AND l.action = ANY(${Object.keys(SERVICE_ACTIVITY)}::text[])
+          -- R22: the client's intake forms: sent, each version the client submitted, and
+          -- completed, with the form's title only (never an answer); each opens the form record.
+          UNION ALL SELECT i.id, i.sent_at, 'OTHER', f.title, 'Intake form sent',
+                 'intake', NULL, i.id::text, i.created_by_user_id::text
+            FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE i.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND i.sent_at IS NOT NULL
+          UNION ALL SELECT s.id, s.submitted_at, 'OTHER', f.title, 'Intake form submitted',
+                 'intake', NULL, i.id::text, NULL
+            FROM intake_submissions s
+            JOIN intakes i ON i.business_id = s.business_id AND i.id = s.intake_id
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE s.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND s.submitted_at IS NOT NULL
+          UNION ALL SELECT overlay(overlay(md5('intake-done:' || i.id::text) placing '5' from 13
+                             for 1) placing '8' from 17 for 1)::uuid, i.completed_at, 'OTHER',
+                 f.title, 'Intake form completed', 'intake', NULL, i.id::text,
+                 i.completed_by_user_id::text
+            FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE i.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND i.completed_at IS NOT NULL
         ) e
         ${page}
         ORDER BY e.at DESC, e.id DESC
@@ -225,8 +308,17 @@ export class ClientTimelineService {
         return {
           id: r.id,
           kind: r.kind as ClientTimelineEntry['kind'],
-          title: (r.src === 'audit' ? auditTitle(r.title) : r.title).slice(0, 200),
-          summary: r.summary ? r.summary.slice(0, 500) : null,
+          title: (r.src === 'audit'
+            ? auditTitle(r.title)
+            : r.src === 'bookkeeping'
+              ? activityText(r.title)
+              : r.src === 'service'
+                ? (SERVICE_ACTIVITY[r.title] ?? 'Service changed')
+                : r.title
+          ).slice(0, 200),
+          summary: r.summary
+            ? (r.src === 'note' ? noteTypeText(r.summary) : r.summary).slice(0, 500)
+            : null,
           occurredAt: r.at.toISOString(),
           href: r.src === 'timeline' ? timelineHref : hrefOf(r, clientId),
           createdBy: r.actor && name ? { userId: r.actor, name } : null,

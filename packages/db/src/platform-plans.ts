@@ -25,7 +25,7 @@ interface PlanDef {
   addedFeatures: readonly Feature[];
 }
 
-const PLANS: readonly PlanDef[] = [
+export const LEGACY_PLANS: readonly PlanDef[] = [
   {
     code: 'SOLO_CORE',
     name: 'Solo Core',
@@ -155,10 +155,122 @@ const PLANS: readonly PlanDef[] = [
   },
 ];
 
+export const V72_PLANS: readonly PlanDef[] = [
+  {
+    code: 'SOLOFIRM',
+    name: 'SoloFirm',
+    basePriceCents: 5900,
+    includedSeats: 1,
+    maxSeats: 1,
+    overagePriceCentsPerSeat: null,
+    includedLocations: 1,
+    overagePriceCentsPerLocation: null,
+    addedFeatures: [
+      { key: 'crm_client_records', label: 'CRM and client records' },
+      { key: 'basic_client_pipeline', label: 'Basic client pipeline' },
+      { key: 'calendar_appointments', label: 'Calendar and appointments' },
+      { key: 'tasks_reminders', label: 'Tasks, reminders and follow-ups' },
+      { key: 'client_portal', label: 'Client portal' },
+      { key: 'document_storage', label: 'Document storage and management' },
+      { key: 'email_communication', label: 'Email communication' },
+      { key: 'templates', label: 'Templates' },
+      { key: 'basic_reporting', label: 'Basic reporting' },
+      { key: 'invoicing_payments', label: 'Invoicing and payments' },
+    ],
+  },
+  {
+    code: 'SOLOFIRM_PRO',
+    name: 'SoloFirm Pro',
+    basePriceCents: 8900,
+    includedSeats: 1,
+    maxSeats: 1,
+    overagePriceCentsPerSeat: null,
+    includedLocations: 1,
+    overagePriceCentsPerLocation: null,
+    addedFeatures: [
+      { key: 'automations_workflows', label: 'Automations and workflow tools' },
+      { key: 'campaigns', label: 'Campaigns and marketing tools' },
+      { key: 'custom_service_tabs', label: 'Custom service tabs' },
+      { key: 'deeper_reporting', label: 'Deeper reporting' },
+      { key: 'integrations', label: 'Integrations' },
+    ],
+  },
+  {
+    code: 'DUOFIRM',
+    name: 'DuoFirm',
+    basePriceCents: 14900,
+    includedSeats: 2,
+    maxSeats: 2,
+    overagePriceCentsPerSeat: null,
+    includedLocations: 1,
+    overagePriceCentsPerLocation: null,
+    addedFeatures: [
+      { key: 'two_user_controls', label: 'Two-user controls and collaboration' },
+      { key: 'portal_white_labeling', label: 'Full portal white-labeling' },
+      { key: 'limited_ai_assist', label: 'Limited included AI assist' },
+      { key: 'higher_intake_allowances', label: 'Higher intake and signing allowances' },
+    ],
+  },
+  {
+    code: 'TEAMFIRM',
+    name: 'TeamFirm',
+    basePriceCents: 19900,
+    includedSeats: 5,
+    maxSeats: 10,
+    overagePriceCentsPerSeat: 3900,
+    includedLocations: 1,
+    overagePriceCentsPerLocation: null,
+    addedFeatures: [
+      { key: 'staff_management', label: 'Staff management and role-based access' },
+      { key: 'team_task_assignment', label: 'Client and task assignment across team' },
+      { key: 'shared_workspaces', label: 'Shared firm workspaces and team calendars' },
+      { key: 'firm_analytics', label: 'Firm-wide reports and team analytics' },
+    ],
+  },
+  {
+    code: 'GROWFIRM',
+    name: 'GrowFirm',
+    basePriceCents: 49900,
+    includedSeats: 15,
+    maxSeats: 20,
+    overagePriceCentsPerSeat: 3500,
+    includedLocations: 1,
+    overagePriceCentsPerLocation: null,
+    addedFeatures: [
+      { key: 'advanced_permissions', label: 'Advanced department and permission controls' },
+      { key: 'approval_workflows', label: 'Approval workflows and expanded controls' },
+      { key: 'higher_automation_limits', label: 'Higher automation and usage limits' },
+      { key: 'enhanced_ai', label: 'Enhanced AI assist and expanded integrations' },
+    ],
+  },
+  {
+    code: 'SCALEFIRM',
+    name: 'ScaleFirm',
+    basePriceCents: 79900,
+    includedSeats: 20,
+    maxSeats: null,
+    overagePriceCentsPerSeat: null,
+    includedLocations: 1,
+    overagePriceCentsPerLocation: null,
+    addedFeatures: [
+      { key: 'multi_firm_management', label: 'Multi-firm management' },
+      { key: 'enterprise_permissions', label: 'Enterprise permissions and custom roles' },
+      { key: 'custom_usage_limits', label: 'Higher or custom usage limits' },
+      { key: 'dedicated_support', label: 'Dedicated account management and custom integrations' },
+    ],
+  },
+];
+
 export async function seedPlatformPlans(prisma: Prisma): Promise<void> {
   await runInScope(prisma, { kind: 'platform' }, async (tx) => {
+    // Retire any plans not in the active v72 catalog
+    await tx.platformPlan.updateMany({
+      where: { code: { notIn: V72_PLANS.map((p) => p.code) } },
+      data: { isActive: false },
+    });
+
     const cumulative: Feature[] = [];
-    for (const [i, p] of PLANS.entries()) {
+    for (const [i, p] of V72_PLANS.entries()) {
       cumulative.push(...p.addedFeatures);
       const plan = await tx.platformPlan.upsert({
         where: { code: p.code },
@@ -171,6 +283,7 @@ export async function seedPlatformPlans(prisma: Prisma): Promise<void> {
           includedLocations: p.includedLocations,
           overagePriceCentsPerLocation: p.overagePriceCentsPerLocation,
           displayOrder: i + 1,
+          isActive: true,
         },
         create: {
           code: p.code,
@@ -182,6 +295,7 @@ export async function seedPlatformPlans(prisma: Prisma): Promise<void> {
           includedLocations: p.includedLocations,
           overagePriceCentsPerLocation: p.overagePriceCentsPerLocation,
           displayOrder: i + 1,
+          isActive: true,
         },
         select: { id: true },
       });

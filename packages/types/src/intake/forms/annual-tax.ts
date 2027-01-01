@@ -3,6 +3,7 @@ import { FILING_STATUSES } from '../options.js';
 import {
   address,
   f,
+  flagging,
   fullName,
   has,
   is,
@@ -13,7 +14,9 @@ import {
   rowsWith,
   section,
   step,
+  yearIn,
 } from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Annual Tax (the "Tax Preparation" card): docs/specs/NOTES-begin-online.md section 3, mockups
 // `Annual Intake Form 1.png` to `Annual Tax Intake Form 4.png`.
@@ -35,6 +38,12 @@ const quarterlyAndAnnual = [
 
 const yes = (key: string, label: string) => f.yesNo(key, label);
 
+const YES_NO_NOT_SURE = opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' });
+/** Months near half a year, or not known: the residency follow-up shows and goes to review. */
+const BORDERLINE_MONTHS = ['6', '7', 'NOT_SURE'];
+/** Anything short of the whole year: temporary absences and special rules are asked. */
+const PART_YEAR = [...Array.from({ length: 12 }, (_, n) => String(n)), 'NOT_SURE'];
+
 export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
   key: 'ANNUAL_TAX',
   version: 1,
@@ -47,10 +56,18 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
         'personal',
         'Personal & Filing Information',
         [
+          // Intake Review 3 AT: the tax year first; the form says it everywhere after.
+          f.year('taxYear', 'Tax Year You Are Filing For', {
+            ...R,
+            help: 'The year of the return we are preparing, e.g. last year.',
+          }),
           ...fullName('', R),
           f.date('dateOfBirth', 'Date of Birth', { ...R, past: true }),
           f.phone('phone', 'Phone Number', R),
           f.email('email', 'Email Address', R),
+          // Intake Review 3 AT: the primary taxpayer's employer, as the spouse already has.
+          f.text('occupation', 'Occupation', { placeholder: 'Occupation or job title' }),
+          f.text('employer', 'Employer Name', { placeholder: 'Employer name' }),
           f.ssn('ssn', 'Social Security Number (SSN)', R),
           ...address('', 'Physical Address', R),
           f.radio('filingStatus', 'Filing Status', opts(FILING_STATUSES), R),
@@ -69,16 +86,44 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
             }),
             R,
           ),
+          // Intake guide A AT-02: tax residency for the tax year, not immigration status. Each
+          // answer stays distinct; "Not sure" goes to the preparer's review list.
           f.radio(
             'legalStatus',
-            'Your Legal Status in the U.S.',
-            opts({
-              US_CITIZEN: 'U.S. Citizen',
-              PERMANENT_RESIDENT: 'Permanent Resident (Green Card)',
-              NON_RESIDENT_ALIEN: 'Non-Resident Alien',
-              OTHER: 'Other',
-            }),
-            R,
+            'What was your U.S. tax residency status for the tax year?',
+            flagging(
+              opts({
+                US_CITIZEN: 'U.S. citizen',
+                PERMANENT_RESIDENT: 'Green card holder (lawful permanent resident)',
+                US_RESIDENT_FOR_TAX:
+                  'U.S. resident for tax purposes (I meet the substantial presence test)',
+                NON_RESIDENT_ALIEN: 'Nonresident alien',
+                NOT_SURE: 'Not sure, please review my tax residency',
+              }),
+              ['NOT_SURE'],
+            ),
+            {
+              ...R,
+              help: 'A work permit or visa does not by itself decide tax residency. If you are not sure, choose "Not sure" and your preparer will review it.',
+            },
+          ),
+          f.info(
+            'residencyHelp',
+            'How tax residency is decided',
+            'Your preparer confirms your status for the tax year you chose.',
+            {
+              collapsed: true,
+              links: [
+                {
+                  label: 'IRS: the substantial presence test',
+                  href: 'https://www.irs.gov/individuals/international-taxpayers/substantial-presence-test',
+                },
+                {
+                  label: 'IRS Publication 519 (U.S. Tax Guide for Aliens)',
+                  href: 'https://www.irs.gov/publications/p519',
+                },
+              ],
+            },
           ),
           f.yesNo('armedForces', 'Did you serve in the U.S. Armed Forces?', R),
         ],
@@ -107,6 +152,55 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
       ),
       section('dependents', 'Dependents', [
         f.yesNo('hasDependents', 'Do you have any dependents?', R),
+        // Intake guide A AT-05/AT-06: the rules in a closed panel under Dependents. The answers
+        // below are the client's statement for the preparer, never an eligibility decision.
+        f.info(
+          'dependentsHelp',
+          'Who qualifies as a dependent?',
+          'The IRS has two kinds of dependents, and the credits are separate questions. Your answers are your own statement for your preparer to review: they do not decide eligibility and never stop you from submitting. Rules and amounts change by year; your preparer checks them for {taxYear}.',
+          {
+            collapsed: true,
+            points: [
+              'Qualifying child: your child, stepchild, foster child, brother or sister, or a descendant of one of them (for example a grandchild, niece or nephew).',
+              'Age: under 19 at the end of the year, or under 24 and a full-time student, and younger than you (or your spouse); any age if permanently and totally disabled.',
+              'Residency: lived with you for more than half the year. Temporary absences (school, medical care, military service, detention) count as time with you.',
+              'Support: the child did not provide more than half of their own support for the year.',
+              "Qualifying relative: not anyone's qualifying child, related to you or lived with you all year, with gross income under that year's limit.",
+              'Support for a qualifying relative: you provided more than half of their total support for the year.',
+              'Every dependent: a U.S. citizen, U.S. national, U.S. resident alien, or a resident of Canada or Mexico, and generally not filing a joint return.',
+              // AT-06.3: where a rule differs by year, the point names the years.
+              "Identification: each dependent needs an SSN, ITIN or ATIN. From 2018, the Child Tax Credit needs the child to have an SSN valid for employment, issued by the return's due date.",
+              'Child Tax Credit: generally a qualifying child under 17 at the end of the year (under 18 for 2021 only).',
+              'Credit for Other Dependents, from 2018: other dependents, such as older children or qualifying relatives.',
+            ],
+            links: [
+              // AT-06.1: the current edition always; a past year's own edition when it is out.
+              {
+                label: 'IRS Publication 501 (Dependents), current edition',
+                href: 'https://www.irs.gov/publications/p501',
+              },
+              {
+                label: 'IRS Publication 501 for {taxYear}',
+                href: 'https://www.irs.gov/pub/irs-prior/p501--{taxYear}.pdf',
+                pastYearOnly: true,
+              },
+              {
+                label:
+                  'IRS instructions for Schedule 8812 (child and dependent credits), current edition',
+                href: 'https://www.irs.gov/instructions/i1040s8',
+              },
+              {
+                label: 'IRS instructions for Schedule 8812 for {taxYear}',
+                href: 'https://www.irs.gov/pub/irs-prior/i1040s8--{taxYear}.pdf',
+                pastYearOnly: true,
+              },
+              {
+                label: 'IRS: Child Tax Credit and Credit for Other Dependents',
+                href: 'https://www.irs.gov/credits-deductions/individuals/child-tax-credit',
+              },
+            ],
+          },
+        ),
         f.group(
           'dependents',
           'Dependents',
@@ -130,19 +224,138 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
               R,
             ),
             f.ssn('ssn', 'SSN (if applicable)'),
-            f.checkbox('livesWithYou', 'Lives with you'),
+            // AT-03.1 to AT-03.3: months lived with you; near half a year, or not sure, the
+            // follow-up questions show, and those answers go to the preparer's review list.
+            f.select(
+              'monthsLivedWithYou',
+              'During the tax year, how many months did this dependent live with you?',
+              flagging(
+                [
+                  ...Array.from({ length: 13 }, (_, n) => ({ value: String(n), label: String(n) })),
+                  { value: 'NOT_SURE', label: 'Not sure' },
+                ],
+                BORDERLINE_MONTHS,
+              ),
+              {
+                ...R,
+                help: 'Count time away for school, medical care or military service as time with you.',
+              },
+            ),
+            f.radio(
+              'livedMoreThanHalf',
+              'Did this dependent live with you for more than half of the tax year?',
+              flagging(YES_NO_NOT_SURE, ['NOT_SURE']),
+              { ...R, showIf: oneOf('monthsLivedWithYou', BORDERLINE_MONTHS) },
+            ),
+            f.radio(
+              'temporaryAbsence',
+              'Was this dependent away for part of the year for school, medical care, military service or another temporary reason?',
+              flagging(YES_NO_NOT_SURE, ['YES', 'NOT_SURE']),
+              { ...R, showIf: oneOf('monthsLivedWithYou', PART_YEAR) },
+            ),
+            f.radio(
+              'specialSituation',
+              'Does a special situation apply, such as divorced or separated parents, or a child born or who died during the year?',
+              flagging(YES_NO_NOT_SURE, ['YES', 'NOT_SURE']),
+              { ...R, showIf: oneOf('monthsLivedWithYou', PART_YEAR) },
+            ),
+            // AT-03.4 and AT-03.5.
+            f.radio(
+              'otherCanClaim',
+              'Could anyone else claim this person for this tax year?',
+              flagging(YES_NO_NOT_SURE, ['YES', 'NOT_SURE']),
+              R,
+            ),
             f.checkbox('fullTimeStudent', 'Full-time student'),
-            f.checkbox('disabled', 'Disabled'),
-            f.checkbox('childTaxCredit', 'Qualifies for Child Tax Credit'),
+            f.checkbox('disabled', 'Permanently and totally disabled'),
+            // AT-05.3 and AT-05.4: the client's belief, for the preparer; never a filing block.
+            f.radio(
+              'childTaxCreditAnswer',
+              'Based on this information, do you believe this dependent qualifies for the Child Tax Credit for {taxYear}?',
+              flagging(YES_NO_NOT_SURE, ['NOT_SURE']),
+              {
+                ...R,
+                help: 'Your answer is for your preparer to review. It does not decide the credit and does not stop you from submitting.',
+              },
+            ),
           ],
           {
             ...R,
             showIf: is('hasDependents', true),
             itemLabel: 'Dependent',
             addLabel: 'Add Another Dependent',
+            // AT-04.1: another dependent is one more row, never a second record of the same one.
+            addPrompt:
+              'Do you have any other dependents to report, such as an older child, a parent, or another person you support?',
+            uniqueBy: ['firstName', 'lastName', 'dateOfBirth'],
           },
         ),
       ]),
+      // Intake guide A AT-06.3: the credit questions follow the tax year where the rules differ.
+      // Like the questions above, the answers are the client's statement for the preparer: they
+      // never decide the credit or stop a submit.
+      section(
+        'childTaxCredit',
+        'Child Tax Credit for {taxYear}',
+        [
+          // The Credit for Other Dependents began with 2018 returns, so an earlier year never names it.
+          f.info(
+            'childTaxCreditBefore2018',
+            'The rule for {taxYear}',
+            'For {taxYear}, the Child Tax Credit is for a qualifying child under 17 at the end of the year. The Credit for Other Dependents did not exist yet: it began in 2018.',
+            { showIf: yearIn('taxYear', undefined, 2017) },
+          ),
+          f.info(
+            'childTaxCreditBefore2021',
+            'The rule for {taxYear}',
+            'For {taxYear}, the Child Tax Credit is for a qualifying child under 17 at the end of the year. Older children and other dependents may qualify for the Credit for Other Dependents.',
+            { showIf: yearIn('taxYear', 2018, 2020) },
+          ),
+          f.info(
+            'childTaxCredit2021',
+            'The rule for 2021',
+            'For 2021 only, the Child Tax Credit was for a qualifying child under 18 at the end of the year, and part of it was paid in advance from July to December 2021. The IRS sent Letter 6419 with the total of those payments.',
+            { showIf: yearIn('taxYear', 2021, 2021) },
+          ),
+          f.radio(
+            'advanceChildTaxCredit2021',
+            'Did you receive advance Child Tax Credit payments in 2021 (IRS Letter 6419)?',
+            flagging(YES_NO_NOT_SURE, ['NOT_SURE']),
+            {
+              ...R,
+              help: 'Your preparer uses the Letter 6419 total. Upload it with your documents if you have it.',
+              showIf: yearIn('taxYear', 2021, 2021),
+            },
+          ),
+          f.info(
+            'childTaxCredit2022',
+            'The rule for {taxYear}',
+            'For {taxYear}, the Child Tax Credit is for a qualifying child under 17 at the end of the year, with no advance payments. Older children and other dependents may qualify for the Credit for Other Dependents.',
+            { showIf: yearIn('taxYear', 2022, 2024) },
+          ),
+          f.info(
+            'childTaxCredit2025',
+            'The rule for {taxYear}',
+            "From 2025, the Child Tax Credit is for a qualifying child under 17 at the end of the year, and you, or your spouse if you file jointly, need a Social Security number valid for employment, issued by the return's due date.",
+            { showIf: yearIn('taxYear', 2025) },
+          ),
+          f.radio(
+            'ssnValidForEmployment',
+            'Do you, or your spouse if you file jointly, have a Social Security number valid for employment?',
+            flagging(YES_NO_NOT_SURE, ['NO', 'NOT_SURE']),
+            {
+              ...R,
+              help: 'An ITIN does not count. Your answer is for your preparer to review and does not stop you from submitting.',
+              showIf: yearIn('taxYear', 2025),
+            },
+          ),
+        ],
+        {
+          subtitle:
+            'The Child Tax Credit rules change by year. These answer the questions for the year you chose.',
+          showIf: is('hasDependents', true),
+        },
+      ),
       section(
         'deductions',
         'Deductions & Credits',
@@ -496,7 +709,15 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
         section('certify', 'Certification', [
           f.checkbox(
             'certifyDocuments',
-            'Yes, I certify that I have uploaded all required documents and that the information provided is true and accurate to the best of my knowledge. I understand that failure to provide the required documents may delay the preparation of my tax return.',
+            // AT-07.1: no longer "uploaded all required documents", which a client who explained a
+            // missing one could not truthfully tick.
+            'I certify that the information I provided is true and accurate to the best of my knowledge. I understand that missing documents may delay the preparation of my tax return.',
+            R,
+          ),
+          // AT-07.2: the documents step ends with this acknowledgement; the review lists what is missing.
+          f.checkbox(
+            'documentsAccountedFor',
+            'I uploaded the requested documents or identified the missing items and explained why.',
             R,
           ),
         ]),
@@ -535,6 +756,7 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
             R,
           ),
         ]),
+        scheduleSection,
       ],
       {
         review: true,

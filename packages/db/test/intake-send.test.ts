@@ -241,14 +241,43 @@ describe('send setup rules', () => {
     await expect(newIntake({ deliveryChannel: 'PORTAL' })).resolves.toBeTruthy();
   });
 
-  it("a lead recipient's secure link is a hash and an expiry together, for a lead's intake", async () => {
+  it("a secure link is a hash and an expiry together, for a lead's or a client's emailed form", async () => {
     const hash = sha(randomUUID());
     await expect(newIntake({ accessTokenHash: hash }, true)).rejects.toThrow(
       /intakes_access_token/,
     );
+    // Intake Forms Review 3 R2-19b/21: a client's form sent by email carries one too; a form
+    // delivered in the portal never does.
     await expect(
-      newIntake({ accessTokenHash: hash, accessTokenExpiresAt: hours(48) }),
+      newIntake({
+        deliveryChannel: 'PORTAL',
+        accessTokenHash: hash,
+        accessTokenExpiresAt: hours(48),
+      }),
     ).rejects.toThrow(/intakes_access_token/);
+    await expect(
+      newIntake({
+        deliveryChannel: 'EMAIL',
+        accessTokenHash: 'ABC',
+        accessTokenExpiresAt: hours(48),
+      }),
+    ).rejects.toThrow(/intakes_access_token/);
+    await expect(
+      newIntake({
+        deliveryChannel: 'EMAIL',
+        expiresAt: hours(24),
+        accessTokenHash: sha(randomUUID()),
+        accessTokenExpiresAt: hours(72),
+      }),
+    ).rejects.toThrow(/intakes_access_token/);
+    const client = sha(randomUUID());
+    await expect(
+      newIntake({
+        deliveryChannel: 'EMAIL',
+        accessTokenHash: client,
+        accessTokenExpiresAt: hours(48),
+      }),
+    ).resolves.toMatchObject({ accessTokenHash: client });
     await expect(
       newIntake({ accessTokenHash: 'ABC', accessTokenExpiresAt: hours(48) }, true),
     ).rejects.toThrow(/intakes_access_token/);

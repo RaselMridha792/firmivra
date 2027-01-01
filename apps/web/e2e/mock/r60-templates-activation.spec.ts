@@ -42,8 +42,6 @@ test('CM-F12: Save as Template in Communications saves it Active for an Owner', 
   page,
 }) => {
   await page.goto(`${app}/communications/new?channel=EMAIL`);
-  await page.getByRole('button', { name: /^Start / }).click();
-  await page.waitForURL(/\/edit$/);
   await page.getByLabel('Subject Line').fill('A reusable reminder');
   await page.getByTestId('template-card').getByRole('button', { name: 'Save as Template' }).click();
   const dialog = page.getByRole('dialog', { name: 'Save as Template' });

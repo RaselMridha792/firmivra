@@ -28,6 +28,7 @@ import {
   DownloadSimple,
   Lightbulb,
   MagnifyingGlass,
+  PencilSimple,
   Printer,
   Funnel,
 } from '@phosphor-icons/react';
@@ -37,13 +38,13 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { ORIGIN_PARAM, originLabel, safeOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
-import { type FilterDraft, type FilterField, conditionsOf } from './filter-rules';
+import { type FilterDraft, type FilterField, conditionsOf, newDraft } from './filter-rules';
 import { CustomRangeDialog } from './report-date-controls';
 import { datesFrom } from './report-dates';
 import { unpack } from './report-drafts';
-import { SaveReportDialog, ScheduleReportDialog } from './report-dialogs';
+import { RenameReportDialog, SaveReportDialog, ScheduleReportDialog } from './report-dialogs';
 import { FilterRows } from './report-filters';
 import {
   BarChart,
@@ -54,6 +55,8 @@ import {
   PRESETS,
   RP_ERRORS,
   RP_KEY,
+  connectOf,
+  moneyWhole,
   ringOf,
   card,
   formatCell,
@@ -71,6 +74,7 @@ import { choiceOf, drawingOf, partsOf } from './chart-display';
 import { ChartSelect } from './chart-select';
 import { printScope, rowsToPrint } from './print-rows';
 import { ReportPrint } from './report-print';
+import { unavailable } from './report-unavailable';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** More Filters as typed and as sent (only rows that fit are ever applied). */
@@ -128,11 +132,10 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     linked?.compare ?? (target.kind === 'SYSTEM' ? 'SAME_PERIOD_LAST_YEAR' : undefined),
   );
   const [clientType, setClientType] = useState('ALL');
-  const [service, setService] = useState('');
   const [chartType, setChartType] = useState<string>();
   const [legend, setLegend] = useState<boolean>();
   // IP-F22 (Octavia's D2): the breakdown's Group By, this run only.
-  const [groupBy, setGroupBy] = useState('');
+  const [groupBy, setGroupBy] = useState<string | undefined>();
   const [labels, setLabels] = useState<boolean>();
   const [tax, setTax] = useState<boolean>();
   const [search, setSearch] = useState(view?.search ?? '');
@@ -140,7 +143,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
   const [sort, setSort] = useState<{ id: string; descending: boolean } | undefined>(view?.sort);
   const [hidden, setHidden] = useState<string[]>(view?.hidden ?? []);
   const [extra, setExtra] = useState<Extra>(view?.extra ?? NO_EXTRA);
-  const [dialog, setDialog] = useState<'save' | 'schedule' | 'filters' | 'custom'>();
+  const [dialog, setDialog] = useState<'save' | 'schedule' | 'filters' | 'custom' | 'rename'>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const term = useDeferredValue(search.trim());
   // RP-Y09: Print gathers every row first, then prints the report's print copy.
@@ -151,19 +154,25 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     : preset
       ? ({ rule: 'ROLLING', preset } as const)
       : undefined;
+  const sources = useApiQuery([...RP_KEY, 'sources'], () => api.reports.sources());
+  // C18 (Tax Planning Review 2): a system report whose data cannot be compared (Tax Planning's
+  // plans) runs without a comparison, as its export already does; its first run waits until the
+  // catalog and the sources say which.
+  const catalog = useApiQuery([...RP_KEY, 'catalog'], () => api.reports.catalog());
+  const systemSource =
+    target.kind === 'SYSTEM'
+      ? catalog.data?.categories.flatMap((c) => c.reports).find((i) => i.key === target.key)
+          ?.dataSource
+      : undefined;
+  const comparable =
+    target.kind !== 'SYSTEM' ||
+    (!!systemSource && !!sources.data?.find((s) => s.key === systemSource)?.supportsComparison);
+  const known = target.kind !== 'SYSTEM' || (!catalog.isPending && !sources.isPending);
   const req = {
     target,
     ...(date ? { date: date as never } : {}),
-    ...(compare ? { compareTo: compare as never } : {}),
+    ...(compare && comparable ? { compareTo: compare as never } : {}),
     ...(clientType !== 'ALL' ? { quick: { clientType: clientType as never } } : {}),
-    ...(service
-      ? {
-          quick: {
-            ...(clientType !== 'ALL' ? { clientType: clientType as never } : {}),
-            serviceCategoryId: service,
-          },
-        }
-      : {}),
     ...(extra.conditions.length ? { extraFilters: { conditions: extra.conditions } } : {}),
     ...(term ? { search: term } : {}),
     ...(sort ? { sort: { field: sort.id, descending: sort.descending } } : {}),
@@ -198,16 +207,20 @@ export function ReportDetail({ reportId }: { reportId: string }) {
       }
     },
     placeholderData: keepPreviousData,
+    enabled: known,
   });
   const services = useApiQuery([...RP_KEY, 'services'], () =>
-    api.reports.lookups({ kind: 'SERVICE_CATEGORY' }),
+    api.reports.lookups({ kind: 'SERVICE', limit: 200 }),
   );
-  const sources = useApiQuery([...RP_KEY, 'sources'], () => api.reports.sources());
   // RP-F13: a saved report's owner (or an Owner or Admin) may save changes on it.
   const savedOne = useApiQuery([...RP_KEY, 'saved-one', reportId], () =>
     target.kind === 'SAVED' ? api.reports.savedReport(reportId) : Promise.resolve(null),
   );
   const r: ReportResult | undefined = q.data?.result;
+  const maxPage = Math.max(1, Math.ceil((r?.table.total ?? 0) / (req.pageSize ?? 10)));
+  if (r && r.table.total > 0 && page > maxPage) {
+    setPage(1);
+  }
   const runError = q.data?.error ?? null;
   const reason = runError
     ? ((runError instanceof ApiRequestError ? runError.details?.[0]?.message : undefined) ??
@@ -215,18 +228,28 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     : '';
   const meta = r ? (CATEGORY_META[r.category] ?? CATEGORY_META['FINANCIAL']!) : undefined;
 
-  if ((q.isError || runError) && !r)
+  if ((q.isError || runError) && !r) {
+    const why = unavailable(runError ?? q.error);
     return (
       <div className="flex flex-col gap-3" data-testid="report-error">
         <Link href="/reports" className="text-sm font-medium text-link">
           ← Back to Reports
         </Link>
         <p role="alert" className={quiet}>
-          This report is not available. It may have been removed, you may not have access to it, or
-          we could not load it.
+          This report is not available. {why.text}
         </p>
+        {why.retry ? (
+          <button
+            type="button"
+            className={`${outlined} self-start`}
+            onClick={() => void q.refetch()}
+          >
+            Try Again
+          </button>
+        ) : null}
       </div>
     );
+  }
 
   const exportAs = async (format: 'CSV' | 'XLSX' | 'PDF') => {
     try {
@@ -269,6 +292,16 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     if (packed) {
       const url = new URL(window.location.href);
       url.searchParams.set('view', packed);
+      if (fixed) {
+        url.searchParams.set('range', 'custom');
+        url.searchParams.set('start', fixed.from);
+        url.searchParams.set('end', fixed.to);
+      } else if (preset) {
+        url.searchParams.set('range', preset);
+      }
+      if (compare) {
+        url.searchParams.set('compare', compare);
+      }
       window.history.replaceState(window.history.state, '', url.toString());
     }
     navigate(href);
@@ -349,31 +382,78 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     src?.fields.find((f) => f.key === 'status')?.options.map((o) => o.value) ?? [],
   );
   const clientTypes = CLIENT_TYPES.filter((t) => t.value === 'ALL' || statuses.has(t.value));
+  // Item 9 (Reports Review 3): Service Type is More Filters > Service in the main row: it adds that
+  // same filter, so the chips, the export, Save and Back all keep it.
+  const serviceField = src?.fields.find((f) => f.key === 'service' && f.filterable);
+  const isService = (d: FilterDraft) => d.field === 'service' && d.op === 'EQUALS';
+  const service = extra.rows.find(isService)?.value ?? '';
+  const setService = (value: string) => {
+    if (!serviceField) return;
+    const rows = [
+      ...extra.rows.filter((d) => !isService(d)),
+      ...(value ? [{ ...newDraft(serviceField), op: 'EQUALS', value }] : []),
+    ];
+    setExtra({ rows, conditions: conditionsOf(src?.fields ?? [], rows).conditions });
+    setPage(1);
+  };
+  const serviceNames = [
+    ...new Set([
+      ...(services.data ?? []).map((s) => s.label),
+      'Multiple services',
+      'Custom items',
+      ...(service ? [service] : []),
+    ]),
+  ];
   const off = {
     date: !!src && src.dateField === null,
     compare: !!src && (!src.supportsComparison || src.dateField === null),
     clientType: !!src && clientTypes.length === 1,
-    service: !!src,
+    // Off until the report has loaded too: a choice made before then would be lost.
+    service: !serviceField,
   };
   const notHere = src
     ? [
         ...(off.date ? [`Date Range: ${src.label} has no date to range by.`] : []),
         ...(off.compare ? [`Compare To: ${src.label} has no earlier period to compare.`] : []),
         ...(off.clientType ? [`Client Type: ${src.label} has no client status.`] : []),
-        'Service Type: no report can filter by service yet.',
+        ...(off.service ? [`Service Type: ${src.label} cannot be filtered by service.`] : []),
       ]
     : [];
   // Octavia's D2: a Financial report's breakdown groups by Service, Client or Payment Method.
+  const persistedGroup = r?.definition.groupBy ?? '';
   const groupOptions =
-    r?.category === 'FINANCIAL'
-      ? (src?.fields ?? []).filter(
-          (f) => ['service', 'client', 'method'].includes(f.key) && f.groupable,
-        )
-      : [];
+    target.kind !== 'SYSTEM'
+      ? [{ key: '', label: 'No grouping' }, ...(src?.fields ?? []).filter((f) => f.groupable)]
+      : r?.category === 'FINANCIAL'
+        ? (src?.fields ?? []).filter(
+            (f) =>
+              (['service', 'client', 'method', 'agingBucket'].includes(f.key) ||
+                f.key === persistedGroup) &&
+              f.groupable,
+          )
+        : (src?.fields ?? []).filter((f) => f.groupable && f.key === persistedGroup);
+
+  if (persistedGroup && !groupOptions.some((f) => f.key === persistedGroup)) {
+    groupOptions.push({
+      key: persistedGroup,
+      label: src?.fields.find((f) => f.key === persistedGroup)?.label ?? persistedGroup,
+    });
+  }
+
+  // Reports R01 (Review Two): a saved or custom report saved with No grouping shows No grouping
+  // after a reload. The run still carries the source's default breakdown, so its label is only
+  // used to name a built-in report's grouping, never to stand in for a saved choice.
   const shownGroup =
-    groupOptions.find((f) => f.label === r?.breakdown?.series[0]?.label)?.key ??
-    groupOptions[0]?.key ??
-    '';
+    groupBy !== undefined
+      ? groupBy
+      : persistedGroup
+        ? persistedGroup
+        : target.kind !== 'SYSTEM'
+          ? ''
+          : (groupOptions.find((f) => f.label === r?.breakdown?.series[0]?.label)?.key ??
+            groupOptions[0]?.key ??
+            '');
+  const ungrouped = target.kind !== 'SYSTEM' && shownGroup === '';
   const title = r
     ? target.kind === 'DEFINITION'
       ? (params.get('name') ?? '').trim() || r.title
@@ -457,6 +537,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
       ...d,
       columns: columns.length ? columns : d.columns,
       filters,
+      groupBy: (groupBy !== undefined ? groupBy : d.groupBy) || null,
       ...(sortable ? { sortBy: sort.id, sortDescending: sort.descending } : {}),
       ...(fixed
         ? { date: { rule: 'FIXED' as const, ...fixed } }
@@ -513,11 +594,39 @@ export function ReportDetail({ reportId }: { reportId: string }) {
             ))}
           </div>
         </div>
-        {/* RP-F01: back to the overview as it was (its range and comparison), when it opened this. */}
-        <Link href={from && /^\/reports(\?|$)/.test(from) ? from : '/reports'} className={outlined}>
-          ← Back to Reports
+        {/* RP-F01: back to the overview as it was (its range and comparison), when it opened this;
+            SM01: or to the page that opened it (Staff Management's Reports tile). */}
+        <Link
+          href={
+            from && (/^\/reports(\?|$)/.test(from) || !from.startsWith('/reports'))
+              ? from
+              : '/reports'
+          }
+          className={outlined}
+          data-testid="report-back"
+        >
+          ← Back to {from && !from.startsWith('/reports') ? originLabel(from) : 'Reports'}
         </Link>
       </header>
+      {r?.connection?.connected === false ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-divider bg-canvas p-4 text-sm"
+          data-testid="category-not-connected-banner"
+        >
+          <p className="flex min-w-0 items-center gap-2 text-heading">
+            <span aria-hidden className="size-2 shrink-0 rounded-full bg-border" />
+            <span>
+              <strong>Not Connected:</strong> {r.connection.message}
+            </span>
+          </p>
+          <Link
+            href={connectOf(r.category).href}
+            className="font-semibold text-link hover:underline"
+          >
+            {connectOf(r.category).label} →
+          </Link>
+        </div>
+      ) : null}
       {message ? (
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
@@ -604,15 +713,12 @@ export function ReportDetail({ reportId }: { reportId: string }) {
             <Select
               label="Service Type"
               disabled={off.service}
-              aria-describedby={off.service ? 'filters-off' : undefined}
+              aria-describedby={src && off.service ? 'filters-off' : undefined}
               value={off.service ? '' : service}
-              onChange={(e) => {
-                setService(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setService(e.target.value)}
               options={[
                 { value: '', label: 'All Services' },
-                ...(services.data ?? []).map((s) => ({ value: s.id, label: s.label })),
+                ...serviceNames.map((s) => ({ value: s, label: s })),
               ]}
             />
             <button
@@ -626,6 +732,13 @@ export function ReportDetail({ reportId }: { reportId: string }) {
             <span className="self-center">
               <ReportHelp area="filters" />
             </span>
+            {serviceField ? (
+              <p className="col-span-full text-xs text-muted" data-testid="service-help">
+                Service Type shows one service. An invoice with more than one is under Multiple
+                services, and one with none from your list is under Custom items. More Filters &gt;
+                Service finds part of a name.
+              </p>
+            ) : null}
             {notHere.length ? (
               <p
                 id="filters-off"
@@ -665,6 +778,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
 
           <ul
             hidden={!parts.kpis}
+            style={!parts.kpis ? { display: 'none' } : undefined}
             className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
             data-testid="report-kpis"
           >
@@ -692,25 +806,29 @@ export function ReportDetail({ reportId }: { reportId: string }) {
 
           <div
             hidden={!parts.chart}
-            className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"
+            style={!parts.chart ? { display: 'none' } : undefined}
+            className={`grid min-w-0 gap-4 ${off.date ? '' : 'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]'}`}
           >
-            <section className={card} aria-label="Chart" data-testid="report-chart">
-              <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-heading">
-                {title} Over Time <ReportHelp area="charts" />
-              </h2>
-              {r?.chart ? (
-                <BarChart
-                  chart={r.chart}
-                  dataLabels={labels}
-                  kind={drawingOf(display, facts)}
-                  legend={shownLegend}
-                />
-              ) : (
-                <p className={quiet}>
-                  {q.isPending ? 'Loading…' : 'There is no data in this range.'}
-                </p>
-              )}
-            </section>
+            {/* A list as of today (the team, unpaid invoices) has nothing to draw over time. */}
+            {off.date ? null : (
+              <section className={card} aria-label="Chart" data-testid="report-chart">
+                <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-heading">
+                  {title} Over Time <ReportHelp area="charts" />
+                </h2>
+                {r?.chart ? (
+                  <BarChart
+                    chart={r.chart}
+                    dataLabels={labels}
+                    kind={drawingOf(display, facts)}
+                    legend={shownLegend}
+                  />
+                ) : (
+                  <p className={quiet}>
+                    {q.isPending ? 'Loading…' : 'There is no data in this range.'}
+                  </p>
+                )}
+              </section>
+            )}
             <section className={card} aria-label="Breakdown" data-testid="report-breakdown">
               {groupOptions.length > 0 ? (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -718,23 +836,31 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                   <Select
                     label="Group by"
                     hideLabel
-                    value={groupBy || shownGroup}
+                    value={shownGroup}
                     onChange={(e) => setGroupBy(e.target.value)}
                     options={groupOptions.map((f) => ({ value: f.key, label: f.label }))}
                   />
                 </div>
               ) : (
                 <h2 className="mb-3 font-display text-lg font-bold text-heading">
-                  By {src?.fields.find((f) => f.key === r?.definition.groupBy)?.label ?? 'Group'}
+                  {r?.definition.groupBy
+                    ? `By ${src?.fields.find((f) => f.key === r.definition.groupBy)?.label ?? 'Group'}`
+                    : 'No grouping'}
                 </h2>
               )}
-              {r?.breakdown ? (
+              {ungrouped && r ? (
+                <p className={quiet} data-testid="breakdown-ungrouped">
+                  No grouping: this report is not broken down. Choose a field above to see one for
+                  this run.
+                </p>
+              ) : r?.breakdown ? (
                 <DonutChart
                   size="md"
                   legend={shownLegend}
                   showPercent
                   segments={ringOf(r.breakdown).segments}
                   centerValue={ringOf(r.breakdown).center}
+                  valueText={r.breakdown.money ? (v) => moneyWhole(v * 100) : undefined}
                 />
               ) : (
                 <p className={quiet}>
@@ -746,6 +872,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
 
           <section
             hidden={!parts.table}
+            style={!parts.table ? { display: 'none' } : undefined}
             className={`${card} flex flex-col gap-3`}
             aria-label="Report table"
             data-testid="report-table"
@@ -804,8 +931,14 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                 noun="results"
                 pageSize={10}
                 loading={q.isPending}
-                emptyTitle="No results"
-                emptyText="There is no data in this range. Try another range or filter."
+                emptyTitle={
+                  r?.connection?.connected === false ? 'Provider Not Connected' : 'No results'
+                }
+                emptyText={
+                  r?.connection?.connected === false
+                    ? r.connection.message
+                    : 'There is no data in this range. Try another range or filter.'
+                }
                 server={{
                   page: r?.table.page ?? 1,
                   total: r?.table.total ?? 0,
@@ -876,14 +1009,27 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                 <Printer aria-hidden weight="bold" className="size-4" /> Print
               </button>
               {canSaveChanges ? (
-                <button
-                  type="button"
-                  className={subtle}
-                  disabled={!r}
-                  onClick={() => void saveChanges()}
-                >
-                  <Bookmark aria-hidden weight="bold" className="size-4" /> Save Changes
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={subtle}
+                    disabled={!r}
+                    onClick={() => setDialog('rename')}
+                  >
+                    <PencilSimple aria-hidden weight="bold" className="size-4" /> Rename
+                  </button>
+                  <Link href={`/reports/builder?edit=${reportId}`} className={subtle}>
+                    <PencilSimple aria-hidden weight="bold" className="size-4" /> Edit Definition
+                  </Link>
+                  <button
+                    type="button"
+                    className={subtle}
+                    disabled={!r}
+                    onClick={() => void saveChanges()}
+                  >
+                    <Bookmark aria-hidden weight="bold" className="size-4" /> Save Changes
+                  </button>
+                </>
               ) : null}
               <button
                 type="button"
@@ -906,37 +1052,39 @@ export function ReportDetail({ reportId }: { reportId: string }) {
               )}
             </div>
           </section>
-          <section className={card} aria-label="Quick date range" data-testid="quick-range">
-            <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
-              Quick Date Range <ReportHelp area="dates" />
-            </h2>
-            <div className="grid grid-cols-3 gap-2">
-              {QUICK.map((p) => (
+          {off.date ? null : (
+            <section className={card} aria-label="Quick date range" data-testid="quick-range">
+              <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
+                Quick Date Range <ReportHelp area="dates" />
+              </h2>
+              <div className="grid grid-cols-3 gap-2">
+                {QUICK.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={!fixed && presetValue === p}
+                    onClick={() => {
+                      setFixed(undefined);
+                      setPreset(p);
+                      setPage(1);
+                    }}
+                    className={`min-h-9 rounded-control border px-2 text-xs font-medium ${!fixed && presetValue === p ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
+                  >
+                    {PRESETS.find((x) => x.value === p)!.label}
+                  </button>
+                ))}
                 <button
-                  key={p}
                   type="button"
-                  aria-pressed={!fixed && presetValue === p}
-                  onClick={() => {
-                    setFixed(undefined);
-                    setPreset(p);
-                    setPage(1);
-                  }}
-                  className={`min-h-9 rounded-control border px-2 text-xs font-medium ${!fixed && presetValue === p ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
+                  aria-pressed={!!shownFixed}
+                  onClick={() => setDialog('custom')}
+                  className={`min-h-9 rounded-control border px-2 text-xs font-medium ${shownFixed ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
                 >
-                  {PRESETS.find((x) => x.value === p)!.label}
+                  Custom Range
                 </button>
-              ))}
-              <button
-                type="button"
-                aria-pressed={!!shownFixed}
-                onClick={() => setDialog('custom')}
-                className={`min-h-9 rounded-control border px-2 text-xs font-medium ${shownFixed ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
-              >
-                Custom Range
-              </button>
-            </div>
-            {r ? <p className="mt-2 text-xs text-muted">{rangeText(r.range)}</p> : null}
-          </section>
+              </div>
+              {r ? <p className="mt-2 text-xs text-muted">{rangeText(r.range)}</p> : null}
+            </section>
+          )}
           <section
             className={`${card} flex flex-col gap-3`}
             aria-label="Report settings"
@@ -952,25 +1100,31 @@ export function ReportDetail({ reportId }: { reportId: string }) {
               onChange={setChartType}
               testId="chart-type"
             />
-            <label className="flex items-center justify-between gap-3 text-sm text-heading">
-              Show Legend
-              <Toggle label="Show legend" checked={shownLegend} onChange={setLegend} />
-            </label>
-            <label className="flex items-center justify-between gap-3 text-sm text-heading">
-              Show Comparison Period
-              <Toggle
-                label="Show comparison period"
-                checked={compareValue !== 'NONE'}
-                onChange={(on) => {
-                  setCompare(on ? 'PREVIOUS_PERIOD' : 'NONE');
-                  setPage(1);
-                }}
-              />
-            </label>
-            <label className="flex items-center justify-between gap-3 text-sm text-heading">
-              Show Data Labels
-              <Toggle label="Show data labels" checked={shownLabels} onChange={setLabels} />
-            </label>
+            {parts.chart ? (
+              <label className="flex items-center justify-between gap-3 text-sm text-heading">
+                Show Legend
+                <Toggle label="Show legend" checked={shownLegend} onChange={setLegend} />
+              </label>
+            ) : null}
+            {off.compare ? null : (
+              <label className="flex items-center justify-between gap-3 text-sm text-heading">
+                Show Comparison Period
+                <Toggle
+                  label="Show comparison period"
+                  checked={compareValue !== 'NONE'}
+                  onChange={(on) => {
+                    setCompare(on ? 'PREVIOUS_PERIOD' : 'NONE');
+                    setPage(1);
+                  }}
+                />
+              </label>
+            )}
+            {parts.chart ? (
+              <label className="flex items-center justify-between gap-3 text-sm text-heading">
+                Show Data Labels
+                <Toggle label="Show data labels" checked={shownLabels} onChange={setLabels} />
+              </label>
+            ) : null}
             {src?.supportsTaxToggle ? (
               <label className="flex items-center justify-between gap-3 text-sm text-heading">
                 Include Tax in Revenue
@@ -1011,9 +1165,25 @@ export function ReportDetail({ reportId }: { reportId: string }) {
         </aside>
       </div>
 
+      {dialog === 'rename' && savedOne.data ? (
+        <RenameReportDialog
+          initialName={savedOne.data.name}
+          onClose={() => setDialog(undefined)}
+          onSave={async (newName) => {
+            await api.reports.updateSaved(savedOne.data!.id, {
+              name: newName,
+              etag: savedOne.data!.etag,
+            });
+            await client.invalidateQueries({ queryKey: [...RP_KEY] });
+            notice('Report renamed.', 'success');
+          }}
+        />
+      ) : null}
       {dialog === 'save' && r ? (
         <SaveReportDialog
           definition={screenDefinition() ?? r.definition}
+          restricted={!!src?.restricted}
+          copy={target.kind === 'SAVED'}
           defaultName={title}
           onClose={() => setDialog(undefined)}
           onSaved={(id) => {
@@ -1025,6 +1195,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
       {dialog === 'schedule' && r && target.kind !== 'DEFINITION' ? (
         <ScheduleReportDialog
           target={target}
+          dataSource={r.definition.dataSource}
           defaultName={`${r.title} schedule`}
           onClose={() => setDialog(undefined)}
           onNotice={notice}

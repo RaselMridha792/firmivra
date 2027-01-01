@@ -154,6 +154,7 @@ describe('Firm Sign emails', () => {
 
   it('esign.staff-update covers every event and refuses an unknown one', () => {
     expect(ESIGN_STAFF_EVENTS).toEqual([
+      'SENT',
       'VIEWED',
       'SIGNED',
       'COMPLETED',

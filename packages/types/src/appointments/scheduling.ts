@@ -3,7 +3,7 @@ import { CalendarDate, MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { HttpsUrl } from '../content/schemas.js';
 import { ServiceKind } from '../db-enums.js';
-import { AppointmentEvent, checkMeetingMethods, TimeOfDay } from './schemas.js';
+import { AppointmentEvent, checkMeetingMethods, SeriesScope, TimeOfDay } from './schemas.js';
 
 // Appointments workspace (R42 contract, for Tumit's screens): the overview's KPIs, the Calendar /
 // List / Today views with search, the full Schedule Appointment form (Create New and Edit
@@ -50,8 +50,28 @@ export type MeetingMethod = z.infer<typeof MeetingMethod>;
 export const ContactKind = z.enum(['CLIENT', 'LEAD', 'CONTACT']);
 export type ContactKind = z.infer<typeof ContactKind>;
 
+/**
+ * A-X07 (Business Advisory Review Two, B21): why texts can't reach a client. OPTED_OUT: a STOP
+ * reply or an unsubscribe; COMPLAINED: they reported a text; BOUNCED: texts to their number fail;
+ * INVALID: their number can't take texts. Communications keeps it, and only the firm records a
+ * new opt-in there.
+ */
+export const TextsStoppedReason = z.enum(['OPTED_OUT', 'COMPLAINED', 'BOUNCED', 'INVALID']);
+export type TextsStoppedReason = z.infer<typeof TextsStoppedReason>;
+export const TEXTS_STOPPED_LABELS: Record<TextsStoppedReason, string> = {
+  OPTED_OUT: 'they stopped texts (a STOP reply or an unsubscribe)',
+  COMPLAINED: 'they reported a text as unwanted',
+  BOUNCED: 'texts to their number fail',
+  INVALID: 'their number cannot receive texts',
+};
+
 export const AppointmentContact = z.object({
   kind: ContactKind,
+  /**
+   * A-X07: a client whose texts are stopped, and why, so the form offers no text reminder and
+   * says so. Absent when texts can reach them, and for a lead or a typed contact.
+   */
+  textsStopped: TextsStoppedReason.optional(),
   /** The client or lead id; null for a contact typed in the form. */
   id: z.uuid().nullable(),
   name: z.string(),
@@ -59,6 +79,19 @@ export const AppointmentContact = z.object({
   email: z.string().nullable(),
   phone: z.string().nullable(),
   clientType: z.enum(['INDIVIDUAL', 'BUSINESS']).nullable(),
+  /**
+   * P4-2 (N8-18), a LEAD contact on the appointment's record: whether the member reaches the lead
+   * by the lead pages' rule (Owner and Admin every lead; Staff the leads assigned to them). Only
+   * they are offered Convert to New client when completing it; absent on other answers.
+   */
+  leadReach: z.boolean().optional(),
+  /**
+   * Review 2 (B9), a CLIENT in the contact search: the client has an active portal login, and
+   * agreed to appointment texts (their primary login's SMS choice for Appointments). Schedule
+   * Appointment starts its "Show client instructions in" from them. Absent on other answers.
+   */
+  portal: z.boolean().optional(),
+  textOptIn: z.boolean().optional(),
 });
 export type AppointmentContact = z.infer<typeof AppointmentContact>;
 
@@ -112,6 +145,8 @@ export const AgendaItem = z.object({
   id: z.uuid(),
   startsAt: DateTime,
   endsAt: DateTime,
+  /** The client's selected zone, when the booking saved one; staff lists compare it to the firm. */
+  clientTimezone: z.string().nullable().default(null),
   allDay: z.boolean(),
   contact: AppointmentContact,
   /** Related service (Services & Pricing); null when none. */
@@ -243,7 +278,12 @@ export const RelatedItemsInput = z.strictObject({
   bookkeepingEngagementId: z.uuid().nullable().optional(),
   invoiceId: z.uuid().nullable().optional(),
   taskId: z.uuid().nullable().optional(),
-  /** "Send Intake Form Before Appointment". */
+  /**
+   * "Send Intake Form Before Appointment" (Review 2 row 9), on Schedule only: one of the firm's
+   * published forms (`SchedulingOptions.intakeForms`) goes to the client's portal, linked to the
+   * appointment; null sends none; left out, the type's required form goes. 404 for a form that is
+   * not the firm's; 400 for an unpublished one or a lead (no portal). Edit refuses it (400).
+   */
   intakeFormId: z.uuid().nullable().optional(),
   /** "Require Documents Before Appointment": the document request to wait for. */
   documentRequestId: z.uuid().nullable().optional(),
@@ -358,7 +398,17 @@ export type SaveAppointmentDraftRequest = z.input<typeof SaveAppointmentDraftReq
  * time, staff, place or link sends an update notice. `version` catches a concurrent edit.
  */
 export const UpdateAppointmentDetailsRequest = z
-  .strictObject({ version: z.string().min(1).max(100), ...scheduleFields })
+  .strictObject({
+    version: z.string().min(1).max(100),
+    ...scheduleFields,
+    /**
+     * Review 2 (R2): a repeating appointment's other occurrences this change reaches too
+     * (FOLLOWING: the scheduled ones after it; SERIES: every scheduled one not yet started).
+     * Each gets the same fields, and a new time moves each by the same amount. The repeat itself
+     * changes on one appointment only (400 with another scope).
+     */
+    scope: SeriesScope,
+  })
   .partial()
   .required({ version: true });
 export type UpdateAppointmentDetailsRequest = z.input<typeof UpdateAppointmentDetailsRequest>;
@@ -366,7 +416,15 @@ export type UpdateAppointmentDetailsRequest = z.input<typeof UpdateAppointmentDe
 /** One sent notice (confirmation, reminder, update, cancellation): delivery history. */
 export const AppointmentNotice = z.object({
   at: DateTime,
-  kind: z.enum(['CONFIRMATION', 'REMINDER', 'UPDATE', 'RESCHEDULE', 'CANCELLATION']),
+  kind: z.enum([
+    'CONFIRMATION',
+    'REMINDER',
+    'UPDATE',
+    'RESCHEDULE',
+    'COMPLETED',
+    'NO_SHOW',
+    'CANCELLATION',
+  ]),
   channel: ReminderChannel,
   /** Masked: "j***@example.com", "(***) ***-0187", or "Firm master email". */
   recipient: z.string(),
@@ -387,6 +445,22 @@ export type RelatedItems = z.infer<typeof RelatedItems>;
 /** GET /business/appointments/{id}/record: the detail panel and Edit Existing. */
 export const AppointmentRecord = AgendaItem.extend({
   timezone: z.string(),
+  firmTimezone: z.string(),
+  /** R09: why automatic intake sending was skipped; staff can act from appointment detail. */
+  intakeWarning: z
+    .enum([
+      'LEAD_APPOINTMENT',
+      'NOT_SCHEDULED',
+      'ALREADY_SENT',
+      'PORTAL_UNAVAILABLE',
+      'FORM_ALREADY_OPEN',
+      'FORM_NOT_PUBLISHED',
+      'APPOINTMENT_MISMATCH',
+      'NOT_FOUND',
+      'SEND_FAILED',
+    ])
+    .nullable()
+    .default(null),
   /** Appointments A1: the other clients in this group appointment (staff only). */
   attendees: z.array(NamedItem).max(20).default([]),
   internalNotes: z.string().nullable(),
@@ -440,8 +514,17 @@ export const SchedulingOptions = z.object({
       serviceId: z.uuid().nullable(),
       /** The meeting methods the type offers, in order (A1): the form's Method choices. */
       methods: z.array(MeetingMethod),
+      /** A9: the intake form the type asks for (Manage Appointment Types), if any. */
+      requiredIntakeFormId: z.uuid().nullable().default(null),
     }),
   ),
+  /**
+   * Review 2 (row 9): the firm's published intake forms, each with its service; `serviceDefault`
+   * is the service's default form, which Send Intake Form Before Appointment picks first.
+   */
+  intakeForms: z
+    .array(NamedItem.extend({ serviceId: z.uuid(), serviceDefault: z.boolean() }))
+    .default([]),
   /**
    * Advisory Review 2 A-04/A-10: each service's kind, so a workspace's Schedule Meeting can pick
    * the type for its kind of service (Business Advisory: BUSINESS_DEVELOPMENT).
@@ -697,6 +780,12 @@ export const AppointmentNoticeSettings = z.object({
   copyMasterOnChanges: z.boolean(),
   copyMasterOnReminders: z.boolean(),
   defaultReminders: z.array(AppointmentReminder),
+  /**
+   * Appointments Review 4 R13: when on, a client cannot move an appointment to another time on the
+   * same day (the firm's calendar day); another day is fine and cancelling is never blocked. Staff
+   * can still move it. Off by default.
+   */
+  blockSameDayReschedule: z.boolean(),
 });
 export type AppointmentNoticeSettings = z.infer<typeof AppointmentNoticeSettings>;
 
@@ -704,6 +793,7 @@ export const SetAppointmentNoticeSettingsRequest = z.strictObject({
   copyMasterOnChanges: z.boolean().optional(),
   copyMasterOnReminders: z.boolean().optional(),
   defaultReminders: z.array(AppointmentReminder).max(10).optional(),
+  blockSameDayReschedule: z.boolean().optional(),
 });
 export type SetAppointmentNoticeSettingsRequest = z.input<
   typeof SetAppointmentNoticeSettingsRequest
@@ -748,5 +838,7 @@ export const SchedulingErrorCode = z.enum([
   'VIDEO_LINK_MISSING',
   /** 400: SMS reminders while the firm has no SMS sender or the contact no phone. */
   'SMS_UNAVAILABLE',
+  /** 400 (A-X07): SMS reminders for a client whose texts are stopped; the message says why. */
+  'SMS_STOPPED',
 ]);
 export type SchedulingErrorCode = z.infer<typeof SchedulingErrorCode>;

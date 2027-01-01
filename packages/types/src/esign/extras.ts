@@ -308,6 +308,10 @@ export const EsignReportTotals = z.object({
   completionRate: z.number().min(0).max(1).nullable(),
   /** From sent to completed, over the completed ones; null when none completed. */
   averageCompletionHours: z.number().min(0).nullable(),
+  /** FS-N14: signers still waiting on these requests. */
+  pendingSigners: z.number().int().min(0),
+  /** FS-N14: emails that could not be delivered. */
+  deliveryFailures: z.number().int().min(0),
 });
 export type EsignReportTotals = z.infer<typeof EsignReportTotals>;
 

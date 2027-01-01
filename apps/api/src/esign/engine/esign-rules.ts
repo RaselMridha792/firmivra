@@ -78,6 +78,42 @@ export function readiness(input: ReadinessInput): EsignReadiness {
       problems.push(problem('SIGNATURE_UNASSIGNED', { fieldId: field.id }));
     }
   }
+  // FS-N07: flag fields that cannot be used before send: off the packet, past a page edge,
+  // or covering another field. Fractions are of the page as the viewer sees it.
+  if (input.documents.length > 0 && input.pages && input.pages.length > 0) {
+    for (const field of input.fields) {
+      const page = input.pages[field.pageIndex ?? 0];
+      const x = field.x ?? 0;
+      const y = field.y ?? 0;
+      const w = field.w ?? 0;
+      const h = field.h ?? 0;
+      if (!page || page.width <= 0 || page.height <= 0) {
+        problems.push(problem('FIELD_OFF_PAGE', { fieldId: field.id }));
+      } else if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1 || y + h > 1) {
+        problems.push(problem('FIELD_CLIPPED', { fieldId: field.id }));
+      }
+    }
+    for (let i = 0; i < input.fields.length; i++) {
+      for (let j = i + 1; j < input.fields.length; j++) {
+        const a = input.fields[i]!;
+        const b = input.fields[j]!;
+        if ((a.pageIndex ?? 0) !== (b.pageIndex ?? 0) || !input.pages[a.pageIndex ?? 0]) continue;
+        const ax = a.x ?? 0,
+          ay = a.y ?? 0,
+          aw = a.w ?? 0,
+          ah = a.h ?? 0;
+        const bx = b.x ?? 0,
+          by = b.y ?? 0,
+          bw = b.w ?? 0,
+          bh = b.h ?? 0;
+        const w = Math.min(ax + aw, bx + bw) - Math.max(ax, bx);
+        const h = Math.min(ay + ah, by + bh) - Math.max(ay, by);
+        // Tiny touches are harmless; a real overlap blocks one of the two controls.
+        if (w > 0.01 && h > 0.01) problems.push(problem('FIELD_OVERLAP', { fieldId: b.id }));
+      }
+    }
+  }
+
   if (input.fields.length > 0) {
     const withFields = new Set(input.fields.map((f) => f.recipientId));
     for (const s of signers) {

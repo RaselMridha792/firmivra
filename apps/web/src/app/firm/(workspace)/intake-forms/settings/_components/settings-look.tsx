@@ -243,9 +243,19 @@ export function ToggleRow({
   );
 }
 
-/** A setting that cannot change, shown as its value ("Always on"), not as a switch. */
-export function FixedRow({ label, value, width }: { label: string; value: string; width: string }) {
-  return (
+export function FixedRow({
+  label,
+  value,
+  width,
+  note,
+}: {
+  label: string;
+  value: string;
+  width: string;
+  /** Why it is fixed, under the row. */
+  note?: string;
+}) {
+  const row = (
     <Row
       label={label}
       width={width}
@@ -253,6 +263,13 @@ export function FixedRow({ label, value, width }: { label: string; value: string
         <span className="text-sm font-semibold whitespace-nowrap text-heading">{value}</span>
       }
     />
+  );
+  if (!note) return row;
+  return (
+    <div className="flex flex-col">
+      {row}
+      <p className="text-xs text-muted">{note}</p>
+    </div>
   );
 }
 

@@ -12,12 +12,14 @@ import {
   type SalesOk,
   type SalesPipeline,
   type SalesPipelineList,
+  type SalesPlan,
   type SalesPlanList,
   type SalesStageType,
   type SalesTag,
   type SaveSalesAttentionSettingsRequest,
   type SaveSalesPipelineRequest,
   type SaveSalesTagRequest,
+  type UpdateSalesPlanRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -69,6 +71,68 @@ const BASIC: readonly [string, SalesStageType, string[]][] = [
  * stages keep their key and type and are switched off, never removed; a stage holding records
  * keeps its type and is removed only after its records move.
  */
+const PLAN_INCLUDE = {
+  features: { orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }] },
+};
+type PlanRow = Prisma.PlatformPlanGetPayload<{ include: typeof PLAN_INCLUDE }>;
+
+/** Statuses still billed at the plan's price (a cancelled or expired firm pays nothing). */
+const PAYING = ['TRIAL', 'ACTIVE', 'PAST_DUE', 'SUSPENDED', 'NON_RENEWING'] as const;
+
+/** Firms per plan that pay its base price (no negotiated price). */
+async function firmsOnPrice(tx: TxClient, planId?: string): Promise<Map<string, number>> {
+  const rows = await tx.platformFirmSubscription.groupBy({
+    by: ['planId'],
+    where: {
+      status: { in: [...PAYING] },
+      priceCentsOverride: null,
+      ...(planId ? { planId } : {}),
+    },
+    _count: { _all: true },
+  });
+  return new Map(rows.map((r) => [r.planId, r._count._all]));
+}
+
+function planFields(p: PlanRow) {
+  return {
+    name: p.name,
+    priceCents: p.basePriceCents,
+    includedSeats: p.includedSeats,
+    maxSeats: p.maxSeats,
+    seatPriceCents: p.overagePriceCentsPerSeat,
+    includedLocations: p.includedLocations,
+    locationPriceCents: p.overagePriceCentsPerLocation,
+  };
+}
+
+function planView(p: PlanRow, firms: number): SalesPlan {
+  return {
+    id: p.id,
+    code: p.code,
+    ...planFields(p),
+    billingCycle: p.billingCycle,
+    displayOrder: p.displayOrder,
+    active: p.isActive,
+    features: p.features.map((f) => ({ key: f.featureKey, label: f.label })),
+    firmsOnPrice: firms,
+  };
+}
+
+/** A new feature line's key: `custom_<words>` (a-z, 0-9, _), unique on the plan. */
+function newFeatureKey(label: string, used: Set<string>): string {
+  const words = label
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60);
+  const base = `custom_${words || 'feature'}`;
+  let key = base;
+  for (let n = 2; used.has(key); n += 1) key = `${base}_${n}`;
+  used.add(key);
+  return key;
+}
+
 @Injectable()
 export class SalesSetupService {
   constructor(
@@ -124,25 +188,105 @@ export class SalesSetupService {
       await loadContext(tx, this.admin.adminUserId);
       const plans = await tx.platformPlan.findMany({
         orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
-        include: { features: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
+        include: PLAN_INCLUDE,
       });
-      return {
-        items: plans.map((p) => ({
-          id: p.id,
-          code: p.code,
-          name: p.name,
-          priceCents: p.basePriceCents,
-          billingCycle: p.billingCycle,
-          includedSeats: p.includedSeats,
-          maxSeats: p.maxSeats,
-          seatPriceCents: p.overagePriceCentsPerSeat,
-          includedLocations: p.includedLocations,
-          locationPriceCents: p.overagePriceCentsPerLocation,
-          displayOrder: p.displayOrder,
-          active: p.isActive,
-          features: p.features.map((f) => ({ key: f.featureKey, label: f.label })),
-        })),
+      const firms = await firmsOnPrice(tx);
+      return { items: plans.map((p) => planView(p, firms.get(p.id) ?? 0)) };
+    });
+  }
+
+  /**
+   * Edit Plan: name, price, limits and feature lines (the code, cycle and order stay). Features
+   * are display lines only (no access check reads them): every saved line comes back with its key
+   * (renamed or moved; the database lets no line be deleted), a new one gets a key. One audit entry
+   * carries what changed.
+   */
+  updatePlan(id: string, body: Out<typeof UpdateSalesPlanRequest>): Promise<SalesPlan> {
+    return this.run(async (tx) => {
+      const was = await tx.platformPlan.findUnique({ where: { id }, include: PLAN_INCLUDE });
+      if (!was) throw notFound('Plan');
+      const known = new Set(was.features.map((f) => f.featureKey));
+      const gone = body.features.find((f) => f.key !== null && !known.has(f.key));
+      if (gone) throw invalid('That feature is no longer on the plan. Refresh.');
+      const sentKeys = new Set(body.features.flatMap((f) => (f.key ? [f.key] : [])));
+      if ([...known].some((key) => !sentKeys.has(key)))
+        throw invalid('A saved feature can be renamed or moved, not removed.');
+
+      // A new line's key never reuses one the plan has or had in this save.
+      const used = new Set([...known, ...body.features.flatMap((f) => (f.key ? [f.key] : []))]);
+      const lines = body.features.map((f) => ({
+        key: f.key ?? newFeatureKey(f.label, used),
+        label: f.label,
+      }));
+      await tx.platformPlan.update({
+        where: { id },
+        data: {
+          name: body.name,
+          basePriceCents: body.priceCents,
+          includedSeats: body.includedSeats,
+          maxSeats: body.maxSeats,
+          overagePriceCentsPerSeat: body.seatPriceCents,
+          includedLocations: body.includedLocations,
+          overagePriceCentsPerLocation: body.locationPriceCents,
+        },
+      });
+      // A saved line is updated in place, a new one added. Order is the order sent: createdAt steps
+      // by a millisecond per line (every plan list sorts by it).
+      const rows = new Map(was.features.map((f) => [f.featureKey, f]));
+      const start = Date.now();
+      for (const [i, line] of lines.entries()) {
+        const createdAt = new Date(start + i);
+        const row = rows.get(line.key);
+        if (row)
+          await tx.platformPlanFeature.update({
+            where: { id: row.id },
+            data: { label: line.label, createdAt },
+          });
+        else
+          await tx.platformPlanFeature.create({
+            data: { planId: id, featureKey: line.key, label: line.label, createdAt },
+          });
+      }
+
+      const before = planFields(was);
+      const after = {
+        name: body.name,
+        priceCents: body.priceCents,
+        includedSeats: body.includedSeats,
+        maxSeats: body.maxSeats,
+        seatPriceCents: body.seatPriceCents,
+        includedLocations: body.includedLocations,
+        locationPriceCents: body.locationPriceCents,
       };
+      const changed = (Object.keys(after) as (keyof typeof after)[]).filter(
+        (k) => before[k] !== after[k],
+      );
+      const oldLabels = was.features.map((f) => f.label);
+      const newLabels = lines.map((l) => l.label);
+      const added = newLabels.filter((l) => !oldLabels.includes(l));
+      const removed = oldLabels.filter((l) => !newLabels.includes(l));
+      const reordered =
+        added.length === 0 && removed.length === 0 && oldLabels.join('\n') !== newLabels.join('\n');
+      await this.audit.logIn(
+        tx,
+        'sales.plan.updated',
+        { type: 'platform_plan', id },
+        {
+          code: was.code,
+          changed: Object.fromEntries(changed.map((k) => [k, { from: before[k], to: after[k] }])),
+          featuresAdded: added,
+          featuresRemoved: removed,
+          featuresReordered: reordered,
+        },
+        { businessId: null },
+      );
+
+      const plan = await tx.platformPlan.findUniqueOrThrow({
+        where: { id },
+        include: PLAN_INCLUDE,
+      });
+      const firms = await firmsOnPrice(tx, id);
+      return planView(plan, firms.get(id) ?? 0);
     });
   }
 

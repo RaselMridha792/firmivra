@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   IntegrationConnectionDetail,
@@ -8,11 +8,14 @@ import type {
   IntegrationMappings,
   IntegrationProvider,
   IntegrationRequestRow,
+  IntegrationSyncPreview,
   IntegrationSyncRun,
   IntegrationTestResult,
 } from '@firmivra/types';
 import { z } from 'zod';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { AuditService } from '../audit/audit.service.js';
+import { AutomationIntegrationEventsService } from '../automations/integration-events.service.js';
 import { type PoolSecrets, Sealer } from '../auth/sealed.js';
 import type { TenantContext } from '../common/request-context.js';
 import { ENV } from '../config/config.module.js';
@@ -21,9 +24,10 @@ import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.js';
 import {
   type ConnectionRow,
+  entityLabelOf,
   integrationErrors,
   reasonInfo,
-  requireManage,
+  requireManageAs,
   toRun,
   toSummary,
 } from './integrations.common.js';
@@ -39,12 +43,17 @@ import { IntegrationsReadService } from './integrations-read.service.js';
 import {
   AdapterError,
   type AdapterCheck,
+  type AdapterClientEvent,
   type AdapterConnection,
   type AdapterGrant,
+  type AdapterPreview,
+  type AdapterRetryRecord,
   type ProviderAdapter,
 } from './provider-adapter.js';
 import { ProviderRegistry } from './provider-registry.js';
 import { SECRET_STORE, type SecretStore, secretRefOf } from './secret-store.js';
+import { matchRetry, type RecordRow, recordsToRetry, saveRecords } from './sync-records.js';
+import { auditChanges } from '../audit/audit-changes.js';
 
 type Connect = z.output<typeof ConnectBody>;
 type Reconnect = z.output<typeof ReconnectBody>;
@@ -85,8 +94,34 @@ export type ConnectOutcome =
   | { mode: 'CONNECTED'; connection: IntegrationConnectionSummary };
 
 const ENTITY = 'integration_connection';
+/** A provider's refusals the firm fixes by reconnecting (the connection then needs attention). */
+const ATTENTION_CODES: readonly AdapterError['code'][] = [
+  'authorization_expired',
+  'authorization_revoked',
+  'permission_missing',
+];
+/** Automations Review 3 R03: the most client events one sync may record (the rest are dropped). */
+const MAX_CLIENT_EVENTS_PER_SYNC = 2_000;
 
-const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
+/** R11: a finished run is saved with a row per record, so a large sync needs longer than usual. */
+const SAVE_RUN_LIMITS = { timeout: 60_000 };
+
+/** A queued sync run; with `retry` (R11), it sends only these failed records of an earlier run. */
+export interface QueuedRun {
+  id: string;
+  entity: string;
+  retry?: AdapterRetryRecord[];
+}
+
+/**
+ * A run set with no progress for this long was lost with the API task that ran it (a restart or a
+ * deploy): nothing will finish it.
+ */
+const LOST_AFTER_MS = 60 * 60_000;
+const LOST_MESSAGE = 'The sync was interrupted before it finished';
+
+/** The next scheduled sync: AUTO with a frequency only (Payroll's auto-sync uses it too). */
+export const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
   mode === 'AUTO' && minutes ? new Date(from.getTime() + minutes * 60_000) : null;
 
 /** The permission keys of a provider, for the enabled objects: what the screen asks the provider for. */
@@ -114,10 +149,16 @@ export class IntegrationsService {
     private readonly reader: IntegrationsReadService,
     private readonly audit: AuditService,
     private readonly states: IntegrationStateTokens,
+    @Optional() private readonly grants?: PermissionGrantsService,
+    @Optional() private readonly automationEvents?: AutomationIntegrationEventsService,
   ) {}
 
-  private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
-    return this.database.withScope({ kind: 'business', businessId }, fn);
+  private inFirm<T>(
+    businessId: string,
+    fn: (tx: TxClient) => Promise<T>,
+    limits?: { timeout: number },
+  ): Promise<T> {
+    return this.database.withScope({ kind: 'business', businessId }, fn, limits);
   }
 
   private redirectUri() {
@@ -133,7 +174,7 @@ export class IntegrationsService {
     key: string,
     body: Connect,
   ): Promise<ConnectOutcome> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const provider = this.registry.get(key);
     if (!provider) throw notFound();
     const adapter = this.registry.adapter(key);
@@ -174,7 +215,7 @@ export class IntegrationsService {
     id: string,
     body: Reconnect,
   ): Promise<ConnectOutcome> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const c = await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.findFirst({ where: { businessId, id } }),
     );
@@ -380,13 +421,22 @@ export class IntegrationsService {
           connectedAt: new Date(),
           connectedByUserId: userId,
           disconnectedAt: null,
-          nextSyncAt: nextSyncOf(s.syncMode, s.syncEveryMinutes),
+          // Integrations Review 3 (R05): connecting never queues a sync. The schedule starts after
+          // the first sync, which staff run on purpose from its review (Run First Sync).
+          nextSyncAt: null,
         };
         const saved = connectionId
           ? await tx.integrationConnection.update({ where: { id }, data })
           : await tx.integrationConnection.create({
               data: { id, businessId, provider: provider.provider, environment, ...data },
             });
+        // Payroll Review 3 (F01/B03): the payroll clients that chose this provider before the firm
+        // connected it now use the connection.
+        if (provider.category === 'PAYROLL_HR')
+          await tx.payrollClient.updateMany({
+            where: { businessId, providerKey: provider.provider, connectionId: null },
+            data: { connectionId: id },
+          });
         await this.audit.logIn(
           tx,
           connectionId ? 'integration.reconnected' : 'integration.connected',
@@ -492,7 +542,11 @@ export class IntegrationsService {
     const entities =
       (input.entities as string[] | undefined) ??
       provider.entities.filter((e) => e.defaultEnabled).map((e) => e.key);
-    const syncMode = (input.syncMode as 'AUTO' | 'MANUAL' | undefined) ?? 'AUTO';
+    // Payroll Review 3 Flow-N7: a payroll provider starts on manual sync ("Auto-sync Completed
+    // Payrolls" off) until the firm switches it on; every other provider syncs on a schedule.
+    const syncMode =
+      (input.syncMode as 'AUTO' | 'MANUAL' | undefined) ??
+      (provider.category === 'PAYROLL_HR' ? 'MANUAL' : 'AUTO');
     const direction =
       (input.direction as IntegrationSyncRunDirection | undefined) ??
       (provider.directions.includes('TWO_WAY') ? 'TWO_WAY' : provider.directions[0]!);
@@ -517,7 +571,7 @@ export class IntegrationsService {
     id: string,
     body: Settings,
   ): Promise<IntegrationConnectionDetail> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     await this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       const provider = c ? this.registry.get(c.provider) : undefined;
@@ -551,19 +605,28 @@ export class IntegrationsService {
           syncMode: merged.syncMode,
           syncEveryMinutes: merged.syncEveryMinutes,
           settings: { ...previous, options: merged.options } as Prisma.InputJsonObject,
+          // R05: saving settings never queues a first sync; a schedule runs only once one has.
           nextSyncAt:
-            c.status === 'PAUSED' ? null : nextSyncOf(merged.syncMode, merged.syncEveryMinutes),
+            c.status === 'PAUSED' || !(await this.firstSyncRan(tx, c))
+              ? null
+              : nextSyncOf(merged.syncMode, merged.syncEveryMinutes),
         },
       });
       await this.audit.logIn(
         tx,
         'integration.settings_changed',
         { type: ENTITY, id },
-        { provider: c.provider, fields: Object.keys(body) },
+        // Audit Log Review 2, R03: each changed setting's old and new value.
+        {
+          provider: c.provider,
+          ...auditChanges({ ...c, options: previous['options'] }, merged, {
+            fields: Object.keys(body),
+          }),
+        },
         { businessId, actorUserId: userId },
       );
     });
-    return this.reader.connection(businessId, tenant, id);
+    return this.reader.connection(businessId, tenant, id, userId);
   }
 
   // ---------- Sync, pause, resume ----------
@@ -575,77 +638,398 @@ export class IntegrationsService {
     id: string,
     body: Sync,
   ): Promise<IntegrationSyncRun> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const { run, provider, entities } = await this.inFirm(businessId, async (tx) => {
-      // The connection row is the lock: two Sync Now clicks queue one run set.
-      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       const provider = c ? this.registry.get(c.provider) : undefined;
       if (!c || !provider) throw notFound();
-      if (c.status === 'DISCONNECTED' || c.status === 'NEEDS_ATTENTION')
-        throw integrationErrors.notConnected();
-      if (!this.registry.adapter(c.provider)?.sync)
-        throw integrationErrors.notSupported(`${provider.name} has nothing to sync`);
-      const busy = await tx.integrationSyncRun.count({
-        where: { businessId, connectionId: id, status: { in: ['QUEUED', 'RUNNING'] } },
+      const created = await this.queueRuns(tx, businessId, id, {
+        entities: body.entities,
+        requestedByUserId: userId,
+        manual: true,
       });
-      if (busy > 0) throw integrationErrors.syncInProgress();
-      const entities = body.entities ?? c.entities;
-      const unknown = entities.filter((e) => !c.entities.includes(e));
-      if (unknown.length > 0)
-        throw integrationErrors.invalidConfiguration(
-          `“${unknown[0]}” is not switched on for this connection`,
-        );
-      if (entities.length === 0)
-        throw integrationErrors.invalidConfiguration('Switch on at least one data type to sync');
-      const created: { id: string; entity: string }[] = [];
-      for (const entity of entities) {
-        const r = await tx.integrationSyncRun.create({
-          data: { businessId, connectionId: id, entity, manual: true, requestedByUserId: userId },
-          select: { id: true, entity: true },
-        });
-        created.push(r);
-      }
-      await this.audit.logIn(
-        tx,
-        'integration.sync_requested',
-        { type: ENTITY, id },
-        { provider: c.provider, entities },
-        { businessId, actorUserId: userId },
-      );
       const first = await tx.integrationSyncRun.findFirstOrThrow({ where: { id: created[0]!.id } });
       return { run: first, provider, entities: created };
     });
-    // Runs in the background: the browser need not stay open.
-    void this.execute(businessId, id, entities).catch((error: unknown) => {
-      this.logger.error(`Sync of ${id} failed to run: ${(error as Error).name}`);
-    });
+    this.executeInBackground(businessId, id, entities);
     const names = await this.inFirm(businessId, (tx) => memberNames(tx, businessId, [userId]));
     return toRun(run, provider, names);
   }
 
-  /** Runs the queued entities one after another through the adapter; counts and errors go on the runs. */
-  async execute(
+  /**
+   * Integrations Review 3 (R11): sends the failed records of a finished run again, in a new run.
+   * Only those: a record that went through, in that run, in an earlier retry or in a later sync, is
+   * never sent again. The connection row is the lock and a connection syncs one run set at a time,
+   * so two clicks start one retry. A run from before the last reconnect is not retried: the
+   * connection may be to another company now, and its ids would name that company's records.
+   */
+  async retryFailed(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    runId: string,
+  ): Promise<IntegrationSyncRun> {
+    await requireManageAs(this.grants, tenant, userId);
+    const { run, provider, retry, names } = await this.inFirm(businessId, async (tx) => {
+      const source = await tx.integrationSyncRun.findFirst({
+        where: { businessId, connectionId: id, id: runId },
+      });
+      if (!source) throw notFound();
+      const c = await this.lockIdle(
+        tx,
+        businessId,
+        id,
+        'retry',
+        'cannot retry failed records on their own yet',
+      );
+      if (c.connectedAt > source.createdAt)
+        throw integrationErrors.nothingToRetry(
+          'This integration was reconnected after that run. Run Sync Now instead.',
+        );
+      if (c.entities.length > 0 && !c.entities.includes(source.entity))
+        throw integrationErrors.invalidConfiguration(
+          `“${source.entity}” is not switched on for this connection`,
+        );
+      const retry = await recordsToRetry(tx, source);
+      if (retry.length === 0)
+        throw integrationErrors.nothingToRetry('No failed record of this run is left to retry');
+      const run = await tx.integrationSyncRun.create({
+        data: {
+          businessId,
+          connectionId: id,
+          entity: source.entity,
+          manual: true,
+          requestedByUserId: userId,
+        },
+      });
+      await this.audit.logIn(
+        tx,
+        'integration.sync_retried',
+        { type: ENTITY, id },
+        {
+          provider: c.provider,
+          entity: source.entity,
+          runId,
+          retryRunId: run.id,
+          records: retry.length,
+        },
+        { businessId, actorUserId: userId },
+      );
+      // Read here, not after the commit: once the retry has started, the answer must say so.
+      const names = await memberNames(tx, businessId, [userId]);
+      return { run, provider: this.registry.get(c.provider), retry, names };
+    });
+    this.executeInBackground(businessId, id, [{ id: run.id, entity: run.entity, retry }]);
+    return toRun(run, provider, names);
+  }
+
+  /**
+   * Integrations Review 3 (R10, P07, I-UA06): the first sync's preview. The provider's adapter
+   * counts, for each object switched on, what a sync would add, update and skip and the possible
+   * duplicates. Nothing is written (no run, no status, no schedule, no check time), no job starts
+   * and nobody is notified; only the audit trail records who looked. Manage only. A provider whose
+   * connector cannot preview answers NOT_SUPPORTED; one asking to reconnect, NOT_CONNECTED; one
+   * that cannot be reached, PROVIDER_UNAVAILABLE.
+   */
+  async preview(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<IntegrationSyncPreview> {
+    await requireManageAs(this.grants, tenant, userId);
+    const c = await this.inFirm(businessId, (tx) =>
+      tx.integrationConnection.findFirst({ where: { businessId, id } }),
+    );
+    const provider = c ? this.registry.get(c.provider) : undefined;
+    if (!c || !provider) throw notFound();
+    if (c.status === 'DISCONNECTED' || c.status === 'NEEDS_ATTENTION')
+      throw integrationErrors.notConnected();
+    const adapter = this.registry.adapter(c.provider);
+    if (!adapter?.preview)
+      throw integrationErrors.notSupported(`${provider.name} cannot preview a sync yet`);
+    if (c.entities.length === 0)
+      throw integrationErrors.invalidConfiguration('Switch on at least one data type to sync');
+    const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
+    const connection = this.adapterConnection(c);
+    const items: IntegrationSyncPreview['items'] = [];
+    for (const entity of c.entities) {
+      let counts: AdapterPreview;
+      try {
+        counts = await adapter.preview({ secret, connection, entity });
+      } catch (error) {
+        if (error instanceof AdapterError && ATTENTION_CODES.includes(error.code))
+          throw integrationErrors.notConnected();
+        if (error instanceof AdapterError && error.code === 'company_not_matched') {
+          const { message, nextStep } = reasonInfo(error.code)!;
+          throw integrationErrors.invalidConfiguration(`${message}. ${nextStep}`);
+        }
+        this.logger.warn(`Provider ${c.provider}: preview failed`);
+        throw integrationErrors.providerUnavailable();
+      }
+      items.push({
+        entity,
+        entityLabel: entityLabelOf(provider, entity),
+        adds: counts.adds,
+        updates: counts.updates,
+        skips: counts.skips,
+        duplicates: counts.duplicates,
+      });
+    }
+    const sum = (key: keyof AdapterPreview) => items.reduce((n, item) => n + item[key], 0);
+    await this.audit.log(
+      'integration.sync_previewed',
+      { type: ENTITY, id },
+      { provider: c.provider, entities: c.entities },
+      { businessId, actorUserId: userId },
+    );
+    return {
+      environment: c.environment,
+      direction: c.direction,
+      items,
+      totals: {
+        adds: sum('adds'),
+        updates: sum('updates'),
+        skips: sum('skips'),
+        duplicates: sum('duplicates'),
+      },
+      previewedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Closes, as failed, the runs a restart or a deploy left QUEUED or RUNNING, so their connection
+   * can sync again. Its next sync time stays as it was. In the caller's transaction, for one
+   * connection or all of the firm's.
+   */
+  async closeLostRuns(tx: TxClient, businessId: string, connectionId?: string): Promise<void> {
+    const open = await tx.integrationSyncRun.findMany({
+      where: {
+        businessId,
+        ...(connectionId ? { connectionId } : {}),
+        status: { in: ['QUEUED', 'RUNNING'] },
+      },
+      select: { id: true, connectionId: true, startedAt: true, createdAt: true },
+    });
+    const now = new Date();
+    for (const id of new Set(open.map((r) => r.connectionId))) {
+      const runs = open.filter((r) => r.connectionId === id);
+      const last = Math.max(...runs.map((r) => (r.startedAt ?? r.createdAt).getTime()));
+      if (now.getTime() - last < LOST_AFTER_MS) continue;
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const { count } = await tx.integrationSyncRun.updateMany({
+        where: {
+          businessId,
+          id: { in: runs.map((r) => r.id) },
+          status: { in: ['QUEUED', 'RUNNING'] },
+        },
+        data: {
+          status: 'FAILED',
+          errorCode: 'sync_failed',
+          errorMessage: LOST_MESSAGE,
+          finishedAt: now,
+        },
+      });
+      await tx.integrationConnection.updateMany({
+        where: { businessId, id, status: 'SYNCING' },
+        data: { status: 'CONNECTED' },
+      });
+      this.logger.warn(`Connection ${id}: ${count} sync run(s) never finished; closed as failed`);
+    }
+  }
+
+  /**
+   * R05: whether the first sync has run, which starts the schedule. One that left some records out
+   * counts, though `lastSyncAt` names only a sync with none failed (I-UA04).
+   */
+  async firstSyncRan(
+    tx: TxClient,
+    c: { id: string; businessId: string; lastSyncAt: Date | null; connectedAt: Date },
+  ): Promise<boolean> {
+    if (c.lastSyncAt) return true;
+    const partial = await tx.integrationSyncRun.count({
+      where: {
+        businessId: c.businessId,
+        connectionId: c.id,
+        status: 'PARTIAL',
+        createdAt: { gte: c.connectedAt },
+      },
+    });
+    return partial > 0;
+  }
+
+  /**
+   * Locks a connection for a new run set and checks it can start one: connected, its provider's
+   * adapter can do it, and nothing QUEUED or RUNNING.
+   */
+  private async lockIdle(
+    tx: TxClient,
     businessId: string,
     id: string,
-    runs: { id: string; entity: string }[],
-  ): Promise<void> {
+    can: 'sync' | 'retry',
+    cannot: string,
+  ) {
+    await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+    const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
+    if (!c) throw notFound();
+    const name = this.registry.get(c.provider)?.name ?? c.provider;
+    if (c.status === 'DISCONNECTED' || c.status === 'NEEDS_ATTENTION')
+      throw integrationErrors.notConnected();
+    if (!this.registry.adapter(c.provider)?.[can])
+      throw integrationErrors.notSupported(`${name} ${cannot}`);
+    await this.closeLostRuns(tx, businessId, id);
+    const busy = await tx.integrationSyncRun.count({
+      where: { businessId, connectionId: id, status: { in: ['QUEUED', 'RUNNING'] } },
+    });
+    if (busy > 0) throw integrationErrors.syncInProgress();
+    return c;
+  }
+
+  /**
+   * Queues one sync run per object of a connection, in the caller's transaction, for Sync Now,
+   * Payroll's Sync Completed Payroll and the automatic sync job (Payroll Review 3 Flow-N7). The
+   * connection row is the lock: two requests at once queue one run set; a connection with a run
+   * QUEUED or RUNNING refuses (SYNC_IN_PROGRESS), and one whose provider has no adapter that syncs
+   * refuses (NOT_SUPPORTED), so nothing ever reads as synced that was not. `anyEntity` lets a
+   * caller that names its own object (Payroll's "payroll") sync it on a connection whose object
+   * list was never set. The caller runs `execute` (or `executeInBackground`) after committing.
+   */
+  async queueRuns(
+    tx: TxClient,
+    businessId: string,
+    id: string,
+    input: {
+      entities?: string[];
+      requestedByUserId: string | null;
+      manual: boolean;
+      anyEntity?: boolean;
+    },
+  ): Promise<{ id: string; entity: string }[]> {
+    const c = await this.lockIdle(tx, businessId, id, 'sync', 'has nothing to sync');
+    const entities = input.entities ?? c.entities;
+    const unknown =
+      input.anyEntity && c.entities.length === 0
+        ? []
+        : entities.filter((e) => !c.entities.includes(e));
+    if (unknown.length > 0)
+      throw integrationErrors.invalidConfiguration(
+        `“${unknown[0]}” is not switched on for this connection`,
+      );
+    if (entities.length === 0)
+      throw integrationErrors.invalidConfiguration('Switch on at least one data type to sync');
+    const created: { id: string; entity: string }[] = [];
+    for (const entity of entities) {
+      const r = await tx.integrationSyncRun.create({
+        data: {
+          businessId,
+          connectionId: id,
+          entity,
+          manual: input.manual,
+          requestedByUserId: input.requestedByUserId,
+        },
+        select: { id: true, entity: true },
+      });
+      created.push(r);
+    }
+    await this.audit.logIn(
+      tx,
+      input.manual ? 'integration.sync_requested' : 'integration.sync_scheduled',
+      { type: ENTITY, id },
+      { provider: c.provider, entities },
+      { businessId, ...(input.requestedByUserId ? { actorUserId: input.requestedByUserId } : {}) },
+    );
+    return created;
+  }
+
+  /** `execute` without waiting for it: the browser need not stay open. Never rejects. */
+  executeInBackground(businessId: string, id: string, runs: QueuedRun[]) {
+    void this.execute(businessId, id, runs).catch((error: unknown) => {
+      this.logger.error(`Sync of ${id} failed to run: ${(error as Error).name}`);
+    });
+  }
+
+  /**
+   * One run through the adapter: its counts and, when the adapter names its records (R11; a retry
+   * always does), a row for each.
+   */
+  private async runThrough(
+    adapter: ProviderAdapter,
+    input: { secret: string | null; connection: AdapterConnection; entity: string },
+    retry: AdapterRetryRecord[] | undefined,
+  ): Promise<{
+    records: number;
+    failed: number;
+    rows: RecordRow[];
+    events: AdapterClientEvent[];
+  }> {
+    const counted = (rows: RecordRow[], events: AdapterClientEvent[] = []) => ({
+      records: rows.length,
+      failed: rows.filter((r) => r.errorCode).length,
+      rows,
+      events,
+    });
+    if (retry) {
+      const out = await adapter.retry!({ ...input, records: retry });
+      return counted(matchRetry(retry, out.results), out.events);
+    }
+    const out = await adapter.sync!(input);
+    return out.results
+      ? counted(out.results, out.events)
+      : { records: out.records, failed: out.failed, rows: [], events: out.events ?? [] };
+  }
+
+  /** Whether the connection is still the one a sync began with: not disconnected or renewed since. */
+  private async sameConnection(businessId: string, c: { id: string; connectedAt: Date }) {
+    const now = await this.inFirm(businessId, (tx) =>
+      tx.integrationConnection.findFirst({
+        where: { businessId, id: c.id },
+        select: { status: true, connectedAt: true },
+      }),
+    );
+    return now?.status !== 'DISCONNECTED' && now?.connectedAt.getTime() === c.connectedAt.getTime();
+  }
+
+  private async closeDisconnected(businessId: string, runs: QueuedRun[]): Promise<void> {
+    await this.inFirm(businessId, (tx) =>
+      tx.integrationSyncRun.updateMany({
+        where: { businessId, id: { in: runs.map((r) => r.id) } },
+        data: {
+          status: 'FAILED',
+          errorCode: 'disconnected',
+          errorMessage: 'The integration was disconnected before this ran',
+          finishedAt: new Date(),
+        },
+      }),
+    );
+  }
+
+  /** Runs the queued entities one after another through the adapter; counts and errors go on the runs. */
+  async execute(businessId: string, id: string, runs: QueuedRun[]): Promise<void> {
     const c = await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.findFirst({ where: { businessId, id } }),
     );
     if (!c) return;
+    // Disconnected between the click and now: nothing is sent, and the runs say so.
+    if (c.status === 'DISCONNECTED') return this.closeDisconnected(businessId, runs);
     const adapter = this.registry.adapter(c.provider);
-    const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
     const connection = this.adapterConnection(c);
     await this.inFirm(businessId, (tx) =>
-      tx.integrationConnection.update({
-        where: { id },
+      tx.integrationConnection.updateMany({
+        where: { id, businessId, status: { not: 'DISCONNECTED' } },
         data: { status: c.status === 'PAUSED' ? 'PAUSED' : 'SYNCING' },
       }),
     );
     let failedWith: AdapterError | null = null;
     let anyFailed = false;
-    for (const r of runs) {
+    const clientEvents: AdapterClientEvent[] = [];
+    for (const [i, r] of runs.entries()) {
+      // Disconnected (and perhaps connected again, to another company) since the last object:
+      // nothing more is sent with the access this sync began with.
+      if (i > 0 && !(await this.sameConnection(businessId, c))) {
+        await this.closeDisconnected(businessId, runs.slice(i));
+        break;
+      }
       await this.inFirm(businessId, (tx) =>
         tx.integrationSyncRun.update({
           where: { id: r.id },
@@ -653,19 +1037,38 @@ export class IntegrationsService {
         }),
       );
       try {
-        const out = await adapter!.sync!({ secret, connection, entity: r.entity });
-        await this.inFirm(businessId, (tx) =>
-          tx.integrationSyncRun.update({
-            where: { id: r.id },
-            data: {
-              status: out.failed > 0 ? 'PARTIAL' : 'SUCCEEDED',
-              recordCount: out.records,
-              failedCount: out.failed,
-              finishedAt: new Date(),
-            },
-          }),
+        // Read here, so a secret store that does not answer fails the run instead of leaving it open.
+        const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
+        const out = await this.runThrough(
+          adapter!,
+          { secret, connection, entity: r.entity },
+          r.retry,
         );
+        const leftOut = await this.inFirm(
+          businessId,
+          async (tx) => {
+            const unnamed = await saveRecords(
+              tx,
+              { id: r.id, businessId, connectionId: id, entity: r.entity },
+              out.rows,
+            );
+            await tx.integrationSyncRun.update({
+              where: { id: r.id },
+              data: {
+                status: out.failed > 0 ? 'PARTIAL' : 'SUCCEEDED',
+                recordCount: out.records,
+                failedCount: out.failed,
+                finishedAt: new Date(),
+              },
+            });
+            return unnamed;
+          },
+          SAVE_RUN_LIMITS,
+        );
+        if (leftOut > 0)
+          this.logger.warn(`Sync run ${r.id}: ${leftOut} record result(s) without a usable id`);
         if (out.failed > 0) anyFailed = true;
+        clientEvents.push(...out.events);
       } catch (error) {
         const code = error instanceof AdapterError ? error.code : 'sync_failed';
         if (error instanceof AdapterError) failedWith = error;
@@ -684,30 +1087,80 @@ export class IntegrationsService {
       }
     }
     await this.inFirm(businessId, async (tx) => {
+      // Payroll Review 3 Flow-N7: pause and the schedule may have changed while the sync ran, so the
+      // next sync follows the connection as it is now, not as it was at the start.
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const saved = (await tx.integrationConnection.findFirst({ where: { businessId, id } })) ?? c;
+      // Disconnected while the sync ran: it stays disconnected, with nothing scheduled.
+      if (saved.status === 'DISCONNECTED') return;
+      // Connected again since: this result is the earlier connection's, not the new one's.
+      if (saved.connectedAt.getTime() !== c.connectedAt.getTime()) return;
       const now = new Date();
-      const attention =
-        failedWith &&
-        ['authorization_expired', 'authorization_revoked', 'permission_missing'].includes(
-          failedWith.code,
-        );
+      const attention = failedWith && ATTENTION_CODES.includes(failedWith.code);
       await tx.integrationConnection.update({
         where: { id },
         data: attention
           ? {
               status: 'NEEDS_ATTENTION',
               statusReason: failedWith!.code,
-              lastSyncAt: now,
+              // I-UA04: a sync that failed is an attempt, not the last sync (its run keeps the time).
               nextSyncAt: null,
             }
           : {
-              status: c.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
+              status: saved.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
               statusReason: null,
-              lastSyncAt: anyFailed ? c.lastSyncAt : now,
-              nextSyncAt:
-                c.status === 'PAUSED' ? null : nextSyncOf(c.syncMode, c.syncEveryMinutes, now),
+              // R11: a retry is a few records, not a sync of the object: the last sync and the
+              // schedule stay as they are.
+              ...(runs.some((r) => r.retry)
+                ? {}
+                : {
+                    lastSyncAt: anyFailed ? c.lastSyncAt : now,
+                    nextSyncAt:
+                      saved.status === 'PAUSED'
+                        ? null
+                        : nextSyncOf(saved.syncMode, saved.syncEveryMinutes, now),
+                  }),
             },
       });
     });
+    await this.recordClientEvents(businessId, id, c.provider, clientEvents);
+  }
+
+  /**
+   * Automations Review 3 R03: the client events a sync found become "Provider event received"
+   * occurrences. Only a type the adapter lists is kept, for a live client of this firm, once per
+   * provider id (a repeat is not a second event). One event that can't be kept never stops the
+   * others or the sync; it is logged by connection id only.
+   */
+  private async recordClientEvents(
+    businessId: string,
+    connectionId: string,
+    provider: string,
+    events: AdapterClientEvent[],
+  ): Promise<void> {
+    if (!this.automationEvents) return;
+    let dropped = 0;
+    for (const e of events.slice(0, MAX_CLIENT_EVENTS_PER_SYNC)) {
+      if (!this.registry.reportsEvent(provider, e.type)) {
+        dropped += 1;
+        continue;
+      }
+      try {
+        await this.automationEvents.record({
+          businessId,
+          connectionId,
+          clientId: e.clientId,
+          eventType: e.type,
+          providerEventId: e.providerEventId,
+          occurredAt: e.occurredAt,
+        });
+      } catch {
+        dropped += 1;
+      }
+    }
+    dropped += Math.max(0, events.length - MAX_CLIENT_EVENTS_PER_SYNC);
+    if (dropped > 0)
+      this.logger.warn(`Connection ${connectionId}: ${dropped} client event(s) not recorded`);
   }
 
   private adapterConnection(c: {
@@ -743,7 +1196,7 @@ export class IntegrationsService {
     id: string,
     pause: boolean,
   ): Promise<IntegrationConnectionSummary> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const row = await this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       if (!c) throw notFound();
@@ -755,7 +1208,13 @@ export class IntegrationsService {
         where: { id },
         data: pause
           ? { status: 'PAUSED', nextSyncAt: null }
-          : { status: 'CONNECTED', nextSyncAt: nextSyncOf(c.syncMode, c.syncEveryMinutes) },
+          : {
+              status: 'CONNECTED',
+              // R05: resuming one that never synced queues nothing; Run First Sync starts it.
+              nextSyncAt: (await this.firstSyncRan(tx, c))
+                ? nextSyncOf(c.syncMode, c.syncEveryMinutes)
+                : null,
+            },
       });
       await this.audit.logIn(
         tx,
@@ -777,7 +1236,7 @@ export class IntegrationsService {
     userId: string,
     id: string,
   ): Promise<IntegrationTestResult> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     return this.runTest(businessId, userId, id);
   }
 
@@ -819,6 +1278,10 @@ export class IntegrationsService {
           ? 'provider_outage'
           : null;
     const runId = await this.inFirm(businessId, async (tx) => {
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const saved = await tx.integrationConnection.findFirstOrThrow({ where: { businessId, id } });
+      // Disconnected while the provider was asked: there is no connection left to report on.
+      if (saved.status === 'DISCONNECTED') throw integrationErrors.notConnected();
       const now = new Date();
       const run = await tx.integrationSyncRun.create({
         data: {
@@ -839,11 +1302,20 @@ export class IntegrationsService {
         where: { id },
         data: {
           lastCheckAt: now,
-          ...(!ok && reason && c.status !== 'PAUSED'
+          ...(!ok && reason && saved.status !== 'PAUSED'
             ? { status: 'NEEDS_ATTENTION', statusReason: reason }
             : {}),
-          ...(ok && c.status === 'NEEDS_ATTENTION'
-            ? { status: 'CONNECTED', statusReason: null }
+          ...(ok && saved.status === 'NEEDS_ATTENTION'
+            ? {
+                status: 'CONNECTED',
+                statusReason: null,
+                // The failed sync cleared the schedule; it goes on, as after a pause.
+                nextSyncAt:
+                  saved.nextSyncAt ??
+                  ((await this.firstSyncRan(tx, saved))
+                    ? nextSyncOf(saved.syncMode, saved.syncEveryMinutes)
+                    : null),
+              }
             : {}),
         },
       });
@@ -883,7 +1355,7 @@ export class IntegrationsService {
     userId: string,
     id: string,
   ): Promise<IntegrationConnectionSummary> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const c = await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.findFirst({ where: { businessId, id } }),
     );
@@ -930,7 +1402,7 @@ export class IntegrationsService {
     id: string,
     body: Mappings,
   ): Promise<IntegrationMappings> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     return this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       const provider = c ? this.registry.get(c.provider) : undefined;
@@ -991,7 +1463,7 @@ export class IntegrationsService {
     userId: string,
     body: NewRequest,
   ): Promise<IntegrationRequestRow> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const row = await this.inFirm(businessId, async (tx) => {
       const created = await tx.integrationRequest.create({
         data: {

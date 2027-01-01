@@ -34,6 +34,7 @@ import {
   withHolds,
 } from './waitlist-openings.js';
 import type { SaveWaitlistSettingsBody, WaitlistListQuery } from './waitlist.input.js';
+import { clientOrLeadName } from './appointment-party.js';
 
 type ListQ = z.output<typeof WaitlistListQuery>;
 type SettingsBody = z.output<typeof SaveWaitlistSettingsBody>;
@@ -113,7 +114,7 @@ function toEntry(row: EntryRow): WaitlistEntry {
   return {
     id: row.id,
     appointmentId: row.appointmentId,
-    client: { id: row.clientId, name: a.client.displayName },
+    client: { id: row.clientId, name: clientOrLeadName(a) },
     staffName: a.staff.user.name,
     typeName: a.type?.name ?? null,
     startsAt: a.startsAt.toISOString(),
@@ -240,7 +241,9 @@ export class AppointmentWaitlistService {
   /** STAFF_APPROVAL: staff move the appointment to the requested time, checked again. */
   async approve(businessId: string, actor: FirmActor, id: string): Promise<WaitlistEntry> {
     const row = await this.move(businessId, id, { kind: 'STAFF', actor });
-    await this.notices.send('appointment.changed', businessId, row.appointmentId);
+    await this.notices.send('appointment.changed', businessId, row.appointmentId, {
+      noticeKind: 'RESCHEDULE',
+    });
     return toEntry(row);
   }
 
@@ -454,6 +457,7 @@ export class AppointmentWaitlistService {
       const row = await this.move(businessId, id, { kind: 'CLIENT', clientAccountId });
       await this.notices.send('appointment.changed', businessId, appointmentId, {
         clientAccountId,
+        noticeKind: 'RESCHEDULE',
       });
       return toMine(row);
     }
@@ -743,7 +747,6 @@ export class AppointmentWaitlistService {
           },
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        take: OFFERS_PER_RUN,
         select: entrySelect,
       });
       if (waiting.length === 0) return;
@@ -751,6 +754,7 @@ export class AppointmentWaitlistService {
       const holds = await this.holds(tx, businessId);
       for (const e of waiting) {
         if (Date.now() > deadline) break;
+        if (offers.length >= OFFERS_PER_RUN) break;
         const a = e.appointment;
         let staff;
         try {
@@ -830,6 +834,7 @@ export class AppointmentWaitlistService {
         event: 'appointment.waitlist-offer',
         recordId: appointmentId,
         eventKey: `appointment.waitlist-offer:${entryId}:${start}`,
+        at: now,
       });
       if (result.failed) this.logger.warn(`waitlist offer ${entryId}: notice not written`);
       run.offered += 1;

@@ -84,7 +84,7 @@ test('Actions menu: sync now and the sync details', async ({ page }) => {
 test('Header: Sync All Clients, Add Client and Connect Accounting Software', async ({ page }) => {
   await page.goto(base);
   await page.getByRole('button', { name: 'Sync All Clients' }).click();
-  await expect(page.getByText(/Sync requested for every connected client/)).toBeVisible();
+  await expect(page.getByText(/^Sync requested for \d+ connected clients?\.$/)).toBeVisible();
   await page.getByRole('button', { name: 'Connect Accounting Software' }).click();
   await expect(page.getByRole('dialog')).toContainText('Choose the client');
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();

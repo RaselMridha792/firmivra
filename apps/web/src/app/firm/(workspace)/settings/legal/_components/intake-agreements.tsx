@@ -34,7 +34,11 @@ export function IntakeAgreements() {
       {(data) => {
         const open = data.items.find((agreement) => agreement.id === openId);
         return open ? (
-          <AgreementDetail summary={open} onBack={() => setOpenId(null)} />
+          <AgreementDetail
+            summary={open}
+            services={data.services.map((s) => s.name)}
+            onBack={() => setOpenId(null)}
+          />
         ) : (
           <AgreementList data={data} onOpen={setOpenId} />
         );
@@ -91,6 +95,12 @@ function AgreementList({
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
+                  {/* Appointments Review 4 (R10): the service's intakes are sent without signing. */}
+                  {agreement.service?.agreementOff ? (
+                    <span data-testid="agreement-signing-off">
+                      <Badge tone="warning">Signing off for this service</Badge>
+                    </span>
+                  ) : null}
                   {agreement.archivedAt ? <Badge>Archived</Badge> : null}
                   <Button
                     variant="secondary"
@@ -140,9 +150,11 @@ function AgreementList({
 
 function AgreementDetail({
   summary,
+  services,
   onBack,
 }: {
   summary: FirmAgreementSummary;
+  services: string[];
   onBack: () => void;
 }) {
   const detail = useApiQuery(agreementKey(summary.id), () => api.agreements.get(summary.id));
@@ -175,6 +187,8 @@ function AgreementDetail({
                 key={agreement.current?.version ?? 0}
                 agreementId={agreement.id}
                 firmWide={agreement.scope === 'ALL_INTAKES'}
+                service={agreement.service?.name ?? null}
+                services={services}
                 currentVersion={agreement.current?.version ?? null}
               />
             )}
@@ -215,10 +229,14 @@ function AgreementDetail({
 function NextVersion({
   agreementId,
   firmWide,
+  service,
+  services,
   currentVersion,
 }: {
   agreementId: string;
   firmWide: boolean;
+  service: string | null;
+  services: string[];
   currentVersion: number | null;
 }) {
   const current = useApiQuery(
@@ -229,7 +247,13 @@ function NextVersion({
   return (
     <PageState query={current} isEmpty={() => false}>
       {(version) => (
-        <AgreementVersionForm agreementId={agreementId} firmWide={firmWide} current={version} />
+        <AgreementVersionForm
+          agreementId={agreementId}
+          firmWide={firmWide}
+          service={service}
+          services={services}
+          current={version}
+        />
       )}
     </PageState>
   );

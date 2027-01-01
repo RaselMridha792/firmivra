@@ -3,6 +3,7 @@ import { MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import {
   DeliveryChannel,
+  DeliveryStatus,
   HolidayRule,
   RecurrenceEnd,
   RecurrenceUnit,
@@ -199,7 +200,16 @@ export const AddTaskAttachmentRequest = z.strictObject({
 });
 export type AddTaskAttachmentRequest = z.input<typeof AddTaskAttachmentRequest>;
 
-export const UpdateTaskAttachmentRequest = z.strictObject({ clientVisible: z.boolean() });
+/**
+ * Tasks Review 3 R01: Show to Client on a file that is staff only in Firm Documents (a file
+ * dropped on a task is) is 409 ATTACHMENT_INTERNAL unless `shareDocument` is true: then the file
+ * is shared with the client first (Firm Documents' rules and audit: not in a firm folder, not in
+ * Trash), and shown on the task in the same save.
+ */
+export const UpdateTaskAttachmentRequest = z.strictObject({
+  clientVisible: z.boolean(),
+  shareDocument: z.boolean().optional(),
+});
 export type UpdateTaskAttachmentRequest = z.input<typeof UpdateTaskAttachmentRequest>;
 
 // ---------- Tasks ----------
@@ -232,6 +242,13 @@ export const TaskRow = z.object({
   deadline: TaskLink.nullable(),
   /** T-C10: the client's tax plan it implements (C15). */
   taxPlan: TaskLink.nullable().default(null),
+  /** Tax Returns Review Two F03 (R56): the exact tax return ("Tax return 2025 (1040)"). */
+  taxReturn: TaskLink.nullable().default(null),
+  /**
+   * Invoices Review 3 R11: the invoice the task is about (Create Task on an invoice), by its
+   * number ("INV-2026-0106"); the task opens it.
+   */
+  invoice: TaskLink.nullable().default(null),
   /**
    * T-C10 (Tasks A1): Related To typed by the firm when no record fits, shown as a custom note and
    * never as a record link. Never set together with `engagement`.
@@ -296,6 +313,53 @@ export const TaskDetail = TaskRow.extend({
 });
 export type TaskDetail = z.infer<typeof TaskDetail>;
 
+/** One copy of a sent reminder beyond the bell: the outbox row (notification_deliveries). */
+export const TaskNoticeDelivery = z.object({
+  channel: DeliveryChannel,
+  /** QUEUED, then SENT, FAILED (tried again, up to five times) or SKIPPED (final). */
+  status: DeliveryStatus,
+  attempts: z.number().int(),
+  sentAt: DateTime.nullable(),
+  /** The provider's message id (SES), for support and bounces. */
+  providerMessageId: z.string().nullable(),
+  /** A short error code from the provider, never message content. */
+  error: z.string().nullable(),
+});
+export type TaskNoticeDelivery = z.infer<typeof TaskNoticeDelivery>;
+
+/** One reminder that went out to one person: the bell item and its copies. */
+export const TaskNotice = z.object({
+  id: z.uuid(),
+  /** When it went out. */
+  at: DateTime,
+  /** The due moment it was for: a day, or a day and time ("2026-11-20T17:00"). */
+  dueFor: z.string(),
+  recipient: MemberRef.nullable(),
+  /** When the recipient opened it in the bell. */
+  readAt: DateTime.nullable(),
+  deliveries: z.array(TaskNoticeDelivery),
+});
+export type TaskNotice = z.infer<typeof TaskNotice>;
+
+/**
+ * Dashboard Review Two §9: GET /business/tasks/{id}/notices: the task's reminder history, for
+ * anyone who reaches the task. `recipients`: who a reminder reaches now (the assignee and the
+ * additional assignees, or with none the member who made it; never the client). `upcoming`: when
+ * each reminder goes out next, in the firm's time zone: a days reminder at its time, or 9:00 AM
+ * when it has none (an all-day task's too); one whose moment passed more than an hour ago does not
+ * go. `sent`: each reminder that went out, newest first (100 at most). A reminder with the bell
+ * switched off is emailed directly and leaves no per-person record: `emailOnly` lists the due
+ * dates it went out for.
+ */
+export const TaskNotices = z.object({
+  timeZone: z.string(),
+  recipients: z.array(MemberRef),
+  upcoming: z.array(z.object({ reminderId: z.uuid(), at: DateTime })),
+  sent: z.array(TaskNotice).max(100),
+  emailOnly: z.array(z.object({ reminderId: z.uuid(), firedFor: CalendarDate })),
+});
+export type TaskNotices = z.infer<typeof TaskNotices>;
+
 export const TaskSort = z.enum(['due', 'priority', 'status', 'client', 'title', 'updated']);
 
 /**
@@ -351,6 +415,15 @@ export const TaskSummary = z.object({
   mine: z.number().int(),
 });
 export type TaskSummary = z.infer<typeof TaskSummary>;
+
+/**
+ * GET /business/tasks/assignees: the firm's active members, by name, for the task form's
+ * Assigned To and Collaborators. Staff read it too (the team directory, GET /business/team, is
+ * Owner and Admin only), so Staff can save a task (Bookkeeping Review 3, N05 one-off). Whether a
+ * member may take a given client's task is still checked on save (409 NOT_A_MEMBER / assignee).
+ */
+export const TaskAssigneeList = z.object({ items: z.array(MemberRef) });
+export type TaskAssigneeList = z.infer<typeof TaskAssigneeList>;
 
 /** GET /business/tasks/calendar?from&to: the due tasks of a range of at most 62 days. */
 export const TaskCalendarQuery = z
@@ -444,6 +517,17 @@ export const CreateTaskDetailRequest = z.strictObject({
    */
   deadlineId: z.uuid().optional(),
   /**
+   * Tax Returns Review Two F03 (R56, Nov 20): the exact tax return the task is about, one of the
+   * client's returns that is not archived (404 otherwise), with or without the return's service.
+   * Create Task from a return sets it; the task shows it.
+   */
+  taxReturnId: z.uuid().optional(),
+  /**
+   * Invoices Review 3 R11: the invoice the task is about, one of the client's own invoices (404
+   * otherwise). Create Task on an invoice sets it; the saved task links to the invoice.
+   */
+  invoiceId: z.uuid().optional(),
+  /**
    * T-C10 (Tasks A1): Related To typed when no record fits, 1 to 200 characters, kept as a custom
    * note. Not with `engagementId`: 400 VALIDATION_FAILED naming `relatedText`.
    */
@@ -488,6 +572,10 @@ export const UpdateTaskDetailRequest = z
     engagementId: z.uuid().nullable().optional(),
     taxPlanId: z.uuid().nullable().optional(),
     deadlineId: z.uuid().nullable().optional(),
+    /** F03 (R56): the exact tax return (`null` clears it). */
+    taxReturnId: z.uuid().nullable().optional(),
+    /** Invoices Review 3 R11: the invoice it is about (`null` takes the link off). */
+    invoiceId: z.uuid().nullable().optional(),
     relatedText: clearable(text(200)),
     ...taskFields,
     checklist: z.array(ChecklistItemInput).max(50).optional(),
@@ -504,8 +592,17 @@ export type UpdateTaskDetailRequest = z.input<typeof UpdateTaskDetailRequest>;
  * attachments or history). The body is optional. `idempotencyKey` makes a retry return the copy
  * the first one made; a key that duplicated another task is 409 IDEMPOTENCY_KEY_REUSED.
  */
+/**
+ * Tasks Review 3 R06: the copy starts with no reminders and hidden from the client, whatever the
+ * source has; `keepReminders` and `keepClientVisible` copy the source's, by the member's explicit
+ * choice. The source is never changed.
+ */
 export const DuplicateTaskRequest = z
-  .strictObject({ idempotencyKey: IdempotencyKey.optional() })
+  .strictObject({
+    idempotencyKey: IdempotencyKey.optional(),
+    keepReminders: z.boolean().optional(),
+    keepClientVisible: z.boolean().optional(),
+  })
   .optional();
 export type DuplicateTaskRequest = z.input<typeof DuplicateTaskRequest>;
 
@@ -845,6 +942,10 @@ export type TaskSeriesRow = z.infer<typeof TaskSeriesRow>;
 export const TaskSeriesDetail = TaskSeriesRow.extend({
   details: z.string().nullable(),
   engagementId: z.uuid().nullable(),
+  /** Tasks Review 3 R03: the tax plan every task made starts with (Convert carries the task's). */
+  taxPlan: TaskLink.nullable(),
+  /** Tasks Review 3 R03: the custom Related To note every task made starts with. */
+  relatedText: z.string().nullable(),
   service: TaskLink.nullable(),
   assignmentRule: TaskAssignmentRule,
   extraAssignees: z.array(MemberRef),
@@ -908,6 +1009,11 @@ export type TaskOccurrence = z.infer<typeof TaskOccurrence>;
 
 export const TaskOccurrencesQuery = z.strictObject({
   state: TaskOccurrenceState.optional(),
+  /**
+   * Tasks Review 3 R04: true lists only the made occurrences whose task staff completed (the
+   * Completed filter, apart from Made); false the made ones whose task is not completed.
+   */
+  completed: QueryBool.optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(100).optional().default(20),
 });
@@ -967,6 +1073,15 @@ export const TaskWorkErrorCode = z.enum([
   'TASK_CLOSED',
   /** 409: the document is not one of the task's client's, or is internal and made visible. */
   'ATTACHMENT_NOT_ALLOWED',
+  /**
+   * 409 (Tasks Review 3 R01): Show to Client on a file that is staff only in Firm Documents,
+   * without `shareDocument`: ask, then send it again with `shareDocument: true`.
+   */
+  'ATTACHMENT_INTERNAL',
+  /** 409 (R01): the file is in Trash in Firm Documents, so it cannot be shared with the client. */
+  'ATTACHMENT_IN_TRASH',
+  /** 409 (R01): the file is in a firm-only folder, so it cannot be shared with the client. */
+  'ATTACHMENT_FIRM_ONLY',
   /**
    * 409: the idempotency key was already used in the firm by another member, on another route,
    * for another task, or for a draft since published. Nothing is saved or shown: make a new key.

@@ -7,7 +7,7 @@ import type {
   PayrollWorker,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
-import { day, errors } from './payroll.shared.js';
+import { connectionSelect, day, errors } from './payroll.shared.js';
 
 export type PayrollActor = ClientsActor;
 
@@ -50,7 +50,7 @@ export async function findPayrollClient(
     where: { AND: [{ businessId, id }, reachWhere(actor)] },
     include: {
       client: { select: { id: true, displayName: true, assignedUserId: true } },
-      connection: { select: { status: true } },
+      connection: { select: connectionSelect },
     },
   });
   if (!row) throw errors.notFound();
@@ -75,6 +75,8 @@ export const workerSelect = {
   jobTitle: true,
   startedOn: true,
   directDepositReady: true,
+  locationId: true,
+  location: { select: { id: true, name: true, state: true } },
   source: true,
   lastChangeAt: true,
   lastChangeNote: true,
@@ -92,6 +94,7 @@ export const toWorker = (w: WorkerRow): PayrollWorker => ({
   jobTitle: w.jobTitle,
   startedOn: day(w.startedOn),
   directDepositReady: w.directDepositReady,
+  location: w.location,
   source: w.source === 'provider' || w.source === 'import' ? w.source : 'manual',
   lastChangeAt: iso(w.lastChangeAt),
   lastChangeNote: w.lastChangeNote,
@@ -110,8 +113,14 @@ export const runRowSelect = {
   totalCostCents: true,
   grossCents: true,
   providerStatus: true,
+  providerConfirmation: true,
+  figuresConfirmed: true,
+  source: true,
 } satisfies Prisma.PayrollRunSelect;
 type RunRowData = Prisma.PayrollRunGetPayload<{ select: typeof runRowSelect }>;
+
+export const runSource = (source: string) =>
+  source === 'provider' ? ('provider' as const) : ('manual' as const);
 
 export const toRunRow = (r: RunRowData, clientName: string): PayrollRunRow => ({
   id: r.id,
@@ -127,6 +136,9 @@ export const toRunRow = (r: RunRowData, clientName: string): PayrollRunRow => ({
   totalCostCents: r.totalCostCents,
   grossCents: r.grossCents,
   providerStatus: r.providerStatus,
+  // Flow-N7: what the provider confirmed (its figures, or a confirmation recorded on submit).
+  providerConfirmed: r.figuresConfirmed || r.providerConfirmation !== null,
+  source: runSource(r.source),
 });
 
 type FigureRow = Pick<

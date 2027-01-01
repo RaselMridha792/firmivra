@@ -10,10 +10,13 @@ import {
   INTAKE_FORMS,
   IntakeFormKey,
   type IntakeShare,
-  publicEmbedCode,
+  publicButtonCode,
+  publicIntakeEmbedCode,
+  publicPortalEntryUrl,
   type PublicLink,
   type PublicLinkState,
   type SaveIntakeShareRequest,
+  isPlaceholderFormTitle,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import type { TenantContext } from '../common/request-context.js';
@@ -21,6 +24,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { AuditService } from '../audit/audit.service.js';
+import { storedColors } from '../intake/intake-forms.js';
 import { conflict, memberNames, memberRef, notFound } from '../workspaces/common.js';
 import { intakeShareHash, intakeShareUrl } from './intake-share.js';
 import type { FormsQ } from './workspace-input.js';
@@ -106,6 +110,8 @@ export class IntakeLibraryService {
         : t.updatedAt
       ).toISOString(),
       owner,
+      // 24c-i: an archived one shows in the Archived view, with Restore.
+      archived: t.archivedAt !== null,
     };
   }
 
@@ -156,7 +162,8 @@ export class IntakeLibraryService {
       const rows = await tx.intakeTemplate.findMany({
         where: {
           businessId,
-          archivedAt: null,
+          // 24c-i: the Archived view lists only the archived ones; every other view, none.
+          archivedAt: q.archived === 'true' ? { not: null } : null,
           ...(q.templates === 'all' ? {} : { serviceDefault: q.templates === 'true' }),
         },
         include: templateInclude,
@@ -192,7 +199,11 @@ export class IntakeLibraryService {
   }
 
   async summary(tenant: TenantContext): Promise<IntakeFormLibrarySummary> {
-    const { items } = await this.list(tenant, { templates: 'all', sort: 'updated' });
+    const { items } = await this.list(tenant, {
+      templates: 'all',
+      sort: 'updated',
+      archived: 'false',
+    });
     const since = Date.now() - 30 * 86_400_000;
     const most = Math.max(0, ...items.map((i) => i.usageCount));
     const byCategory = new Map<FormCategory, number>();
@@ -240,7 +251,8 @@ export class IntakeLibraryService {
         settings: {
           requireAllQuestions: flag('requireAllQuestions', false),
           allowFileUploads: flag('allowFileUploads', hasUpload),
-          requireSignature: flag('requireSignature', settings?.requireSignature ?? true),
+          requireSignature: flag('requireSignature', settings?.requireSignature ?? false),
+          noAgreement: flag('noAgreement', false),
           showProgressBar: flag('showProgressBar', settings?.showProgressBar ?? true),
           expiresAfterDays:
             saved['expiresAfterDays'] === null || typeof saved['expiresAfterDays'] === 'number'
@@ -250,6 +262,7 @@ export class IntakeLibraryService {
             typeof saved['successMessage'] === 'string' || saved['successMessage'] === null
               ? (saved['successMessage'] as string | null)
               : (settings?.thankYouMessage ?? null),
+          colors: storedColors(definition),
         },
         version: shown?.version ?? 1,
         publishedAt: iso(shown?.publishedAt),
@@ -302,7 +315,9 @@ export class IntakeLibraryService {
       kind: 'INTAKE_FORM',
       itemId: t.id,
       url,
-      embedCode: publicEmbedCode(url, title),
+      embedCode: publicIntakeEmbedCode(url, title),
+      buttonCode: publicButtonCode(url, title),
+      portalEntryUrl: publicPortalEntryUrl(this.env.PORTAL_BASE_URL, firm.slug),
       state: linkState(t.service, live !== undefined),
     };
   }
@@ -317,6 +332,16 @@ export class IntakeLibraryService {
     return this.inFirm(tenant, (tx) => this.shareIn(tx, tenant.businessId, id));
   }
 
+  /** R03: the form's published version still has a placeholder name. */
+  private async liveTitleIsPlaceholder(tx: TxClient, businessId: string, id: string) {
+    const live = await tx.intakeForm.findFirst({
+      where: { businessId, templateId: id, status: 'PUBLISHED' },
+      orderBy: { version: 'desc' },
+      select: { title: true },
+    });
+    return live !== null && isPlaceholderFormTitle(live.title);
+  }
+
   private async shareIn(tx: TxClient, businessId: string, id: string): Promise<IntakeShare> {
     const t = await tx.intakeTemplate.findFirst({
       where: { businessId, id },
@@ -325,6 +350,7 @@ export class IntakeLibraryService {
         archivedAt: true,
         portalPublished: true,
         shareTokenHash: true,
+        shareLinkVersion: true,
         service: { select: { name: true, status: true, archivedAt: true, beginOnline: true } },
         forms: { select: { title: true, status: true }, orderBy: { version: 'desc' } },
       },
@@ -344,12 +370,13 @@ export class IntakeLibraryService {
       };
     }
     const sharing =
-      t.shareTokenHash !== null && t.shareTokenHash === intakeShareHash(this.env, t.id);
+      t.shareTokenHash !== null &&
+      t.shareTokenHash === intakeShareHash(this.env, t.id, t.shareLinkVersion);
     const firm = await tx.business.findUniqueOrThrow({
       where: { id: businessId },
       select: { slug: true },
     });
-    const url = intakeShareUrl(this.env, firm.slug, t.id);
+    const url = intakeShareUrl(this.env, firm.slug, t.id, t.shareLinkVersion);
     const title = (live ?? t.forms[0])?.title ?? t.service.name;
     return {
       templateId: t.id,
@@ -362,7 +389,9 @@ export class IntakeLibraryService {
             kind: 'INTAKE_FORM',
             itemId: t.id,
             url,
-            embedCode: publicEmbedCode(url, title),
+            embedCode: publicIntakeEmbedCode(url, title),
+            buttonCode: publicButtonCode(url, title),
+            portalEntryUrl: publicPortalEntryUrl(this.env.PORTAL_BASE_URL, firm.slug),
             state: t.archivedAt
               ? 'ARCHIVED'
               : !live
@@ -376,7 +405,7 @@ export class IntakeLibraryService {
   }
 
   /**
-   * PUT /business/intake-forms/{id}/share (Owner and Admin): the share link on or off (a main
+   * PUT /business/intake-forms/{id}/share (Manage): the share link on or off (a main
    * form's is its Begin Online page, so it has none of its own) and Publish in client portal.
    * Turning either on needs a published, unarchived form (409 NOT_SHAREABLE); off always works,
    * and the link refuses at once. Audited with the two switches only.
@@ -394,11 +423,21 @@ export class IntakeLibraryService {
       if ((body.sharing || body.portalPublished) && !before.shareable) {
         throw conflict('NOT_SHAREABLE', 'Publish the form before you share it');
       }
+      // R03: an older form published as "Untitled Intake Form" is renamed before clients get it.
+      const turningOn =
+        (body.sharing && !before.sharing) || (body.portalPublished && !before.portalPublished);
+      if (turningOn && (await this.liveTitleIsPlaceholder(tx, businessId, id))) {
+        throw conflict('FORM_UNTITLED', 'Give the form its own name before you share it');
+      }
       const sharing = body.sharing && !before.main;
+      const { shareLinkVersion } = await tx.intakeTemplate.findUniqueOrThrow({
+        where: { id },
+        select: { shareLinkVersion: true },
+      });
       await tx.intakeTemplate.update({
         where: { id },
         data: {
-          shareTokenHash: sharing ? intakeShareHash(this.env, id) : null,
+          shareTokenHash: sharing ? intakeShareHash(this.env, id, shareLinkVersion) : null,
           portalPublished: body.portalPublished,
         },
       });
@@ -409,6 +448,37 @@ export class IntakeLibraryService {
       { type: 'intake_form', id },
       { sharing: share.sharing, portalPublished: share.portalPublished },
     );
+    return share;
+  }
+
+  /**
+   * POST /business/intake-forms/{id}/share/rotate (Manage; Intake Review 2 P4-16): Make
+   * a New Link. The link's generation goes up by one: the old link stops at once (its visitors see
+   * the closed-link page) and, while sharing is on, the new one works now. A main form (its link
+   * is its Begin Online page) has none to rotate (409 NOT_SHAREABLE). Audited with the generation.
+   */
+  async rotateShare(tenant: TenantContext, id: string): Promise<IntakeShare> {
+    const businessId = tenant.businessId;
+    const { share, version } = await this.inFirm(tenant, async (tx) => {
+      await tx.$executeRaw`SELECT 1 FROM intake_templates
+        WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const before = await this.shareIn(tx, businessId, id);
+      if (before.main)
+        throw conflict('NOT_SHAREABLE', 'This form is reached through its Begin Online page');
+      const t = await tx.intakeTemplate.update({
+        where: { id },
+        data: { shareLinkVersion: { increment: 1 } },
+        select: { shareLinkVersion: true },
+      });
+      await tx.intakeTemplate.update({
+        where: { id },
+        data: {
+          shareTokenHash: before.sharing ? intakeShareHash(this.env, id, t.shareLinkVersion) : null,
+        },
+      });
+      return { share: await this.shareIn(tx, businessId, id), version: t.shareLinkVersion };
+    });
+    await this.audit.log('intake_form.share_rotated', { type: 'intake_form', id }, { version });
     return share;
   }
 }

@@ -125,6 +125,14 @@ for (const f of FORMS) {
     // file it uploaded), then the review step's own fields and the agreement.
     const review = page.getByTestId('intake-review');
     await expect(review).toBeVisible();
+    // Intake guide A SH-04.2: the progress step, the step line and the heading say the same.
+    const label = ((await page.getByTestId('step-line').textContent()) ?? '').replace(
+      /^Step \d of \d: /,
+      '',
+    );
+    expect(label).toMatch(/^Review (& Sign Agreement|& Submit|and Submit)$/);
+    await expect(current(page)).toContainText(label);
+    await expect(page.getByTestId('step-banner')).toContainText(label);
     expect(
       await review.getByRole('button', { name: /^(Edit|Replace) / }).count(),
     ).toBeGreaterThanOrEqual(f.steps.length - 1);
@@ -139,7 +147,7 @@ for (const f of FORMS) {
     await page.getByLabel('Full Name *', { exact: true }).fill('Avery Example');
     await page.getByLabel('Signature (type your full name) *').fill('Avery Exampel');
     await page.getByTestId('intake-next').click();
-    await expect(page.getByText('Type your name exactly as printed.')).toBeVisible();
+    await expect(page.getByText('Type your name exactly as printed.').first()).toBeVisible();
     await page.getByLabel('Signature (type your full name) *').fill('Avery Example');
     await page.getByTestId('intake-next').click();
     await expect(page).toHaveURL(`${origin}/lvp/begin/done?form=${f.path}`, { timeout: 20_000 });

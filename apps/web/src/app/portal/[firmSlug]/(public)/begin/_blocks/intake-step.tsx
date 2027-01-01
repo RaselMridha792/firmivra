@@ -1,6 +1,12 @@
 'use client';
 
-import type { IntakeField, IntakeSection, IntakeStep } from '@firmivra/types';
+import {
+  type IntakeField,
+  type IntakeSection,
+  type IntakeStep,
+  intakeUploadRequired,
+  shownIntakeOptions,
+} from '@firmivra/types';
 import {
   BriefcaseBusiness,
   Building2,
@@ -20,14 +26,17 @@ import {
   Settings,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { PanelRun } from './panel-run';
 import { SectionPanel } from './form-blocks';
 import { type Fill, InfoNote, ScalarInput, splitBracket } from './intake-fields';
+import { shownLinks } from './intake-links';
 import { GridInput } from './intake-grid';
 import { GroupInput } from './intake-group';
 import { type FormLook, fullRows, NO_LOOK, type PanelLook, type RowsLook } from './intake-layout';
 import { type FieldLook, FieldRows } from './intake-rows';
 import { type UploadActions, UploadInput } from './intake-upload';
 import {
+  earlierValues,
   issueKey,
   type ScreenGrid,
   type ScreenRow,
@@ -84,7 +93,10 @@ export interface StepProps {
   look?: FormLook;
 }
 
-type FieldProps = Omit<StepProps, 'step' | 'shown' | 'look'>;
+type FieldProps = Omit<StepProps, 'step' | 'shown' | 'look'> & {
+  /** The shown answers of the whole form, which a group row's condition can read. */
+  earlier?: Readonly<Record<string, unknown>>;
+};
 
 /** One field of a step, by its type. */
 export function FieldInput({
@@ -96,6 +108,7 @@ export function FieldInput({
   actions,
   look,
   groupLook,
+  earlier,
 }: FieldProps & { field: IntakeField; look?: FieldLook; groupLook?: RowsLook | undefined }) {
   const value = values[field.key];
   const set = (v: ScreenValue) => onChange(field.key, v);
@@ -107,6 +120,9 @@ export function FieldInput({
           text={fill(field.text)}
           list={look?.list}
           card={look?.noteCard}
+          collapsed={field.collapsed}
+          points={field.points?.map(fill)}
+          links={shownLinks(field.links, fill)}
         />
       );
     case 'grid':
@@ -130,12 +146,14 @@ export function FieldInput({
           errors={errors}
           fill={fill}
           look={groupLook}
+          earlier={earlier}
         />
       );
     case 'upload':
       return (
         <UploadInput
-          field={field}
+          // BK-02.1: not marked required while the client provides the documents later.
+          field={{ ...field, required: intakeUploadRequired(field, earlier ?? {}) }}
           value={(value ?? { notAvailable: false, reason: '' }) as ScreenUpload}
           onChange={set}
           errors={errors}
@@ -152,7 +170,12 @@ export function FieldInput({
     default:
       return (
         <ScalarInput
-          field={field}
+          // Intake guide A QT-02.4: only the options the earlier answers offer.
+          field={
+            'options' in field && earlier
+              ? { ...field, options: shownIntakeOptions(field.options, earlier) }
+              : field
+          }
           name={field.key}
           value={(value ?? null) as ScreenScalar}
           onChange={set}
@@ -272,8 +295,9 @@ function JoinedPart({
  * A step's numbered panels with the fields the answers show, set out as the form's mockup has
  * them (intake-layout): two to a row unless wide, joined sections in one panel, icons, bars.
  */
-export function StepSections({ step, shown, look = NO_LOOK, ...props }: StepProps) {
+export function StepSections({ step, shown, look = NO_LOOK, ...stepProps }: StepProps) {
   const visible = (key: string) => shown.has(key);
+  const props: FieldProps = { ...stepProps, earlier: earlierValues(stepProps.values, shown) };
   const sections = step.sections.filter(
     (s) => s.fields.some((f) => visible(f.key)) && !look.panels[s.key]?.hidden,
   );
@@ -316,31 +340,50 @@ export function StepSections({ step, shown, look = NO_LOOK, ...props }: StepProp
     numbers.set(p.key, last);
   }
   const drawn = new Set<number>();
+  // Cards two to a row go in runs between full-width ones, so each keeps its own height.
+  const blocks: ReactNode[] = [];
+  let run: ReactNode[] = [];
+  const endRun = () => {
+    if (run.length > 0)
+      blocks.push(<PanelRun key={`run-${String(blocks.length)}`}>{run}</PanelRun>);
+    run = [];
+  };
+  panels.forEach((p, i) => {
+    const block = blockOf(p, i);
+    if (block === null) return;
+    if (stackOf.has(p.key) || span[i] === true) {
+      endRun();
+      blocks.push(block);
+    } else run.push(block);
+  });
+  endRun();
   return (
     <div data-intake-panels className="grid gap-3 lg:grid-cols-2">
-      {panels.map((p, i) => {
-        const stack = stackOf.get(p.key);
-        if (stack === undefined) return renderPanel(p, span[i] === true);
-        if (drawn.has(stack)) return null;
-        drawn.add(stack);
-        const { columns, stretch } = look.stacks![stack]!;
-        return (
-          <div
-            key={`stack-${p.key}`}
-            className={`grid gap-3 lg:col-span-2 ${STACK_COLUMNS[columns.length] ?? ''} ${stretch ? '' : 'items-start'}`}
-          >
-            {columns.map((keys) => (
-              <div key={keys.join('|')} className="grid min-w-0 gap-3">
-                {keys
-                  .flatMap((k) => panels.find((x) => x.key === k) ?? [])
-                  .map((x) => renderPanel(x, false, columns.length > 2))}
-              </div>
-            ))}
-          </div>
-        );
-      })}
+      {blocks}
     </div>
   );
+
+  function blockOf(p: (typeof panels)[number], i: number): ReactNode {
+    const stack = stackOf.get(p.key);
+    if (stack === undefined) return renderPanel(p, span[i] === true);
+    if (drawn.has(stack)) return null;
+    drawn.add(stack);
+    const { columns, stretch } = look.stacks![stack]!;
+    return (
+      <div
+        key={`stack-${p.key}`}
+        className={`grid gap-3 lg:col-span-2 ${STACK_COLUMNS[columns.length] ?? ''} ${stretch ? '' : 'items-start'}`}
+      >
+        {columns.map((keys) => (
+          <div key={keys.join('|')} className="grid min-w-0 gap-3">
+            {keys
+              .flatMap((k) => panels.find((x) => x.key === k) ?? [])
+              .map((x) => renderPanel(x, false, columns.length > 2))}
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   function renderPanel(p: (typeof panels)[number], full = false, compact = false) {
     const first = p.parts[0]!;

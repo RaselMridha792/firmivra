@@ -19,7 +19,9 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
 import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
+import { INVOICE_LOGO_READER } from '../../src/payments/invoices/invoice-logo.js';
 import {
   STRIPE_GATEWAY,
   STRIPE_WEBHOOK_SECRET,
@@ -207,9 +209,21 @@ export async function startInvoiceApp(tag: string, stripe?: StripeGateway | null
     DATABASE_URL_APP: fx.appUrl,
   });
   const files = new MemoryReportFiles();
+  // R10: the stored logo files the invoice PDF reads, by key (a key not here is a file gone).
+  const logos = new Map<string, Uint8Array>();
+  // The email provider: it takes every email, or refuses them while a test sets `refuse`. The API
+  // tries each invoice email once right after the change commits, so with the environment's own
+  // sender the outcome would follow whether an SMTP server happens to run (CI has none).
+  const mail = { refuse: false };
   const builder = Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
+    .overrideProvider(NOTIFY_SERVICE)
+    .useValue({
+      send: () => (mail.refuse ? Promise.reject(new Error('MessageRejected')) : Promise.resolve()),
+    })
     .overrideProvider(REPORT_FILES)
-    .useValue(files);
+    .useValue(files)
+    .overrideProvider(INVOICE_LOGO_READER)
+    .useValue((key: string) => Promise.resolve(logos.get(key) ?? null));
   if (stripe !== undefined) {
     builder.overrideProvider(STRIPE_GATEWAY).useValue(stripe);
     builder.overrideProvider(STRIPE_WEBHOOK_SECRET).useValue(TEST_WEBHOOK_SECRET);
@@ -309,5 +323,19 @@ export async function startInvoiceApp(tag: string, stripe?: StripeGateway | null
     return Invoice.parse(expectOk(await firm('get', `/${id}`, people.ownerA)).body);
   };
 
-  return { app, run, people, ids, firm, portal, inScope, draft, files, appUrl: fx.appUrl };
+  return {
+    app,
+    run,
+    people,
+    ids,
+    firm,
+    portal,
+    inScope,
+    draft,
+    files,
+    logos,
+    mail,
+    tokenFor,
+    appUrl: fx.appUrl,
+  };
 }

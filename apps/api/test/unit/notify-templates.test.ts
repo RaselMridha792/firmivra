@@ -142,6 +142,27 @@ describe('templates', () => {
     expect(confirmed.text).toContain('Fake: we look forward to seeing you.');
   });
 
+  it("A7: a Text reminder names the firm, the time and the portal link, with the reminder's note and the instructions shown in texts, kept short", () => {
+    const sms = (data: Partial<(typeof SAMPLE_DATA)['appointment.reminder-sms']> = {}) => {
+      const out = render(
+        'appointment.reminder-sms',
+        { ...SAMPLE_DATA['appointment.reminder-sms'], ...data },
+        firm,
+      );
+      if (out.channel !== 'sms') throw new Error('not a text');
+      return out.text;
+    };
+    expect(sms()).toBe(
+      `${FIRM_NAME}: reminder of your Tax review on Tuesday, October 20, 2026 at 9:30 AM CDT. Fake: bring your W-2. Details: https://portal.example.test/sample/documents?a=1&b=2`,
+    );
+    expect(sms({ message: null })).not.toContain('Fake');
+    const long = sms({ instructions: `Fake: ${'x'.repeat(500)}\nsecond line` });
+    expect(long).toContain('Instructions: Fake: xxx');
+    expect(long).toContain('…');
+    expect(long).not.toContain('\n');
+    expect(long.length).toBeLessThan(800);
+  });
+
   it('Review 2 (row 8): a notice asks the client to confirm only while the firm waits for it', () => {
     const ask = 'Please confirm this appointment in your client portal.';
     expect(email('appointment.booked').text).not.toContain(ask);
@@ -151,6 +172,19 @@ describe('templates', () => {
       const done = email(template, { ...SAMPLE_DATA[template], confirmAsk: false });
       expect(done.text).not.toContain(ask);
     }
+  });
+
+  it("P4-1: a lead's appointment email has no portal link and never asks to confirm in a portal", () => {
+    for (const template of ['appointment.lead-booked', 'appointment.lead-reminder'] as const) {
+      const out = email(template, { ...SAMPLE_DATA[template], message: 'Fake: bring the W-2.' });
+      expect(out.text).toContain('When: Tuesday, October 20, 2026 at 9:30 AM CDT');
+      expect(out.text).toContain('Fake: bring the W-2.');
+      expect(out.text).not.toContain('View appointment');
+      expect(out.text).not.toContain('client portal');
+      expect(JSON.stringify(out)).not.toContain('portal.example.test');
+    }
+    expect(email('appointment.lead-booked').text).toContain('is booked.');
+    expect(email('appointment.lead-reminder').text).toContain('This is a reminder');
   });
 
   it('q18: a declined client sign-up carries no reason; a declined firm application does', () => {
@@ -304,6 +338,29 @@ describe('Begin Online and leads', () => {
     }
   });
 
+  it('R10: an invoice email with its own link views or pays with it, and signs in apart', () => {
+    for (const t of ['invoice.sent', 'invoice.reminder', 'invoice.overdue'] as const) {
+      const portalOnly = email(t);
+      expect(portalOnly.text).toContain('Sign in to the client portal to see and pay it.');
+      expect(portalOnly.html).not.toContain('View or Pay Invoice');
+      const secureLink = SAMPLE_DATA[t].link.replace(
+        /^(https?:\/\/[^/]+).*$/,
+        '$1/sample/pay#token=x',
+      );
+      const out = email(t, {
+        ...SAMPLE_DATA[t],
+        secureLink,
+        secureLinkExpiresAt: new Date('2027-01-26T15:00:00Z'),
+      });
+      expect(out.html).toContain('/sample/pay#token=x');
+      expect(out.html).toContain('View or Pay Invoice');
+      expect(out.html).toContain('Sign In to Client Portal');
+      expect(out.text).toContain('no sign-in needed');
+      expect(out.text).toContain('works until');
+      expect(out.text).not.toContain('Sign in to the client portal to see and pay it.');
+    }
+  });
+
   it('the resume link keeps its #token= fragment', () => {
     const out = email('begin-online.resume-link');
     expect(out.html).toContain('/sample/begin/resume#token=synthetic-token');
@@ -358,6 +415,53 @@ describe('intake.submitted-notice', () => {
     });
     expect(escaped.html).not.toContain('<img src=x>');
   });
+
+  it('names only the client, never an answer or a file (Intake guide A SH-05.1 to SH-05.3)', () => {
+    const named = email('intake.submitted-notice', {
+      ...SAMPLE_DATA['intake.submitted-notice'],
+      clientName: 'Sample Client',
+    });
+    expect(named.subject).toBe(
+      'Intake form submitted: Personal Tax Intake Form from Sample Client',
+    );
+    expect(named.text).toContain('Sample Client submitted Personal Tax Intake Form');
+    // One link only: the signed-in workspace.
+    expect(named.text.match(/https?:\/\/\S+/g)?.filter((l) => !l.includes('unsubscribe'))).toEqual([
+      'https://app.example.test/intake-forms',
+    ]);
+    const probed = email('intake.submitted-notice', {
+      ...SAMPLE_DATA['intake.submitted-notice'],
+      clientName: 'Sample Client',
+      ssn: '123-45-6789',
+      fileName: 'w2.pdf',
+      income: 5_000_000,
+    } as never);
+    expect(probed).toEqual(named);
+  });
+});
+
+describe('lead.received', () => {
+  it('names only the client, never an answer or a file (Intake guide A SH-05.1 to SH-05.3)', () => {
+    const plain = email('lead.received');
+    expect(plain.subject).toBe('New Begin Online request: Annual Tax');
+    const named = email('lead.received', {
+      ...SAMPLE_DATA['lead.received'],
+      clientName: 'Sample Client',
+    });
+    expect(named.subject).toBe('New Begin Online request: Annual Tax from Sample Client');
+    expect(named.text).toContain('Sample Client sent');
+    expect(named.text).toContain('this email has none of them');
+    expect(named.text.match(/https?:\/\/\S+/g)?.filter((l) => !l.includes('unsubscribe'))).toEqual([
+      'https://app.example.test/leads/1',
+    ]);
+    const probed = email('lead.received', {
+      ...SAMPLE_DATA['lead.received'],
+      clientName: 'Sample Client',
+      ssn: '123-45-6789',
+      fileName: 'w2.pdf',
+    } as never);
+    expect(probed).toEqual(named);
+  });
 });
 
 describe('message.received', () => {
@@ -388,5 +492,25 @@ describe('message.received', () => {
     const one = email('message.received', { ...SAMPLE_DATA['message.received'], documents: 1 });
     expect(one.text).toContain('It has 1 document. Sign in to your portal to view it.');
     expect(one.text).not.toContain('organizer');
+  });
+
+  it('Review 3 F05: names the protected PDFs and the files that stay in the portal', () => {
+    const sent = email('message.received', {
+      ...SAMPLE_DATA['message.received'],
+      documents: 3,
+      attachedPdfs: 2,
+      notAttached: 1,
+    });
+    expect(sent.text).toContain(
+      `2 PDFs are attached, protected with the password ${FIRM_NAME} gives you separately (by phone or text, never by email).`,
+    );
+    expect(sent.text).toContain('1 file could not be attached: open it in your portal.');
+    // Without documents, the counts alone never show.
+    const none = email('message.received', {
+      ...SAMPLE_DATA['message.received'],
+      attachedPdfs: 1,
+      notAttached: 2,
+    });
+    expect(none.text).not.toContain('attached');
   });
 });

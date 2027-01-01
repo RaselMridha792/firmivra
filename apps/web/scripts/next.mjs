@@ -6,7 +6,10 @@ import { config } from 'dotenv';
 
 config({ path: '../../.env', quiet: true });
 // NODE_ENV in .env is for the API. Next sets it itself (development for dev, production for build/start).
-delete process.env.NODE_ENV;
+// The mock e2e build (NEXT_MOCK_BUILD=1, see next.config.ts) is a development build: Next requires
+// NODE_ENV=development for its build and its `next start`.
+if (process.env.NEXT_MOCK_BUILD === '1') process.env.NODE_ENV = 'development';
+else delete process.env.NODE_ENV;
 
 const [command = 'dev', ...rest] = process.argv.slice(2);
 const args = [command, ...rest];

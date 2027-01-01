@@ -199,7 +199,7 @@ describe('invoice.sent', () => {
     }
   }
 
-  it("goes once to the client's primary login, with the name, the number and a link only", async () => {
+  it("goes once to the client's primary login, with the name, the number and its links only", async () => {
     const { id, emails, bell } = await sentWith(async () => {
       const draft = await create(t.ids.one);
       expectOk(await send(draft.id));
@@ -210,6 +210,9 @@ describe('invoice.sent', () => {
       'invoiceNumber',
       'link',
       'name',
+      // Client Portal Review 3 R10: this email's own View or Pay link (invoice-pay-link e2e).
+      'secureLink',
+      'secureLinkExpiresAt',
     ]);
     expect(String((emails[0]!.data as { link: string }).link)).toContain(`/${t.ids.slugA}/`);
     expect(bell).toEqual([{ recipientUserId: t.people.primary.id }]);
@@ -238,6 +241,39 @@ describe('invoice.sent', () => {
 });
 
 describe('portal pages', () => {
+  // Client Portal Review 3 R09: the Taxes tab's payment card lists every invoice to pay
+  // (view=DUE, section=CURRENT), a Payroll service's invoice too, not only the tax ones.
+  it('lists a Payroll service invoice with the others to pay', async () => {
+    const payroll = await t.inScope(t.ids.firmA, async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: t.ids.firmA, kind: 'PAYROLL', name: `Payroll ${Date.now()}` },
+      });
+      return (
+        await tx.engagement.create({
+          data: {
+            businessId: t.ids.firmA,
+            clientId: t.ids.one,
+            serviceId: service.id,
+            title: 'Payroll processing',
+          },
+        })
+      ).id;
+    });
+    const tax = await create(t.ids.one, { engagementId: t.ids.engagementOne });
+    const pay = await create(t.ids.one, {
+      engagementId: payroll,
+      lines: [{ description: 'Payroll processing, December', unitAmountCents: 15_000 }],
+    });
+    expectOk(await send(tax.id));
+    expectOk(await send(pay.id));
+    const due = MyList.parse(
+      expectOk(await t.portal('get', '?view=DUE&section=CURRENT&limit=100', t.people.primary)).body,
+    );
+    const ids = due.items.map((i) => i.id);
+    expect(ids).toContain(tax.id);
+    expect(ids).toContain(pay.id);
+  });
+
   it('a cursor still works after the invoice it ends on has left the view', async () => {
     const ids: string[] = [];
     for (const due of [5, 6, 7]) {

@@ -11,7 +11,7 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import { NotificationPreferences, StaffPhoneState } from '@firmivra/types';
+import { NotificationPreferences, StaffMyProfile, StaffPhoneState } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { TokenService } from '../../src/auth/token.service.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -438,6 +438,84 @@ describe('Dashboard Review 2 (R2 NEW2): My Profile', () => {
     });
     expect([refused.status, refused.body.error?.code]).toEqual([403, 'FORBIDDEN']);
     expect((await profile(people.ownerA, 'get')).body.canEdit).toBe(true);
+  });
+
+  it('Staff Review 3 R03: shows their own employment and workload, never pay, and only their own', async () => {
+    const memberOf = (firm: 'a' | 'b', userId: string) =>
+      runInScope(db, { kind: 'business', businessId: firms[firm].id }, (tx) =>
+        tx.membership.findFirstOrThrow({
+          where: { businessId: firms[firm].id, userId },
+          select: { id: true },
+        }),
+      );
+    const [staff, owner] = await Promise.all([
+      memberOf('a', people.staffA.id),
+      memberOf('a', people.ownerA.id),
+    ]);
+    const department = await runInScope(
+      db,
+      { kind: 'business', businessId: firms.a.id },
+      async (tx) => {
+        const d = await tx.department.create({
+          data: { businessId: firms.a.id, name: `Fake R03 Tax ${randomUUID().slice(0, 6)}` },
+          select: { id: true, name: true },
+        });
+        await tx.memberDepartment.create({
+          data: { businessId: firms.a.id, membershipId: staff.id, departmentId: d.id },
+        });
+        await tx.staffProfile.upsert({
+          where: {
+            businessId_membershipId: { businessId: firms.a.id, membershipId: staff.id },
+          },
+          create: {
+            businessId: firms.a.id,
+            membershipId: staff.id,
+            employmentType: 'W2',
+            workStartDate: new Date('2026-03-02'),
+            office: 'Fake Office',
+            workSchedule: 'Mon-Thu',
+            supervisorId: owner.id,
+            maxWorkload: 40,
+            acceptsNewClients: false,
+          },
+          update: {
+            employmentType: 'W2',
+            workStartDate: new Date('2026-03-02'),
+            office: 'Fake Office',
+            workSchedule: 'Mon-Thu',
+            supervisorId: owner.id,
+            maxWorkload: 40,
+            acceptsNewClients: false,
+          },
+        });
+        return d;
+      },
+    );
+    const mine = await profile(people.staffA, 'get');
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    const parsed = StaffMyProfile.parse(mine.body);
+    expect(parsed.id).toBe(staff.id);
+    expect(parsed.employment).toMatchObject({
+      departments: [department.name],
+      employmentType: 'W2',
+      workStartDate: '2026-03-02',
+      office: 'Fake Office',
+      workSchedule: 'Mon-Thu',
+      primaryTeam: null,
+      backupTeam: null,
+      maxWorkload: 40,
+      acceptsNewClients: false,
+    });
+    expect(parsed.employment.supervisor).toEqual(expect.any(String));
+    // Nothing about pay or files, and no id but their own record's.
+    expect(JSON.stringify(mine.body)).not.toMatch(
+      /payType|rateCents|payroll|compensation|document|notes/i,
+    );
+    // The Owner reads their own, not the staff member's.
+    const theirs = StaffMyProfile.parse((await profile(people.ownerA, 'get')).body);
+    expect(theirs.id).toBe(owner.id);
+    expect(theirs.employment.departments).toEqual([]);
+    expect(theirs.employment.maxWorkload).toBeNull();
   });
 
   it("saves the Owner's name and job title, audited by field name, and refuses anything else", async () => {

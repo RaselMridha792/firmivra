@@ -1,6 +1,7 @@
 // Synthetic LVP rows for the R38 work modules (Tasks, Compliance & Deadlines, Automations,
 // Bookkeeping, Tax Planning). Called once from seed.ts inside LVP's business scope; every row has
 // a fixed id or a natural key, so running the seed again changes nothing.
+import { createHash } from 'node:crypto';
 import type { TxClient } from '../src/client.js';
 
 export interface WorkSeedContext {
@@ -87,12 +88,19 @@ export const SEED_R38_IDS = {
   planApproval: id(215),
   planRequestFirm: id(216),
   planRequestClient: id(217),
+  // Tax Planning Review 3 R02: the plan's document as staff laid it out (its working copy).
+  planLayout: id(226),
+  planLayoutBox: id(227),
   // R56 (Nov 15, Tax Planning Review 2 Project Deadlines): one private, one shared with Staff.
   projectDeadline1: id(218),
   projectDeadline2: id(219),
   projectDeadlineReminder1: id(220),
   projectDeadlineReminder2: id(221),
   projectDeadlineReminder3: id(222),
+  // Compliance Review 3: the client's schedules for two services, and a reminder sent by hand.
+  serviceScheduleStaff: id(231),
+  serviceSchedulePortal: id(232),
+  complianceReminderSend: id(233),
 } as const;
 
 /** Stage C1: LVP's September ledger, a refund, a Stripe payout, a report version and the terms. */
@@ -109,8 +117,13 @@ export const SEED_C1_IDS = {
   txRefund: id(210),
   refund: id(211),
   settlement: id(212),
+  /** Flow-N11: a bank statement of the bookkeeping client, attached to the September P&L. */
+  evidenceDocument: id(224),
+  reportEvidence: id(225),
   reportVersion: id(213),
   terms: id(214),
+  /** Flow-N10: a draft adjustment on the September P&L (in progress). */
+  reportAdjustment: id(223),
 } as const;
 
 export async function seedWorkModules(tx: TxClient, c: WorkSeedContext): Promise<void> {
@@ -416,6 +429,58 @@ export async function seedWorkModules(tx: TxClient, c: WorkSeedContext): Promise
       businessId,
       defaultReminders: [{ daysBefore: 14, inApp: true, channels: ['EMAIL'] }],
       taskTemplates: { ESTIMATED_TAX: SEED_R38_IDS.template },
+    },
+  });
+  // Compliance Review 3 (D01): the firm's default for Bookkeeping, and the client's own schedules:
+  // one staff saved, one the client chose in the portal.
+  await tx.firmServiceScheduleDefault.upsert({
+    where: { businessId_serviceId: { businessId, serviceId: c.bookkeepingServiceId } },
+    update: {},
+    create: {
+      businessId,
+      serviceId: c.bookkeepingServiceId,
+      cadence: 'MONTHLY',
+      dayOfPeriod: 15,
+      updatedByUserId: c.ownerId,
+    },
+  });
+  for (const row of [
+    {
+      id: SEED_R38_IDS.serviceScheduleStaff,
+      serviceId: c.bookkeepingServiceId,
+      cadence: 'MONTHLY' as const,
+      dayOfPeriod: 10,
+      source: 'STAFF' as const,
+      updatedByUserId: c.staffId,
+    },
+    {
+      id: SEED_R38_IDS.serviceSchedulePortal,
+      serviceId: c.taxServiceId,
+      cadence: 'QUARTERLY' as const,
+      dayOfPeriod: 5,
+      source: 'PORTAL' as const,
+    },
+  ]) {
+    await tx.clientServiceSchedule.upsert({
+      where: { id: row.id },
+      update: {},
+      create: { ...row, businessId, clientId: c.clientId },
+    });
+  }
+  // Send Reminder Now: the owner reminded the deadline's assigned staff member in the app.
+  await tx.complianceReminderSend.upsert({
+    where: { id: SEED_R38_IDS.complianceReminderSend },
+    update: {},
+    create: {
+      id: SEED_R38_IDS.complianceReminderSend,
+      businessId,
+      deadlineId: SEED_R38_IDS.deadline1,
+      kind: 'MANUAL',
+      recipientUserId: c.staffId,
+      channel: 'IN_APP',
+      status: 'SENT',
+      sentByUserId: c.ownerId,
+      createdAt: new Date('2026-12-15T15:00:00Z'),
     },
   });
   // Stage C2: tasks follow their deadline 3 days early; the client's compliance facts and its
@@ -1075,6 +1140,36 @@ async function seedBookkeepingLedger(tx: TxClient, c: WorkSeedContext) {
       matchedByUserId: c.staffId,
     },
   });
+  // Flow-N11: the in-progress P&L carries the client's September statement as evidence.
+  await tx.document.create({
+    data: {
+      ...base,
+      id: ids.evidenceDocument,
+      clientId: c.clientId,
+      direction: 'CLIENT_TO_FIRM',
+      fileName: 'September 2026 bank statement (sample).pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 64_200,
+      sha256: createHash('sha256').update('sample September statement').digest('hex'),
+      s3Key: `tenant/${businessId}/documents/${ids.evidenceDocument}`,
+      uploadedByUserId: c.staffId,
+    },
+  });
+  // New documents start unscanned; mark it clean once.
+  await tx.document.update({
+    where: { id: ids.evidenceDocument },
+    data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+  });
+  await tx.bookkeepingReportEvidence.create({
+    data: {
+      ...base,
+      id: ids.reportEvidence,
+      reportId: SEED_R38_IDS.bkReport1,
+      documentId: ids.evidenceDocument,
+      note: 'Shows the Stripe payout of September 5',
+      createdByUserId: c.staffId,
+    },
+  });
   await tx.bookkeepingReportVersion.create({
     data: {
       ...base,
@@ -1084,6 +1179,19 @@ async function seedBookkeepingLedger(tx: TxClient, c: WorkSeedContext) {
       parameters: { period: '2026-09', basis: 'ACCRUAL', compare: 'PRIOR_MONTH' },
       summary: { incomeCents: 482_500, expensesCents: 20_749, netCents: 461_751 },
       generatedByUserId: c.staffId,
+    },
+  });
+  // Flow-N10: the in-progress P&L moves a misfiled charge in its draft; the ledger is unchanged.
+  await tx.bookkeepingReportAdjustment.create({
+    data: {
+      ...base,
+      id: ids.reportAdjustment,
+      reportId: SEED_R38_IDS.bkReport1,
+      debitCategoryId: ids.catSoftware,
+      creditCategoryId: ids.catSupplies,
+      amountCents: 4_999n,
+      reason: 'A software subscription was filed as office supplies',
+      createdByUserId: c.staffId,
     },
   });
   await tx.bookkeepingTerms.create({
@@ -1365,6 +1473,7 @@ async function seedTaxPlanDetails(tx: TxClient, c: WorkSeedContext) {
       planId: SEED_R38_IDS.plan,
       version: 1,
       method: 'MANUAL',
+      manualMethod: 'PHONE',
       approvedOn: new Date('2026-10-20'),
       note: 'Approved by phone; the call notes are in the client file (sample).',
       recordedByUserId: c.ownerId,
@@ -1398,6 +1507,34 @@ async function seedTaxPlanDetails(tx: TxClient, c: WorkSeedContext) {
       status: 'ANSWERED',
       response: 'Yes, contributions until the filing deadline count (sample).',
       answeredAt: new Date('2026-10-22T15:00:00Z'),
+    },
+  });
+  // Tax Planning Review 3 R02: the working copy of the plan's document layout (version null),
+  // one changed heading and one text box; every staff member sees the same one.
+  await tx.taxPlanLayout.upsert({
+    where: { id: SEED_R38_IDS.planLayout },
+    update: {},
+    create: {
+      id: SEED_R38_IDS.planLayout,
+      businessId,
+      planId: SEED_R38_IDS.plan,
+      content: {
+        logo: 'left',
+        margins: 'normal',
+        texts: { notesHeading: 'Notes for this plan' },
+        boxes: [
+          {
+            id: SEED_R38_IDS.planLayoutBox,
+            page: 1,
+            x: 72,
+            y: 640,
+            width: 300,
+            text: 'Review with the client before year end (sample).',
+          },
+        ],
+        pictures: [],
+      },
+      updatedByUserId: c.staffId,
     },
   });
   await tx.taxSavingsScenario.upsert({

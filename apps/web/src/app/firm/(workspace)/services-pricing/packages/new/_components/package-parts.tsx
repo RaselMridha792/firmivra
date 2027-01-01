@@ -22,8 +22,14 @@ import { useDeferredValue, useState, type ReactNode } from 'react';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { PageState } from '../../../../../../../components/page-state';
-import { CATALOG_ICONS, IconTile, money, tone } from '../../../_components/catalog-shared';
-import { ViewFullPage } from '../../../_components/package-parts';
+import {
+  CATALOG_ICONS,
+  IconTile,
+  money,
+  servicePriceText,
+  tone,
+} from '../../../_components/catalog-shared';
+import { usePackageBookable, ViewFullPage } from '../../../_components/package-parts';
 
 export function Panel({
   title,
@@ -176,10 +182,7 @@ export function ServicePicker({
                   <div className="min-w-0">
                     <p className="break-words font-semibold">{row.name}</p>
                     <p className="text-xs text-muted">
-                      {row.category?.name} ·{' '}
-                      {row.price.type === 'CUSTOM_QUOTE'
-                        ? 'Quote required'
-                        : money(row.price.amountCents)}
+                      {row.category?.name} · {servicePriceText(row.price)}
                     </p>
                     {row.price.type !== 'FIXED' && row.price.type !== 'RECURRING' ? (
                       <p className="text-xs text-warning">
@@ -217,6 +220,7 @@ export function PackagePreview({
   value: CreateServicePackageRequest;
   selected: CatalogServiceRow[];
 }) {
+  const bookable = usePackageBookable(value.appointmentTypeId ?? null);
   const meta = value.icon ? CATALOG_ICONS[value.icon] : undefined;
   const Glyph = meta?.glyph ?? Cube;
   const offered = (value.addOns ?? []).filter((a) => a.offered && a.name.trim());
@@ -241,6 +245,8 @@ export function PackagePreview({
               priceCents: a.priceCents,
               description: a.description || null,
             })),
+            bookable:
+              bookable && value.packagePriceCents !== null && value.packagePriceCents !== undefined,
             allowClientAddOns: value.allowClientAddOns ?? false,
           }}
         />
@@ -303,7 +309,7 @@ export function PackagePreview({
           className="w-full"
           title="Client checkout is not part of this staff preview"
         >
-          Get Started
+          {bookable ? 'Book This Package' : 'Ask About This Package'}
         </Button>
       </Card>
     </Panel>
@@ -360,9 +366,7 @@ export function SelectedServices({
             <span className="lg:col-span-2">
               <Badge tone={tone(row.category?.tone)}>{row.category?.name ?? 'Uncategorized'}</Badge>
             </span>
-            <span className="text-sm lg:col-span-2">
-              {row.price.type === 'CUSTOM_QUOTE' ? 'Quote required' : money(row.price.amountCents)}
-            </span>
+            <span className="text-sm lg:col-span-2">{servicePriceText(row.price)}</span>
             <span className="flex items-center gap-2 text-sm lg:col-span-2">
               <Toggle
                 label={`Included in package: ${row.name}`}

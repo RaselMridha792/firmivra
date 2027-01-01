@@ -4,24 +4,33 @@ import { roleCan } from '@firmivra/types';
 import { Button, Select } from '@firmivra/ui';
 import { UploadSimple } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { OriginLink } from '../../../../../../../components/origin-link';
 import { useState } from 'react';
 import { useFirm } from '../../../../../../../components/firm-context';
-import { useOriginNavigate } from '../../../../../../../components/origin-link';
 import { PageState } from '../../../../../../../components/page-state';
 import { YearSelect } from '../../../../../../../components/year-select';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
+import { ClientTabHeader } from '../../_components/client-tab-header';
 import { DocumentList } from './document-list';
+import { RequestDocumentForm } from './request-document-form';
 import { RequestList } from './request-list';
 
 export function DocumentsScreen({ clientId }: { clientId: string }) {
   const { role } = useFirm();
-  const navigate = useOriginNavigate();
+  const [requesting, setRequesting] = useState(false);
   const [category, setCategory] = useState('');
   const [year, setYear] = useState('');
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const cursor = cursors[cursors.length - 1];
   const categories = useApiQuery(['document-categories'], () => api.documents.categories());
+  const canUpload = !!role && roleCan(role, 'DOCUMENTS', 'CREATE');
+  // Clients Review 3 R09: every document belongs to a service, so Upload is checked first: with
+  // no open service it says so here, with the way to start one, before the upload page.
+  const openServices = useApiQuery(['engagements', clientId, 'ACTIVE'], () =>
+    api.engagements.listForClient(clientId, { status: 'ACTIVE' }),
+  );
+  const noService = canUpload && openServices.isSuccess && openServices.data.length === 0;
   // Keep all years available even when a filter returns no documents.
   const allDocuments = useApiQuery(['client-documents', clientId, '', '', undefined], () =>
     api.documents.list(clientId),
@@ -36,19 +45,59 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
 
   return (
     <div className="space-y-4" data-testid="client-documents-screen">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-2xl font-semibold text-heading">Client documents</h2>
-        {/* E8: Documents' own upload, with this client chosen, and Back here. */}
-        {role && roleCan(role, 'DOCUMENTS', 'VIEW') ? (
-          <Button
-            data-testid="upload-document"
-            onClick={() => navigate(`/documents/upload?clientId=${encodeURIComponent(clientId)}`)}
+      {/* P4-7: the profile's one heading row. Clients Review 2 (N8-37): Request a document at the
+          top of the tab, its primary action; E8's Upload Document (Documents' own upload, with
+          this client chosen, and Back here) in More Actions. */}
+      <ClientTabHeader
+        title="Documents"
+        primary={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button data-testid="request-document-open" onClick={() => setRequesting(true)}>
+              Request a document
+            </Button>
+            {/* Tax Returns Review 3 F10: Upload next to Request, for a role that may upload
+                (DOCUMENTS CREATE); a view-only role sees no Upload. */}
+            {noService ? (
+              <Button
+                variant="secondary"
+                disabled
+                aria-describedby="upload-needs-service"
+                data-testid="client-upload-document"
+              >
+                <UploadSimple aria-hidden className="size-4 shrink-0" />
+                Upload Document
+              </Button>
+            ) : canUpload ? (
+              <OriginLink
+                href={`/documents/upload?clientId=${encodeURIComponent(clientId)}`}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border border-border bg-surface px-4 py-2 text-sm font-medium text-text transition-colors hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                data-testid="client-upload-document"
+              >
+                <UploadSimple aria-hidden className="size-4 shrink-0" />
+                Upload Document
+              </OriginLink>
+            ) : null}
+          </div>
+        }
+      />
+      {noService ? (
+        <p
+          id="upload-needs-service"
+          role="status"
+          data-testid="upload-needs-service"
+          className="rounded-control bg-warning-soft px-4 py-3 text-sm text-heading"
+        >
+          No open service, so nothing can be uploaded yet: every document belongs to a service.{' '}
+          <Link
+            href={`/clients/${encodeURIComponent(clientId)}/services`}
+            className="font-medium text-action underline"
           >
-            <UploadSimple aria-hidden weight="bold" className="size-4" /> Upload Document
-          </Button>
-        ) : null}
-      </div>
-      {/* Clients Review 2 (N8-37): Request a Document and the open requests come first. */}
+            Enroll in a service
+          </Link>{' '}
+          first, then upload.
+        </p>
+      ) : null}
+      {/* N8-37: the open requests come first. */}
       <RequestList clientId={clientId} />
       <PageState query={categories}>
         {(items) => (
@@ -132,6 +181,9 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
           </>
         )}
       </PageState>
+      {requesting ? (
+        <RequestDocumentForm clientId={clientId} onClose={() => setRequesting(false)} />
+      ) : null}
     </div>
   );
 }

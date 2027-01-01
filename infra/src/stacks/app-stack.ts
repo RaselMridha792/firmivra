@@ -30,12 +30,18 @@ import { firmKeyStatements } from '../firm-key-policy';
 import type { AuthStack } from './auth-stack';
 import { AppAlarms } from './app-alarms';
 import type { DataStack } from './data-stack';
+import { EmailEvents } from './email-events';
 import type { EmailStack } from './email-stack';
 import { MalwareScan } from './malware-scan';
 import type { NetworkStack } from './network-stack';
 
 export type Site = 'admin' | 'app' | 'portal';
 const SITES: Site[] = ['admin', 'app', 'portal'];
+
+const SERVICE_ENDPOINTS = {
+  api: { port: 4000, healthPath: '/api/v1/health' },
+  web: { port: 3000, healthPath: '/healthz' },
+} as const;
 
 export interface AppStackProps extends StackProps {
   config: EnvConfig;
@@ -65,11 +71,15 @@ export class AppStack extends Stack {
   readonly migrateTask: ecs.FargateTaskDefinition;
   readonly migrateLogGroup: logs.LogGroup;
   readonly distributions: Record<Site, cloudfront.Distribution>;
+  /** The public website's distribution (customDomain.websiteHost only). */
+  readonly websiteDistribution?: cloudfront.Distribution;
   /** Host name of each site (custom host, or the CloudFront domain). */
   readonly siteHosts: Record<Site, string>;
   /** Alarm emails (Rasel subscribes by CLI after the deploy; no address in the repo). */
   readonly alarmTopic: sns.Topic;
   readonly malwareScan: MalwareScan;
+  /** Delivered and bounced events of our emails (config.emailEvents only). */
+  readonly emailEvents?: EmailEvents;
 
   constructor(scope: Construct, id: string, props: AppStackProps) {
     super(scope, id, props);
@@ -177,7 +187,7 @@ export class AppStack extends Stack {
         })
       : undefined;
 
-    const distribution = (site: Site) => {
+    const distribution = (site: Site | 'website', host?: string) => {
       const origin = origins.VpcOrigin.withVpcOrigin(vpcOrigin, {
         customHeaders: { 'X-Origin-Verify': originHeader },
         // 60 s, CloudFront's most without a quota raise: confirming a 100 MB upload reads the
@@ -195,9 +205,9 @@ export class AppStack extends Stack {
       };
       return new cloudfront.Distribution(this, `${site}Distribution`, {
         comment: name(site),
-        ...(domain && certificate
+        ...(host && certificate
           ? {
-              domainNames: [domain.hosts[site]],
+              domainNames: [host],
               certificate,
               minimumProtocolVersion: cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,
             }
@@ -217,10 +227,13 @@ export class AppStack extends Stack {
       });
     };
     this.distributions = {
-      admin: distribution('admin'),
-      app: distribution('app'),
-      portal: distribution('portal'),
+      admin: distribution('admin', domain?.hosts.admin),
+      app: distribution('app', domain?.hosts.app),
+      portal: distribution('portal', domain?.hosts.portal),
     };
+    if (domain?.websiteHost) {
+      this.websiteDistribution = distribution('website', domain.websiteHost);
+    }
     this.siteHosts = {
       admin: domain?.hosts.admin ?? this.distributions.admin.distributionDomainName,
       app: domain?.hosts.app ?? this.distributions.app.distributionDomainName,
@@ -242,12 +255,21 @@ export class AppStack extends Stack {
           target,
         });
       }
+      if (domain.websiteHost && this.websiteDistribution) {
+        const target = route53.RecordTarget.fromAlias(
+          new targets.CloudFrontTarget(this.websiteDistribution),
+        );
+        const recordName = domain.websiteHost;
+        new route53.ARecord(this, 'websiteA', { zone, recordName, target });
+        new route53.AaaaRecord(this, 'websiteAaaa', { zone, recordName, target });
+      }
     }
 
     const sites = {
       ADMIN_BASE_URL: `https://${this.siteHosts.admin}`,
       APP_BASE_URL: `https://${this.siteHosts.app}`,
       PORTAL_BASE_URL: `https://${this.siteHosts.portal}`,
+      ...(domain?.websiteHost ? { WEBSITE_BASE_URL: `https://${domain.websiteHost}` } : {}),
     };
     const database = {
       DB_HOST: data.db.dbInstanceEndpointAddress,
@@ -305,6 +327,13 @@ export class AppStack extends Stack {
       alarmTopic: this.alarmTopic,
       apiLogs,
     });
+    if (email && config.emailEvents) {
+      this.emailEvents = new EmailEvents(this, 'EmailEvents', {
+        config,
+        configurationSet: email.configurationSet,
+        alarmTopic: this.alarmTopic,
+      });
+    }
 
     // ---------- API ----------
     // R4 submit: HMAC-SHA256 of the EIN into firm_applications.ein_hash (the duplicate-EIN check).
@@ -330,6 +359,25 @@ export class AppStack extends Stack {
     const stripe = config.stripeSecretName
       ? secretsmanager.Secret.fromSecretNameV2(this, 'StripeKeys', config.stripeSecretName)
       : undefined;
+
+    // ECS only counts container checks declared in the task definition. With these checks, the
+    // prod scheduler waits for both the container and the ALB before counting a replacement task.
+    const prodContainerHealth = (
+      key: keyof typeof SERVICE_ENDPOINTS,
+    ): Pick<ecs.ContainerDefinitionOptions, 'healthCheck'> => {
+      if (config.envName !== 'prod') return {};
+      const { port, healthPath } = SERVICE_ENDPOINTS[key];
+      return {
+        healthCheck: {
+          command: ['CMD', 'wget', '-qO-', `http://127.0.0.1:${port}${healthPath}`],
+          interval: Duration.seconds(30),
+          timeout: Duration.seconds(5),
+          startPeriod: Duration.seconds(20),
+          retries: 3,
+        },
+      };
+    };
+
     const apiTask = new ecs.FargateTaskDefinition(this, 'ApiTask', {
       family: name('api'),
       cpu: config.task.cpu,
@@ -338,7 +386,8 @@ export class AppStack extends Stack {
     });
     apiTask.addContainer('api', {
       image: ecs.ContainerImage.fromEcrRepository(this.repositories.api, tag),
-      portMappings: [{ containerPort: 4000 }],
+      portMappings: [{ containerPort: SERVICE_ENDPOINTS.api.port }],
+      ...prodContainerHealth('api'),
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'api', logGroup: apiLogs }),
       // SIGTERM comes at the start of a Fargate Spot interruption's two minutes; 60 s lets the scan
       // result in hand (about 48 s worst case) and open requests finish before SIGKILL.
@@ -347,7 +396,7 @@ export class AppStack extends Stack {
         NODE_ENV: 'production',
         AUTH_MODE: 'cognito',
         LOG_LEVEL: 'info',
-        API_PORT: '4000',
+        API_PORT: String(SERVICE_ENDPOINTS.api.port),
         ...sites,
         ...database,
         DB_APP_USER: 'firmivra_app',
@@ -373,6 +422,7 @@ export class AppStack extends Stack {
           : { EMAIL_MODE: 'log' }),
         SMS_MODE: config.smsMode ?? 'sns',
         SCAN_RESULTS_QUEUE_URL: this.malwareScan.queue.queueUrl,
+        ...(this.emailEvents ? { EMAIL_EVENTS_QUEUE_URL: this.emailEvents.queue.queueUrl } : {}),
       },
       secrets: {
         DB_APP_PASSWORD: ecs.Secret.fromSecretsManager(data.appDbSecret, 'password'),
@@ -424,6 +474,15 @@ export class AppStack extends Stack {
         resources: [this.malwareScan.queue.queueArn],
       }),
     );
+    if (this.emailEvents) {
+      apiRole.addToPrincipalPolicy(
+        new iam.PolicyStatement({
+          sid: 'EmailEventsQueue',
+          actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:ChangeMessageVisibility'],
+          resources: [this.emailEvents.queue.queueArn],
+        }),
+      );
+    }
     email?.identity.grantSendEmail(apiRole);
     // The identity's default configuration set (email-stack.ts) is applied even when the API
     // never names it: SES still checks the caller's permission on that configuration set
@@ -487,10 +546,11 @@ export class AppStack extends Stack {
     });
     webTask.addContainer('web', {
       image: ecs.ContainerImage.fromEcrRepository(this.repositories.web, tag),
-      portMappings: [{ containerPort: 3000 }],
+      portMappings: [{ containerPort: SERVICE_ENDPOINTS.web.port }],
+      ...prodContainerHealth('web'),
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'web', logGroup: logGroup('web') }),
       environment: {
-        PORT: '3000',
+        PORT: String(SERVICE_ENDPOINTS.web.port),
         HOSTNAME: '0.0.0.0',
         NEXT_TELEMETRY_DISABLED: '1',
         ADMIN_HOST: this.siteHosts.admin,
@@ -582,8 +642,9 @@ export class AppStack extends Stack {
       }
     }
 
-    const targetGroup = (key: string, port: number, healthPath: string) =>
-      new elbv2.ApplicationTargetGroup(this, `${key}Targets`, {
+    const targetGroup = (key: keyof typeof SERVICE_ENDPOINTS) => {
+      const { port, healthPath } = SERVICE_ENDPOINTS[key];
+      return new elbv2.ApplicationTargetGroup(this, `${key}Targets`, {
         targetGroupName: name(key),
         vpc: network.vpc,
         port,
@@ -603,8 +664,9 @@ export class AppStack extends Stack {
           unhealthyThresholdCount: 6,
         },
       });
-    const apiTargets = targetGroup('api', 4000, '/api/v1/health');
-    const webTargets = targetGroup('web', 3000, '/healthz');
+    };
+    const apiTargets = targetGroup('api');
+    const webTargets = targetGroup('web');
     apiService.attachToApplicationTargetGroup(apiTargets);
     webService.attachToApplicationTargetGroup(webTargets);
     const fromCloudFront = elbv2.ListenerCondition.httpHeader('X-Origin-Verify', [originHeader]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estimateQuarterlySteady } from '../../src/index.js';
+import { estimateQuarterlySteady, QuarterlySteadyInput } from '../../src/index.js';
 
 const $ = (d: number) => d * 100;
 
@@ -61,6 +61,23 @@ describe('Quarterly estimate, income fairly steady', () => {
     ).toBe($(10_000));
   });
 
+  it('takes a negative prior-year AGI (a loss year) at the 100% rate (R14)', () => {
+    const r = estimateQuarterlySteady({
+      ...SELF_EMPLOYED,
+      priorYear: { totalTax: 2_000, agi: -15_000.5, coveredTwelveMonths: true },
+    });
+    expect(r.priorYearAmount).toBe($(2_000));
+  });
+
+  it('refuses a prior-year AGI past the limits', () => {
+    expect(
+      QuarterlySteadyInput.safeParse({
+        filingStatus: 'SINGLE',
+        priorYear: { totalTax: 0, agi: -100_000_001, coveredTwelveMonths: true },
+      }).success,
+    ).toBe(false);
+  });
+
   it('ignores a prior year that did not cover 12 months', () => {
     const r = estimateQuarterlySteady({
       ...SELF_EMPLOYED,
@@ -114,6 +131,28 @@ describe('Quarterly estimate, income fairly steady', () => {
     });
     expect(r.taxableIncome).toBe($(50_000));
     expect(r.notices).toContain('MFS_STANDARD_NOT_ALLOWED');
+  });
+
+  it('uses the standard deduction when it is larger than the itemized amount (R14)', () => {
+    // Client Portal Review 3 R14: Single, $60,000 wages, $5,000 itemized against the $16,100
+    // standard deduction: the standard one is used, so $43,900 is taxable.
+    const small = estimateQuarterlySteady({
+      filingStatus: 'SINGLE',
+      wages: 60_000,
+      deductionType: 'ITEMIZED',
+      itemizedDeductions: 5_000,
+    });
+    expect(small.taxableIncome).toBe($(43_900));
+    expect(small.notices).toContain('STANDARD_LARGER');
+    // A larger itemized amount is used as entered.
+    const large = estimateQuarterlySteady({
+      filingStatus: 'SINGLE',
+      wages: 60_000,
+      deductionType: 'ITEMIZED',
+      itemizedDeductions: 20_000,
+    });
+    expect(large.taxableIncome).toBe($(40_000));
+    expect(large.notices).not.toContain('STANDARD_LARGER');
   });
 
   it('refuses bad input', () => {

@@ -8,6 +8,7 @@ import {
   AutomationRunStatus,
   AutomationStatus,
   AutomationTiming,
+  AutomationCustomFieldType,
   MatchMode,
   OffsetUnit,
   TaskPriority,
@@ -52,6 +53,27 @@ export const AutomationEventCode = z
 export const AutomationActionType = z
   .string()
   .regex(/^[A-Z][A-Z0-9_]{1,39}$/, 'Use an action type code');
+
+/** A firm-defined client profile field used by the custom-field trigger. */
+export const AutomationCustomFieldDefinition = z.object({
+  id: z.uuid(),
+  key: z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
+  label: z.string().min(1).max(80),
+  valueType: AutomationCustomFieldType,
+  archivedAt: DateTime.nullable(),
+  createdAt: DateTime,
+});
+export type AutomationCustomFieldDefinition = z.infer<typeof AutomationCustomFieldDefinition>;
+
+/** A firm may define at most this many client fields. */
+export const MAX_AUTOMATION_CUSTOM_FIELDS = 50;
+
+export const CreateAutomationCustomFieldRequest = z.strictObject({
+  key: z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
+  label: z.string().trim().min(1).max(80),
+  valueType: AutomationCustomFieldType,
+});
+export type CreateAutomationCustomFieldRequest = z.input<typeof CreateAutomationCustomFieldRequest>;
 
 // ---------- The catalog (data, from the API) ----------
 
@@ -128,6 +150,11 @@ export const AutomationEvent = z.object({
    * has no client, so only an action that needs none (`needsClient` false) fits it.
    */
   hasClient: z.boolean(),
+  /**
+   * Automations Review 3 R03 (#81, Dec 26): other trigger categories that list it too, such as the
+   * firm's own custom triggers under Custom. A rule still keeps the event's own `module`.
+   */
+  alsoIn: z.array(AutomationModule).default([]),
 });
 export type AutomationEvent = z.infer<typeof AutomationEvent>;
 
@@ -196,7 +223,16 @@ export const AutomationCatalog = z.object({
   events: z.array(AutomationEvent),
   actions: z.array(AutomationActionTypeInfo),
   /** Approved merge fields a template or message may use. */
-  variables: z.array(z.object({ key: z.string(), label: z.string() })),
+  /**
+   * The merge fields a message or note may use. One with a `recordKind` (Automations Review 3
+   * R15: an invoice's number, balance still owed, total and due date) only works on a trigger
+   * about that kind of record.
+   */
+  variables: z.array(
+    z.object({ key: z.string(), label: z.string(), recordKind: z.string().optional() }),
+  ),
+  /** Providers with a working firm connection, so integration triggers can be explained accurately. */
+  connectedProviders: z.array(z.string()).default([]),
 });
 export type AutomationCatalog = z.infer<typeof AutomationCatalog>;
 
@@ -214,6 +250,9 @@ const ConfigValue = z.union([
 export const AutomationEventSource = z.enum(['INTEGRATION_VERIFIED', 'MANUAL', 'EITHER']);
 export type AutomationEventSource = z.infer<typeof AutomationEventSource>;
 
+/** Maximum business-day offset accepted by automation trigger definitions. */
+export const MAX_BUSINESS_DAY_OFFSET = 260;
+
 /** Step 1: what starts the rule. BEFORE and AFTER need an offset; IMMEDIATE and SCHEDULED have none. */
 export const AutomationTrigger = z
   .strictObject({
@@ -228,6 +267,11 @@ export const AutomationTrigger = z
      * event, none for any other. INTEGRATION_VERIFIED waits for a verified integration event.
      */
     source: AutomationEventSource.nullable().optional(),
+    /**
+     * Automations Review 3 R03, "On a date you choose" (`client.on_date`) only: the firm's day
+     * (YYYY-MM-DD) the rule runs on, once for each client that matches its conditions.
+     */
+    onDate: z.iso.date().nullable().optional(),
   })
   .superRefine((t, ctx) => {
     const offset = t.timing === 'BEFORE' || t.timing === 'AFTER';
@@ -245,6 +289,17 @@ export const AutomationTrigger = z
         message: 'An immediate or scheduled rule has no offset',
       });
     }
+    if (
+      t.offsetUnit === 'BUSINESS_DAY' &&
+      t.offsetValue != null &&
+      t.offsetValue > MAX_BUSINESS_DAY_OFFSET
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['offsetValue'],
+        message: `Use at most ${MAX_BUSINESS_DAY_OFFSET} business days`,
+      });
+    }
   });
 export type AutomationTrigger = z.input<typeof AutomationTrigger>;
 
@@ -258,6 +313,13 @@ export const AutomationCondition = z.strictObject({
 });
 export type AutomationCondition = z.input<typeof AutomationCondition>;
 
+/** Automations Review 3 R21: how a delay was entered. */
+export const AutomationDelayUnit = z.enum(['MINUTES', 'HOURS', 'DAYS', 'BUSINESS_DAYS']);
+export type AutomationDelayUnit = z.infer<typeof AutomationDelayUnit>;
+/** R21: where a delay counts from. */
+export const AutomationDelayFrom = z.enum(['TRIGGER', 'PREVIOUS_ACTION']);
+export type AutomationDelayFrom = z.infer<typeof AutomationDelayFrom>;
+
 /**
  * Step 3: an action. `id` is its key inside the version (an idempotency key is built from the
  * rule, the record, the occurrence and this id). `delayMinutes` waits before it runs (a Delay / Wait
@@ -270,6 +332,14 @@ export const AutomationAction = z.strictObject({
   type: AutomationActionType,
   config: z.record(z.string().max(60), ConfigValue).optional().default({}),
   delayMinutes: z.number().int().min(0).max(525_600).optional().default(0),
+  /**
+   * Automations Review 3 R20, R21: the unit the delay was entered in. BUSINESS_DAYS counts the
+   * firm's open days (its zone, its hours, its closed days); `delayMinutes` is then the days times
+   * 1,440. Left out: the delay is plain time.
+   */
+  delayUnit: AutomationDelayUnit.optional(),
+  /** R21: whether the delay counts from the trigger (default) or from when the previous action finished. */
+  delayFrom: AutomationDelayFrom.optional(),
   dependsOn: z
     .string()
     .regex(/^[a-z][a-z0-9_-]{0,39}$/)
@@ -303,6 +373,9 @@ export const AutomationRuleSettings = z.strictObject({
     .optional(),
   /** Stop and alert when a run would act on more than this many records. */
   safetyThreshold: z.number().int().min(1).max(100_000).nullable().optional(),
+  /** R11: null inherits the firm's missed-run policy. */
+  missedRunPolicy: z.enum(['RUN_ONCE', 'SKIP', 'REPLAY_WINDOW']).nullable().optional(),
+  missedRunWindowDays: z.number().int().min(1).max(90).nullable().optional(),
 });
 export type AutomationRuleSettings = z.input<typeof AutomationRuleSettings>;
 
@@ -346,6 +419,8 @@ export const AutomationDefinitionView = z.object({
     offsetUnit: OffsetUnit.nullable(),
     /** AU-F30: a confirmable event's source; null for any other event. */
     source: AutomationEventSource.nullable(),
+    /** Automations Review 3 R03: the day an "On a date you choose" rule runs; null otherwise. */
+    onDate: z.string().nullable().optional(),
   }),
   matchMode: MatchMode,
   conditions: z.array(
@@ -361,6 +436,9 @@ export const AutomationDefinitionView = z.object({
       type: AutomationActionType,
       config: z.record(z.string(), ConfigValue),
       delayMinutes: z.number().int(),
+      /** R20, R21: absent on a rule saved before (plain time, from the trigger). */
+      delayUnit: AutomationDelayUnit.optional(),
+      delayFrom: AutomationDelayFrom.optional(),
       dependsOn: z.string().nullable(),
       /** AU-F26 Conditional branch: the action's own conditions (absent: it always runs). */
       onlyIf: z
@@ -381,6 +459,8 @@ export const AutomationDefinitionView = z.object({
     addToCalendar: z.boolean(),
     quietHours: z.object({ start: z.string(), end: z.string() }).nullable(),
     safetyThreshold: z.number().int().nullable(),
+    missedRunPolicy: z.enum(['RUN_ONCE', 'SKIP', 'REPLAY_WINDOW']).nullable(),
+    missedRunWindowDays: z.number().int().min(1).max(90).nullable(),
   }),
 });
 export type AutomationDefinitionView = z.infer<typeof AutomationDefinitionView>;
@@ -432,6 +512,30 @@ export const AutomationOverview = z.object({
     failedRuns24h: z.number().int(),
     rulesNeedingAttention: z.number().int(),
     pendingRuns: z.number().int(),
+    /**
+     * Automations Review 3 R23: the system itself, apart from single runs. BEHIND (actions due
+     * over 15 minutes ago still waiting: the scheduler stopped or fell behind) and PAUSED (the
+     * firm's emergency pause) are urgent. Each says what is affected and what to do next.
+     */
+    system: z.object({
+      status: z.enum(['OK', 'PAUSED', 'BEHIND']),
+      affected: z.string().nullable(),
+      nextStep: z.string().nullable(),
+      since: DateTime.nullable(),
+    }),
+    /** R23: the latest failed or partial runs in 24 hours, each opening its own log. */
+    failures: z
+      .array(
+        z.object({
+          runId: z.uuid(),
+          ruleName: z.string(),
+          status: z.enum(['FAILED', 'PARTIAL_SUCCESS']),
+          affected: z.string(),
+          nextStep: z.string(),
+          at: DateTime,
+        }),
+      )
+      .max(5),
   }),
   recent: z.array(AutomationRunRow).max(10),
   canCreate: z.boolean(),
@@ -440,6 +544,41 @@ export const AutomationOverview = z.object({
   canManageTasks: z.boolean(),
 });
 export type AutomationOverview = z.infer<typeof AutomationOverview>;
+
+/**
+ * GET /business/automations/rules/{id}/explain (Automations Review 3 R28): why the rule did or
+ * didn't act for one client or one record, as the engine decides it. One of the two, or neither
+ * for the rule's own state (active, paused, the firm's pause) only.
+ */
+export const AutomationExplainQuery = z
+  .strictObject({ clientId: z.uuid().optional(), recordId: z.uuid().optional() })
+  .refine((q) => !(q.clientId && q.recordId), 'Choose a client or a record, not both');
+export type AutomationExplainQuery = z.input<typeof AutomationExplainQuery>;
+
+export const AutomationExplanation = z.object({
+  outcome: z.enum([
+    'RAN',
+    'ACTION_FAILED',
+    'SKIPPED',
+    'IN_PROGRESS',
+    'RULE_NOT_ACTIVE',
+    'FIRM_PAUSED',
+    'WAITING_FOR_EVENT',
+    'CONDITIONS_NOT_MET',
+    'DUE_NEXT_CHECK',
+  ]),
+  /** One plain sentence for the person. */
+  message: z.string(),
+  /** The conditions that did not hold, in words (CONDITIONS_NOT_MET). */
+  failedConditions: z.array(z.string()),
+  /** The run to open in the log (RAN, ACTION_FAILED, SKIPPED, IN_PROGRESS). */
+  runId: z.uuid().nullable(),
+  /** The event the rule waits for, in words. */
+  trigger: z.string(),
+  /** Changes before this never start the rule: its live version began then. */
+  since: DateTime.nullable(),
+});
+export type AutomationExplanation = z.infer<typeof AutomationExplanation>;
 
 // ---------- Rules ----------
 
@@ -701,8 +840,11 @@ export const AutomationTemplateRow = z.object({
   /** One of the firm's installed starter templates ("Popular Automation Templates"). */
   starter: z.boolean(),
   requiredIntegrations: z.array(z.string()),
-  /** A required integration is not connected. */
-  integrationsMissing: z.array(z.string()),
+  /**
+   * The required integrations that are not connected: the provider's code and its name as
+   * Integrations shows it ("QuickBooks Online"), which the screens name (#81, Dec 26).
+   */
+  integrationsMissing: z.array(z.object({ provider: z.string(), name: z.string() })),
   triggerSummary: z.string(),
   actionsSummary: z.string(),
   archived: z.boolean(),
@@ -886,7 +1028,8 @@ export type RerunAutomationRequest = z.input<typeof RerunAutomationRequest>;
  */
 export const ExportAutomationLogsRequest = z.strictObject({
   filter: AutomationRunsQuery.omit({ page: true, pageSize: true }),
-  format: z.literal('CSV').optional().default('CSV'),
+  /** Automations Review 3 R25: CSV or PDF, with the same rows and the chosen filters. */
+  format: z.enum(['CSV', 'PDF']).optional().default('CSV'),
 });
 export type ExportAutomationLogsRequest = z.input<typeof ExportAutomationLogsRequest>;
 export const AutomationLogExport = DownloadLink.extend({
@@ -896,6 +1039,9 @@ export const AutomationLogExport = DownloadLink.extend({
 export type AutomationLogExport = z.infer<typeof AutomationLogExport>;
 
 // ---------- Settings ----------
+
+/** Automations Review 3 R26: how long run logs are kept, in days (the database's own range). */
+export const LOG_RETENTION_DAYS = { min: 90, max: 3_650 } as const;
 
 /**
  * GET and PUT /business/automations/settings: quiet hours for client messages, the default
@@ -914,7 +1060,30 @@ export const AutomationSettingsView = z.object({
   timezone: z.string(),
   /** AU-F29: members may confirm external outcomes by hand. Off until an Owner or Admin turns it on. */
   manualConfirmationEnabled: z.boolean(),
+  /** R11: what to do with runs that became due while the firm could not scan. */
+  missedRunPolicy: z.enum(['RUN_ONCE', 'SKIP', 'REPLAY_WINDOW']),
+  missedRunWindowDays: z.number().int().min(1).max(90),
+  /** R12: how two rules that target the same record are resolved. */
+  conflictPolicy: z.enum(['PRIORITY_THEN_OLDEST', 'SKIP_BOTH']),
+  /** R13: a firm-wide automation pause. */
+  pausedAt: DateTime.nullable(),
+  pausedBy: MemberRef.nullable(),
   updatedAt: DateTime.nullable(),
+  /**
+   * Automations Review 3 R20: the calendar a delay in business days counts on, as the engine
+   * reads it, in the firm's time zone: Monday to Friday (weekday 1 to 5) with the firm's opening
+   * hours, and the coming days the firm calendar closes the whole firm (its holidays), as days.
+   */
+  businessDays: z.object({
+    hours: z.array(
+      z.object({
+        weekday: z.number().int().min(1).max(5),
+        opensAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+        closesAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      }),
+    ),
+    closedDays: z.array(z.iso.date()).max(12),
+  }),
 });
 export type AutomationSettingsView = z.infer<typeof AutomationSettingsView>;
 export const SaveAutomationSettingsRequest = z
@@ -931,12 +1100,31 @@ export const SaveAutomationSettingsRequest = z
     safetyThreshold: z.number().int().min(1).max(100_000).optional(),
     failureAlertUserIds: z.array(z.uuid()).max(20).optional(),
     minutesSavedPerAction: z.number().int().min(0).max(240).optional(),
-    logRetentionDays: z.number().int().min(30).max(2_555).optional(),
+    /**
+     * Automations Review 3 R26: the database keeps 90 to 3,650 days, so the form, this check and
+     * the API all use that range (a shorter or longer one needs the database check changed first).
+     */
+    logRetentionDays: z
+      .number()
+      .int()
+      .min(LOG_RETENTION_DAYS.min, 'Keep logs between 90 and 3,650 days')
+      .max(LOG_RETENTION_DAYS.max, 'Keep logs between 90 and 3,650 days')
+      .optional(),
     /** AU-F29: Owner or Admin only (403 otherwise). */
     manualConfirmationEnabled: z.boolean().optional(),
+    /** R11/R12: Owner or Admin only. */
+    missedRunPolicy: z.enum(['RUN_ONCE', 'SKIP', 'REPLAY_WINDOW']).optional(),
+    missedRunWindowDays: z.number().int().min(1).max(90).optional(),
+    conflictPolicy: z.enum(['PRIORITY_THEN_OLDEST', 'SKIP_BOTH']).optional(),
   })
   .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
 export type SaveAutomationSettingsRequest = z.input<typeof SaveAutomationSettingsRequest>;
+
+/** R13: the Owner/Admin chooses what happens to actions due during the firm-wide pause. */
+export const ResumeAutomationsRequest = z.strictObject({
+  backlog: z.enum(['RUN_NOW', 'SKIP_DUE']),
+});
+export type ResumeAutomationsRequest = z.input<typeof ResumeAutomationsRequest>;
 
 // ---------- Manual Event Confirmation (AU-F31 to F33) ----------
 
@@ -979,14 +1167,25 @@ export const AutomationEventConfirmation = z.object({
   reference: z.string().nullable(),
   note: z.string().nullable(),
   evidenceDocumentId: z.uuid().nullable(),
-  /** "Manually confirmed", never relabelled as provider evidence; this is added beside it. */
+  /**
+   * "Manually confirmed", never relabelled as provider evidence; this is added beside it. The
+   * provider's code, and its name as Integrations shows it ("QuickBooks Online", #81 Dec 26).
+   */
   providerEvidence: z
-    .object({ verifiedAt: DateTime, provider: z.string(), reference: z.string() })
+    .object({
+      verifiedAt: DateTime,
+      provider: z.string(),
+      providerName: z.string(),
+      reference: z.string(),
+    })
     .nullable(),
 });
 export type AutomationEventConfirmation = z.infer<typeof AutomationEventConfirmation>;
 
-/** GET /business/automations/confirmations?recordId=: newest first, at most 100. */
+/**
+ * GET /business/automations/confirmations?recordId=: newest first, at most 100 (the Automations
+ * screen's Confirmed Events, #81 Dec 26). The legacy Staff role sees only its assigned clients'.
+ */
 export const AutomationConfirmationsQuery = z.strictObject({ recordId: z.uuid().optional() });
 export type AutomationConfirmationsQuery = z.input<typeof AutomationConfirmationsQuery>;
 export const AutomationConfirmationList = z.object({ items: z.array(AutomationEventConfirmation) });
@@ -1009,6 +1208,8 @@ export const AutomationErrorCode = z.enum([
   'INVALID_DEFINITION',
   /** 409: a re-run needs the confirmation that the rule changed, or the run has nothing to retry. */
   'RERUN_NOT_ALLOWED',
+  /** 409: the firm's automations are paused, so nothing is run again by hand either. */
+  'AUTOMATIONS_PAUSED',
   /** 409: a connection the action needs is not active; retries are paused. */
   'INTEGRATION_INACTIVE',
   /** 409: a person is not an active member of the firm. */

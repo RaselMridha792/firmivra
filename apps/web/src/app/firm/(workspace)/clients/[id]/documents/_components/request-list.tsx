@@ -1,15 +1,16 @@
 'use client';
 import { DOCUMENT_ERRORS, type FirmDocumentRequest } from '@firmivra/types';
 import { Badge, Button, Card, Modal, Table, type Column } from '@firmivra/ui';
-import { type ReactNode, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { type ReactNode, useEffect, useState } from 'react';
 import { OriginLink } from '../../../../../../../components/origin-link';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { dateText } from '../../../_components/client-parts';
+import { FirmDay } from './firm-day';
 import { MarkMissingForm } from './mark-missing-form';
-import { RequestDocumentForm } from './request-document-form';
 const labels = {
   REQUESTED: 'Requested',
   SUBMITTED: 'Received',
@@ -43,13 +44,37 @@ function RequestStatus({ row }: { row: FirmDocumentRequest }) {
   );
 }
 
+/** Requests still waiting on the client: what Bookkeeping counts as Missing Documents. */
+export const isOpen = (row: Pick<FirmDocumentRequest, 'status'>) =>
+  row.status === 'REQUESTED' || row.status === 'REJECTED';
+
 export function RequestList({ clientId }: { clientId: string }) {
+  // Bookkeeping Review 3 (missing documents): its Missing Documents tag opens these requests
+  // already narrowed to the open ones (?requests=open), scrolled into view; Show all widens it.
+  const params = useSearchParams();
+  const [openOnly, setOpenOnly] = useState(params.get('requests') === 'open');
+  // Review 3 follow-up (Dec 17): a service's "N requested" link (?serviceId=) opens only that
+  // service's open requests, the ones it counted. Show all widens both.
+  const [serviceOnly, setServiceOnly] = useState(params.get('serviceId'));
+  useEffect(() => {
+    if (window.location.hash === '#document-requests')
+      document.getElementById('document-requests')?.scrollIntoView({ block: 'start' });
+  }, []);
   const requests = useApiQuery(['document-requests', clientId], () =>
     api.documents.requests(clientId),
   );
-  const [creating, setCreating] = useState(false);
   const [missing, setMissing] = useState<string>();
   const [viewing, setViewing] = useState<FirmDocumentRequest>();
+  // Payroll Review 3 F02: a file's "For request" link (?request={id}) opens that exact request:
+  // its section scrolls into view and its details open, once the list has loaded.
+  const asked = params.get('request');
+  const [askedClosed, setAskedClosed] = useState(false);
+  const askedRow = asked && !askedClosed ? requests.data?.find((r) => r.id === asked) : undefined;
+  const shown = viewing ?? askedRow;
+  const askedId = askedRow?.id;
+  useEffect(() => {
+    if (askedId) document.getElementById('document-requests')?.scrollIntoView({ block: 'start' });
+  }, [askedId]);
   const accept = useApiMutation((id: string) => api.documents.acceptRequest(id), {
     invalidate: ['document-requests', clientId],
   });
@@ -133,56 +158,95 @@ export function RequestList({ clientId }: { clientId: string }) {
     },
     { id: 'actions', label: 'Actions', cell: actions },
   ];
+  const narrowOf = (all: FirmDocumentRequest[]) =>
+    all.filter((r) => isOpen(r) && (!serviceOnly || r.service.id === serviceOnly));
+  const narrowed = requests.data ? narrowOf(requests.data) : [];
+  const serviceTitle = serviceOnly
+    ? requests.data?.find((r) => r.service.id === serviceOnly)?.service.title
+    : undefined;
   return (
-    <section className="min-w-0 space-y-4" data-testid="document-requests">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold text-heading">Document requests</h2>
-        <Button onClick={() => setCreating(true)} data-testid="request-document-open">
-          Request a document
-        </Button>
+    <section id="document-requests" className="min-w-0 space-y-4" data-testid="document-requests">
+      {/* A section of the tab, under its title; Request a document is the tab's primary (P4-7). */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-semibold text-heading">Document requests</h3>
+        {/* Bookkeeping Review 3 (Flow-N13): the Missing Documents count Bookkeeping and the
+            client summary show, opening the same open requests; of one service while the list is
+            that service's. */}
+        {requests.data ? (
+          <button
+            type="button"
+            data-testid="missing-documents-count"
+            aria-pressed={openOnly}
+            onClick={() => setOpenOnly(true)}
+            className="inline-flex min-h-9 items-center gap-2 rounded-control border border-divider bg-surface px-3 text-sm font-medium text-heading hover:bg-canvas"
+          >
+            Missing Documents
+            <span className="rounded-full bg-warning-soft px-2 text-warning">
+              {narrowed.length}
+            </span>
+          </button>
+        ) : null}
       </div>
       {accept.error || cancel.error ? (
         <p role="alert" className="text-sm text-danger" data-testid="request-accept-error">
           {errorMessage(accept.error ?? cancel.error, DOCUMENT_ERRORS)}
         </p>
       ) : null}
-      <PageState query={requests} empty="No document requests yet.">
-        {(rows) => (
-          <>
-            <div className="space-y-4 md:hidden" data-testid="requests-mobile-cards">
-              {rows.map((row) => (
-                <Card key={row.id} className="min-w-0 space-y-3" data-testid="request-card">
-                  <h3 className="font-bold text-heading wrap-anywhere">{row.title}</h3>
-                  <p className="text-sm text-muted wrap-anywhere">
-                    {row.service.title}
-                    <TaxYear row={row} />
-                  </p>
-                  <RequestStatus row={row} />
-                  <p className="text-sm text-muted">
-                    Due date: {row.dueOn ? dateText(`${row.dueOn}T12:00:00`) : '\u2014'}
-                  </p>
-                  {actions(row)}
-                </Card>
-              ))}
-            </div>
-            <div
-              className="hidden min-w-0 md:block [&_table]:table-fixed [&_td]:px-2 [&_th]:px-2"
-              data-testid="requests-desktop-table"
-            >
-              <Table
-                rows={rows}
-                columns={columns}
-                rowKey={(row) => row.id}
-                caption="Document requests"
-                pageSize={rows.length}
-              />
-            </div>
-          </>
-        )}
-      </PageState>
-      {creating ? (
-        <RequestDocumentForm clientId={clientId} onClose={() => setCreating(false)} />
+      {openOnly && requests.data ? (
+        <p className="flex flex-wrap items-center gap-2 text-sm" data-testid="requests-open-only">
+          <span className="text-muted">
+            {narrowed.length
+              ? `Showing ${narrowed.length} open ${narrowed.length === 1 ? 'request' : 'requests'} (requested or sent back)${serviceTitle ? ` for ${serviceTitle}` : ''}, still missing from the client.`
+              : 'No open requests: nothing is waiting on the client right now.'}
+          </span>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setOpenOnly(false);
+              setServiceOnly(null);
+            }}
+          >
+            Show all requests
+          </Button>
+        </p>
       ) : null}
+      <PageState query={requests} empty="No document requests yet.">
+        {(all) => {
+          const rows = openOnly ? narrowOf(all) : all;
+          return (
+            <>
+              <div className="space-y-4 md:hidden" data-testid="requests-mobile-cards">
+                {rows.map((row) => (
+                  <Card key={row.id} className="min-w-0 space-y-3" data-testid="request-card">
+                    <h3 className="font-bold text-heading wrap-anywhere">{row.title}</h3>
+                    <p className="text-sm text-muted wrap-anywhere">
+                      {row.service.title}
+                      <TaxYear row={row} />
+                    </p>
+                    <RequestStatus row={row} />
+                    <p className="text-sm text-muted">
+                      Due date: {row.dueOn ? dateText(`${row.dueOn}T12:00:00`) : '\u2014'}
+                    </p>
+                    {actions(row)}
+                  </Card>
+                ))}
+              </div>
+              <div
+                className="hidden min-w-0 md:block [&_table]:table-fixed [&_td]:px-2 [&_th]:px-2"
+                data-testid="requests-desktop-table"
+              >
+                <Table
+                  rows={rows}
+                  columns={columns}
+                  rowKey={(row) => row.id}
+                  caption="Document requests"
+                  pageSize={rows.length}
+                />
+              </div>
+            </>
+          );
+        }}
+      </PageState>
       {missing ? (
         <MarkMissingForm
           clientId={clientId}
@@ -190,7 +254,15 @@ export function RequestList({ clientId }: { clientId: string }) {
           onClose={() => setMissing(undefined)}
         />
       ) : null}
-      {viewing ? <RequestDetails row={viewing} onClose={() => setViewing(undefined)} /> : null}
+      {shown ? (
+        <RequestDetails
+          row={shown}
+          onClose={() => {
+            setViewing(undefined);
+            setAskedClosed(true);
+          }}
+        />
+      ) : null}
     </section>
   );
 }
@@ -230,10 +302,14 @@ function RequestDetails({ row, onClose }: { row: FirmDocumentRequest; onClose: (
             )}
           </Detail>
           <Detail label="Requested">
-            {dateText(row.createdAt)}
+            <FirmDay iso={row.createdAt} />
             {row.requestedBy ? ` by ${row.requestedBy.name}` : ''}
           </Detail>
-          {row.resolvedAt ? <Detail label="Resolved">{dateText(row.resolvedAt)}</Detail> : null}
+          {row.resolvedAt ? (
+            <Detail label="Resolved">
+              <FirmDay iso={row.resolvedAt} />
+            </Detail>
+          ) : null}
           <Detail label="Files received">
             {row.documents.length ? (
               <ul className="flex flex-col gap-1" aria-label="Files received">
@@ -245,7 +321,9 @@ function RequestDetails({ row, onClose }: { row: FirmDocumentRequest; onClose: (
                     >
                       {d.fileName}
                     </OriginLink>{' '}
-                    <span className="text-muted">· {dateText(d.createdAt)}</span>
+                    <span className="text-muted">
+                      · <FirmDay iso={d.createdAt} />
+                    </span>
                   </li>
                 ))}
               </ul>

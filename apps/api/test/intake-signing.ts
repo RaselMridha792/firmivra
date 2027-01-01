@@ -58,7 +58,10 @@ export const TEST_LEAD_SIGNING: IntakeSigner = {
         intakeId: ids.intakeId,
         leadId: intake.leadId,
         printedName: signature.signer.printedName,
-        signatureText: signature.signer.typedSignature,
+        signatureText:
+          signature.signer.method === 'TYPED'
+            ? signature.signer.typedSignature
+            : signature.signer.printedName,
         acknowledgments: acks.map((a) => ({ agreementVersionId: version.id, ...a, checked: true })),
         answersSha256: '0'.repeat(64), // replaced by the database
         evidenceSha256: createHash('sha256').update(randomUUID()).digest('hex'),
@@ -74,6 +77,23 @@ export const TEST_LEAD_SIGNING: IntakeSigner = {
       },
     });
     return { name: sig.printedName, signedAt: sig.signedAt, ip: sig.ip, userAgent: sig.userAgent };
+  },
+  /** Appointments Review 4 (R10): the firm's current Terms and Privacy, without R14's checks. */
+  async acceptLegal(tx, input) {
+    const latest = (kind: 'TERMS' | 'PRIVACY') =>
+      tx.firmLegalDocument.findFirst({
+        where: { businessId: input.businessId, kind },
+        orderBy: { version: 'desc' },
+      });
+    const docs = [await latest('TERMS'), await latest('PRIVACY')];
+    if (docs.some((d) => !d)) return;
+    await tx.intakeLegalAcceptance.createMany({
+      data: docs.map((d) => ({
+        businessId: input.businessId,
+        submissionId: input.submissionId,
+        legalDocumentId: d!.id,
+      })),
+    });
   },
 };
 

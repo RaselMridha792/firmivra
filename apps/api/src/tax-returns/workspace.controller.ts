@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   Param,
   Patch,
@@ -14,6 +15,7 @@ import type {
   EfileReport,
   MailingReport,
   OkResponse,
+  RevealedTaxId,
   TaxApprovalList,
   TaxAuthorizationList,
   TaxChecklist,
@@ -27,6 +29,7 @@ import type {
   TaxReturnPage,
   TaxReturnSummary,
   TaxValidationIssueList,
+  DownloadLink,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
@@ -183,6 +186,23 @@ export class TaxReturnWorkspaceController {
     @Body(new ZodValidationPipe(ExtensionBody)) body: Out<typeof ExtensionBody>,
   ): Promise<TaxReturnDetail> {
     return this.returns.recordExtension(tenant, auth.userId, id, body);
+  }
+
+  /**
+   * Tax Returns F31/F32: one view of the business return's own full EIN (Owner, Admin, Tax
+   * Preparer; others 403 TAX_ID_FULL_VIEW_DENIED). A read, so VIEW is enough to reach the answer;
+   * each view is audited. Never cached.
+   */
+  @Post(':id/business-ein/reveal')
+  @HttpCode(200)
+  @Access('TAX_RETURNS', 'VIEW')
+  @Header('Cache-Control', 'no-store')
+  revealBusinessEin(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<RevealedTaxId> {
+    return this.returns.revealBusinessEin(tenant, auth.userId, id);
   }
 
   /** A business return's own identity, until its first filing (TX-F31, F32). */
@@ -537,7 +557,18 @@ export class TaxReturnWorkspaceController {
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
   ): Promise<TaxReturnDocumentList> {
-    return { items: await this.review.documents(tenant, auth.userId, id) };
+    return this.review.documents(tenant, auth.userId, id);
+  }
+
+  /** F18: a document linked to the return, by the return's own reach. */
+  @Get(':id/documents/:documentId/download')
+  documentDownload(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('documentId', idPipe) documentId: string,
+  ): Promise<DownloadLink> {
+    return this.review.documentDownload(tenant, auth.userId, id, documentId);
   }
 
   @Post(':id/documents')
@@ -549,7 +580,7 @@ export class TaxReturnWorkspaceController {
     @Param('id', idPipe) id: string,
     @Body(new ZodValidationPipe(LinkDocumentBody)) body: Out<typeof LinkDocumentBody>,
   ): Promise<TaxReturnDocumentList> {
-    return { items: await this.review.linkDocument(tenant, auth.userId, id, body) };
+    return this.review.linkDocument(tenant, auth.userId, id, body);
   }
 
   @Delete(':id/documents/:documentId')

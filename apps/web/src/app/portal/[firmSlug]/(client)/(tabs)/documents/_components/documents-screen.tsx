@@ -1,15 +1,32 @@
 'use client';
 
-import { DOCUMENT_ERRORS, type MyDocument, PORTAL_BLOCKED_TEXT } from '@firmivra/types';
+import {
+  DOCUMENT_ERRORS,
+  type MyDocument,
+  type MyDocumentRequest,
+  PORTAL_BLOCKED_TEXT,
+} from '@firmivra/types';
 import { Badge, Button, Card, type Column, Input, Select, Table } from '@firmivra/ui';
-import { CloudUpload, Download, FileImage, FileSpreadsheet, FileText, Info } from 'lucide-react';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { useDeferredValue, useState } from 'react';
+import {
+  CloudUpload,
+  Download,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+  Info,
+  Trash2,
+} from 'lucide-react';
+import { useParams, useSearchParams } from 'next/navigation';
+import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
+import { usePagedRows, useListParams, useScrollRestore } from '../../../_components/list-state';
+import { useMessagesAllowed } from '../../../_components/my-contact';
+import { NewMessageDialog } from '../../messages/_components/thread-dialogs';
+import { DocumentDetailsDialog } from './document-details';
 import { DocumentRequests } from './document-requests';
 import { type Preset, UploadDialog } from './upload-dialog';
 
@@ -27,14 +44,53 @@ const SOURCES: { id: Source; label: string }[] = [
  */
 export function DocumentsScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
-  const router = useRouter();
   const { business } = usePortal();
   const source: Source = useSearchParams().get('source') === 'firm' ? 'FIRM' : 'MINE';
   const firm = source === 'FIRM';
-  const [categoryId, setCategoryId] = useState('');
-  const [year, setYear] = useState('');
-  const [search, setSearch] = useState('');
-  const [uploading, setUploading] = useState<{ preset?: Preset } | null>(null);
+  // Client Portal Review 3 R02: the filters, search and page are in the address, so Back keeps them.
+  const list$ = useListParams();
+  const categoryId = list$.get('category');
+  const year = list$.get('year');
+  const [search, setSearch] = useState(() => list$.get('q'));
+  const changeSearch = (value: string) => {
+    setSearch(value);
+    list$.set({ q: value.trim() ? value : null, page: null });
+  };
+  const setCategoryId = (value: string) => list$.set({ category: value, page: null });
+  const setYear = (value: string) => list$.set({ year: value, page: null });
+  // Client Portal Review 3 R02: Home's Upload opens the upload (`?upload=1`), and a request's
+  // link opens that request's upload (`?request=`).
+  const uploadAsked = list$.get('upload') === '1';
+  const [uploading, setUploading] = useState<{ preset?: Preset } | null>(() =>
+    uploadAsked ? {} : null,
+  );
+  // Asked again while Documents is open (Quick Links, Home's Upload): the address changes only,
+  // so open it then too, not only on the first load (the lead's Dec 13 review).
+  const [seenUpload, setSeenUpload] = useState(uploadAsked);
+  if (seenUpload !== uploadAsked) {
+    setSeenUpload(uploadAsked);
+    if (uploadAsked) setUploading({});
+  }
+  const focusRequest = list$.get('request') || undefined;
+  const [requestGone, setRequestGone] = useState(false);
+  const onFocused = useCallback((found: boolean) => setRequestGone(!found), []);
+  const onRequestUpload = useCallback(
+    (r: MyDocumentRequest) =>
+      setUploading({
+        preset: {
+          serviceId: r.service.id,
+          requestId: r.id,
+          request: { title: r.title, serviceTitle: r.service.title, taxYear: r.taxYear ?? null },
+          // Client Portal Review 3 R07: Replace file on a request the firm hasn't reviewed.
+          ...(r.status === 'SUBMITTED' ? { replacing: true } : {}),
+        },
+      }),
+    [],
+  );
+  const closeUpload = () => {
+    setUploading(null);
+    if (list$.get('upload') || list$.get('request')) list$.set({ upload: null, request: null });
+  };
   const [uploaded, setUploaded] = useState<string | null>(null);
   const term = useDeferredValue(search.trim());
   const query = { categoryId: categoryId || undefined, taxYear: year ? Number(year) : undefined };
@@ -44,10 +100,9 @@ export function DocumentsScreen() {
   const list = useApiQuery(['my-documents', slug, source, query, term], () =>
     api.myDocuments(slug).list({ ...query, source, search: term || undefined, limit: 100 }),
   );
-  const choose = (next: Source) => {
-    setYear('');
-    router.replace(next === 'FIRM' ? `/${slug}/documents?source=firm` : `/${slug}/documents`);
-  };
+  useScrollRestore(list.isSuccess);
+  const choose = (next: Source) =>
+    list$.set({ source: next === 'FIRM' ? 'firm' : null, year: null, page: null });
   return (
     <Card className="grid min-w-0 grid-cols-1 gap-4">
       <header className="grid gap-4 md:grid-cols-3">
@@ -89,9 +144,16 @@ export function DocumentsScreen() {
           done.
         </p>
       ) : null}
+      {requestGone ? (
+        <p role="status" className="rounded-card bg-folder-surface p-3 text-sm text-text">
+          That request isn&apos;t in your list any more. Your current requests are below.
+        </p>
+      ) : null}
       <DocumentRequests
         slug={slug}
-        onUpload={(r) => setUploading({ preset: { serviceId: r.service.id, requestId: r.id } })}
+        onUpload={onRequestUpload}
+        focusId={focusRequest}
+        onFocused={onFocused}
       />
       <div role="group" aria-label="Show documents" className="flex flex-wrap gap-2">
         {SOURCES.map((s) => (
@@ -137,25 +199,85 @@ export function DocumentsScreen() {
           placeholder="Search documents…"
           maxLength={100}
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => changeSearch(e.target.value)}
           className="focus:outline-firm-primary!"
         />
       </div>
       <PageState query={list}>
-        {(data) => <DocumentTable slug={slug} rows={data.items} firm={firm} />}
+        {(data) => (
+          <DocumentTable
+            slug={slug}
+            rows={data.items}
+            firm={firm}
+            filtered={Boolean(categoryId || year || term)}
+            openId={list$.get('doc') || undefined}
+            onOpenedClose={() => list$.set({ doc: null })}
+            onClearFilters={() => {
+              setSearch('');
+              list$.set({ category: null, year: null, q: null, page: null });
+            }}
+          />
+        )}
       </PageState>
       <UploadDialog
         slug={slug}
         open={uploading !== null}
         preset={uploading?.preset}
-        onClose={() => setUploading(null)}
+        onClose={closeUpload}
         onUploaded={setUploaded}
       />
     </Card>
   );
 }
 
-function DocumentTable({ slug, rows, firm }: { slug: string; rows: MyDocument[]; firm: boolean }) {
+/** The documents table (also a custom document tab's, CP-5d). */
+export function DocumentTable({
+  slug,
+  rows,
+  firm,
+  filtered = false,
+  onClearFilters,
+  openId,
+  onOpenedClose,
+}: {
+  slug: string;
+  rows: MyDocument[];
+  firm: boolean;
+  /**
+   * Client Portal Review 3 R08: a share notice names one file (`?doc=`). Its details open at once,
+   * loaded by its id (not looked for in the first page of rows, the lead's Dec 13 review), and
+   * again when another notice changes the address; a file this login can't see says so, never
+   * another file.
+   */
+  openId?: string;
+  onOpenedClose?: () => void;
+  /** R06: a filter or search is on, so an empty list means "no match", not "none yet". */
+  filtered?: boolean;
+  onClearFilters?: () => void;
+}) {
+  const { business } = usePortal();
+  const canMessage = useMessagesAllowed(slug);
+  // R06: the client never deletes a file itself; it asks the firm in a message.
+  const [deleting, setDeleting] = useState<MyDocument | null>(null);
+  const [requested, setRequested] = useState<string | null>(null);
+  // R06: one file's details (source, service, request, version, status) and its actions.
+  const [chosen, setChosen] = useState<MyDocument | null>(null);
+  const linked = useApiQuery(['my-document', slug, openId ?? null], () =>
+    openId ? api.myDocuments(slug).get(openId) : Promise.resolve(null),
+  );
+  const linkedDoc = openId ? (linked.data ?? rows.find((d) => d.id === openId) ?? null) : null;
+  const details = chosen ?? linkedDoc;
+  const missing = Boolean(openId) && linked.isError && !rows.some((d) => d.id === openId);
+  const draft = useMemo(
+    () =>
+      deleting
+        ? {
+            subject: `Request to delete ${deleting.fileName}`.slice(0, 200),
+            body: `Please delete the document "${deleting.fileName}" (${deleting.service.title}, uploaded ${day.format(new Date(deleting.uploadedAt))}) from my account.`,
+          }
+        : undefined,
+    [deleting],
+  );
   const download = useApiMutation(async (id: string) => {
     const link = await api.myDocuments(slug).download(id);
     window.location.assign(link.url);
@@ -166,7 +288,31 @@ function DocumentTable({ slug, rows, firm }: { slug: string; rows: MyDocument[];
       label: 'File Name',
       sortable: true,
       sortValue: (d) => d.fileName.toLowerCase(),
-      cell: (d) => <FileNameWithIcon fileName={d.fileName} />,
+      cell: (d) => (
+        <span className="grid min-w-48 gap-1">
+          {/* R06: the name opens the file's details. */}
+          <button
+            type="button"
+            className="min-w-0 text-left hover:underline focus-visible:outline-2 focus-visible:outline-firm-primary"
+            onClick={() => setChosen(d)}
+            aria-label={`Details of ${d.fileName}`}
+          >
+            <FileNameWithIcon fileName={d.fileName} />
+          </button>
+          <span className="text-xs text-muted">
+            {d.source === 'FIRM'
+              ? `Shared by ${business.name}`
+              : d.uploadedBy
+                ? `Uploaded by ${d.uploadedBy.name}`
+                : 'Uploaded by you'}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: 'service',
+      label: 'Service',
+      cell: (d) => <span className="block min-w-32">{d.service.title}</span>,
     },
     { id: 'category', label: 'Category', cell: (d) => d.category?.name ?? 'Uncategorized' },
     {
@@ -180,26 +326,94 @@ function DocumentTable({ slug, rows, firm }: { slug: string; rows: MyDocument[];
     {
       id: 'actions',
       label: 'Actions',
-      cell: (d) =>
-        d.status === 'READY' ? (
-          <Button
-            variant="ghost"
-            className="text-action! underline"
-            disabled={download.isPending}
-            onClick={() => download.mutate(d.id)}
-            aria-label={`Download ${d.fileName}`}
-          >
-            <Download aria-hidden className="size-4" /> Download
-          </Button>
-        ) : d.status === 'CHECKING' ? (
-          <Badge tone="info">Checking…</Badge>
-        ) : (
-          <span className="text-sm text-danger">{PORTAL_BLOCKED_TEXT[d.source]}</span>
-        ),
+      cell: (d) => (
+        <span className="flex min-w-40 flex-wrap items-center gap-x-3 gap-y-1">
+          {d.status === 'READY' && d.viewOnly ? (
+            // R20: shared to view only: no Download (View is in the file's details).
+            <span className="text-sm text-muted" data-testid="view-only">
+              View only
+            </span>
+          ) : d.status === 'READY' ? (
+            <Button
+              variant="ghost"
+              className="whitespace-nowrap text-action! underline"
+              disabled={download.isPending}
+              onClick={() => download.mutate(d.id)}
+              aria-label={`Download ${d.fileName}`}
+            >
+              <Download aria-hidden className="size-4" /> Download
+            </Button>
+          ) : d.status === 'CHECKING' ? (
+            <Badge tone="info">Checking…</Badge>
+          ) : (
+            <span className="text-sm text-danger">{PORTAL_BLOCKED_TEXT[d.source]}</span>
+          )}
+          {d.source === 'MINE' && canMessage ? (
+            <Button
+              variant="ghost"
+              className="whitespace-nowrap text-action! underline"
+              onClick={() => {
+                setRequested(null);
+                setDeleting(d);
+              }}
+              aria-label={`Request deletion of ${d.fileName}`}
+            >
+              <Trash2 aria-hidden className="size-4" /> Request Deletion
+            </Button>
+          ) : null}
+        </span>
+      ),
     },
   ];
+  // Client Portal Review 3 R02: the page and sort are in the address, so Back keeps them.
+  const paged = usePagedRows(rows, columns);
   return (
     <>
+      {missing ? (
+        <p
+          role="status"
+          className="rounded-card bg-folder-surface p-3 text-sm text-text"
+          data-testid="shared-file-missing"
+        >
+          That file isn't in this list. It may have been removed, or it may be shared with another
+          login. Ask {business.name} if you need it.
+        </p>
+      ) : null}
+      {requested ? (
+        <p role="status" className="rounded-card bg-success-soft p-3 text-sm text-success">
+          Your request to delete {requested} was sent to {business.name}. You&apos;ll see their
+          answer in Messages.
+        </p>
+      ) : null}
+      <DocumentDetailsDialog
+        slug={slug}
+        firmName={business.name}
+        doc={details}
+        onClose={() => {
+          setChosen(null);
+          if (openId) onOpenedClose?.();
+        }}
+        onRequestDeletion={
+          canMessage
+            ? (d) => {
+                setChosen(null);
+                setRequested(null);
+                setDeleting(d);
+              }
+            : undefined
+        }
+      />
+      <NewMessageDialog
+        slug={slug}
+        title="Request Deletion"
+        open={deleting !== null}
+        draft={draft}
+        onClose={() => setDeleting(null)}
+        onSent={() => {
+          setRequested(deleting?.fileName ?? null);
+          setDeleting(null);
+        }}
+      />
       {download.isError ? (
         <p role="alert" className="text-sm text-danger">
           {errorMessage(download.error, DOCUMENT_ERRORS)}
@@ -207,18 +421,30 @@ function DocumentTable({ slug, rows, firm }: { slug: string; rows: MyDocument[];
       ) : null}
       <Table
         caption={firm ? 'Documents shared by the firm' : 'My uploaded documents'}
-        rows={rows}
+        rows={paged.rows}
         columns={columns}
         rowKey={(d) => d.id}
-        pageSize={10}
+        pageSize={paged.pageSize}
+        server={paged.server}
         tableClassName="[&_button]:text-firm-text [&_th]:px-3 [&_th]:py-2 [&_td]:px-3 [&_td]:py-2"
-        emptyTitle="No documents yet"
+        emptyTitle={filtered ? 'No documents match' : 'No documents yet'}
         emptyText={
-          firm
-            ? 'No documents have been shared with you yet.'
-            : 'Documents you upload will appear here.'
+          filtered
+            ? 'No documents match these filters or this search. Clear them to see all your documents.'
+            : firm
+              ? 'No documents have been shared with you yet.'
+              : 'Documents you upload will appear here.'
         }
       />
+      {filtered && rows.length === 0 && onClearFilters ? (
+        <Button
+          variant="secondary"
+          className="justify-self-start border-firm-primary text-firm-text hover:bg-folder-surface"
+          onClick={onClearFilters}
+        >
+          Clear filters
+        </Button>
+      ) : null}
     </>
   );
 }

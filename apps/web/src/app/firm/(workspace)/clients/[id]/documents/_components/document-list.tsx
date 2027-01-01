@@ -6,7 +6,7 @@ import { OriginLink } from '../../../../../../../components/origin-link';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../../lib/query';
-import { dateText } from '../../../_components/client-parts';
+import { FirmDay } from './firm-day';
 import { StatusPill } from './status-pill';
 /** Octavia's E8: a file opens its details in Documents (View), with Back to this tab. */
 function ViewLink({ row }: { row: FirmDocument }) {
@@ -24,10 +24,25 @@ function ViewLink({ row }: { row: FirmDocument }) {
 }
 
 const columns: Column<FirmDocument>[] = [
+  // Client Portal Review 3 R06: the service (engagement) each file belongs to, under its name
+  // (a column of its own would push the table wider than a tablet).
   {
     id: 'name',
-    label: 'Name',
-    cell: (row) => <ViewLink row={row} />,
+    label: 'Name / Service',
+    cell: (row) => (
+      <span className="grid min-w-0 gap-0.5">
+        <ViewLink row={row} />
+        <span className="text-xs text-muted wrap-anywhere" data-testid="document-service">
+          {row.service.title}
+        </span>
+        {/* Client Portal Review 3 R09: the return the client uploaded it for. */}
+        {row.taxReturn ? (
+          <span className="text-xs text-muted wrap-anywhere" data-testid="document-tax-return">
+            For {row.taxReturn.label}
+          </span>
+        ) : null}
+      </span>
+    ),
   },
   {
     id: 'category',
@@ -55,11 +70,7 @@ const columns: Column<FirmDocument>[] = [
     id: 'date',
     className: 'w-20 lg:w-28',
     label: 'Date',
-    cell: (row) => (
-      <time className="block" dateTime={row.createdAt}>
-        {dateText(row.createdAt)}
-      </time>
-    ),
+    cell: (row) => <FirmDay className="block" iso={row.createdAt} />,
   },
 ];
 
@@ -93,6 +104,26 @@ export function DocumentList({
       </Button>
     ),
   };
+  // FS-011 / FS-R32: start a signature request from a file in the client's cabinet. Only a
+  // clean file can go into a request; the link carries this client and this document.
+  const signColumn: Column<FirmDocument> = {
+    id: 'sign',
+    className: 'w-24 lg:w-32',
+    label: 'Firm Sign',
+    cell: (row) =>
+      row.scanStatus === 'CLEAN' ? (
+        <OriginLink
+          href={`/firm-sign/new?clientId=${encodeURIComponent(row.clientId)}&documentId=${encodeURIComponent(row.id)}`}
+          className="inline-flex min-h-9 w-full items-center justify-center rounded-control border border-border bg-surface px-1 text-xs font-medium text-action hover:bg-canvas whitespace-nowrap"
+          data-testid="document-request-signature"
+          aria-label={`Request signature for ${row.fileName}`}
+        >
+          Request signature
+        </OriginLink>
+      ) : (
+        <span className="text-xs text-muted">—</span>
+      ),
+  };
   return (
     <div className="min-w-0 max-w-full space-y-4" data-testid="client-documents-list">
       {download.error ? (
@@ -107,6 +138,16 @@ export function DocumentList({
               <ViewLink row={row} />
             </h2>
             <dl className="grid min-w-0 grid-cols-2 gap-3 text-sm">
+              <div className="col-span-2 min-w-0">
+                <dt className="text-muted">Service</dt>
+                <dd className="text-text wrap-anywhere">{row.service.title}</dd>
+              </div>
+              {row.taxReturn ? (
+                <div className="col-span-2 min-w-0">
+                  <dt className="text-muted">Tax return</dt>
+                  <dd className="text-text wrap-anywhere">{row.taxReturn.label}</dd>
+                </div>
+              ) : null}
               <div className="min-w-0">
                 <dt className="text-muted">Category</dt>
                 <dd className="text-text wrap-anywhere">{row.category?.name ?? 'Uncategorized'}</dd>
@@ -118,8 +159,18 @@ export function DocumentList({
             </dl>
             <StatusPill status={row.scanStatus} />
             <p className="text-sm text-muted">
-              Date: <time dateTime={row.createdAt}>{dateText(row.createdAt)}</time>
+              Date: <FirmDay iso={row.createdAt} />
             </p>
+            {row.scanStatus === 'CLEAN' && (
+              <OriginLink
+                href={`/firm-sign/new?clientId=${encodeURIComponent(row.clientId)}&documentId=${encodeURIComponent(row.id)}`}
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-control border border-border bg-surface px-3 text-sm font-medium text-action hover:bg-canvas"
+                data-testid="document-request-signature"
+                aria-label={`Request signature for ${row.fileName}`}
+              >
+                Request signature
+              </OriginLink>
+            )}
             <Button
               variant="secondary"
               className="w-full"
@@ -140,7 +191,7 @@ export function DocumentList({
         >
           <Table
             rows={rows}
-            columns={[...columns, actions]}
+            columns={[...columns, signColumn, actions]}
             rowKey={(row) => row.id}
             caption="Client documents"
             showPagination={false}

@@ -5,6 +5,7 @@ import type {
   PayrollClientWorkspace,
   PayrollFiling,
   PayrollReport,
+  PayrollRunLine,
   PayrollRunRow,
   PayrollWorker,
   PayrollWorkerTab,
@@ -16,25 +17,36 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { exportFailure, saveFile } from '../../../../../lib/save-file';
 import {
   FREQUENCY_LABEL,
   FREQUENCY_OPTIONS,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  ImportedPill,
   PROVIDER_OPTIONS,
+  ProviderStatePill,
   RunStatusPill,
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
   card,
   dayText,
   money,
+  RUN_STATUS_LABEL,
   outlined,
   periodText,
   quiet,
   stamp,
   subtle,
+  syncBlockedReason,
+  taskPeriod,
 } from './payroll-shared';
+import { AutoSyncToggle } from './auto-sync';
+import { ProviderLimitNote } from './provider-sync';
+import { useFirmDay, useFirmDayText } from './firm-day';
 import { WorkerDialog } from './worker-dialog';
+import { RosterImport } from './roster-import';
+import { compareRuns, pickRuns } from './run-compare';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useServiceDocuments } from '../../../../../components/service-documents';
 import { ServiceTasks } from '../../tasks/_components/service-tasks';
@@ -53,16 +65,26 @@ const WORKER_TABS: { id: PayrollWorkerTab; label: string }[] = [
   { id: 'CONTRACTORS', label: 'Contractors' },
 ];
 
+const WORKER_SOURCE: Record<PayrollWorker['source'], string> = {
+  provider: 'From the provider',
+  import: 'From a roster file',
+  manual: 'Added in Firmivra',
+};
+
 /** Employees: the directory of employees and contractors, with their recent changes. */
 export function EmployeesTab({
   id,
+  provider,
   onAdd,
   notice,
 }: {
   id: string;
+  /** The client's payroll provider, for what it does not share. */
+  provider: string | undefined;
   onAdd: (t: 'FULL_TIME' | 'CONTRACTOR') => void;
   notice: Notice;
 }) {
+  const dayOf = useFirmDayText();
   const [tab, setTab] = useState<PayrollWorkerTab>('ALL');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -75,11 +97,23 @@ export function EmployeesTab({
       pageSize: 10,
     }),
   );
+  const locations = useApiQuery([...PAYROLL_KEY, 'locations', id], () => api.payroll.locations(id));
+  const located =
+    (locations.data?.items.length ?? 0) > 0 ||
+    (list.data?.items ?? []).some((w) => w.location !== null);
   const columns: Column<PayrollWorker>[] = [
     {
       id: 'name',
       label: 'Name',
-      cell: (w) => <span className="font-semibold text-heading">{w.displayName}</span>,
+      cell: (w) => (
+        <span className="flex flex-col">
+          <span className="font-semibold text-heading">{w.displayName}</span>
+          {/* F01/B03: whose record it is, so staff know what the next sync can change. */}
+          <span className="text-xs whitespace-nowrap text-muted" data-testid="worker-source">
+            {WORKER_SOURCE[w.source]}
+          </span>
+        </span>
+      ),
     },
     { id: 'type', label: 'Type', cell: (w) => WORKER_TYPE_LABEL[w.workerType] },
     {
@@ -91,6 +125,17 @@ export function EmployeesTab({
           : `${money(w.rateCents)}${w.payType === 'HOURLY' ? '/hr' : w.payType === 'SALARY' ? '/yr' : ''}`,
     },
     { id: 'dept', label: 'Department', cell: (w) => w.department ?? '—' },
+    // Payroll Review 3 Flow-N4: the worker's location, once this employer has any.
+    ...(located
+      ? [
+          {
+            id: 'location',
+            label: 'Location',
+            cell: (w: PayrollWorker) =>
+              w.location ? `${w.location.name} (${w.location.state})` : '—',
+          },
+        ]
+      : []),
     {
       id: 'status',
       label: 'Status',
@@ -113,7 +158,7 @@ export function EmployeesTab({
       label: 'Last Change',
       cell: (w) =>
         w.lastChangeAt
-          ? `${dayText(w.lastChangeAt.slice(0, 10))}${w.lastChangeNote ? ` · ${w.lastChangeNote}` : ''}`
+          ? `${dayOf(w.lastChangeAt)}${w.lastChangeNote ? ` · ${w.lastChangeNote}` : ''}`
           : '—',
     },
   ];
@@ -162,8 +207,10 @@ export function EmployeesTab({
           <button type="button" className={outlined} onClick={() => onAdd('CONTRACTOR')}>
             <Plus aria-hidden weight="bold" className="size-4" /> Add Contractor
           </button>
+          <RosterImport id={id} />
         </div>
       </div>
+      {tab === 'CONTRACTORS' ? <ProviderLimitNote provider={provider} about="contractors" /> : null}
       <div className="relative">
         <Table
           rows={list.data?.items ?? []}
@@ -217,8 +264,21 @@ export function EmployeesTab({
   );
 }
 
+/** An imported run was already run at the provider: it is reviewed here, never continued. */
+const runAction = (r: PayrollRunRow) =>
+  r.status === 'COMPLETED' ? 'View' : r.source === 'provider' ? 'Review' : 'Continue';
+
 /** Payroll Runs: upcoming, in-progress and past runs. Completed runs are never rewritten. */
-export function RunsTab({ id }: { id: string }) {
+export function RunsTab({
+  id,
+  clientId,
+  engagementId,
+}: {
+  id: string;
+  /** F04: the client and its payroll engagement, for each period's Create Task. */
+  clientId: string | undefined;
+  engagementId: string | undefined;
+}) {
   const [page, setPage] = useState(1);
   const list = useApiQuery([...PAYROLL_KEY, 'client-runs', id, page], () =>
     api.payroll.clientRuns(id, { page, pageSize: 10 }),
@@ -233,6 +293,11 @@ export function RunsTab({ id }: { id: string }) {
             {periodText(r.periodStart, r.periodEnd)}
           </Link>
           <span className="text-muted">Run {r.id.slice(0, 8)}</span>
+          {r.source === 'provider' ? (
+            <span className="mt-1">
+              <ImportedPill />
+            </span>
+          ) : null}
         </span>
       ),
     },
@@ -243,10 +308,26 @@ export function RunsTab({ id }: { id: string }) {
     { id: 'gross', label: 'Gross (confirmed)', cell: (r) => money(r.grossCents) },
     { id: 'cost', label: 'Total Cost (confirmed)', cell: (r) => money(r.totalCostCents) },
     { id: 'status', label: 'Firmivra Status', cell: (r) => <RunStatusPill status={r.status} /> },
-    { id: 'prov', label: 'Provider Status', cell: (r) => r.providerStatus ?? '—' },
+    // Review 3 Flow-N7: Draft, Sent to provider or Provider-confirmed, with the provider's own word.
+    {
+      id: 'prov',
+      label: 'Provider Status',
+      cell: (r) => (
+        <span className="flex flex-col items-start gap-1">
+          <ProviderStatePill run={r} />
+          {r.providerStatus ? <span className="text-xs text-muted">{r.providerStatus}</span> : null}
+        </span>
+      ),
+    },
   ];
   return (
     <section className={card} aria-label="Payroll Runs" data-testid="tab-runs">
+      {(list.data?.items ?? []).some((r) => r.source === 'provider') ? (
+        <p className="mb-3 text-sm text-text" data-testid="imported-note">
+          Imported runs carry the provider’s own figures. An Owner or Admin approves each one here
+          to complete it; completed runs stay as they were.
+        </p>
+      ) : null}
       <div className="relative">
         <Table
           rows={list.data?.items ?? []}
@@ -265,13 +346,25 @@ export function RunsTab({ id }: { id: string }) {
               : 'A run starts from Run Payroll once the client has a provider and a pay frequency. Completed runs stay here as they were.'
           }
           rowActions={(r) => (
-            <Link
-              href={`/payroll/runs/${r.id}`}
-              aria-label={`${r.status === 'COMPLETED' ? 'View' : 'Continue'} ${periodText(r.periodStart, r.periodEnd)}`}
-              className={subtle}
-            >
-              {r.status === 'COMPLETED' ? 'View' : 'Continue'}
-            </Link>
+            <span className="flex flex-wrap items-center justify-end gap-3">
+              <Link
+                href={`/payroll/runs/${r.id}`}
+                aria-label={`${runAction(r)} ${periodText(r.periodStart, r.periodEnd)}`}
+                className={subtle}
+              >
+                {runAction(r)}
+              </Link>
+              {/* F04: a task for this saved pay period; the task's details name it. */}
+              {clientId ? (
+                <OriginLink
+                  href={newTaskHref({ clientId, engagementId, period: taskPeriod(r) })}
+                  aria-label={`Create Task for ${periodText(r.periodStart, r.periodEnd)}`}
+                  className={subtle}
+                >
+                  Create Task
+                </OriginLink>
+              ) : null}
+            </span>
           )}
           server={{
             page: list.data?.page ?? 1,
@@ -300,7 +393,8 @@ const FILING_TONE = {
 } as const;
 
 /** Tax Filings: federal, state and local filing and payment records from the provider. Never implies Firmivra filed. */
-export function FilingsTab({ id }: { id: string }) {
+export function FilingsTab({ id, provider }: { id: string; provider: string | undefined }) {
+  const dayOf = useFirmDayText();
   const list = useApiQuery([...PAYROLL_KEY, 'filings', id], () => api.payroll.filings(id));
   const columns: Column<PayrollFiling>[] = [
     {
@@ -331,13 +425,14 @@ export function FilingsTab({ id }: { id: string }) {
       label: 'Source',
       cell: (f) =>
         f.source
-          ? `${f.source === 'provider' ? 'Provider' : 'Import'}${f.sourceSyncedAt ? `, ${dayText(f.sourceSyncedAt.slice(0, 10))}` : ''}`
+          ? `${f.source === 'provider' ? 'Provider' : 'Import'}${f.sourceSyncedAt ? `, ${dayOf(f.sourceSyncedAt)}` : ''}`
           : '—',
     },
   ];
   const c = list.data?.counts;
   return (
     <section className={card} aria-label="Tax Filings" data-testid="tab-filings">
+      <ProviderLimitNote provider={provider} about="filings" />
       <p className="mb-3 flex flex-wrap gap-2 text-sm">
         <Badge tone="info">{c?.upcoming ?? 0} upcoming</Badge>
         <Badge tone="success">{c?.filed ?? 0} filed</Badge>
@@ -357,7 +452,9 @@ export function FilingsTab({ id }: { id: string }) {
           emptyText={
             list.isError
               ? 'We could not load the filings. Try again in a moment.'
-              : 'Filing records appear when the provider shares them.'
+              : provider === 'quickbooks_payroll'
+                ? 'No filing records are on file for this client.'
+                : 'Filing records appear when the provider shares them.'
           }
         />
       </div>
@@ -389,13 +486,28 @@ const YEAR_STEPS = {
   CLIENT_DELIVERY: 'Client delivery',
 } as const;
 
+const SOURCE_LABEL: Record<PayrollReport['source'], string> = {
+  provider: 'Provider',
+  import: 'Import',
+  generated: 'Generated',
+};
+
 /** Reports: the report library and the year-end checklist. */
 export function ReportsTab({ id }: { id: string }) {
   const [page, setPage] = useState(1);
   const [adding, setAdding] = useState(false);
+  // Payroll Review 3 Flow-N8: the draft being published, and what the last action did.
+  const [publishing, setPublishing] = useState<PayrollReport | null>(null);
+  const [done, setDone] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
   const list = useApiQuery([...PAYROLL_KEY, 'reports', id, page], () =>
     api.payroll.reports(id, { page, pageSize: 10 }),
   );
+  const exporter = useApiMutation(async (reportId: string) =>
+    saveFile(await api.payroll.exportReport(reportId)),
+  );
+  // Flow-N4 with N8: in Employer mode a report is published to the company's own team only.
+  const ws = useApiQuery([...PAYROLL_KEY, 'client', id], () => api.payroll.getClient(id));
+  const employer = ws.data?.mode === 'EMPLOYER';
   const columns: Column<PayrollReport>[] = [
     {
       id: 'kind',
@@ -404,8 +516,26 @@ export function ReportsTab({ id }: { id: string }) {
     },
     { id: 'period', label: 'Period', cell: (r) => periodText(r.periodStart, r.periodEnd) },
     { id: 'ver', label: 'Version', cell: (r) => `v${r.version}` },
-    { id: 'src', label: 'Source', cell: (r) => (r.source === 'provider' ? 'Provider' : 'Import') },
-    { id: 'pulled', label: 'Pulled', cell: (r) => stamp(r.pulledAt) },
+    { id: 'src', label: 'Source', cell: (r) => SOURCE_LABEL[r.source] },
+    { id: 'pulled', label: 'Pulled', cell: (r) => stamp(r.generatedAt ?? r.pulledAt) },
+    // Flow-N8: Draft is the firm's only; Published is in the client's portal.
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (r) => (
+        <div className="flex flex-col items-start gap-1" data-testid="report-status">
+          <Badge tone={r.status === 'PUBLISHED' ? 'success' : 'neutral'}>
+            {r.status === 'PUBLISHED' ? 'Published' : 'Draft'}
+          </Badge>
+          {r.status === 'PUBLISHED' && r.publishedAt ? (
+            <span className="text-xs text-muted">
+              {stamp(r.publishedAt)}
+              {r.publishedBy ? ` by ${r.publishedBy.name}` : ''}
+            </span>
+          ) : null}
+        </div>
+      ),
+    },
     // Review 2 (B01): the attached file by name, with View and Download.
     {
       id: 'file',
@@ -426,9 +556,58 @@ export function ReportsTab({ id }: { id: string }) {
           <span className="text-muted">No file</span>
         ),
     },
+    {
+      id: 'actions',
+      label: 'Actions',
+      cell: (r) => (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {r.runId ? (
+            <button
+              type="button"
+              className={outlined}
+              data-testid="report-export-csv"
+              aria-label={`Export ${KIND_LABEL[r.kind]} v${r.version} as CSV`}
+              disabled={exporter.isPending}
+              onClick={() =>
+                exporter.mutate(r.id, {
+                  onError: (e) =>
+                    setDone({ text: exportFailure(e, PAYROLL_ERRORS), tone: 'error' }),
+                })
+              }
+            >
+              Export CSV
+            </button>
+          ) : null}
+          {r.status === 'DRAFT' && r.documentId ? (
+            <button
+              type="button"
+              className={outlined}
+              data-testid="report-publish"
+              onClick={() => {
+                setDone(null);
+                setPublishing(r);
+              }}
+            >
+              {employer ? 'Publish Report to Team' : 'Publish Report to Client'}
+            </button>
+          ) : null}
+        </div>
+      ),
+    },
   ];
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="tab-reports">
+      {done ? (
+        <p
+          role={done.tone === 'error' ? 'alert' : 'status'}
+          data-testid="report-notice"
+          className={`rounded-control px-3 py-2 text-sm ${
+            done.tone === 'error' ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success'
+          }`}
+        >
+          {done.text}
+        </p>
+      ) : null}
       <section className={card} aria-label="Reports">
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="font-display text-lg font-bold text-heading">Payroll Reports</h2>
@@ -465,14 +644,135 @@ export function ReportsTab({ id }: { id: string }) {
           />
         </div>
       </section>
-      <YearEnd id={id} />
+      <YearEnd id={id} provider={ws.data?.provider?.key} />
       {adding ? <AddReportDialog id={id} onClose={() => setAdding(false)} /> : null}
+      {publishing ? (
+        <PublishReportDialog
+          report={publishing}
+          employer={employer}
+          onClose={() => setPublishing(null)}
+          onDone={(text, tone) => {
+            setPublishing(null);
+            setDone({ text, tone });
+          }}
+        />
+      ) : null}
     </div>
   );
 }
 
-function YearEnd({ id }: { id: string }) {
-  const year = new Date().getFullYear();
+/**
+ * Payroll Review 3 Flow-N8: Publish Report to Client, after saying exactly what the client gets:
+ * the report in their portal's documents and one email with a secure portal link (no amounts,
+ * no worker names, no attachment). The screen says whether the email went out.
+ */
+function PublishReportDialog({
+  report,
+  employer,
+  onClose,
+  onDone,
+}: {
+  report: PayrollReport;
+  /** Flow-N4: Employer mode publishes to the company's own team, never to a client portal. */
+  employer: boolean;
+  onClose: () => void;
+  onDone: (text: string, tone: 'success' | 'error') => void;
+}) {
+  const send = useApiMutation(() => api.payroll.publishReport(report.id), {
+    invalidate: [...PAYROLL_KEY],
+  });
+  const name = `${KIND_LABEL[report.kind]}, ${periodText(report.periodStart, report.periodEnd)} (v${report.version})`;
+  return (
+    <Modal
+      open
+      title={employer ? 'Publish Report to Team' : 'Publish Report to Client'}
+      subtitle={name}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={send.isPending}>
+            Cancel
+          </Button>
+          <Button
+            data-testid="confirm-publish-report"
+            disabled={send.isPending}
+            onClick={() =>
+              send.mutate(undefined, {
+                onSuccess: (r) =>
+                  onDone(
+                    r.internalOnly
+                      ? 'Report published to your team. Nothing went to a client portal or inbox.'
+                      : r.emailed
+                        ? 'Report published. The client was emailed a secure link to their portal.'
+                        : 'Report published to the client’s portal. No email went out: the client has no active portal login.',
+                    'success',
+                  ),
+              })
+            }
+          >
+            {send.isPending ? 'Publishing…' : 'Publish Report'}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-sm text-text" data-testid="publish-report-dialog">
+        {employer ? (
+          <p data-testid="publish-internal-only">
+            Employer mode: the report is published to your own team only, the people who may open
+            this payroll. It is not put in any client portal and no email is sent.
+          </p>
+        ) : (
+          <>
+            <p>The client gets:</p>
+            <ul className="list-disc pl-5">
+              <li>
+                This report (
+                <span className="font-medium text-heading">
+                  {report.fileName ?? 'the attached file'}
+                </span>
+                ) in their client portal, under Documents.
+              </li>
+              <li>
+                One email to their portal login with a secure link to the portal. The email has no
+                amounts, no worker names and no attachment.
+              </li>
+            </ul>
+          </>
+        )}
+        <p className="text-muted">
+          Publishing can’t be undone. The report then shows as Published.
+        </p>
+        {send.isError ? (
+          <p role="alert" className="text-danger">
+            {errorMessage(send.error, PAYROLL_ERRORS)}
+          </p>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+/** Year-End of the firm's current year (F06: its own calendar's, never the computer's). */
+function YearEnd({ id, provider }: { id: string; provider: string | undefined }) {
+  const { today, failed } = useFirmDay();
+  if (today) return <YearEndOf id={id} provider={provider} year={Number(today.slice(0, 4))} />;
+  return (
+    <section className={card} aria-label="Year-End" data-testid="year-end">
+      <h2 className="mb-1 font-display text-lg font-bold text-heading">Year-End</h2>
+      <p className={quiet}>{failed ? 'Year-end is not available right now.' : 'Loading…'}</p>
+    </section>
+  );
+}
+
+function YearEndOf({
+  id,
+  provider,
+  year,
+}: {
+  id: string;
+  provider: string | undefined;
+  year: number;
+}) {
   const ye = useApiQuery([...PAYROLL_KEY, 'year-end', id, year], () =>
     api.payroll.yearEnd(id, { taxYear: year }),
   );
@@ -485,6 +785,7 @@ function YearEnd({ id }: { id: string }) {
   return (
     <section className={card} aria-label="Year-End" data-testid="year-end">
       <h2 className="mb-1 font-display text-lg font-bold text-heading">Year-End {year}</h2>
+      <ProviderLimitNote provider={provider} about="yearEnd" />
       {d ? (
         <p className="mb-3 text-sm text-muted">
           Status: {d.status.charAt(0) + d.status.slice(1).toLowerCase().replace('_', ' ')}
@@ -610,6 +911,7 @@ export function DocumentsTab({
 }) {
   // SH3: Request and Upload open here, for this client's payroll service.
   const { open } = useServiceDocuments();
+  const dayOf = useFirmDayText();
   const scope = engagementId ? { serviceId: engagementId } : {};
   const docs = useApiQuery(
     [...PAYROLL_KEY, 'documents', clientId ?? '', engagementId ?? ''],
@@ -621,6 +923,14 @@ export function DocumentsTab({
     async () => (clientId ? api.documents.requests(clientId, scope) : []),
   );
   const titleOf = new Map((requests.data ?? []).map((r) => [r.id, r.title]));
+  // Payroll Review 3 (F02): the link opens the request (packet) the file answered, as the
+  // Requests page knows it; a single item of its own opens the client's Documents.
+  const hrefOf = (requestId: string) => {
+    const packetId = (requests.data ?? []).find((r) => r.id === requestId)?.packetId;
+    return packetId
+      ? `/documents/requests/${packetId}`
+      : `/clients/${clientId}/documents?request=${requestId}`;
+  };
   const rows = docs.data?.items ?? [];
   return (
     <section className={card} aria-label="Documents" data-testid="tab-documents">
@@ -657,13 +967,13 @@ export function DocumentsTab({
               <div className="min-w-0">
                 <p className="truncate font-medium text-heading">{d.fileName}</p>
                 <p className="text-xs text-muted">
-                  {d.service.title} · {sourceOf(d)} · {dayText(d.createdAt.slice(0, 10))}
+                  {d.service.title} · {sourceOf(d)} · {dayOf(d.createdAt)}
                 </p>
                 {d.requestId ? (
                   <p className="text-xs text-text">
                     For request:{' '}
                     <OriginLink
-                      href={`/documents/requests/${d.requestId}`}
+                      href={hrefOf(d.requestId)}
                       className="font-medium text-link hover:underline"
                     >
                       {titleOf.get(d.requestId) ?? 'Open the request'}
@@ -717,7 +1027,9 @@ function FileActions({
     a.remove();
   });
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2">
+    // relative: the screen-reader name (absolute) stays inside the table's own sideways scroll;
+    // without it the page itself scrolled sideways at 390 px (Payroll Review 3 dev run, Dec 12).
+    <div className="relative flex shrink-0 flex-wrap items-center gap-2">
       <span className="sr-only">{name}</span>
       <OriginLink href={`/documents/${id}`} className={outlined} aria-label={`View ${name}`}>
         View
@@ -745,16 +1057,19 @@ function FileActions({
 export function TasksTab({
   clientId,
   engagementId,
+  period,
 }: {
   clientId: string | undefined;
   engagementId: string | undefined;
+  /** F04: the client's current pay period, which Add Task fills in. */
+  period: string | undefined;
 }) {
   return (
     <section className={card} aria-label="Tasks" data-testid="tab-tasks">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="font-display text-lg font-bold text-heading">Payroll Tasks</h2>
         {clientId ? (
-          <OriginLink href={newTaskHref({ clientId, engagementId })} className={outlined}>
+          <OriginLink href={newTaskHref({ clientId, engagementId, period })} className={outlined}>
             <Plus aria-hidden weight="bold" className="size-4" /> Add Task
           </OriginLink>
         ) : null}
@@ -763,6 +1078,7 @@ export function TasksTab({
         <ServiceTasks
           clientId={clientId}
           engagementId={engagementId}
+          period={period}
           pageSize={20}
           caption="Payroll tasks"
         />
@@ -906,7 +1222,10 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
       });
       // SH9: the plan is saved by its Services & Pricing id.
       if ((w.catalogServiceId ?? '') !== f.plan)
-        await api.payroll.setPlan(w.id, { catalogServiceId: f.plan || null });
+        await api.payroll.setPlan(
+          w.id,
+          f.plan ? { catalogServiceId: f.plan } : { catalogServiceId: null, remove: true },
+        );
     },
     { invalidate: [...PAYROLL_KEY] },
   );
@@ -993,6 +1312,22 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
           </div>
         ) : null}
       </section>
+      {/* Review 3 Flow-N7: the client's payroll connection syncs completed payrolls by schedule or by hand. */}
+      <section className={card} aria-label="Completed Payroll Sync" data-testid="completed-sync">
+        <h2 className="mb-3 font-display text-lg font-bold text-heading">Completed Payroll Sync</h2>
+        {w.provider?.connectionId ? (
+          <AutoSyncToggle
+            connectionId={w.provider.connectionId}
+            provider={w.provider.label}
+            on={w.provider.autoSync}
+            scheduled={w.provider.autoSyncScheduled}
+            syncable={w.provider.syncable}
+            onNotice={notice}
+          />
+        ) : (
+          <p className={quiet}>{syncBlockedReason(w.provider)}</p>
+        )}
+      </section>
       <section className={card} aria-label="Change history" data-testid="change-history">
         <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-heading">
           Change History
@@ -1021,6 +1356,188 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
               </li>
             ))}
           </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+/** Every line of a run (pages of 100). */
+async function allRunLines(runId: string): Promise<PayrollRunLine[]> {
+  const lines: PayrollRunLine[] = [];
+  for (let page = 1; page <= 50; page += 1) {
+    const list = await api.payroll.runLines(runId, { page, pageSize: 100 });
+    lines.push(...list.items);
+    if (lines.length >= list.total || list.items.length === 0) break;
+  }
+  return lines;
+}
+
+/**
+ * Payroll Review 3 (Flow-N2): the run being prepared against the last completed regular run, before
+ * the provider's final approval, with what to look at; or that no comparable run exists yet.
+ */
+function RunComparisonCard({ id }: { id: string }) {
+  const runs = useApiQuery([...PAYROLL_KEY, 'compare', 'runs', id], () =>
+    api.payroll.clientRuns(id, { pageSize: 100 }),
+  );
+  const { current, previous } = pickRuns(runs.data?.items ?? []);
+  const compared = useApiQuery(
+    [...PAYROLL_KEY, 'compare', current?.id ?? '', previous?.id ?? ''],
+    async () =>
+      current && previous
+        ? compareRuns(await allRunLines(current.id), await allRunLines(previous.id))
+        : null,
+  );
+  const c = compared.data;
+  const flags = c
+    ? [
+        ...c.added.map((n) => `Added: ${n}`),
+        ...c.removed.map((n) => `Removed: ${n}`),
+        ...c.rates.map((r) => `Pay rate changed for ${r.name}: ${money(r.from)} to ${money(r.to)}`),
+        ...c.bonuses.map((b) => `Bonus or other earnings for ${b.name}: ${money(b.cents)}`),
+        ...c.hours.map((h) => `Unusual hours for ${h.name}: ${h.from} to ${h.to}`),
+        ...(c.total.unusual && c.total.change !== null
+          ? [
+              `Total pay ${c.total.change > 0 ? 'up' : 'down'} ${Math.round(Math.abs(c.total.change) * 100)}%: ${money(c.total.from)} to ${money(c.total.to)}`,
+            ]
+          : []),
+      ]
+    : [];
+  return (
+    <section
+      className={card}
+      aria-label="Compared with the last completed run"
+      data-testid="run-comparison"
+    >
+      <h2 className="mb-1 font-display text-lg font-bold text-heading">
+        Compared with the last completed run
+      </h2>
+      {runs.isPending || compared.isPending ? (
+        <p className={quiet}>Loading…</p>
+      ) : !current ? (
+        <p className={quiet}>No payroll run is being prepared right now.</p>
+      ) : !previous ? (
+        <p className={quiet} data-testid="no-comparable-run">
+          No comparable run yet: this client has no completed regular run before{' '}
+          {periodText(current.periodStart, current.periodEnd)}.
+        </p>
+      ) : (
+        <>
+          <p className="mb-3 text-sm text-muted">
+            {periodText(current.periodStart, current.periodEnd)} ({RUN_STATUS_LABEL[current.status]}
+            ) against {periodText(previous.periodStart, previous.periodEnd)} (Completed). Check
+            these before{' '}
+            {current.source === 'provider'
+              ? 'the run is approved here'
+              : "the provider's final approval"}
+            .
+          </p>
+          {flags.length ? (
+            <ul className="flex flex-col gap-1 text-sm text-heading" data-testid="comparison-flags">
+              {flags.map((f) => (
+                <li key={f} className="rounded-lg bg-warning-soft px-3 py-2">
+                  {f}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-success" data-testid="comparison-same">
+              Nothing unusual: the same workers, rates and hours, and a similar total.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** What Changed: the full change history of this payroll client — who changed what, when and why. */
+export function ChangesTab({ id }: { id: string }) {
+  const [page, setPage] = useState(1);
+  const changes = useApiQuery([...PAYROLL_KEY, 'changes', id, page], () =>
+    api.payroll.changes(id, { page, pageSize: 20 }),
+  );
+  const items = changes.data?.items ?? [];
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <RunComparisonCard id={id} />
+      <section className={card} aria-label="What Changed" data-testid="tab-changes">
+        <h2 className="mb-4 font-display text-lg font-bold text-heading">Change history</h2>
+        {items.length === 0 ? (
+          <p className={quiet}>
+            {empty(
+              changes.isPending,
+              changes.isError,
+              'No changes yet.',
+              'Change history is not available right now.',
+            )}
+          </p>
+        ) : (
+          <div className="relative">
+            <Table
+              rows={items}
+              columns={[
+                {
+                  id: 'changedAt',
+                  label: 'When',
+                  cell: (c) => <span className="text-sm text-text">{stamp(c.changedAt)}</span>,
+                },
+                {
+                  id: 'changedBy',
+                  label: 'By',
+                  cell: (c) => (
+                    <span className="text-sm text-text">{c.changedBy?.name ?? '—'}</span>
+                  ),
+                },
+                {
+                  id: 'field',
+                  label: 'Field',
+                  cell: (c) => <span className="font-semibold text-link">{c.field}</span>,
+                },
+                {
+                  id: 'oldValue',
+                  label: 'Before',
+                  cell: (c) => <span className="text-sm text-muted">{c.oldValue ?? '—'}</span>,
+                },
+                {
+                  id: 'newValue',
+                  label: 'After',
+                  cell: (c) => (
+                    <span className="font-semibold text-heading">{c.newValue ?? '—'}</span>
+                  ),
+                },
+                {
+                  id: 'reason',
+                  label: 'Reason',
+                  cell: (c) => <span className="text-sm text-text">{c.reason ?? '—'}</span>,
+                },
+              ]}
+              rowKey={(c) => c.id}
+              caption="Change history"
+              dense
+              noun="changes"
+              pageSize={20}
+              loading={changes.isPending}
+              keepHeaderWhenEmpty
+              emptyTitle={changes.isError ? 'Changes are not available' : 'No changes yet.'}
+              emptyText={
+                changes.isError
+                  ? 'We could not load the changes. Try again in a moment.'
+                  : 'No changes have been made to this payroll client yet.'
+              }
+              server={{
+                page: changes.data?.page ?? 1,
+                total: changes.data?.total ?? 0,
+                hasNext: (changes.data?.page ?? 1) * 20 < (changes.data?.total ?? 0),
+                hasPrevious: (changes.data?.page ?? 1) > 1,
+                onNext: () => setPage(page + 1),
+                onPrevious: () => setPage(Math.max(1, page - 1)),
+                onPage: (n: number) => setPage(n),
+                onSort: () => undefined,
+              }}
+            />
+          </div>
         )}
       </section>
     </div>

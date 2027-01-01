@@ -114,6 +114,18 @@ const sectionVersion = (key: string) =>
     (tx: { platformSetting: { findUniqueOrThrow: (a: object) => Promise<{ version: number }> } }) =>
       tx.platformSetting.findUniqueOrThrow({ where: { key } }).then((r) => r.version),
   );
+/** The SMS restriction's version now, or null while there is none (SA-SYS-F8). */
+const restrictionVersion = () =>
+  versionOf(
+    (tx: {
+      platformSettingRestriction: {
+        findUnique: (a: object) => Promise<{ version: number } | null>;
+      };
+    }) =>
+      tx.platformSettingRestriction
+        .findUnique({ where: { settingKey: 'notifications.sms' } })
+        .then((r) => r?.version ?? null) as Promise<number>,
+  ) as Promise<number | null>;
 /**
  * A General save in the history that Restore can undo (SA-SYS-A2): its audit row flips one
  * switch from the value it has now, so restoring it always changes something.
@@ -316,6 +328,22 @@ export function settingsWrites(fx: Fixtures): Record<string, SettingsWrite> {
       settingsId: 'feature.override',
     },
     [`DELETE ${S}/features/:key/firms/:businessId`]: { body: {}, settingsId: 'feature.unset' },
+    // SA-SYS-F8: set the SMS restriction from the version it has now, then lift it again.
+    [`PUT ${S}/precedence/restriction`]: {
+      body: async () => ({
+        key: 'notifications.sms',
+        value: false,
+        reason: 'Fake scope check',
+        version: await restrictionVersion(),
+      }),
+    },
+    [`POST ${S}/precedence/restriction/lift`]: {
+      body: async () => ({
+        key: 'notifications.sms',
+        reason: 'Fake scope check',
+        version: await restrictionVersion(),
+      }),
+    },
     [`POST ${S}/retention/runs/:id/cancel`]: { body: {}, settingsId: 'run' },
     [`PATCH ${S}/retention/:category`]: {
       body: async () => {

@@ -14,6 +14,7 @@ import {
   LOCATION_LABELS,
   myAppointmentsKey,
   TAKEN,
+  TimezoneSelector,
   today,
   when,
 } from './shared';
@@ -28,13 +29,18 @@ const BOOKING_ERRORS = {
 /**
  * "Schedule an Appointment": a modal with the booking steps (a kind of appointment, then a free
  * time, then confirm). `date` starts the day picker on a day picked in the month calendar; `typeId`
- * (a booking link's, Review 2 row 3) starts on that kind, or says it can't be booked online.
+ * (a booking link's, Review 2 row 3) starts on that kind, or says it can't be booked online;
+ * `packageId` (S12) is the package whose page it came from, named on a booking of that kind.
  */
 export function ScheduleModal({
   slug,
   open,
   date,
   typeId,
+  packageId,
+  clientTimezone,
+  firmTimezone,
+  onTimezoneChange,
   onClose,
   onBooked,
 }: {
@@ -42,13 +48,28 @@ export function ScheduleModal({
   open: boolean;
   date?: string;
   typeId?: string;
+  packageId?: string;
+  clientTimezone?: string;
+  firmTimezone?: string;
+  onTimezoneChange?: (tz: string) => void;
   onClose: () => void;
   /** Booked: the page says so above the list. */
   onBooked: (text: string) => void;
 }) {
   return (
     <Modal open={open} title="Schedule an Appointment" onClose={onClose}>
-      {open ? <BookableTypes slug={slug} date={date} typeId={typeId} onBooked={onBooked} /> : null}
+      {open ? (
+        <BookableTypes
+          slug={slug}
+          date={date}
+          typeId={typeId}
+          packageId={packageId}
+          clientTimezone={clientTimezone}
+          firmTimezone={firmTimezone}
+          onTimezoneChange={onTimezoneChange}
+          onBooked={onBooked}
+        />
+      ) : null}
     </Modal>
   );
 }
@@ -57,11 +78,19 @@ function BookableTypes({
   slug,
   date,
   typeId,
+  packageId,
+  clientTimezone,
+  firmTimezone,
+  onTimezoneChange,
   onBooked,
 }: {
   slug: string;
   date?: string;
   typeId?: string;
+  packageId?: string;
+  clientTimezone?: string;
+  firmTimezone?: string;
+  onTimezoneChange?: (tz: string) => void;
   onBooked: (text: string) => void;
 }) {
   const types = useApiQuery([...myAppointmentsKey(slug), 'types'], () =>
@@ -75,6 +104,10 @@ function BookableTypes({
           types={list}
           initialDate={date}
           initialTypeId={typeId}
+          packageId={packageId}
+          clientTimezone={clientTimezone}
+          firmTimezone={firmTimezone}
+          onTimezoneChange={onTimezoneChange}
           onBooked={onBooked}
           onTypeGone={() => void types.refetch()}
         />
@@ -88,6 +121,10 @@ function Booking({
   types,
   initialDate,
   initialTypeId,
+  packageId,
+  clientTimezone,
+  firmTimezone,
+  onTimezoneChange,
   onBooked,
   onTypeGone,
 }: {
@@ -96,10 +133,15 @@ function Booking({
   initialDate?: string;
   /** A booking link's type: booking starts on it, or says it can't be booked online. */
   initialTypeId?: string;
+  /** S12: the package page the link came from; sent with a booking of the link's type only. */
+  packageId?: string;
+  clientTimezone?: string;
+  firmTimezone?: string;
+  onTimezoneChange?: (tz: string) => void;
   onBooked: (text: string) => void;
   onTypeGone: () => void;
 }) {
-  const [first] = useState(today);
+  const [first] = useState(() => today(clientTimezone));
   const [type, setType] = useState<BookableType | null>(
     () => types.find((t) => t.id === initialTypeId) ?? null,
   );
@@ -114,7 +156,11 @@ function Booking({
   const [round, setRound] = useState(0);
   const book = useApiMutation(
     (slot: MySlot) =>
-      api.myAppointments(slug).book({ typeId: type?.id ?? '', startsAt: slot.startsAt }),
+      api.myAppointments(slug).book({
+        typeId: type?.id ?? '',
+        startsAt: slot.startsAt,
+        ...(packageId && type?.id === initialTypeId ? { packageId } : {}),
+      }),
     { invalidate: myAppointmentsKey(slug) },
   );
   const choose = (next: BookableType) => {
@@ -126,7 +172,7 @@ function Booking({
     book.mutate(slot, {
       onSuccess: (appointment) => {
         onBooked(
-          `Booked: ${appointment.type?.name ?? 'Appointment'}, ${when(appointment.startsAt)}.`,
+          `Booked: ${appointment.type?.name ?? 'Appointment'} with ${appointment.staffName}, ${when(appointment.startsAt, clientTimezone, firmTimezone)}.`,
         );
       },
       onError: (error) => {
@@ -145,6 +191,15 @@ function Booking({
 
   return (
     <div className="flex flex-col gap-4">
+      {onTimezoneChange && clientTimezone ? (
+        <div className="flex justify-end">
+          <TimezoneSelector
+            value={clientTimezone}
+            onChange={onTimezoneChange}
+            firmTimezone={firmTimezone}
+          />
+        </div>
+      ) : null}
       {linkRefused ? (
         <p
           role="alert"
@@ -165,6 +220,9 @@ function Booking({
             className={`rounded-card border p-4 text-left ${type?.id === item.id ? 'border-firm-primary bg-folder-surface' : 'border-border bg-surface hover:bg-canvas'}`}
           >
             <span className="block font-semibold text-heading">{item.name}</span>
+            {item.serviceName && item.serviceName !== item.name ? (
+              <span className="block text-sm text-text">{item.serviceName}</span>
+            ) : null}
             <span className="block text-sm text-muted">
               {item.durationMinutes} minutes · {LOCATION_LABELS[item.locationKind]}
             </span>
@@ -179,6 +237,7 @@ function Booking({
           min={firstDay(first)}
           picked={picked}
           round={round}
+          clientTimezone={clientTimezone}
           onDate={(next) => {
             setDate(next);
             setPicked(null);
@@ -190,7 +249,7 @@ function Booking({
       {type && picked ? (
         <div className="flex flex-col items-start gap-2 rounded-card border border-border bg-canvas p-4">
           <p className="text-sm text-text">
-            {type.name} · {when(picked.startsAt)}
+            {type.name} · {when(picked.startsAt, clientTimezone, firmTimezone)}
           </p>
           <Button variant="dark" onClick={() => confirm(picked)} disabled={book.isPending}>
             {book.isPending ? 'Booking…' : 'Confirm booking'}

@@ -5,7 +5,7 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type { Database, TxClient } from '@firmivra/db';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   TaxAmountHistory,
   TaxReturnBlocker,
@@ -18,6 +18,8 @@ import type {
   TaxReturnDocumentList,
   TaxReturnExportLink,
   TaxReturnFilingList,
+  TaxReturnWorkflowStatus,
+  DownloadLink,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -28,8 +30,12 @@ import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { isUniqueViolation, memberNames, memberRef, notAMember } from '../workspaces/common.js';
 import { ISSUES_BLOCK, openErrorIssues, TaxReturnIssuesService } from './issues.service.js';
 import { notFound } from './tax-return-rules.js';
+import { documentSelect } from '../storage/document-records.js';
+import { UploadsService } from '../storage/uploads.service.js';
 import {
   backToReview,
+  backToReviewAfterChange,
+  type MaterialField,
   blockersOf,
   CHECK_RANK,
   conflict,
@@ -37,6 +43,7 @@ import {
   invalid,
   returnReach,
   workspaceRefusal,
+  toDollar,
 } from './workspace.common.js';
 import type {
   ApprovalBody,
@@ -63,11 +70,15 @@ type Out<S extends z.ZodType> = z.output<S>;
 const toDay = (v: string) => new Date(`${v}T00:00:00Z`);
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
-/**
- * Review 2 (rounding, her "Round up figures", never down): any cents go up to the next whole
- * dollar; a whole-dollar amount stays as it is (amounts are never negative).
- */
-export const toDollar = (cents: number) => Math.ceil(cents / 100) * 100;
+/** Client Portal Review 3 R09: the current files the client uploaded for this return, not trashed. */
+const clientUploadFor = (taxReturnId: string) =>
+  ({
+    taxReturnId,
+    direction: 'CLIENT_TO_FIRM',
+    trashedAt: null,
+    supersededAt: null,
+  }) satisfies Prisma.DocumentWhereInput;
+export { toDollar } from './workspace.common.js';
 
 /**
  * The Tax Returns workspace, part 2 (R55): Frame 3's filings per jurisdiction and their
@@ -87,6 +98,7 @@ export class TaxReturnReviewService {
     private readonly returns: TaxReturnWorkspaceService,
     @Inject(REPORT_FILES) private readonly files: ReportFiles,
     private readonly issues: TaxReturnIssuesService,
+    private readonly uploads: UploadsService,
   ) {}
 
   private inFirm<T>(tenant: TenantContext, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -126,6 +138,29 @@ export class TaxReturnReviewService {
     });
     if (!r) throw notFound();
     return r;
+  }
+
+  /**
+   * CR-3 (R56): after a material change (amounts, states), a return that passed review goes back
+   * to Ready for Review, its approved steps asked again; the move is audited with what changed.
+   */
+  private async afterMaterialChange(
+    tx: TxClient,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    r: { id: string; workflowStatus: TaxReturnWorkflowStatus },
+    fields: MaterialField[],
+  ): Promise<void> {
+    if (await backToReviewAfterChange(tx, tenant.businessId, r, userId, fields)) {
+      await this.audit.logIn(
+        tx,
+        'tax_return.status_changed',
+        { type: 'tax_return', id },
+        { from: r.workflowStatus, to: 'READY_FOR_REVIEW', changed: fields },
+        { businessId: tenant.businessId },
+      );
+    }
   }
 
   private log(
@@ -216,6 +251,9 @@ export class TaxReturnReviewService {
       amountSource: f.amountSource,
       amountVersion: f.amountVersion,
       mailTrackingNumber: f.mailTrackingNumber,
+      extensionFiledOn: day(f.extensionFiledOn),
+      extendedDueOn: day(f.extendedDueOn),
+      extensionConfirmation: f.extensionConfirmation,
       attempts: f.attempts.map((a) => ({
         id: a.id,
         submissionId: a.submissionId,
@@ -317,7 +355,7 @@ export class TaxReturnReviewService {
   setFilings(tenant: TenantContext, userId: string, id: string, body: Out<typeof SetFilingsBody>) {
     const businessId = tenant.businessId;
     return this.write(tenant, async (tx) => {
-      await this.reach(tx, tenant, userId, id, true);
+      const ret = await this.reach(tx, tenant, userId, id, true);
       const wanted = new Map(body.filings.map((f) => [f.jurisdiction, f]));
       if (wanted.size !== body.filings.length) throw invalid('Each jurisdiction once', 'filings');
       const have = await tx.taxReturnFiling.findMany({
@@ -349,6 +387,25 @@ export class TaxReturnReviewService {
       await this.log(tx, tenant, id, 'filings_changed', {
         jurisdictions: body.filings.map((f) => f.jurisdiction).sort(),
       });
+      // CR-3 (R56): the states it is filed in changed after approval: back to review.
+      const requiredBefore = have
+        .filter((f) => f.required)
+        .map((f) => f.jurisdiction)
+        .sort()
+        .join(',');
+      const requiredAfter = body.filings
+        .filter((f) => f.required)
+        .map((f) => f.jurisdiction)
+        .sort()
+        .join(',');
+      await this.afterMaterialChange(
+        tx,
+        tenant,
+        userId,
+        id,
+        ret,
+        requiredBefore !== requiredAfter ? ['states'] : [],
+      );
       return this.filingList(tx, businessId, id);
     });
   }
@@ -382,10 +439,10 @@ export class TaxReturnReviewService {
       (k) => (body as Record<string, unknown>)[k] !== undefined,
     );
     return this.write(tenant, async (tx) => {
-      await this.reach(tx, tenant, userId, id, true);
+      const ret = await this.reach(tx, tenant, userId, id, true);
       const f = await this.filing(tx, businessId, id, filingId);
-      // Review 2 (rounding): a firm that rounds to the dollar stores each amount sent rounded
-      // half up; the audit below keeps the figure as entered beside it.
+      // Review 2 (rounding): a firm that rounds up figures stores each amount sent with any cents
+      // taken up to the next whole dollar (toDollar); the audit keeps the figure as entered.
       const settings = await tx.businessSettings.findUnique({
         where: { businessId },
         select: { taxAmountRounding: true },
@@ -451,6 +508,11 @@ export class TaxReturnReviewService {
           ...(body.amountStatus !== undefined ? { amountStatus: body.amountStatus } : {}),
         },
       });
+      // CR-3 (R56): the refund or amount due changed after approval: back to review.
+      const amountChanged =
+        (body.refundCents !== undefined && body.refundCents !== f.refundCents) ||
+        (body.amountDueCents !== undefined && body.amountDueCents !== f.amountDueCents);
+      await this.afterMaterialChange(tx, tenant, userId, id, ret, amountChanged ? ['amounts'] : []);
       await this.log(tx, tenant, id, 'filings_changed', {
         filingId,
         fields: fields.sort(),
@@ -1218,25 +1280,75 @@ export class TaxReturnReviewService {
     tx: TxClient,
     businessId: string,
     id: string,
-  ): Promise<TaxReturnDocumentList['items']> {
+  ): Promise<TaxReturnDocumentList> {
     const rows = await tx.taxReturnDocument.findMany({
       where: { businessId, taxReturnId: id },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      include: { document: { select: { id: true, fileName: true, scanStatus: true } } },
+      include: {
+        document: { select: { id: true, fileName: true, scanStatus: true, direction: true } },
+      },
     });
     const names = await memberNames(
       tx,
       businessId,
       rows.map((r) => r.createdByUserId),
     );
-    return rows.map((r) => ({
+    // R09: what the client uploaded for this return and nobody linked yet.
+    const uploads = await tx.document.findMany({
+      where: {
+        businessId,
+        ...clientUploadFor(id),
+        taxReturnDocuments: { none: { taxReturnId: id } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, fileName: true, scanStatus: true, createdAt: true },
+    });
+    const items = rows.map((r) => ({
       id: r.id,
       kind: r.kind,
       jurisdiction: r.jurisdiction,
-      document: r.document,
+      document: {
+        id: r.document.id,
+        fileName: r.document.fileName,
+        scanStatus: r.document.scanStatus,
+        internal: r.document.direction === 'INTERNAL',
+      },
       addedBy: memberRef(names, r.createdByUserId),
       createdAt: r.createdAt.toISOString(),
     }));
+    return {
+      items,
+      clientUploads: uploads.map((d) => ({ ...d, createdAt: d.createdAt.toISOString() })),
+    };
+  }
+
+  /**
+   * F18: a 5-minute link to a document linked to this return, for anyone who reaches the return
+   * (its preparer or reviewer too, without the client), or (R09) to one the client uploaded for
+   * it: 404 for any other document, then
+   * 409 SCAN_PENDING or FILE_BLOCKED. Audited as every download link is.
+   */
+  async documentDownload(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    documentId: string,
+  ): Promise<DownloadLink> {
+    const doc = await this.inFirm(tenant, async (tx) => {
+      await this.reach(tx, tenant, userId, id);
+      const link = await tx.taxReturnDocument.findFirst({
+        where: { businessId: tenant.businessId, taxReturnId: id, documentId },
+        select: { document: { select: documentSelect } },
+      });
+      if (link) return link.document;
+      const upload = await tx.document.findFirst({
+        where: { businessId: tenant.businessId, id: documentId, ...clientUploadFor(id) },
+        select: documentSelect,
+      });
+      if (!upload) throw notFound();
+      return upload;
+    });
+    return this.uploads.downloadLink(doc);
   }
 
   documents(tenant: TenantContext, userId: string, id: string) {

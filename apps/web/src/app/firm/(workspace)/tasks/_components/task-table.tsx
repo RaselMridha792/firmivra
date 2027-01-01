@@ -3,6 +3,7 @@
 import type { BulkTaskResult, TaskOverviewQuery, TaskProgress, TaskRow } from '@firmivra/types';
 import {
   ActionMenu,
+  Badge,
   BulkBar,
   Button,
   type Column,
@@ -34,9 +35,11 @@ import {
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useMembers } from './task-data';
 import {
@@ -50,12 +53,16 @@ import {
   shortName,
 } from './task-shared';
 import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
-import { relatedLabel, relatedLinks } from './new-task-href';
+import { relatedLabel, relatedLinks, servicesTabTarget, taxReturnPath } from './new-task-href';
+import { recordHref } from './related-record';
+import { DuplicateDialog } from './duplicate-dialog';
+import { usePendingAcknowledgements } from './task-collab';
 
 type Dialog =
   | { kind: 'reassign' | 'due' | 'priority' | 'progress'; ids: string[] }
   | { kind: 'confirm'; action: 'CANCEL' | 'ARCHIVE'; ids: string[] }
-  | { kind: 'template'; task: TaskRow };
+  | { kind: 'template'; task: TaskRow }
+  | { kind: 'duplicate'; id: string };
 
 interface MenuItem {
   label: string;
@@ -66,19 +73,17 @@ interface MenuItem {
   disabled?: string;
 }
 
-/** T-C12: "2 required checklist items are open", or undefined when Complete may be used. */
-export function requiredOpenText(requiredOpen: number): string | undefined {
-  if (requiredOpen <= 0) return undefined;
-  return `${requiredOpen} required checklist item${requiredOpen === 1 ? ' is' : 's are'} open`;
-}
+import { requiredOpenText } from './next-step';
+export { requiredOpenText };
 
 /** What a table of tasks offers: sort, page, select, row menu and the bulk bar. */
 /**
  * T-D04: the page of the record a task is about (its engagement's workspace, or T-C10 its tax
- * plan or deadline), if it has one.
+ * plan or deadline), if it has one. A task on a tax return opens that exact return, never through
+ * its engagement (whose own record is its newest return).
  */
 const relatedHref = (t: TaskRow): string | null =>
-  relatedLinks(t).find((l) => l.href)?.href ?? null;
+  t.taxReturn ? taxReturnPath(t.taxReturn.id) : (relatedLinks(t).find((l) => l.href)?.href ?? null);
 
 /** T-D04: why a bulk action left a task as it was, in a few words. */
 const SKIP_WORDS: Record<string, string> = {
@@ -132,10 +137,28 @@ export function TaskTable({
   /** Where Add Task goes: a service workspace passes its client, service and period. */
   newTaskHref?: string;
 }) {
+  const zone = useFirmZone();
   const router = useRouter();
   const toOrigin = useOriginNavigate();
   // From a service workspace, a task's own pages get Back to the workspace (SH1).
   const go = (href: string) => (compact ? toOrigin(href) : router.push(href));
+  const queries = useQueryClient();
+  /**
+   * Tasks Review 3 R02: View Related Record opens the record itself; a service with no workspace
+   * first looks up the client's services (cached with the Services tab) for its own record.
+   */
+  const openRelated = async (t: TaskRow) => {
+    const href = relatedHref(t)!;
+    const at = servicesTabTarget(href);
+    if (!at) return go(href);
+    const services = await queries
+      .fetchQuery({
+        queryKey: ['clients', at.clientId, 'services'],
+        queryFn: () => api.clients.services(at.clientId),
+      })
+      .catch(() => undefined);
+    go(recordHref(href, services));
+  };
   const list = useApiQuery([...TASKS_KEY, 'overview', query], () => api.taskWork.overview(query));
   const [selected, setSelected] = useState<string[]>([]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -205,7 +228,6 @@ export function TaskTable({
     ) : (
       <StatusPill task={t} />
     );
-  const duplicate = useApiMutation((id: string) => api.taskWork.duplicate(id), options);
   const bulk = useApiMutation(
     (body: Parameters<typeof api.taskWork.bulk>[0]) => api.taskWork.bulk(body),
     options,
@@ -214,20 +236,29 @@ export function TaskTable({
   const size = Number(query.pageSize ?? 10);
   const sort = { id: query.sort ?? 'due', descending: query.direction === 'desc' };
 
+  const pendingAcks = usePendingAcknowledgements();
   const columns: Column<TaskRow>[] = [
     {
       id: 'title',
       label: 'Task Name',
       sortable: true,
       cell: (t) => (
-        <Link
-          href={`/tasks/${t.id}`}
-          data-testid="task-link"
-          title={t.title}
-          className="block max-w-56 truncate font-medium text-heading hover:underline"
-        >
-          {t.title}
-        </Link>
+        <div className="flex max-w-72 items-center gap-2">
+          <Link
+            href={`/tasks/${t.id}`}
+            data-testid="task-link"
+            title={t.title}
+            className="block max-w-56 truncate font-medium text-heading hover:underline"
+          >
+            {t.title}
+          </Link>
+          {/* Q36 T-C01: the signed-in member still has to acknowledge this assignment. */}
+          {pendingAcks.has(t.id) ? (
+            <span data-testid="ack-badge">
+              <Badge tone="warning">Acknowledge</Badge>
+            </span>
+          ) : null}
+        </div>
       ),
     },
     {
@@ -249,10 +280,10 @@ export function TaskTable({
       cell: (t) => (
         <span
           data-overdue={t.overdue || undefined}
-          aria-label={t.overdue ? `${dueText(t)} (overdue)` : undefined}
+          aria-label={t.overdue ? `${dueText(t, zone)} (overdue)` : undefined}
           className={t.overdue ? 'font-semibold text-danger' : ''}
         >
-          {dueText(t)}
+          {dueText(t, zone)}
         </span>
       ),
     },
@@ -301,7 +332,7 @@ export function TaskTable({
             {
               label: 'View Related Record',
               icon: ArrowSquareOut,
-              onSelect: () => go(relatedHref(t)!),
+              onSelect: () => void openRelated(t),
             },
           ]
         : []),
@@ -351,11 +382,8 @@ export function TaskTable({
       {
         label: 'Duplicate',
         icon: Copy,
-        onSelect: () =>
-          duplicate.mutate(t.id, {
-            onSuccess: (copy) => go(`/tasks/${copy.id}/edit`),
-            onError: fail,
-          }),
+        // R06: asks first; the copy's reminders and client visibility start off.
+        onSelect: () => setDialog({ kind: 'duplicate', id: t.id }),
       },
       {
         label: 'Convert to Recurring',
@@ -484,7 +512,7 @@ export function TaskTable({
                   <span
                     className={`shrink-0 text-xs ${t.overdue ? 'font-semibold text-danger' : 'text-muted'}`}
                   >
-                    {dueText(t)}
+                    {dueText(t, zone)}
                   </span>
                   {statusCell(t)}
                   {rowMenu(t)}
@@ -543,7 +571,10 @@ export function TaskTable({
           />
         </div>
       )}
-      {dialog && dialog.kind !== 'template' && dialog.kind !== 'confirm' ? (
+      {dialog &&
+      dialog.kind !== 'template' &&
+      dialog.kind !== 'confirm' &&
+      dialog.kind !== 'duplicate' ? (
         <ChangeDialog
           kind={dialog.kind}
           ids={dialog.ids}
@@ -601,6 +632,17 @@ export function TaskTable({
         >
           <p className="text-sm text-text">{dialog.ids.length} task(s).</p>
         </Modal>
+      ) : null}
+      {dialog?.kind === 'duplicate' ? (
+        <DuplicateDialog
+          taskId={dialog.id}
+          onClose={() => setDialog(null)}
+          onDuplicated={(copy) => go(`/tasks/${copy.id}/edit`)}
+          onFailed={(text) => {
+            setDialog(null);
+            setMessage({ text, tone: 'error' });
+          }}
+        />
       ) : null}
       {dialog?.kind === 'template' ? (
         <TemplateDialog

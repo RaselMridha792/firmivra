@@ -32,7 +32,7 @@ import {
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
-import { syncNextAction } from './lead-follow-ups.js';
+import { applySequence } from './lead-sequence-apply.js';
 import { pipelineActor } from './lead-pipeline.controller.js';
 import { notFound } from './leads.service.js';
 import { CLOSED_STATUSES, loadProfile, lockLead, type PipelineActor } from './pipeline.shared.js';
@@ -175,42 +175,7 @@ export class LeadSequencesService {
         if (CLOSED_STATUSES.includes(lead.status as (typeof CLOSED_STATUSES)[number])) {
           throw conflict('LEAD_CLOSED', 'A converted or closed lead has no follow-up');
         }
-        const template = await tx.leadSequenceTemplate.findFirst({
-          where: { businessId, id: body.templateId, archivedAt: null },
-          select: { id: true },
-        });
-        if (!template) throw notFound();
-        const owners = [
-          ...new Set(body.steps.flatMap((s) => (s.assignedUserId ? [s.assignedUserId] : []))),
-        ];
-        const active = await tx.membership.count({
-          where: { businessId, status: 'ACTIVE', userId: { in: owners } },
-        });
-        if (active !== owners.length) throw notFound();
-        const run = await tx.leadSequenceRun.create({
-          data: { businessId, leadId, templateId: template.id, appliedByUserId: actor.userId },
-          select: { id: true },
-        });
-        await tx.leadFollowUp.createMany({
-          data: body.steps.map((s) => ({
-            businessId,
-            leadId,
-            actionType: s.actionType,
-            dueAt: new Date(s.dueAt),
-            note: s.note ?? null,
-            mode: s.mode,
-            assignedUserId: s.assignedUserId,
-            sequenceRunId: run.id,
-            createdByUserId: actor.userId,
-          })),
-        });
-        await syncNextAction(tx, businessId, leadId, actor.userId);
-        await this.audit.logIn(
-          tx,
-          'lead.sequence_applied',
-          { type: 'lead', id: leadId },
-          { templateId: template.id, runId: run.id, steps: body.steps.length },
-        );
+        await applySequence(tx, this.audit, businessId, actor.userId, leadId, body);
         return loadProfile(tx, businessId, actor, leadId, { unrestricted: true });
       });
     } catch (error) {

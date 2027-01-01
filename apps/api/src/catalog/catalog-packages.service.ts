@@ -5,12 +5,21 @@ import type {
   CreateServicePackageRequest,
   PackagePricing,
   PackagePricingRequest,
+  PublicLink,
+  PublicLinkState,
+  PublicPackage,
+  PublicPackageDetails,
   ServicePackage,
   ServicePackageRow,
+  ServicePackageUsage,
   UpdateServicePackageRequest,
 } from '@firmivra/types';
+import { publicButtonCode, publicItemUrl } from '@firmivra/types';
 import type { z } from 'zod';
+import { openToClients, TYPE_SERVICE_SELECT } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import {
   categoryRef,
@@ -24,6 +33,7 @@ import {
   lockRow,
   packagePricing,
   pricedService,
+  priceOf,
   serviceTotalCents,
   statusOf,
   versionOf,
@@ -32,6 +42,9 @@ import {
 type CreateBody = z.output<typeof CreateServicePackageRequest>;
 type UpdateBody = z.output<typeof UpdateServicePackageRequest>;
 type PackageStatusFilter = NonNullable<CatalogPackagesQuery['status']>;
+
+const jsonObject = (value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 
 /** Which packages a status shows (S4); `live` is every package not archived. */
 const PACKAGE_WHERE: Record<PackageStatusFilter | 'live', Prisma.ServicePackageWhereInput> = {
@@ -65,15 +78,49 @@ const packageInclude = {
     include: { service: { select: serviceBits } },
   },
   addOns: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+  // S12: the Booking type, and whether clients can book it online now.
+  appointmentType: {
+    select: {
+      id: true,
+      name: true,
+      archivedAt: true,
+      clientBookable: true,
+      service: TYPE_SERVICE_SELECT,
+    },
+  },
 } satisfies Prisma.ServicePackageInclude;
 type PackageShape = Prisma.ServicePackageGetPayload<{ include: typeof packageInclude }>;
 
-const pricingOf = (p: PackageShape): PackagePricing =>
-  packagePricing({
-    included: p.items.filter((i) => i.included).map((i) => pricedService(i.service)),
-    packagePriceCents: p.packagePriceCents,
-    ...discountOf(p),
-  });
+/**
+ * SP-1 (S12): a package's public state. LIVE only while it is Active, Visible to Clients and set
+ * to Display on Website/Portal; archived, a draft, inactive or hidden refuse new public use, and
+ * the link stays the same so reactivating it brings it back.
+ */
+export function packagePublicState(p: {
+  archivedAt: Date | null;
+  status: 'DRAFT' | 'ACTIVE' | 'INACTIVE';
+  visibleToClients: boolean;
+  displayOnPortal: boolean;
+}): PublicLinkState {
+  if (p.archivedAt) return 'ARCHIVED';
+  if (p.status === 'DRAFT') return 'DRAFT';
+  if (p.status === 'INACTIVE') return 'INACTIVE';
+  return p.visibleToClients && p.displayOnPortal ? 'LIVE' : 'HIDDEN';
+}
+
+/**
+ * A stored package's pricing. `read` (every list, page and public read) reports a discount that
+ * no longer works instead of throwing (R1); `check` (saves and activation) refuses it.
+ */
+const pricingOf = (p: PackageShape, mode: 'check' | 'read' = 'read'): PackagePricing =>
+  packagePricing(
+    {
+      included: p.items.filter((i) => i.included).map((i) => pricedService(i.service)),
+      packagePriceCents: p.packagePriceCents,
+      ...discountOf(p),
+    },
+    mode,
+  );
 
 const toRow = (p: PackageShape): ServicePackageRow => {
   const pricing = pricingOf(p);
@@ -100,6 +147,7 @@ export const toServicePackage = (p: PackageShape): ServicePackage => ({
     category: categoryRef(i.service.category),
     individualPriceCents: serviceTotalCents(i.service),
     pricingType: i.service.pricingType,
+    billingFrequency: priceOf(i.service).frequency,
     included: i.included,
     inactive: i.service.status !== 'ACTIVE' || i.service.archivedAt !== null,
   })),
@@ -116,6 +164,13 @@ export const toServicePackage = (p: PackageShape): ServicePackage => ({
   visibleToClients: p.visibleToClients,
   allowClientAddOns: p.allowClientAddOns,
   displayOnWebsite: p.displayOnPortal,
+  bookingType: p.appointmentType
+    ? {
+        id: p.appointmentType.id,
+        name: p.appointmentType.name,
+        bookable: openToClients(p.appointmentType),
+      }
+    : null,
   internalNotes: p.internalNotes,
   version: versionOf(p),
 });
@@ -125,12 +180,42 @@ export const toServicePackage = (p: PackageShape): ServicePackage => ({
  * out from the services' current prices on every read, never stored. Only an active service joins
  * a package; one deactivated later stays in it, flagged, until it is replaced.
  */
+/**
+ * What a client sees of a LIVE package (SP-1 S7, S12; Client Portal Review 3 R12): the included
+ * services and the ones not included, the price and savings, and the add-ons when clients may add
+ * them. Never internal notes or staff fields.
+ */
+function publicDetails(p: PackageShape): PublicPackageDetails {
+  const pricing = pricingOf(p);
+  return {
+    name: p.name,
+    shortDescription: p.shortDescription,
+    category: p.category?.name ?? null,
+    packagePriceCents: pricing.packagePriceCents,
+    savingsCents: pricing.savingsCents,
+    included: p.items.filter((i) => i.included).map((i) => ({ name: i.service.name })),
+    notIncluded: p.items.filter((i) => !i.included).map((i) => ({ name: i.service.name })),
+    // S12: Book opens the Booking type's booking while clients can book it online.
+    bookingTypeId:
+      p.appointmentType && openToClients(p.appointmentType) ? p.appointmentType.id : null,
+    addOns: p.allowClientAddOns
+      ? p.addOns.map((a) => ({
+          id: a.id,
+          name: a.name,
+          description: a.description,
+          priceCents: a.priceCents,
+        }))
+      : [],
+  };
+}
+
 @Injectable()
 export class CatalogPackagesService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly tenantPrisma: TenantPrisma,
     private readonly audit: AuditService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   /** By status (S4); without one, every package not archived. */
@@ -152,7 +237,146 @@ export class CatalogPackagesService {
     return toServicePackage(p);
   }
 
-  /** The Package Pricing panel for the form's unsaved values. Saves nothing. */
+  /** Upcoming bookings and direct automation references for the package change confirmation. */
+  async usage(businessId: string, id: string): Promise<ServicePackageUsage> {
+    const db = this.tenantPrisma.db;
+    const p = await db.servicePackage.findFirst({
+      where: { businessId, id },
+      select: {
+        appointmentTypeId: true,
+        appointmentType: { select: { name: true } },
+        items: { select: { service: { select: { id: true, name: true } } } },
+      },
+    });
+    if (!p) throw errors.notFound();
+    const appointmentWhere = p.appointmentTypeId
+      ? {
+          businessId,
+          typeId: p.appointmentTypeId,
+          status: 'SCHEDULED' as const,
+          startsAt: { gte: new Date() },
+        }
+      : null;
+    const [upcomingAppointments, appointmentRows, rules] = await Promise.all([
+      appointmentWhere ? db.appointment.count({ where: appointmentWhere }) : Promise.resolve(0),
+      appointmentWhere
+        ? db.appointment.findMany({
+            where: appointmentWhere,
+            select: { id: true, startsAt: true },
+            orderBy: { startsAt: 'asc' },
+            take: 20,
+          })
+        : Promise.resolve([]),
+      db.automationRule.findMany({
+        where: { businessId, archivedAt: null },
+        select: { name: true, currentVersion: { select: { actions: true } } },
+      }),
+    ]);
+    const affectedAutomations = rules.filter((rule) => {
+      const actions = rule.currentVersion?.actions;
+      return (
+        Array.isArray(actions) &&
+        actions.some((action) => jsonObject(jsonObject(action)?.config)?.packageId === id)
+      );
+    });
+    const automations = affectedAutomations.length;
+    return {
+      services: p.items.map((item) => item.service),
+      bookingTypeName: p.appointmentType?.name ?? null,
+      upcomingAppointments,
+      automations,
+      appointmentTimes: appointmentRows.map((appointment) => ({
+        id: appointment.id,
+        startsAt: iso(appointment.startsAt),
+      })),
+      automationNames: affectedAutomations.map((rule) => rule.name),
+    };
+  }
+
+  /**
+   * SP-1 (S12): the package's public link (`publicItemUrl`, on the portal host from config) and
+   * its button code for the firm's website, with the state the public page applies. Everyone at
+   * the firm reads it, whatever the package's state.
+   */
+  async publicLink(businessId: string, id: string): Promise<PublicLink> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const p = await tx.servicePackage.findFirst({
+        where: { businessId, id },
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          archivedAt: true,
+          visibleToClients: true,
+          displayOnPortal: true,
+        },
+      });
+      if (!p) throw errors.notFound();
+      const firm = await tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { slug: true },
+      });
+      const settings = await tx.businessSettings.findUnique({
+        where: { businessId },
+        select: { buttonColor: true, brandColor: true },
+      });
+      const url = publicItemUrl(this.env.PORTAL_BASE_URL, firm.slug, 'PACKAGE', p.id);
+      return {
+        kind: 'PACKAGE',
+        itemId: p.id,
+        url,
+        embedCode: publicButtonCode(
+          url,
+          `View ${p.name}`,
+          settings?.buttonColor ?? settings?.brandColor,
+        ),
+        state: packagePublicState(p),
+      };
+    });
+  }
+
+  /**
+   * SP-1 (S7, S12): the page behind the public link, before anyone signs in. Only while LIVE, and
+   * only the client's view: the included services and the ones not included, the price and
+   * savings, and the add-ons when clients may add them. Never internal notes or staff fields.
+   */
+  async publicPackage(businessId: string, id: string): Promise<PublicPackage> {
+    const p = await this.database.forBusiness(businessId).servicePackage.findFirst({
+      where: { businessId, id },
+      include: packageInclude,
+    });
+    if (!p) throw errors.notFound();
+    const state = packagePublicState(p);
+    if (state !== 'LIVE') return { id: p.id, state, details: null };
+    return { id: p.id, state, details: publicDetails(p) };
+  }
+
+  /**
+   * Client Portal Review 3 R12: the firm's LIVE packages (Active, Visible to Clients, Display on
+   * Website/Portal) for the portal's Request a New Service, by name. The same client view as the
+   * public link: never internal notes or staff fields. Reading it enrolls and charges nothing.
+   */
+  async publicPackages(businessId: string): Promise<PublicPackage[]> {
+    const rows = await this.database.forBusiness(businessId).servicePackage.findMany({
+      where: {
+        businessId,
+        archivedAt: null,
+        status: 'ACTIVE',
+        visibleToClients: true,
+        displayOnPortal: true,
+      },
+      include: packageInclude,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take: 200,
+    });
+    return rows.map((p) => ({ id: p.id, state: 'LIVE' as const, details: publicDetails(p) }));
+  }
+
+  /**
+   * The Package Pricing panel for the form's unsaved values. Saves nothing. A discount that cannot
+   * work is reported (`discountProblem`), not refused, so the form keeps its totals and shows the
+   * error beside the discount (R2); the save refuses it.
+   */
   async pricing(businessId: string, body: PackagePricingRequest): Promise<PackagePricing> {
     const ids = [...new Set(body.services.map((s) => s.serviceId))];
     const found = await this.tenantPrisma.db.service.findMany({
@@ -168,14 +392,17 @@ export class CatalogPackagesService {
     if (found.length !== ids.length)
       throw errors.invalid('services', 'Choose services of this firm');
     const byId = new Map(found.map((s) => [s.id, s]));
-    return packagePricing({
-      included: body.services
-        .filter((s) => s.included)
-        .map((s) => pricedService(byId.get(s.serviceId)!)),
-      packagePriceCents: body.packagePriceCents,
-      discountType: body.discountType,
-      discountValue: body.discountValue,
-    });
+    return packagePricing(
+      {
+        included: body.services
+          .filter((s) => s.included)
+          .map((s) => pricedService(byId.get(s.serviceId)!)),
+        packagePriceCents: body.packagePriceCents,
+        discountType: body.discountType,
+        discountValue: body.discountValue,
+      },
+      'read',
+    );
   }
 
   async create(businessId: string, userId: string, body: CreateBody): Promise<ServicePackage> {
@@ -184,6 +411,8 @@ export class CatalogPackagesService {
     const id = await this.write(businessId, async (tx) => {
       await this.checkName(tx, businessId, body.name);
       await this.checkCategory(tx, businessId, body.categoryId);
+      if (body.appointmentTypeId)
+        await this.checkBookingType(tx, businessId, body.appointmentTypeId);
       const created = await tx.servicePackage.create({
         data: {
           businessId,
@@ -196,6 +425,7 @@ export class CatalogPackagesService {
           visibleToClients: body.visibleToClients ?? false,
           allowClientAddOns: body.allowClientAddOns ?? false,
           displayOnPortal: body.displayOnWebsite ?? false,
+          appointmentTypeId: body.appointmentTypeId ?? null,
           internalNotes: body.internalNotes ?? null,
           status: 'DRAFT',
           updatedByUserId: userId,
@@ -204,6 +434,8 @@ export class CatalogPackagesService {
       });
       await this.saveItems(tx, businessId, created.id, body.services ?? [], true);
       await this.saveAddOns(tx, businessId, created.id, body.addOns ?? []);
+      // R1: a draft too: a discount that cannot work is refused and nothing is stored.
+      await this.checkDiscount(tx, businessId, created.id);
       if (body.activate) await this.activateIn(tx, businessId, created.id);
       return created.id;
     });
@@ -239,6 +471,9 @@ export class CatalogPackagesService {
       if (changes.name !== undefined && changes.name !== cur.name) {
         await this.checkName(tx, businessId, changes.name, id);
       }
+      if (changes.appointmentTypeId && changes.appointmentTypeId !== cur.appointmentTypeId) {
+        await this.checkBookingType(tx, businessId, changes.appointmentTypeId);
+      }
       if (changes.categoryId !== undefined && changes.categoryId !== cur.categoryId) {
         await this.checkCategory(tx, businessId, changes.categoryId);
       }
@@ -251,15 +486,19 @@ export class CatalogPackagesService {
         packagePriceCents: cur.packagePriceCents,
         ...discountOf(cur),
         services: cur.items.map((i) => `${i.serviceId}:${i.included}`).sort(),
+        appointmentTypeId: cur.appointmentTypeId,
       };
+      // R2: a percentage over 100% is refused before anything is written (the type may be the
+      // stored one); the rest of the rule is checked once the services are saved, below.
+      const stored = discountOf(cur);
+      const nextType = changes.discountType ?? stored.discountType;
+      const nextValue =
+        changes.discountValue !== undefined ? changes.discountValue : stored.discountValue;
+      if (nextType === 'PERCENTAGE' && (nextValue ?? 0) > 10_000)
+        throw errors.invalidDiscount('Use at most 100%');
       const discount =
         changes.discountType !== undefined || changes.discountValue !== undefined
-          ? discountColumns(
-              changes.discountType ?? discountOf(cur).discountType,
-              changes.discountValue !== undefined
-                ? changes.discountValue
-                : discountOf(cur).discountValue,
-            )
+          ? discountColumns(nextType, nextValue)
           : {};
       if (changes.services !== undefined) {
         await this.saveItems(tx, businessId, id, changes.services, false);
@@ -287,6 +526,9 @@ export class CatalogPackagesService {
             ? { displayOnPortal: changes.displayOnWebsite }
             : {}),
           ...(changes.internalNotes !== undefined ? { internalNotes: changes.internalNotes } : {}),
+          ...(changes.appointmentTypeId !== undefined
+            ? { appointmentTypeId: changes.appointmentTypeId }
+            : {}),
           updatedByUserId: userId,
         },
       });
@@ -294,6 +536,9 @@ export class CatalogPackagesService {
         where: { businessId, id },
         include: packageInclude,
       });
+      // R1: any package, a draft too: a discount that cannot work is refused here, inside the
+      // transaction, so nothing of the save is stored and the last good record stays.
+      pricingOf(after, 'check');
       // A live package keeps everything it needs to be sold.
       if (after.status === 'ACTIVE' && !after.archivedAt) {
         this.checkSellable(after);
@@ -303,6 +548,7 @@ export class CatalogPackagesService {
         packagePriceCents: after.packagePriceCents,
         ...discountOf(after),
         services: after.items.map((i) => `${i.serviceId}:${i.included}`).sort(),
+        appointmentTypeId: after.appointmentTypeId,
       });
     });
     await this.audit.log(
@@ -371,6 +617,7 @@ export class CatalogPackagesService {
           discountPercent: src.discountPercent,
           discountCents: src.discountCents,
           allowClientAddOns: src.allowClientAddOns,
+          appointmentTypeId: src.appointmentTypeId,
           internalNotes: src.internalNotes,
           status: 'DRAFT',
           updatedByUserId: userId,
@@ -461,9 +708,18 @@ export class CatalogPackagesService {
       data: {
         status: 'ACTIVE',
         archivedAt: null,
-        packagePriceCents: pricingOf(p).packagePriceCents,
+        packagePriceCents: pricingOf(p, 'check').packagePriceCents,
       },
     });
+  }
+
+  /** R1: refuses (INVALID_DISCOUNT) a package whose discount cannot work, inside the save. */
+  private async checkDiscount(tx: TxClient, businessId: string, id: string): Promise<void> {
+    const p = await tx.servicePackage.findFirstOrThrow({
+      where: { businessId, id },
+      include: packageInclude,
+    });
+    pricingOf(p, 'check');
   }
 
   /**
@@ -505,7 +761,7 @@ export class CatalogPackagesService {
       throw errors.packageHasInactiveService();
     }
     // Throws INVALID_DISCOUNT for a discount that cannot work; derives a price from a discount.
-    const pricing = pricingOf(p);
+    const pricing = pricingOf(p, 'check');
     if (pricing.packagePriceCents === null) {
       throw errors.activationIncomplete('Enter the package price');
     }
@@ -617,6 +873,16 @@ export class CatalogPackagesService {
       select: { id: true },
     });
     if (clash) throw errors.duplicateName('package');
+  }
+
+  /** S12: a Booking type is one of the firm's appointment types, not archived. */
+  private async checkBookingType(tx: TxClient, businessId: string, typeId: string) {
+    const t = await tx.appointmentType.findFirst({
+      where: { businessId, id: typeId },
+      select: { archivedAt: true },
+    });
+    if (!t || t.archivedAt)
+      throw errors.invalid('appointmentTypeId', 'Choose one of your active appointment types');
   }
 
   private async checkCategory(tx: TxClient, businessId: string, categoryId: string) {

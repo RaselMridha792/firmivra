@@ -467,6 +467,7 @@ export function LeadsScreen({
   // Delete (the archive) and Restore: Firm Admin only, the Owner and the Admin (L11).
   const canDelete = role === 'OWNER' || role === 'ADMIN';
   const canRestore = canDelete;
+  const canManage = role ? roleCan(role, 'LEADS', 'MANAGE') : false;
   const restore = useApiMutation(
     (ids: string[]) => api.leadPipeline.bulk({ action: 'RESTORE', ids }),
     { invalidate: LEAD_PIPELINE_KEY },
@@ -568,8 +569,14 @@ export function LeadsScreen({
       },
       { label: 'Assign Staff', icon: UserPlus, onClick: () => openBulk('ASSIGN') },
       { label: 'Change Status', icon: ArrowsClockwise, onClick: () => openBulk('STAGE') },
-      { label: 'Add to Campaign', icon: EnvelopeSimple, onClick: () => openBulk('CAMPAIGN') },
-      { label: 'Add Tags', icon: Tag, onClick: () => openBulk('TAGS') },
+      // Leads Review 3 (Original 20/25): Add to Campaign and Add Tags need Manage on Leads (the
+      // API's rule), so a role without it is not offered them.
+      ...(canManage
+        ? [
+            { label: 'Add to Campaign', icon: EnvelopeSimple, onClick: () => openBulk('CAMPAIGN') },
+            { label: 'Add Tags', icon: Tag, onClick: () => openBulk('TAGS') },
+          ]
+        : []),
       // Her written spec's bulk Convert (Rasel, Oct 24): each lead from its own record.
       { label: 'Convert to Client', icon: UserPlus, onClick: () => setConvertIds(selected) },
       ...(canDelete

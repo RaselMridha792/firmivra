@@ -328,7 +328,7 @@ info:
     | --- | --- |
     | Firm: Invoices (`/invoices`) | `GET business/invoices` (status, search, paged), then the actions below |
     | Firm: client record > Invoices | `GET business/invoices?clientId=`, `POST business/invoices`, `PUT .../{id}`, `POST .../{id}/send`, `POST .../{id}/cancel`, `GET .../{id}`, `POST .../{id}/payments/{paymentId}/refunds`, `POST .../{id}/offline-payments`, `POST .../{id}/offline-payments/{offlinePaymentId}/void` |
-    | Portal: Receipts & Invoices (`/{firm}/invoices`) | `GET me/invoices` (`section=CURRENT` and `PAST`, view, status, search), `GET me/invoices/{id}` (View), `POST me/invoices/{id}/checkout` (Pay Now) |
+    | Portal: Receipts & Invoices (`/{firm}/invoices`) | `GET me/invoices` (`section=CURRENT` and `PAST`, view, status, search), `GET me/invoices/{id}` (View), `GET me/invoices/{id}/pdf` (Download PDF), `POST me/invoices/{id}/checkout` (Pay Now) |
     | Firm: Settings > Payments (`/settings/payments`) | `GET business/payments/setup`, `POST .../onboarding` (Connect, Continue), `POST .../onboarding/refresh` (back from `?stripe=refresh`), `POST .../sync` (back from `?stripe=return`, Check status) |
     | Portal: Make a Payment, Home's Payments card | `GET me/invoices?view=DUE`, then Pay Now on the chosen invoice (`canPay`) |
 servers:
@@ -553,6 +553,19 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /portal/{firmSlug}/me/invoices/{id}/pdf:
+    get:
+      tags: [portal]
+      operationId: getMyInvoicePdf
+      summary: Download PDF (Client Portal Review 3 R10). The firm's invoice PDF (what the client is billed, never the firm's notes or history), behind a 5-minute link
+      parameters: [{ $ref: '#/components/parameters/FirmSlug' }, { $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: 'InvoicePdfLink (url, expiresAt): saves the file under the invoice number' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { description: '`FILE_STORE_UNAVAILABLE`: the file could not be saved' }
   /portal/{firmSlug}/me/invoices/{id}/checkout:
     post:
       tags: [portal]
@@ -570,6 +583,36 @@ paths:
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: '`NOT_PAYABLE`, `PAYMENT_IN_PROGRESS` or `PAYMENTS_NOT_SET_UP`, in that order' }
+        '503': { $ref: '#/components/responses/ProviderUnavailable' }
+  /portal/{firmSlug}/pay-link/open:
+    post:
+      tags: [portal]
+      operationId: openPayLink
+      summary: An invoice email's View or Pay link (Client Portal Review 3 R10), signed out. The token from the link's fragment; sets an HttpOnly cookie on that invoice's link routes
+      parameters: [{ $ref: '#/components/parameters/FirmSlug' }]
+      responses:
+        '200': { description: 'PayLinkInvoice: the one invoice the link opens' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '410': { description: '`LINK_INVALID`: unknown, expired or turned off' }
+  /portal/{firmSlug}/pay-link/{id}:
+    get:
+      tags: [portal]
+      operationId: getPayLinkInvoice
+      summary: The invoice again, from the link's cookie
+      parameters: [{ $ref: '#/components/parameters/FirmSlug' }, { $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: 'PayLinkInvoice' }
+        '410': { description: '`LINK_INVALID`' }
+  /portal/{firmSlug}/pay-link/{id}/checkout:
+    post:
+      tags: [portal]
+      operationId: payThroughLink
+      summary: Pay Now through the link's cookie, as payMyInvoice; Stripe comes back to the link's page
+      parameters: [{ $ref: '#/components/parameters/FirmSlug' }, { $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: 'CheckoutLink' }
+        '409': { description: '`NOT_PAYABLE`, `PAYMENT_IN_PROGRESS` or `PAYMENTS_NOT_SET_UP`, in that order' }
+        '410': { description: '`LINK_INVALID`' }
         '503': { $ref: '#/components/responses/ProviderUnavailable' }
 
   /business/payments/setup:

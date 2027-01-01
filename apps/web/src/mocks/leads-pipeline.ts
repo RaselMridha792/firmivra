@@ -1,4 +1,6 @@
 import {
+  conversionReceipt,
+  type LeadConversionReceipt,
   AddLeadNoteRequest,
   ApiRequestError,
   CompleteFollowUpRequest,
@@ -113,6 +115,9 @@ function services() {
 let sequenceRuns: Map<string, LeadSequenceRun[]> | undefined;
 /** R2 19: the sequences applied to each lead (mocks/lead-sequences.ts writes them). */
 export const mockLeadSequenceRuns = () => (sequenceRuns ??= new Map<string, LeadSequenceRun[]>());
+let sequenceNames: Map<string, string> | undefined;
+/** R2 19: each live template's name by id (mocks/lead-sequences.ts keeps it), for Add New Lead. */
+export const mockLeadSequenceNames = () => (sequenceNames ??= new Map<string, string>());
 
 export function team() {
   return [
@@ -427,6 +432,7 @@ function seed(empty: boolean): Store {
                 type: 'Consultation',
                 staff: assigned,
                 status: 'CONFIRMED',
+                client: null,
               },
             ]
           : [];
@@ -462,6 +468,136 @@ function storeFor(options: Options): Store {
     stores.set(key, s);
   }
   return s;
+}
+
+/**
+ * P4-1: the lead a booking names, as the API's leadToBook reads it (the scheduling mock asks):
+ * 404 for an archived lead, and for Staff a lead not assigned to them; a converted lead books as
+ * its client. Null for a lead this mock does not hold (the scheduling mock's own sample leads).
+ */
+export function mockLeadToBook(
+  id: string,
+  staffUserId: string | null,
+): {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  businessName: string | null;
+  client: { id: string; name: string } | null;
+} | null {
+  const s = stores?.get('full') ?? storeFor({});
+  const l = s.leads.find((x) => x.profile.id === id);
+  if (!l) return null;
+  if (l.profile.archivedAt) throw fail(404, 'NOT_FOUND', 'Not found');
+  const client = l.profile.client;
+  if (!client && staffUserId && l.profile.assignedTo?.userId !== staffUserId)
+    throw fail(404, 'NOT_FOUND', 'Not found');
+  const p = l.profile;
+  return {
+    id: p.id,
+    name: `${p.firstName} ${p.lastName}`.trim(),
+    email: p.email || null,
+    phone: p.phone,
+    businessName: p.businessName,
+    client,
+  };
+}
+
+/** P4-1: a lead's own appointment the scheduling mock booked, on the lead's Appointments tab. */
+export function addMockLeadAppointment(id: string, appointment: LeadAppointment): void {
+  const s = stores?.get('full') ?? storeFor({});
+  s.leads.find((x) => x.profile.id === id)?.appointments.push(appointment);
+}
+
+const CLOSED: string[] = ['CONVERTED', 'DECLINED', 'LOST'];
+
+/** L8: the lead's steps; a seeded next action becomes its first step (as the API adopts it). */
+function stepsOf(s: Store, l: Lead) {
+  const p = l.profile;
+  if (!p.followUps.some((f) => !f.doneAt) && p.nextAction && !CLOSED.includes(p.stage))
+    p.followUps.unshift({
+      id: uuid('0f0e', s.next++),
+      type: p.nextAction.type,
+      dueAt: p.nextAction.dueAt,
+      notes: p.nextAction.notes,
+      doneAt: null,
+      outcome: null,
+    });
+  return p.followUps;
+}
+
+/** As the API: the Next Action is the next unfinished step; a closed lead has none. */
+function syncNext(l: Lead) {
+  const open = l.profile.followUps
+    .filter((f) => !f.doneAt)
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  const next = CLOSED.includes(l.profile.stage) ? undefined : open[0];
+  l.profile.nextAction = next
+    ? {
+        type: next.type,
+        dueAt: next.dueAt,
+        notes: next.notes,
+        overdue: next.type !== 'CLOSE_LEAD' && Date.parse(next.dueAt) < Date.now(),
+      }
+    : null;
+  l.profile.followUps = [
+    ...open,
+    ...l.profile.followUps
+      .filter((f) => f.doneAt)
+      .sort((a, b) => (b.doneAt ?? '').localeCompare(a.doneAt ?? '')),
+  ];
+}
+
+/**
+ * P4-2 (Clients Review 2 N8-18): what came of a lead's own appointment, as the API records it: a
+ * Meeting on the lead's activity titled with the outcome, and for Keep as Lead and Follow Up the
+ * lead's next follow-up (`followUpAt`; 404 for an archived lead, 409 for a closed or converted
+ * one). The lead's stage never changes. Nothing for a lead this mock does not hold (the scheduling
+ * mock's own sample leads).
+ */
+/**
+ * P4-2, as the API's `reachesLead`: whether the mock member reaches the lead by the lead pages'
+ * rule (Owner and Admin every lead; Staff, Daniel Okafor, the leads assigned to him).
+ */
+export function mockLeadReach(id: string, role: MockRole): boolean {
+  if (role !== 'STAFF') return true;
+  const s = stores?.get('full') ?? storeFor({});
+  const l = s.leads.find((x) => x.profile.id === id);
+  return l?.profile.assignedTo?.userId === staff(3, 'Daniel Okafor').userId;
+}
+
+export function mockLeadAppointmentOutcome(
+  id: string,
+  outcome: { label: string; followUpAt: string | null; by: MemberRef },
+): void {
+  const s = stores?.get('full') ?? storeFor({});
+  const l = s.leads.find((x) => x.profile.id === id);
+  if (!l) return;
+  if (outcome.followUpAt !== null) {
+    if (l.profile.archivedAt) throw fail(404, 'NOT_FOUND', 'Not found');
+    if (l.profile.stage === 'CONVERTED')
+      throw fail(409, 'ALREADY_CONVERTED', 'This lead is already a client');
+    if (CLOSED.includes(l.profile.stage))
+      throw fail(409, 'LEAD_CLOSED', 'A closed lead has no follow-up');
+    stepsOf(s, l).push({
+      id: uuid('0f0f', s.next++),
+      type: 'FOLLOW_UP',
+      dueAt: outcome.followUpAt,
+      notes: null,
+      doneAt: null,
+      outcome: null,
+    });
+    syncNext(l);
+  }
+  l.activity.unshift({
+    id: uuid('0f00', s.next++),
+    at: new Date().toISOString(),
+    kind: 'MEETING',
+    label: `Meeting: Appointment completed: ${outcome.label}`,
+    by: outcome.by,
+  });
+  l.profile.version = `v${Number(l.profile.version.slice(1)) + 1}`;
 }
 
 const toRow = (l: Lead): LeadRow => {
@@ -503,6 +639,8 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
   const role = options.role ?? 'OWNER';
   const s = storeFor(options);
   const me = role === 'STAFF' ? staff(3, 'Daniel Okafor') : staff(1, 'Morgan Avery');
+  /** Red-N2: each converted lead's receipt, as the API keeps it with the CONVERTED activity. */
+  const receipts = new Map<string, LeadConversionReceipt>();
   const reachable = (l: Lead) => role !== 'STAFF' || l.profile.assignedTo?.userId === me.userId;
   const visible = (l: Lead) => !l.profile.archivedAt && reachable(l);
   /** Archived Leads (L10): only the archived ones the member reaches. */
@@ -656,42 +794,8 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
   const bump = (l: Lead) => {
     l.profile.version = `v${Number(l.profile.version.slice(1)) + 1}`;
   };
-  const CLOSED: string[] = ['CONVERTED', 'DECLINED', 'LOST'];
-  /** L8: the lead's steps; a seeded next action becomes its first step (as the API adopts it). */
-  const steps = (l: Lead) => {
-    const p = l.profile;
-    if (!p.followUps.some((f) => !f.doneAt) && p.nextAction && !CLOSED.includes(p.stage))
-      p.followUps.unshift({
-        id: uuid('0f0e', s.next++),
-        type: p.nextAction.type,
-        dueAt: p.nextAction.dueAt,
-        notes: p.nextAction.notes,
-        doneAt: null,
-        outcome: null,
-      });
-    return p.followUps;
-  };
-  /** As the API: the Next Action is the next unfinished step; a closed lead has none. */
-  const sync = (l: Lead) => {
-    const open = l.profile.followUps
-      .filter((f) => !f.doneAt)
-      .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
-    const next = CLOSED.includes(l.profile.stage) ? undefined : open[0];
-    l.profile.nextAction = next
-      ? {
-          type: next.type,
-          dueAt: next.dueAt,
-          notes: next.notes,
-          overdue: next.type !== 'CLOSE_LEAD' && Date.parse(next.dueAt) < Date.now(),
-        }
-      : null;
-    l.profile.followUps = [
-      ...open,
-      ...l.profile.followUps
-        .filter((f) => f.doneAt)
-        .sort((a, b) => (b.doneAt ?? '').localeCompare(a.doneAt ?? '')),
-    ];
-  };
+  const steps = (l: Lead) => stepsOf(s, l);
+  const sync = syncNext;
   const openStep = (l: Lead, followUpId: string) => {
     if (CLOSED.includes(l.profile.stage))
       throw fail(409, 'LEAD_CLOSED', 'A closed lead has no follow-up');
@@ -881,6 +985,39 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
         tasks: [],
         appointments: [],
       };
+      // R2 19: the sequence previewed in Add New Lead, saved with the lead (a step with no owner
+      // goes to the lead's owner), as the API does in one transaction.
+      if (input.sequence) {
+        const name = mockLeadSequenceNames().get(input.sequence.templateId);
+        if (!name) throw fail(404, 'NOT_FOUND', 'Not found');
+        const runId = uuid('0d10', n);
+        input.sequence.steps.forEach((step, i) =>
+          l.profile.followUps.push({
+            id: uuid('0f10', n * 20 + i),
+            type: step.actionType,
+            dueAt: step.dueAt,
+            notes: step.note ?? null,
+            doneAt: null,
+            outcome: null,
+            sequence: name,
+            mode: step.mode,
+            assignedTo:
+              [...team(), me].find(
+                (m) => m.userId === (step.assignedUserId ?? l.profile.assignedTo?.userId),
+              ) ?? null,
+          }),
+        );
+        mockLeadSequenceRuns().set(l.profile.id, [
+          {
+            id: runId,
+            templateId: input.sequence.templateId,
+            name,
+            appliedAt: at,
+            stoppedAt: null,
+            stopReason: null,
+          },
+        ]);
+      }
       sync(l);
       log(l, 'CREATED', 'Lead created');
       s.leads.unshift(l);
@@ -1045,7 +1182,19 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
     },
     saveSignature: async (body) => {
       await mockDelay();
-      const { html } = parseInput(SaveMessageSignatureRequest, body);
+      // As the API's cleaner: only the firm's own images stay (its logo, or an email image uploaded
+      // from any area: Leads, Communications or Templates; in mock mode their placeholder
+      // pictures), any other image is dropped, and a signature with nothing left to show is refused.
+      const html = parseInput(SaveMessageSignatureRequest, body).html.replace(
+        /<img\b[^>]*>/gi,
+        (tag) => {
+          const src = /\ssrc="([^"]*)"/i.exec(tag)?.[1]?.replace(/&amp;/g, '&') ?? '';
+          return src.startsWith('data:image/svg+xml,') ? tag : '';
+        },
+      );
+      const text = html.replace(/<[^>]*>|&nbsp;|\s/gi, '');
+      if (!text && !/<img\b/i.test(html))
+        throw fail(400, 'SIGNATURE_EMPTY', 'Write a signature first');
       if (html.length > EMAIL_SIGNATURE_MAX)
         throw fail(400, 'SIGNATURE_TOO_LONG', 'Shorten the signature to save it');
       signature = { ...signature, html, updatedAt: new Date().toISOString() };
@@ -1336,6 +1485,7 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
           engagementIds: input.serviceIds.map((_, i) => uuid('1e00', i)),
           inviteSent: input.sendPortalInvite,
           carried: {
+            campaigns: 0,
             notes: 0,
             communications: 0,
             appointments: 0,
@@ -1357,21 +1507,78 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
       bump(l);
       s.converted.set(input.idempotencyKey, clientId);
       const c = input.carryOver;
+      const carried = {
+        campaigns: c.communications && l.profile.campaign ? 1 : 0,
+        notes: c.notes ? l.notes.length : 0,
+        communications: c.communications
+          ? l.activity.filter((a) => ['CALL', 'EMAIL_SENT', 'SMS_SENT'].includes(a.kind)).length
+          : 0,
+        appointments: c.appointments ? l.appointments.length : 0,
+        tasks: c.tasks ? l.tasks.length : 0,
+        documents: c.documents && l.profile.beginOnline ? 1 : 0,
+        intakeForms: c.intakeForms && l.profile.beginOnline ? 1 : 0,
+      };
+      // Red-N2: as the API, the follow-ups stay on the lead (a client has none).
+      const receipt = conversionReceipt({
+        carry: c,
+        newClient: !input.clientId,
+        counts: {
+          ...carried,
+          tags: c.tags ? l.profile.tags.length : 0,
+          followUps: l.profile.followUps.filter((f) => !f.doneAt).length,
+        },
+      });
+      receipts.set(id, {
+        leadId: id,
+        leadName: `${l.profile.firstName} ${l.profile.lastName}`.trim(),
+        leadNumber: l.profile.number,
+        clientId,
+        clientName: input.fullName,
+        clientNumber: `CL-${1000 + s.next}`,
+        convertedAt: new Date().toISOString(),
+        items: receipt,
+      });
       return {
         clientId,
         engagementIds: input.serviceIds.map((_, i) => uuid('1e00', s.next + i)),
         inviteSent: input.sendPortalInvite,
-        carried: {
-          notes: c.notes ? l.notes.length : 0,
-          communications: c.communications
-            ? l.activity.filter((a) => ['CALL', 'EMAIL_SENT', 'SMS_SENT'].includes(a.kind)).length
-            : 0,
-          appointments: c.appointments ? l.appointments.length : 0,
-          tasks: c.tasks ? l.tasks.length : 0,
-          documents: c.documents && l.profile.beginOnline ? 1 : 0,
-          intakeForms: c.intakeForms && l.profile.beginOnline ? 1 : 0,
-        },
+        carried,
+        receipt,
       };
+    },
+    conversion: async (id) => {
+      await mockDelay();
+      const l = find(id);
+      const r = receipts.get(id);
+      if (!reachable(l) || l.profile.stage !== 'CONVERTED' || !l.profile.client)
+        throw fail(404, 'NOT_FOUND', 'Not found');
+      // A lead seeded as converted: its receipt rebuilt from nothing counted, as the API does.
+      return structuredClone(
+        r ?? {
+          leadId: id,
+          leadName: `${l.profile.firstName} ${l.profile.lastName}`.trim(),
+          leadNumber: l.profile.number,
+          clientId: l.profile.client.id,
+          clientName: l.profile.client.name,
+          clientNumber: 'CL-1001',
+          convertedAt: l.profile.createdAt,
+          items: conversionReceipt({
+            carry: null,
+            newClient: null,
+            counts: {
+              campaigns: 0,
+              notes: 0,
+              communications: 0,
+              appointments: 0,
+              tasks: 0,
+              documents: 0,
+              intakeForms: 0,
+              tags: null,
+              followUps: null,
+            },
+          }),
+        },
+      );
     },
     // As the API: each lead from its own record, or skipped with the reason.
     async bulkConvert(body) {

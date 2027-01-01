@@ -61,7 +61,8 @@ type Block =
   | { kind: 'code'; code: string }
   | { kind: 'quote'; label: string; text: string }
   | { kind: 'facts'; rows: [label: string, value: string][] }
-  | { kind: 'button'; label: string; url: string }
+  /** `secondary`: drawn as an outline, under the main button (R2-19b/21's portal button). */
+  | { kind: 'button'; label: string; url: string; secondary?: true }
   /** Formatted text a member wrote (email-html.ts, cleaned again here), with its plain form. */
   | { kind: 'html'; html: string; text: string };
 
@@ -205,7 +206,71 @@ function optionalMessage(data: { message: string | null }): string | null {
 const text = (value: string): Block => ({ kind: 'text', text: value });
 const small = (value: string): Block => ({ kind: 'small', text: value });
 const button = (label: string, url: string): Block => ({ kind: 'button', label, url });
+const secondaryButton = (label: string, url: string): Block => ({
+  kind: 'button',
+  label,
+  url,
+  secondary: true,
+});
 const quote = (label: string, value: string): Block => ({ kind: 'quote', label, text: value });
+
+/** The task-specific words of a client request's secure link button (R2-19b/21). */
+export const INTAKE_SECURE_LINK_ACTION = 'Fill Out This Form';
+/** Its separate button to the same form in the portal, behind sign-in. */
+export const INTAKE_PORTAL_ACTION = 'Complete in My Client Portal';
+
+/**
+ * Intake Forms Review 3, R2-19b/21: a client request's two ways in, when its email carries the
+ * no-login secure link: "Fill Out This Form" to the link, a separate "Complete in My Client Portal"
+ * to the form in the portal, and when the link stops working. Null without a link.
+ */
+function intakeSecureLink(
+  data: { link: string; secureLink?: string; secureLinkExpiresAt?: Date },
+  b: Branding,
+  o: RenderOptions,
+): { buttons: Block[]; note: Block } | null {
+  if (field(data, 'secureLink') === undefined) return null;
+  return {
+    buttons: [
+      button(INTAKE_SECURE_LINK_ACTION, link(data, 'secureLink', o)),
+      text('Prefer to sign in? The same form is in your client portal.'),
+      secondaryButton(INTAKE_PORTAL_ACTION, link(data, 'link', o)),
+    ],
+    note: small(
+      `The secure link opens only this form and works until ${dateTime(data, 'secureLinkExpiresAt', b.timeZone)}. Opening it sends nothing: you submit when you are ready. A newer email from ${b.name} replaces this link.`,
+    ),
+  };
+}
+
+/**
+ * Client Portal Review 3 R10: an invoice email's ways in. With its own link: "View or Pay
+ * Invoice" (that one invoice, no sign-in) and a separate "Sign In to Client Portal". Without one,
+ * the portal's button only.
+ */
+function invoiceActions(
+  data: { link: string; secureLink?: string; secureLinkExpiresAt?: Date },
+  b: Branding,
+  o: RenderOptions,
+  portalAction: string,
+): { how: string; blocks: Block[] } {
+  if (field(data, 'secureLink') === undefined) {
+    return {
+      how: 'Sign in to the client portal to see and pay it.',
+      blocks: [button(portalAction, link(data, 'link', o))],
+    };
+  }
+  return {
+    how: 'View or pay it with the secure link below, no sign-in needed.',
+    blocks: [
+      button('View or Pay Invoice', link(data, 'secureLink', o)),
+      text('Prefer to sign in? The same invoice is in your client portal.'),
+      secondaryButton('Sign In to Client Portal', link(data, 'link', o)),
+      small(
+        `The secure link opens only this invoice and works until ${dateTime(data, 'secureLinkExpiresAt', b.timeZone)}.`,
+      ),
+    ],
+  };
+}
 
 /** "Hi Sam," or, without a name, "Hello,". */
 function hello(data: { name: string }): Block {
@@ -215,11 +280,13 @@ function hello(data: { name: string }): Block {
 }
 
 function appointment(
-  data: NotifyTemplates['appointment.booked'],
+  data: NotifyTemplates['appointment.booked'] | NotifyTemplates['appointment.lead-booked'],
   b: Branding,
   o: RenderOptions,
   intro: (firm: string) => string,
   subject: (firm: string) => string,
+  /** P4-1: a lead has no portal: no link and no ask to confirm there. */
+  portal = true,
 ): Content {
   const firm = b.name;
   // Review 2 (B7, B9): the firm's own words and the client instructions, when there are any.
@@ -229,6 +296,48 @@ function appointment(
   };
   const message = words('message');
   const instructions = words('instructions');
+
+  let actionBlocks: Block[] = [];
+  if (portal) {
+    const apptLink = link(data as NotifyTemplates['appointment.booked'], 'link', o);
+    const apptId = (field(data, 'appointmentId') ?? field(data, 'id')) as string | undefined;
+    const status = (field(data, 'status') as string | undefined)?.toUpperCase();
+    const isConfirmAsk =
+      field(data as NotifyTemplates['appointment.booked'], 'confirmAsk') === true;
+
+    const buildUrl = (action: string) => {
+      try {
+        const u = new URL(apptLink);
+        u.searchParams.set('action', action);
+        if (apptId) u.searchParams.set('id', apptId);
+        return u.href;
+      } catch {
+        return apptLink;
+      }
+    };
+
+    const confirmUrl = (field(data, 'confirmLink') as string) || buildUrl('confirm');
+    const rescheduleUrl = (field(data, 'rescheduleLink') as string) || buildUrl('reschedule');
+    const cancelUrl = (field(data, 'cancelLink') as string) || buildUrl('cancel');
+
+    if (status === 'COMPLETED' || status === 'CANCELLED' || status === 'NO_SHOW') {
+      actionBlocks = [button('View appointment', apptLink)];
+    } else if (isConfirmAsk) {
+      actionBlocks = [
+        button('Confirm / Accept', confirmUrl),
+        button('Reschedule', rescheduleUrl),
+        button('Cancel', cancelUrl),
+        button('View appointment', apptLink),
+      ];
+    } else {
+      actionBlocks = [
+        button('View appointment', apptLink),
+        button('Reschedule', rescheduleUrl),
+        button('Cancel', cancelUrl),
+      ];
+    }
+  }
+
   return {
     channel: 'email',
     subject: subject(firm),
@@ -245,16 +354,19 @@ function appointment(
       },
       ...(instructions ? [text(`Instructions: ${instructions}`)] : []),
       // Review 2 (row 8): asked until the client confirms it.
-      ...(field(data, 'confirmAsk') === true
+      ...(portal && field(data as NotifyTemplates['appointment.booked'], 'confirmAsk') === true
         ? [text('Please confirm this appointment in your client portal.')]
         : []),
-      button('View appointment', link(data, 'link', o)),
+      ...(portal
+        ? actionBlocks
+        : [text('To change or cancel it, reply to this email or contact the firm.')]),
     ],
   };
 }
 
 /** Firm Sign's staff updates in plain words. */
 const ESIGN_EVENT_TEXT: Record<EsignStaffEvent, (signer: string, title: string) => string> = {
+  SENT: (_signer, title) => `"${title}" was sent to its recipients.`,
   VIEWED: (signer, title) => `${signer} opened "${title}".`,
   SIGNED: (signer, title) => `${signer} signed "${title}".`,
   COMPLETED: (_signer, title) => `Everyone has signed "${title}". The signed copy is filed.`,
@@ -283,6 +395,13 @@ type Build<T extends NotifyTemplate> = (
 ) => Content;
 
 const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
+  // R3-R03: the already-rendered template is sent only to the member who asked for the test.
+  'template.test-email': (d) => ({
+    channel: 'email',
+    subject: `Test: ${d.subject}`,
+    blocks: [{ kind: 'html', html: d.body, text: d.body.replace(/<[^>]*>/g, ' ').trim() }],
+  }),
+  'template.test-sms': (d) => ({ channel: 'sms', text: d.body }),
   'staff.invite': (d, b, o) => {
     const firm = b.name;
     return {
@@ -313,6 +432,79 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       ],
     };
   },
+
+  // SM33: an Owner reset the member's two-factor sign-in; no link, no code.
+  'staff.mfa-reset': (d, b) => ({
+    channel: 'email',
+    subject: `Your ${b.name} two-factor sign-in was reset`,
+    blocks: [
+      hello(d),
+      text(
+        `Your two-factor sign-in at ${b.name} was reset. You will set it up again when you next sign in.`,
+      ),
+      small(
+        "If you didn't expect this, contact your firm right away. Nobody will ask for your codes.",
+      ),
+    ],
+  }),
+
+  // SM33: the member set up two-factor sign-in (Firmivra's own notice).
+  'platform.mfa-enrolled': (d) => ({
+    channel: 'email',
+    subject: 'Two-factor sign-in set up',
+    blocks: [
+      hello(d),
+      text('Two-factor sign-in was set up on your Firmivra account.'),
+      small("If this wasn't you, contact your firm right away. Nobody will ask for your codes."),
+    ],
+  }),
+
+  // SA-FRM-F06: Firmivra asks the firm's owner for information (Firmivra's own message).
+  'platform.firm-info-request': (d, _b, options) => {
+    const replyBy = field(d, 'replyBy');
+    return {
+      channel: 'email',
+      subject: `Firmivra needs information about ${required(d, 'firmName')}`,
+      blocks: [
+        hello(d),
+        text(
+          `Firmivra needs some information about ${required(d, 'firmName')} (request ${required(d, 'reference')}).`,
+        ),
+        quote(required(d, 'subject'), requiredText(d, 'message')),
+        ...(typeof replyBy === 'string'
+          ? [text(`Please answer by ${calendarDate(replyBy)}.`)]
+          : []),
+        button('Answer in Firmivra', link(d, 'link', options)),
+        small(
+          "Sign in to your firm's workspace to answer and attach files: Settings > Requests from Firmivra.",
+        ),
+      ],
+    };
+  },
+
+  'platform.firm-download-code': (d) => ({
+    channel: 'email',
+    subject: 'Your closed-firm download code',
+    blocks: [
+      text('Use this one-time code to access the closed-firm download page:'),
+      { kind: 'code', code: code(d) },
+      small(
+        'The code expires in 10 minutes. Never share it. If you did not request it, ignore this email.',
+      ),
+    ],
+  }),
+  'platform.firm-download-link': (d, b, options) => ({
+    channel: 'email',
+    subject: 'Download access to your closed Firmivra workspace',
+    blocks: [
+      hello(d),
+      text(`Download-only access opens ${dateTime(d, 'startsAt', b.timeZone)}.`),
+      button('Open download page', link(d, 'link', options)),
+      small(
+        `This link expires ${dateTime(d, 'expiresAt', b.timeZone)}. You will verify your email before downloading.`,
+      ),
+    ],
+  }),
 
   'staff.phone-code': (d, b) => ({
     channel: 'sms',
@@ -350,6 +542,53 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
         hello(d),
         text(`${firm} approved your account. You can now sign in to the client portal.`),
         button('Sign in', link(d, 'signInLink', o)),
+      ],
+    };
+  },
+
+  // Client Portal Review 3 R15: the code for a new sign-in email, to that new address.
+  'client.email-change-code': (d, b) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `Your ${firm} verification code`,
+      blocks: [
+        text(`Use this code to confirm your new sign-in email for the ${firm} client portal:`),
+        { kind: 'code', code: code(d) },
+        small(
+          'The code expires in a few minutes. Never share it. If you did not ask to change your email, you can ignore this email.',
+        ),
+      ],
+    };
+  },
+
+  // R15: to the old address once the change is done. The new address is masked.
+  'client.email-changed': (d, b) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `Your ${firm} sign-in email was changed`,
+      blocks: [
+        text(`Your sign-in email was changed to ${d.maskedEmail}.`),
+        text(`If this wasn't you, contact ${firm}.`),
+      ],
+    };
+  },
+
+  // R15: someone asked to make this address another login's sign-in email. No code, no name.
+  'client.email-in-use': (d, b, o) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `This email already has a ${firm} client portal account`,
+      blocks: [
+        text(
+          `Someone asked to make this address the sign-in email of a ${firm} client portal login. This address already has its own account, so nothing was changed.`,
+        ),
+        button('Sign in', link(d, 'signInLink', o)),
+        small(
+          'If you forgot your password, you can reset it from the sign-in page. If this was not you, you can ignore this email.',
+        ),
       ],
     };
   },
@@ -437,6 +676,17 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     ],
   }),
 
+  // Client Portal Review 3 R08: no file name or content, only where to open it.
+  'document.shared': (d, b, o) => ({
+    channel: 'email',
+    subject: `${b.name} shared a file with you`,
+    blocks: [
+      hello(d),
+      text(`${b.name} shared a file with you in your client portal. Sign in to see it.`),
+      button('Open the file', link(d, 'link', o)),
+    ],
+  }),
+
   'document.requested': (d, b, o) => {
     const firm = b.name;
     return {
@@ -458,13 +708,77 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     } in your client portal: ${link(d, 'link', o)}`,
   }),
 
+  // BK-CP2: a new report in the portal, by its service's name; never the report itself.
+  'report.published': (d, b, o) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `${firm} shared a new report`,
+      blocks: [
+        hello(d),
+        text(`${firm} shared a new report for ${required(d, 'title')} in your client portal.`),
+        button('Open the client portal', link(d, 'link', o)),
+      ],
+    };
+  },
+
+  // Payroll Review 3 Flow-N8: a payroll report in the portal; a secure portal link only (never
+  // an amount, a worker's name or the file).
+  'payroll-report.published': (d, b, o) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `${firm} shared a new payroll report`,
+      blocks: [
+        hello(d),
+        text(`${firm} shared a new payroll report with you in your client portal.`),
+        text('Sign in to your client portal to view it.'),
+        button('Open the client portal', link(d, 'link', o)),
+      ],
+    };
+  },
+
+  // CP-3d: a new announcement in the portal, by its title; never its text.
+  // An announcement may have no title: the notice then says only that there is one.
+  'announcement.published': (d, b, o) => {
+    const firm = b.name;
+    const title = d.title.trim();
+    return {
+      channel: 'email',
+      subject: `New announcement from ${firm}`,
+      blocks: [
+        hello(d),
+        text(
+          title
+            ? `${firm} posted a new announcement in your client portal: ${title}.`
+            : `${firm} posted a new announcement in your client portal.`,
+        ),
+        button('Read it in the client portal', link(d, 'link', o)),
+      ],
+    };
+  },
+
+  'announcement.published-sms': (d, b, o) => {
+    const title = d.title.trim();
+    return {
+      channel: 'sms',
+      text: `${b.name}: new announcement${title ? `, ${title}` : ''}. Read it in your client portal: ${link(d, 'link', o)}`,
+    };
+  },
+
   'appointment.booked': (d, b, o) =>
     appointment(
       d,
       b,
       o,
-      (firm) => `Your appointment with ${firm} is booked.`,
-      (firm) => `Your appointment with ${firm} is booked`,
+      (firm) =>
+        field(d, 'noticeKind') === 'CONFIRMED'
+          ? `Your appointment with ${firm} has been confirmed.`
+          : `Your appointment with ${firm} is booked.`,
+      (firm) =>
+        field(d, 'noticeKind') === 'CONFIRMED'
+          ? `Appointment Confirmed with ${firm}`
+          : `Your appointment with ${firm} is booked`,
     ),
 
   'appointment.changed': (d, b, o) =>
@@ -472,8 +786,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       d,
       b,
       o,
-      (firm) => `Your appointment with ${firm} has changed. This is the new time:`,
-      (firm) => `Your appointment with ${firm} has changed`,
+      (firm) =>
+        field(d, 'noticeKind') === 'RESCHEDULE'
+          ? `Your appointment with ${firm} has been rescheduled. This is the new time:`
+          : `Your appointment with ${firm} has changed. This is the new time:`,
+      (firm) =>
+        field(d, 'noticeKind') === 'RESCHEDULE'
+          ? `Appointment Rescheduled with ${firm}`
+          : `Your appointment with ${firm} has changed`,
     ),
 
   'appointment.reminder': (d, b, o) =>
@@ -484,6 +804,85 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       (firm) => `This is a reminder of your appointment with ${firm}.`,
       (firm) => `Reminder: your appointment with ${firm}`,
     ),
+
+  // A7: a configured Text reminder: the time and the portal link, with the reminder's own note
+  // and the instructions shown in texts (B9), each kept short.
+  'appointment.reminder-sms': (d, b, o) => {
+    const words = (key: 'message' | 'instructions') => {
+      const value = field(d, key);
+      return typeof value === 'string' && value.trim() ? capped(oneLine(value), 300) : null;
+    };
+    const message = words('message');
+    const instructions = words('instructions');
+    return {
+      channel: 'sms',
+      text: [
+        `${b.name}: reminder of your ${required(d, 'title')} on ${dateTime(d, 'startsAt', required(d, 'timeZone'))}.`,
+        message,
+        instructions ? `Instructions: ${instructions}` : null,
+        `Details: ${link(d, 'link', o)}`,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    };
+  },
+
+  // P4-1: a lead's own appointment, to the lead's email: no portal link, never a text.
+  'appointment.lead-booked': (d, b, o) =>
+    appointment(
+      d,
+      b,
+      o,
+      (firm) => `Your appointment with ${firm} is booked.`,
+      (firm) => `Your appointment with ${firm} is booked`,
+      false,
+    ),
+
+  'appointment.lead-reminder': (d, b, o) =>
+    appointment(
+      d,
+      b,
+      o,
+      (firm) => `This is a reminder of your appointment with ${firm}.`,
+      (firm) => `Reminder: your appointment with ${firm}`,
+      false,
+    ),
+
+  'appointment.completed': (d, b, o) =>
+    appointment(
+      d,
+      b,
+      o,
+      (firm) => `Your appointment with ${firm} is complete.`,
+      (firm) => `Your appointment with ${firm} is completed`,
+    ),
+
+  'appointment.no-show': (d, b, o) =>
+    appointment(
+      d,
+      b,
+      o,
+      (firm) => `We missed you at your scheduled appointment with ${firm}.`,
+      (firm) => `Missed appointment with ${firm}`,
+    ),
+
+  // Reports Review 3 row 02: a scheduled report is ready (its name and dates; the link signs in).
+  'report.scheduled': (d, b, o) => ({
+    channel: 'email',
+    subject: `Report ready: ${required(d, 'title')}`,
+    blocks: [
+      hello(d),
+      text(`A scheduled report is ready at ${b.name}.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Report', required(d, 'title')],
+          ['Dates', `${calendarDate(required(d, 'from'))} to ${calendarDate(required(d, 'to'))}`],
+        ],
+      },
+      button('Open the report', link(d, 'link', o)),
+    ],
+  }),
 
   // Tax Planning Review 2 (Project Deadlines): a member's reminder, never the description.
   // Tasks T-D12: a task assigned to the member is coming due (its title and due date only).
@@ -506,6 +905,41 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
         ],
       },
       button('Open the task', link(d, 'link', o)),
+    ],
+  }),
+
+  // Compliance Review 3 (Send Reminder Now): the deadline's name and official due date only.
+  'compliance-deadline.reminder': (d, b, o) => ({
+    channel: 'email',
+    subject: `Reminder: ${required(d, 'title')} is due ${calendarDate(required(d, 'dueOn'))}`,
+    blocks: [
+      hello(d),
+      text(`This is a reminder of a compliance deadline assigned to you at ${b.name}.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Deadline', required(d, 'title')],
+          ['Official due date', calendarDate(required(d, 'dueOn'))],
+        ],
+      },
+      button('Open the deadline', link(d, 'link', o)),
+    ],
+  }),
+  'compliance-deadline.client-reminder': (d, b, o) => ({
+    channel: 'email',
+    subject: `Reminder: ${required(d, 'title')} is due ${calendarDate(required(d, 'dueOn'))}`,
+    blocks: [
+      hello(d),
+      text(`This is a reminder from ${b.name} of a deadline on your account.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Deadline', required(d, 'title')],
+          ['Due', calendarDate(required(d, 'dueOn'))],
+        ],
+      },
+      text('Questions? Sign in to the client portal to send your firm a message.'),
+      button('Open the client portal', link(d, 'link', o)),
     ],
   }),
 
@@ -580,15 +1014,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
 
   'invoice.sent': (d, b, o) => {
     const firm = b.name;
+    const ways = invoiceActions(d, b, o, 'View invoice');
     return {
       channel: 'email',
       subject: `New invoice from ${firm}`,
       blocks: [
         hello(d),
-        text(
-          `${firm} sent you invoice ${required(d, 'invoiceNumber')}. Sign in to the client portal to see and pay it.`,
-        ),
-        button('View invoice', link(d, 'link', o)),
+        text(`${firm} sent you invoice ${required(d, 'invoiceNumber')}. ${ways.how}`),
+        ...ways.blocks,
       ],
     };
   },
@@ -596,29 +1029,31 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
   // I-C02, I-N04: the invoice's number and due date, never an amount; the portal to pay it.
   'invoice.reminder': (d, b, o) => {
     const firm = b.name;
+    const ways = invoiceActions(d, b, o, 'View and pay');
     return {
       channel: 'email',
       subject: `Reminder: invoice ${required(d, 'invoiceNumber')} is due ${calendarDate(required(d, 'dueOn'))}`,
       blocks: [
         hello(d),
         text(
-          `This is a reminder that invoice ${required(d, 'invoiceNumber')} from ${firm} is due on ${calendarDate(required(d, 'dueOn'))}. Sign in to the client portal to see and pay it.`,
+          `This is a reminder that invoice ${required(d, 'invoiceNumber')} from ${firm} is due on ${calendarDate(required(d, 'dueOn'))}. ${ways.how}`,
         ),
-        button('View and pay', link(d, 'link', o)),
+        ...ways.blocks,
       ],
     };
   },
   'invoice.overdue': (d, b, o) => {
     const firm = b.name;
+    const ways = invoiceActions(d, b, o, 'View and pay');
     return {
       channel: 'email',
       subject: `Invoice ${required(d, 'invoiceNumber')} is overdue`,
       blocks: [
         hello(d),
         text(
-          `Invoice ${required(d, 'invoiceNumber')} from ${firm} was due on ${calendarDate(required(d, 'dueOn'))} and is still open. Sign in to the client portal to see and pay it.`,
+          `Invoice ${required(d, 'invoiceNumber')} from ${firm} was due on ${calendarDate(required(d, 'dueOn'))} and is still open. ${ways.how}`,
         ),
-        button('View and pay', link(d, 'link', o)),
+        ...ways.blocks,
       ],
     };
   },
@@ -637,6 +1072,46 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       ],
     };
   },
+  // Q23 (IP-041): a bank payment the bank did not complete; no amount, no bank details.
+  'payment.failed': (d, b, o) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `Your payment to ${firm} did not go through`,
+      blocks: [
+        hello(d),
+        text(
+          `Your bank did not complete your payment for invoice ${required(d, 'invoiceNumber')} from ${firm}, so the invoice is still open. Sign in to the client portal to pay it again, by card or another bank account.`,
+        ),
+        button('View and pay', link(d, 'link', o)),
+      ],
+    };
+  },
+
+  // Services & Pricing Review 3: a real package order. No client name, no amount.
+  'package-order.placed': (d, b, o) => ({
+    channel: 'email',
+    subject: `New package order at ${b.name}`,
+    blocks: [
+      hello(d),
+      text(
+        `A client placed an order for ${required(d, 'packageName')}. Its invoice is ${required(d, 'invoiceNumber')}.`,
+      ),
+      button('Open the client’s invoices', link(d, 'link', o)),
+    ],
+  }),
+  // A $0 order is complete: the client reads what their screen says, never "Canceled".
+  'package-order.confirmed': (d, b, o) => ({
+    channel: 'email',
+    subject: `Your order with ${b.name} is confirmed`,
+    blocks: [
+      hello(d),
+      text(`Your order for ${required(d, 'packageName')} with ${b.name} is complete.`),
+      { kind: 'facts', rows: [['Order status', required(d, 'status')]] },
+      text('There is nothing to pay and no card was needed.'),
+      button('View Your Order', link(d, 'link', o)),
+    ],
+  }),
 
   'begin-online.resume-link': (d, b, o) => {
     const firm = b.name;
@@ -669,28 +1144,44 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     };
   },
 
-  'lead.received': (d, b, o) => ({
-    channel: 'email',
-    subject: `New Begin Online request: ${required(d, 'serviceName')}`,
-    blocks: [
-      text('Hello,'),
-      text(`${b.name} has a new Begin Online request for ${required(d, 'serviceName')}.`),
-      button('Review the request', link(d, 'link', o)),
-    ],
-  }),
+  'lead.received': (d, b, o) => {
+    const client = typeof d.clientName === 'string' ? oneLine(d.clientName) : '';
+    const service = required(d, 'serviceName');
+    return {
+      channel: 'email',
+      subject: client
+        ? `New Begin Online request: ${service} from ${client}`
+        : `New Begin Online request: ${service}`,
+      blocks: [
+        text('Hello,'),
+        text(
+          client
+            ? `${client} sent ${b.name} a new Begin Online request for ${service}. The answers and files stay in Firmivra; this email has none of them.`
+            : `${b.name} has a new Begin Online request for ${service}.`,
+        ),
+        button('Review the request', link(d, 'link', o)),
+      ],
+    };
+  },
 
-  'intake.submitted-notice': (d, b, o) => ({
-    channel: 'email',
-    subject: `Intake form submitted: ${required(d, 'formTitle')}`,
-    blocks: [
-      text('Hello,'),
-      text(
-        `A client submitted ${required(d, 'formTitle')} to ${b.name}. The answers stay in Firmivra; this email has none of them.`,
-      ),
-      button('Open Intake Forms', link(d, 'link', o)),
-      text(`${b.name} added your address to its intake form notifications.`),
-    ],
-  }),
+  'intake.submitted-notice': (d, b, o) => {
+    const client = typeof d.clientName === 'string' ? oneLine(d.clientName) : '';
+    return {
+      channel: 'email',
+      subject: client
+        ? `Intake form submitted: ${required(d, 'formTitle')} from ${client}`
+        : `Intake form submitted: ${required(d, 'formTitle')}`,
+      blocks: [
+        text('Hello,'),
+        text(
+          `${client || 'A client'} submitted ${required(d, 'formTitle')} to ${b.name}. The answers and files stay in Firmivra; this email has none of them.`,
+        ),
+        button('Sign in to view the submission', link(d, 'link', o)),
+        small('The link asks you to sign in to Firmivra and opens only for staff who may see it.'),
+        text(`${b.name} added your address to its intake form notifications.`),
+      ],
+    };
+  },
 
   'intake.received': (d, b) => {
     const firm = b.name;
@@ -737,6 +1228,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const message = typeof given === 'string' ? multiLine(given) : '';
     const due = field(d, 'dueOn');
     const expires = field(d, 'expiresAt');
+    const secure = intakeSecureLink(d, b, o);
     return {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `${firm} sent you a form to fill in`,
@@ -744,13 +1236,16 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
         hello(d),
         ...(message ? [text(message)] : []),
         text(
-          `${firm} sent you ${required(d, 'formTitle')}. Open it in your client portal to fill it in, save it as you go and submit it.`,
+          secure
+            ? `${firm} sent you ${required(d, 'formTitle')}. Fill it out with the secure link below, no sign-in needed, or complete it in your client portal.`
+            : `${firm} sent you ${required(d, 'formTitle')}. Open it in your client portal to fill it in, save it as you go and submit it.`,
         ),
         ...(typeof due === 'string' ? [text(`Please complete it by ${calendarDate(due)}.`)] : []),
-        button('Open my form', link(d, 'link', o)),
+        ...(secure ? secure.buttons : [button('Open my form', link(d, 'link', o))]),
         ...(expires instanceof Date
           ? [small(`The form can be filled in until ${dateTime(d, 'expiresAt', b.timeZone)}.`)]
           : []),
+        ...(secure ? [secure.note] : []),
       ],
     };
   },
@@ -759,19 +1254,23 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const firm = b.name;
     const due = field(d, 'dueOn');
     const expires = field(d, 'expiresAt');
+    const secure = intakeSecureLink(d, b, o);
     return {
       channel: 'email',
       subject: `Reminder: ${capped(oneLine(required(d, 'formTitle')), 180)}`,
       blocks: [
         hello(d),
         text(
-          `${firm} is still waiting for ${required(d, 'formTitle')}. Open it in your client portal to fill it in and submit it.`,
+          secure
+            ? `${firm} is still waiting for ${required(d, 'formTitle')}. Fill it out with the secure link below, no sign-in needed, or complete it in your client portal.`
+            : `${firm} is still waiting for ${required(d, 'formTitle')}. Open it in your client portal to fill it in and submit it.`,
         ),
         ...(typeof due === 'string' ? [text(`Please complete it by ${calendarDate(due)}.`)] : []),
-        button('Open my form', link(d, 'link', o)),
+        ...(secure ? secure.buttons : [button('Open my form', link(d, 'link', o))]),
         ...(expires instanceof Date
           ? [small(`The form can be filled in until ${dateTime(d, 'expiresAt', b.timeZone)}.`)]
           : []),
+        ...(secure ? [secure.note] : []),
       ],
     };
   },
@@ -818,6 +1317,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const body = field(d, 'includesBody') === true ? field(d, 'body') : undefined;
     const documents = field(d, 'documents');
     const count = typeof documents === 'number' && documents > 0 ? documents : 0;
+    // Review 3 F05: the protected PDFs (the password comes apart, from the firm) and what stayed
+    // a portal link.
+    const n = (k: 'attachedPdfs' | 'notAttached') => {
+      const v = field(d, k);
+      return typeof v === 'number' && v > 0 ? v : 0;
+    };
+    const attached = count ? n('attachedPdfs') : 0;
+    const notAttached = count ? n('notAttached') : 0;
     return {
       channel: 'email',
       subject: `New message in ${firm}'s portal`,
@@ -830,6 +1337,20 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
           ? [
               text(
                 `It has ${count === 1 ? '1 document' : `${count} documents`}. Sign in to your portal to view ${count === 1 ? 'it' : 'them'}.`,
+              ),
+            ]
+          : []),
+        ...(attached
+          ? [
+              text(
+                `${attached === 1 ? '1 PDF is' : `${attached} PDFs are`} attached, protected with the password ${firm} gives you separately (by phone or text, never by email).`,
+              ),
+            ]
+          : []),
+        ...(notAttached
+          ? [
+              text(
+                `${notAttached === 1 ? '1 file' : `${notAttached} files`} could not be attached: open ${notAttached === 1 ? 'it' : 'them'} in your portal.`,
               ),
             ]
           : []),
@@ -1150,6 +1671,13 @@ function htmlBody(blocks: Block[], b: Branding): string {
           );
         case 'button': {
           const href = escapeHtml(block.url);
+          if (block.secondary) {
+            return (
+              `<p style="margin:16px 0 24px;"><a href="${href}" style="display:inline-block;padding:11px 19px;` +
+              `background:${INK.surface};color:${linkColour};border:1px solid ${linkColour};` +
+              `border-radius:6px;font-weight:bold;text-decoration:none;">${escapeHtml(block.label)}</a></p>`
+            );
+          }
           return (
             `<p style="margin:24px 0;"><a href="${href}" style="display:inline-block;padding:12px 20px;` +
             `background:${primary};color:${textOn(primary)};border:1px solid ${contrast(primary, INK.surface) >= 1.5 ? primary : INK.border};` +

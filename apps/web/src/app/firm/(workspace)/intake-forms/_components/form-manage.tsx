@@ -23,32 +23,64 @@ import {
  * permitted. Duplicate copies the exact version the form was sent with into a new draft to edit;
  * the form and its answers stay as they are. History is unchanged.
  */
-export type ManageAction = 'assign' | 'extend' | 'duplicate' | 'archive';
+export type ManageAction = 'assign' | 'extend' | 'duplicate' | 'archive' | 'restore';
 
 const EXTENDABLE: readonly IntakeStatus[] = ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION', 'EXPIRED'];
 
-/** The menu items this member may use on this form. */
+/**
+ * The menu items this member may use on this form: Assign Staff for Owner and Admin, Duplicate
+ * (a new draft of the form) with Create on Intake Forms (R2-24c).
+ */
 export function manageItems(
   row: Pick<AssignedFormRow, 'status'>,
-  manager: boolean,
+  may: { assign: boolean; duplicate: boolean },
   open: (action: ManageAction) => void,
 ): ActionMenuItem[] {
-  if (row.status === 'ARCHIVED') return [];
+  // Intake Forms Review 3 (R2-24c): an archived form can be restored, as the same record.
+  if (row.status === 'ARCHIVED') return [{ label: 'Restore', onSelect: () => open('restore') }];
   return [
-    ...(manager ? [{ label: 'Assign Staff', onSelect: () => open('assign') }] : []),
+    ...(may.assign ? [{ label: 'Assign Staff', onSelect: () => open('assign') }] : []),
     ...(EXTENDABLE.includes(row.status)
       ? [{ label: 'Extend Expiration', onSelect: () => open('extend') }]
       : []),
-    ...(manager ? [{ label: 'Duplicate', onSelect: () => open('duplicate') }] : []),
+    ...(may.duplicate ? [{ label: 'Duplicate', onSelect: () => open('duplicate') }] : []),
     { label: 'Archive', onSelect: () => open('archive'), danger: true },
   ];
 }
 
-/** Owner and Admin manage the firm's forms (assign, duplicate). */
+/** Owner and Admin assign the firm's forms to staff, and read the templates' history. */
 export function useManager(): boolean {
   const { role } = useFirm();
   return role === 'OWNER' || role === 'ADMIN';
 }
+
+/**
+ * Intake Forms Review 3 (R2-24c): what the member may do in Intake Forms, as the server resolves
+ * it (their own change, their custom role, then their role; GET /business/dashboard/permissions,
+ * the workspace's shared query). Each action follows its own permission, as the API does: Create
+ * makes and copies forms, Edit saves and publishes them, Delete archives and restores them, and
+ * Manage is sharing and the tab's settings. Nothing is offered until the answer arrives.
+ */
+export function useIntakeGrants() {
+  const grants = useApiQuery(['dashboard', 'permissions'], () => api.dashboard.permissions());
+  const held = grants.data?.grants.INTAKE_FORMS ?? [];
+  return {
+    loaded: Boolean(grants.data),
+    create: held.includes('CREATE'),
+    edit: held.includes('EDIT'),
+    remove: held.includes('DELETE'),
+    manage: held.includes('MANAGE'),
+  };
+}
+
+/** Why an Intake Forms action is not offered (R2-24c), in the screens' words. */
+export const INTAKE_NEEDS = {
+  create: 'You need Create permission on Intake Forms.',
+  edit: 'You need Edit permission on Intake Forms to save or publish this form.',
+  remove: 'You need Delete permission on Intake Forms.',
+  manage: 'You need Manage permission on Intake Forms to change these.',
+  settings: 'You need Manage permission on Intake Forms to change these settings.',
+} as const;
 
 /** Every Intake Forms query (the list, the detail) starts with this. */
 const KEYS = ['intake-forms'];
@@ -69,6 +101,7 @@ export function ManageDialog({
   if (action === 'extend') return <ExtendDialog row={row} onClose={onClose} notify={notify} />;
   if (action === 'duplicate')
     return <DuplicateDialog row={row} onClose={onClose} notify={notify} />;
+  if (action === 'restore') return <RestoreDialog row={row} onClose={onClose} notify={notify} />;
   return <ArchiveDialog row={row} onClose={onClose} notify={notify} />;
 }
 
@@ -81,6 +114,15 @@ type DialogProps = {
 function AssignDialog({ row, onClose, notify }: DialogProps) {
   const team = useApiQuery(['team'], () => api.team.list());
   const [who, setWho] = useState(row.assignedTo?.userId ?? '');
+  // USABILITY-03: only those who can take the form: the Owner and Admins, the client's or lead's
+  // own staff member, and whoever has it now.
+  const eligible = (team.data ?? []).filter(
+    (m) =>
+      m.status === 'ACTIVE' &&
+      (m.role !== 'STAFF' ||
+        m.user.id === row.recipient.assignedUserId ||
+        m.user.id === row.assignedTo?.userId),
+  );
   const save = useApiMutation(
     () => api.intakeForms.update(row.id, { assignedUserId: who || null }),
     { invalidate: KEYS },
@@ -120,9 +162,12 @@ function AssignDialog({ row, onClose, notify }: DialogProps) {
           onChange={(e) => setWho(e.target.value)}
           options={[
             { value: '', label: 'Not assigned' },
-            ...(team.data ?? []).map((m) => ({ value: m.user.id, label: m.user.name })),
+            ...eligible.map((m) => ({ value: m.user.id, label: m.user.name })),
           ]}
         />
+        <p className="mt-2 text-sm text-muted" data-testid="assign-hint">
+          Only staff who work with this client can be assigned.
+        </p>
       </div>
     </Modal>
   );
@@ -231,6 +276,43 @@ function DuplicateDialog({ row, onClose, notify }: DialogProps) {
     >
       <p className="text-sm text-text" data-testid="duplicate-dialog">
         {row.form.name}
+      </p>
+    </Modal>
+  );
+}
+
+function RestoreDialog({ row, onClose, notify }: DialogProps) {
+  const restore = useApiMutation(() => api.intakeForms.restore(row.id), { invalidate: KEYS });
+  return (
+    <Modal
+      open
+      title="Restore this form?"
+      subtitle={`${row.form.name} for ${row.recipient.name} comes back with its ID, answers, files and history. No copy is made.`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Keep it archived
+          </Button>
+          <Button
+            disabled={restore.isPending}
+            onClick={() =>
+              restore.mutate(undefined, {
+                onSuccess: () => {
+                  notify('Form restored.');
+                  onClose();
+                },
+                onError: (e) => notify(errorMessage(e), 'error'),
+              })
+            }
+          >
+            Restore
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm text-text" data-testid="restore-dialog">
+        It returns to the list for its status (for example Submitted, or In Progress).
       </p>
     </Modal>
   );

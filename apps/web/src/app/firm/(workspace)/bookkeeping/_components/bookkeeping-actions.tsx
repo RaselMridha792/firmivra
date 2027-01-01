@@ -34,7 +34,7 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
-import { BK_KEY, STATUS_LABEL, dateTimeText, quiet } from './bookkeeping-shared';
+import { BK_KEY, STATUS_LABEL, quiet, useFirmDateTime } from './bookkeeping-shared';
 import { useOriginNavigate } from '../../../../../components/origin-link';
 import { useServiceDocuments } from '../../../../../components/service-documents';
 import { newTaskHref } from '../../tasks/_components/new-task-href';
@@ -49,9 +49,18 @@ export { type Notice, useAct } from './use-act';
 type Row = Pick<BookkeepingClientRow, 'id' | 'engagementId' | 'status' | 'paused' | 'software'> & {
   client: { id: string; displayName: string };
   assignedTo?: BookkeepingClientRow['assignedTo'];
+  archived?: boolean;
 };
 type DialogName =
-  'status' | 'assign' | 'pause' | 'archive' | 'connection' | 'log' | 'sync' | 'complete';
+  | 'status'
+  | 'assign'
+  | 'pause'
+  | 'archive'
+  | 'restore'
+  | 'connection'
+  | 'log'
+  | 'sync'
+  | 'complete';
 
 function Shell({
   title,
@@ -419,6 +428,7 @@ function LogDialog({
 }
 
 function SyncDialog({ row, onClose }: { row: Row; onClose: () => void }) {
+  const at = useFirmDateTime(); // C05: the firm's time zone
   const conns = useApiQuery([...BK_KEY, 'connections', row.id], () =>
     api.bookkeeping.connections(row.id),
   );
@@ -445,7 +455,7 @@ function SyncDialog({ row, onClose }: { row: Row; onClose: () => void }) {
         {first ? (
           <p className="mb-2 text-sm text-heading">
             {first.label} · last successful sync{' '}
-            {first.lastSuccessfulSyncAt ? dateTimeText(first.lastSuccessfulSyncAt) : 'never'}
+            {first.lastSuccessfulSyncAt ? at(first.lastSuccessfulSyncAt) : 'never'}
             {first.lastErrorCode ? ` · ${first.lastErrorCode}` : ''}
           </p>
         ) : null}
@@ -459,7 +469,7 @@ function SyncDialog({ row, onClose }: { row: Row; onClose: () => void }) {
               <span className="text-heading">
                 {r.trigger.toLowerCase()} · {r.outcome.toLowerCase()}
               </span>
-              <span className="text-muted">{dateTimeText(r.startedAt)}</span>
+              <span className="text-muted">{at(r.startedAt)}</span>
             </li>
           ))}
         </ul>
@@ -576,12 +586,19 @@ export function ClientMenu({
           icon: CurrencyCircleDollar,
           onSelect: () => setServiceBilling('billing'),
         },
-        {
-          label: 'Archive Bookkeeping Client',
-          icon: Archive,
-          danger: true,
-          onSelect: () => setDialog('archive'),
-        },
+        // Review 3 (L02): Archive and Restore are mutually exclusive; only Owner can do either.
+        row.archived
+          ? {
+              label: 'Restore Bookkeeping Client',
+              icon: Play,
+              onSelect: () => setDialog('restore'),
+            }
+          : {
+              label: 'Archive Bookkeeping Client',
+              icon: Archive,
+              danger: true,
+              onSelect: () => setDialog('archive'),
+            },
       ]
     : [];
   const close = () => setDialog(undefined);
@@ -656,6 +673,18 @@ export function ClientMenu({
           required={false}
           work={(reason) => api.bookkeeping.archive(row.id, reason ? { reason } : {})}
           done="Archived."
+          onClose={close}
+          onNotice={onNotice}
+        />
+      ) : null}
+      {dialog === 'restore' ? (
+        <ReasonDialog
+          title="Restore Bookkeeping Client"
+          confirm="Restore"
+          row={row}
+          required={false}
+          work={() => api.bookkeeping.restore(row.id)}
+          done="Restored."
           onClose={close}
           onNotice={onNotice}
         />

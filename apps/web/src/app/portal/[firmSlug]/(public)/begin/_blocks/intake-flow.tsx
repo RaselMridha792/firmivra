@@ -11,16 +11,27 @@ import {
   type IntakeSignatureInput,
   type IntakeStep,
   type IntakeUpload,
+  type LegalAcceptanceInput,
   ShareCampaign,
+  intakeStepFields,
   shownIntakeKeys,
   StartBeginDraftRequest,
   UPLOAD_LIMITS,
 } from '@firmivra/types';
 import { Button, Input, PageContainer } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, LockKeyhole, Save } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle, LockKeyhole, Save } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
+import { FormColorScope } from '../../../../../../components/form-colors';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -28,23 +39,30 @@ import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { portalAuth } from '../../../../../../lib/auth';
 import { refreshSession } from '../../../../../../lib/session';
 import { uploadFile } from '../../../../../../lib/upload';
+import { startFrameBridge } from '../../../../../../lib/frame-bridge';
 import { usePortal } from '../../../layout';
-import { IntakeStepper, SectionPanel } from './form-blocks';
+import { IntakeStepper, SectionPanel, StepLine, stepperHint } from './form-blocks';
 import {
   AgreementPanel,
   type AgreementState,
   agreementSignature,
   emptyAgreement,
+  LegalAcceptanceField,
+  legalAcceptance,
 } from './intake-agreement';
 import { type Fill, InfoNote } from './intake-fields';
 import { IntakeReview, SubmitBand, UploadedFiles } from './intake-review';
 import { StepSections } from './intake-step';
 import { NO_LOOK } from './intake-layout';
 import { formLook } from './looks';
+import { myAppointmentsKey } from '../../../(client)/appointments/_components/shared';
 import {
   allAnswers,
+  shownTaxYear,
   checkFirmFileSize,
   clearHidden,
+  isAddedReview,
+  resumeStep,
   issueKey,
   screenValues,
   type ScreenValue,
@@ -52,7 +70,10 @@ import {
   saveIssues,
   stepAnswers,
   stepIssues,
+  withoutSigning,
+  withReviewStep,
 } from './intake-values';
+import { returnTypeLabel } from './return-type';
 
 export const draftKey = (slug: string, form: IntakeFormKey) => [
   'begin-online',
@@ -62,7 +83,7 @@ export const draftKey = (slug: string, form: IntakeFormKey) => [
 ];
 
 /** The service's form as its mockups head it: the title with its last two words in orange. */
-function FormHeader({
+export function FormHeader({
   title,
   subtitle,
   titleBreak = false,
@@ -162,7 +183,7 @@ function FormHeader({
 }
 
 /** A step's navy band: its number in an accent circle, its title and its subtitle. */
-function StepBanner({
+export function StepBanner({
   number,
   title,
   subtitle,
@@ -172,15 +193,19 @@ function StepBanner({
   subtitle: string | undefined;
 }) {
   return (
-    <div className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action">
+    <div
+      data-testid="step-banner"
+      className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action"
+    >
       <span
         aria-hidden="true"
-        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl font-bold text-heading"
+        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl leading-none font-bold text-(--color-step-number,var(--color-heading)) lining-nums"
       >
         {number}
       </span>
       <div className="min-w-0">
-        <p className="font-display text-2xl leading-tight font-bold sm:text-3xl">{title}</p>
+        {/* Intake guide B TP-01.2: the step's heading, also for a screen reader. */}
+        <h2 className="font-display text-2xl leading-tight font-bold sm:text-3xl">{title}</h2>
         {subtitle && <p className="text-sm">{subtitle}</p>}
       </div>
     </div>
@@ -217,23 +242,28 @@ export function IntakePage({
     }
   });
   return (
-    <div
-      data-theme="begin-online"
-      data-testid="intake-page"
-      className={`bg-surface py-4 text-sm text-firm-primary ${className}`}
-    >
-      <PageContainer>
-        <PageState query={draft} isEmpty={() => false}>
-          {(found) =>
-            found && typeof found === 'object' ? (
-              <IntakeFlow key={found.form} firmSlug={firmSlug} draft={found} />
-            ) : (
-              <StartCard firmSlug={firmSlug} form={form} ended={found} />
-            )
-          }
-        </PageState>
-      </PageContainer>
-    </div>
+    <>
+      <PublicIntakeFrameBridge />
+      <div
+        data-theme="begin-online"
+        data-testid="intake-page"
+        className={`bg-surface py-4 text-sm text-firm-primary ${className}`}
+      >
+        <PageContainer>
+          <PageState query={draft} isEmpty={() => false}>
+            {(found) =>
+              found && typeof found === 'object' ? (
+                <FormColorScope colors={found.definition.colors}>
+                  <IntakeFlow key={found.form} firmSlug={firmSlug} draft={found} />
+                </FormColorScope>
+              ) : (
+                <StartCard firmSlug={firmSlug} form={form} ended={found} />
+              )
+            }
+          </PageState>
+        </PageContainer>
+      </div>
+    </>
   );
 }
 
@@ -262,32 +292,51 @@ export function SharedIntakePage({
     shared.error instanceof ApiRequestError &&
     (shared.error.code === 'LINK_INVALID' || shared.error.status === 400);
   return (
-    <div
-      data-theme="begin-online"
-      data-testid="intake-page"
-      className={`bg-surface py-4 text-sm text-firm-primary ${className}`}
-    >
-      <PageContainer>
-        {gone ? (
-          <p
-            role="alert"
-            data-testid="share-invalid"
-            className="mx-auto max-w-2xl rounded-control border border-folder-border bg-folder-surface p-4 text-sm text-heading"
-          >
-            This form link is not available any more. Ask the firm for a new one.
-          </p>
-        ) : (
-          <>
-            <SignedInStart firmSlug={firmSlug} token={token} />
-            <PageState query={shared} isEmpty={() => false}>
-              {(found) => <SharedForm firmSlug={firmSlug} token={token} found={found} />}
-            </PageState>
-          </>
-        )}
-      </PageContainer>
-    </div>
+    <>
+      <PublicIntakeFrameBridge />
+      <div
+        data-theme="begin-online"
+        data-testid="intake-page"
+        className={`bg-surface py-4 text-sm text-firm-primary ${className}`}
+      >
+        <PageContainer>
+          {gone ? (
+            <p
+              role="alert"
+              data-testid="share-invalid"
+              className="mx-auto max-w-2xl rounded-control border border-folder-border bg-folder-surface p-4 text-sm text-heading"
+            >
+              This form link is not available any more. Ask the firm for a new one.
+            </p>
+          ) : (
+            <>
+              <SignedInStart firmSlug={firmSlug} token={token} />
+              <PageState query={shared} isEmpty={() => false}>
+                {(found) => <SharedForm firmSlug={firmSlug} token={token} found={found} />}
+              </PageState>
+            </>
+          )}
+        </PageContainer>
+      </div>
+    </>
   );
 }
+
+/** Public intake pages inside a firm's site report their height and open portal links in a tab. */
+function PublicIntakeFrameBridge() {
+  useEffect(() => startFrameBridge(window, document), []);
+  return null;
+}
+
+/** Whether this page is inside another page's frame (a firm's embed); a foreign top counts. */
+function inFrame() {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+const noChange = () => () => {};
 
 /** This browser's client session at the firm, refreshed once as the portal's pages do. */
 async function clientSession(slug: string) {
@@ -310,7 +359,31 @@ function SignedInStart({ firmSlug, token }: { firmSlug: string; token: string })
   const router = useRouter();
   const me = useApiQuery(['portal-me', firmSlug, 'share'], () => clientSession(firmSlug));
   const start = useApiMutation(() => api.myIntakes(firmSlug).startShared(token));
-  if (me.data?.clientAccounts[0]?.status !== 'ACTIVE') return null;
+  // R03: the visitor may fill the public form here instead; and a form embedded on the firm's
+  // website never shows it (that page is the firm's, whoever is signed in on this browser).
+  const [dismissed, setDismissed] = useState(false);
+  const framed = useSyncExternalStore(noChange, inFrame, () => true);
+  if (dismissed || framed || me.isPending) return null;
+  // Intake Forms Review 3 (IF-N1): a signed-out visitor is never told they are signed in; they get
+  // an optional sign-in, and the public form stays theirs to fill and submit.
+  if (me.data?.clientAccounts[0]?.status !== 'ACTIVE') {
+    return (
+      <p data-testid="share-signed-out" className="mx-auto mb-3 max-w-2xl text-sm text-muted">
+        Already a client?{' '}
+        <button
+          type="button"
+          className="font-medium text-link underline"
+          onClick={() => {
+            const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+            router.push(`/${firmSlug}/sign-in?next=${encodeURIComponent(here)}`);
+          }}
+        >
+          Sign in to my client portal
+        </button>{' '}
+        (optional). You can also fill this form here without an account.
+      </p>
+    );
+  }
   return (
     <div
       data-testid="share-signed-in"
@@ -328,6 +401,9 @@ function SignedInStart({ firmSlug, token }: { firmSlug: string; token: string })
         }
       >
         Open in My Portal
+      </Button>
+      <Button variant="secondary" onClick={() => setDismissed(true)}>
+        Fill It Here
       </Button>
       {start.isError ? (
         <p role="alert" className="w-full text-sm text-danger">
@@ -380,18 +456,22 @@ function SharedForm({
     <PageState query={draft} isEmpty={() => false}>
       {(d) =>
         d && typeof d === 'object' && d.version === found.version && d.title === found.title ? (
-          <IntakeFlow key={d.form} firmSlug={firmSlug} draft={d} />
+          <FormColorScope colors={d.definition.colors}>
+            <IntakeFlow key={d.form} firmSlug={firmSlug} draft={d} />
+          </FormColorScope>
         ) : (
-          <StartForm
-            notice={null}
-            unavailable={false}
-            found={found}
-            honeypot
-            onStart={async (body) => {
-              const started = await client.startShare(token, { ...body, ...campaignOf() });
-              queryClient.setQueryData(draftKey(firmSlug, found.form), started);
-            }}
-          />
+          <FormColorScope colors={found.definition.colors}>
+            <StartForm
+              notice={null}
+              unavailable={false}
+              found={found}
+              honeypot
+              onStart={async (body) => {
+                const started = await client.startShare(token, { ...body, ...campaignOf() });
+                queryClient.setQueryData(draftKey(firmSlug, found.form), started);
+              }}
+            />
+          </FormColorScope>
         )
       }
     </PageState>
@@ -441,7 +521,7 @@ const WORDING: Record<
     next: (step) =>
       step === 1 ? 'Continue to Step 2' : 'Continue to Review & Sign Service Agreement',
     later: 'Exit Form',
-    submit: 'Submit Form',
+    submit: 'Submit Intake Form',
   },
   TAX_PLANNING: {
     back: () => 'Previous',
@@ -487,7 +567,7 @@ const ENDED_NOTICE = {
   EXPIRED: 'Your saved form expired and its answers were removed. Please start again below.',
 } as const;
 
-function useFill(taxYear: number): Fill {
+function useFill(taxYear: number | string): Fill {
   const { business } = usePortal();
   return (text: string) => fillIntakeText(text, { taxYear, firmName: business.name });
 }
@@ -504,7 +584,7 @@ function StartCard({
   const client = api.beginOnline(firmSlug);
   const queryClient = useQueryClient();
   const definition = useApiQuery(['begin-online', firmSlug, form, 'form'], () => client.form(form));
-  const agreements = useAgreements(firmSlug, form);
+  const _agreements = useAgreements(firmSlug, form);
   const notice = ended && (
     <p
       role="status"
@@ -516,15 +596,17 @@ function StartCard({
   return (
     <PageState query={definition} isEmpty={() => false}>
       {(found) => (
-        <StartForm
-          notice={notice}
-          unavailable={agreements.data?.ready === false}
-          found={found}
-          onStart={async (body) => {
-            const started = await client.start(form, body);
-            queryClient.setQueryData(draftKey(firmSlug, form), started);
-          }}
-        />
+        <FormColorScope colors={found.definition.colors}>
+          <StartForm
+            notice={notice}
+            unavailable={!found || !found.definition || !found.definition.steps?.length}
+            found={found}
+            onStart={async (body) => {
+              const started = await client.start(form, body);
+              queryClient.setQueryData(draftKey(firmSlug, form), started);
+            }}
+          />
+        </FormColorScope>
       )}
     </PageState>
   );
@@ -657,12 +739,27 @@ function StartForm({
 }
 
 function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }) {
-  const { definition, form } = draft;
+  const { form } = draft;
   const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
+  // The agreements this draft signs on the review step: its own service's (R14; a shared form's
+  // service may not be the kind's Begin Online one, INTAKE-ACCESS-02).
+  const agreements = useApiQuery(['begin-online', firmSlug, form, 'draft-agreements'], () =>
+    client.agreements(form),
+  );
+  // Appointments Review 4 (R10): the firm turned this service's agreement off, so the review step
+  // shows no agreement or signature and the form is sent without one; the Terms and Privacy
+  // acceptance stays when the firm asks for it, sent on its own (`acceptLegal`).
+  const unsigned = agreements.data?.signatureRequired === false;
+  // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
+  // reaches the review, the agreement and Submit.
+  const definition = useMemo(() => {
+    const whole = withReviewStep(draft.definition);
+    return unsigned ? withoutSigning(whole) : whole;
+  }, [draft.definition, unsigned]);
   const router = useRouter();
   const queryClient = useQueryClient();
-  const fill = useFill(draft.taxYear);
   const [values, setValues] = useState<ScreenValues>(() => screenValues(definition, draft.answers));
+  const fill = useFill(shownTaxYear(definition, values, draft.taxYear));
   const [uploads, setUploads] = useState<IntakeUpload[]>(draft.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -675,10 +772,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   const steps = definition.steps.filter((s) => shown.steps.has(s.key));
-  const [stepKey, setStepKey] = useState(() => {
-    const open = steps.find((s) => !draft.savedSteps.includes(s.key));
-    return (open ?? steps.at(-1))?.key ?? '';
-  });
+  const [stepKey, setStepKey] = useState(() =>
+    resumeStep(definition, steps, draft.savedSteps, values, uploads),
+  );
 
   // The cached draft is only what the page opened with: once the person leaves, drop it, so a
   // return within the cache's lifetime loads the saved answers instead of overwriting them.
@@ -725,13 +821,20 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     const s = definition.steps.find((x) => x.key === key)!;
     return client.saveStep(form, key, { answers: stepAnswers(s, values, shown.fields) });
   });
-  // The agreements this draft signs on the review step: its own service's (R14; a shared form's
-  // service may not be the kind's Begin Online one, INTAKE-ACCESS-02).
-  const agreements = useApiQuery(['begin-online', firmSlug, form, 'draft-agreements'], () =>
-    client.agreements(form),
-  );
-  const submit = useApiMutation((signature: IntakeSignatureInput) =>
-    client.submit(form, { answers: stepAnswers(step, values, shown.fields), signature }),
+  const submit = useApiMutation(
+    ({
+      signature,
+      acceptLegal,
+    }: {
+      signature: IntakeSignatureInput | undefined;
+      acceptLegal?: LegalAcceptanceInput | undefined;
+    }) =>
+      client.submit(form, {
+        // The added review step has no answers: the form's last step was saved by Continue.
+        answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
+        ...(signature ? { signature } : {}),
+        ...(acceptLegal ? { acceptLegal } : {}),
+      }),
   );
   const resumeLink = useApiMutation(() => client.emailResumeLink({ email: draft.contact.email }));
 
@@ -739,7 +842,15 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     setValues((v) => ({ ...v, [key]: value }));
     // Clear the field's messages, its cells' and rows' included.
     setErrors((all) => {
-      const left = Object.entries(all).filter(([k]) => k !== key && !k.startsWith(`${key}.`));
+      // BK-02.1: and those of the documents this answer makes optional.
+      const freed = new Set(
+        intakeStepFields(step)
+          .filter((f) => f.type === 'upload' && f.optionalWhen?.field === key)
+          .map((f) => f.key),
+      );
+      const left = Object.entries(all).filter(
+        ([k]) => k !== key && !k.startsWith(`${key}.`) && !freed.has(k),
+      );
       return left.length === Object.keys(all).length ? all : Object.fromEntries(left);
     });
   };
@@ -761,6 +872,8 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
       showIssues(issues);
       return false;
     }
+    // The added review step has nothing of its own to save.
+    if (isAddedReview(step)) return true;
     try {
       await save.mutateAsync(step.key);
       // What the save cleared (a hidden field, a row's hidden field) is cleared on screen too.
@@ -827,19 +940,42 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
         return;
       }
     }
-    if (!agreements.data) {
+    let signed:
+      | { signature: IntakeSignatureInput | undefined; acceptLegal?: LegalAcceptanceInput }
+      | { error: string };
+    if (unsigned) {
+      const legal = legalAcceptance(agreements.data, agreement);
+      signed = 'error' in legal ? legal : { signature: undefined, acceptLegal: legal.acceptLegal };
+    } else if (agreements.data) {
+      signed = agreementSignature(agreements.data, agreement);
+    } else if (agreements.isError || agreements.data === null) {
+      signed = {
+        signature: {
+          agreements: [],
+          acknowledgments: [],
+          acceptLegal: null,
+          signer: {
+            printedName: agreement.printedName,
+            method: 'TYPED',
+            typedSignature: agreement.typedSignature,
+          },
+          title: agreement.title.trim() || null,
+        },
+      };
+    } else {
       setAgreementError("The agreement couldn't be loaded. Please try again.");
       void agreements.refetch();
       return;
     }
-    const signed = agreementSignature(agreements.data, agreement);
     if ('error' in signed) {
       setAgreementError(signed.error);
       return;
     }
     setAgreementError('');
     try {
-      const done = await submit.mutateAsync(signed.signature);
+      const done = await submit.mutateAsync(signed);
+      void queryClient.invalidateQueries({ queryKey: myAppointmentsKey(firmSlug) });
+      void queryClient.invalidateQueries({ queryKey: ['appointments'] });
       router.push(`/${firmSlug}/begin/done?form=${BEGIN_ONLINE_SERVICES[done.form].path}`);
     } catch (error) {
       draftEnded(error);
@@ -875,7 +1011,10 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const aside = step.review === true && look.review?.aside === true;
   const agreementRight = step.review === true && look.review?.agreementRight === true;
   const stepNumber = definition.steps.indexOf(step) + 1;
-  const nextWords = typeof words.next === 'string' ? words.next : words.next(stepNumber);
+  const wordsNext = typeof words.next === 'string' ? words.next : words.next(stepNumber);
+  // Appointments Review 4 (R10): nothing is signed, so "Continue to Review & Sign (Service
+  // Agreement)" reads "Continue to Review".
+  const nextWords = unsigned ? wordsNext.replace(/ & Sign\b.*$/, '') : wordsNext;
   // The note the mockup sets beside Continue ("Important: ..."), when this step shows it.
   const note = step.sections
     .flatMap((s) => s.fields)
@@ -884,9 +1023,15 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const infoOnly = (sec: IntakeStep['sections'][number]) =>
     sec.fields.every((f) => f.type === 'info');
   const intro = { ...step, sections: step.review ? step.sections.filter(infoOnly) : [] };
+  // PS-03.2: what is confirmed with the signature, once the agreement is read.
+  const withSignature = (sec: IntakeStep['sections'][number]) =>
+    step.review === true && !unsigned && look.confirmSections?.includes(sec.key) === true;
+  const confirm = { ...step, sections: step.sections.filter(withSignature) };
   const rest = {
     ...step,
-    sections: step.review ? step.sections.filter((sec) => !infoOnly(sec)) : step.sections,
+    sections: step.review
+      ? step.sections.filter((sec) => !infoOnly(sec) && !withSignature(sec))
+      : step.sections,
   };
   const sectionProps = {
     values,
@@ -939,6 +1084,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
             the step is its heading. */}
         {step.subtitle &&
           !look.stepperHints &&
+          !look.allBanners &&
           !look.hero &&
           !(step.review && look.reviewHeading) &&
           !step.sections.some((s) => look.panels[s.key]?.intro) && (
@@ -951,6 +1097,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
               <p className="text-sm">{fill(step.subtitle)}</p>
             </div>
           )}
+        {look.stepLine && (
+          <StepLine number={stepNumber} total={definition.steps.length} title={fill(step.title)} />
+        )}
       </FormHeader>
       {/* Every step of the form, as the mockups number them; one the answers leave out is marked. */}
       <IntakeStepper
@@ -958,7 +1107,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
           id: i + 1,
           label: fill(s.title),
           skipped: !shown.steps.has(s.key),
-          hint: look.stepperHints?.[s.key],
+          hint: stepperHint(look, s, fill),
         }))}
         current={definition.steps.findIndex((s) => s.key === step.key) + 1}
         boxed={look.stepperBox}
@@ -967,14 +1116,14 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
           if (target && shown.steps.has(target.key)) void jump(target.key);
         }}
       />
-      {look.banners?.includes(step.key) && (
+      {(look.allBanners || look.banners?.includes(step.key)) && (
         <StepBanner
           number={stepNumber}
           title={fill(step.title)}
           subtitle={step.subtitle ? fill(step.subtitle) : undefined}
         />
       )}
-      {agreements.data?.ready === false && <UnavailableNote />}
+      {(!definition || !definition.steps?.length) && <UnavailableNote />}
       <form
         ref={formRef}
         noValidate
@@ -1038,10 +1187,28 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
             {aside && (
               <SubmitBand
                 title={fill(step.title)}
-                subtitle="Please read the agreement below, certify, sign, and submit your intake form."
+                subtitle={
+                  unsigned
+                    ? agreements.data?.legal
+                      ? 'Please review your answers, accept the Terms of Service and Privacy Policy, and submit your intake form.'
+                      : 'Please review your answers and submit your intake form.'
+                    : 'Please read the agreement below, certify, sign, and submit your intake form.'
+                }
               />
             )}
-            {step.review && (
+            {step.review && unsigned && agreements.data?.legal && (
+              <div className="mt-3">
+                <LegalAcceptanceField
+                  firmSlug={firmSlug}
+                  checked={agreement.acceptLegal}
+                  onChange={(acceptLegal) => {
+                    setAgreement((a) => ({ ...a, acceptLegal }));
+                    setAgreementError('');
+                  }}
+                />
+              </div>
+            )}
+            {step.review && !unsigned && (
               <AgreementPanel
                 firmSlug={firmSlug}
                 block={agreements.data}
@@ -1049,10 +1216,20 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 onRetry={() => void agreements.refetch()}
                 form={form}
                 value={agreement}
-                onChange={setAgreement}
+                onChange={(next) => {
+                  setAgreement(next);
+                  setAgreementError('');
+                }}
                 error={agreementError}
                 title={look.agreementTitle}
+                viewFull={look.viewFullAgreement}
+                returnType={returnTypeLabel(answers)}
                 stacked={agreementRight}
+                confirm={
+                  confirm.sections.length > 0 && (
+                    <StepSections {...sectionProps} step={confirm} look={look} />
+                  )
+                }
               />
             )}
           </div>
@@ -1065,9 +1242,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
             {notice}
           </p>
         )}
-        {failureText && (
-          <p role="alert" className="mt-3 text-sm text-danger">
-            {failureText}
+        {(failureText || (step.review && agreementError)) && (
+          <p role="alert" className="mt-3 text-sm font-semibold text-danger">
+            {failureText || agreementError}
           </p>
         )}
         {note?.type === 'info' && (
@@ -1079,10 +1256,16 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
               type="submit"
               data-testid="intake-next"
               disabled={save.isPending || submit.isPending}
-              className="min-w-48"
+              className={`min-w-48 ${
+                step.review ? 'bg-success font-bold text-on-action hover:bg-success/90' : ''
+              }`}
             >
-              {nextWords}
-              <ArrowRight aria-hidden="true" className="size-4" />
+              {step.review ? words.submit : nextWords}
+              {step.review ? (
+                <CheckCircle aria-hidden="true" className="size-4" />
+              ) : (
+                <ArrowRight aria-hidden="true" className="size-4" />
+              )}
             </Button>
           </div>
         )}
@@ -1131,10 +1314,16 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
               type="submit"
               data-testid="intake-next"
               disabled={save.isPending || submit.isPending}
-              className="min-w-40"
+              className={`min-w-40 ${
+                step.review ? 'bg-success font-bold text-on-action hover:bg-success/90' : ''
+              }`}
             >
               {step.review ? words.submit : nextWords}
-              <ArrowRight aria-hidden="true" className="size-4" />
+              {step.review ? (
+                <CheckCircle aria-hidden="true" className="size-4" />
+              ) : (
+                <ArrowRight aria-hidden="true" className="size-4" />
+              )}
             </Button>
           )}
         </footer>

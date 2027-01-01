@@ -96,6 +96,10 @@ export class LocalIdentityProvider implements IdentityProvider {
     return Promise.resolve();
   }
 
+  signOutUser(): Promise<void> {
+    return Promise.resolve();
+  }
+
   forgotPassword(): Promise<void> {
     return Promise.resolve();
   }

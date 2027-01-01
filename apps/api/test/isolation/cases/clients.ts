@@ -4,6 +4,11 @@ import type { CaseModule } from '../world.js';
 
 /** Replaced by each case's real ids (bodyIds). */
 const PLACEHOLDER = randomUUID();
+/**
+ * A sealed value in the shape the database accepts (version 1, a 1-byte wrapped key, 33 bytes)
+ * that no key opens, whatever KMS_MODE the suite runs with: a found number answers 503.
+ */
+const UNREADABLE = () => new Uint8Array([1, 1, 0, 1, ...Array<number>(29).fill(0)]);
 
 export const records: CaseModule['records'] = {
   /** Client X: a client with a portal login. Each world has its own. */
@@ -81,6 +86,18 @@ export const records: CaseModule['records'] = {
       return link.id;
     },
   },
+  /** Tax Returns F31/F32: a client with an SSN on file (sealed, unreadable in tests). */
+  sealedTaxIdClient: {
+    async create({ tx, businessId }) {
+      const client = await tx.client.create({
+        data: { businessId, displayName: 'Fake sealed SSN client' },
+      });
+      await tx.clientProfile.create({
+        data: { businessId, clientId: client.id, ssnEnc: UNREADABLE(), ssnLast4: '0000' },
+      });
+      return client.id;
+    },
+  },
   /** G9: a client not yet linked to client X (what Add Link names in its body). */
   linkTarget: {
     async create({ tx, businessId }) {
@@ -104,6 +121,11 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { clientIds: 'client', assignedUserId: 'staffUser' },
     body: { action: 'ASSIGN', clientIds: [PLACEHOLDER], assignedUserId: PLACEHOLDER },
   },
+  'POST /api/v1/business/clients/archive-preview': {
+    params: {},
+    bodyIds: { clientIds: 'client' },
+    body: { clientIds: [PLACEHOLDER] },
+  },
   // Export Selected: another firm's client refuses the export (404), nothing is made. No file
   // store in tests: a found client's export can't be written, so the firm's own get 503.
   'POST /api/v1/business/clients/export': {
@@ -113,6 +135,8 @@ export const cases: CaseModule['cases'] = {
     expect: 503,
   },
   'GET /api/v1/business/clients/:id': { params: { id: 'client' } },
+  // Clients Review 2 N8-12: the client's Overview summaries.
+  'GET /api/v1/business/clients/:id/summary': { params: { id: 'client' } },
   'GET /api/v1/business/clients/:id/tax-years': { params: { id: 'client' } },
   'GET /api/v1/business/clients/:id/tags': { params: { id: 'client' } },
   // MSG-F16: the client's Activity timeline.
@@ -150,8 +174,20 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { assignedUserId: 'staffUser' },
     body: { displayName: 'Fake renamed client' },
   },
+  // Tax Returns F31/F32: one view of the full SSN. Another firm's client is 404; the firm's own
+  // Owner reaches it, and the sealed test value can't be opened, so 503.
+  'POST /api/v1/business/clients/:id/tax-ids/reveal': {
+    params: { id: 'sealedTaxIdClient' },
+    body: { field: 'ssn' },
+    expect: 503,
+  },
   'POST /api/v1/business/clients/:id/archive': { params: { id: 'client' } },
   'POST /api/v1/business/clients/:id/restore': { params: { id: 'client' } },
+  // Clients Review 3 R17: one client's stage.
+  'POST /api/v1/business/clients/:id/status': {
+    params: { id: 'client' },
+    body: { status: 'ACTIVE' },
+  },
   'PUT /api/v1/business/clients/:id/profile': {
     params: { id: 'client' },
     body: { preferredName: 'Fake' },
@@ -203,8 +239,27 @@ export const cases: CaseModule['cases'] = {
     body: () => ({ version: 1, idempotencyKey: randomUUID(), reason: 'Fake reason' }),
     expect: 409,
   },
+  // R04: another firm's request is never reached; the firm's own has no open match to override
+  // (409): reached, and refused for that reason.
+  'POST /api/v1/client-sign-ups/:clientAccountId/override-match': {
+    params: { clientAccountId: 'pendingClientAccount' },
+    body: () => ({
+      version: 1,
+      idempotencyKey: randomUUID(),
+      reason: 'Fake reason',
+      evidence: 'Fake evidence',
+    }),
+    expect: 409,
+  },
   'POST /api/v1/client-sign-ups/:clientAccountId/keep-pending': {
     params: { clientAccountId: 'pendingClientAccount' },
     body: () => ({ idempotencyKey: randomUUID() }),
+  },
+  // Q44 D2.13: another firm's request is never reached; the firm's own pending request has no
+  // approval email to send again (409 NOTHING_TO_RETRY): reached, and refused for that reason.
+  'POST /api/v1/client-sign-ups/:clientAccountId/retry-email': {
+    params: { clientAccountId: 'pendingClientAccount' },
+    body: () => ({ idempotencyKey: randomUUID() }),
+    expect: 409,
   },
 };

@@ -1,24 +1,30 @@
 'use client';
 
 import {
+  ApiRequestError,
   type ClientLink,
   type ClientRecord,
+  type AutomationCustomFieldDefinition,
   clientFormIssues,
   ContactMethod,
   type DuplicatePhoneDetails,
   UpdateClientProfileRequest,
   UpdateClientRequest,
+  zipStateWarning,
 } from '@firmivra/types';
 import { Button, Input, Modal, Select } from '@firmivra/ui';
+import Link from 'next/link';
 import { useState } from 'react';
 import { type FieldPath, useForm } from 'react-hook-form';
+import { TaxIdReveal } from '../../../../../../components/tax-id-reveal';
 import { api } from '../../../../../../lib/api';
+import { ENTITY_TYPES, joinOther, splitOther } from '../../../../../../lib/entity-types';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { TextArea } from '../../../../setup/_components/fields';
 import { CLIENT_ERRORS, CLIENTS, formatPhone } from '../../_components/client-parts';
 import { DuplicatePhoneDialog, duplicateOf } from '../../_components/duplicate-phone';
-import { zipStateWarning } from '../../_components/zip-state';
+import { useZipCity, ZipCityNotice } from '../../_components/zip-city';
 import { useClientRecord } from './use-client-record';
 
 const CONTACT_FIELDS = ['displayName', 'email', 'phone'] as const;
@@ -33,6 +39,7 @@ const OTHER_FIELDS = [
 const ADDRESS_FIELDS = ['line1', 'line2', 'city', 'state', 'postalCode'] as const;
 /** E5: a Business's responsible party, sent as one (all three). */
 const PARTY_FIELDS = ['rpName', 'rpEmail', 'rpPhone'] as const;
+const NO_CUSTOM_FIELDS: AutomationCustomFieldDefinition[] = [];
 type Values = Record<
   | (typeof CONTACT_FIELDS)[number]
   | (typeof NAME_FIELDS)[number]
@@ -42,7 +49,12 @@ type Values = Record<
   | (typeof PARTY_FIELDS)[number]
   | 'ssn'
   | 'ein'
-  | 'einStatus',
+  | 'einStatus'
+  | 'fiscalYearEndMonth'
+  | 'priorYearTaxLiability'
+  | 'priorYearTaxYear'
+  | 'priorYearTaxLiabilitySource'
+  | 'priorYearTaxLiabilityAsOf',
   string
 >;
 
@@ -83,7 +95,53 @@ function initial(client: ClientRecord): Values {
     rpName: profile.responsibleParty?.name ?? '',
     rpEmail: profile.responsibleParty?.email ?? '',
     rpPhone: formatPhone(profile.responsibleParty?.phone ?? null) ?? '',
+    fiscalYearEndMonth: profile.fiscalYearEndMonth ? String(profile.fiscalYearEndMonth) : '',
+    priorYearTaxLiability:
+      profile.priorYearTaxLiabilityCents !== null &&
+      profile.priorYearTaxLiabilityCents !== undefined
+        ? String(profile.priorYearTaxLiabilityCents / 100)
+        : '',
+    priorYearTaxYear: profile.priorYearTaxYear ? String(profile.priorYearTaxYear) : '',
+    priorYearTaxLiabilitySource: profile.priorYearTaxLiabilitySource ?? '',
+    priorYearTaxLiabilityAsOf: profile.priorYearTaxLiabilityAsOf ?? '',
   };
+}
+
+const initialCustomValues = (
+  client: ClientRecord,
+  definitions: readonly AutomationCustomFieldDefinition[],
+): Record<string, string> =>
+  Object.fromEntries(
+    definitions
+      .filter((definition) => !definition.archivedAt)
+      .map((definition) => {
+        const value = client.profile.customFields[definition.key];
+        return [definition.key, value === null || value === undefined ? '' : String(value)];
+      }),
+  );
+
+function customFieldChanges(
+  client: ClientRecord,
+  values: Record<string, string>,
+  definitions: readonly AutomationCustomFieldDefinition[],
+): Record<string, string | number | boolean | null> {
+  const changed: Record<string, string | number | boolean | null> = {};
+  for (const definition of definitions) {
+    if (definition.archivedAt) continue;
+    const raw = values[definition.key] ?? '';
+    const stored = client.profile.customFields[definition.key];
+    if (raw === (stored === null || stored === undefined ? '' : String(stored))) continue;
+    if (raw === '') {
+      changed[definition.key] = null;
+    } else if (definition.valueType === 'NUMBER') {
+      changed[definition.key] = Number(raw);
+    } else if (definition.valueType === 'BOOLEAN') {
+      changed[definition.key] = raw === 'true';
+    } else {
+      changed[definition.key] = raw;
+    }
+  }
+  return changed;
 }
 
 /** Only the fields that changed; SSN and EIN only when a new number is typed. */
@@ -106,11 +164,34 @@ function bodies(client: ClientRecord, values: Values) {
       ? { ein: values.ein }
       : {}),
     ...(values.einStatus !== was.einStatus ? { einStatus: values.einStatus || null } : {}),
+    ...(values.fiscalYearEndMonth !== was.fiscalYearEndMonth
+      ? { fiscalYearEndMonth: values.fiscalYearEndMonth ? Number(values.fiscalYearEndMonth) : null }
+      : {}),
+    ...(values.priorYearTaxLiability !== was.priorYearTaxLiability
+      ? {
+          priorYearTaxLiabilityCents:
+            values.priorYearTaxLiability !== ''
+              ? Math.round(Number(values.priorYearTaxLiability) * 100)
+              : null,
+        }
+      : {}),
+    ...(values.priorYearTaxYear !== was.priorYearTaxYear
+      ? { priorYearTaxYear: values.priorYearTaxYear ? Number(values.priorYearTaxYear) : null }
+      : {}),
+    ...(values.priorYearTaxLiabilitySource !== was.priorYearTaxLiabilitySource
+      ? { priorYearTaxLiabilitySource: values.priorYearTaxLiabilitySource || null }
+      : {}),
+    ...(values.priorYearTaxLiabilityAsOf !== was.priorYearTaxLiabilityAsOf
+      ? { priorYearTaxLiabilityAsOf: values.priorYearTaxLiabilityAsOf || null }
+      : {}),
     ...(Object.keys(address).length ? { address } : {}),
     ...party,
   };
   return { contact: changed(CONTACT_FIELDS), profile };
 }
+
+/** What a Save sends: the changed fields, and (R03) whether the user kept the address's city. */
+type Saving = ReturnType<typeof bodies> & { confirmCity?: boolean };
 
 /**
  * Edit the client's contact details and profile. Checked with the contract's schemas before
@@ -130,37 +211,102 @@ export function EditClient({
   /** Closing after an edit asks first (Octavia's E6): Save Changes, Discard Changes, Keep Editing. */
   const [leaving, setLeaving] = useState(false);
   const form = useForm<Values>({ defaultValues: initial(client) });
+  const customFieldsQuery = useApiQuery(['automations', 'custom-fields'], () =>
+    api.automations.customFields(),
+  );
+  const customFieldDefinitions = customFieldsQuery.data ?? NO_CUSTOM_FIELDS;
+  const [customValueState, setCustomValueState] = useState<{
+    clientId: string;
+    values: Record<string, string>;
+  }>({ clientId: client.id, values: {} });
+  const savedCustomValues = initialCustomValues(client, customFieldDefinitions);
+  const customValues = {
+    ...savedCustomValues,
+    ...(customValueState.clientId === client.id ? customValueState.values : {}),
+  };
+  const setCustomValue = (key: string, value: string) =>
+    setCustomValueState((current) => ({
+      clientId: client.id,
+      values: {
+        ...savedCustomValues,
+        ...(current.clientId === client.id ? current.values : {}),
+        [key]: value,
+      },
+    }));
+  const resetCustomValues = () =>
+    setCustomValueState({ clientId: client.id, values: savedCustomValues });
+  const [customValueError, setCustomValueError] = useState<string>();
   // Clients Review 2: a phone another client has asks first (Possible duplicate client).
   const [duplicate, setDuplicate] = useState<{
     details: DuplicatePhoneDetails;
-    saving: ReturnType<typeof bodies>;
+    saving: Saving;
   } | null>(null);
   const save = useApiMutation(
     async ({
       contact,
       profile,
       allowDuplicatePhone,
-    }: ReturnType<typeof bodies> & { allowDuplicatePhone?: boolean }) => {
+      confirmCity,
+    }: Saving & { allowDuplicatePhone?: boolean }) => {
       if (Object.keys(contact).length) {
         await api.clients.update(client.id, {
           ...contact,
           ...(allowDuplicatePhone ? { allowDuplicatePhone: true } : {}),
         });
       }
-      if (Object.keys(profile).length) await api.clients.updateProfile(client.id, profile);
+      if (Object.keys(profile).length) {
+        // R03: a city the user kept for this ZIP goes with the address change.
+        await api.clients.updateProfile(
+          client.id,
+          confirmCity && profile.address
+            ? { ...profile, address: { ...profile.address, confirmCity: true } }
+            : profile,
+        );
+      }
     },
     { invalidate: CLIENTS },
   );
   const business = client.accountType === 'BUSINESS';
-  // Clients Review 2 (G10): a ZIP that doesn't match the state warns, never blocks.
-  const zipWarning = zipStateWarning(form.watch('postalCode') ?? '', form.watch('state') ?? '');
+  // Clients Review 3 R03: a ZIP of another state, or one no US ZIP has, is said while typing and
+  // refused on Save (clientFormIssues), here, in the unsaved-changes dialog and on the server.
+  const zipWarning = form.formState.errors.postalCode
+    ? undefined
+    : zipStateWarning(form.watch('postalCode') ?? '', form.watch('state') ?? '');
+  // R03 (city, Dec 26): only when this edit changes the address, so an address saved before the
+  // ZIP code list doesn't hold up an unrelated change; the server checks it the same way.
+  const saved = initial(client);
+  const addressChanged = ADDRESS_FIELDS.some((k) => (form.watch(k) ?? '') !== saved[k]);
+  const zipCity = useZipCity(
+    form.watch('postalCode') ?? '',
+    form.watch('state') ?? '',
+    form.watch('city') ?? '',
+    addressChanged,
+  );
+  const cityAsked = Boolean(zipCity.warning) && !zipCity.confirmed;
   const field = (name: keyof Values) => ({
     error: form.formState.errors[name]?.message,
     ...form.register(name),
   });
 
   const submit = form.handleSubmit((values) => {
-    const { contact, profile } = bodies(client, values);
+    const { contact, profile: baseProfile } = bodies(client, values);
+    const changedAddress = ADDRESS_FIELDS.some((k) => values[k] !== saved[k]);
+    const invalidNumber = customFieldDefinitions.find(
+      (definition) =>
+        !definition.archivedAt &&
+        definition.valueType === 'NUMBER' &&
+        (customValues[definition.key] ?? '') !== '' &&
+        !Number.isFinite(Number(customValues[definition.key])),
+    );
+    if (invalidNumber) {
+      setCustomValueError(`${invalidNumber.label} must be a number.`);
+      return;
+    }
+    setCustomValueError(undefined);
+    const changedCustomFields = customFieldChanges(client, customValues, customFieldDefinitions);
+    const profile = Object.keys(changedCustomFields).length
+      ? { ...baseProfile, customFields: changedCustomFields }
+      : baseProfile;
     // E5: what the record must hold once saved, whatever this edit changes.
     const required = clientFormIssues({
       accountType: client.accountType,
@@ -174,6 +320,8 @@ export function EditClient({
           state: values.state,
           postalCode: values.postalCode,
           country: client.profile.address.country,
+          confirmCity: zipCity.confirmed,
+          unchanged: !changedAddress,
         },
         responsibleParty: { name: values.rpName, email: values.rpEmail, phone: values.rpPhone },
       },
@@ -193,22 +341,28 @@ export function EditClient({
     }
     if (!valid) return;
     if (!checks.some(Boolean)) return setOpen(false);
+    const confirmCity = zipCity.confirmed;
     save.mutate(
-      { contact, profile },
+      { contact, profile, confirmCity },
       {
         onSuccess: () => setOpen(false),
         onError: (error) => {
           const details = duplicateOf(error);
-          if (details) setDuplicate({ details, saving: { contact, profile } });
+          if (details) setDuplicate({ details, saving: { contact, profile, confirmCity } });
+          // R03: the server's own check (say the ZIP code list didn't load here) names the field.
+          else if (error instanceof ApiRequestError) {
+            for (const d of error.details ?? []) {
+              form.setError(fieldOf(d.path.split('.')), { message: d.message });
+            }
+          }
         },
       },
     );
   });
   const saveAnyway = () => {
     if (!duplicate) return;
-    const { contact, profile } = duplicate.saving;
     save.mutate(
-      { contact, profile, allowDuplicatePhone: true },
+      { ...duplicate.saving, allowDuplicatePhone: true },
       {
         onSuccess: () => {
           setDuplicate(null);
@@ -218,9 +372,13 @@ export function EditClient({
     );
   };
   const dirty = form.formState.isDirty;
-  const close = () => (dirty ? setLeaving(true) : setOpen(false));
+  const customDirty =
+    Object.keys(customFieldChanges(client, customValues, customFieldDefinitions)).length > 0;
+  const close = () => (dirty || customDirty ? setLeaving(true) : setOpen(false));
   const discard = () => {
     form.reset(initial(client));
+    resetCustomValues();
+    setCustomValueError(undefined);
     setLeaving(false);
     setOpen(false);
   };
@@ -232,6 +390,8 @@ export function EditClient({
         onClick={() => {
           save.reset();
           form.reset(initial(client));
+          resetCustomValues();
+          setCustomValueError(undefined);
           setLeaving(false);
           setOpen(true);
         }}
@@ -269,10 +429,23 @@ export function EditClient({
           </fieldset>
           <fieldset className="grid gap-4 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-semibold text-text">Profile</legend>
+            <div className="sm:col-span-2">
+              <Link
+                href="/clients/custom-fields"
+                className="text-sm font-medium text-link underline"
+              >
+                Manage custom fields
+              </Link>
+            </div>
             {business ? (
               <>
                 <Input label="Business name *" {...field('businessName')} />
-                <Input label="Entity type" placeholder="LLC, S corp..." {...field('entityType')} />
+                {/* A-NEW1: the advisory plan's entity list, with Other and Specify. */}
+                <EntityTypeField
+                  value={form.watch('entityType') ?? ''}
+                  error={form.formState.errors.entityType?.message}
+                  onChange={(v) => form.setValue('entityType', v, { shouldDirty: true })}
+                />
                 {/* A-X01: the EIN's status apart from the number, which goes only with Has EIN. */}
                 <Select
                   label="EIN status"
@@ -291,6 +464,18 @@ export function EditClient({
                   disabled={!['', 'HAS_EIN'].includes(form.watch('einStatus') ?? '')}
                   {...field('ein')}
                 />
+                {/* Tax Returns F31/F32: the number on file, Show for the roles that may. */}
+                {client.profile.einLast4 && client.taxIdFullViewAllowed ? (
+                  <div className="text-sm text-muted sm:col-span-2">
+                    EIN on file:{' '}
+                    <TaxIdReveal
+                      field="ein"
+                      masked={`••-•••${client.profile.einLast4}`}
+                      allowed
+                      reveal={() => api.clients.revealTaxId(client.id, { field: 'ein' })}
+                    />
+                  </div>
+                ) : null}
               </>
             ) : null}
             <Input label="First name" {...field('firstName')} />
@@ -306,8 +491,73 @@ export function EditClient({
                   autoComplete="off"
                   {...field('ssn')}
                 />
+                {client.profile.ssnLast4 && client.taxIdFullViewAllowed ? (
+                  <div className="text-sm text-muted sm:col-span-2">
+                    SSN on file:{' '}
+                    <TaxIdReveal
+                      field="ssn"
+                      masked={`•••-••-${client.profile.ssnLast4}`}
+                      allowed
+                      reveal={() => api.clients.revealTaxId(client.id, { field: 'ssn' })}
+                    />
+                  </div>
+                ) : null}
               </>
             )}
+          </fieldset>
+          <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="custom-client-fields">
+            <legend className="mb-2 text-sm font-semibold text-text">Custom client fields</legend>
+            {customFieldsQuery.isLoading ? (
+              <p className="text-sm text-muted">Loading custom fields…</p>
+            ) : customFieldsQuery.error ? (
+              <p role="alert" className="text-sm text-danger">
+                {errorMessage(customFieldsQuery.error, CLIENT_ERRORS)}
+              </p>
+            ) : customFieldDefinitions.filter((definition) => !definition.archivedAt).length ? (
+              customFieldDefinitions
+                .filter((definition) => !definition.archivedAt)
+                .map((definition) =>
+                  definition.valueType === 'BOOLEAN' ? (
+                    <Select
+                      key={definition.key}
+                      label={definition.label}
+                      value={customValues[definition.key] ?? ''}
+                      onChange={(event) => setCustomValue(definition.key, event.target.value)}
+                      options={[
+                        { value: '', label: 'Not set' },
+                        { value: 'true', label: 'Yes' },
+                        { value: 'false', label: 'No' },
+                      ]}
+                    />
+                  ) : (
+                    <Input
+                      key={definition.key}
+                      label={definition.label}
+                      type={
+                        definition.valueType === 'NUMBER'
+                          ? 'number'
+                          : definition.valueType === 'DATE'
+                            ? 'date'
+                            : 'text'
+                      }
+                      value={customValues[definition.key] ?? ''}
+                      onChange={(event) => setCustomValue(definition.key, event.target.value)}
+                    />
+                  ),
+                )
+            ) : (
+              <p className="text-sm text-muted">
+                No custom fields yet.{' '}
+                <Link href="/clients/custom-fields" className="text-link underline">
+                  Create one
+                </Link>
+              </p>
+            )}
+            {customValueError ? (
+              <p role="alert" className="text-sm text-danger sm:col-span-2">
+                {customValueError}
+              </p>
+            ) : null}
           </fieldset>
           <fieldset className="grid gap-4 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-semibold text-text">
@@ -315,18 +565,32 @@ export function EditClient({
             </legend>
             <Input label="Street address *" {...field('line1')} />
             <Input label="Apt, suite (optional)" {...field('line2')} />
-            <Input label="City *" {...field('city')} />
+            <Input
+              label="City *"
+              {...field('city')}
+              // R03: the notice below asks about the city; one message, not two.
+              error={cityAsked ? undefined : form.formState.errors.city?.message}
+            />
             <Input label="State *" placeholder="GA" {...field('state')} />
             <Input label="ZIP code *" inputMode="numeric" {...field('postalCode')} />
             {zipWarning ? (
               <p
                 role="status"
                 data-testid="zip-warning"
-                className="text-sm text-warning sm:col-span-2"
+                className="text-sm text-danger sm:col-span-2"
               >
                 {zipWarning}
               </p>
             ) : null}
+            <ZipCityNotice
+              check={zipCity}
+              city={form.watch('city') ?? ''}
+              onUse={(listed) => {
+                form.setValue('city', listed, { shouldDirty: true });
+                form.clearErrors('city');
+              }}
+              onKeep={() => form.clearErrors('city')}
+            />
           </fieldset>
           {business ? (
             <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="responsible-party-fields">
@@ -351,6 +615,48 @@ export function EditClient({
               <Input label="Their phone *" type="tel" autoComplete="off" {...field('rpPhone')} />
             </fieldset>
           ) : null}
+          <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="tax-compliance-fields">
+            <legend className="mb-2 text-sm font-semibold text-text">Tax &amp; Compliance</legend>
+            <Select
+              label="Fiscal year end"
+              {...field('fiscalYearEndMonth')}
+              options={[
+                { value: '', label: 'Not set (unknown)' },
+                { value: '12', label: 'December 31 (Calendar Year)' },
+                { value: '1', label: 'January 31' },
+                { value: '2', label: 'February 28/29' },
+                { value: '3', label: 'March 31' },
+                { value: '4', label: 'April 30' },
+                { value: '5', label: 'May 31' },
+                { value: '6', label: 'June 30' },
+                { value: '7', label: 'July 31' },
+                { value: '8', label: 'August 31' },
+                { value: '9', label: 'September 30' },
+                { value: '10', label: 'October 31' },
+                { value: '11', label: 'November 30' },
+              ]}
+            />
+            <Input
+              label="Prior year tax liability ($)"
+              type="number"
+              min="0"
+              step="1"
+              placeholder="e.g. 5000"
+              {...field('priorYearTaxLiability')}
+            />
+            <Input
+              label="Tax year"
+              type="number"
+              placeholder={String(new Date().getFullYear() - 1)}
+              {...field('priorYearTaxYear')}
+            />
+            <Input
+              label="Liability source"
+              placeholder="e.g. Form 1120-S line 22c"
+              {...field('priorYearTaxLiabilitySource')}
+            />
+            <Input label="As-of date" type="date" {...field('priorYearTaxLiabilityAsOf')} />
+          </fieldset>
           <fieldset className="grid gap-4">
             <legend className="mb-2 text-sm font-semibold text-text">Firm details</legend>
             <Input label="Referral source" {...field('referralSource')} />
@@ -359,6 +665,8 @@ export function EditClient({
           {save.error && !duplicateOf(save.error) ? (
             <p role="alert" className="text-sm text-danger">
               {errorMessage(save.error, CLIENT_ERRORS)}
+              {/* Clients Review 3 R20: the draft stays; saving again is safe (the same values). */}{' '}
+              Your changes are still here; Save changes tries again.
             </p>
           ) : null}
           {duplicate ? (
@@ -486,5 +794,53 @@ function PersonFill({
         {notice || `Linked profile: fills only the blank fields below from ${p.displayName}.`}
       </p>
     </div>
+  );
+}
+
+/**
+ * Entity type (Business Advisory A-NEW1): the list a business plan offers; Other asks the type, and
+ * that text is saved. A type saved before that is outside the list opens as Other with its text.
+ */
+function EntityTypeField({
+  value,
+  error,
+  onChange,
+}: {
+  value: string;
+  error?: string;
+  onChange: (value: string) => void;
+}) {
+  const [split, setSplit] = useState(() => splitOther(ENTITY_TYPES, value));
+  const update = (next: { choice: string; other: string }) => {
+    setSplit(next);
+    onChange(joinOther(next.choice, next.other));
+  };
+  return (
+    <>
+      <Select
+        label="Entity type"
+        value={split.choice}
+        onChange={(e) =>
+          update({
+            choice: e.target.value,
+            other: e.target.value === 'Other' ? split.other : '',
+          })
+        }
+        options={[
+          { value: '', label: 'Not set' },
+          ...ENTITY_TYPES.map((v) => ({ value: v, label: v })),
+        ]}
+        {...(error && split.choice !== 'Other' ? { error } : {})}
+      />
+      {split.choice === 'Other' ? (
+        <Input
+          label="Specify entity type"
+          maxLength={60}
+          value={split.other}
+          onChange={(e) => update({ choice: 'Other', other: e.target.value })}
+          {...(error ? { error } : {})}
+        />
+      ) : null}
+    </>
   );
 }

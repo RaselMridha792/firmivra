@@ -17,10 +17,17 @@ test('F02: a file the client sent for a request names that request, with a link 
     .getByTestId('payroll-document')
     .filter({ hasText: 'Fake_Q4_Payroll_Register.pdf' });
   await expect(doc).toContainText('For request: Fake Q4 payroll register');
-  await expect(doc.getByRole('link', { name: 'Fake Q4 payroll register' })).toHaveAttribute(
+  // Review 3: a request sent as a packet opens on the Requests page; one sent alone opens the
+  // client's Documents with that request's details already open.
+  const link = doc.getByRole('link', { name: 'Fake Q4 payroll register' });
+  await expect(link).toHaveAttribute(
     'href',
-    new RegExp(`/documents/requests/${GREEN_REQUEST}`),
+    new RegExp(
+      `/documents/requests/[0-9a-f-]{36}(\\?|$)|/clients/[0-9a-f-]{36}/documents\\?request=${GREEN_REQUEST}(&|$)`,
+    ),
   );
+  await link.click();
+  await expect(page.getByRole('dialog', { name: 'Fake Q4 payroll register' })).toBeVisible();
 });
 
 test('F02: the portal shows a request’s due date on a line of its own', async ({ page }) => {

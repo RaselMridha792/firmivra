@@ -15,6 +15,12 @@ export const ClientServiceWorkspace = z.object({
    * no record for this client yet (its list opens instead).
    */
   id: z.uuid().nullable(),
+  /**
+   * Tax Planning Review 3 R10, for TAX_PLANNING only: the plan's status set against its record.
+   * The same note the plan and the Tax Planning lists show ("Check status"); null or absent when
+   * they agree, there is no plan, or it is another module.
+   */
+  statusConflict: z.string().nullable().optional(),
 });
 export type ClientServiceWorkspace = z.infer<typeof ClientServiceWorkspace>;
 
@@ -26,6 +32,12 @@ export const ClientService = z.object({
   /** An advisory workstream reads as ACTIVE while enrolled (accepted, in progress, on hold). */
   status: EngagementStatus,
   since: z.iso.datetime({ offset: true }),
+  /**
+   * Clients Review 3 R06: the service's own start and end dates (calendar days, as chosen on
+   * Enroll / End), shown instead of `since` when set. Null for an advisory enrollment.
+   */
+  periodStart: z.iso.date().nullable(),
+  periodEnd: z.iso.date().nullable(),
   assignedTo: MemberRef.nullable(),
   /** Null when the member's grid has no VIEW in that module, or the service has none. */
   workspace: ClientServiceWorkspace.nullable(),

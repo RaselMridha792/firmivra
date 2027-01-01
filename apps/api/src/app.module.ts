@@ -5,6 +5,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import { AuditModule } from './audit/audit.service.js';
+import { DeniedAccessModule } from './audit/denied-access.js';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthModule } from './auth/auth.module.js';
 import { RolesGuard } from './auth/roles.guard.js';
@@ -51,6 +52,7 @@ import { SettingsModule } from './settings/settings.controller.js';
 import { AgreementsModule } from './agreements/agreements.controller.js';
 import { AppointmentsModule } from './appointments/appointments.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
+import { BusinessEntitiesModule } from './business-entities/business-entities.module.js';
 import { PayrollModule } from './payroll/payroll.module.js';
 import { AuditViewerModule } from './audit-viewer/audit-log.controller.js';
 import { CalculatorsModule } from './calculators/calculators.controller.js';
@@ -60,10 +62,16 @@ import { AdminAuditModule } from './admin-audit/admin-audit.controller.js';
 import { AdminSettingsModule } from './admin-settings/admin-settings.controller.js';
 import { AdminReportsModule } from './admin-reports/admin-reports.controller.js';
 import { AdminSupportModule } from './admin-support/admin-support.module.js';
+import { FirmivraRequestsModule } from './firmivra-requests/firmivra-requests.controller.js';
 import { AdminTeamModule } from './admin-team/admin-team.module.js';
 import { AdminBillingModule } from './admin-billing/admin-billing.module.js';
 import { AdminSubscriptionsModule } from './admin-subscriptions/admin-subscriptions.module.js';
 import { AdminSalesModule } from './admin-sales/admin-sales.module.js';
+import { CrmModule } from './crm/crm.module.js';
+import { AdminWebsiteModule } from './admin-website/admin-website.module.js';
+import { PublicPlansModule } from './public-plans/public-plans.module.js';
+import { PublicDemoRequestsModule } from './public-demo-requests/public-demo-requests.module.js';
+import { WebsiteInquiriesModule } from './website-inquiries/website-inquiries.module.js';
 import { TeamModule } from './team/team.controller.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { AutomationsModule } from './automations/automations.module.js';
@@ -77,6 +85,7 @@ import { CommunicationsModule } from './communications/communications.module.js'
 import { WorkspacesModule } from './workspaces/workspaces.module.js';
 import { DocumentsModule } from './storage/documents.controller.js';
 import { ScanQueueModule } from './storage/scan-queue/scan-queue.module.js';
+import { EmailEventsModule } from './notifications/email-events/email-events.module.js';
 import { ScanRouterModule } from './storage/scan-queue/scan-router.js';
 import { BeginOnlineModule } from './begin-online/begin-online.controller.js';
 import { IntakeLinkModule } from './intake-link/intake-link.controller.js';
@@ -84,6 +93,7 @@ import { LeadSequencesModule } from './leads/lead-sequences.service.js';
 import { LeadRoutingModule } from './leads/lead-routing.service.js';
 import { DashboardModule } from './dashboard/dashboard.controller.js';
 import { CheckoutModule } from './payments/checkout/checkout.controller.js';
+import { PayLinkModule } from './payments/pay-link/pay-link.controller.js';
 import { InvoicesModule } from './payments/invoices/invoices.module.js';
 import { RefundsModule } from './payments/refunds/refunds.controller.js';
 import { OfflinePaymentsModule } from './payments/offline/offline-payments.controller.js';
@@ -96,6 +106,7 @@ import { TemplatesModule } from './templates/templates.module.js';
 import { IntegrationsModule } from './integrations/integrations.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 import { BookkeepingModule } from './bookkeeping/bookkeeping.module.js';
+import { FirmDataDownloadsModule } from './firm-data-downloads/firm-data-downloads.module.js';
 
 /** Pretty one-line logs in local development, when pino-pretty is installed (not in the image). */
 function prettyTransport(env: Env) {
@@ -123,7 +134,9 @@ export class AppModule {
             redact: {
               paths: [
                 'req.headers.authorization',
+                'req.headers["x-download-link"]',
                 'req.headers.cookie',
+                'req.headers["x-origin-verify"]',
                 'res.headers["set-cookie"]',
               ],
               remove: true,
@@ -135,6 +148,8 @@ export class AppModule {
         DatabaseModule,
         AuthModule,
         AuditModule,
+        // Audit Log Review 2, M02b: refused security-sensitive requests are audited.
+        DeniedAccessModule,
         NotifyModule,
         NotificationsModule,
         StaffPhoneModule,
@@ -142,6 +157,7 @@ export class AppModule {
         SystemStatusModule,
         MeModule,
         FirmApplicationsModule,
+        FirmDataDownloadsModule,
         AdminFirmProfileModule,
         AdminNotificationsModule,
         AdminCommunicationsModule,
@@ -162,6 +178,7 @@ export class AppModule {
         ContentModule,
         AppointmentsModule,
         CatalogModule,
+        BusinessEntitiesModule,
         PayrollModule,
         AuditViewerModule,
         SupportAccessModule,
@@ -169,18 +186,26 @@ export class AppModule {
         AdminSettingsModule,
         AdminReportsModule,
         AdminSupportModule,
+        FirmivraRequestsModule,
         AdminTeamModule,
         AdminBillingModule,
         AdminSubscriptionsModule,
         AdminSalesModule,
+        CrmModule,
+        AdminWebsiteModule,
+        PublicPlansModule,
+        PublicDemoRequestsModule,
+        WebsiteInquiriesModule,
         WorkspacesModule,
         TasksModule,
         DashboardModule,
         DocumentsModule,
         ScanRouterModule,
         ScanQueueModule,
+        EmailEventsModule,
         InvoicesModule,
         CheckoutModule,
+        PayLinkModule,
         StripeWebhookModule,
         RefundsModule,
         EsignModule,

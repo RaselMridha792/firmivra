@@ -31,9 +31,10 @@ test('a payment deposited to the firm’s account, with a receipt only when tick
   await expect(page.getByLabel('Deposit To').locator('option:checked')).toHaveText(
     'Operating Account (fake)',
   );
-  // Automatic Receipts is off: no receipt unless ticked.
+  // Invoices Review 2 I-P03: Send Receipt starts ticked whatever Automatic Receipts says; untick it.
   const receipt = page.getByLabel('Send receipt to client');
-  await expect(receipt).not.toBeChecked();
+  await expect(receipt).toBeChecked();
+  await receipt.uncheck();
   await expect(
     page.getByText('No receipt: you can send one from the invoice later.'),
   ).toBeVisible();

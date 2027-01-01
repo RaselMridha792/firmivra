@@ -16,7 +16,14 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { isUniqueViolation, notAMember } from '../workspaces/common.js';
-import { type ComplianceActor, iso, reachWhere, remindersOf } from './compliance.mappers.js';
+import {
+  type ComplianceActor,
+  effectiveReminders,
+  iso,
+  loadSettings,
+  reachWhere,
+  remindersOf,
+} from './compliance.mappers.js';
 import {
   day,
   errors,
@@ -28,6 +35,7 @@ import {
   todayOf,
   toDay,
 } from './compliance.shared.js';
+import { auditChanges } from '../audit/audit-changes.js';
 
 type Create = z.output<typeof CreateComplianceRecurrenceRequest>;
 type Update = z.output<typeof UpdateComplianceRecurrenceRequest>;
@@ -319,11 +327,15 @@ export class ComplianceRecurrencesService {
           data: fields,
           include,
         });
+        // R03a: each changed field's old and new value (free text as "changed").
         await this.audit.logIn(
           tx,
           'compliance.recurrence.updated',
           { type: 'compliance_recurrence', id },
-          { fields: Object.keys(body).sort() },
+          auditChanges(current, updated, {
+            fields: Object.keys(body),
+            quote: ['description'],
+          }),
         );
         return updated;
       });
@@ -412,6 +424,42 @@ export class ComplianceRecurrencesService {
     );
   }
 
+  /**
+   * Compliance Review 3, P15: brings an archived definition back as the same record (its id,
+   * fields and the deadlines it made stay as they are). A template is usable again at once; a
+   * recurring definition comes back paused, so nothing is made until it is resumed.
+   */
+  async restore(businessId: string, id: string): Promise<ComplianceRecurrence> {
+    const row = await inFirm(this.database, businessId, async (tx) => {
+      const current = await tx.complianceRecurrence.findFirst({
+        where: { businessId, id },
+        select: { status: true, isTemplate: true },
+      });
+      if (!current) throw errors.notFound();
+      if (current.status !== 'ARCHIVED') {
+        throw errors.recurrenceState('Only an archived definition can be restored');
+      }
+      const to = current.isTemplate ? 'ACTIVE' : 'PAUSED';
+      const { count } = await tx.complianceRecurrence.updateMany({
+        where: { businessId, id, status: 'ARCHIVED' },
+        data: {
+          status: to,
+          endedAt: null,
+          pausedAt: current.isTemplate ? null : new Date(),
+        },
+      });
+      if (count === 0) throw errors.recurrenceState('The definition changed: try again');
+      await this.audit.logIn(
+        tx,
+        'compliance.recurrence.restored',
+        { type: 'compliance_recurrence', id },
+        { from: 'ARCHIVED', to, isTemplate: current.isTemplate },
+      );
+      return tx.complianceRecurrence.findFirstOrThrow({ where: { businessId, id }, include });
+    });
+    return toRecurrence(row, todayOf());
+  }
+
   /** The next calculated dates before saving. */
   async preview(
     businessId: string,
@@ -493,11 +541,8 @@ export class ComplianceRecurrencesService {
             taskTemplateId: d.taskTemplateId,
             assignedUserId: d.assignedUserId,
             clientVisible: d.clientVisible,
-            reminders: d.reminders.map((r) => ({
-              daysBefore: r.daysBefore,
-              inApp: r.inApp,
-              channels: r.channels,
-            })),
+            // D04: the ones it has now, the firm's default included.
+            reminders: effectiveReminders(d, await loadSettings(tx, businessId)),
             createdByUserId: actor.userId,
           },
           include,

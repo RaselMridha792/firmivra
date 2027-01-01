@@ -6,7 +6,7 @@ import type {
   BusyAgendaItem,
   MemberRef,
 } from '@firmivra/types';
-import { appointmentSelect, type FirmActor, seesInFull } from './calendar-data.js';
+import { appointmentSelect, type FirmActor, inFullWhere, seesInFull } from './calendar-data.js';
 import { errors } from './errors.js';
 import {
   colorHex,
@@ -15,6 +15,7 @@ import {
   reminderFromOffset,
   versionOf,
 } from './scheduling-map.js';
+import { clientOrLeadName } from './appointment-party.js';
 
 // The rows and shapes of the scheduling screens (contract in
 // packages/types/src/appointments/scheduling.ts). They read the same appointment records as R12's
@@ -29,7 +30,12 @@ export const schedulingSelect = {
     select: { id: true, status: true, form: { select: { title: true } } },
   },
   serviceId: true,
-  // Review 2 (TX-F06): Link to Tax Return, kept as the return's engagement (its newest return).
+  // F06 (R56, Nov 20): the exact tax return the appointment is for.
+  taxReturn: { select: { id: true, taxYear: true, formType: true } },
+  // Invoices Review 3 R06: the invoice the appointment is about (Schedule Follow-Up), by number.
+  invoice: { select: { id: true, number: true } },
+  // Review 2 (TX-F06): before F06, Link to Tax Return was kept as the return's engagement (its
+  // newest return): still read for an appointment saved that way.
   engagement: {
     select: {
       taxReturns: {
@@ -69,7 +75,19 @@ export const schedulingSelect = {
       accountType: true,
     },
   },
-  type: { select: { id: true, name: true, color: true } },
+  // P4-1: a lead's own appointment is with its lead (the contact the screens show).
+  lead: {
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      assignedUserId: true,
+      businessName: true,
+      email: true,
+      phone: true,
+    },
+  },
+  type: { select: { id: true, name: true, rescheduleCutoffHours: true, color: true } },
   // A1: the other clients who attend (a group appointment), for staff only.
   attendees: {
     orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
@@ -108,6 +126,20 @@ const memberRef = (m: { userId: string; user: { name: string } }): MemberRef => 
 });
 
 export function contactOf(row: SchedulingRow): AppointmentContact {
+  if (!row.clientId || !row.client) {
+    // P4-1: a lead's own appointment is with its lead (the database keeps one of the two).
+    const lead = row.lead;
+    if (!lead) throw new Error(`appointment ${row.id} has neither a client nor a lead`);
+    return {
+      kind: 'LEAD',
+      id: lead.id,
+      name: clientOrLeadName({ client: null, lead }),
+      businessName: lead.businessName,
+      email: lead.email || null,
+      phone: lead.phone,
+      clientType: null,
+    };
+  }
   const business = row.client.accountType === 'BUSINESS';
   return {
     kind: 'CLIENT',
@@ -137,6 +169,7 @@ export function toAgendaItem(row: SchedulingRow): AgendaItem {
     id: row.id,
     startsAt: row.startsAt.toISOString(),
     endsAt: row.endsAt.toISOString(),
+    clientTimezone: row.timeZone,
     allDay: row.allDay,
     contact: contactOf(row),
     service: row.service ? { id: row.service.id, name: row.service.name } : null,
@@ -153,7 +186,7 @@ export function toAgendaItem(row: SchedulingRow): AgendaItem {
     },
     videoUrl: videoUrlOf(row),
     color: colorOf(row),
-    // An appointment always has a client for now (internal meetings need a schema change).
+    // An appointment has a client or a lead (internal meetings need a schema change).
     internal: false,
   };
 }
@@ -194,14 +227,15 @@ function recipientFor(
 /**
  * The detail record. What the database does not keep yet is empty, not invented: related items
  * (no link columns) and a recurrence that cannot be read back from a series with a rule the
- * screens do not know. Review 2 (B8): the notices are the automatic reminders that went out and
- * the reminders sent by hand (`sent`), newest first.
+ * screens do not know. Review 2 (B8): the notices are the automatic reminders that went out, the
+ * reminders sent by hand and the booking's confirmation (`sent`), newest first.
  */
 export function toRecord(
   row: SchedulingRow,
   timezone: string,
   history: AppointmentRecord['history'],
   sent: readonly SentNotice[] = [],
+  intakeWarning: AppointmentRecord['intakeWarning'] = null,
 ): AppointmentRecord {
   const series = row.series;
   const item = toAgendaItem(row);
@@ -221,19 +255,26 @@ export function toRecord(
   return {
     ...toAgendaItem(row),
     timezone: row.timeZone ?? timezone,
+    firmTimezone: timezone,
+    intakeWarning,
     internalNotes: row.internalNotes,
     clientInstructions: row.clientInstructions,
     attendees: row.attendees.map((a) => ({ id: a.clientId, name: a.client.displayName })),
     equipment: row.equipment.map((e) => ({ id: e.equipment.id, name: e.equipment.name })),
     related: {
-      taxReturn: row.engagement?.taxReturns[0]
+      taxReturn: row.taxReturn
         ? {
-            id: row.engagement.taxReturns[0].id,
-            name: `${row.engagement.taxReturns[0].taxYear} ${row.engagement.taxReturns[0].formType ?? 'Tax'} Return`,
+            id: row.taxReturn.id,
+            name: `${row.taxReturn.taxYear} ${row.taxReturn.formType ?? 'Tax'} Return`,
           }
-        : null,
+        : row.engagement?.taxReturns[0]
+          ? {
+              id: row.engagement.taxReturns[0].id,
+              name: `${row.engagement.taxReturns[0].taxYear} ${row.engagement.taxReturns[0].formType ?? 'Tax'} Return`,
+            }
+          : null,
       bookkeepingEngagement: null,
-      invoice: null,
+      invoice: row.invoice ? { id: row.invoice.id, name: row.invoice.number } : null,
       task: null,
       intakeForm: row.intakes[0]
         ? {
@@ -279,13 +320,8 @@ export async function findSchedulingRow(
   id: string,
 ): Promise<SchedulingRow | null> {
   return tx.appointment.findFirst({
-    where: {
-      businessId,
-      id,
-      ...(actor.role === 'STAFF'
-        ? { OR: [{ staffUserId: actor.userId }, { client: { assignedUserId: actor.userId } }] }
-        : {}),
-    },
+    // P4-1: R12's rule, a lead's own appointment by its lead (calendar-data inFullWhere).
+    where: { AND: [{ businessId, id }, inFullWhere(actor)] },
     select: schedulingSelect,
   });
 }

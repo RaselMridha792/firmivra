@@ -21,6 +21,7 @@ import type {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { isUniqueViolation, memberNames } from '../workspaces/common.js';
 import {
   clientRefSelect,
@@ -31,6 +32,7 @@ import {
   type PayrollActor,
   reachWhere,
   runRowSelect,
+  runSource,
   skipTake,
   toClientRef,
   toFigures,
@@ -38,6 +40,7 @@ import {
 } from './payroll.mappers.js';
 import {
   checkLines,
+  connectionSelect,
   csvRow,
   day,
   dollars,
@@ -52,6 +55,7 @@ import {
   type LineAmounts,
   type TaxInputs,
 } from './payroll.shared.js';
+import { auditChanges } from '../audit/audit-changes.js';
 
 type RunsQuery = z.output<typeof PayrollRunsQuery>;
 type LinesQuery = z.output<typeof PayrollLinesQuery>;
@@ -157,7 +161,11 @@ export class PayrollRunsService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    private readonly registry: ProviderRegistry,
   ) {}
+
+  /** Flow-N7: Firmivra has a connector that syncs this provider. */
+  private readonly canSync = (provider: string) => !!this.registry.adapter(provider)?.sync;
 
   // ---------- Lists ----------
 
@@ -311,7 +319,7 @@ export class PayrollRunsService {
               providerKey: true,
               clientId: true,
               client: { select: clientRefSelect },
-              connection: { select: { status: true } },
+              connection: { select: connectionSelect },
             },
           },
         },
@@ -361,7 +369,11 @@ export class PayrollRunsService {
       id: run.id,
       payrollClientId: run.payrollClientId,
       client,
-      provider: providerRef(run.payrollClient.providerKey, run.payrollClient.connection),
+      provider: providerRef(
+        run.payrollClient.providerKey,
+        run.payrollClient.connection,
+        this.canSync,
+      ),
       periodStart: day(run.periodStart) as string,
       periodEnd: day(run.periodEnd) as string,
       payDate: day(run.payDate) as string,
@@ -369,6 +381,7 @@ export class PayrollRunsService {
       status: run.status,
       step: run.step,
       includeContractors: run.includeContractors,
+      source: runSource(run.source),
       providerStatus: run.providerStatus,
       providerConfirmation: run.providerConfirmation,
       figures: toFigures(run),
@@ -480,7 +493,18 @@ export class PayrollRunsService {
         {
           payrollClientId: run.payrollClientId,
           clientId: run.payrollClient.clientId,
-          fields: Object.keys(body).sort(),
+          // Audit Log Review 2, R03: each changed field's old and new value.
+          ...auditChanges(
+            run,
+            {
+              ...taxes,
+              includeContractors,
+              step: body.step,
+              frequency: body.frequency,
+              payDate: body.payDate === undefined ? undefined : toDay(body.payDate),
+            },
+            { fields: Object.keys(body) },
+          ),
         },
       );
     }).catch(mapPayrollDbError);
@@ -775,6 +799,7 @@ export class PayrollRunsService {
     from: readonly string[],
     data: (run: LockedRun) => Prisma.PayrollRunUncheckedUpdateInput,
     before?: (tx: TxClient, run: LockedRun) => Promise<void>,
+    after?: (tx: TxClient, run: LockedRun) => Promise<void>,
   ): Promise<PayrollRun> {
     await inFirm(this.database, businessId, async (tx) => {
       const run = await lockRun(tx, businessId, actor, runId);
@@ -795,6 +820,7 @@ export class PayrollRunsService {
           from: run.status,
         },
       );
+      if (after) await after(tx, run);
     }).catch(mapPayrollDbError);
     return this.get(businessId, actor, runId, false);
   }
@@ -860,6 +886,11 @@ export class PayrollRunsService {
     return this.get(businessId, actor, runId, false);
   }
 
+  /**
+   * Approves a run that is ready. One imported from the provider with its confirmed figures (Review
+   * 3 F09/B02/B03) was already run and approved there, so there is nothing to submit: the same
+   * approval, by the person who gives it, completes it.
+   */
   approve(businessId: string, actor: PayrollActor, runId: string): Promise<PayrollRun> {
     return this.step(
       businessId,
@@ -872,6 +903,24 @@ export class PayrollRunsService {
         approvedAt: new Date(),
         approvedByUserId: actor.userId,
       }),
+      undefined,
+      async (tx, run) => {
+        if (run.source !== 'provider' || !run.figuresConfirmed) return;
+        await tx.payrollRun.update({
+          where: { id: runId },
+          data: { status: 'COMPLETED', completedAt: new Date() },
+        });
+        await this.audit.logIn(
+          tx,
+          'payroll.run.completed',
+          { type: 'payroll_run', id: runId },
+          {
+            payrollClientId: run.payrollClientId,
+            clientId: run.payrollClient.clientId,
+            from: 'APPROVED',
+          },
+        );
+      },
     );
   }
 

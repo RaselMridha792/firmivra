@@ -17,6 +17,7 @@ import {
   IntakeErrorCode,
   IntakeSigningErrorCode,
   IntakeStatus,
+  LinkSubmitIntakeRequest,
   intakeFileSizeProblem,
   intakeUploadCounts,
   MyIntake,
@@ -129,7 +130,8 @@ describe('api.myIntakes(firmSlug)', () => {
       () => api.saveStep(id, 'personal', { answers: {}, businessId: id } as never),
       () => api.submit(id, { answers: {}, signature, businessId: id } as never),
       () => api.submit(id, { answers: { comments: 1 }, signature, agreementText: 'x' } as never),
-      () => api.submit(id, { answers: {} } as never),
+      // A portal submit may leave the signature out (Intake Forms Review 3, R3/Appt-R10).
+      () => api.submit(id, { answers: {}, signature: { agreements: [] } } as never),
       () => api.saveStep(id, 'personal', { answers: { ssn: { last4: '12345' } } }),
       () => api.createUpload(id, { slot: 'governmentId', ...facts, fileName: 'id.exe' }),
       () => api.createUpload(id, { slot: 'governmentId', ...facts, fileName: `id${RLO}fdp.pdf` }),
@@ -246,6 +248,23 @@ describe('the submit body and its errors', () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("a link's submit: unsigned it may carry the Terms and Privacy acceptance, never next to a signature (R10)", () => {
+    const acceptLegal = { termsVersion: 2, privacyVersion: 1 };
+    expect(LinkSubmitIntakeRequest.parse({ answers: {} })).toEqual({ answers: {} });
+    expect(LinkSubmitIntakeRequest.parse({ answers: {}, acceptLegal })).toEqual({
+      answers: {},
+      acceptLegal,
+    });
+    expect(LinkSubmitIntakeRequest.safeParse({ signature, acceptLegal }).success).toBe(false);
+    expect(
+      LinkSubmitIntakeRequest.safeParse({ acceptLegal: { termsVersion: 0, privacyVersion: 1 } })
+        .success,
+    ).toBe(false);
+    expect(LinkSubmitIntakeRequest.safeParse({ acceptLegal: { termsVersion: 1 } }).success).toBe(
+      false,
+    );
   });
 
   it("has a message for every code; R14's signing codes in both modules, no PDF_REQUIRED", () => {

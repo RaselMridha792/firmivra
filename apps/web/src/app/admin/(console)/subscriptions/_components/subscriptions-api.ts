@@ -152,6 +152,10 @@ export interface PastDueInfo {
   nextRetryOn: string | null;
   graceEndsOn: string | null;
   response: string | null;
+  /** SA-SUB-R4: the overdue invoice to open in Billing (the mock keeps none). */
+  invoice?: { id: string; number: string } | null;
+  /** All allowed attempts failed: contact the firm. */
+  contactFirm?: boolean;
 }
 /** The mock's three statuses, or Billing's eight. */
 export type Invoice = Omit<Mock.Invoice, 'status'> & {
@@ -171,11 +175,13 @@ export type UsageLimit = Omit<Mock.UsageLimit, 'used'> & { used: number | null }
 
 export type SubscriptionListItem = Omit<
   Mock.SubscriptionListItem,
-  'plan' | 'seatsUsed' | 'usagePercent' | 'discount'
+  'plan' | 'seatsUsed' | 'seatsInvited' | 'usagePercent' | 'discount'
 > & {
   plan: PlanId;
   /** null until the platform's daily rollup counts the firm's users (note 3). */
   seatsUsed: number | null;
+  /** SA-SUB-R1b: open invitations from the same rollup day; null until it counts them. */
+  seatsInvited?: number | null;
   usagePercent: number | null;
   discount: Discount | null;
 };
@@ -516,6 +522,7 @@ function rowOut(row: SubscriptionRow, events: readonly ApiEvent[] = []): Subscri
     status: row.status,
     seats: row.seatsAllowed,
     seatsUsed: row.seatsUsed,
+    seatsInvited: row.seatsInvited,
     usagePercent: row.usagePercent,
     // The mock's list price a month (before the discount) and the price as billed.
     monthlyCents: subscriptionMonthlyCents(row.listPriceCents, row.billingCycle),
@@ -660,11 +667,15 @@ function detailOut(record: SubscriptionRecord): SubscriptionDetail {
     pastDue: due
       ? {
           failedOn: due.lastFailure?.on ?? (due.since ? dayOf(due.since) : null),
-          attempts: due.failedPayments,
-          maxAttempts: null,
-          nextRetryOn: null,
-          graceEndsOn: null,
+          // SA-SUB-R4: the overdue invoice's attempts under the retry policy, once any is kept;
+          // before that, the failed payments counted as before.
+          attempts: due.attempt || due.failedPayments,
+          maxAttempts: due.attempt ? due.maxAttempts : null,
+          nextRetryOn: due.nextRetryOn,
+          graceEndsOn: due.graceEndsOn,
           response: due.lastFailure?.reason ?? null,
+          invoice: due.invoice ? { id: due.invoice.id, number: due.invoice.number } : null,
+          contactFirm: due.contactFirm,
         }
       : null,
     suspension: record.suspension
@@ -923,7 +934,7 @@ const PAGE = 100;
 
 type ListFilters = Pick<
   SubscriptionsQuery,
-  'search' | 'planId' | 'status' | 'billingCycle' | 'from' | 'to'
+  'search' | 'planId' | 'status' | 'billingCycle' | 'from' | 'to' | 'dateBy'
 >;
 
 /** Both days or neither (the API's current month). */
@@ -945,6 +956,7 @@ function listQuery(query: SubscriptionQuery): ListFilters | null {
     planId: plan?.id,
     status,
     billingCycle: query.cycle || undefined,
+    dateBy: query.dateBy || undefined,
     ...periodOf(query),
   };
 }

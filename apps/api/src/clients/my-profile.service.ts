@@ -15,10 +15,12 @@ import {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { addressChanged } from '../communications/communications.common.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { Notifier } from '../notifications/notifier.js';
 import { changedFields, NO_DATE_OF_BIRTH, readDateOfBirth } from './client-secrets.js';
+import { endClientLinks } from '../intake-link/client-link.js';
 
 type UpdateBody = z.output<typeof UpdateMyProfileRequest>;
 /** Whose login number follows which firm's client record. */
@@ -28,6 +30,23 @@ type NameChangeBody = z.output<typeof RequestNameChangeRequest>;
 /** The login's number for a record's phone: only one texts may go to (SmsPhone: US numbers). */
 const loginPhoneOf = (phone: string | null) =>
   phone === null ? null : (SmsPhone.safeParse(phone).data ?? null);
+/**
+ * R15: the login proved `phone`: its phone code was accepted, and the number that code went to
+ * is this one (one that can take texts).
+ */
+const phoneProved = (
+  account: { phoneVerifiedAt: Date | null; verificationCodes: { target: string }[] },
+  phone: string | null,
+) => {
+  const current = loginPhoneOf(phone);
+  const proved = account.verificationCodes[0]?.target ?? null;
+  return (
+    account.phoneVerifiedAt !== null &&
+    current !== null &&
+    proved !== null &&
+    loginPhoneOf(proved) === current
+  );
+};
 /** Rounds of "write, then check the record still has that number" before giving up (logged). */
 const MOVE_ATTEMPTS = 5;
 
@@ -48,6 +67,17 @@ const accountSelect = {
   portalRole: true,
   email: true,
   clientId: true,
+  // Client Portal Review 3 R15: which channels the login proved (shown, never the dates).
+  emailVerifiedAt: true,
+  phoneVerifiedAt: true,
+  // R15 (the lead's Dec 16 review): the number the phone code went to, so Verified shows only
+  // for that exact number. A number changed later, here or by the firm, is not verified.
+  verificationCodes: {
+    where: { channel: 'PHONE', consumedAt: { not: null } },
+    orderBy: [{ consumedAt: 'desc' }, { id: 'desc' }],
+    take: 1,
+    select: { target: true },
+  },
 } satisfies Prisma.ClientAccountSelect;
 
 const clientSelect = {
@@ -124,6 +154,7 @@ export class MyProfileService {
       portalRole: account.portalRole,
       fullName: name || p?.businessName || client.displayName,
       email: account.email,
+      emailVerified: account.emailVerifiedAt !== null,
     };
     // q21 (Rasel, Oct 8): an AUTHORIZED login sees the name only; the rest reads as empty, as for
     // a client with nothing on file. A SPOUSE sees everything but the date of birth.
@@ -132,6 +163,7 @@ export class MyProfileService {
         ...named,
         ...NO_DATE_OF_BIRTH,
         phone: null,
+        phoneVerified: false,
         address: NO_ADDRESS,
         preferredContactMethod: null,
         referralSource: null,
@@ -145,6 +177,9 @@ export class MyProfileService {
         ? await readDateOfBirth(this.fe, businessId, client.id, p?.dobEnc)
         : NO_DATE_OF_BIRTH),
       phone: client.phone,
+      // R15: the primary login's texts go to this number (users.phone follows it). Verified only
+      // when the code proved this exact number and it can still take texts.
+      phoneVerified: primary && phoneProved(account, client.phone),
       address: {
         line1: p?.addressLine1 ?? null,
         line2: p?.addressLine2 ?? null,
@@ -179,6 +214,20 @@ export class MyProfileService {
           where: { businessId_id: { businessId, id: clientId } },
           data: { phone: body.phone },
         });
+        // Communications Review 3 R09, follow-up of the lead's Dec 16 review: the client's own new
+        // number is tried again even if the old one bounced, as a firm-side change is; audited.
+        if (
+          body.phone &&
+          body.phone !== current.client.phone &&
+          (await addressChanged(tx, businessId, { clientId }, 'SMS', current.account.userId))
+        )
+          await this.audit.logIn(
+            tx,
+            'communication_consent.bounce_cleared',
+            { type: 'client', id: clientId },
+            { channel: 'SMS', reason: 'address_changed', byClient: true },
+            { businessId },
+          );
         // R6: the PRIMARY login's own number follows (texts and the SMS switch read users.phone),
         // only if texts may go to it (SmsPhone: US numbers only); any other number leaves the
         // login with none. A new or removed number is unverified and clears every SMS choice, in
@@ -269,6 +318,67 @@ export class MyProfileService {
    * "Request Name Change": a NAME_CHANGE task for the client's assigned staff member, one open at
    * a time (409 NAME_CHANGE_PENDING). The firm makes the change after checking the documents.
    */
+  /**
+   * Client Portal Review 3 R15: the client turns off their own portal login. Their records are
+   * kept and nothing else is cancelled (services, subscriptions, invoices). The audit row is the
+   * same one the firm's Deactivate Portal writes, so the firm's Reactivate turns this login back
+   * on; the client can't. The bell notice goes to the client's assigned member, or to the Owners
+   * and Admins when nobody is assigned. The login is refused from the next request on (sign-in,
+   * refresh and `GET me` check its status).
+   */
+  async cancelPortal(businessId: string, clientAccountId: string): Promise<{ ok: true }> {
+    const { clientId, notify } = await this.inFirm(businessId, async (tx) => {
+      const { client } = await this.mine(tx, businessId, clientAccountId, true);
+      const { count } = await tx.clientAccount.updateMany({
+        where: { businessId, id: clientAccountId, status: 'ACTIVE' },
+        data: { status: 'DISABLED' },
+      });
+      // R2-19b/21: the client's emailed secure links end with this login.
+      await endClientLinks(tx, businessId, client.id);
+      if (count === 0) {
+        throw new ConflictException({
+          code: 'NOT_ACTIVE',
+          message: 'This client portal account is already turned off.',
+        });
+      }
+      await this.audit.logIn(
+        tx,
+        'client_portal.deactivated',
+        { type: 'client', id: client.id },
+        { clientAccountIds: [clientAccountId], byClient: true },
+        { businessId },
+      );
+      const assignee = client.assignedUserId
+        ? await tx.membership.findFirst({
+            where: { businessId, userId: client.assignedUserId, status: 'ACTIVE' },
+            select: { userId: true },
+          })
+        : null;
+      const managers = assignee
+        ? []
+        : await tx.membership.findMany({
+            where: { businessId, status: 'ACTIVE', role: { in: ['OWNER', 'ADMIN'] } },
+            select: { userId: true },
+            orderBy: { createdAt: 'asc' },
+            take: 20,
+          });
+      return {
+        clientId: client.id,
+        notify: assignee ? [assignee.userId] : managers.map((m) => m.userId),
+      };
+    });
+    if (notify.length > 0) {
+      await this.notifier.notify({
+        businessId,
+        event: 'client.portal-cancelled',
+        recordId: clientId,
+        toUserIds: notify,
+        channels: { inApp: true, email: false, sms: false },
+      });
+    }
+    return { ok: true };
+  }
+
   async requestNameChange(
     businessId: string,
     clientAccountId: string,

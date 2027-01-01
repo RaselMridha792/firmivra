@@ -4,11 +4,15 @@ import { expect, test } from '@playwright/test';
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const url = `http://app.localhost:${port}/services-pricing/categories`;
 
-test('keeps the header and the five tabs, with Service Categories active', async ({ page }) => {
+test('keeps the header and the six tabs, with Service Categories active', async ({ page }) => {
   await page.goto(url);
   await expect(page.getByRole('heading', { name: 'Services & Pricing', level: 1 })).toBeVisible();
   const tabs = page.getByRole('navigation', { name: 'Services & Pricing sections' });
-  await expect(tabs.getByRole('link')).toHaveCount(5);
+  await expect(tabs.getByRole('link')).toHaveCount(6);
+  await expect(tabs.getByRole('link', { name: 'Business Entities' })).toHaveAttribute(
+    'href',
+    '/services-pricing/entities',
+  );
   await expect(tabs.locator('[aria-current="page"]')).toHaveText('Service Categories');
   await expect(page.getByTestId('category-rows').getByRole('row').first()).toBeVisible();
 });

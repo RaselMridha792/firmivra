@@ -125,6 +125,39 @@ export async function prepareBilling(fx: Fixtures): Promise<void> {
         select: { id: true },
       });
       records.bPayment = payment.id;
+      const firmSuspend = await tx.business.create({
+        data: {
+          slug: `b-suspend-${randomUUID().slice(0, 8)}`,
+          name: 'Fake Suspend Firm',
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      });
+      records.bSuspendFirm = firmSuspend.id;
+
+      const firmCancel = await tx.business.create({
+        data: {
+          slug: `b-cancel-${randomUUID().slice(0, 8)}`,
+          name: 'Fake Cancel Firm',
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      });
+      records.bCancelFirm = firmCancel.id;
+
+      const dispute = await tx.platformDispute.create({
+        data: {
+          businessId: fx.firmA.id,
+          invoiceId: paid,
+          amountCents: 10_000,
+          currency: 'usd',
+          status: 'NEEDS_RESPONSE',
+          reason: 'FRAUDULENT',
+          createdByUserId: fx.users.admin.id,
+        },
+        select: { id: true },
+      });
+      records.bDispute = dispute.id;
       for (const key of ['cPatch', 'cIssue', 'cVoid']) await credit(tx, fx, 'DRAFT', key);
       for (const key of ['cApply', 'cRefund']) await credit(tx, fx, 'AVAILABLE', key);
       for (const key of ['ePatch', 'eDelete', 'eSend']) await estimate(tx, fx, 'DRAFT', key);
@@ -244,5 +277,33 @@ export function billingWrites(fx: Fixtures): Record<string, SupportWrite> {
     [`PATCH ${B}/recurring/:id`]: { record: 'rPatch', body: recurringBody },
     [`POST ${B}/recurring/:id/status`]: { record: 'rStatus', body: { status: 'PAUSED' } },
     [`POST ${B}/recurring/:id/run`]: { record: 'rRun', body: {} },
+    [`POST ${B}/invoices/:id/retry`]: { record: 'bPayable', body: { manual: true } },
+    [`POST ${B}/invoices/:id/send-failure-email`]: { record: 'bPayable', body: {} },
+    [`POST ${B}/invoices/:id/contact-firm`]: { record: 'bPayable', body: {} },
+    [`POST ${B}/firms/:id/suspend`]: {
+      record: 'bSuspendFirm',
+      body: { reason: 'Test suspension reason' },
+    },
+    [`POST ${B}/firms/:id/cancel`]: {
+      record: 'bCancelFirm',
+      body: { reason: 'Test cancellation reason' },
+    },
+    [`POST ${B}/disputes/:id/notes`]: {
+      record: 'bDispute',
+      body: { notes: 'Sample dispute note' },
+    },
+    [`POST ${B}/disputes/:id/evidence`]: {
+      record: 'bDispute',
+      body: { name: 'receipt.pdf', url: 'https://example.com/receipt.pdf' },
+    },
+    [`POST ${B}/disputes/:id/accept`]: {
+      record: 'bDispute',
+      body: { reason: 'Accepted dispute reason' },
+    },
+    [`POST ${B}/disputes/:id/challenge`]: {
+      record: 'bDispute',
+      body: { reason: 'Challenged dispute reason' },
+    },
+    [`POST ${B}/disputes/:id/sync`]: { record: 'bDispute', body: {} },
   };
 }

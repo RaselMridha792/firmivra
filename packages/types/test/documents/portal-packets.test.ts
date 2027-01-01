@@ -58,11 +58,24 @@ describe('request packets (portal)', () => {
     expect(MyRequestPacket.parse(packet).items[0]?.title).toBe('Bank statements');
   });
 
-  it('never shows a draft, a cancelled packet or a cancelled item', () => {
-    for (const status of ['DRAFT', 'CANCELLED'])
-      expect(MyRequestPacketList.safeParse({ items: [{ ...row, status }] }).success).toBe(false);
+  it('never shows a draft or a cancelled item', () => {
+    expect(MyRequestPacketList.safeParse({ items: [{ ...row, status: 'DRAFT' }] }).success).toBe(
+      false,
+    );
     const cancelled = { ...packet, items: [{ ...item, status: 'CANCELLED' }] };
     expect(MyRequestPacket.safeParse(cancelled).success).toBe(false);
+  });
+
+  // Client Portal Review 3 R01: a sent packet the firm cancelled is listed for the household,
+  // read-only, under View Items' "Canceled or expired".
+  it('shows a sent packet the firm cancelled, as CANCELLED', () => {
+    const listed = MyRequestPacketList.parse({
+      items: [{ ...row, status: 'CANCELLED', view: 'CANCELLED' }],
+    });
+    expect(listed.items[0]?.view).toBe('CANCELLED');
+    expect(
+      MyRequestPacket.parse({ ...packet, status: 'CANCELLED', view: 'CANCELLED', items: [] }).view,
+    ).toBe('CANCELLED');
   });
 
   it('names who acted only as the client or the firm', () => {

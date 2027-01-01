@@ -13,7 +13,7 @@ import {
   type StaffPayFrequency,
   type StaffPayType,
 } from '@firmivra/types';
-import { Button, Callout, Checkbox, FileDropzone, Input, Select } from '@firmivra/ui';
+import { Button, Callout, Checkbox, FileDropzone, Input, Modal, Select } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -33,10 +33,21 @@ import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { uploadFile } from '../../../../../../../lib/upload';
 import { SectionCard } from '../../_components/section-card';
-import { WithDraft, useDraftSaver } from '../../_components/with-draft';
+import { RecipientCheck } from '../../../_components/send-invitation';
+import { WithDraft, savedSummary, useDraftSaver } from '../../_components/with-draft';
+import { UnsavedDialog, useUnsavedGuard } from '../../../../tasks/_components/unsaved-guard';
 import { WizardHeader } from '../../_components/wizard-header';
+import { WorkloadLimitSwitch } from '../../../_components/workload-limit';
+import { limitProblem } from '../../../_components/workload-limit-parts';
 import {
+  STAFF_ZONE_LOCKED_HINT,
+  useStaffZoneLock,
+} from '../../../../settings/preferences/_components/staff-zone-policy';
+import {
+  DOCUMENT_TYPES,
   EMPLOYMENT_TYPES,
+  PAY_FREQUENCIES,
+  PAY_TYPES,
   STAFF_ERRORS,
   TIME_ZONES,
   stepHref,
@@ -45,33 +56,6 @@ import { AccountPreview, WizardNotes, previewFromDraft } from '../../_components
 
 /** The Work Schedule choice that opens a typed one (Octavia's SM8). */
 const CUSTOM_SCHEDULE = '__custom__';
-
-const PAY_TYPES: Record<StaffPayType, string> = {
-  SALARY: 'Salary',
-  HOURLY: 'Hourly',
-  COMMISSION: 'Commission',
-  PER_PROJECT: 'Per Project',
-  OTHER: 'Other',
-};
-
-const PAY_FREQUENCIES: Record<StaffPayFrequency, string> = {
-  WEEKLY: 'Weekly',
-  BIWEEKLY: 'Every two weeks',
-  SEMIMONTHLY: 'Twice a month',
-  MONTHLY: 'Monthly',
-  ANNUALLY: 'Annually',
-};
-
-const DOCUMENT_TYPES: Record<StaffDocumentType, string> = {
-  EMPLOYMENT_AGREEMENT: 'Employment Agreement',
-  CONTRACTOR_AGREEMENT: 'Contractor Agreement',
-  W4: 'W-4 Form',
-  DIRECT_DEPOSIT: 'Direct Deposit Form',
-  NDA: 'NDA',
-  CREDENTIAL_LICENSE: 'Credential / License',
-  TRAINING_ACKNOWLEDGMENT: 'Training Acknowledgment',
-  OTHER: 'Other',
-};
 
 /** A file chosen here; it uploads once the account exists (documents belong to a member). */
 interface QueuedFile {
@@ -87,6 +71,14 @@ interface QueuedFile {
  */
 const keptFiles = new Map<string, QueuedFile[]>();
 
+/**
+ * Keeps this tab's unsaved files for the draft. Pay is no longer kept here: Staff Review 3, R07
+ * saves it with the draft, sealed, where only the draft's creator reads it back.
+ */
+const keepInTab = (id: string, files: QueuedFile[]) => {
+  keptFiles.set(id, files);
+};
+
 interface Form {
   employmentType: StaffEmploymentType | '';
   endDate: string;
@@ -101,6 +93,7 @@ interface Form {
   primarySpecialty: string;
   backupTeamId: string;
   maxWorkload: string;
+  workloadLimitEnabled: boolean;
   acceptsNewClients: boolean;
   payType: StaffPayType | '';
   commission: string;
@@ -109,7 +102,7 @@ interface Form {
   payrollId: string;
 }
 
-function fromDraft(d: StaffDraftData): Form {
+function fromDraft(d: StaffDraftData, pay?: StaffCompensationInput | null): Form {
   const x = d.details ?? {};
   return {
     employmentType: x.employmentType ?? '',
@@ -125,13 +118,19 @@ function fromDraft(d: StaffDraftData): Form {
     primarySpecialty: x.primarySpecialty ?? '',
     backupTeamId: x.backupTeamId ?? '',
     maxWorkload: x.maxWorkload != null ? String(x.maxWorkload) : '',
+    workloadLimitEnabled: x.workloadLimitEnabled ?? false,
     acceptsNewClients: x.acceptsNewClients ?? true,
-    // Pay is never in a draft (contract): it starts empty every time.
-    payType: '',
-    commission: '',
-    rate: '',
-    payFrequency: '',
-    payrollId: '',
+    // R07: the pay kept with the draft comes back for its creator.
+    payType: pay?.payType ?? '',
+    commission: pay?.commission ?? '',
+    rate:
+      pay?.rateCents != null
+        ? pay.rateCents % 100 === 0
+          ? String(pay.rateCents / 100)
+          : (pay.rateCents / 100).toFixed(2)
+        : '',
+    payFrequency: pay?.payFrequency ?? '',
+    payrollId: pay?.payrollId ?? '',
   };
 }
 
@@ -150,6 +149,7 @@ function toDetails(f: Form): DetailsInput {
     backupTeamId: f.backupTeamId || null,
     primarySpecialty: f.primarySpecialty || null,
     maxWorkload: f.maxWorkload.trim() ? Number(f.maxWorkload) : null,
+    workloadLimitEnabled: f.workloadLimitEnabled,
     acceptsNewClients: f.acceptsNewClients,
   };
 }
@@ -184,6 +184,9 @@ function check(f: Form): Record<string, string> {
       if (field && !errors[field]) errors[field] = MESSAGES[field] ?? issue.message;
     }
   }
+  // Staff Review 3 R06: on needs a maximum to compare with.
+  const limit = limitProblem(f.workloadLimitEnabled, f.maxWorkload);
+  if (limit) errors.workloadLimitEnabled = limit;
   if (f.rate.trim() && !Number.isFinite(Number(f.rate)))
     errors.rateCents = MESSAGES.rateCents ?? '';
   const pay = toCompensation(f);
@@ -201,9 +204,10 @@ function check(f: Form): Record<string, string> {
 
 /**
  * Create Staff, step 4 (additinal-details-tab-4.jpg, guide §8-10): employment, team assignment,
- * compensation (Owner and Admin only, never kept in a draft) and staff documents, then Submit &
- * Send Invitation. Documents belong to a member, so the chosen files upload right after the
- * account is created; the Success page then opens.
+ * compensation (Owner and Admin only; kept sealed with a draft, R07) and staff documents, then
+ * Save Staff Record (nothing is emailed) or Send Invitation (after the recipient is confirmed).
+ * Documents belong to a member, so the chosen files upload right after the account is created;
+ * the Success page then opens.
  */
 export function DetailsStep({ draftId }: { draftId?: string }) {
   return (
@@ -216,16 +220,22 @@ export function DetailsStep({ draftId }: { draftId?: string }) {
 function DetailsForm({
   draftId: startDraft,
   base,
+  pay,
   notice,
 }: {
   draftId: string | null;
   base: StaffDraftData;
+  pay?: StaffCompensationInput | null;
   notice?: string;
 }) {
   const router = useRouter();
   const options = useApiQuery(['staff', 'options'], () => api.staff.options());
   const o = options.data;
-  const [form, setForm] = useState<Form>(() => fromDraft(base));
+  // SA-SYS-F8: while the firm locks the staff time zone, the new member gets that zone.
+  const zoneLock = useStaffZoneLock();
+  const [form, setForm] = useState<Form>(() => fromDraft(base, pay));
+  // R01: Send Invitation shows the recipient and waits for Confirm.
+  const [confirming, setConfirming] = useState(false);
   // The presets and the firm's own saved schedules; anything else is a custom one.
   const schedules = o?.workSchedules ?? [];
   const [customOpen, setCustomOpen] = useState(false);
@@ -235,11 +245,16 @@ function DetailsForm({
     startDraft ? (keptFiles.get(startDraft) ?? []) : [],
   );
   const [fileNote, setFileNote] = useState('');
+  // SM17: Save under Remove keeps a file and its type with the draft (its creator's alone).
+  const [savingKey, setSavingKey] = useState('');
+  const [fileError, setFileError] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [stepOne, setStepOne] = useState('');
   const [uploading, setUploading] = useState(false);
   const [key] = useState(() => crypto.randomUUID());
   const draft = useDraftSaver(startDraft, 4);
+  // SM18: leaving with unsaved changes asks Keep Editing, Discard Changes or Save Draft.
+  const guard = useUnsavedGuard({ form, files: files.map((f) => [f.file.name, f.type]) });
   const client = useQueryClient();
   // Creating the account deletes its draft: drop the draft from the cache before the staff
   // lists refresh, so the open draft query is not fetched again (it would answer 404).
@@ -254,28 +269,84 @@ function DetailsForm({
     draft.touched();
   };
   const data = (): StaffDraftData => ({ ...base, details: toDetails(form) });
+  /** R07: the pay to keep with the draft; null removes what it held. An unreadable rate is left out. */
+  const draftPay = (): StaffCompensationInput | null => {
+    const typed = toCompensation(form);
+    return typed && StaffCompensationInput.safeParse(typed).success ? typed : null;
+  };
+  const keptKey = ['staff', 'drafts', draft.draftId ?? 'none', 'files'];
+  const kept = useApiQuery(keptKey, async () =>
+    draft.draftId ? ((await api.staff.draft(draft.draftId)).attachments ?? []) : [],
+  );
+  const saveFile = (q: QueuedFile) => {
+    setFileError('');
+    setSavingKey(q.key);
+    const upload = async (id: string) => {
+      try {
+        await uploadFile(q.file, {
+          start: (facts) =>
+            api.staff.createDraftUpload(id, {
+              ...facts,
+              contentType: facts.contentType as never,
+              type: q.type,
+            }),
+          finish: (uploadToken) => api.staff.confirmDraftUpload(id, { uploadToken }),
+          maxBytes: STAFF_DOCUMENT_LIMITS.maxBytes,
+        });
+        setFiles((list) => list.filter((x) => x.key !== q.key));
+        await client.invalidateQueries({ queryKey: ['staff', 'drafts', id, 'files'] });
+      } catch (e) {
+        setFileError(errorMessage(e, STAFF_ERRORS));
+      } finally {
+        setSavingKey('');
+      }
+    };
+    // No draft yet: the form is saved as one first, then the file goes with it.
+    if (draft.draftId) void upload(draft.draftId);
+    else draft.save(data(), (id) => void upload(id), draftPay());
+  };
+  const removeKept = async (fileId: string) => {
+    if (!draft.draftId) return;
+    setFileError('');
+    try {
+      await api.staff.deleteDraftAttachment(draft.draftId, fileId);
+      await client.invalidateQueries({ queryKey: keptKey });
+    } catch (e) {
+      setFileError(errorMessage(e, STAFF_ERRORS));
+    }
+  };
+  const keptFilesHere = kept.data ?? [];
   const pending = draft.pending || create.isPending || uploading;
 
-  const submit = () => {
+  /** The form can become a record: step 4 is valid and step 1 is complete. */
+  const ready = () => {
     const found = check(form);
     setErrors(found);
-    if (Object.keys(found).length) return;
+    if (Object.keys(found).length) return false;
     // Step 1 must be complete before anything is created.
     const account = StaffAccountInput.safeParse(base.account ?? {});
     if (!account.success) {
       setStepOne('Account Information is not complete yet. Finish step 1 first.');
-      return;
+      return false;
     }
     setStepOne('');
+    return true;
+  };
+  /**
+   * R01: Save Staff Record (`invite` false) saves and emails nothing; Send Invitation saves and
+   * emails, only after the recipient was confirmed.
+   */
+  const submit = (invite: boolean) => {
+    if (!ready()) return;
     create.mutate(
       {
         idempotencyKey: key,
         account: base.account as Parameters<typeof api.staff.create>[0]['account'],
         permissions: base.permissions,
         access: base.access,
-        details: toDetails(form),
+        details: zoneLock.zone ? { ...toDetails(form), timeZone: zoneLock.zone } : toDetails(form),
         compensation: toCompensation(form),
-        sendWelcomeEmail: base.sendWelcomeEmail ?? true,
+        sendWelcomeEmail: invite,
         ...(draft.draftId ? { draftId: draft.draftId } : {}),
       },
       {
@@ -318,7 +389,7 @@ function DetailsForm({
   const preview = previewFromDraft(
     { ...base, details: { ...base.details, employmentType: form.employmentType || null } },
     o,
-    base.sendWelcomeEmail === false ? 'Not Invited' : 'Pending Invite',
+    'Invitation not sent',
   );
   const hint = 'text-xs text-muted';
   const grid = 'grid gap-4 md:grid-cols-2';
@@ -419,8 +490,15 @@ function DetailsForm({
               />
               <Select
                 label="Time Zone"
-                options={TIME_ZONES.map(([value, label]) => ({ value, label }))}
-                value={form.timeZone}
+                disabled={zoneLock.zone !== null}
+                hint={zoneLock.zone ? STAFF_ZONE_LOCKED_HINT : undefined}
+                options={[
+                  ...(zoneLock.zone && !TIME_ZONES.some(([z]) => z === zoneLock.zone)
+                    ? [{ value: zoneLock.zone, label: zoneLock.zone }]
+                    : []),
+                  ...TIME_ZONES.map(([value, label]) => ({ value, label })),
+                ]}
+                value={zoneLock.zone ?? form.timeZone}
                 onChange={(e) => set('timeZone', e.target.value)}
               />
               <Input
@@ -489,12 +567,17 @@ function DetailsForm({
                   </div>
                   <span className="pb-2.5 text-sm text-muted">clients</span>
                 </div>
-                {/* Octavia's SM8: one unit, and what it does today. */}
+                {/* Octavia's SM8: one unit, and what it does (SM08, Review 2: a warning). */}
                 <p className="text-xs text-muted">
-                  The most active clients this person should carry. Client assignment does not check
-                  it yet.
+                  The most active clients this person should carry. Assigning a client past it, or
+                  while they are not receiving new clients, shows a warning and still assigns.
                 </p>
               </div>
+              <WorkloadLimitSwitch
+                checked={form.workloadLimitEnabled}
+                error={errors.workloadLimitEnabled}
+                onChange={(on) => set('workloadLimitEnabled', on)}
+              />
             </div>
             <Checkbox
               label="Can receive new client assignments"
@@ -510,7 +593,7 @@ function DetailsForm({
           <SubCard
             id="compensation-information"
             title="Compensation Information"
-            subtitle="Add compensation details (visible to authorized administrators only)."
+            subtitle="Add compensation details (visible to authorized administrators only). Kept with your draft, restricted."
             icon={CurrencyDollar}
           >
             <div className={`${grid} items-start`}>
@@ -571,7 +654,8 @@ function DetailsForm({
                 />
                 <Callout icon={LockSimple} tone="navy" surface="warning" size="compact">
                   Compensation details are only visible to administrators and authorized HR
-                  personnel. They are not kept in a draft.
+                  personnel. Save as Draft keeps them with your draft, where only you can open them;
+                  they never appear in previews, notifications or the audit log.
                 </Callout>
               </div>
             </div>
@@ -631,7 +715,30 @@ function DetailsForm({
                     </tr>
                   </thead>
                   <tbody>
-                    {files.length ? (
+                    {keptFilesHere.map((f) => (
+                      <tr key={f.id} className="border-t border-divider" data-testid="kept-file">
+                        <td className="px-3 py-1.5">{DOCUMENT_TYPES[f.type]}</td>
+                        <td className="max-w-48 truncate px-3 py-1.5 text-link">{f.fileName}</td>
+                        <td className="px-3 py-1.5 text-muted">
+                          {f.scanStatus === 'CLEAN'
+                            ? 'Saved with this draft'
+                            : f.scanStatus === 'PENDING'
+                              ? 'Saved · being checked'
+                              : 'Failed the check: will not be added'}
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => void removeKept(f.id)}
+                            className="min-h-9 rounded-control px-2 text-sm font-semibold text-danger hover:bg-danger-soft"
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {files.length || keptFilesHere.length ? (
                       files.map((q) => (
                         <tr key={q.key} className="border-t border-divider">
                           <td className="px-3 py-1.5">
@@ -657,15 +764,28 @@ function DetailsForm({
                           <td className="max-w-48 truncate px-3 py-1.5 text-link">{q.file.name}</td>
                           <td className="px-3 py-1.5 text-muted">On submit</td>
                           <td className="px-3 py-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFiles((list) => list.filter((x) => x.key !== q.key))
-                              }
-                              className="min-h-9 rounded-control px-2 text-sm font-semibold text-danger hover:bg-danger-soft"
-                            >
-                              Remove
-                            </button>
+                            <div className="flex flex-col items-start">
+                              <button
+                                type="button"
+                                disabled={savingKey === q.key}
+                                onClick={() =>
+                                  setFiles((list) => list.filter((x) => x.key !== q.key))
+                                }
+                                className="min-h-9 rounded-control px-2 text-sm font-semibold text-danger hover:bg-danger-soft"
+                              >
+                                Remove
+                              </button>
+                              {/* SM17: kept with the draft, so it survives closing this tab. */}
+                              <button
+                                type="button"
+                                aria-label={`Save ${q.file.name} with this draft`}
+                                disabled={savingKey !== '' || pending}
+                                onClick={() => saveFile(q)}
+                                className="min-h-9 rounded-control px-2 text-sm font-semibold text-link hover:bg-subtle"
+                              >
+                                {savingKey === q.key ? 'Saving…' : 'Save'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -680,9 +800,13 @@ function DetailsForm({
                 </table>
               </div>
             </div>
-            {fileNote ? (
+            <p className="text-xs text-muted">
+              Save keeps a file and its type with this draft; only you can see your drafts. Files
+              not saved stay while this tab is open and upload when you submit.
+            </p>
+            {fileNote || fileError ? (
               <p role="alert" className="text-sm text-danger">
-                {fileNote}
+                {fileNote || fileError}
               </p>
             ) : null}
           </SubCard>
@@ -705,10 +829,14 @@ function DetailsForm({
               variant="secondary"
               disabled={pending}
               onClick={() =>
-                draft.save(data(), (id) => {
-                  keptFiles.set(id, files);
-                  router.push(stepHref('security', id));
-                })
+                draft.save(
+                  data(),
+                  (id) => {
+                    keepInTab(id, files);
+                    router.push(stepHref('security', id));
+                  },
+                  draftPay(),
+                )
               }
             >
               <ArrowLeft aria-hidden weight="bold" className="size-4" />
@@ -716,11 +844,20 @@ function DetailsForm({
             </Button>
             {draft.saved ? (
               <span role="status" className="text-sm text-success" data-testid="draft-saved">
+                {savedSummary({
+                  sections: draft.holds?.sections ?? [],
+                  files: keptFilesHere.length,
+                })}
                 {files.length
-                  ? 'Draft saved. Pay and files are not kept in a draft: files stay while this tab is open.'
-                  : 'Draft saved. Pay is not kept in a draft.'}
+                  ? `. ${files.length} file${files.length === 1 ? ' is' : 's are'} not saved yet: use Save next to ${files.length === 1 ? 'it' : 'each one'}.`
+                  : '.'}
               </span>
-            ) : null}
+            ) : (
+              // SM16: the autosave, said where it happens.
+              <span className="text-xs text-muted" data-testid="autosave-note">
+                Progress saved as a draft. Back saves this step too, with the pay typed here.
+              </span>
+            )}
             {uploading ? (
               <span role="status" className="text-sm text-muted">
                 Uploading documents…
@@ -731,20 +868,79 @@ function DetailsForm({
                 variant="secondary"
                 disabled={pending}
                 onClick={() =>
-                  draft.save(data(), (id) => {
-                    keptFiles.set(id, files);
-                    router.replace(stepHref('details', id), { scroll: false });
-                  })
+                  draft.save(
+                    data(),
+                    (id) => {
+                      keepInTab(id, files);
+                      guard.rebase();
+                      router.replace(stepHref('details', id), { scroll: false });
+                    },
+                    draftPay(),
+                  )
                 }
               >
                 Save as Draft
               </Button>
-              <Button disabled={pending} onClick={submit}>
+              {/* R01: saving never emails; sending asks who it goes to first. */}
+              <Button variant="secondary" disabled={pending} onClick={() => submit(false)}>
+                Save Staff Record
+              </Button>
+              <Button
+                disabled={pending}
+                onClick={() => {
+                  if (ready()) setConfirming(true);
+                }}
+              >
                 <PaperPlaneTilt aria-hidden weight="fill" className="size-4" />
-                Submit &amp; Send Invitation
+                Send Invitation
               </Button>
             </div>
           </div>
+          {confirming ? (
+            <Modal open title="Send Invitation" onClose={() => setConfirming(false)}>
+              <div className="flex flex-col gap-4">
+                <p className="text-sm text-text">
+                  Check who this invitation goes to. The staff record is saved and the email, with a
+                  secure time-limited link, is sent only after you confirm.
+                </p>
+                <RecipientCheck
+                  name={`${base.account?.firstName ?? ''} ${base.account?.lastName ?? ''}`}
+                  email={base.account?.email ?? ''}
+                />
+                <div className="flex flex-wrap justify-end gap-3">
+                  <Button variant="secondary" onClick={() => setConfirming(false)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    disabled={pending}
+                    onClick={() => {
+                      setConfirming(false);
+                      submit(true);
+                    }}
+                  >
+                    Confirm &amp; Send Invitation
+                  </Button>
+                </div>
+              </div>
+            </Modal>
+          ) : null}
+          <UnsavedDialog
+            guard={guard}
+            saveLabel="Save Draft"
+            saving={pending}
+            onSave={() => {
+              const to = guard.pending;
+              draft.save(
+                data(),
+                (id) => {
+                  keepInTab(id, files);
+                  guard.allow();
+                  if (to) router.push(to);
+                },
+                draftPay(),
+              );
+            }}
+          />
         </div>
 
         <aside className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-2 min-[1440px]:grid-cols-1">

@@ -10,6 +10,9 @@ import {
 import type { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { maskStoredNumbers, sealIntakeNumbers } from './intake-numbers.js';
 import { signingRefusal } from './intake-signing.js';
+import { feedScheduleFromIntake } from '../compliance/schedule-from-intake.js';
+import type { AuditService } from '../audit/audit.service.js';
+import { endClientLink } from '../intake-link/client-link.js';
 
 type Values = Record<string, unknown>;
 
@@ -69,32 +72,41 @@ export interface SignedBy {
  */
 export async function lockVersion(
   tx: TxClient,
+  audit: Pick<AuditService, 'logIn'>,
   ids: { businessId: string; intakeId: string; submissionId: string },
   answers: Values,
   submittedByUserId: string | null,
-  sign: () => Promise<SignedBy>,
+  // Intake Forms Review 3 (R3/Appt-R10): null when the form is submitted without a signature.
+  sign: (() => Promise<SignedBy>) | null,
 ): Promise<void> {
   await tx.intakeSubmission.update({
     where: { id: ids.submissionId },
     data: { answers: answers as Prisma.InputJsonValue },
   });
-  const signed = await sign().catch((error: unknown) => {
-    throw signingRefusal(error) ?? error;
-  });
+  const signed = sign
+    ? await sign().catch((error: unknown) => {
+        throw signingRefusal(error) ?? error;
+      })
+    : null;
   await tx.intakeSubmission.update({
     where: { id: ids.submissionId },
     data: {
       // The database sets its own time; the column only has to be set.
       submittedAt: new Date(),
       submittedByUserId,
-      signerName: signed.name,
-      signedAt: signed.signedAt,
-      signerIp: signed.ip,
-      signerUserAgent: signed.userAgent,
+      signerName: signed?.name ?? null,
+      signedAt: signed?.signedAt ?? null,
+      signerIp: signed?.ip ?? null,
+      signerUserAgent: signed?.userAgent ?? null,
     },
   });
   await tx.intake.update({
     where: { id: ids.intakeId },
     data: { status: 'SUBMITTED', correctionNote: null },
   });
+  // R2-19b/21: a client's secure link ends with the submit (portal or link); a reopened form
+  // gets a new one with its next email.
+  await endClientLink(tx, ids.businessId, ids.intakeId);
+  // Compliance Review 3 (D01): the answer to the schedule question becomes the client's schedule.
+  await feedScheduleFromIntake(tx, audit, ids);
 }

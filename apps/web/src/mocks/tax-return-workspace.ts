@@ -40,18 +40,48 @@ import {
   type TaxReturnDocument,
   type TaxReturnFiling,
   type TaxReturnHistoryList,
+  type TaxReturn,
   type TaxReturnRow,
   type TaxReturnWorkflowStatus,
   type TaxReturnWorkspaceClient,
   type TaxValidationIssue,
   TAX_RETURN_IN_PROGRESS_STATUSES,
+  canSeeFullTaxId,
 } from '@firmivra/types';
-import { mockFirmDocument } from './documents';
+import { mockClientUploadsFor, mockFirmDocument } from './documents';
 import { esignStore } from './esign';
 import { registerServiceEngagement } from './service-engagements';
 import { mockDelay } from '../lib/mock';
 import { clientFixtures } from './clients';
+import { mockTaxAmountRounding } from './settings';
 import { teamFixtures } from './team';
+
+/**
+ * As the API (Review 3 Missing 04): the daily queues over every return, not one page. The
+ * deadline is the extended one when there is one.
+ */
+function inQueue(
+  r: {
+    workflowStatus: string;
+    dueOn: string | null;
+    extendedDueOn?: string | null;
+    preparer: unknown;
+    reviewer: unknown;
+  },
+  queue: 'due_soon' | 'overdue' | 'unassigned' | undefined,
+): boolean {
+  if (!queue) return true;
+  if (queue === 'unassigned') return !r.preparer && !r.reviewer;
+  if (r.workflowStatus === 'ACCEPTED' || r.workflowStatus === 'CLOSED') return false;
+  const due = r.extendedDueOn ?? r.dueOn;
+  if (!due) return false;
+  const today = new Date().toISOString().slice(0, 10);
+  const soon = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  return queue === 'overdue' ? due < today : due >= today && due <= soon;
+}
+
+/** As the API's toDollar: any cents up to the next whole dollar. */
+const roundUp = (cents: number) => Math.ceil(cents / 100) * 100;
 
 /**
  * Mock data for `api.taxReturnWorkspace` (R55 contract, the Tax Returns module). Synthetic
@@ -68,8 +98,8 @@ interface Options {
   empty?: boolean;
 }
 
-const fail = (status: number, code: string, message: string) =>
-  new ApiRequestError(status, code, message);
+const fail = (status: number, code: string, message: string, details?: unknown) =>
+  new ApiRequestError(status, code, message, undefined, undefined, undefined, details);
 const notFound = () => fail(404, 'NOT_FOUND', 'Not found');
 const copy = <T>(v: T): T => structuredClone(v);
 const DAY = 86_400_000;
@@ -178,6 +208,8 @@ interface Stored {
   /** Review 2 (File Extension): recorded together. */
   extensionFiledOn?: string | null;
   extendedDueOn?: string | null;
+  /** Client Portal Review 3 R09: the client copy, the one PDF the client sees in Tax Returns. */
+  document?: { id: string; fileName: string } | null;
   filedOn: string | null;
   createdAt: string;
   updatedAt: string;
@@ -195,7 +227,11 @@ interface Stored {
 /** TX-F20: an unresolved Error issue blocks Ready to File and every filing. */
 const openErrors = (r: Stored) =>
   (r.issues ?? []).some((i) => i.severity === 'ERROR' && !i.resolvedAt);
-const issuesBlock = () => fail(409, 'STATUS_BLOCKED', 'Resolve the validation errors first');
+// As the API (review.service.ts notBlockedByIssues): its reason and its blockers.
+const issuesBlock = () =>
+  fail(409, 'STATUS_BLOCKED', 'Resolve the validation errors first', {
+    blockers: ['VALIDATION_ISSUES_OPEN'],
+  });
 
 const STEP: Partial<Record<TaxReturnWorkflowStatus, number>> = {
   IN_PREPARATION: 1,
@@ -276,7 +312,12 @@ function blockersOf(r: Stored, all: Stored[]): TaxReturnBlocker[] {
   }
   const original = r.amendsReturnId ? all.find((x) => x.id === r.amendsReturnId) : undefined;
   if (original && !original.firstFiledAt) out.push('ORIGINAL_NOT_FILED');
-  if (openErrors(r) && (step < 5 || r.workflowStatus === 'REJECTED')) {
+  if (
+    openErrors(r) &&
+    (step < 5 ||
+      r.workflowStatus === 'REJECTED' ||
+      r.filings.some((f) => f.required && f.status !== 'ACCEPTED' && f.status !== 'PAPER_FILED'))
+  ) {
     out.push('VALIDATION_ISSUES_OPEN');
   }
   return out;
@@ -436,6 +477,9 @@ function filing(id: string, jurisdiction: string, r: Stored, k: number): TaxRetu
     amountSource: sent ? 'TAX_SOFTWARE' : 'STAFF_ESTIMATE',
     amountVersion: 1,
     mailTrackingNumber: null,
+    extensionFiledOn: null,
+    extendedDueOn: null,
+    extensionConfirmation: null,
     attempts: sent
       ? [
           {
@@ -671,6 +715,15 @@ function engagementOf(
   return { id, title };
 }
 
+let releaseCopy: ((id: string, documentId: string | null) => TaxReturn | undefined) | undefined;
+
+/**
+ * Client Portal Review 3 R09: the tax returns mock's PATCH with documentId alone, on a return of
+ * the workspace mock (the API keeps both in one table). Undefined: not one of its returns.
+ */
+export const releaseWorkspaceCopy = (id: string, documentId: string | null) =>
+  releaseCopy?.(id, documentId);
+
 export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWorkspaceClient {
   const role = options.role ?? 'OWNER';
   const me = role === 'STAFF' ? SAM() : role === 'ADMIN' ? ADAM() : OLIVIA();
@@ -725,6 +778,44 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
     if (!r || !reachable(r)) throw notFound();
     return r;
   };
+  // Client Portal Review 3 R09: PATCH /business/tax-returns/{id} with documentId alone, on a
+  // return of this store (as the API, one table): set or clear its client copy.
+  releaseCopy = (id, documentId) => {
+    const r = rows.find((x) => x.id === id);
+    if (!r || !reachable(r)) return undefined;
+    if (documentId) {
+      const linked = r.documents.find((d) => d.document.id === documentId);
+      const file = mockFirmDocument(documentId);
+      if (file && file.clientId !== r.clientId) {
+        throw fail(409, 'INVALID_DOCUMENT', "This file is not this client's");
+      }
+      if (file?.direction === 'INTERNAL' || linked?.document.internal) {
+        throw fail(409, 'INVALID_DOCUMENT', 'A staff-only file cannot be shown to the client');
+      }
+      const fileName = file?.fileName ?? linked?.document.fileName;
+      if (!fileName) throw notFound();
+      r.document = { id: documentId, fileName };
+    } else {
+      r.document = null;
+    }
+    touch(r, 'DOCUMENT', documentId ? 'Client copy released' : 'Client copy no longer shown');
+    return copy({
+      id: r.id,
+      clientId: r.clientId,
+      engagementId: null,
+      taxYear: r.taxYear,
+      filingType: r.filingType,
+      quarter: r.quarter,
+      formType: r.formType,
+      status: coarse(r.workflowStatus),
+      filedOn: r.filedOn,
+      document: r.document,
+      preparer: r.preparer,
+      reviewer: r.reviewer,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    });
+  };
   const touch = (
     r: Stored,
     kind: TaxReturnActivityList['items'][number]['kind'],
@@ -748,11 +839,27 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       preparer: r.preparer,
       reviewer: r.reviewer,
       dueOn: r.dueOn,
+      extendedDueOn: r.extendedDueOn ?? null,
       amendsReturnId: r.amendsReturnId,
       estimate: r.estimate ? { ...r.estimate, overdue } : null,
       archivedAt: r.archivedAt,
       updatedAt: r.updatedAt,
+      waitingOn: waitingOn(r),
     });
+  };
+  // As the API's waitingOnOf (Review 3 Missing 04). The mock keeps no document requests.
+  const waitingOn = (r: Stored): TaxReturnRow['waitingOn'] => {
+    const out: TaxReturnRow['waitingOn'] = [];
+    const open = r.workflowStatus !== 'ACCEPTED' && r.workflowStatus !== 'CLOSED';
+    const signedBy = ['TRANSMITTED', 'ACCEPTED', 'REJECTED', 'IN_CORRECTION', 'CLOSED'];
+    if (
+      !signedBy.includes(r.workflowStatus) &&
+      r.authorizations.some((a) => a.required && a.status !== 'SIGNED' && a.status !== 'COMPLETED')
+    )
+      out.push('SIGNATURE');
+    if (open && openErrors(r)) out.push('ERRORS');
+    if (r.filings.some((f) => f.required && f.status === 'TRANSMITTED')) out.push('AGENCY');
+    return out;
   };
   const toDetail = (r: Stored): TaxReturnDetail => {
     const c = clientOf(r);
@@ -785,10 +892,12 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       filedTaxYear: r.filedTaxYear ?? (r.firstFiledAt ? r.taxYear : null),
       extensionFiledOn: r.extensionFiledOn ?? null,
       extendedDueOn: r.extendedDueOn ?? null,
-      document: null,
+      document: r.document ?? null,
       canMoveTo: canMoveTo(r.workflowStatus),
       // TX-F18: the reviewer, or an Owner or Admin as the override.
       canFinalize: role !== 'STAFF' || r.reviewer?.userId === me.userId,
+      // Tax Returns F31/F32, as the API: Owner and Admin may see the business EIN in full.
+      taxIdFullViewAllowed: canSeeFullTaxId(role),
       blockers: blockersOf(r, rows),
       // As the API: copied from the client at creation, correctable until the first filing.
       businessIdentity:
@@ -803,9 +912,12 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
                 state: null,
                 postalCode: null,
               }),
-              correctable: r.firstFiledAt === null,
+              // Review 3 F32: locked at the first filing recorded for any jurisdiction.
+              correctable:
+                r.firstFiledAt === null && !r.filings.some((f) => f.status !== 'NOT_FILED'),
             }
           : null,
+      amountRounding: mockTaxAmountRounding(),
       createdAt: r.createdAt,
     };
   };
@@ -826,7 +938,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       throw fail(400, 'REASON_REQUIRED', 'Going back a step needs a reason');
     }
     const blockers = blockersFor(r, to, rows);
-    if (blockers.length) throw fail(409, 'STATUS_BLOCKED', 'Blocked');
+    if (blockers.length) throw fail(409, 'STATUS_BLOCKED', 'Blocked', { blockers });
     // As the API (TX-F22): Rejected only with a rejection recorded on a newest transmission.
     if (to === 'REJECTED' && !r.filings.some((f) => f.attempts[0]?.ackStatus === 'REJECTED')) {
       throw fail(
@@ -931,6 +1043,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
             r.reviewer?.userId === q.assignedUserId) &&
           (!q.updatedFrom || r.updatedAt.slice(0, 10) >= q.updatedFrom) &&
           (!q.updatedTo || r.updatedAt.slice(0, 10) <= q.updatedTo) &&
+          inQueue(r, q.queue) &&
           (!s ||
             c.name.toLowerCase().includes(s) ||
             (r.formType ?? '').toLowerCase().includes(s) ||
@@ -1049,6 +1162,9 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
               amountSource: null,
               amountVersion: null,
               mailTrackingNumber: null,
+              extensionFiledOn: null,
+              extendedDueOn: null,
+              extensionConfirmation: null,
               attempts: [],
             })),
         checklist: [],
@@ -1150,6 +1266,21 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       await mockDelay();
       return toDetail(find(id));
     },
+    // Tax Returns F31/F32: one view of the return's own EIN. Synthetic: zeros, then the last 4.
+    revealBusinessEin: async (id) => {
+      await mockDelay();
+      const r = find(id);
+      if (!canSeeFullTaxId(role)) {
+        throw fail(
+          403,
+          'TAX_ID_FULL_VIEW_DENIED',
+          'Only the Owner, an Admin or a Tax Preparer can see the full number.',
+        );
+      }
+      const last4 = toDetail(r).businessIdentity?.einLast4;
+      if (!last4) throw fail(404, 'NOT_FOUND', 'No business EIN is on file for this return.');
+      return { field: 'ein', value: `98765${last4}` };
+    },
     correctBusinessIdentity: async (id, body) => {
       await mockDelay();
       const b = parseInput(CorrectTaxReturnBusinessIdentityRequest, body);
@@ -1158,7 +1289,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
         throw fail(400, 'VALIDATION_FAILED', 'Only a business return has a business identity');
       }
       if (r.archivedAt) throw fail(409, 'RETURN_LOCKED', 'Restore the return first');
-      if (r.firstFiledAt) {
+      if (r.firstFiledAt || r.filings.some((f) => f.status !== 'NOT_FILED')) {
         throw fail(409, 'RETURN_LOCKED', 'A filed return keeps its business identity');
       }
       const now = toDetail(r).businessIdentity!;
@@ -1225,9 +1356,30 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       if ((r.dueOn && b.extendedDueOn <= r.dueOn) || b.extendedDueOn <= b.extensionFiledOn) {
         throw fail(400, 'VALIDATION_FAILED', 'The extended deadline must be after the due date');
       }
-      r.extensionFiledOn = b.extensionFiledOn;
-      r.extendedDueOn = b.extendedDueOn;
-      touch(r, 'UPDATED', `Extension recorded: due ${b.extendedDueOn}`);
+      // Review 3 Correction-N1: the jurisdiction's own, on its filing; the federal one is also the
+      // return's deadline.
+      const jurisdiction = b.jurisdiction ?? 'US';
+      const filing = r.filings.find((f) => f.jurisdiction === jurisdiction);
+      if (!filing && jurisdiction !== 'US') {
+        throw fail(400, 'VALIDATION_FAILED', `${jurisdiction} is not one of this return's filings`);
+      }
+      const confirmation = b.confirmationNumber ?? null;
+      if (filing) {
+        filing.extensionFiledOn = b.extensionFiledOn;
+        filing.extendedDueOn = b.extendedDueOn;
+        filing.extensionConfirmation = confirmation;
+      }
+      if (jurisdiction === 'US') {
+        r.extensionFiledOn = b.extensionFiledOn;
+        r.extendedDueOn = b.extendedDueOn;
+      }
+      touch(
+        r,
+        'UPDATED',
+        `Extension recorded (${jurisdiction}): due ${b.extendedDueOn}${
+          confirmation ? ` (confirmation ${confirmation})` : ''
+        }`,
+      );
       return toDetail(r);
     },
     updateDetails: async (id, body) => {
@@ -1243,7 +1395,12 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       if (b.preparerUserId !== undefined) r.preparer = memberRef(b.preparerUserId);
       if (b.reviewerUserId !== undefined) r.reviewer = memberRef(b.reviewerUserId);
       if (r.estimate) {
-        if (b.estimateAmountCents !== undefined) r.estimate.amountCents = b.estimateAmountCents;
+        if (b.estimateAmountCents !== undefined)
+          r.estimate.amountCents =
+            typeof b.estimateAmountCents === 'number' &&
+            mockTaxAmountRounding() === 'ROUND_TO_DOLLAR'
+              ? roundUp(b.estimateAmountCents)
+              : b.estimateAmountCents;
         if (b.estimateStatus !== undefined) r.estimate.status = b.estimateStatus;
         if (b.estimatePaidOn !== undefined) r.estimate.paidOn = b.estimatePaidOn;
       }
@@ -1269,6 +1426,10 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       const b = parseInput(ChangeTaxReturnStatusRequest, body);
       const r = find(id);
       move(r, b.workflowStatus, b.reason ?? null);
+      // As the API (Review 3 Missing 07): a rejection is staff-only unless the client is told.
+      if (b.workflowStatus === 'REJECTED' && b.notifyClient !== true) {
+        move(r, 'IN_CORRECTION', 'Rejected by the agency (staff-only): corrections in progress');
+      }
       return toDetail(r);
     },
     history: async (id) => {
@@ -1367,6 +1528,9 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
               amountSource: null,
               amountVersion: null,
               mailTrackingNumber: null,
+              extensionFiledOn: null,
+              extendedDueOn: null,
+              extensionConfirmation: null,
               attempts: [],
             };
       });
@@ -1401,6 +1565,11 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
         status === null ? null : b.amountSource !== undefined ? b.amountSource : f.amountSource;
       if (amountSent && status !== null && !source) {
         throw fail(400, 'VALIDATION_FAILED', 'Say where the amount came from');
+      }
+      // As the API (Review 2 rounding, Review 3 F29): a firm that rounds takes cents up.
+      if (mockTaxAmountRounding() === 'ROUND_TO_DOLLAR') {
+        if (typeof b.refundCents === 'number') b.refundCents = roundUp(b.refundCents);
+        if (typeof b.amountDueCents === 'number') b.amountDueCents = roundUp(b.amountDueCents);
       }
       Object.assign(f, b);
       if (amountSent) {
@@ -1773,10 +1942,28 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
         return file
           ? {
               ...d,
-              document: { ...d.document, fileName: file.fileName, scanStatus: file.scanStatus },
+              document: {
+                ...d.document,
+                fileName: file.fileName,
+                scanStatus: file.scanStatus,
+                internal: file.direction === 'INTERNAL',
+              },
             }
           : d;
       });
+    },
+    // R09, as the API: the client's uploads for this return that are not linked to it yet.
+    clientUploads: async (id) => {
+      await mockDelay();
+      const linked = new Set(find(id).documents.map((d) => d.document.id));
+      return mockClientUploadsFor(id)
+        .filter((d) => !linked.has(d.id))
+        .map((d) => ({
+          id: d.id,
+          fileName: d.fileName,
+          scanStatus: d.scanStatus,
+          createdAt: d.createdAt,
+        }));
     },
     linkDocument: async (id, body) => {
       await mockDelay();
@@ -1795,12 +1982,27 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
           id: b.documentId,
           fileName: file?.fileName ?? 'Linked document.pdf',
           scanStatus: file?.scanStatus ?? 'CLEAN',
+          internal: file?.direction === 'INTERNAL',
         },
         addedBy: me,
         createdAt: nowIso(),
       });
       touch(r, 'DOCUMENT', 'Document linked');
       return copy(r.documents);
+    },
+    // F18, as the API: only a document linked to this return (404 otherwise).
+    documentDownload: async (id, documentId) => {
+      await mockDelay();
+      const r = find(id);
+      const linked = r.documents.find((x) => x.document.id === documentId);
+      const upload = mockClientUploadsFor(id).find((d) => d.id === documentId);
+      const fileName = linked?.document.fileName ?? upload?.fileName;
+      if (!fileName) throw notFound();
+      // As the documents mock: a data link the browser does not open as a page.
+      return {
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock file: ${fileName}`)}`,
+        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      };
     },
     unlinkDocument: async (id, documentId) => {
       await mockDelay();

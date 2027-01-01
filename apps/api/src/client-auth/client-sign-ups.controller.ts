@@ -12,8 +12,11 @@ import {
   KeepSignUpPendingRequest,
   type KeepSignUpPendingResponse,
   LinkSignUpRequest,
+  OverrideSignUpMatchRequest,
+  type OverrideSignUpMatchResponse,
   RecordSignUpChecksRequest,
   RestoreSignUpAccessRequest,
+  RetrySignUpEmailRequest,
   type RestoreSignUpAccessResponse,
   SignUpNotAMatchRequest,
   type SignUpNotAMatchResponse,
@@ -75,6 +78,8 @@ export class ClientSignUpsController {
     return this.signUps.get(
       { businessId: tenant.businessId, userId: auth.userId },
       clientAccountId,
+      // R23: the role decides which values of the matching records are shown.
+      tenant.kind === 'staff' ? tenant : undefined,
     );
   }
 
@@ -87,6 +92,23 @@ export class ClientSignUpsController {
     @CurrentAuth() auth: AuthContext,
   ): Promise<ApproveSignUpResponse> {
     return this.signUps.approve(
+      { businessId: tenant.businessId, userId: auth.userId },
+      clientAccountId,
+      body,
+    );
+  }
+
+  /** Q44 D2.13: the approval email again, after it failed. */
+  @Post(':clientAccountId/retry-email')
+  @HttpCode(200)
+  retryEmail(
+    @Param('clientAccountId') clientAccountId: string,
+    @Body(new ZodValidationPipe(RetrySignUpEmailRequest))
+    body: z.output<typeof RetrySignUpEmailRequest>,
+    @CurrentTenant() tenant: TenantContext,
+    @CurrentAuth() auth: AuthContext,
+  ): Promise<ClientSignUpDetail> {
+    return this.signUps.retryEmail(
       { businessId: tenant.businessId, userId: auth.userId },
       clientAccountId,
       body,
@@ -166,6 +188,23 @@ export class ClientSignUpsController {
     @CurrentAuth() auth: AuthContext,
   ): Promise<SignUpNotAMatchResponse> {
     return this.signUps.notAMatch(
+      { businessId: tenant.businessId, userId: auth.userId },
+      clientAccountId,
+      body,
+    );
+  }
+
+  /** R04: Owner and Admin (the controller's roles) override a possible match, on the record. */
+  @Post(':clientAccountId/override-match')
+  @HttpCode(200)
+  overrideMatch(
+    @Param('clientAccountId') clientAccountId: string,
+    @Body(new ZodValidationPipe(OverrideSignUpMatchRequest))
+    body: z.output<typeof OverrideSignUpMatchRequest>,
+    @CurrentTenant() tenant: TenantContext,
+    @CurrentAuth() auth: AuthContext,
+  ): Promise<OverrideSignUpMatchResponse> {
+    return this.signUps.overrideMatch(
       { businessId: tenant.businessId, userId: auth.userId },
       clientAccountId,
       body,

@@ -35,6 +35,10 @@ import {
   type TaskTemplate,
   TaskTemplatesQuery,
   type TaskType,
+  type TaskAcknowledgement,
+  type TaskAcknowledgements,
+  type TaskComment,
+  TASK_COMMENT_EDIT_MINUTES,
   type TaskWorkClient,
   UpdateTaskAttachmentRequest,
   UpdateTaskDetailRequest,
@@ -48,6 +52,21 @@ import { mockStaff } from './clients';
 import { taskEngagementRef } from './service-engagements';
 import { mockDeadlineRef } from './compliance';
 import { mockPlanRef } from './tax-planning';
+import { taxReturnMockOf, taxReturnMockRef } from './tax-return-workspace';
+
+/**
+ * Invoices Review 3 R11 (mock mode): an invoice by id, from the invoices mock. Loaded when the
+ * first tasks mock is made, not imported: the invoices mock imports the tasks mock, which imports
+ * this one.
+ */
+let invoiceRefOf:
+  ((id: string) => { id: string; number: string; clientId: string } | undefined) | null = null;
+const loadInvoiceRefs = () => {
+  if (invoiceRefOf) return;
+  void import('./invoices').then((m) => {
+    invoiceRefOf = m.mockInvoiceRef;
+  });
+};
 
 /**
  * Mock data for `api.taskWork` (R55 contract, the Tasks module). Synthetic people and tasks only,
@@ -74,6 +93,14 @@ const fail = (status: number, code: string, message: string) =>
 const copy = <T>(value: T): T => structuredClone(value);
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const today = () => iso(Date.now());
+/** T-D02: the calendar day of a moment in the firm's zone (the availability mock's). */
+const firmDay = (moment: string) =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(moment));
 const plus = (date: string, days: number) => iso(Date.parse(`${date}T12:00:00Z`) + days * DAY);
 const nowIso = () => new Date().toISOString();
 
@@ -171,6 +198,8 @@ const rowFields = (t: Partial<TaskDetail> & { id: string; title: string }): Task
     service: null,
     deadline: null,
     taxPlan: null,
+    taxReturn: null,
+    invoice: null,
     relatedText: null,
     priority: 'MEDIUM',
     status: 'OPEN',
@@ -387,8 +416,20 @@ function seed(empty: boolean): Store {
     keys: new Map(),
     publishedBy: new Map(),
   };
-  store.series.push(makeSeries(store, 1, 'Quarterly Bookkeeping Review', CLIENTS[2]!, 3, 'MONTH'));
-  store.series.push(makeSeries(store, 2, 'Weekly Payroll Check', CLIENTS[3]!, 1, 'WEEK'));
+  store.series.push(
+    makeSeries(
+      store,
+      1,
+      'Quarterly Bookkeeping Review',
+      // Its engagement is the clients mock's Bookkeeping service for this client, so Related To
+      // names it by the service, as the API does (Bookkeeping Review 3 follow-up, Dec 17).
+      { id: '0199b6a1-0000-7000-8000-000000000002', displayName: 'Acme Widgets LLC (fake)' },
+      3,
+      'MONTH',
+      '0199b6a2-0000-7000-8000-000000000002',
+    ),
+  );
+  store.series.push(makeSeries(store, 2, 'Weekly Payroll Check', CLIENTS[3]!, 1, 'WEEK', null));
   return store;
 }
 
@@ -444,6 +485,7 @@ function makeSeries(
   client: { id: string; displayName: string },
   interval: number,
   unit: 'DAY' | 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR',
+  engagementId: string | null = null,
 ) {
   const startOn = plus(today(), 5 + n);
   const recurrence = {
@@ -470,7 +512,9 @@ function makeSeries(
     generatedCount: 0,
     updatedAt: nowIso(),
     details: 'Review the client financials, reconcile accounts and send the summary report.',
-    engagementId: null,
+    engagementId,
+    taxPlan: null,
+    relatedText: null,
     service: null,
     assignmentRule: 'SPECIFIC_USER',
     extraAssignees: [KEVIN],
@@ -510,8 +554,52 @@ function makeSeries(
 
 let stores: Map<string, Store> | undefined;
 
+export function mockTaskWorkStore(): TaskDetail[] {
+  stores ??= new Map();
+  let store = stores.get('full');
+  if (!store) {
+    store = seed(false);
+    stores.set('full', store);
+  }
+  return store.tasks;
+}
+
+/**
+ * Tasks Review 3 R01: the documents the client sees (shared from Firm Documents or by Show to
+ * Client). Any other attached file is staff only, as a file dropped on a task is.
+ */
+let sharedMockDocs: Set<string> | undefined;
+const sharedDocs = () => (sharedMockDocs ??= new Set<string>());
+
+/**
+ * R01 (lead follow-up): where a staff-only file sits in Firm Documents, for a spec to set before
+ * the page loads (sessionStorage `fv-mock-task-doc`: `trash` or `firm-folder`); otherwise a plain
+ * client folder, which can be shared.
+ */
+const mockDocPlace = (): string => {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.sessionStorage.getItem('fv-mock-task-doc') ?? '';
+  } catch {
+    return '';
+  }
+};
+
+/** One-shot API failures for the task edit mock spec; production requests never read this key. */
+const takeMockTaskUpdateFailure = (): string => {
+  if (typeof window === 'undefined') return '';
+  try {
+    const failure = window.sessionStorage.getItem('fv-mock-task-update-failure') ?? '';
+    window.sessionStorage.removeItem('fv-mock-task-update-failure');
+    return failure;
+  } catch {
+    return '';
+  }
+};
+
 /** `api.taskWork` in mock mode. */
 export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
+  loadInvoiceRefs();
   const role = options.role ?? 'OWNER';
   stores ??= new Map();
   const key = options.empty ? 'empty' : 'full';
@@ -523,6 +611,78 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
   const s = store;
   const me: MemberRef = role === 'STAFF' ? mockStaff : mockMe;
   const members: MemberRef[] = [mockMe, mockStaff, KEVIN, ALICIA];
+  // Q36: acknowledgment rows and comments, kept per task id (made on first read).
+  const acks = new Map<string, TaskAcknowledgement[]>();
+  type MockComment = {
+    id: string;
+    author: MemberRef | null;
+    body: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+  const comments = new Map<string, MockComment[]>();
+  const firstMine = () =>
+    s.tasks.find(
+      (t) => t.status === 'OPEN' && t.archivedAt === null && t.assignedTo?.userId === me.userId,
+    );
+  const ackRows = (t: TaskDetail): TaskAcknowledgement[] => {
+    let rows = acks.get(t.id);
+    if (!rows) {
+      const due = new Date(Date.now() + 86_400_000).toISOString();
+      rows = [t.assignedTo, ...t.additionalAssignees]
+        .filter((m): m is MemberRef => !!m)
+        .map((assignee) => {
+          const required = t.id === firstMine()?.id && assignee.userId === me.userId;
+          return {
+            assignee,
+            required,
+            dueAt: required ? due : null,
+            acknowledgedAt: null,
+            acknowledgedBy: null,
+            reminderSentAt: null,
+          };
+        });
+      acks.set(t.id, rows);
+    }
+    return rows;
+  };
+  const ackView = (t: TaskDetail): TaskAcknowledgements => {
+    const rows = ackRows(t);
+    const mine = rows.find((r) => r.assignee.userId === me.userId && r.required);
+    return {
+      items: rows.map((r) => ({ ...r })),
+      mine: !mine ? 'NONE' : mine.acknowledgedAt ? 'DONE' : 'PENDING',
+    };
+  };
+  const commentsOf = (t: TaskDetail): MockComment[] => {
+    let list = comments.get(t.id);
+    if (!list) {
+      const at = new Date(Date.now() - 3 * 3_600_000).toISOString();
+      list =
+        t.id === firstMine()?.id
+          ? [
+              {
+                id: crypto.randomUUID(),
+                author: KEVIN,
+                body: 'I have started on the bank statements.',
+                createdAt: at,
+                updatedAt: at,
+              },
+            ]
+          : [];
+      comments.set(t.id, list);
+    }
+    return list;
+  };
+  const commentView = (c: MockComment): TaskComment => {
+    const mine = c.author?.userId === me.userId;
+    return {
+      ...c,
+      edited: Date.parse(c.updatedAt) - Date.parse(c.createdAt) > 1_000,
+      canEdit: mine && Date.now() - Date.parse(c.createdAt) <= TASK_COMMENT_EDIT_MINUTES * 60_000,
+      canDelete: mine,
+    };
+  };
   const memberOf = (id: string | null | undefined) =>
     id ? (members.find((m) => m.userId === id) ?? { userId: id, name: 'Team member' }) : null;
   const sees = (t: TaskDetail) => role !== 'STAFF' || t.assignedTo?.userId === mockStaff.userId;
@@ -636,6 +796,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       addedBy: me,
       addedAt: nowIso(),
     };
+    if (row.clientVisible) sharedDocs().add(row.documentId.toLowerCase());
     t.attachments.push(row);
     return row;
   };
@@ -658,6 +819,8 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     engagement: t.engagement,
     taxPlan: t.taxPlan,
     deadline: t.deadline,
+    taxReturn: t.taxReturn,
+    invoice: t.invoice,
     relatedText: t.relatedText,
     progress: t.progress,
     startOn: t.startOn,
@@ -711,6 +874,8 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       engagementId?: string | null | undefined;
       taxPlanId?: string | null | undefined;
       deadlineId?: string | null | undefined;
+      taxReturnId?: string | null | undefined;
+      invoiceId?: string | null | undefined;
       relatedText?: string | null | undefined;
     },
   ) => {
@@ -731,6 +896,26 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     if (b.deadlineId !== undefined && b.deadlineId !== t.deadline?.id) {
       const d = b.deadlineId ? record(mockDeadlineRef(b.deadlineId), (r) => !r.archived) : null;
       t.deadline = d ? { id: d.id, name: d.name } : null;
+    }
+    // F03 (R56), as the API: one of the client's own returns (the returns the workspace opens).
+    if (b.taxReturnId !== undefined && b.taxReturnId !== t.taxReturn?.id) {
+      if (b.taxReturnId) {
+        if (!clientId) throw fail(400, 'VALIDATION_FAILED', 'Choose the client first');
+        const ref = taxReturnMockOf(clientId, b.taxReturnId)
+          ? taxReturnMockRef(b.taxReturnId)
+          : null;
+        if (!ref) throw fail(404, 'NOT_FOUND', 'Not found');
+        t.taxReturn = { id: b.taxReturnId, name: `Tax return ${ref.taxYear}` };
+      } else t.taxReturn = null;
+    }
+    // Invoices Review 3 R11, as the API: one of the client's own invoices, kept by its number.
+    if (b.invoiceId !== undefined && b.invoiceId !== t.invoice?.id) {
+      if (b.invoiceId) {
+        if (!clientId) throw fail(400, 'VALIDATION_FAILED', 'Choose the client first');
+        const ref = invoiceRefOf?.(b.invoiceId);
+        if (!ref || ref.clientId !== clientId) throw fail(404, 'NOT_FOUND', 'Not found');
+        t.invoice = { id: ref.id, name: ref.number };
+      } else t.invoice = null;
     }
     if (b.relatedText !== undefined) t.relatedText = b.relatedText;
     if (t.engagement && t.relatedText)
@@ -759,9 +944,10 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
           x.t.engagementId = null;
           x.t.engagement = null;
         }
-        // T-C10: the old client's plan and deadline go too.
+        // T-C10: the old client's plan and deadline go too (R11: and its invoice).
         x.t.taxPlan = null;
         x.t.deadline = null;
+        x.t.invoice = null;
         if (!has('attachments')) x.t.attachments = [];
       }
       if (next) x.t.client = next;
@@ -861,11 +1047,16 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
   };
 
   return {
+    // Bookkeeping Review 3 (N05 one-off): every role reads it, as the API's does.
+    assignees: async () => {
+      await mockDelay();
+      // The members this mock's tasks are assigned to, so a saved task names who it was given to.
+      return { items: [...members].sort((a, b) => a.name.localeCompare(b.name)) };
+    },
     summary: async () => {
       await mockDelay();
       const list = visible().filter((t) => t.archivedAt === null && t.status !== 'CANCELLED');
       const open = list.filter((t) => t.status === 'OPEN');
-      const month = today().slice(0, 7);
       return {
         total: list.length,
         pending: open.filter((t) => t.progress === 'PENDING' || t.progress === 'NOT_STARTED')
@@ -873,7 +1064,10 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         inProgress: open.filter((t) => t.progress === 'IN_PROGRESS').length,
         overdue: open.filter((t) => t.dueOn !== null && t.dueOn < today()).length,
         completedThisMonth: list.filter(
-          (t) => t.status === 'DONE' && (t.completedAt ?? '').startsWith(month),
+          (t) =>
+            t.status === 'DONE' &&
+            t.completedAt !== null &&
+            firmDay(t.completedAt).startsWith(firmDay(new Date().toISOString()).slice(0, 7)),
         ).length,
         mine: open.filter((t) => t.assignedTo?.userId === me.userId).length,
       };
@@ -908,16 +1102,16 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         .filter((t) => q.dueSet !== true || t.dueOn !== null)
         .filter((t) => !q.dueFrom || (t.dueOn !== null && t.dueOn >= q.dueFrom))
         .filter((t) => !q.dueTo || (t.dueOn !== null && t.dueOn <= q.dueTo))
-        // T-D02, as the API: completed on these days (the mock's days are UTC).
+        // T-D02, as the API: completed on these days of the firm's zone, so the list matches its
+        // count at any hour.
         .filter(
           (t) =>
             !q.completedFrom ||
-            (t.completedAt !== null && t.completedAt.slice(0, 10) >= q.completedFrom),
+            (t.completedAt !== null && firmDay(t.completedAt) >= q.completedFrom),
         )
         .filter(
           (t) =>
-            !q.completedTo ||
-            (t.completedAt !== null && t.completedAt.slice(0, 10) <= q.completedTo),
+            !q.completedTo || (t.completedAt !== null && firmDay(t.completedAt) <= q.completedTo),
         )
         .filter(
           (t) =>
@@ -988,9 +1182,137 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       await mockDelay();
       return copy(touchless(find(id)));
     },
+    // Dashboard Review Two §9, as the API: who reminders reach, when each goes next (a days rule at
+    // its time or 9:00 AM, firm time), and what went out (task 1 has one, read, emailed).
+    // Q36 T-C01 and T-C02, as the API: the first open task of the signed-in member waits for
+    // their acknowledgment (a coworker of the same role assigned it); it has one comment by Kevin.
+    acknowledgements: async (id) => {
+      await mockDelay();
+      return ackView(find(id));
+    },
+    acknowledge: async (id) => {
+      await mockDelay();
+      const t = find(id);
+      const row = ackRows(t).find((r) => r.assignee.userId === me.userId && r.required);
+      if (!row || row.acknowledgedAt)
+        throw fail(
+          409,
+          'NOTHING_TO_ACKNOWLEDGE',
+          'You have no acknowledgment to give on this task',
+        );
+      row.acknowledgedAt = nowIso();
+      row.acknowledgedBy = me;
+      return ackView(t);
+    },
+    pendingAcknowledgements: async () => {
+      await mockDelay();
+      return {
+        items: s.tasks
+          .filter((t) => sees(t) && t.status === 'OPEN' && t.archivedAt === null)
+          .flatMap((t) =>
+            ackRows(t)
+              .filter((r) => r.assignee.userId === me.userId && r.required && !r.acknowledgedAt)
+              .map((r) => ({ taskId: t.id, dueAt: r.dueAt as string })),
+          ),
+      };
+    },
+    comments: async (id) => {
+      await mockDelay();
+      return { items: commentsOf(find(id)).map(commentView) };
+    },
+    addComment: async (id, body) => {
+      await mockDelay();
+      const t = find(id);
+      const text = body.body.trim();
+      if (!text) throw fail(400, 'VALIDATION_FAILED', 'Write a comment.');
+      const at = nowIso();
+      const c = { id: crypto.randomUUID(), author: me, body: text, createdAt: at, updatedAt: at };
+      commentsOf(t).push(c);
+      return commentView(c);
+    },
+    editComment: async (id, commentId, body) => {
+      await mockDelay();
+      const c = commentsOf(find(id)).find((x) => x.id === commentId);
+      if (!c) throw fail(404, 'NOT_FOUND', 'Not found');
+      if (c.author?.userId !== me.userId)
+        throw fail(403, 'NOT_AUTHOR', 'Only its author can change this comment');
+      if (Date.now() - Date.parse(c.createdAt) > TASK_COMMENT_EDIT_MINUTES * 60_000)
+        throw fail(
+          409,
+          'EDIT_WINDOW_CLOSED',
+          'A comment can be changed for 15 minutes after it is posted',
+        );
+      c.body = body.body.trim();
+      c.updatedAt = new Date(Date.now() + 2_000).toISOString();
+      return commentView(c);
+    },
+    deleteComment: async (id, commentId) => {
+      await mockDelay();
+      const list = commentsOf(find(id));
+      const i = list.findIndex((x) => x.id === commentId);
+      if (i < 0) throw fail(404, 'NOT_FOUND', 'Not found');
+      if (list[i]!.author?.userId !== me.userId)
+        throw fail(403, 'NOT_AUTHOR', 'Only its author can change this comment');
+      list.splice(i, 1);
+      return { ok: true as const };
+    },
+    notices: async (id) => {
+      await mockDelay();
+      const t = find(id);
+      const zone = 'America/New_York';
+      const at = (date: string, time: string) => {
+        const guess = new Date(`${date}T${time}:00Z`);
+        const local = new Date(guess.toLocaleString('en-US', { timeZone: zone }));
+        const utc = new Date(guess.toLocaleString('en-US', { timeZone: 'UTC' }));
+        return new Date(guess.getTime() + (utc.getTime() - local.getTime())).toISOString();
+      };
+      const back = (date: string, days: number) =>
+        new Date(Date.parse(`${date}T12:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+      const people = [t.assignedTo, ...t.additionalAssignees].filter(
+        (m): m is MemberRef => m !== null,
+      );
+      const open = t.status === 'OPEN' && !t.archivedAt && t.dueOn;
+      const upcoming = open
+        ? t.reminders
+            .filter((r) => r.unit === null)
+            .map((r, n) => ({
+              reminderId: r.id ?? uuid('0a90', n + 1),
+              at: at(back(t.dueOn!, r.daysBefore), r.timeOfDay ?? '09:00'),
+            }))
+            .filter((r) => Date.parse(r.at) + 3_600_000 >= Date.now())
+            .sort((a, b) => a.at.localeCompare(b.at))
+        : [];
+      const earlier = t.dueOn ? back(t.dueOn, 7) : today();
+      const sent =
+        t.id === uuid('0a10', 1) && people[0]
+          ? [
+              {
+                id: uuid('0a91', 1),
+                at: at(back(earlier, 1), '09:00'),
+                dueFor: earlier,
+                recipient: people[0],
+                readAt: at(back(earlier, 1), '09:30'),
+                deliveries: [
+                  {
+                    channel: 'EMAIL' as const,
+                    status: 'SENT' as const,
+                    attempts: 1,
+                    sentAt: at(back(earlier, 1), '09:00'),
+                    providerMessageId: 'mock-0100',
+                    error: null,
+                  },
+                ],
+              },
+            ]
+          : [];
+      return { timeZone: zone, recipients: people, upcoming, sent, emailOnly: [] };
+    },
     create: async (body) => {
       await mockDelay();
       const b = parseInput(CreateTaskDetailRequest, body);
+      // C15 (Tax Planning Review 3 R08): as the API, only an active member may own a task.
+      if (b.assignedUserId && !members.some((m) => m.userId === b.assignedUserId))
+        throw fail(409, 'NOT_A_MEMBER', 'The assignee is not an active member of the firm');
       const first = keyed(b.idempotencyKey, 'create');
       if (first) return copy(touchless(find(first.id)));
       const client = CLIENTS.find((c) => c.id === b.clientId) ?? {
@@ -1024,6 +1346,10 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     update: async (id, body) => {
       await mockDelay();
+      const failure = takeMockTaskUpdateFailure();
+      if (failure === 'stale')
+        throw fail(409, 'SAVE_CONFLICT', 'Someone saved this task after you opened it');
+      if (failure === 'network') throw new TypeError('Failed to fetch');
       const b = parseInput(UpdateTaskDetailRequest, body);
       const t = find(id);
       if (b.version && b.version !== t.version)
@@ -1214,7 +1540,8 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     duplicate: async (id, body = {}) => {
       await mockDelay();
-      const key = parseInput(DuplicateTaskRequest, body)?.idempotencyKey;
+      const options = parseInput(DuplicateTaskRequest, body);
+      const key = options?.idempotencyKey;
       const scope = `duplicate:${id.toLowerCase()}`;
       const first = keyed(key, scope);
       if (first) return copy(touchless(find(first.id)));
@@ -1227,6 +1554,9 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       t.completedAt = null;
       t.completedBy = null;
       t.attachments = [];
+      // R06, as the API: no reminders and hidden from the client unless chosen.
+      if (!options?.keepReminders) t.reminders = [];
+      if (!options?.keepClientVisible) t.clientVisible = false;
       t.checklistItems = src.checklistItems.map((c, i) => ({
         ...c,
         id: uuid('0d10', s.next++ + i),
@@ -1324,9 +1654,33 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     updateAttachment: async (id, attachmentId, body) => {
       await mockDelay();
-      const { clientVisible } = parseInput(UpdateTaskAttachmentRequest, body);
+      const { clientVisible, shareDocument } = parseInput(UpdateTaskAttachmentRequest, body);
       const a = find(id).attachments.find((x) => x.id === attachmentId);
       if (!a) throw fail(404, 'NOT_FOUND', 'Not found');
+      // R01: as the API: a staff-only file is shared with the client first, when asked.
+      const doc = a.documentId.toLowerCase();
+      if (clientVisible && !sharedDocs().has(doc)) {
+        if (!shareDocument)
+          throw fail(
+            409,
+            'ATTACHMENT_INTERNAL',
+            'This file is staff only in Firm Documents. Share it with the client to show it on the task.',
+          );
+        // As the API: never from Trash or a firm-only folder, each with its own reason.
+        if (mockDocPlace() === 'trash')
+          throw fail(
+            409,
+            'ATTACHMENT_IN_TRASH',
+            'This file is in Trash. Restore it in Firm Documents before showing it to the client.',
+          );
+        if (mockDocPlace() === 'firm-folder')
+          throw fail(
+            409,
+            'ATTACHMENT_FIRM_ONLY',
+            'This file is in a firm-only folder. Move it out of that folder in Firm Documents before showing it to the client.',
+          );
+        sharedDocs().add(doc);
+      }
       a.clientVisible = clientVisible;
       return copy(a);
     },
@@ -1545,7 +1899,15 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         displayName: 'Selected client',
       };
       const n = s.next++;
-      const made = makeSeries(s, n, b.title, client, b.recurrence.interval, b.recurrence.unit);
+      const made = makeSeries(
+        s,
+        n,
+        b.title,
+        client,
+        b.recurrence.interval,
+        b.recurrence.unit,
+        b.engagementId ?? null,
+      );
       made.detail.recurrence = {
         ...b.recurrence,
         pattern: b.recurrence.pattern as Record<string, unknown>,
@@ -1553,6 +1915,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       made.detail.details = b.details ?? null;
       made.detail.priority = b.priority ?? 'MEDIUM';
       made.detail.type = type(b.typeId);
+      made.detail.engagementId = b.engagementId ?? null;
       made.detail.checklist = (b.checklist ?? []).map((c) => ({
         label: c.label,
         required: c.required ?? false,
@@ -1618,7 +1981,19 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     occurrences: async (id, query = {}) => {
       await mockDelay();
       const q = parseInput(TaskOccurrencesQuery, query);
-      const rows = series(id).occurrences.filter((o) => !q.state || o.state === q.state);
+      // R04, as the API: Completed is a made occurrence whose task is done now.
+      const doneNow = (o: TaskOccurrence) =>
+        !!o.taskId && s.tasks.find((t) => t.id === o.taskId)?.status === 'DONE';
+      const rows = series(id)
+        .occurrences.filter((o) => !q.state || o.state === q.state)
+        .filter(
+          (o) =>
+            q.completed === undefined || (o.state === 'GENERATED' && doneNow(o) === q.completed),
+        )
+        .map((o) => {
+          const t = o.taskId ? s.tasks.find((x) => x.id === o.taskId) : undefined;
+          return t ? { ...o, task: { id: t.id, title: t.title, status: t.status } } : o;
+        });
       const start = (q.page - 1) * q.pageSize;
       return {
         items: copy(rows.slice(start, start + q.pageSize)),
@@ -1660,7 +2035,31 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         t.client,
         b.recurrence.interval,
         b.recurrence.unit,
+        t.engagementId ?? null,
       );
+      // As the API: the task's type, priority, assignees and visibility carry over (R03).
+      made.detail.type = t.type;
+      made.detail.priority = t.priority;
+      made.detail.assignedTo = t.assignedTo;
+      made.detail.extraAssignees = t.additionalAssignees;
+      made.detail.clientVisible = t.clientVisible;
+      // Tasks Review 3 R03, as the API: the tax plan and the custom note carry too.
+      made.detail.taxPlan = t.taxPlan;
+      made.detail.relatedText = t.relatedText;
+      // The task is the series' first occurrence, made.
+      if (t.dueOn)
+        made.occurrences.unshift({
+          id: uuid('0b20', s.next++),
+          scheduledOn: t.dueOn,
+          dueOn: t.dueOn,
+          state: 'GENERATED',
+          taskId: t.id,
+          skipReason: null,
+          generatedAt: nowIso(),
+          task: { id: t.id, title: t.title, status: t.status },
+          failureCode: null,
+          attempts: 0,
+        });
       // T-C11, as the API: the task's checklist for every occurrence unless told not to.
       made.detail.checklist = b.applyChecklist
         ? t.checklistItems.map((i) => ({ label: i.label, required: i.required }))

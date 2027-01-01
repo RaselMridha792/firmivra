@@ -37,7 +37,7 @@ import {
   SalesPipelineId,
   SalesPipelineList,
   SalesPipelineSummary,
-  type SalesPlan,
+  SalesPlan,
   SalesPlanList,
   SalesRevenueByPlan,
   SalesStageCounts,
@@ -57,6 +57,7 @@ import {
   SaveSalesTagRequest,
   UpdateSalesFollowUpRequest,
   UpdateSalesOpportunityRequest,
+  UpdateSalesPlanRequest,
   UpdateSalesTargetRequest,
 } from './schemas.js';
 
@@ -110,6 +111,13 @@ export function createAdminSalesClient(request: ApiRequest) {
     meta: async (): Promise<SalesMeta> => request(SalesMeta, `${BASE}/meta`),
     /** The firm plans, in display order. */
     plans: async (): Promise<SalesPlan[]> => (await request(SalesPlanList, `${BASE}/plans`)).items,
+    /** Edit Plan (Super Admin): the plan as it now stands. */
+    updatePlan: async (id: string, body: UpdateSalesPlanRequest): Promise<SalesPlan> =>
+      request(
+        SalesPlan,
+        `${BASE}/plans/${encodeURIComponent(id)}`,
+        send('PATCH', parseInput(UpdateSalesPlanRequest, body)),
+      ),
 
     // The Sales Center
     /** The six numbers for a period, each against the period before. */

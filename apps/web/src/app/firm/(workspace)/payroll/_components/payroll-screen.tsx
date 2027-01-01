@@ -1,16 +1,19 @@
 'use client';
 
 import {
+  MAX_LEAD_BUSINESS_DAYS,
   type PayrollClientRow,
   type PayrollClientStatus,
   PayrollClientsQuery,
   PayrollClientTab,
+  type PayrollMode,
   PayrollOverviewPeriod,
 } from '@firmivra/types';
 import {
   BulkBar,
   Button,
   type Column,
+  DateRangePicker,
   Input,
   KpiCard,
   Modal,
@@ -35,6 +38,7 @@ import {
   UsersThree,
   Warning,
 } from '@phosphor-icons/react';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useEffect, useState } from 'react';
@@ -57,18 +61,20 @@ import {
   FREQUENCY_OPTIONS,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  PAYROLL_MODES,
   PROVIDER_OPTIONS,
   Selectbox,
   card,
   dayText,
-  daysUntil,
   moneyShort,
   outlined,
+  providerState,
   quiet,
 } from './payroll-shared';
 import { OriginLink } from '../../../../../components/origin-link';
 import { pageOf, readListQuery, writeListQuery } from '../../../../../lib/list-query';
 import { PAYROLL_VIEW, type PayrollView } from './list-view';
+import { daysUntil, useFirmDay } from './firm-day';
 import { ServiceDocumentsProvider } from '../../../../../components/service-documents';
 
 const TABS: { id: PayrollClientTab; label: string }[] = [
@@ -79,6 +85,8 @@ const TABS: { id: PayrollClientTab; label: string }[] = [
   { id: 'PAST_DUE', label: 'Past Due' },
   { id: 'NOT_STARTED', label: 'Not Started' },
   { id: 'UPCOMING', label: 'Upcoming Payroll Runs' },
+  // Payroll Review 3 Flow-N1: the prioritized action view, soonest cutoff first.
+  { id: 'NEEDS_ATTENTION', label: 'Needs Attention' },
 ];
 const PERIODS: { value: PayrollOverviewPeriod; label: string }[] = [
   { value: 'THIS_MONTH', label: 'This Month' },
@@ -86,8 +94,9 @@ const PERIODS: { value: PayrollOverviewPeriod; label: string }[] = [
   { value: 'THIS_QUARTER', label: 'This Quarter' },
   { value: 'THIS_YEAR', label: 'This Year' },
 ];
-/** A view tab that is one status (On Track ... Not Started), as against All and Upcoming. */
-const isStatusTab = (t: PayrollClientTab) => t !== 'ALL' && t !== 'UPCOMING';
+/** A view tab that is one status (On Track ... Not Started), as against All, Upcoming and Needs Attention. */
+const isStatusTab = (t: PayrollClientTab) =>
+  t !== 'ALL' && t !== 'UPCOMING' && t !== 'NEEDS_ATTENTION';
 
 const BLANK = {
   clientType: '',
@@ -96,6 +105,8 @@ const BLANK = {
   status: '',
   assignedUserId: '',
   syncStatus: '',
+  nextFrom: '',
+  nextTo: '',
 };
 
 /** The filters of a view from the address; a value the API would refuse is left out. */
@@ -110,6 +121,8 @@ function viewFilters(view: PayrollView): typeof BLANK {
     status: keep('status'),
     assignedUserId: keep('assignedUserId'),
     syncStatus: keep('syncStatus'),
+    nextFrom: keep('nextFrom'),
+    nextTo: keep('nextTo'),
   };
 }
 
@@ -124,23 +137,35 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     params.size ? readListQuery(Object.fromEntries(params), PAYROLL_VIEW) : fromServer,
   );
   const [period, setPeriod] = useState<PayrollOverviewPeriod>(
-    PayrollOverviewPeriod.safeParse(initial.period).data ?? 'THIS_MONTH',
+    () => PayrollOverviewPeriod.safeParse(initial.period).data ?? 'THIS_MONTH',
   );
   const [tab, setTab] = useState<PayrollClientTab>(
-    PayrollClientTab.safeParse(initial.tab).data ?? 'ALL',
+    () => PayrollClientTab.safeParse(initial.tab).data ?? 'ALL',
   );
   const [filters, setFilters] = useState(() => viewFilters(initial));
-  const [more, setMore] = useState(Object.values(viewFilters(initial)).some(Boolean));
+  // F06: Clear also drops a reversed date range the picker is still holding on screen.
+  const [cleared, setCleared] = useState(0);
+  const [more, setMore] = useState(() => Object.values(viewFilters(initial)).some(Boolean));
   const [search, setSearch] = useState(initial.q);
-  const [page, setPage] = useState(pageOf(initial.page));
+  const [page, setPage] = useState(() => pageOf(initial.page));
   const [sort, setSort] = useState<Pick<PayrollClientsQuery, 'sort' | 'direction'>>({
-    sort: PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ?? 'clientName',
-    direction: PayrollClientsQuery.shape.direction.safeParse(initial.dir).data ?? 'asc',
+    // Review 3: the Upcoming view starts by soonest pay date, like the card below it. readListQuery
+    // fills in the default 'clientName' even when the address has no sort, so use whether the
+    // parameter is really present: a direct load of ?tab=UPCOMING must still be date-ascending.
+    sort: params.has('sort')
+      ? (PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ?? 'clientName')
+      : initial.tab === 'UPCOMING'
+        ? 'nextPayrollOn'
+        : initial.tab === 'NEEDS_ATTENTION'
+          ? 'cutoff'
+          : 'clientName',
+    direction: params.has('dir')
+      ? (PayrollClientsQuery.shape.direction.safeParse(initial.dir).data ?? 'asc')
+      : 'asc',
   });
   // SH8: a Payroll Status row filters the same list: a view tab, or On Hold through the status
   // filter; the period stays.
-  const cohort =
-    tab !== 'ALL' && tab !== 'UPCOMING' ? tab : filters.status ? filters.status : undefined;
+  const cohort = isStatusTab(tab) ? tab : filters.status ? filters.status : undefined;
   const pickStatus = (status: string) => {
     const view = PayrollClientTab.safeParse(status).data;
     setTab(view ?? 'ALL');
@@ -176,6 +201,11 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const overview = useApiQuery([...PAYROLL_KEY, 'overview', period], () =>
     api.payroll.overview({ period }),
   );
+  // Payroll Review 3 Flow-N4: employer mode names each payroll company a legal employer.
+  const employer = overview.data?.mode === 'EMPLOYER';
+  const tabs = TABS.map((t) =>
+    t.id === 'ALL' && employer ? { ...t, label: 'All Legal Employers' } : t,
+  );
   const query: PayrollClientsQuery = {
     tab,
     ...(filters.clientType ? { clientType: filters.clientType as 'BUSINESS' } : {}),
@@ -184,6 +214,9 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     ...(filters.status ? { status: filters.status as 'ON_TRACK' } : {}),
     ...(filters.assignedUserId ? { assignedUserId: filters.assignedUserId } : {}),
     ...(filters.syncStatus ? { syncStatus: filters.syncStatus as 'SYNCED' } : {}),
+    // Payroll Review 3 F06 (Octavia, Dec 24): a next payroll date range, both days included.
+    ...(filters.nextFrom ? { nextFrom: filters.nextFrom } : {}),
+    ...(filters.nextTo ? { nextTo: filters.nextTo } : {}),
     ...(term ? { search: term } : {}),
     ...sort,
     page,
@@ -192,6 +225,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const list = useApiQuery([...PAYROLL_KEY, 'clients', query], () => api.payroll.clients(query));
   const team = useApiQuery([...PAYROLL_KEY, 'members'], () => api.team.list());
   const members = (team.data ?? []).filter((m) => m.status === 'ACTIVE');
+  // F06: "due within 3 days" counts from the firm's day, in its time zone.
+  const { today } = useFirmDay();
   const k = overview.data?.kpis;
   const rows = list.data?.items ?? [];
   const set = (change: Partial<typeof BLANK>) => {
@@ -202,6 +237,10 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   };
   const choose = (next: PayrollClientTab) => {
     setTab(next);
+    // Review 3: the Upcoming view is ordered by soonest pay date, matching the card below.
+    if (next === 'UPCOMING') setSort({ sort: 'nextPayrollOn', direction: 'asc' });
+    // Flow-N1: Needs Attention is ordered by the soonest cutoff.
+    if (next === 'NEEDS_ATTENTION') setSort({ sort: 'cutoff', direction: 'asc' });
     // Review 2 (F06): a status tab replaces the Status filter (On Hold from the chart included).
     if (isStatusTab(next) && filters.status) setFilters((f) => ({ ...f, status: '' }));
     setPage(1);
@@ -211,6 +250,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const clearAll = () => {
     setTab('ALL');
     setFilters(BLANK);
+    setCleared((n) => n + 1);
     setSearch('');
     setPage(1);
     setSelected([]);
@@ -231,6 +271,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     value: string | number | undefined,
     change: number | null | undefined,
     goodWhenDown = false,
+    onClick?: () => void,
   ) => (
     <li key={id} data-testid={`kpi-${id}`}>
       <KpiCard
@@ -239,6 +280,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
         value={value ?? '–'}
         label={label}
         loading={overview.isPending}
+        {...(onClick ? { onClick, actionLabel: `Open ${label}` } : {})}
         {...(change !== null && change !== undefined
           ? {
               trend: {
@@ -257,7 +299,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const columns: Column<PayrollClientRow>[] = [
     {
       id: 'clientName',
-      label: 'Client Name',
+      label: employer ? 'Legal Employer' : 'Client Name',
       sortable: true,
       cell: (r) => (
         <Link
@@ -283,9 +325,15 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     },
     {
       id: 'employees',
-      label: 'Employees',
+      // Review 3 UX04: the count the payroll provider reported; not synced is not 0.
+      label: 'Workers (provider count)',
       sortable: true,
-      cell: (r) => (r.employeeCount === null ? '—' : r.employeeCount),
+      cell: (r) =>
+        r.employeeCount === null ? (
+          <span className="text-xs text-muted">Not synced yet</span>
+        ) : (
+          r.employeeCount
+        ),
     },
     {
       id: 'status',
@@ -300,7 +348,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
       cell: (r) =>
         r.nextPayrollOn ? (
           <span
-            className={`whitespace-nowrap ${daysUntil(r.nextPayrollOn) <= 3 ? 'font-semibold text-danger' : ''}`}
+            className={`whitespace-nowrap ${today && daysUntil(r.nextPayrollOn, today) <= 3 ? 'font-semibold text-danger' : ''}`}
           >
             {dayText(r.nextPayrollOn)}
           </span>
@@ -315,7 +363,67 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
       cell: (r) => (r.lastRunOn ? dayText(r.lastRunOn) : '—'),
     },
   ];
-  const sortState = { id: query.sort ?? 'clientName', descending: query.direction === 'desc' };
+  // Payroll Review 3 Flow-N1: on Needs Attention each client says what is next, who owns it, the
+  // cutoff (labelled: the firm's own deadline, or the provider's) and the pay date with its source.
+  const attentionColumns: Column<PayrollClientRow>[] = [
+    { ...columns[0]!, label: 'Company / Client' },
+    {
+      id: 'nextAction',
+      label: 'Next Action',
+      cell: (r) => <span className="text-sm text-text">{r.nextAction ?? '—'}</span>,
+    },
+    {
+      id: 'responsible',
+      label: 'Responsible',
+      cell: (r) =>
+        r.responsible ? (
+          <span className="text-sm text-text">{r.responsible.name}</span>
+        ) : (
+          <span className="text-sm text-muted">Unassigned</span>
+        ),
+    },
+    {
+      id: 'cutoff',
+      label: 'Next Cutoff',
+      sortable: true,
+      cell: (r) =>
+        r.cutoff ? (
+          <span className="flex flex-col text-sm text-text" data-testid="row-cutoff">
+            <span className="whitespace-nowrap">{dayText(r.cutoff)}</span>
+            <span className="text-xs text-muted">
+              {r.cutoffSource === 'PROVIDER' ? 'Provider cutoff' : 'Firm-set deadline'}
+            </span>
+          </span>
+        ) : (
+          '—'
+        ),
+    },
+    {
+      id: 'nextPayrollOn',
+      label: 'Pay Date',
+      sortable: true,
+      cell: (r) =>
+        r.nextPayrollOn ? (
+          <span className="flex flex-col text-sm text-text" data-testid="row-pay-date">
+            <span className="whitespace-nowrap">{dayText(r.nextPayrollOn)}</span>
+            <span className="text-xs text-muted">
+              {r.nextPayrollSource === 'provider'
+                ? 'From the provider'
+                : r.nextPayrollSource === 'schedule'
+                  ? 'From the firm’s schedule'
+                  : 'Set by the firm'}
+            </span>
+          </span>
+        ) : (
+          '—'
+        ),
+    },
+    columns.find((c) => c.id === 'status')!,
+  ];
+  const sortState = {
+    id: query.sort ?? (tab === 'NEEDS_ATTENTION' ? 'cutoff' : 'clientName'),
+    descending: query.direction === 'desc',
+  };
 
   return (
     <ServiceDocumentsProvider onDone={(text) => notice(text, 'success')}>
@@ -339,8 +447,10 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             </span>
             <div className="min-w-0">
               <h1 className="font-display text-4xl font-bold text-heading">Payroll</h1>
-              <p className="text-base text-muted">
-                Manage client payroll, stay compliant, and keep teams paid on time.
+              <p className="text-base text-muted" data-testid="payroll-mode-line">
+                {employer
+                  ? 'Employer mode: your own payroll, by legal employer and its locations.'
+                  : 'Manage client payroll, stay compliant, and keep teams paid on time.'}
               </p>
             </div>
           </div>
@@ -385,7 +495,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             'clients',
             UsersThree,
             'blue',
-            'Active Payroll Clients',
+            employer ? 'Active Legal Employers' : 'Active Payroll Clients',
             k?.activeClients.value,
             k?.activeClients.changePercent,
           )}
@@ -401,7 +511,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             'employees',
             FileText,
             'amber',
-            'Total Employees',
+            // Review 3 UX04: the sum of what each active client's provider reported.
+            'Workers (provider count)',
             k?.totalEmployees.value,
             k?.totalEmployees.changePercent,
           )}
@@ -414,6 +525,11 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             k?.needAttention.value,
             k?.needAttention.changePercent,
             true,
+            // Flow-N1: the card opens the list's Needs Attention view (the same clients).
+            () => {
+              choose('NEEDS_ATTENTION');
+              document.getElementById('payroll-list')?.scrollIntoView({ block: 'start' });
+            },
           )}
         </ul>
 
@@ -443,6 +559,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                 loading={overview.isPending}
                 failed={overview.isError}
                 onConnect={() => setDialog('connect')}
+                onNotice={notice}
               />
             </div>
             <nav
@@ -451,7 +568,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
               role="tablist"
               className="flex overflow-x-auto border-b border-divider"
             >
-              {TABS.map((t) => (
+              {tabs.map((t) => (
                 <button
                   key={t.id}
                   type="button"
@@ -545,6 +662,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                     className="text-sm font-medium text-link"
                     onClick={() => {
                       setFilters(BLANK);
+                      setCleared((n) => n + 1);
                       setSearch('');
                       setPage(1);
                     }}
@@ -577,6 +695,16 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                           { value: 'NEVER', label: 'Never synced' },
                           { value: 'NOT_CONNECTED', label: 'Not connected' },
                         ]}
+                      />
+                    </div>
+                    {/* Full width on a phone, so From and To shrink to fit instead of scrolling the page. */}
+                    <div className="w-full min-w-0 sm:w-auto" data-testid="filter-next-payroll">
+                      <DateRangePicker
+                        key={cleared}
+                        label="Next Payroll Date"
+                        strict
+                        value={{ from: filters.nextFrom, to: filters.nextTo }}
+                        onChange={(r) => set({ nextFrom: r.from, nextTo: r.to })}
                       />
                     </div>
                   </div>
@@ -612,12 +740,12 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
               <div data-testid="client-table" className="relative">
                 <Table
                   rows={rows}
-                  columns={columns}
+                  columns={tab === 'NEEDS_ATTENTION' ? attentionColumns : columns}
                   rowKey={(r) => r.id}
                   caption={
                     tab === 'ALL' && filters.status
                       ? `${CLIENT_STATUS_LABEL[filters.status as PayrollClientStatus] ?? filters.status} clients`
-                      : (TABS.find((t) => t.id === tab)?.label ?? 'Payroll clients')
+                      : (tabs.find((t) => t.id === tab)?.label ?? 'Payroll clients')
                   }
                   dense
                   noun="clients"
@@ -643,7 +771,11 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                       onClick={() => (filtered ? clearAll() : setDialog('add'))}
                       className="inline-flex min-h-11 items-center rounded-control bg-action px-4 text-sm font-medium text-on-action"
                     >
-                      {filtered ? 'Clear Filters' : 'Add Payroll Client'}
+                      {filtered
+                        ? 'Clear Filters'
+                        : employer
+                          ? 'Add Legal Employer'
+                          : 'Add Payroll Client'}
                     </button>
                   }
                   selection={{ selected, onChange: setSelected }}
@@ -681,7 +813,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                   onClick={() => setDialog('add')}
                 >
                   <Plus aria-hidden weight="bold" className="mr-1 inline size-4" />
-                  Add Payroll Client
+                  {employer ? 'Add Legal Employer' : 'Add Payroll Client'}
                 </button>
               </p>
             </section>
@@ -764,8 +896,11 @@ function SettingsDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
   return (
     <SettingsForm
       initial={{
+        mode: settings.data.mode,
         assignee: settings.data.defaultAssignee?.userId ?? '',
         days: String(settings.data.reminderDaysBefore),
+        submit: String(settings.data.submitDaysBefore),
+        lead: String(settings.data.processingLeadBusinessDays),
         hours: String(settings.data.staleAfterHours),
       }}
       members={(team.data ?? [])
@@ -783,20 +918,35 @@ function SettingsForm({
   onClose,
   onDone,
 }: {
-  initial: { assignee: string; days: string; hours: string };
+  initial: {
+    mode: PayrollMode;
+    assignee: string;
+    days: string;
+    submit: string;
+    lead: string;
+    hours: string;
+  };
   members: { value: string; label: string }[];
   onClose: () => void;
   onDone: () => void;
 }) {
   const [f, setF] = useState(initial);
+  const queries = useQueryClient();
   const save = useApiMutation(
     () =>
       api.payroll.saveSettings({
+        mode: f.mode,
         defaultAssigneeId: f.assignee || null,
         reminderDaysBefore: Number(f.days),
+        submitDaysBefore: Number(f.submit),
+        processingLeadBusinessDays: Number(f.lead),
         staleAfterHours: Number(f.hours),
       }),
-    { invalidate: [...PAYROLL_KEY] },
+    {
+      invalidate: [...PAYROLL_KEY],
+      // Compliance shows the lead time's targets, so its screens read again too.
+      onSuccess: () => void queries.invalidateQueries({ queryKey: ['compliance'] }),
+    },
   );
   return (
     <Modal
@@ -819,6 +969,26 @@ function SettingsForm({
       }
     >
       <div className="flex flex-col gap-3" data-testid="settings-form">
+        {/* Payroll Review 3 Flow-N4: firm mode (client companies) or employer mode (own payroll). */}
+        <fieldset className="flex flex-col gap-2" data-testid="payroll-mode">
+          <legend className="mb-1 text-sm font-medium text-heading">Payroll mode</legend>
+          {PAYROLL_MODES.map((m) => (
+            <label key={m.value} className="flex cursor-pointer items-start gap-2 text-sm">
+              <input
+                type="radio"
+                name="payroll-mode"
+                value={m.value}
+                checked={f.mode === m.value}
+                onChange={() => setF({ ...f, mode: m.value })}
+                className="mt-1"
+              />
+              <span>
+                <span className="font-medium text-heading">{m.label}</span>
+                <span className="block text-muted">{m.hint}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
         <Select
           label="Default payroll staff"
           value={f.assignee}
@@ -832,6 +1002,26 @@ function SettingsForm({
           max={30}
           value={f.days}
           onChange={(e) => setF({ ...f, days: e.target.value })}
+        />
+        {/* Payroll Review 3 Flow-N1: the firm's own cutoff, shown in Needs Attention. */}
+        <Input
+          label="Submit to the provider this many days before the pay date"
+          type="number"
+          min={0}
+          max={14}
+          value={f.submit}
+          hint="Sets the firm-set deadline (Next Cutoff) shown in Needs Attention."
+          onChange={(e) => setF({ ...f, submit: e.target.value })}
+        />
+        {/* Compliance Review 3 P18: the internal target of payroll deadlines, never their due date. */}
+        <Input
+          label="Payroll deadline lead time (business days)"
+          type="number"
+          min={0}
+          max={MAX_LEAD_BUSINESS_DAYS}
+          value={f.lead}
+          hint="Compliance shows an internal target this many business days before a payroll deadline's official due date, skipping weekends and federal holidays. The official due date never moves. 0 means no lead time."
+          onChange={(e) => setF({ ...f, lead: e.target.value })}
         />
         <Input
           label="Warn when a sync is older than (hours)"
@@ -971,10 +1161,9 @@ function PickClientDialog({
               mode === 'reports'
                 ? router.push(`/payroll/clients/${clientId}?tab=reports`)
                 : send.mutate(undefined, {
-                    onSuccess: () =>
-                      onDone(
-                        'Provider saved for this client. It shows as connected after its first successful sync.',
-                      ),
+                    // F01: the same state the client's Overview shows.
+                    onSuccess: (w) =>
+                      onDone(`Provider saved for this client: ${providerState(w).label}.`),
                   })
             }
           >

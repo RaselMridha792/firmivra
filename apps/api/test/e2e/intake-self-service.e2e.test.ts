@@ -334,3 +334,112 @@ describe('forms published in the client portal (ACCESS-02 part B)', () => {
     expect(file).toMatchObject({ slot: 'incomeDocuments', fileName: 'income-synthetic.pdf' });
   });
 });
+
+describe('R03: a client never sees "Untitled Intake Form"', () => {
+  it('a portal form still named by the placeholder shows its built-in title everywhere', async () => {
+    const ANNUAL = INTAKE_FORMS.ANNUAL_TAX!;
+    const templateId = await inFirmA(async (tx) => {
+      const A = { businessId: ids.firmA! };
+      const service = await tx.service.create({
+        data: { ...A, kind: 'ANNUAL_TAX', name: `Annual ${run}`, status: 'ACTIVE' },
+      });
+      const t = await tx.intakeTemplate.create({
+        data: { ...A, serviceId: service.id, portalPublished: true },
+      });
+      // Published before the builder refused the placeholder (as on dev).
+      await tx.intakeForm.create({
+        data: {
+          ...A,
+          serviceId: service.id,
+          templateId: t.id,
+          version: 1,
+          title: 'Untitled Intake Form',
+          definition: { ...ANNUAL, title: 'Untitled Intake Form' } as object,
+          status: 'PUBLISHED',
+          publishedAt: new Date(),
+        },
+      });
+      return t.id;
+    });
+    const card = (await forms(people.one)).find((f) => f.templateId === templateId)!;
+    expect(card.title).toBe(ANNUAL.title);
+    const started = MyIntake.parse(
+      ok(await portal('post', `/intake-forms/${templateId}/start`, people.one)),
+    );
+    expect([started.title, started.definition.title]).toEqual([ANNUAL.title, ANNUAL.title]);
+    const listed = (
+      ok(await portal('get', '/intakes', people.one)) as { items: { id: string; title: string }[] }
+    ).items.find((i) => i.id === started.id)!;
+    expect(listed.title).toBe(ANNUAL.title);
+    expect(JSON.stringify([card, started, listed])).not.toMatch(/untitled/i);
+  });
+});
+
+describe('R03: one portal form per service', () => {
+  /** A service of `kind` with portal forms published on the given days (Dec 2026). */
+  const serviceWith = (
+    kind: 'BOOKKEEPING' | 'PAYROLL',
+    list: { title: string; day: number; serviceDefault?: boolean }[],
+  ) =>
+    inFirmA(async (tx) => {
+      const A = { businessId: ids.firmA! };
+      const definition = INTAKE_FORMS[kind]!;
+      const service = await tx.service.create({
+        data: { ...A, kind, name: `${kind} ${run}`, status: 'ACTIVE' },
+      });
+      const made: Record<string, string> = {};
+      for (const f of list) {
+        const t = await tx.intakeTemplate.create({
+          data: {
+            ...A,
+            serviceId: service.id,
+            portalPublished: true,
+            serviceDefault: f.serviceDefault ?? false,
+          },
+        });
+        await tx.intakeForm.create({
+          data: {
+            ...A,
+            serviceId: service.id,
+            templateId: t.id,
+            version: 1,
+            title: f.title,
+            definition: { ...definition, title: f.title } as object,
+            status: 'PUBLISHED',
+            publishedAt: new Date(Date.UTC(2026, 11, f.day)),
+          },
+        });
+        made[f.title] = t.id;
+      }
+      return made;
+    });
+  const ofService = async (templateIds: Record<string, string>) => {
+    const mine = new Set(Object.values(templateIds));
+    return (await forms(people.one)).filter((f) => mine.has(f.templateId)).map((f) => f.templateId);
+  };
+
+  it("shows only the firm's default form, not an older or newer one of the same service", async () => {
+    const t = await serviceWith('BOOKKEEPING', [
+      { title: 'Old test form', day: 1 },
+      { title: 'Bookkeeping Intake', day: 2, serviceDefault: true },
+      { title: 'Newer draft copy', day: 5 },
+    ]);
+    expect(await ofService(t)).toEqual([t['Bookkeeping Intake']]);
+  });
+
+  it('with no default form, shows the newest published one; an open form keeps its card', async () => {
+    const t = await serviceWith('PAYROLL', [
+      { title: 'Payroll older', day: 1 },
+      { title: 'Payroll newer', day: 4 },
+    ]);
+    expect(await ofService(t)).toEqual([t['Payroll newer']]);
+    // The client started the older one before (an old link): they finish that one.
+    const started = MyIntake.parse(
+      ok(await portal('post', `/intake-forms/${t['Payroll older']}/start`, people.one)),
+    );
+    const listed = (await forms(people.one)).filter((f) => Object.values(t).includes(f.templateId));
+    expect(listed.map((f) => [f.templateId, f.intakeId])).toEqual([
+      [t['Payroll older'], started.id],
+    ]);
+  });
+});

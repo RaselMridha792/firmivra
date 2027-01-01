@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { clearable, SearchText, text } from '../clients/text.js';
 import {
+  ConnectionStatus,
   IntegrationConnectionStatus,
   IntegrationEnvironment,
   IntegrationRequestStatus,
@@ -143,6 +144,26 @@ export const IntegrationMappingScope = z.object({
 });
 export type IntegrationMappingScope = z.infer<typeof IntegrationMappingScope>;
 
+/**
+ * I-UA05 (Integrations Review Two): how close a provider is to Connect. READY: connect it now.
+ * SUPPORTED_NOT_ENABLED: Firmivra supports it and only has to turn it on. SETUP_PENDING: Firmivra's
+ * developer setup with the provider is not finished. UNAVAILABLE: not offered as one system yet.
+ */
+export const IntegrationReadiness = z.enum([
+  'READY',
+  'SUPPORTED_NOT_ENABLED',
+  'SETUP_PENDING',
+  'UNAVAILABLE',
+]);
+export type IntegrationReadiness = z.infer<typeof IntegrationReadiness>;
+
+/** I-UA05: who acts next before the provider can be connected, and what they do first. */
+export const IntegrationNextStep = z.object({
+  who: z.enum(['FIRMIVRA', 'FIRM', 'PROVIDER']),
+  what: z.string(),
+});
+export type IntegrationNextStep = z.infer<typeof IntegrationNextStep>;
+
 /** One provider of the catalog (the marketplace card and the setup's definition). */
 export const IntegrationProvider = z.object({
   provider: IntegrationProviderKey,
@@ -171,6 +192,9 @@ export const IntegrationProvider = z.object({
   multipleConnections: z.boolean(),
   /** The provider's API is not live for this firm yet: the card says "Coming soon". */
   comingSoon: z.boolean(),
+  /** I-UA05: how close it is to Connect, and who acts next (the API always sends both). */
+  readiness: IntegrationReadiness.optional(),
+  nextStep: IntegrationNextStep.optional(),
   learnMoreUrl: z.url().nullable(),
 });
 export type IntegrationProvider = z.infer<typeof IntegrationProvider>;
@@ -186,6 +210,9 @@ export const IntegrationConnectionSummary = z.object({
   issue: IntegrationIssueCode.nullable(),
   /** Plain words for the card ("Authorization expired"), with the fix in `statusAction`. */
   statusMessage: z.string().nullable(),
+  /** I-UA04: what the problem stops, and what to do next, in plain words (null when healthy). */
+  statusImpact: z.string().nullable().default(null),
+  statusNextStep: z.string().nullable().default(null),
   statusAction: z.enum(['RECONNECT', 'FIX_PERMISSIONS', 'RETRY', 'VIEW_HISTORY']).nullable(),
   accountLabel: z.string().nullable(),
   direction: IntegrationSyncDirection,
@@ -209,6 +236,8 @@ export const IntegrationCard = z.object({
     badge: true,
     popularity: true,
     comingSoon: true,
+    readiness: true,
+    nextStep: true,
     multipleConnections: true,
   }),
   status: IntegrationCardStatus,
@@ -242,8 +271,10 @@ export const IntegrationsQuery = z.strictObject({
 export type IntegrationsQuery = z.input<typeof IntegrationsQuery>;
 
 export const IntegrationSummary = z.object({
-  /** Connected and actively syncing (CONNECTED or SYNCING). */
+  /** Connected (CONNECTED or SYNCING); the Connected tab lists these and the paused ones. */
   connected: z.number().int(),
+  /** R02: of those, the ones a finished sync shows are syncing (never one that has not synced). */
+  activelySyncing: z.number().int().default(0),
   needsAttention: z.number().int(),
   /** IN-Y01: Ready to connect: not connected, and connectable now (not "coming soon"). */
   available: z.number().int(),
@@ -317,6 +348,11 @@ export const IntegrationSort = z.enum(['popular', 'name', 'category']);
 
 /** GET /business/integrations/marketplace: Add Integration, with the category list and counts. */
 export const IntegrationMarketplaceQuery = z.strictObject({
+  /**
+   * I-R2-02 (Integrations Review Two): the environment whose connections the cards show (Live
+   * unless asked), as the overview's switch: never a Test connection on a Live card.
+   */
+  environment: IntegrationEnvironment.optional().default('LIVE'),
   category: IntegrationCategory.optional(),
   search: SearchText.optional(),
   sort: IntegrationSort.optional().default('popular'),
@@ -365,6 +401,46 @@ export const IntegrationProviderDetail = z.object({
 });
 export type IntegrationProviderDetail = z.infer<typeof IntegrationProviderDetail>;
 
+/**
+ * Integrations Review 3 (R06, P13): one client company an accounting provider is connected to:
+ * that client's own Bookkeeping connection, read-only here (it is connected, synced and
+ * disconnected from the client's Bookkeeping, which `bookkeepingClientId` opens).
+ */
+export const IntegrationClientCompany = z.object({
+  /** The client's Bookkeeping connection. */
+  id: z.uuid(),
+  client: z.object({ id: z.uuid(), name: z.string() }),
+  /** The client's Bookkeeping page; null when the client is not on Bookkeeping any more. */
+  bookkeepingClientId: z.uuid().nullable(),
+  companyName: z.string().nullable(),
+  /** The provider's company id, masked ("•••• 4821"), never the id. */
+  companyIdMasked: z.string().nullable(),
+  status: ConnectionStatus,
+  lastSyncAt: DateTime.nullable(),
+  lastSuccessfulSyncAt: DateTime.nullable(),
+});
+export type IntegrationClientCompany = z.infer<typeof IntegrationClientCompany>;
+
+/**
+ * GET /business/integrations/providers/{provider}/companies (R06, P13): every company an
+ * accounting provider (a `BOOKKEEPING_PROVIDERS` key; any other is 404) is connected to in this
+ * firm. `firm` is the firm's own company: its connection of the provider, one per environment.
+ * `clients` are the client companies, each its client's own connection, A to Z by client, first
+ * 100 (`clientTotal` counts them all); Staff see the clients assigned to them. They belong to
+ * Bookkeeping: a caller without its view gets none and `canViewClients` false. A sync of one
+ * never touches another: the firm's syncs are its connection's runs, a client's syncs its
+ * Bookkeeping connection's. Disconnected companies are left out.
+ */
+export const IntegrationCompanies = z.object({
+  provider: IntegrationProviderKey,
+  firm: z.array(IntegrationConnectionSummary).max(2),
+  /** Whether the caller may view Bookkeeping; false leaves `clients` empty and uncounted. */
+  canViewClients: z.boolean(),
+  clients: z.array(IntegrationClientCompany).max(100),
+  clientTotal: z.number().int(),
+});
+export type IntegrationCompanies = z.infer<typeof IntegrationCompanies>;
+
 const Credentials = z.record(z.string().max(60), z.string().min(1).max(4_000));
 
 /**
@@ -409,7 +485,16 @@ export type IntegrationMappingPair = z.infer<typeof IntegrationMappingPair>;
 
 /** GET .../mappings: the saved pairs, and the provider's fields to choose from, per scope. */
 export const IntegrationMappings = z.object({
-  scopes: z.array(IntegrationMappingScope.extend({ pairs: z.array(IntegrationMappingPair) })),
+  scopes: z.array(
+    IntegrationMappingScope.extend({
+      pairs: z.array(IntegrationMappingPair),
+      /**
+       * I-R2-03 (Integrations Review Two): pairs saved in a scope the provider no longer lists
+       * are shown, never dropped, in a scope of their own that cannot be edited (no fields).
+       */
+      readOnly: z.boolean().default(false),
+    }),
+  ),
 });
 export type IntegrationMappings = z.infer<typeof IntegrationMappings>;
 
@@ -435,8 +520,11 @@ export type SaveIntegrationMappingsRequest = z.input<typeof SaveIntegrationMappi
 
 export const IntegrationHealthCheck = z.object({
   key: z.enum(['AUTHENTICATION', 'API', 'DATA_SYNC', 'RECENT_ERRORS', 'PERMISSIONS']),
+  /** Says what the check found ("Data sync is failing"), never a healthy line for a failure. */
   label: z.string(),
   ok: z.boolean(),
+  /** I-R2-01: OK, FAIL, or UNKNOWN (nothing has shown it yet); `ok` is OK. */
+  state: z.enum(['OK', 'FAIL', 'UNKNOWN']).optional(),
   message: z.string().nullable(),
 });
 export type IntegrationHealthCheck = z.infer<typeof IntegrationHealthCheck>;
@@ -444,6 +532,15 @@ export type IntegrationHealthCheck = z.infer<typeof IntegrationHealthCheck>;
 /** Connection Health, and Troubleshooting (the checks, what to do, and the last check). */
 export const IntegrationConnectionHealth = z.object({
   ok: z.boolean(),
+  /**
+   * I-R2-01 and I-F03 (Integrations Review Two): the one state the summary, the checks and the
+   * advice follow. UNKNOWN: no check or sync has shown anything yet; STALE: the last one is older
+   * than a week; FAILING: a check fails; DISCONNECTED; HEALTHY only with a check or sync behind it.
+   */
+  state: z.enum(['UNKNOWN', 'HEALTHY', 'FAILING', 'DISCONNECTED', 'STALE']).optional(),
+  /** The last sync that succeeded, apart from the last attempt (which may have failed). */
+  lastSuccessAt: DateTime.nullable().optional(),
+  lastAttemptAt: DateTime.nullable().optional(),
   summary: z.string(),
   checks: z.array(IntegrationHealthCheck),
   /** Plain steps a person can take ("Reconnect to renew the authorization"). */
@@ -487,12 +584,44 @@ export type IntegrationHistoryQuery = z.input<typeof IntegrationHistoryQuery>;
 export const IntegrationHistoryPage = z.object({
   items: z.array(IntegrationSyncRun).max(100),
   ...Page,
+  /**
+   * I-R2-05 (Integrations Review Two): every object the connection's runs have, whatever the
+   * filters, with its label; one the provider no longer lists still filters (connection tests
+   * and webhooks are left out: they have their own choices).
+   */
+  entities: z.array(z.object({ key: z.string(), label: z.string() })).default([]),
 });
 export type IntegrationHistoryPage = z.infer<typeof IntegrationHistoryPage>;
+
+export const IntegrationRetryState = z.enum([
+  'AVAILABLE',
+  /** Every failed record was sent again or has synced since. */
+  'DONE',
+  /** The provider's connector cannot send single records again. */
+  'NOT_SUPPORTED',
+  /** The sync gave counts only, no list of its records. */
+  'NOT_LISTED',
+  /** The connection was renewed after the run, maybe to another company: Sync Now instead. */
+  'RECONNECTED',
+]);
+export type IntegrationRetryState = z.infer<typeof IntegrationRetryState>;
 
 /** One run, with what to do about a failure (the "useful error details"). */
 export const IntegrationSyncRunDetail = IntegrationSyncRun.extend({
   guidance: z.array(z.string()),
+  /** Integrations Review 3 (R11): why its records failed, in our own words, the most common first. */
+  failures: z.array(z.object({ message: z.string(), count: z.number().int().min(1) })).default([]),
+  /** R11: its failed records, and whether they can be sent again on their own; null: none failed. */
+  retry: z
+    .object({
+      state: IntegrationRetryState,
+      /** Failed records not sent again and not synced since. */
+      records: z.number().int().min(0),
+    })
+    .nullable()
+    .default(null),
+  /** R11: this run sent again the failed records of that run. */
+  retryOfRunId: z.uuid().nullable().default(null),
 });
 export type IntegrationSyncRunDetail = z.infer<typeof IntegrationSyncRunDetail>;
 
@@ -532,6 +661,39 @@ export const UpdateIntegrationSettingsRequest = z
   .strictObject(IntegrationSettingsFields)
   .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
 export type UpdateIntegrationSettingsRequest = z.input<typeof UpdateIntegrationSettingsRequest>;
+
+/**
+ * Integrations Review 3 (R10, P07, I-UA06): one object's first-sync preview: the records the sync
+ * would add, update and skip, and the possible duplicates (a record matching more than one).
+ */
+const PreviewCounts = {
+  adds: z.number().int().min(0),
+  updates: z.number().int().min(0),
+  skips: z.number().int().min(0),
+  duplicates: z.number().int().min(0),
+};
+export const IntegrationSyncPreviewItem = z.object({
+  entity: z.string(),
+  entityLabel: z.string(),
+  ...PreviewCounts,
+});
+export type IntegrationSyncPreviewItem = z.infer<typeof IntegrationSyncPreviewItem>;
+
+/**
+ * GET .../connections/{id}/preview (the first sync's review): the provider's connector counts,
+ * per object switched on, what a sync would do. Nothing is written, no sync or job starts and
+ * nobody is notified; only the audit trail records who looked. Manage only (403). 409
+ * NOT_SUPPORTED (the provider's connector cannot preview), NOT_CONNECTED (reconnect first),
+ * INVALID_CONFIGURATION (no object switched on); 503 PROVIDER_UNAVAILABLE.
+ */
+export const IntegrationSyncPreview = z.object({
+  environment: IntegrationEnvironment,
+  direction: IntegrationSyncDirection,
+  items: z.array(IntegrationSyncPreviewItem).max(50),
+  totals: z.object(PreviewCounts),
+  previewedAt: DateTime,
+});
+export type IntegrationSyncPreview = z.infer<typeof IntegrationSyncPreview>;
 
 /** POST .../sync (Sync Now): all enabled objects, or the ones named. 409 SYNC_IN_PROGRESS. */
 export const SyncIntegrationRequest = z.strictObject({
@@ -574,6 +736,44 @@ export const IntegrationRequestRow = z.object({
 export type IntegrationRequestRow = z.infer<typeof IntegrationRequestRow>;
 export const IntegrationRequestList = z.object({ items: z.array(IntegrationRequestRow) });
 export type IntegrationRequestList = z.infer<typeof IntegrationRequestList>;
+
+/**
+ * The Super Admin's review (Integrations Review 3, B02): what each status is called in the console.
+ * Octavia (Dec 24): Under Review while it is looked at, then Available or Unavailable.
+ */
+export const INTEGRATION_REQUEST_STATUS_LABELS: Readonly<Record<IntegrationRequestStatus, string>> =
+  {
+    NEW: 'New',
+    REVIEWING: 'Under Review',
+    PLANNED: 'Planned',
+    IN_DEVELOPMENT: 'In development',
+    AVAILABLE: 'Available',
+    DECLINED: 'Unavailable',
+  };
+
+/**
+ * I-UA03 (Integrations Review Two), changed by Octavia (Dec 24): what the requesting firm sees on
+ * its My requests. Submitted, then Under Review (Planned and In development are the Super Admin's
+ * own steps and read as Under Review), then the final Available or Unavailable.
+ */
+export const INTEGRATION_REQUEST_REQUESTER_LABELS: Readonly<
+  Record<IntegrationRequestStatus, string>
+> = {
+  NEW: 'Submitted',
+  REVIEWING: 'Under Review',
+  PLANNED: 'Under Review',
+  IN_DEVELOPMENT: 'Under Review',
+  AVAILABLE: 'Available',
+  DECLINED: 'Unavailable',
+};
+
+/**
+ * The reference a firm quotes for a request: "IR-" and the first eight characters of its id
+ * (IR-01A1E79C). Integrations Review 3 (B02): the Super Admin finds the same request by it.
+ */
+export function integrationRequestReference(id: string): string {
+  return `IR-${id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+}
 
 // ---------- Custom API & Webhooks ----------
 
@@ -651,6 +851,8 @@ export const IntegrationErrorCode = z.enum([
   'NOT_CONNECTED',
   /** 409: a sync is running; wait for it. */
   'SYNC_IN_PROGRESS',
+  /** 409: the run has no failed record left to retry. */
+  'NOTHING_TO_RETRY',
   /** 409: the connection is already paused (or already running). */
   'ALREADY_PAUSED',
   /** 400: the provider refused the credentials; nothing is saved. */

@@ -30,6 +30,7 @@ import { EsignPrepareService } from '../../src/esign/requests/prepare.service.js
 import { EsignRequestsService } from '../../src/esign/requests/requests.service.js';
 import { EsignSendService } from '../../src/esign/requests/send.service.js';
 import { EsignSignerService } from '../../src/esign/signer/signer.service.js';
+import type { NotifyEventInput, NotifyResult } from '../../src/notifications/notifier.js';
 import type { NotifyMessage, NotifyService } from '../../src/notify/notify.types.js';
 import { png } from './esign-engine-fixtures.js';
 import {
@@ -495,6 +496,85 @@ describe('completion from the last finish', () => {
     expect([page.typed, page.signaturePng]).toEqual(['Fake Typed', undefined]);
   });
 
+  it('FS-R31: one staff alert when the last signature is in, never again on a retry', async () => {
+    const alerts: NotifyEventInput[] = [];
+    const notifier = {
+      notify: (input: NotifyEventInput): Promise<NotifyResult> => {
+        alerts.push(input);
+        return Promise.resolve({ written: 1 });
+      },
+    };
+    const env = { PORTAL_BASE_URL: `${PORTAL}/` };
+    const withBell = new EsignCompletionService(
+      ...([
+        repo,
+        w.repo,
+        w.directory,
+        pdf,
+        w.store,
+        tokens,
+        notify,
+        w.audit,
+        env,
+        notifier,
+      ] as const),
+    );
+    const id = await allSigned(w.a);
+    expect(await withBell.complete(w.a, id)).toBe('COMPLETED');
+    expect(await withBell.complete(w.a, id)).toBe('ALREADY');
+    expect(alerts).toEqual([
+      {
+        businessId: w.a,
+        event: 'esign.completed',
+        recordId: id,
+        actorUserId: null,
+        eventKey: `esign.completed:${id}`,
+      },
+    ]);
+  });
+
+  it('FS-R31: no alert while a signer is still open; a failed alert never undoes completion', async () => {
+    const alerts: NotifyEventInput[] = [];
+    const notifier = {
+      notify: (input: NotifyEventInput): Promise<NotifyResult> => {
+        alerts.push(input);
+        return Promise.reject(new Error('database down'));
+      },
+    };
+    const env = { PORTAL_BASE_URL: `${PORTAL}/` };
+    const withBell = new EsignCompletionService(
+      ...([
+        repo,
+        w.repo,
+        w.directory,
+        pdf,
+        w.store,
+        tokens,
+        notify,
+        w.audit,
+        env,
+        notifier,
+      ] as const),
+    );
+    const one = person();
+    const two = person();
+    const open = await sent(
+      w.a,
+      [one, two],
+      [field(one.id, 'SIGNATURE'), field(two.id, 'SIGNATURE')],
+    );
+    await sign(w.a, open, one, true);
+    expect(await withBell.complete(w.a, open)).toBe('NOT_DUE');
+    expect(alerts).toEqual([]);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const done = await allSigned(w.a);
+    expect(await withBell.complete(w.a, done)).toBe('COMPLETED');
+    expect(await status(w.a, done)).toBe('COMPLETED');
+    expect(alerts.map((a) => a.recordId)).toEqual([done]);
+    expect(warn.mock.calls.flat().join(' ')).toContain(`esign.completed alert for ${done} failed`);
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('database down');
+  });
+
   it('not due: an open signer, another status, or no such request', async () => {
     const one = person();
     const two = person();
@@ -559,5 +639,62 @@ describe('cross-firm', () => {
     expect(await status(w.a, a)).toBe('PARTIALLY_SIGNED');
     expect(repo.documents.of(w.a).size + repo.documents.of(w.b).size).toBe(0);
     expect(pdf.finalized).toHaveLength(tries);
+  });
+});
+
+describe('resend a signed copy (FS-D04)', () => {
+  const ownerA = () => ({ userId: w.users.ownerA });
+  /** The refusal's status and code, or null when it went through. */
+  const refusal = (work: Promise<unknown>) =>
+    work.then(
+      () => null,
+      (e: { getStatus?: () => number; getResponse?: () => unknown }) => [
+        e.getStatus?.(),
+        (e.getResponse?.() as { code?: string } | undefined)?.code,
+      ],
+    );
+
+  it('writes one COPY_SENT event, a fresh link and one email, in the firm scope', async () => {
+    const me = person();
+    const id = await sent(w.a, [me], [field(me.id, 'SIGNATURE')]);
+    await sign(w.a, id, me);
+    expect(await status(w.a, id)).toBe('COMPLETED');
+    notify.sent.length = 0;
+    const before = (await w.repo.events(w.a, id)).filter((e) => e.type === 'COPY_SENT').length;
+    expect(await completion.resendCopy(w.a, ownerA(), id)).toEqual({ ok: true });
+    const after = (await w.repo.events(w.a, id)).filter((e) => e.type === 'COPY_SENT');
+    expect(after).toHaveLength(before + 1);
+    // The timeline names who sent it.
+    expect(after.at(-1)?.actorName).toBe('owner-a');
+    expect(notify.sent.filter((m) => m.template === 'esign.completed')).toHaveLength(1);
+    expect(repo.copyExpiry.of(w.a).get(me.id)).toBeInstanceOf(Date);
+    expect(await completion.resendCopy(w.a, ownerA(), id, me.id)).toEqual({ ok: true });
+  });
+
+  it('answers 404 for another firm and a recipient not on the request, before the state', async () => {
+    const me = person();
+    const id = await sent(w.a, [me], [field(me.id, 'SIGNATURE')]);
+    // SENT, not COMPLETED: found, so 409; never 409 for another firm's id or a stranger.
+    expect(await refusal(completion.resendCopy(w.a, ownerA(), id, me.id))).toEqual([
+      409,
+      'INVALID_STATE',
+    ]);
+    const ownerB = { userId: w.users.ownerB };
+    expect(await refusal(completion.resendCopy(w.b, ownerB, id))).toEqual([404, 'NOT_FOUND']);
+    expect(await refusal(completion.resendCopy(w.b, ownerB, id, me.id))).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
+    expect(await refusal(completion.resendCopy(w.a, ownerA(), id, randomUUID()))).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
+    await sign(w.a, id, me);
+    expect(await status(w.a, id)).toBe('COMPLETED');
+    expect(await refusal(completion.resendCopy(w.b, ownerB, id))).toEqual([404, 'NOT_FOUND']);
+    expect(await refusal(completion.resendCopy(w.a, ownerA(), id, randomUUID()))).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
   });
 });

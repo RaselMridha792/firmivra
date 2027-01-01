@@ -84,7 +84,8 @@ export async function refusedUpload(
 
 /**
  * The client's bell for a file the firm shared (`document.shared`, to the client's ACTIVE PRIMARY
- * login; no email copy), once the file is CLEAN: at confirm in SCAN_MODE=local, else when its scan
+ * login), with an email copy to that login's own email and no file name or content (Client
+ * Portal Review 3 R08), once the file is CLEAN: at confirm in SCAN_MODE=local, else when its scan
  * result commits (ScanResultsService), so the client is never pointed at a file still being
  * checked. A scan result is set once, so a document is told at most once. Called after the change
  * commits; a failure is logged with the document id and the error's name and never undoes it.
@@ -128,6 +129,15 @@ async function lockUpload(tx: TxClient, key: string): Promise<void> {
  * a transaction that holds a client, service or category.
  * Only ids reach the audit log: never a file name, its content or a storage URL.
  */
+/** Client Portal Review 3 R07: types a browser shows safely in a tab (never HTML or SVG). */
+const VIEWABLE_TYPES: ReadonlySet<string> = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+
 @Injectable()
 export class UploadsService {
   private readonly logger = new Logger(UploadsService.name);
@@ -244,6 +254,8 @@ export class UploadsService {
             taxYear: claim.taxYear,
             intakeId: claim.intakeId ?? null,
             intakeSlot: claim.intakeSlot ?? null,
+            portalTabId: claim.portalTabId ?? null,
+            taxReturnId: claim.taxReturnId ?? null,
             ...(claim.library
               ? {
                   folderId: claim.library.folderId,
@@ -295,11 +307,36 @@ export class UploadsService {
           actorUserId: claim.clientAccountId ? null : claim.userId,
         });
         if (target.request) {
+          const { packetId } = await tx.documentRequest.findFirstOrThrow({
+            where: { businessId, id: target.request.id },
+            select: { packetId: true },
+          });
+          // Serialize the last required uploads in one packet. Without the parent lock, two
+          // transactions can each count the other's request as outstanding and neither records
+          // the packet's transition to complete. The advisory lock works for portal uploads too,
+          // where the client can submit requests but cannot lock the firm's packet row under RLS.
+          if (packetId)
+            await tx.$queryRaw<{ locked: boolean }[]>`
+              SELECT true AS locked
+              FROM (SELECT pg_advisory_xact_lock(hashtextextended(${packetId}, 0::bigint))) AS l
+            `;
           // Answered: the client's own note or the firm's reason no longer applies.
           await tx.documentRequest.update({
             where: { id: target.request.id },
             data: { status: 'SUBMITTED', statusNote: null },
           });
+          // Automations Review 3 R17: the item's request, and whether this file made its last
+          // required item received, so "All requested documents received" runs once for it.
+          const packetReceived =
+            packetId !== null &&
+            (await tx.documentRequest.count({
+              where: {
+                businessId,
+                packetId,
+                required: true,
+                status: { in: ['REQUESTED', 'REJECTED'] },
+              },
+            })) === 0;
           await this.audit.logIn(
             tx,
             'document_request.submitted',
@@ -309,6 +346,7 @@ export class UploadsService {
               documentId: doc.id,
               from: target.request.status,
               clientAccountId: claim.clientAccountId,
+              ...(packetId && { packetId, packetReceived }),
             },
             { businessId },
           );
@@ -369,6 +407,7 @@ export class UploadsService {
   async downloadLink(
     doc: DocumentRow,
     portal?: { blocked: string; clientAccountId: string },
+    options: { view?: boolean } = {},
   ): Promise<DownloadLink> {
     const blocked = () => refusal('FILE_BLOCKED', portal?.blocked);
     if (doc.scanStatus === 'PENDING') throw refusal('SCAN_PENDING');
@@ -387,6 +426,9 @@ export class UploadsService {
         key: doc.s3Key,
         fileName: doc.fileName,
         contentType: doc.contentType,
+        // R07 View: only a PDF or an image opens in the tab; any other type still downloads.
+        ...(options.view &&
+          VIEWABLE_TYPES.has(doc.contentType) && { disposition: 'inline' as const }),
       }),
     );
     const expiresAt = new Date(Date.now() + GET_URL_SECONDS * 1000).toISOString();

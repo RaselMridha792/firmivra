@@ -119,6 +119,8 @@ export class EsignPrepareService {
       fieldCount: fields.length,
       fieldsRemoved: parts.fields.filter((f) => !kept.has(f.id)).length,
     });
+    // FS-002: field layout edits are material draft edits too.
+    await this.requests.recordEdit(businessId, actor, id, ['fields']);
     return this.requests.answer(businessId, saved);
   }
 
@@ -146,8 +148,18 @@ export class EsignPrepareService {
       this.repo.defaults(businessId),
       this.repo.consentPublished(businessId),
     ]);
+    // FS-N07: the geometry the signer will see, after each page's rotation.
+    const pages = parts.pagePlan.map((p) => {
+      const size = parts.documents.find((d) => d.id === p.documentId)?.pageSizes[p.page];
+      const turned = p.rotation % 180 !== 0;
+      return {
+        width: turned ? (size?.height ?? 0) : (size?.width ?? 0),
+        height: turned ? (size?.width ?? 0) : (size?.height ?? 0),
+      };
+    });
     return this.rules.readiness({
       documents: parts.documents,
+      pages,
       clientId: record.clientId,
       engagementId: record.engagementId,
       recipients: parts.recipients.map((r) => ({ ...r, hasAccessCode: r.accessCodeHash !== null })),

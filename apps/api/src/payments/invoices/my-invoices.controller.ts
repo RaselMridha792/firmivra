@@ -2,9 +2,11 @@ import { Controller, Get, Param, Query } from '@nestjs/common';
 import type { z } from 'zod';
 import {
   InvoiceId,
+  type InvoicePdfLink,
   ListMyInvoicesQuery,
   type MyInvoiceDetail,
   type MyInvoiceList,
+  PaymentId,
 } from '@firmivra/types';
 import { CurrentTenant, Roles } from '../../auth/decorators.js';
 import type { TenantContext } from '../../common/request-context.js';
@@ -43,5 +45,29 @@ export class MyInvoicesController {
   ): Promise<MyInvoiceDetail> {
     const me = portalLogin(tenant);
     return this.mine.get(me.businessId, me.clientAccountId, id);
+  }
+
+  /** Client Portal Review 3 R10: Download PDF, behind a 5-minute link (the firm's IP-F09 PDF). */
+  @Get(':id/pdf')
+  pdf(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(InvoiceId)) id: string,
+  ): Promise<InvoicePdfLink> {
+    const me = portalLogin(tenant);
+    return this.mine.pdf(me.businessId, me.clientAccountId, id);
+  }
+
+  /**
+   * Invoices Review 3 R09: Download Receipt for one payment (a card payment that went through or
+   * one the firm recorded), behind a 5-minute link, apart from the invoice's PDF.
+   */
+  @Get(':id/receipts/:paymentId/pdf')
+  receiptPdf(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(InvoiceId)) id: string,
+    @Param('paymentId', new ZodValidationPipe(PaymentId)) paymentId: string,
+  ): Promise<InvoicePdfLink> {
+    const me = portalLogin(tenant);
+    return this.mine.receiptPdf(me.businessId, me.clientAccountId, id, paymentId);
   }
 }

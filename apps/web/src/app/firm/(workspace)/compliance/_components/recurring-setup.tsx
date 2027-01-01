@@ -39,6 +39,8 @@ import {
   subtle,
   today,
 } from './compliance-shared';
+import { focusFirstError } from './focus-first-error';
+import { RecurrenceChangePreviewDialog, type SettingChange } from './change-preview';
 import {
   type ReminderDraft,
   RemindersEditor,
@@ -298,8 +300,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
   const { members } = useMembers();
   const set = (change: Partial<Setup>) => setS((cur) => ({ ...cur, ...change }));
 
+  // P15: only active templates can be picked; an archived one comes back once it is restored.
   const templates = useApiQuery([...COMPLIANCE_KEY, 'recurrences', true, 'setup'], () =>
-    api.compliance.recurrences({ templates: true, pageSize: 50 }),
+    api.compliance.recurrences({ templates: true, status: 'ACTIVE', pageSize: 50 }),
   );
   const calendars = useApiQuery([...COMPLIANCE_KEY, 'calendars', 'published', 'setup'], () =>
     api.compliance.calendars({ status: 'PUBLISHED', pageSize: 50 }),
@@ -315,17 +318,77 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
   const endOk =
     (s.endMode !== 'AFTER_COUNT' || Number(s.endAfterCount) >= 1) &&
     (s.endMode !== 'ON_DATE' || (s.endOn !== '' && s.endOn >= s.startOn));
-  const previewBody = {
-    frequency: s.frequency,
-    ...(s.frequency === 'CUSTOM' ? { interval: Number(s.interval) } : {}),
-    repeatRule: repeatRuleOf(s),
-    startOn: s.startOn || today(),
-    endMode: s.endMode,
-    ...(s.endMode === 'AFTER_COUNT' ? { endAfterCount: Number(s.endAfterCount) } : {}),
-    ...(s.endMode === 'ON_DATE' ? { endOn: s.endOn } : {}),
-    holidayRule: holidayOf(s),
-    count: more ? 12 : 5,
+  const scheduleOf = (x: Setup) => ({
+    frequency: x.frequency,
+    ...(x.frequency === 'CUSTOM' ? { interval: Number(x.interval) } : {}),
+    repeatRule: repeatRuleOf(x),
+    startOn: x.startOn || today(),
+    endMode: x.endMode,
+    ...(x.endMode === 'AFTER_COUNT' ? { endAfterCount: Number(x.endAfterCount) } : {}),
+    ...(x.endMode === 'ON_DATE' ? { endOn: x.endOn } : {}),
+    holidayRule: holidayOf(x),
+  });
+  const previewBody = { ...scheduleOf(s), count: more ? 12 : 5 };
+  // Compliance Review 3, Red-N4: an edit that changes the schedule, the reminders or the task
+  // settings shows the next dates and those settings now and after, before it is saved.
+  const scheduleChanged =
+    Boolean(editId) && JSON.stringify(scheduleOf(initial)) !== JSON.stringify(scheduleOf(s));
+  const templateName = (id: string) =>
+    (taskTemplates.data ?? []).find((t) => t.id === id)?.name ?? 'Task template';
+  const settingsOf = (x: Setup): [string, string][] => {
+    const reminders = x.remindersOn ? draftsToReminders(x.reminders) : [];
+    return [
+      [
+        'Reminders',
+        reminders.length
+          ? reminders
+              .map((r) => {
+                const by = [
+                  ...(r.inApp ? ['In-App'] : []),
+                  ...(r.channels.includes('EMAIL') ? ['Email'] : []),
+                  ...(r.channels.includes('SMS') ? ['SMS'] : []),
+                ];
+                return `${r.daysBefore} ${r.daysBefore === 1 ? 'day' : 'days'} before (${by.join(' + ')})`;
+              })
+              .join(', ')
+          : 'None',
+      ],
+      ['Client reminders', x.remindClient ? 'On' : 'Off'],
+      ['Past due notice', x.sendPastDueNotice ? 'On' : 'Off'],
+      ['Escalate if past due', x.escalateToManager ? 'On' : 'Off'],
+      [
+        'Create task',
+        !x.createTask
+          ? 'No'
+          : x.taskTemplateId
+            ? `Yes, from ${templateName(x.taskTemplateId)}`
+            : 'Yes',
+      ],
+      [
+        'Assign to',
+        x.assignOn && x.assignedUserId
+          ? (members.find((m) => m.userId === x.assignedUserId)?.name ?? 'Team member')
+          : 'No one',
+      ],
+    ];
   };
+  const settingChanges: SettingChange[] = editId
+    ? settingsOf(initial).flatMap(([label, was], i) => {
+        const now = settingsOf(s)[i]?.[1] ?? was;
+        return was === now ? [] : [{ label, before: was, after: now }];
+      })
+    : [];
+  const [reviewing, setReviewing] = useState(false);
+  const before = useApiQuery(
+    [...COMPLIANCE_KEY, 'preview', 'saved', editId ?? 'new', scheduleOf(initial)],
+    async () =>
+      editId
+        ? api.compliance.previewRecurrence({
+            ...scheduleOf(initial),
+            count: 5,
+          } as Parameters<typeof api.compliance.previewRecurrence>[0])
+        : { dates: [], message: null },
+  );
   const preview = useApiQuery([...COMPLIANCE_KEY, 'preview', previewBody], async () =>
     intervalOk && endOk
       ? api.compliance.previewRecurrence(
@@ -337,7 +400,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
   const body = (asTemplate: boolean) => ({
     name: s.name.trim(),
     type: s.type,
-    ...(s.description.trim() ? { description: s.description.trim() } : {}),
+    description: s.description.trim() === '' ? null : s.description.trim(),
     ...(s.agency.trim() ? { agency: s.agency.trim() } : {}),
     ...(s.relatedForm.trim() ? { relatedForm: s.relatedForm.trim() } : {}),
     ...(s.jurisdiction ? { jurisdiction: s.jurisdiction as JurisdictionLevel } : {}),
@@ -382,7 +445,12 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
     const { isTemplate: _kind, ...changes } = input;
     void _kind;
     const r = editId
-      ? await api.compliance.updateRecurrence(editId, changes)
+      ? await api.compliance.updateRecurrence(editId, {
+          ...changes,
+          // Turned off, a saved template or person is taken away, not left as it was.
+          taskTemplateId: input.taskTemplateId ?? null,
+          assignedUserId: input.assignedUserId ?? null,
+        })
       : await api.compliance.createRecurrence(input);
     if (hasRule && !editId && !asTemplate) {
       await api.compliance.createRule({
@@ -424,8 +492,15 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
     setErrors(e);
     return Object.keys(e).length === 0;
   };
-  const submit = (asTemplate: boolean) => {
-    if (!check(asTemplate)) return;
+  const submit = (asTemplate: boolean, reviewed = false) => {
+    if (!check(asTemplate)) {
+      focusFirstError();
+      return;
+    }
+    if ((scheduleChanged || settingChanges.length > 0) && !asTemplate && !reviewed) {
+      setReviewing(true);
+      return;
+    }
     save.mutate(asTemplate, {
       onSuccess: (r) => {
         setTemplateAsk(false);
@@ -442,9 +517,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
         }
         if (Object.keys(shown).length) {
           setErrors(shown);
-          requestAnimationFrame(() =>
-            document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(),
-          );
+          focusFirstError();
           return;
         }
         const detail =
@@ -595,7 +668,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     ]}
                   />
                   <Selectbox
+                    id="rs-entry"
                     label="Deadline"
+                    invalid={Boolean(errors.entryId)}
                     value={s.entryId}
                     disabled={s.origin !== 'import' || !s.calendarId}
                     onChange={(v) => applyEntry(s.calendarId, v)}
@@ -608,7 +683,11 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     ]}
                   />
                 </div>
-                {errors.entryId ? <p className="text-xs text-danger">{errors.entryId}</p> : null}
+                {errors.entryId ? (
+                  <p id="rs-entry-error" className="text-xs text-danger">
+                    {errors.entryId}
+                  </p>
+                ) : null}
               </fieldset>
               <div
                 className="rounded-lg border border-divider bg-canvas p-3"
@@ -886,6 +965,8 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                       type="number"
                       min={1}
                       aria-label="Occurrences"
+                      aria-invalid={errors.endAfterCount ? true : undefined}
+                      aria-describedby={errors.endAfterCount ? 'rs-count-error' : undefined}
                       disabled={s.endMode !== 'AFTER_COUNT'}
                       value={s.endAfterCount}
                       onChange={(e) => set({ endAfterCount: e.target.value })}
@@ -893,7 +974,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     />
                     <span className="text-sm text-text">occurrences</span>
                     {errors.endAfterCount ? (
-                      <span className="text-xs text-danger">{errors.endAfterCount}</span>
+                      <span id="rs-count-error" className="text-xs text-danger">
+                        {errors.endAfterCount}
+                      </span>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
@@ -906,13 +989,17 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     <input
                       type="date"
                       aria-label="End date"
+                      aria-invalid={errors.endOn ? true : undefined}
+                      aria-describedby={errors.endOn ? 'rs-end-error' : undefined}
                       disabled={s.endMode !== 'ON_DATE'}
                       value={s.endOn}
                       onChange={(e) => set({ endOn: e.target.value })}
                       className="min-h-10 rounded-control border border-border bg-surface px-3 text-sm disabled:bg-canvas"
                     />
                     {errors.endOn ? (
-                      <span className="text-xs text-danger">{errors.endOn}</span>
+                      <span id="rs-end-error" className="text-xs text-danger">
+                        {errors.endOn}
+                      </span>
                     ) : null}
                   </div>
                 </fieldset>
@@ -1103,7 +1190,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                 <RemindersEditor value={s.reminders} onChange={(reminders) => set({ reminders })} />
               ) : null}
               {check1('Send past due notification if not marked complete', 'sendPastDueNotice')}
-              {check1('Escalate to manager if overdue', 'escalateToManager')}
+              {check1('Escalate to manager if past due', 'escalateToManager')}
             </div>
           </section>
 
@@ -1153,6 +1240,27 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
           </Button>
         </div>
       </footer>
+      {reviewing ? (
+        <RecurrenceChangePreviewDialog
+          before={before.data?.dates.map((d) => d.dueOn)}
+          after={preview.data?.dates.slice(0, 5).map((d) => d.dueOn)}
+          settings={settingChanges}
+          failure={
+            before.isError || preview.isError
+              ? errorMessage(before.error ?? preview.error, COMPLIANCE_ERRORS)
+              : undefined
+          }
+          onRetry={() => {
+            if (before.isError) void before.refetch();
+            if (preview.isError) void preview.refetch();
+          }}
+          onBack={() => setReviewing(false)}
+          onContinue={() => {
+            setReviewing(false);
+            submit(false, true);
+          }}
+        />
+      ) : null}
       {templateAsk ? (
         <Modal
           open

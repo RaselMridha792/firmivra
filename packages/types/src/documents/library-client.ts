@@ -24,6 +24,7 @@ import {
   DocumentRequestTemplateId,
   DocumentSettings,
   DocumentShare,
+  ShareEmailResult,
   DocumentShareId,
   DocumentVersionList,
   LibraryDocument,
@@ -147,6 +148,9 @@ export function createDocumentLibraryClient(request: ApiRequest) {
       ),
     revokeShare: async (id: string, shareId: string): Promise<OkResponse> =>
       request(OkResponse, `${share(id, shareId)}/revoke`, post()),
+    /** Clients Review 3 R13: the share email again, the grant untouched. */
+    resendShare: async (id: string, shareId: string): Promise<ShareEmailResult> =>
+      request(ShareEmailResult, `${share(id, shareId)}/resend`, post()),
     accessHistory: async (id: string): Promise<DocumentActivityList['items']> =>
       (await request(DocumentActivityList, `${doc(id)}/access-history`)).items,
 

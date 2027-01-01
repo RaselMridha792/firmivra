@@ -6,6 +6,7 @@ import {
   CreditCard,
   FileChartColumn,
   FileText,
+  Globe,
   Headset,
   House,
   MessageCircleMore,
@@ -22,6 +23,8 @@ import { AppShell } from '../../../../components/app-shell/app-shell';
 import type { NavSections } from '../../../../components/app-shell/types';
 import { api } from '../../../../lib/api';
 import { useApiQuery } from '../../../../lib/query';
+import { ADMIN_SEARCH_LABEL, AdminSearch } from './admin-search';
+import { AdminNotificationBell } from '../notifications/_components/notification-bell';
 
 /** The count query runs inside SignedIn, so the sidebar never guesses a pending total. */
 export function ConsoleShell({ children }: { children: ReactNode }) {
@@ -45,8 +48,9 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     // of its own yet (the pipeline holds the leads), so it stays a "Soon" item.
     [
       { label: 'Sales Center', icon: TrendingUp, href: '/sales' },
-      { label: 'Leads / CRM', icon: SquareUser, soon: true },
+      { label: 'Leads / CRM', icon: SquareUser, href: '/crm' },
       { label: 'Pipeline', icon: TrendingUp, href: '/sales/pipeline' },
+      { label: 'Website Management', icon: Globe, href: '/website' },
       { label: 'Team', icon: Users, href: '/team' },
       { label: 'Communications', icon: MessageCircleMore, href: '/communications' },
       { label: 'Subscriptions', icon: CreditCard, href: '/subscriptions' },
@@ -65,7 +69,11 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       subtitle="Super Admin Portal"
       sections={sections}
       roleLabel="Super Admin"
-      search="Search firms, applications, users..."
+      collapsibleSidebar
+      bell={<AdminNotificationBell />}
+      // SA-DSH-F01: firms and applications, never people.
+      search={`${ADMIN_SEARCH_LABEL}...`}
+      headerStart={<AdminSearch />}
     >
       {children}
     </AppShell>

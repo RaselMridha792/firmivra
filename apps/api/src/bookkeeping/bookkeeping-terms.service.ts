@@ -4,12 +4,14 @@ import {
   HttpException,
   Inject,
   Injectable,
+  Logger,
 } from '@nestjs/common';
 import { databaseErrorCode, type Database, Prisma, type TxClient } from '@firmivra/db';
 import type {
   ActivateBookkeepingTermsRequest,
   BookkeepingPaymentSchedule,
   BookkeepingPaymentScheduleQuery,
+  BookkeepingServiceAgreements,
   BookkeepingTerms,
   BookkeepingTermsEvent,
   BookkeepingTermsEventKind,
@@ -25,6 +27,7 @@ import type {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { errorName, Notifier } from '../notifications/notifier.js';
 import {
   addActivity,
   type BookkeepingActor,
@@ -155,11 +158,66 @@ const TERMS_EVENT_TEXT: Record<BookkeepingTermsEventKind, string> = {
   NOTE: 'note added',
 };
 
+/** What a History event records besides its kind. */
+export interface TermsEventExtra {
+  effectiveDate?: string | null;
+  noticeSentAt?: string | null;
+  reason?: string | null;
+  details?: Record<string, unknown>;
+}
+
+/**
+ * A History event of one version, and its line in the client's bookkeeping Activity (Review 2,
+ * E01a, A01). `actorUserId` is the member who acted; null for the client's own answer in the
+ * portal (BK-CP3), whose Activity line then says so (`summary`).
+ */
+export async function addTermsEvent(
+  tx: TxClient,
+  businessId: string,
+  actorUserId: string | null,
+  termsId: string,
+  kind: BookkeepingTermsEventKind,
+  extra: TermsEventExtra = {},
+  summary: string = TERMS_EVENT_TEXT[kind],
+) {
+  const terms = await tx.bookkeepingTerms.findFirst({
+    where: { businessId, id: termsId },
+    select: { engagementId: true, version: true },
+  });
+  if (terms) {
+    await addActivity(
+      tx,
+      businessId,
+      terms.engagementId,
+      actorUserId,
+      'OTHER',
+      `Terms version ${terms.version}: ${summary}`,
+      { termsId },
+    );
+  }
+  return tx.bookkeepingTermsEvent.create({
+    data: {
+      businessId,
+      termsId,
+      kind,
+      effectiveDate: extra.effectiveDate ? toDay(extra.effectiveDate) : null,
+      noticeSentAt: extra.noticeSentAt ? new Date(extra.noticeSentAt) : null,
+      reason: extra.reason ?? null,
+      details: (extra.details ?? {}) as Prisma.InputJsonValue,
+      actorUserId,
+    },
+    select: { id: true },
+  });
+}
+
 @Injectable()
 export class BookkeepingTermsService {
+  private readonly logger = new Logger(BookkeepingTermsService.name);
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    private readonly notifier: Notifier,
   ) {}
 
   private assertManager(actor: BookkeepingActor) {
@@ -300,48 +358,16 @@ export class BookkeepingTermsService {
     );
   }
 
-  private async event(
+  private event(
     tx: TxClient,
     businessId: string,
     actor: BookkeepingActor,
     termsId: string,
     kind: BookkeepingTermsEventKind,
-    extra: {
-      effectiveDate?: string | null;
-      noticeSentAt?: string | null;
-      reason?: string | null;
-      details?: Record<string, unknown>;
-    } = {},
+    extra: TermsEventExtra = {},
   ) {
     // Review 2 (E01a, A01): a Terms change shows in the client's bookkeeping Activity too.
-    const terms = await tx.bookkeepingTerms.findFirst({
-      where: { businessId, id: termsId },
-      select: { engagementId: true, version: true },
-    });
-    if (terms) {
-      await addActivity(
-        tx,
-        businessId,
-        terms.engagementId,
-        actor.userId,
-        'OTHER',
-        `Terms version ${terms.version}: ${TERMS_EVENT_TEXT[kind]}`,
-        { termsId },
-      );
-    }
-    return tx.bookkeepingTermsEvent.create({
-      data: {
-        businessId,
-        termsId,
-        kind,
-        effectiveDate: extra.effectiveDate ? toDay(extra.effectiveDate) : null,
-        noticeSentAt: extra.noticeSentAt ? new Date(extra.noticeSentAt) : null,
-        reason: extra.reason ?? null,
-        details: (extra.details ?? {}) as Prisma.InputJsonValue,
-        actorUserId: actor.userId,
-      },
-      select: { id: true },
-    });
+    return addTermsEvent(tx, businessId, actor.userId, termsId, kind, extra);
   }
 
   /** The columns a request sets (undefined: unchanged; null: cleared). */
@@ -395,6 +421,129 @@ export class BookkeepingTermsService {
           supersededAt: iso(r.supersededAt),
           terminatedAt: iso(r.terminatedAt),
         })),
+      };
+    });
+  }
+
+  /**
+   * Review 3 (Flow-N5/N6): the client's service agreement, read from Services & Pricing. The
+   * firm-wide agreement and this service's (the engagement's service, its plan and the Terms'
+   * package), each with the client's newest signature at intake, as a lead in Begin Online or as
+   * the client in the portal. Archived agreements only when the client signed them. Then how the
+   * Terms' agreement went out. Nothing here is written.
+   */
+  agreement(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingServiceAgreements> {
+    return this.run(businessId, async (tx) => {
+      const p = await findProfile(tx, businessId, actor, id);
+      const clientId = p.engagement.clientId;
+      const engagement = await tx.engagement.findFirstOrThrow({
+        where: { businessId, id: p.engagementId },
+        select: { serviceId: true },
+      });
+      const terms = await tx.bookkeepingTerms.findMany({
+        where: { businessId, engagementId: p.engagementId },
+        include: termsInclude,
+        orderBy: { version: 'desc' },
+      });
+      const serviceIds = [
+        ...new Set(
+          [
+            engagement.serviceId,
+            p.engagement.catalogServiceId,
+            ...terms.map((t) => t.catalogServiceId),
+          ].filter((x): x is string => !!x),
+        ),
+      ];
+      const signatures = await tx.intakeSignatureAgreement.findMany({
+        where: {
+          businessId,
+          signature: { OR: [{ clientAccount: { clientId } }, { lead: { clientId } }] },
+        },
+        select: {
+          agreementVersion: { select: { agreementId: true, version: true } },
+          signature: { select: { signedAt: true, printedName: true, leadId: true } },
+        },
+      });
+      const newest = new Map<string, (typeof signatures)[number]>();
+      for (const s of signatures) {
+        const key = s.agreementVersion.agreementId;
+        const had = newest.get(key);
+        if (!had || had.signature.signedAt < s.signature.signedAt) newest.set(key, s);
+      }
+      const rows = await tx.firmAgreement.findMany({
+        where: {
+          businessId,
+          OR: [{ scope: 'ALL_INTAKES' }, { scope: 'SERVICE', serviceId: { in: serviceIds } }],
+          AND: [{ OR: [{ archivedAt: null }, { id: { in: [...newest.keys()] } }] }],
+        },
+        select: {
+          id: true,
+          scope: true,
+          sortOrder: true,
+          archivedAt: true,
+          versions: {
+            orderBy: { version: 'desc' },
+            take: 1,
+            select: { version: true, title: true, effectiveDate: true },
+          },
+        },
+      });
+      const agreements = rows
+        .filter((a) => a.versions.length > 0)
+        .sort(
+          (a, b) =>
+            Number(a.scope === 'ALL_INTAKES') - Number(b.scope === 'ALL_INTAKES') ||
+            a.sortOrder - b.sortOrder,
+        )
+        .map((a) => {
+          const v = a.versions[0]!;
+          const s = newest.get(a.id);
+          return {
+            agreementId: a.id,
+            scope: a.scope,
+            title: v.title,
+            currentVersion: v.version,
+            effectiveDate: day(v.effectiveDate),
+            archived: a.archivedAt !== null,
+            signed: s
+              ? {
+                  version: s.agreementVersion.version,
+                  signedAt: s.signature.signedAt.toISOString(),
+                  signerName: s.signature.printedName,
+                  via: s.signature.leadId ? ('BEGIN_ONLINE' as const) : ('PORTAL' as const),
+                }
+              : null,
+          };
+        });
+      const out =
+        terms.find((t) => t.status === 'SENT') ??
+        terms.find((t) => t.status === 'ACTIVE') ??
+        terms.find((t) => t.status === 'DRAFT');
+      return {
+        bookkeepingClientId: p.id,
+        agreements,
+        delivery: out
+          ? {
+              termsId: out.id,
+              termsVersion: out.version,
+              termsStatus: out.status,
+              sentAt: iso(out.sentAt),
+              documents: {
+                agreement: out.agreement
+                  ? { id: out.agreement.id, name: out.agreement.fileName }
+                  : null,
+                signedAgreement: out.signedAgreement
+                  ? { id: out.signedAgreement.id, name: out.signedAgreement.fileName }
+                  : null,
+                esignRequest: out.esignRequest,
+                signedAt: iso(out.signedAt),
+              },
+            }
+          : null,
       };
     });
   }
@@ -629,16 +778,42 @@ export class BookkeepingTermsService {
     });
   }
 
-  send(
+  async send(
     businessId: string,
     actor: BookkeepingActor,
     termsId: string,
     body: Out<typeof SendBookkeepingTermsRequest>,
   ) {
-    return this.move(businessId, actor, termsId, ['DRAFT'], 'SENT', async () => ({
+    const sent = await this.move(businessId, actor, termsId, ['DRAFT'], 'SENT', async () => ({
       kind: 'SENT',
       event: { reason: body.note ?? null },
     }));
+    await this.tellClient(businessId, sent);
+    return sent;
+  }
+
+  /**
+   * BK-CP3 (Client Portal Review One): sent terms reach the client's portal (My Services); the
+   * client's primary login gets a bell item naming the service, once per sending. A failure is
+   * logged with ids only and never undoes the send.
+   */
+  private async tellClient(businessId: string, sent: BookkeepingTerms): Promise<void> {
+    try {
+      const row = await this.run(businessId, (tx) =>
+        tx.bookkeepingTerms.findFirstOrThrow({
+          where: { businessId, id: sent.id },
+          select: { engagementId: true },
+        }),
+      );
+      await this.notifier.notify({
+        businessId,
+        event: 'bookkeeping-terms.sent',
+        recordId: row.engagementId,
+        eventKey: `bookkeeping-terms.sent:${sent.id}:${sent.sentAt}`,
+      });
+    } catch (error) {
+      this.logger.warn(`bookkeeping-terms.sent for ${sent.id} not sent (${errorName(error)})`);
+    }
   }
 
   backToDraft(businessId: string, actor: BookkeepingActor, termsId: string) {

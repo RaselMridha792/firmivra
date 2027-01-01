@@ -19,6 +19,7 @@ import { EsignCompletionJob } from './completion/completion.job.js';
 import { EsignCompletionService } from './completion/completion.service.js';
 import { EsignEngineModule } from './engine/engine.module.js';
 import { EsignScanHandler } from './esign-scan-handler.js';
+import { EsignStaffUpdateService } from './staff-update.service.js';
 import { EsignApprovalsService } from './extras/approvals.service.js';
 import { EsignExtrasController } from './extras/extras.controller.js';
 import { EXTRAS_REPOSITORY } from './extras/extras.repository.js';
@@ -117,6 +118,7 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignBulkJob,
     EsignSignerService,
     EsignSignerFilesService,
+    EsignStaffUpdateService,
     EsignCompletionService,
     EsignCompletionJob,
     EsignSettingsService,

@@ -28,7 +28,7 @@ test('Submit waits for the consent box, then shows the firm’s thank-you messag
   );
 
   // The agreement: its required boxes and the typed name.
-  const agreement = page.getByRole('region', { name: /agreement/i }).first();
+  const agreement = page.getByTestId('confirm-sign');
   for (const box of await agreement.locator('input[type=checkbox]').all()) await box.check();
   await page.getByLabel('Full Name *').fill('Jamie Sample');
   await page.getByLabel('Signature (type your full name) *').fill('Jamie Sample');
@@ -43,4 +43,6 @@ test('Submit waits for the consent box, then shows the firm’s thank-you messag
     'Thank you! We have your form and will be in touch within two business days.',
     { timeout: 60_000 },
   );
+  // Intake Review 2 23-g: the firm numbers its forms, so the done screen gives the Submission ID.
+  await expect(page.getByTestId('submission-id')).toHaveText('Submission ID SUB-00004');
 });

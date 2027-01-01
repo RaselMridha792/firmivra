@@ -39,6 +39,7 @@ export function Sidebar({
   brand,
   onNavigate,
   collapsed = false,
+  collapsible = false,
   onToggle,
 }: {
   /** The firm workspace: firm logo and motto, the blue pill for the open page, no user block. */
@@ -50,10 +51,12 @@ export function Sidebar({
   onNavigate?: () => void;
   /** The firm menu as icons alone, each named on hover and focus (Overview guide 18). */
   collapsed?: boolean;
+  /** Whether this sidebar can collapse without a firm brand. */
+  collapsible?: boolean;
   /** Shows the collapse button on the sidebar's edge. */
   onToggle?: () => void;
 }) {
-  const slim = Boolean(brand && collapsed);
+  const slim = Boolean((brand || collapsible) && collapsed);
   // The name of the icon under the pointer or focus, beside the slim menu (outside its scroller).
   const [tip, setTip] = useState<{ label: string; top: number } | null>(null);
   const showTip = (label: string, el: HTMLElement) => {
@@ -136,9 +139,9 @@ export function Sidebar({
     <nav
       aria-label="Main"
       data-collapsed={slim ? 'true' : undefined}
-      className={`relative flex h-full flex-col bg-navigation text-on-navigation transition-[width] ${brand ? (slim ? 'w-18' : 'w-61.5') : 'w-72'}`}
+      className={`relative flex h-full flex-col bg-navigation text-on-navigation transition-[width] ${brand ? (slim ? 'w-18' : 'w-61.5') : slim ? 'w-18' : 'w-72'}`}
     >
-      {onToggle && brand ? (
+      {onToggle && (brand || collapsible) ? (
         <button
           type="button"
           onClick={() => {
@@ -149,12 +152,15 @@ export function Sidebar({
           aria-expanded={!slim}
           aria-controls="main-menu"
           data-testid="sidebar-toggle"
-          className="absolute -right-3 top-24 z-10 flex size-6 items-center justify-center rounded-full border border-divider bg-surface text-heading shadow-sm hover:bg-canvas"
+          // Clients Review 3 R25: higher up, beside the logo; larger and in the action colour so
+          // it stands out on the menu and the page alike; a clear focus ring. The submenu
+          // chevrons are unchanged.
+          className="absolute -right-4 top-16 z-10 flex size-8 items-center justify-center rounded-full border-2 border-surface bg-action text-on-action shadow-md hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         >
           {slim ? (
-            <ChevronsRight aria-hidden className="size-4" />
+            <ChevronsRight aria-hidden className="size-5" />
           ) : (
-            <ChevronsLeft aria-hidden className="size-4" />
+            <ChevronsLeft aria-hidden className="size-5" />
           )}
         </button>
       ) : null}
@@ -183,6 +189,12 @@ export function Sidebar({
               className={`block h-auto w-full object-contain ${slim ? 'max-h-12 object-center' : 'max-h-[100px] object-left'}`}
             />
           ) : null}
+        </div>
+      ) : slim ? (
+        <div className="flex shrink-0 justify-center px-2 pb-4 pt-4" aria-label="Firmivra">
+          <span className="flex size-10 items-center justify-center rounded-lg bg-brand-500 text-xl font-bold text-white">
+            F
+          </span>
         </div>
       ) : (
         <div className="px-6 pb-4 pt-3">
@@ -302,7 +314,9 @@ export function Sidebar({
                   ) : null;
                 // The firm menu as the firm-workspace designs draw it (dashboard, Integrations):
                 // 34 px rows of 14 px regular text, the open page semibold (R1, Oct 20).
-                const row = `flex items-start ${brand ? 'gap-3 px-3.5 py-1.5 text-sm leading-5 font-normal' : 'gap-2.5 px-6 py-2 text-base'}`;
+                // Firmivra's own menu (Super Admin, 18 items) tightens its 40 px rows to 36 px in a
+                // window under 1000 px tall, so a 1920 × 1080 screen's browser shows it whole.
+                const row = `flex items-start ${brand ? 'gap-3 px-3.5 py-1.5 text-sm leading-5 font-normal' : 'gap-2.5 px-6 py-2 text-base [@media(max-height:1000px)]:py-1.5'}`;
                 if (item.children) {
                   const open = !closed.includes(item.label);
                   const id = `nav-group-${item.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
@@ -441,6 +455,29 @@ export function Sidebar({
             ) : null}
           </div>
         ) : null
+      ) : slim ? (
+        // Collapsed: the initials and the Logout icon alone; their names show beside them.
+        <div className="mx-2 flex shrink-0 flex-col items-center gap-2 border-t border-platform-navy-raised pb-6 pt-4">
+          <span
+            tabIndex={0}
+            {...tipOn(`${me.user.name}, ${roleLabel}`)}
+            className="flex size-10 items-center justify-center rounded-full bg-disabled text-sm font-semibold text-brand-900"
+          >
+            <span aria-hidden>{initials(me.user.name)}</span>
+            <span className="sr-only">
+              {me.user.name}, {roleLabel}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            {...tipOn('Logout')}
+            className="flex size-10 items-center justify-center rounded-control hover:bg-navigation-hover"
+          >
+            <LogOut aria-hidden className="size-[20px]" />
+            <span className="sr-only">Logout</span>
+          </button>
+        </div>
       ) : (
         <div className="mx-6 flex flex-col gap-4 border-t border-platform-navy-raised pb-10 pt-5">
           <div className="flex items-center gap-3">

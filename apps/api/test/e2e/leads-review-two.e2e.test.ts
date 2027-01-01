@@ -183,7 +183,10 @@ describe('Leads Review Two, L1', () => {
     const audit = await asOwnerA((tx) =>
       tx.auditLog.findMany({ where: { action: 'lead.updated', entityId: lead.id } }),
     );
-    expect(audit.map((a) => a.metadata)).toEqual([{ fields: ['stage'] }]);
+    // Audit Log Review 2, R03: the stored field's old and new value.
+    expect(audit.map((a) => a.metadata)).toEqual([
+      { fields: ['status'], changes: { status: { from: 'IN_REVIEW', to: 'IN_FOLLOW_UP' } } },
+    ]);
     // The bulk bar's change too: its audit rows commit with it.
     const res = await call('post', '/bulk', people.ownerA, {
       action: 'STAGE',
@@ -326,12 +329,60 @@ describe('Leads Review Two, L1', () => {
     const audit = await asOwnerA((tx) =>
       tx.auditLog.findMany({ where: { action: 'lead.updated', entityId: lead.id } }),
     );
-    expect(audit.map((a) => a.metadata)).toEqual([{ fields: ['otherContacts'] }]);
+    // Audit Log Review 2, R03: a list changes by name (its own rows hold the items).
+    expect(audit.map((a) => a.metadata)).toEqual([
+      { fields: [], changes: {}, listsChanged: ['otherContacts'] },
+    ]);
     // Emptied.
     expect(
       profile(await call('patch', `/${lead.id}`, people.ownerA, { otherContacts: [] }))
         .otherContacts,
     ).toEqual([]);
+  });
+
+  it('R2 9: an address, a website and another detail are kept beside the phones and emails', async () => {
+    const lead = await newLead({
+      otherContacts: [
+        { kind: 'ADDRESS', value: ' 12 Mock Lane, Springfield ', label: 'Office' },
+        { kind: 'WEBSITE', value: 'https://example.test/about', label: null },
+        { kind: 'OTHER', value: '@pat.sample', label: 'Messaging' },
+        { kind: 'PHONE', value: '(404) 555-0104', label: null },
+      ],
+    });
+    expect(lead.otherContacts).toEqual([
+      { kind: 'ADDRESS', value: '12 Mock Lane, Springfield', label: 'Office' },
+      { kind: 'WEBSITE', value: 'https://example.test/about', label: null },
+      { kind: 'OTHER', value: '@pat.sample', label: 'Messaging' },
+      { kind: 'PHONE', value: '(404) 555-0104', label: null },
+    ]);
+    // A website that is not one, a detail over 300 characters, and the same address twice in
+    // another letter case: each refused, nothing changes.
+    for (const otherContacts of [
+      [{ kind: 'WEBSITE', value: 'javascript:alert(1)', label: null }],
+      [{ kind: 'WEBSITE', value: 'not a website', label: null }],
+      [{ kind: 'OTHER', value: 'x'.repeat(301), label: null }],
+      [
+        { kind: 'ADDRESS', value: '1 Same Street', label: null },
+        { kind: 'ADDRESS', value: '1 SAME STREET', label: null },
+      ],
+    ]) {
+      expectError(
+        await call('patch', `/${lead.id}`, people.ownerA, { otherContacts }),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    expect(profile(await call('get', `/${lead.id}/profile`, people.ownerA)).otherContacts).toEqual(
+      lead.otherContacts,
+    );
+    // A website without https:// is kept as typed.
+    expect(
+      profile(
+        await call('patch', `/${lead.id}`, people.ownerA, {
+          otherContacts: [{ kind: 'WEBSITE', value: 'example.test', label: 'Site' }],
+        }),
+      ).otherContacts,
+    ).toEqual([{ kind: 'WEBSITE', value: 'example.test', label: 'Site' }]);
   });
 
   it("firm B never reaches firm A's lead", async () => {
@@ -613,13 +664,33 @@ describe('Leads Review Two, R2 15', () => {
       phone: '(404) 555-0182',
       otherContacts: [{ kind: 'EMAIL', value: `work-${run}@example.test`, label: 'Work' }],
     });
+    await asOwnerA((tx) =>
+      tx.communicationConsent.createMany({
+        data: [
+          {
+            businessId: ids.firmA,
+            leadId: kept.id,
+            channel: 'EMAIL',
+            status: 'BOUNCED',
+            source: 'provider',
+          },
+          {
+            businessId: ids.firmA,
+            leadId: kept.id,
+            channel: 'SMS',
+            status: 'INVALID',
+            source: 'provider',
+          },
+        ],
+      }),
+    );
     profile(await call('patch', `/${kept.id}`, people.ownerA, { tags: [`Keep ${run}`] }));
     const tagged = profile(
       await call('patch', `/${merged.id}`, people.ownerA, { tags: [`Merge ${run}`] }),
     );
     const body = (extra: object = {}) => ({
       mergeLeadId: merged.id,
-      take: { name: 'MERGED', email: 'MERGED' },
+      take: { name: 'MERGED', email: 'MERGED', phone: 'MERGED' },
       ...extra,
     });
     expectError(await call('post', `/${kept.id}/merge`, people.staffA, body()), 403, 'FORBIDDEN');
@@ -648,10 +719,10 @@ describe('Leads Review Two, R2 15', () => {
     expect(after).toMatchObject({
       firstName: 'Patricia',
       email: `merge-${run}@example.test`,
-      phone: '(404) 555-0181',
+      phone: '(404) 555-0182',
     });
     expect(after.otherContacts.map((c) => c.value).sort()).toEqual(
-      [`keep-${run}@example.test`, `work-${run}@example.test`, '(404) 555-0182'].sort(),
+      [`keep-${run}@example.test`, `work-${run}@example.test`, '(404) 555-0181'].sort(),
     );
     expect([...after.tags].sort()).toEqual([`Keep ${run}`, `Merge ${run}`].sort());
     expect(after.mergedFrom).toEqual([
@@ -663,6 +734,11 @@ describe('Leads Review Two, R2 15', () => {
     const old = profile(await call('get', `/${merged.id}/profile`, people.ownerA));
     expect(old.archivedAt).not.toBeNull();
     expect(old.mergedInto).toEqual({ id: kept.id, name: expect.any(String), number: kept.number });
+    // Leads Review 3 (R2 15): its own history stays readable from it (Activity and Notes tabs).
+    for (const tab of ['activity', 'notes']) {
+      const read = await call('get', `/${merged.id}/${tab}`, people.ownerA);
+      expect(read.status, `${tab}: ${JSON.stringify(read.body)}`).toBe(200);
+    }
     expectError(
       await call('patch', `/${merged.id}`, people.ownerA, { priority: 'HOT' }),
       404,
@@ -677,8 +753,204 @@ describe('Leads Review Two, R2 15', () => {
       tx.auditLog.findMany({ where: { action: 'lead.merged', entityId: kept.id } }),
     );
     expect(audit.map((a) => a.metadata)).toEqual([
-      { mergedLeadId: merged.id, taken: ['name', 'email'] },
+      { mergedLeadId: merged.id, taken: ['name', 'email', 'phone'] },
     ]);
+    const consent = await asOwnerA((tx) =>
+      tx.communicationConsent.findMany({
+        where: { leadId: kept.id },
+        select: { channel: true, status: true, source: true },
+      }),
+    );
+    expect(consent).toEqual(
+      expect.arrayContaining([
+        { channel: 'EMAIL', status: 'BOUNCED', source: 'address_changed' },
+        { channel: 'SMS', status: 'INVALID', source: 'address_changed' },
+      ]),
+    );
+    const cleared = await asOwnerA((tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'communication_consent.bounce_cleared', entityId: kept.id },
+      }),
+    );
+    expect(
+      cleared
+        .map((a) => a.metadata)
+        .sort((a, b) =>
+          String((a as { channel?: string }).channel).localeCompare(
+            String((b as { channel?: string }).channel),
+          ),
+        ),
+    ).toEqual([
+      { channel: 'EMAIL', reason: 'address_changed' },
+      { channel: 'SMS', reason: 'address_changed' },
+    ]);
+  });
+
+  type Standing = 'OPTED_IN' | 'OPTED_OUT' | 'BOUNCED' | 'INVALID' | 'COMPLAINED';
+  type Consent = [channel: 'EMAIL' | 'SMS', status: Standing, source: string];
+  const consentOf = (leadId: string) =>
+    asOwnerA(async (tx) =>
+      (
+        await tx.communicationConsent.findMany({ where: { leadId }, orderBy: { channel: 'asc' } })
+      ).map((c): Consent => [c.channel as Consent[0], c.status, c.source]),
+    );
+  const consentAudit = (leadId: string) =>
+    asOwnerA(async (tx) =>
+      (
+        await tx.auditLog.findMany({
+          where: { action: { startsWith: 'communication_consent.' }, entityId: leadId },
+        })
+      ).map((a) => ({ action: a.action, metadata: a.metadata })),
+    );
+  /** Merges two leads that have these records; the kept lead's records and audit after it. */
+  async function mergeWith(o: {
+    kept?: { email?: string; phone?: string; consent?: Consent[] };
+    merged?: { email?: string; phone?: string | null; consent?: Consent[] };
+    take?: object;
+  }) {
+    const make = async (side: { email?: string; phone?: string | null; consent?: Consent[] }) => {
+      const { consent = [], phone, ...over } = side;
+      const lead = await newLead({
+        email: `consent-${randomUUID().slice(0, 8)}@example.test`,
+        ...over,
+        ...(phone ? { phone } : {}),
+        allowDuplicate: true,
+      });
+      await asOwnerA(async (tx) => {
+        if (phone === null) await tx.lead.update({ where: { id: lead.id }, data: { phone } });
+        await tx.communicationConsent.createMany({
+          data: consent.map(([channel, status, source]) => ({
+            businessId: ids.firmA,
+            leadId: lead.id,
+            channel,
+            status,
+            source,
+          })),
+        });
+      });
+      return lead.id;
+    };
+    const kept = await make(o.kept ?? {});
+    const merged = await make(o.merged ?? {});
+    profile(
+      await call('post', `/${kept}/merge`, people.ownerA, {
+        mergeLeadId: merged,
+        take: o.take ?? {},
+      }),
+    );
+    // The merged lead's own record is its history: never changed by a merge.
+    expect(await consentOf(merged)).toEqual(o.merged?.consent ?? []);
+    return { consent: await consentOf(kept), audit: await consentAudit(kept), merged };
+  }
+
+  it('an opt-out, a complaint or a bounce comes with the address picked from the merged lead', async () => {
+    const take = { email: 'MERGED', phone: 'MERGED' };
+    const out = await mergeWith({
+      merged: {
+        phone: '(404) 555-0191',
+        consent: [
+          ['EMAIL', 'OPTED_OUT', 'unsubscribe_link'],
+          ['SMS', 'BOUNCED', 'provider'],
+        ],
+      },
+      take,
+    });
+    expect(out.consent).toEqual([
+      ['EMAIL', 'OPTED_OUT', 'unsubscribe_link'],
+      ['SMS', 'BOUNCED', 'provider'],
+    ]);
+    // Audited by ids, channel and status: never the address.
+    expect(out.audit).toHaveLength(2);
+    expect(out.audit).toEqual(
+      expect.arrayContaining(
+        [
+          { channel: 'EMAIL', status: 'OPTED_OUT', mergedLeadId: out.merged },
+          { channel: 'SMS', status: 'BOUNCED', mergedLeadId: out.merged },
+        ].map((metadata) => ({ action: 'communication_consent.carried', metadata })),
+      ),
+    );
+
+    // Over the kept lead's own bounce, which was on the address it no longer uses.
+    const both = await mergeWith({
+      kept: { consent: [['EMAIL', 'BOUNCED', 'provider']] },
+      merged: { consent: [['EMAIL', 'BOUNCED', 'provider']] },
+      take,
+    });
+    expect(both.consent).toEqual([['EMAIL', 'BOUNCED', 'provider']]);
+    expect(both.audit.map((a) => a.action).sort()).toEqual([
+      'communication_consent.bounce_cleared',
+      'communication_consent.carried',
+    ]);
+  });
+
+  it('the same address on both leads keeps the merged lead’s opt-out, however it is written', async () => {
+    const email = `same-${randomUUID().slice(0, 8)}@example.test`;
+    const { consent } = await mergeWith({
+      kept: { email, phone: '(404) 555-0192', consent: [['SMS', 'OPTED_IN', 'staff']] },
+      merged: {
+        email: email.toUpperCase(),
+        phone: '+1 404 555 0192',
+        consent: [
+          ['EMAIL', 'COMPLAINED', 'provider'],
+          ['SMS', 'OPTED_OUT', 'reply_stop'],
+        ],
+      },
+    });
+    expect(consent).toEqual([
+      ['EMAIL', 'COMPLAINED', 'provider'],
+      ['SMS', 'OPTED_OUT', 'reply_stop'],
+    ]);
+  });
+
+  it('never weakens the kept lead’s record, carries an opt-in, or blocks an address it does not belong to', async () => {
+    const take = { email: 'MERGED' };
+    const cases: { kept: Consent[]; merged: Consent[]; take: object }[] = [
+      // As strict or stricter already.
+      {
+        kept: [['EMAIL', 'COMPLAINED', 'provider']],
+        merged: [['EMAIL', 'OPTED_OUT', 'unsubscribe_link']],
+        take,
+      },
+      {
+        kept: [['EMAIL', 'OPTED_OUT', 'staff']],
+        merged: [['EMAIL', 'BOUNCED', 'provider']],
+        take,
+      },
+      { kept: [['EMAIL', 'OPTED_OUT', 'staff']], merged: [['EMAIL', 'OPTED_IN', 'staff']], take },
+      // An opt-in is the merged lead's own; a bounce it cleared was on an older address.
+      { kept: [], merged: [['EMAIL', 'OPTED_IN', 'staff']], take },
+      { kept: [], merged: [['EMAIL', 'BOUNCED', 'address_changed']], take },
+      // The kept lead stays on its own address.
+      { kept: [], merged: [['EMAIL', 'BOUNCED', 'provider']], take: {} },
+    ];
+    for (const c of cases) {
+      const after = await mergeWith({
+        kept: { consent: c.kept },
+        merged: { consent: c.merged },
+        take: c.take,
+      });
+      expect(after.consent, JSON.stringify(c)).toEqual(c.kept);
+      expect(after.audit, JSON.stringify(c)).toEqual([]);
+    }
+  });
+
+  it('no address on the merged lead is not a new address: the kept lead’s bounce stays', async () => {
+    const { consent, audit } = await mergeWith({
+      kept: { phone: '(404) 555-0193', consent: [['SMS', 'INVALID', 'provider']] },
+      merged: { phone: null },
+      take: { phone: 'MERGED' },
+    });
+    expect(consent).toEqual([['SMS', 'INVALID', 'provider']]);
+    expect(audit).toEqual([]);
+
+    // Nor is the same number written another way.
+    const rewritten = await mergeWith({
+      kept: { phone: '(404) 555-0194', consent: [['SMS', 'BOUNCED', 'provider']] },
+      merged: { phone: '+1 404 555 0194' },
+      take: { phone: 'MERGED' },
+    });
+    expect(rewritten.consent).toEqual([['SMS', 'BOUNCED', 'provider']]);
+    expect(rewritten.audit).toEqual([]);
   });
 });
 

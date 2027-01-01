@@ -420,19 +420,17 @@ describe('create and update', () => {
     expect([clash.status, codeOf(clash)]).toEqual([409, 'DUPLICATE_EMAIL']);
   });
 
-  it('updates only the fields sent; "" clears; an archived client is 409; bad input 400', async () => {
+  it('updates only the fields sent; an archived client is 409; bad input 400', async () => {
     const c = await create({
       displayName: 'Update Me',
       email: email('update'),
       phone: '+14045550101',
     });
-    const res = await call('patch', `/${c.id}`, people.ownerA, 'a', {
-      phone: '',
-      displayName: 'Updated',
-    });
+    // Clients Review 2 (P4-4): a required phone is no longer cleared with "" (see below).
+    const res = await call('patch', `/${c.id}`, people.ownerA, 'a', { displayName: 'Updated' });
     expect(Record_.parse(res.body)).toMatchObject({
       displayName: 'Updated',
-      phone: null,
+      phone: '+14045550101',
       email: email('update'),
     });
 
@@ -654,7 +652,12 @@ describe('the answer after a change', () => {
       people.staffA2.id,
       people.staffA.id,
     ]);
-    expect(after.audit.metadata).toEqual({ fields: ['assignedUserId'], tasksMoved: 1 });
+    // Audit Log Review 2, R03: the field's old and new value.
+    expect(after.audit.metadata).toEqual({
+      fields: ['assignedUserId'],
+      changes: { assignedUserId: { from: people.staffA.id, to: people.staffA2.id } },
+      tasksMoved: 1,
+    });
   });
 
   it('archiving an archived client changes nothing and is audited as the read it is', async () => {
@@ -700,7 +703,7 @@ describe('the answer after a change', () => {
 });
 
 describe('audit', () => {
-  it('logs every read and change with ids and field names, never names or emails', async () => {
+  it('logs every read and change with ids and field names; only an edit holds the old and new value', async () => {
     const c = await create({ displayName: `Audited Person ${run}`, email: email('audited') });
     await call('get', `/${c.id}`, people.ownerA);
     await call('patch', `/${c.id}`, people.ownerA, 'a', { displayName: `Audited Again ${run}` });
@@ -724,11 +727,16 @@ describe('audit', () => {
     ]) {
       expect(actions).toContain(action);
     }
-    const text = JSON.stringify(rows.map((r) => r.metadata));
+    // Reads, the list, creating and archiving never write the client's name or email; an edit
+    // holds the changed field's old and new value (Audit Log Review 2, R03: lead decision 2).
+    const text = JSON.stringify(
+      rows.filter((r) => r.action !== 'client.updated').map((r) => r.metadata),
+    );
     expect(text).not.toContain('Audited');
     expect(text).not.toContain('audited-');
     expect(rows.find((r) => r.action === 'client.updated')?.metadata).toEqual({
       fields: ['displayName'],
+      changes: { displayName: { from: `Audited Person ${run}`, to: `Audited Again ${run}` } },
     });
     // Clients Review 2: archive and restore name the client (its Client ID) and what changed.
     const archivedRow = rows.find((r) => r.action === 'client.archived')?.metadata as {
@@ -864,5 +872,415 @@ describe('changes at the same time', () => {
       await holder;
       await owner.$disconnect();
     }
+  });
+});
+
+describe('Edit validation on the server (Clients Review 2 §3, P4-4)', () => {
+  const put = (id: string, body: object) => call('put', `/${id}/profile`, people.ownerA, 'a', body);
+  const fieldsOf = (res: Response) =>
+    (res.body as { error?: { details?: { path: string }[] } }).error?.details?.map((d) => d.path);
+  const address = { line1: '12 Sample Road', city: 'Atlanta', state: 'GA', postalCode: '30301' };
+
+  it('PATCH refuses clearing the email or the phone (400 naming the field); the record keeps them', async () => {
+    const c = await create({
+      displayName: 'Keeps Contact (fake)',
+      email: email('keeps-contact'),
+      phone: '+14045550141',
+    });
+    for (const [body, fields] of [
+      [{ email: '' }, ['email']],
+      [{ email: null }, ['email']],
+      [{ phone: '' }, ['phone']],
+      [{ phone: null, displayName: 'Renamed' }, ['phone']],
+      [{ email: '  ', phone: null }, ['email', 'phone']],
+    ] as const) {
+      const res = await call('patch', `/${c.id}`, people.ownerA, 'a', body);
+      expect([res.status, codeOf(res)], JSON.stringify(body)).toEqual([400, 'VALIDATION_FAILED']);
+      expect(fieldsOf(res), JSON.stringify(body)).toEqual(fields);
+    }
+    const after = Record_.parse((await call('get', `/${c.id}`, people.ownerA)).body);
+    expect(after).toMatchObject({
+      displayName: 'Keeps Contact (fake)',
+      email: email('keeps-contact'),
+      phone: '+14045550141',
+    });
+    // A new value is a change, not a clearing.
+    const changed = await call('patch', `/${c.id}`, people.ownerA, 'a', { phone: '+14045550142' });
+    expect(Record_.parse(changed.body).phone).toBe('+14045550142');
+  });
+
+  it('PUT profile refuses clearing each address field; a part left out keeps what is stored', async () => {
+    const c = await create({
+      displayName: 'Keeps Address (fake)',
+      email: email('keeps-address'),
+      profile: { address },
+    });
+    for (const field of ['line1', 'city', 'state', 'postalCode'] as const) {
+      for (const cleared of [null, '']) {
+        const res = await put(c.id, { address: { ...address, [field]: cleared } });
+        expect([res.status, codeOf(res)], `${field}=${cleared}`).toEqual([
+          400,
+          'VALIDATION_FAILED',
+        ]);
+        expect(fieldsOf(res)).toEqual([`address.${field}`]);
+      }
+    }
+    const all = await put(c.id, {
+      address: { line1: null, city: null, state: null, postalCode: null },
+    });
+    expect(fieldsOf(all)).toEqual([
+      'address.line1',
+      'address.city',
+      'address.state',
+      'address.postalCode',
+    ]);
+    // The second line is not required; the rest stays as stored.
+    const line2 = await put(c.id, { address: { line2: 'Suite 4' } });
+    expect(line2.status, JSON.stringify(line2.body)).toBe(200);
+    expect(Profile.parse(line2.body).address).toMatchObject({ ...address, line2: 'Suite 4' });
+    const cleared = await put(c.id, { address: { line2: null } });
+    expect(Profile.parse(cleared.body).address).toMatchObject({ ...address, line2: null });
+  });
+
+  it("a Business's name and responsible party are changed, never cleared; an individual's business name may be", async () => {
+    const party = { name: 'Rae Fake', email: 'rae.fake@example.test', phone: '+14045550143' };
+    const biz = await create({
+      displayName: `Clearing Biz ${run}`,
+      accountType: 'BUSINESS',
+      email: email('clearing-biz'),
+      profile: { businessName: `Clearing Biz ${run} LLC`, address, responsibleParty: party },
+    });
+    const name = await put(biz.id, { businessName: null });
+    expect([name.status, codeOf(name)]).toEqual([400, 'VALIDATION_FAILED']);
+    expect(fieldsOf(name)).toEqual(['businessName']);
+    const blank = await put(biz.id, { businessName: '' });
+    expect(fieldsOf(blank)).toEqual(['businessName']);
+    const partyGone = await put(biz.id, { responsibleParty: null });
+    expect(fieldsOf(partyGone)).toEqual(['responsibleParty']);
+    const renamed = await put(biz.id, { businessName: `Clearing Biz ${run} Inc` });
+    expect(Profile.parse(renamed.body).businessName).toBe(`Clearing Biz ${run} Inc`);
+
+    const person = await create({
+      displayName: 'Person With Shop (fake)',
+      email: email('person-shop'),
+      profile: { businessName: 'Side Shop (fake)' },
+    });
+    const freed = await put(person.id, { businessName: null });
+    expect(freed.status, JSON.stringify(freed.body)).toBe(200);
+    expect(Profile.parse(freed.body).businessName).toBeNull();
+  });
+
+  it('an older record with no address or phone can still change its other fields', async () => {
+    // Saved before these rules: no phone, no address.
+    const old = await create({ displayName: 'Older Record (fake)', email: email('older') });
+    expect(old.phone).toBeNull();
+    expect(old.profile.address.line1).toBeNull();
+    const renamed = await call('patch', `/${old.id}`, people.ownerA, 'a', {
+      displayName: 'Older Record Renamed (fake)',
+    });
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+    const profile = await put(old.id, {
+      referralSource: 'A friend (fake)',
+      preferredName: 'Ollie',
+    });
+    expect(profile.status, JSON.stringify(profile.body)).toBe(200);
+    expect(Profile.parse(profile.body)).toMatchObject({
+      referralSource: 'A friend (fake)',
+      address: { line1: null, city: null, state: null, postalCode: null },
+    });
+    // Filling the address in part keeps the missing parts missing (no clearing).
+    const part = await put(old.id, { address: { line1: '3 Late Lane' } });
+    expect(part.status, JSON.stringify(part.body)).toBe(200);
+    expect(Profile.parse(part.body).address).toMatchObject({ line1: '3 Late Lane', city: null });
+  });
+});
+
+describe('Create Anyway in the audit (Clients Review 2 §5 duplicate safeguards, P4-5)', () => {
+  const auditOf = (id: string, action: string) =>
+    inFirmA((tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a.id, entityId: id, action },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { metadata: true },
+      }),
+    );
+
+  it('a client created past the phone warning names the matched clients, by id only', async () => {
+    const phone = '+13125550171';
+    const first = await create({ displayName: `Audit Phone One ${run}`, phone });
+    const second = await create({
+      displayName: `Audit Phone Two ${run}`,
+      phone: '(312) 555-0171',
+      email: email('audit-phone-two'),
+      allowDuplicatePhone: true,
+    });
+    const [row] = await auditOf(second.id, 'client.created');
+    expect(row?.metadata).toMatchObject({
+      createdAnyway: { matchedClientIds: [first.id], reasons: ['PHONE'] },
+    });
+    // Ids only: no name, email or phone of either client.
+    const text = JSON.stringify(row);
+    for (const value of [phone, '3125550171', 'Audit Phone', email('audit-phone-two')]) {
+      expect(text).not.toContain(value);
+    }
+    // Confirming with nothing to match writes no override.
+    const lone = await create({
+      displayName: `Audit Lone ${run}`,
+      phone: '+13125550172',
+      allowDuplicatePhone: true,
+    });
+    const [plain] = await auditOf(lone.id, 'client.created');
+    expect(plain?.metadata).not.toHaveProperty('createdAnyway');
+  });
+
+  it('a business saved past the name warning, on Add and on Edit, names the matches by id', async () => {
+    const first = await create({
+      accountType: 'BUSINESS',
+      displayName: `Lantern Works LLC ${run}`,
+    });
+    const second = await create({
+      accountType: 'BUSINESS',
+      displayName: `lantern works, inc. ${run}`,
+      allowDuplicatePhone: true,
+    });
+    const [created] = await auditOf(second.id, 'client.created');
+    expect(created?.metadata).toMatchObject({
+      createdAnyway: { matchedClientIds: [first.id], reasons: ['NAME'] },
+    });
+
+    const third = await create({ accountType: 'BUSINESS', displayName: `Dockside Co ${run}` });
+    const renamed = await call('patch', `/${third.id}`, people.ownerA, 'a', {
+      displayName: `Lantern-Works ${run}`,
+      allowDuplicatePhone: true,
+    });
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+    const [updated] = await auditOf(third.id, 'client.updated');
+    expect(updated?.metadata).toMatchObject({
+      fields: ['displayName'],
+      savedAnyway: { matchedClientIds: [first.id, second.id], reasons: ['NAME'] },
+    });
+    // Audit Log Review 2, R03: the client's own rename is its old and new name; the matches are
+    // named by id only, never by their names.
+    expect(updated?.metadata).toMatchObject({
+      changes: { displayName: { from: `Dockside Co ${run}`, to: `Lantern-Works ${run}` } },
+    });
+    const text = JSON.stringify(updated);
+    for (const name of [`Lantern Works LLC ${run}`, `lantern works, inc. ${run}`]) {
+      expect(text).not.toContain(name);
+    }
+    expect(JSON.stringify(updated?.metadata)).not.toMatch(/"savedAnyway":\{[^}]*Lantern/);
+  });
+
+  it('an Edit to a phone another client has, saved anyway, names that client; another firm never counts', async () => {
+    const phone = '+13125550173';
+    await create({ displayName: `Firm B Same Phone ${run}`, phone }, people.ownerB, 'b');
+    const first = await create({ displayName: `Edit Phone One ${run}`, phone });
+    const other = await create({ displayName: `Edit Phone Two ${run}`, phone: '+13125550174' });
+    const saved = await call('patch', `/${other.id}`, people.ownerA, 'a', {
+      phone,
+      allowDuplicatePhone: true,
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const [row] = await auditOf(other.id, 'client.updated');
+    expect(row?.metadata).toMatchObject({
+      fields: ['phone'],
+      savedAnyway: { matchedClientIds: [first.id], reasons: ['PHONE'] },
+    });
+    // A change that matches nothing has no override, even when confirmed.
+    const plain = await call('patch', `/${other.id}`, people.ownerA, 'a', {
+      displayName: `Edit Phone Two Renamed ${run}`,
+      allowDuplicatePhone: true,
+    });
+    expect(plain.status).toBe(200);
+    const rows = await auditOf(other.id, 'client.updated');
+    expect(rows.at(-1)?.metadata).not.toHaveProperty('savedAnyway');
+  });
+});
+
+describe('the ZIP and the state, refused on the server (Clients Review 3 R03; P4-6 warned only)', () => {
+  const put = (id: string, body: object) => call('put', `/${id}/profile`, people.ownerA, 'a', body);
+  const refusedOn = (res: Response, path: string, message: string) => {
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    const { error } = res.body as {
+      error: { code: string; details: { path: string; message: string }[] };
+    };
+    expect(error.code).toBe('VALIDATION_FAILED');
+    expect(error.details).toEqual([{ path, message }]);
+  };
+
+  it('Add refuses a ZIP of another state and 00000, saving nothing; a matching ZIP keeps its leading zeros and ZIP+4', async () => {
+    const atlanta = (postalCode: string, state = 'GA', city = 'Atlanta') => ({
+      displayName: `Zip Check ${postalCode} (fake)`,
+      email: email(`zip-${postalCode}`),
+      profile: { address: { line1: '1 Fake St', city, state, postalCode } },
+    });
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', atlanta('10001')),
+      'profile.address.postalCode',
+      'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code.',
+    );
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', atlanta('00000')),
+      'profile.address.postalCode',
+      "We can't verify ZIP code 00000: no US ZIP code starts with 000. Check the ZIP code.",
+    );
+    // Nothing was saved for either.
+    const none = await list(`?search=${encodeURIComponent('Zip Check 10001')}`);
+    expect(none.items).toHaveLength(0);
+
+    const plus4 = await create(atlanta('30301-1234'));
+    expect(plus4.profile.address).toMatchObject({ state: 'GA', postalCode: '30301-1234' });
+    expect(plus4.profile.warnings).toBeUndefined();
+    const zeros = await create({
+      ...atlanta('00501', 'NY', 'Holtsville'),
+      email: email('zip-00501'),
+    });
+    expect(zeros.profile.address.postalCode).toBe('00501');
+  });
+
+  it('Edit checks the ZIP against the stored state, refuses without saving, and takes the fix', async () => {
+    const client = await create({
+      displayName: 'Zip Edit (fake)',
+      email: email('zip-edit'),
+      profile: {
+        address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30301' },
+      },
+    });
+    // The ZIP alone, against the stored GA: refused, and the stored ZIP stays.
+    refusedOn(
+      await put(client.id, { address: { postalCode: '10001' } }),
+      'address.postalCode',
+      'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code.',
+    );
+    refusedOn(
+      await put(client.id, { address: { postalCode: '00000' } }),
+      'address.postalCode',
+      "We can't verify ZIP code 00000: no US ZIP code starts with 000. Check the ZIP code.",
+    );
+    const kept = Record_.parse((await call('get', `/${client.id}`, people.ownerA)).body);
+    expect(kept.profile.address).toMatchObject({ state: 'GA', postalCode: '30301' });
+    // The city, state and ZIP changed together: saved.
+    const moved = await put(client.id, {
+      address: { city: 'Austin', state: 'TX', postalCode: '73301' },
+    });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(Profile.parse(moved.body).address).toMatchObject({ state: 'TX', postalCode: '73301' });
+    // A change that leaves the address alone is not checked again.
+    const other = await put(client.id, { referralSource: 'A friend (fake)' });
+    expect(other.status).toBe(200);
+    // Another firm's member never reaches it.
+    expect(
+      (
+        await call('put', `/${client.id}/profile`, people.ownerB, 'b', {
+          address: { postalCode: '10001' },
+        })
+      ).status,
+    ).toBe(404);
+  });
+
+  // R03 (city, the lead's answer of Dec 26): the bundled ZIP code list (GeoNames, CC BY 4.0).
+  it('refuses a ZIP that is not in the ZIP code list, though its prefix is a real one', async () => {
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', {
+        displayName: 'Zip Unlisted (fake)',
+        email: email('zip-unlisted'),
+        profile: {
+          address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30399' },
+        },
+      }),
+      'profile.address.postalCode',
+      "We can't find ZIP code 30399 in the US ZIP code list. Check the ZIP code.",
+    );
+  });
+
+  it("Add asks to confirm a city other than the ZIP's listed place and saves it once confirmed", async () => {
+    const decatur = (extra: object = {}) => ({
+      displayName: 'Zip City Add (fake)',
+      email: email('zip-city-add'),
+      profile: {
+        address: {
+          line1: '1 Fake St',
+          city: 'Decatur',
+          state: 'GA',
+          postalCode: '30301',
+          ...extra,
+        },
+      },
+    });
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', decatur()),
+      'profile.address.city',
+      'ZIP code 30301 is listed for Atlanta, GA, not Decatur. Use Atlanta, or confirm Decatur is right for this address.',
+    );
+    expect((await list(`?search=${encodeURIComponent('Zip City Add')}`)).items).toHaveLength(0);
+    // Confirmed: saved as typed; the confirmation itself is not stored.
+    const kept = await create(decatur({ confirmCity: true }));
+    expect(kept.profile.address).toMatchObject({
+      city: 'Decatur',
+      state: 'GA',
+      postalCode: '30301',
+    });
+    expect(kept.profile.address).not.toHaveProperty('confirmCity');
+    // Spelling aside, a listed city is no question.
+    const spelled = await create({
+      displayName: 'Zip City Spelling (fake)',
+      email: email('zip-city-spelling'),
+      profile: {
+        address: { line1: '1 Fake St', city: 'st. louis', state: 'MO', postalCode: '63101' },
+      },
+    });
+    expect(spelled.profile.address.city).toBe('st. louis');
+  });
+
+  it('Edit asks again when the city or ZIP changes, not on a change that leaves the address alone', async () => {
+    const client = await create({
+      displayName: 'Zip City Edit (fake)',
+      email: email('zip-city-edit'),
+      profile: {
+        address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30301' },
+      },
+    });
+    // The city alone, against the stored ZIP: refused, nothing saved.
+    refusedOn(
+      await put(client.id, { address: { city: 'Decatur' } }),
+      'address.city',
+      'ZIP code 30301 is listed for Atlanta, GA, not Decatur. Use Atlanta, or confirm Decatur is right for this address.',
+    );
+    const before = Record_.parse((await call('get', `/${client.id}`, people.ownerA)).body);
+    expect(before.profile.address.city).toBe('Atlanta');
+    // Confirmed: saved.
+    const kept = await put(client.id, { address: { city: 'Decatur', confirmCity: true } });
+    expect(kept.status, JSON.stringify(kept.body)).toBe(200);
+    expect(Profile.parse(kept.body).address.city).toBe('Decatur');
+    // A change that leaves the address alone is not held up by the kept city.
+    expect((await put(client.id, { referralSource: 'A neighbor (fake)' })).status).toBe(200);
+    // Another part of the address changes: the city is asked about again.
+    refusedOn(
+      await put(client.id, { address: { line2: 'Suite 2' } }),
+      'address.city',
+      'ZIP code 30301 is listed for Atlanta, GA, not Decatur. Use Atlanta, or confirm Decatur is right for this address.',
+    );
+    // The ZIP of Decatur: no question.
+    const moved = await put(client.id, { address: { postalCode: '30030' } });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    // A ZIP problem is named on the ZIP, whatever the city.
+    refusedOn(
+      await put(client.id, { address: { postalCode: '30399', confirmCity: true } }),
+      'address.postalCode',
+      "We can't find ZIP code 30399 in the US ZIP code list. Check the ZIP code.",
+    );
+  });
+
+  it('takes confirmCity only as true, on the firm routes only', async () => {
+    const client = await create({
+      displayName: 'Zip City Flag (fake)',
+      email: email('zip-city-flag'),
+      profile: {
+        address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30301' },
+      },
+    });
+    const res = await put(client.id, { address: { city: 'Decatur', confirmCity: false } });
+    expect(res.status).toBe(400);
+    expect((res.body as { error: { code: string } }).error.code).toBe('VALIDATION_FAILED');
   });
 });

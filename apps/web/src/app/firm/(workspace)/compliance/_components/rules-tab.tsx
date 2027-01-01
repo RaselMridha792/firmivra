@@ -5,6 +5,7 @@ import type {
   ComplianceApplicabilityRule,
   ComplianceRuleEvaluation,
   ComplianceSuggestion,
+  GenerateSuggestionsResult,
 } from '@firmivra/types';
 import {
   CLASSIFICATION_LABEL,
@@ -26,10 +27,12 @@ import {
   Toggle,
 } from '@firmivra/ui';
 import { Plus } from '@phosphor-icons/react';
+import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { ExplainSuggestion } from './suggestion-explanation';
 import {
   COMPLIANCE_ERRORS,
   COMPLIANCE_KEY,
@@ -37,7 +40,9 @@ import {
   dayText,
   quiet,
   subtle,
+  today,
 } from './compliance-shared';
+import { GeneratedList } from './generate-results';
 
 const frame = 'min-w-0 rounded-xl bg-surface p-4 shadow-md';
 /** CD-F14: a rule's words for a classification (an older free-text entry shows as typed). */
@@ -70,7 +75,11 @@ const summaryOf = (r: ComplianceApplicabilityRule) =>
       ? r.services.map((s) => SERVICES.find((x) => x.value === s)?.label ?? s).join(', ')
       : '',
     r.priorYearLiabilityOverCents
-      ? `prior-year liability over $${(r.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}`
+      ? `prior-year liability over $${(r.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}${
+          typeof r.criteria['liabilityTaxYear'] === 'number'
+            ? ` (needs the ${r.criteria['liabilityTaxYear']} liability)`
+            : ''
+        }`
       : '',
     r.excludeStatuses.length
       ? `excluding ${r.excludeStatuses
@@ -81,8 +90,48 @@ const summaryOf = (r: ComplianceApplicabilityRule) =>
     .filter(Boolean)
     .join(' · ');
 
+/**
+ * Audit Log Review 3, AL-R02: `?rule=<id>` (the audit log's link to an applicability rule) shows
+ * that rule first. The API answers only for the firm's own rule; a rule that is gone says so.
+ */
+function LinkedRule({ id }: { id: string }) {
+  const rule = useApiQuery([...COMPLIANCE_KEY, 'rule', id], () => api.compliance.getRule(id));
+  return (
+    <section className={frame} aria-label="Rule from the audit log" data-testid="linked-rule">
+      <p className="text-xs font-semibold tracking-wide text-muted uppercase">
+        Opened from the audit log
+      </p>
+      {rule.isPending ? (
+        <p className="mt-2 text-sm text-muted">Loading the rule…</p>
+      ) : rule.data ? (
+        <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <div className="min-w-0">
+            <dt className="text-muted">Rule</dt>
+            <dd className="font-medium text-heading wrap-anywhere">{rule.data.name}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-muted">Deadline</dt>
+            <dd className="wrap-anywhere">{rule.data.target.name}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-muted">Applies to</dt>
+            <dd className="wrap-anywhere">{summaryOf(rule.data)}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-muted">State</dt>
+            <dd>{rule.data.active ? 'On' : 'Off'}</dd>
+          </div>
+        </dl>
+      ) : (
+        <p className="mt-2 text-sm text-muted">This rule is no longer available.</p>
+      )}
+    </section>
+  );
+}
+
 /** The "Applicability Rules" tab: who gets or is suggested each deadline, and the open suggestions. */
 export function RulesTab() {
+  const linked = useSearchParams().get('rule');
   const [page, setPage] = useState(1);
   const rules = useApiQuery([...COMPLIANCE_KEY, 'rules', page], () =>
     api.compliance.rules({ page, pageSize: 10 }),
@@ -94,6 +143,11 @@ export function RulesTab() {
   const [creating, setCreating] = useState(false);
   const [checked, setChecked] = useState<ComplianceRuleEvaluation>();
   const [dismissing, setDismissing] = useState<ComplianceSuggestion>();
+  // Compliance Review 3, R08: what the last Generate decided, client by client.
+  const [generated, setGenerated] = useState<{
+    rule: string;
+    result: GenerateSuggestionsResult;
+  }>();
   const options = { invalidate: [...COMPLIANCE_KEY] };
   const fail = (e: unknown) =>
     setMessage({ text: errorMessage(e, COMPLIANCE_ERRORS), tone: 'error' });
@@ -130,7 +184,7 @@ export function RulesTab() {
       label: 'On',
       cell: (r) => (
         <Toggle
-          label={`${r.name} is on`}
+          label={`${r.name} ${r.active ? 'is on' : 'is off'}`}
           checked={r.active}
           onChange={(active) => toggle.mutate({ id: r.id, active }, { onError: fail })}
         />
@@ -144,7 +198,17 @@ export function RulesTab() {
       cell: (s) => <span className="font-medium text-heading">{s.client.displayName}</span>,
     },
     { id: 'name', label: 'Deadline', cell: (s) => s.name },
-    { id: 'due', label: 'Due', cell: (s) => dayText(s.dueOn) },
+    {
+      id: 'due',
+      label: 'Due',
+      // Compliance Review 3, R09: a date already gone keeps its original day and says Past Due.
+      cell: (s) => (
+        <span className="flex flex-wrap items-center gap-2">
+          {dayText(s.dueOn)}
+          {s.dueOn < today() ? <Badge tone="danger">Past Due</Badge> : null}
+        </span>
+      ),
+    },
     { id: 'why', label: 'Why', cell: (s) => s.reason },
     {
       id: 'state',
@@ -159,6 +223,7 @@ export function RulesTab() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="rules-tab">
+      {linked && /^[0-9a-f-]{36}$/i.test(linked) ? <LinkedRule id={linked} /> : null}
       {message ? (
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
@@ -206,11 +271,13 @@ export function RulesTab() {
                   aria-label={`Generate suggestions for ${r.name}`}
                   onClick={() =>
                     generate.mutate(r.id, {
-                      onSuccess: (g) =>
+                      onSuccess: (g) => {
+                        setGenerated({ rule: r.name, result: g });
                         setMessage({
-                          text: `${g.suggested + g.needsReview} suggestion(s) made${g.alreadyDecided ? `, ${g.alreadyDecided} already decided` : ''}.`,
+                          text: `${g.suggested + g.needsReview} suggestion(s) made${g.applied ? `, ${g.applied} deadline(s) added` : ''}${g.alreadyDecided ? `, ${g.alreadyDecided} already decided` : ''}.`,
                           tone: 'success',
-                        }),
+                        });
+                      },
                       onError: fail,
                     })
                   }
@@ -256,6 +323,7 @@ export function RulesTab() {
             ) : null}
           </div>
         ) : null}
+        {generated ? <GeneratedList rule={generated.rule} result={generated.result} /> : null}
       </section>
 
       <section className={frame} aria-label="Suggested deadlines">
@@ -283,6 +351,7 @@ export function RulesTab() {
             }
             rowActions={(s) => (
               <div className="flex items-center gap-2">
+                <ExplainSuggestion suggestion={s} />
                 <button
                   type="button"
                   className={subtle}
@@ -392,6 +461,7 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
   const [services, setServices] = useState<string[]>([]);
   const [exclude, setExclude] = useState<ClientStatus[]>([]);
   const [liability, setLiability] = useState('');
+  const [liabilityYear, setLiabilityYear] = useState('');
   const [error, setError] = useState<string>();
   const calendars = useApiQuery([...COMPLIANCE_KEY, 'calendars', 'rule-target'], () =>
     api.compliance.calendars({ pageSize: 50 }),
@@ -416,6 +486,8 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
         )[],
         excludeStatuses: exclude,
         priorYearLiabilityOverCents: liability ? Math.round(Number(liability) * 100) : null,
+        // Compliance Review 3, R09: the year of the liability the rule needs.
+        criteria: liability && liabilityYear ? { liabilityTaxYear: Number(liabilityYear) } : {},
         active: true,
       }),
     { invalidate: [...COMPLIANCE_KEY] },
@@ -585,6 +657,18 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           value={liability}
           onChange={(e) => setLiability(e.target.value)}
         />
+        {liability ? (
+          <Input
+            label="Liability tax year the rule needs"
+            type="number"
+            min={2000}
+            max={2100}
+            placeholder="For example 2025"
+            hint="A client whose prior-year liability is for another year goes to Needs review."
+            value={liabilityYear}
+            onChange={(e) => setLiabilityYear(e.target.value)}
+          />
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}

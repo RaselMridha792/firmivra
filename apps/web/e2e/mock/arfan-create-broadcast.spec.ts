@@ -88,8 +88,9 @@ test('makes the draft, previews templates and carries it to Audience and back', 
   await expect(page.getByRole('dialog')).toContainText('Welcome to Firmivra');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Save as Draft' }).click();
-  await expect(page.getByText('Draft saved.', { exact: true })).toBeVisible();
+  // The URL gains ?id= and the screen mounts again: the message must still be there after it.
   await expect(page).toHaveURL(/\/communications\/broadcasts\/new\?id=/);
+  await expect(page.getByText('Draft saved.', { exact: true })).toBeVisible();
   const id = new URL(page.url()).searchParams.get('id') ?? '';
   await page.reload();
   await expect(page.getByLabel('Broadcast Name', { exact: true })).toHaveValue(
