@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import type { IntegrationRequestNoticeSkip, IntegrationRequestStatus } from '@firmivra/types';
+import { inJobSlot } from '../common/job-slots.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import {
@@ -111,7 +112,7 @@ export class IntegrationRequestNoticeJob implements OnApplicationBootstrap, OnMo
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${errorName(error)})`);
     } finally {

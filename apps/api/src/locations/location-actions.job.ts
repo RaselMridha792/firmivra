@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { databaseErrorCode, type Database, isDbError, type TxClient } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { MemberChanged } from '../staff/staff-actions.service.js';
@@ -99,7 +100,7 @@ export class LocationActionsJob implements OnApplicationBootstrap, OnModuleDestr
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {

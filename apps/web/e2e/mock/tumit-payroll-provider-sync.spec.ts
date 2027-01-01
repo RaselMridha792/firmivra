@@ -329,6 +329,9 @@ test('F09: a reopened import no longer claims the provider’s figures; Staff ca
 test('F09: Compare with Provider shows totals, each run and what differs in words', async ({
   page,
 }) => {
+  // A fixed day: the mock's payrolls are dated in this month, so how many were paid by today
+  // depends on the day.
+  await page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00'));
   await open(page, DAVIS, after('partial'));
   await page.getByTestId('run-comparison-button').click();
   const result = page.getByTestId('compare-result-panel');
