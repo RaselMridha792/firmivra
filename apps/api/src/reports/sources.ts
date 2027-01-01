@@ -24,8 +24,9 @@ import {
   TaskStatus,
   TaxPlanStatus,
   TaxReturnStatus,
+  planTypeLabel,
 } from '@firmivra/types';
-import { OPEN_GOAL_STATUSES } from '../advisory/advisory.common.js';
+import { newestApproved, OPEN_GOAL_STATUSES, planApprovals } from '../advisory/advisory.common.js';
 import { readSettings } from '../bookkeeping/bookkeeping-status.service.js';
 import { providerLabel, syncStatusOf } from '../bookkeeping/bookkeeping.shared.js';
 import { DEFAULT_SETTINGS } from '../compliance/compliance.mappers.js';
@@ -821,7 +822,7 @@ const advisoryPlans: SourceDef = {
     field('status', 'Status', 'STATUS', { options: AdvisoryPlanStatus.options }),
     field('version', 'Current Version', 'NUMBER', { aggregatable: false }),
     field('clientApproval', 'Client Approval', 'STATUS', {
-      options: ['APPROVED', 'PENDING_APPROVAL', 'NOT_REQUESTED'],
+      options: ['APPROVED', 'PENDING_APPROVAL', 'CHANGES_REQUESTED', 'NOT_REQUESTED'],
     }),
     field('approvedVersion', 'Approved Version', 'NUMBER', { aggregatable: false }),
     field('advisor', 'Advisor', 'TEXT'),
@@ -859,22 +860,31 @@ const advisoryPlans: SourceDef = {
       c.businessId,
       rows.map((p) => p.advisoryClient.advisorUserId),
     );
+    const approvals = await planApprovals(
+      c.tx,
+      c.businessId,
+      rows.map((p) => p.id),
+    );
     return rows.map((p) => ({
       id: p.id,
       cells: {
         client: p.advisoryClient.client.displayName,
         plan: p.name,
-        planType: p.planType,
+        planType: planTypeLabel(p.planType),
         targetYear: p.targetYear,
         status: p.status,
         version: p.currentVersion || null,
         clientApproval:
-          p.clientApprovedVersion !== null && p.clientApprovedVersion === p.currentVersion
+          // The plan's own approval stands until a revision clears it.
+          p.clientApprovedVersion !== null
             ? 'APPROVED'
             : p.status === 'AWAITING_CLIENT_APPROVAL'
               ? 'PENDING_APPROVAL'
-              : 'NOT_REQUESTED',
-        approvedVersion: p.clientApprovedVersion,
+              : p.status === 'CHANGES_REQUESTED'
+                ? 'CHANGES_REQUESTED'
+                : 'NOT_REQUESTED',
+        // The newest one they approved, also while a revision is written (as the plan list says).
+        approvedVersion: p.clientApprovedVersion ?? newestApproved(approvals.get(p.id)),
         advisor: p.advisoryClient.advisorUserId
           ? (names.get(p.advisoryClient.advisorUserId) ?? null)
           : null,

@@ -18,7 +18,13 @@ import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
 import { type PortalCaller, type PortalLogin, portalLogin } from '../storage/document-records.js';
 import { visible } from '../storage/my-documents.service.js';
 import { day, memberNames, notFound } from '../workspaces/common.js';
-import { advErrors, DISCLAIMER, todayIn } from './advisory.common.js';
+import {
+  advErrors,
+  DISCLAIMER,
+  todayIn,
+  newestApproved,
+  planApprovals,
+} from './advisory.common.js';
 import { AdvisoryResourcesService } from './advisory-resources.service.js';
 import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
 import { PlanDocumentService } from './plan-document.service.js';
@@ -323,9 +329,11 @@ export class MyAdvisoryService {
         orderBy: { createdAt: 'desc' },
         select: { comment: true, createdAt: true },
       });
-      return { advisoryClientId: found.advisory.id, version, asked };
+      const approvals = (await planApprovals(tx, caller.businessId, [id])).get(id);
+      return { advisoryClientId: found.advisory.id, version, asked, approvals };
     });
-    const { version, asked } = out;
+    const { version, asked, approvals } = out;
+    const approved = newestApproved(approvals);
     const waiting = version.plan.status === 'AWAITING_CLIENT_APPROVAL';
     const view: MyAdvisoryPlan = {
       ...this.planRow(version),
@@ -336,6 +344,10 @@ export class MyAdvisoryService {
       changeRequest: asked
         ? { comment: asked.comment, requestedAt: asked.createdAt.toISOString() }
         : null,
+      approvedVersion:
+        approved === null
+          ? null
+          : { version: approved, approvedAt: approvals!.get(approved)!.toISOString() },
     };
     if (audited) {
       await this.audit.log(
@@ -349,35 +361,43 @@ export class MyAdvisoryService {
 
   /**
    * BA-07: the version of the plan the client can read (the newest delivered) as a PDF, behind a
-   * 5-minute link: the same words as the portal's view. A plan the client can't see is 404.
-   * Audited.
+   * 5-minute link: the same words as the portal's view. BP-10: with `versionNo`, a version they
+   * approved earlier. A plan or version the client can't see is 404. Audited.
    */
-  async planPdf(caller: PortalCaller, id: string): Promise<DownloadLink> {
+  async planPdf(caller: PortalCaller, id: string, versionNo?: number): Promise<DownloadLink> {
     const { businessId } = caller;
     const found = await this.inFirm(businessId, async (tx) => {
       const mine = await this.mine(tx, caller);
       if (!mine) throw notFound();
-      const version = (await this.delivered(tx, businessId, mine.advisory.id)).find(
+      const newest = (await this.delivered(tx, businessId, mine.advisory.id)).find(
         (v) => v.planId === id,
       );
+      if (!newest) throw notFound();
+      const approvals = (await planApprovals(tx, businessId, [id])).get(id);
+      const wanted = versionNo ?? newest.versionNo;
+      if (wanted !== newest.versionNo && !approvals?.has(wanted)) throw notFound();
+      const version =
+        wanted === newest.versionNo
+          ? newest
+          : await tx.advisoryPlanVersion.findFirst({
+              where: { businessId, planId: id, versionNo: wanted, deliveredAt: { not: null } },
+              select: { versionNo: true, deliveredAt: true, content: true },
+            });
       if (!version) throw notFound();
       const firm = await tx.business.findUniqueOrThrow({
         where: { id: businessId },
         select: { name: true },
       });
       const zone = await firmTimeZone(tx, businessId);
-      return { advisoryClientId: mine.advisory.id, version, firm: firm.name, zone };
+      const approvedAt = approvals?.get(wanted);
+      return { advisoryClientId: mine.advisory.id, version, firm: firm.name, zone, approvedAt };
     });
-    const { version, zone } = found;
-    const { clientApprovedAt, clientApprovedVersion } = version.plan;
+    const { version, zone, approvedAt } = found;
     const content = clientContent(version.content as Kept);
     const status = {
       version: version.versionNo,
       deliveredOn: todayIn(zone, version.deliveredAt!),
-      approvedOn:
-        clientApprovedAt && clientApprovedVersion === version.versionNo
-          ? todayIn(zone, clientApprovedAt)
-          : null,
+      approvedOn: approvedAt ? todayIn(zone, approvedAt) : null,
     };
     // Review 3 BP-05: the paged document, when the version has one.
     const bytes =

@@ -1067,6 +1067,89 @@ describe("B10: the client's approval of the business plan, before it is finalize
     });
   });
 
+  it('BP-10: sending an approved plan again keeps its version, and the client keeps it during a revision', async () => {
+    const id = await readyPlan('Keep me approved');
+    ok(await ask(id));
+    ok(await portal('post', `/plans/${id}/approve`, logins.x, { version: 1 }));
+    const versionNos = async () =>
+      AdvisoryVersionList.parse(
+        ok(await firm('get', `/plans/${id}/versions`, staff.ownerA)),
+      ).items.map((v) => v.versionNo);
+    const pdf = (who: Who, query = '', f: 'a' | 'b' = 'a') =>
+      portal('get', `/plans/${id}/pdf${query}`, who, undefined, f);
+    // The version they approved goes out again: no version 2, and it is still the approved one.
+    ok(await firm('post', `/plans/${id}/send`, staff.ownerA, { channel: 'PORTAL' }));
+    expect(await versionNos()).toEqual([1]);
+    expect(MyAdvisoryPlan.parse(ok(await portal('get', `/plans/${id}`, logins.x)))).toMatchObject({
+      version: 1,
+      approval: { version: 1 },
+      approvedVersion: { version: 1 },
+    });
+    ok(await pdf(logins.x));
+
+    // A revision waits: version 1 stays theirs to open, by its number.
+    ok(await setStatus(id, 'DRAFT'));
+    ok(await setStatus(id, 'IN_REVIEW'));
+    ok(await ask(id, staff.ownerA, undefined, 'A second try (fake)'));
+    expect(MyAdvisoryPlan.parse(ok(await portal('get', `/plans/${id}`, logins.x)))).toMatchObject({
+      version: 2,
+      approval: null,
+      approvedVersion: { version: 1 },
+    });
+    for (const query of ['', '?version=1', '?version=2']) ok(await pdf(logins.x, query));
+    expectError(await pdf(logins.x, '?version=3'), 404, 'NOT_FOUND');
+    expectError(await pdf(logins.x, '?version=one'), 400, 'VALIDATION_FAILED');
+    expectError(await pdf(logins.y, '?version=1'), 404, 'NOT_FOUND');
+    expectError(await pdf(logins.b, '?version=1', 'b'), 404, 'NOT_FOUND');
+
+    // BA-13: they ask for changes, so nothing is sent until the plan is revised.
+    ok(
+      await portal('post', `/plans/${id}/request-changes`, logins.x, {
+        version: 2,
+        comment: 'Smaller, please (fake)',
+      }),
+    );
+    const refused = await firm('post', `/plans/${id}/send`, staff.ownerA, { channel: 'PORTAL' });
+    expectError(refused, 409, 'INVALID_STATUS');
+    expect(JSON.stringify(refused.body)).toContain('revise the plan first');
+
+    // A version never approved is not theirs once a newer one is.
+    ok(await setStatus(id, 'DRAFT'));
+    ok(await setStatus(id, 'IN_REVIEW'));
+    ok(await ask(id, staff.ownerA, undefined, 'A third try (fake)'));
+    expectError(await pdf(logins.x, '?version=2'), 404, 'NOT_FOUND');
+    ok(await pdf(logins.x, '?version=1'));
+  });
+
+  it('BP-06: the website part is left out when staff choose so, and its staff notes never go', async () => {
+    const website = {
+      status: 'PLANNED',
+      objectives: 'Online booking (fake).',
+      staffNotes: 'Client is unsure about cost (fake).',
+    };
+    const withSite = async (name: string, included: boolean) => {
+      const id = await readyPlan(name, 'DRAFT');
+      ok(
+        await firm('patch', `/plans/${id}`, staff.ownerA, {
+          etag: (await detail(id)).etag,
+          strategy: {
+            ...(await detail(id)).strategy,
+            website: { ...website, included },
+          },
+        }),
+      );
+      // Staff keep both.
+      expect((await detail(id)).strategy.website).toMatchObject({ ...website, included });
+      ok(await setStatus(id, 'IN_REVIEW'));
+      ok(await ask(id));
+      const seen = await portal('get', `/plans/${id}`, logins.x);
+      expect(JSON.stringify(seen.body)).not.toContain('unsure about cost');
+      return MyAdvisoryPlan.parse(ok(seen)).website;
+    };
+    expect(await withSite('Site in', true)).toMatchObject({ objectives: website.objectives });
+    expect(await withSite('Site out', false)).toBeNull();
+  });
+
   it('BP-14: the preview is the client’s own view, and says what stops the send; nothing is kept', async () => {
     const id = await readyPlan('Preview me');
     const preview = async (who: Who = staff.ownerA, f: 'a' | 'b' = 'a') =>

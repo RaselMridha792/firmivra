@@ -9,7 +9,7 @@ import type {
   AdvisoryVersionRow,
   DownloadLink,
 } from '@firmivra/types';
-import { missingSections, sectionTodo } from '@firmivra/types';
+import { missingSections, sectionTodo, planDocIsEmpty } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { likeEscape } from '../clients/clients.service.js';
@@ -39,9 +39,10 @@ import {
   LOCKED_PLAN as LOCKED,
   mergeDocument,
   todayIn,
+  planApprovals,
 } from './advisory.common.js';
 import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
-import { keptPlanDoc } from './plan-document.js';
+import { keptPlanDoc, planDocOf } from './plan-document.js';
 import { PlanDocumentService } from './plan-document.service.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
@@ -106,6 +107,9 @@ function canon(value: unknown): string {
         : v;
   return JSON.stringify(sort(value));
 }
+
+/** BA-13: nothing else is sent while the client's request for changes is open. */
+const REVISE_FIRST = 'The client asked for changes; revise the plan first';
 
 /** B10: 409 while the plan waits for the client's approval (Modify Plan withdraws it). */
 const awaitingClient = () =>
@@ -848,6 +852,8 @@ export class AdvisoryPlansService {
           code: 'INVALID_STATUS',
           message: "The plan is waiting for the client's approval in their portal",
         });
+      if (p.status === 'CHANGES_REQUESTED')
+        problems.push({ code: 'INVALID_STATUS', message: REVISE_FIRST });
       const composed = await this.compose(ctx, p, body);
       if (composed.missing.length > 0)
         problems.push({ code: 'PLAN_NOT_READY', message: composed.missing.join('. ') });
@@ -895,6 +901,8 @@ export class AdvisoryPlansService {
       if (p.advisoryClient.archivedAt) throw advErrors.clientArchived();
       // B10: the version is in the client's portal already, waiting for their approval.
       if (p.status === 'AWAITING_CLIENT_APPROVAL') throw awaitingClient();
+      // Their request is on the version they read: an older one sent now would hide it.
+      if (p.status === 'CHANGES_REQUESTED') throw advErrors.invalidStatus(REVISE_FIRST);
       const composed = await this.compose(ctx, p, body);
       if (composed.missing.length > 0 || !composed.version)
         throw advErrors.planNotReady(composed.missing);
@@ -933,9 +941,10 @@ export class AdvisoryPlansService {
           where: { id: prepared.version.id },
           data: { deliveredAt: now, deliveredChannel: channel, deliveredByUserId: userId },
         });
-      } else {
+      } else if (versionNo !== p.clientApprovedVersion) {
         // Each delivery is its own record: a version already delivered is kept as it is, and the
-        // same content is kept again as the next version, with this delivery on it.
+        // same content is kept again as the next version, with this delivery on it. Not the version
+        // the client approved: a copy of it would be one they did not approve.
         versionNo = await this.nextVersionNo(ctx, id);
         await tx.advisoryPlanVersion.create({
           data: {
@@ -1189,6 +1198,7 @@ export class AdvisoryPlansService {
           financials: ctx.perms.viewFinancials
             ? (c.financials as AdvisoryVersionDetail['financials'])
             : null,
+          hasPages: !planDocIsEmpty(planDocOf(c.document)),
           planType: c.planType ?? null,
           document: (c.document ?? {}) as AdvisoryVersionDetail['document'],
           revisionSummary: c.revisionSummary ?? null,
@@ -1223,10 +1233,7 @@ export class AdvisoryPlansService {
         select: { content: true, deliveredAt: true },
       });
       if (!r) throw notFound();
-      const plan = await ctx.tx.advisoryPlan.findFirstOrThrow({
-        where: { businessId, id },
-        select: { clientApprovedAt: true, clientApprovedVersion: true },
-      });
+      const approvedAt = (await planApprovals(ctx.tx, businessId, [id])).get(id)?.get(versionNo);
       const firm = await ctx.tx.business.findUniqueOrThrow({
         where: { id: businessId },
         select: { name: true },
@@ -1235,10 +1242,7 @@ export class AdvisoryPlansService {
       const status = {
         version: versionNo,
         deliveredOn: r.deliveredAt ? todayIn(ctx.timezone, r.deliveredAt) : null,
-        approvedOn:
-          plan.clientApprovedAt && plan.clientApprovedVersion === versionNo
-            ? todayIn(ctx.timezone, plan.clientApprovedAt)
-            : null,
+        approvedOn: approvedAt ? todayIn(ctx.timezone, approvedAt) : null,
       };
       // Review 3 BP-05: the paged document, when the version has one.
       const bytes =

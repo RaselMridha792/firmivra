@@ -652,7 +652,7 @@ export const AdvisoryPlanProfile = z.strictObject({
   registration: z
     .strictObject({
       status: z
-        .enum(['REGISTERED', 'IN_PROGRESS', 'NOT_REGISTERED', 'NOT_APPLICABLE'])
+        .enum(['REGISTERED', 'IN_PROGRESS', 'NOT_REGISTERED', 'NOT_APPLICABLE', 'NOT_SURE'])
         .nullable()
         .optional(),
       /** The state or place it is registered in. */
@@ -741,6 +741,10 @@ export const AdvisoryPlanStrategy = z
         status: z.enum(['NONE', 'PLANNED', 'LIVE', 'REDESIGN']).nullable().optional(),
         objectives: clearable(text(2_000, 'many')),
         plannedWork: clearable(text(2_000, 'many')),
+        /** False keeps this part out of the plan the client gets (true when never chosen). */
+        included: z.boolean().optional(),
+        /** The firm's own notes on it: never in the portal, the PDF or the approval preview. */
+        staffNotes: clearable(text(2_000, 'many')),
       })
       .optional(),
   })
@@ -1092,6 +1096,8 @@ export const AdvisoryVersionDetail = AdvisoryVersionRow.extend({
   ),
   /** The figures and assumptions used; null without "View financial analysis". */
   financials: z.array(AdvisoryFinancialRow).nullable(),
+  /** BP-05: it also has laid-out pages, which its PDF shows. */
+  hasPages: z.boolean().default(false),
   /** BP-03: its type and written sections (both missing on a version kept before them). */
   planType: z.string().nullable(),
   document: AdvisoryPlanDocumentView,

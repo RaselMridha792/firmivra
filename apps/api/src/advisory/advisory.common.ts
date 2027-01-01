@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { Prisma } from '@firmivra/db';
+import type { Prisma, TxClient } from '@firmivra/db';
 import {
   ADVISORY_DISCLAIMER,
   isGridFirmRole,
@@ -293,3 +293,38 @@ export function mergeDocument(
   }
   return out;
 }
+
+/**
+ * When the client approved each version of these plans, by plan and version number. A revision
+ * clears the plan's own approval and a delivered version is never changed, so the audit rows of the
+ * approvals are the lasting record: an approved version stays approved.
+ */
+export async function planApprovals(
+  tx: TxClient,
+  businessId: string,
+  planIds: readonly string[],
+): Promise<Map<string, Map<number, Date>>> {
+  const out = new Map<string, Map<number, Date>>();
+  if (planIds.length === 0) return out;
+  const rows = await tx.auditLog.findMany({
+    where: {
+      businessId,
+      entityType: 'advisory_plan',
+      entityId: { in: [...planIds] },
+      action: 'advisory_plan.client_approved',
+    },
+    orderBy: { createdAt: 'asc' },
+    select: { entityId: true, metadata: true, createdAt: true },
+  });
+  for (const r of rows) {
+    const version = (r.metadata as { version?: unknown } | null)?.version;
+    if (!r.entityId || typeof version !== 'number') continue;
+    const plan = out.get(r.entityId) ?? new Map<number, Date>();
+    out.set(r.entityId, plan.set(version, r.createdAt));
+  }
+  return out;
+}
+
+/** The newest version the client approved, or null. */
+export const newestApproved = (approvals: ReadonlyMap<number, Date> | undefined): number | null =>
+  approvals?.size ? Math.max(...approvals.keys()) : null;

@@ -552,7 +552,8 @@ describe('BA-07: one client workflow, invitation to closeout', () => {
       await call('get', `/advisory/plans/${s.planId}/versions/1/pdf`, people.ownerA),
     );
     expect(v1).toContain('Open the first shop (fake).');
-    expect(v1).not.toContain('Approved by the client');
+    // BP-10: version 1 was approved too, and a revision does not take that away.
+    expect(v1).toContain('Approved by the client on');
     // The client gets the version they read, the same document.
     const mine = await pdfOf(
       await call('get', `/me/advisory/plans/${s.planId}/pdf`, people.client),

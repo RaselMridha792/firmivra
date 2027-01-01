@@ -22,6 +22,8 @@ import {
   type Perms,
   permsOf,
   todayIn,
+  newestApproved,
+  planApprovals,
 } from './advisory.common.js';
 import { computeHealth, formulaOf, type HealthInput } from './health.js';
 
@@ -292,15 +294,7 @@ export class AdvisoryReadService {
     const ids = plans.map((p) => p.id);
     const withClient = plans.filter((p) => WITH_CLIENT.includes(p.status)).map((p) => p.id);
     const [approvals, newest, requests] = await Promise.all([
-      tx.auditLog.findMany({
-        where: {
-          businessId,
-          entityType: 'advisory_plan',
-          entityId: { in: ids },
-          action: 'advisory_plan.client_approved',
-        },
-        select: { entityId: true, metadata: true },
-      }),
+      planApprovals(tx, businessId, ids),
       withClient.length
         ? tx.advisoryPlanVersion.groupBy({
             by: ['planId'],
@@ -314,19 +308,13 @@ export class AdvisoryReadService {
         _count: { _all: true },
       }),
     ]);
-    const approved = new Map<string, number>();
-    for (const a of approvals) {
-      const version = (a.metadata as { version?: unknown } | null)?.version;
-      if (a.entityId && typeof version === 'number')
-        approved.set(a.entityId, Math.max(version, approved.get(a.entityId) ?? 0));
-    }
     const pending = new Map(newest.map((n) => [n.planId, n._max.versionNo]));
     const open = new Map(requests.map((r) => [r.planId, r._count._all]));
     return new Map(
       plans.map((p) => [
         p.id,
         {
-          approvedVersion: p.clientApprovedVersion ?? approved.get(p.id) ?? null,
+          approvedVersion: p.clientApprovedVersion ?? newestApproved(approvals.get(p.id)),
           pendingVersion: pending.get(p.id) ?? null,
           openChangeRequests: open.get(p.id) ?? 0,
         },

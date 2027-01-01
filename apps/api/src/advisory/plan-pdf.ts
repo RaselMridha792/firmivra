@@ -62,6 +62,8 @@ function registrationOf(profile: KeptPlan['profile']): ClientContent['registrati
 /** BP-06: null when the tab is empty. */
 function websiteOf(strategy: KeptPlan['strategy']): ClientContent['website'] {
   const w = part(strategy?.website);
+  // BP-06: staff may keep it out of the client's plan; their own notes on it never leave the firm.
+  if (w['included'] === false) return null;
   const site = {
     brandIdentity: text(w['brandIdentity']),
     status: text(w['status']),
@@ -146,6 +148,7 @@ const REGISTRATION: Record<string, string> = {
   IN_PROGRESS: 'Registration in progress',
   NOT_REGISTERED: 'Not registered yet',
   NOT_APPLICABLE: 'Registration not needed',
+  NOT_SURE: 'Registration to be confirmed',
 };
 /** IN_PROGRESS → In Progress. */
 export const statusText = (s: string) =>

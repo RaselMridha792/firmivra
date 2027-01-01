@@ -1,8 +1,9 @@
-import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import {
   AdvisoryPlanId,
   AdvisoryResourceKey,
   ApproveMyAdvisoryPlanRequest,
+  MyAdvisoryPlanPdfQuery,
   RequestMyAdvisoryPlanChangesRequest,
   type MyAdvisory,
   type MyAdvisoryPlan,
@@ -49,14 +50,16 @@ export class MyAdvisoryController {
     return this.mine.plan(caller(auth, tenant), id);
   }
 
-  /** BA-07: the plan version the client reads, as a PDF behind a 5-minute link. */
+  /** BA-07: the plan version the client reads, or one they approved, as a PDF for 5 minutes. */
   @Get('plans/:id/pdf')
   planPdf(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', new ZodValidationPipe(AdvisoryPlanId)) id: string,
+    @Query(new ZodValidationPipe(MyAdvisoryPlanPdfQuery))
+    q: z.output<typeof MyAdvisoryPlanPdfQuery>,
   ): Promise<DownloadLink> {
-    return this.mine.planPdf(caller(auth, tenant), id);
+    return this.mine.planPdf(caller(auth, tenant), id, q.version);
   }
 
   /** B10: approve the exact version awaiting the client's approval. */

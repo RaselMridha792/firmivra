@@ -526,6 +526,27 @@ describe('BA-02: reports for one client, and the Advisory plans in central Repor
       [clients.c1]: ['SENT', 1, 'APPROVED', 1],
       [clients.c2]: ['AWAITING_CLIENT_APPROVAL', null, 'PENDING_APPROVAL', null],
     });
+    // BA-13: sent back by the client, it says so; the type in its own words.
+    await inFirm('a', (tx) =>
+      tx.advisoryPlan.updateMany({
+        where: { advisoryClientId: adv.a2 },
+        data: { status: 'CHANGES_REQUESTED', planType: 'COMPREHENSIVE' },
+      }),
+    );
+    const byType = JSON.stringify(
+      ok(
+        await central('post', '/run', ownerA, {
+          target: { kind: 'SYSTEM', key: 'advisory_plans' },
+          breakdownBy: 'planType',
+        }),
+      ),
+    );
+    expect(byType).toContain('"Comprehensive"');
+    expect(byType).not.toContain('"COMPREHENSIVE"');
+    expect((await run(ownerA)).table.rows.map((r) => r.cells['clientApproval']).sort()).toEqual([
+      'APPROVED',
+      'CHANGES_REQUESTED',
+    ]);
     // Grouped by the client approval, as the quick report.
     const grouped = await run(ownerA, 'advisory_plans_by_approval');
     expect(grouped.definition.groupBy).toBe('clientApproval');

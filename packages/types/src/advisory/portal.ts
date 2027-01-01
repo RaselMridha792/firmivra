@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type ApiRequest, parseInput } from '../client.js';
+import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { portalMe } from '../clients/client.js';
 import { CalendarDate } from '../clients/schemas.js';
 import { DownloadLink } from '../documents/schemas.js';
@@ -211,6 +211,11 @@ export type MyAdvisoryPlanContent = z.infer<typeof MyAdvisoryPlanContent>;
 export const MyAdvisoryPlan = MyAdvisoryPlanRow.extend(MyAdvisoryPlanContent.shape).extend({
   /** BA-13: the change the client asked for on this version, until a revision answers it. */
   changeRequest: z.object({ comment: z.string(), requestedAt: DateTime }).nullable(),
+  /** BP-10: the newest version they approved, also while a revision waits; null before any. */
+  approvedVersion: z
+    .object({ version: z.number().int().min(1), approvedAt: DateTime })
+    .nullable()
+    .default(null),
   can: z.object({
     /** B10: this version is the one awaiting the client's approval. */
     approve: z.boolean(),
@@ -219,6 +224,12 @@ export const MyAdvisoryPlan = MyAdvisoryPlanRow.extend(MyAdvisoryPlanContent.sha
   }),
 });
 export type MyAdvisoryPlan = z.infer<typeof MyAdvisoryPlan>;
+
+/** GET .../plans/{id}/pdf: a version they approved; without it, the one they read. */
+export const MyAdvisoryPlanPdfQuery = z.strictObject({
+  version: z.coerce.number().int().min(1).optional(),
+});
+export type MyAdvisoryPlanPdfQuery = z.input<typeof MyAdvisoryPlanPdfQuery>;
 
 /**
  * GET .../plans/{id}/approval-preview (BP-14): what the client would read if the plan were sent for
@@ -297,7 +308,8 @@ export function createMyAdvisoryClient(request: ApiRequest, firmSlug: string) {
         post(parseInput(RequestMyAdvisoryPlanChangesRequest, body)),
       ),
     /** BA-07: the plan version the client reads, as a PDF (a 5-minute link). Audited. */
-    planPdf: (id: string): Promise<DownloadLink> => request(DownloadLink, `${plan(id)}/pdf`),
+    planPdf: (id: string, query: MyAdvisoryPlanPdfQuery = {}): Promise<DownloadLink> =>
+      request(DownloadLink, `${plan(id)}/pdf${toQuery(parseInput(MyAdvisoryPlanPdfQuery, query))}`),
     resourcePdf: (key: string): Promise<MyAdvisoryResourcePdf> =>
       request(
         MyAdvisoryResourcePdf,
