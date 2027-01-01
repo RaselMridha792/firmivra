@@ -7,6 +7,7 @@ import {
   SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 
+import { awsSecretName } from '../integrations/secret-store.js';
 // Where a platform integration's credentials live (B8: the row keeps `secret_ref`, a reference
 // only). Every save writes a new secret under a new name, so the database stamps the rotation
 // (it stamps `secret_rotated_at` when the reference changes); the old one is removed after the
@@ -58,12 +59,15 @@ export class MemoryPlatformSecretStore implements PlatformSecretStore {
 }
 
 export class AwsPlatformSecretStore implements PlatformSecretStore {
-  constructor(private readonly client: SecretsManagerClient) {}
+  constructor(
+    private readonly client: SecretsManagerClient,
+    private readonly nameOf: (ref: string) => string,
+  ) {}
 
   async write(ownerId: string, values: Record<string, string>): Promise<string> {
     const out = await this.client.send(
       new CreateSecretCommand({
-        Name: `firmivra/platform/integrations/${ownerId}/${suffix()}`,
+        Name: this.nameOf(`firmivra/platform/integrations/${ownerId}/${suffix()}`),
         SecretString: JSON.stringify(values),
       }),
     );
@@ -98,6 +102,7 @@ export function createPlatformSecretStore(
   if (mode === 'aws')
     return new AwsPlatformSecretStore(
       new SecretsManagerClient({ region: env.AWS_REGION ?? 'us-east-1' }),
+      (ref) => awsSecretName(env, ref),
     );
   if (env.NODE_ENV === 'production')
     throw new Error('SECRETS_MODE=local is not allowed in production');
