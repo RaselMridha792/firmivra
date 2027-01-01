@@ -23,7 +23,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { DialogLead, PreviewDialog } from './template-dialogs';
 import { TEMPLATES_KEY, TEMPLATE_ERRORS, dayText, quiet } from './templates-shared';
-import { templateUse } from './use-template';
+import { blockedUseReason, templateUse, type TemplateUse } from './use-template';
 
 type Dialog = 'preview' | 'share' | 'archive' | 'deactivate';
 
@@ -57,10 +57,20 @@ export function TemplateMenu({
     return api.templates.update(row.id, { status: 'ACTIVE', etag: t.etag });
   }, options);
   // C22: an active template back to draft: no longer offered for use until it is activated again.
-  const deactivate = useApiMutation(async () => {
+  const deactivate = useApiMutation(async (confirm: boolean) => {
     const t = await api.templates.get(row.id);
-    return api.templates.update(row.id, { status: 'DRAFT', etag: t.etag });
+    return api.templates.update(row.id, {
+      status: 'DRAFT',
+      etag: t.etag,
+      ...(confirm ? { confirmAutomationImpact: true } : {}),
+    });
   }, options);
+  // An active automation sends it: the dialog says so, and its next press is the confirmation.
+  const [inUse, setInUse] = useState<string>();
+  const closeDeactivate = () => {
+    setDialog(undefined);
+    setInUse(undefined);
+  };
   const item = (
     label: string,
     icon: typeof Eye,
@@ -78,13 +88,16 @@ export function TemplateMenu({
     ...(row.status === 'DRAFT'
       ? [
           canActivate
-            ? item('Activate', CheckCircle, () =>
-                activate.mutate(undefined, {
-                  onSuccess: () =>
-                    onNotice(`${row.name} is active and can be used now.`, 'success'),
-                  onError: fail,
-                }),
-              )
+            ? // Awaited, not mutate's callbacks: those are dropped when the list reloads under the
+              // menu (a search still loading), and the reason would never show.
+              item('Activate', CheckCircle, () => {
+                activate
+                  .mutateAsync(undefined)
+                  .then(
+                    () => onNotice(`${row.name} is active and can be used now.`, 'success'),
+                    fail,
+                  );
+              })
             : {
                 ...item('Activate', CheckCircle, () =>
                   onNotice('Ask an Owner or Admin to activate this template.', 'error'),
@@ -116,12 +129,11 @@ export function TemplateMenu({
       favorite.mutate(undefined, { onError: fail }),
     ),
     row.status === 'ARCHIVED'
-      ? item('Restore', ArrowCounterClockwise, () =>
-          restore.mutate(undefined, {
-            onSuccess: () => onNotice(`${row.name} restored as a draft.`, 'success'),
-            onError: fail,
-          }),
-        )
+      ? item('Restore', ArrowCounterClockwise, () => {
+          restore
+            .mutateAsync(undefined)
+            .then(() => onNotice(`${row.name} restored as a draft.`, 'success'), fail);
+        })
       : item('Archive', Archive, () => setDialog('archive'), true),
   ];
   return (
@@ -149,25 +161,29 @@ export function TemplateMenu({
           open
           title="Deactivate this template?"
           subtitle={row.name}
-          onClose={() => setDialog(undefined)}
+          onClose={closeDeactivate}
           footer={
             <>
-              <Button variant="secondary" onClick={() => setDialog(undefined)}>
+              <Button variant="secondary" onClick={closeDeactivate}>
                 Keep Active
               </Button>
               <Button
                 disabled={deactivate.isPending}
-                onClick={() =>
-                  deactivate.mutate(undefined, {
-                    onSuccess: () => {
-                      setDialog(undefined);
+                onClick={() => {
+                  deactivate.mutateAsync(inUse !== undefined).then(
+                    () => {
+                      closeDeactivate();
                       onNotice(`${row.name} is a draft again.`, 'success');
                     },
-                    onError: fail,
-                  })
-                }
+                    (e: unknown) => {
+                      if (e instanceof ApiRequestError && e.code === 'AUTOMATION_IN_USE')
+                        setInUse(e.message);
+                      else fail(e as Error);
+                    },
+                  );
+                }}
               >
-                Deactivate
+                {inUse === undefined ? 'Deactivate' : 'Deactivate Anyway'}
               </Button>
             </>
           }
@@ -179,6 +195,11 @@ export function TemplateMenu({
             It goes back to draft: New Message, Communications and automations stop offering it
             until an Owner or Admin activates it again. What was already sent stays as it is.
           </p>
+          {inUse === undefined ? null : (
+            <p role="alert" className="mt-3 text-sm text-warning" data-testid="automation-warning">
+              {inUse} Deactivating it stops them from sending it.
+            </p>
+          )}
         </Modal>
       ) : null}
       {dialog === 'archive' ? (
@@ -297,13 +318,35 @@ export function UseTemplate({
 }) {
   const { role } = useFirm();
   const reasonId = useId();
-  const use = templateUse(row, role === 'OWNER' || role === 'ADMIN');
+  const canActivate = role === 'OWNER' || role === 'ADMIN';
+  const links = useApiQuery([...TEMPLATES_KEY, 'esign-links'], () => api.templateLinks.esign());
+  const base = templateUse(row, canActivate);
+  // R3-R02: an Engagement Agreement opens a Firm Sign draft from its linked esign template,
+  // never from the message template's own id (which would 404).
+  const use: TemplateUse | null =
+    row.kind === 'ENGAGEMENT_AGREEMENT'
+      ? blockedUseReason(row.status, canActivate)
+        ? { reason: blockedUseReason(row.status, canActivate)! }
+        : (() => {
+            const link = links.data?.find((l) => l.templateId === row.id);
+            return link
+              ? {
+                  href: `/firm-sign/new?templateId=${link.esignTemplateId}`,
+                  label: 'Use in Firm Sign',
+                }
+              : {
+                  reason:
+                    'Link this agreement to a Firm Sign template under Structure in the editor first.',
+                };
+          })()
+      : base;
   if (!use) return null;
   if ('href' in use) {
+    const text = use.label ?? 'Use';
     return (
       // TP-F01: the page Use opens offers Back to this list, also when it can't start.
-      <OriginLink href={use.href} aria-label={`Use ${row.name}`} className={className}>
-        Use
+      <OriginLink href={use.href} aria-label={`${text} ${row.name}`} className={className}>
+        {text}
       </OriginLink>
     );
   }

@@ -251,6 +251,9 @@ export const TEMPLATE_ERRORS: Record<string, string> = {
   ACTIVATE_NOT_ALLOWED: 'Only an Owner or Admin can activate a template. Ask one to activate it.',
   DEACTIVATE_NOT_ALLOWED:
     'Only an Owner or Admin can deactivate a template. Ask one to deactivate it.',
+  // R3-R09: Staff are not offered these fields, and may not type them in.
+  SENSITIVE_FIELD_NOT_ALLOWED:
+    'Only an Owner or Admin can add Balance Due, Payment Link, Payment Status or Filing Status to a template. Remove it, or ask one to add it.',
   TEMPLATE_ARCHIVED: 'Restore the template before changing it.',
   FIELD_IN_USE: 'Templates still use this field.',
   TEST_SEND_REFUSED: 'The test could not be sent.',

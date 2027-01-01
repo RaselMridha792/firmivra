@@ -1,10 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { TxClient } from '@firmivra/db';
-import type {
-  MessageTemplateKind,
-  PreviewTemplateRequest,
-  RenderedTemplate,
-  TemplateBrandingView,
+import {
+  FOOTER_EMAIL_KINDS,
+  type MessageTemplateKind,
+  type PreviewTemplateRequest,
+  type RenderedTemplate,
+  type TemplateBrandingView,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { ENV } from '../config/config.module.js';
@@ -27,6 +28,11 @@ export interface Renderable {
 }
 
 type Values = Map<string, string>;
+
+/** R3-R03: the fields marked sensitive, which an SMS never fills (lower case). */
+const SENSITIVE = new Set(
+  BUILT_IN_FIELDS.filter((f) => f.sensitive).map((f) => f.key.toLowerCase()),
+);
 
 const put = (values: Values, key: string, value: string | null | undefined) => {
   if (value !== null && value !== undefined && value !== '') values.set(key.toLowerCase(), value);
@@ -66,7 +72,7 @@ export class TemplateRenderService {
     kind: MessageTemplateKind,
   ): Promise<TemplateBrandingView | null> {
     const letter = kind === 'LETTER_NOTICE';
-    if (!letter && kind !== 'EMAIL' && kind !== 'CAMPAIGN') return null;
+    if (!letter && !FOOTER_EMAIL_KINDS.includes(kind)) return null;
     const { footer, disclaimer } = await firmFooter(tx, businessId);
     if (!letter) return { letterhead: null, signature: null, footer, disclaimer };
     const b = await tx.templateBranding.findUnique({
@@ -205,6 +211,38 @@ export class TemplateRenderService {
     return client;
   }
 
+  /**
+   * R3-R03: the client a real send goes to, as the actor may see them (404 otherwise): the one
+   * chosen, else the appointment's or the invoice's own. Null when none is known.
+   */
+  async recipient(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    ids: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId'>,
+  ) {
+    const clientId =
+      ids.clientId ??
+      (ids.appointmentId
+        ? (
+            await tx.appointment.findFirst({
+              where: { businessId, id: ids.appointmentId },
+              select: { clientId: true },
+            })
+          )?.clientId
+        : ids.invoiceId
+          ? (
+              await tx.invoice.findFirst({
+                where: { businessId, id: ids.invoiceId },
+                select: { clientId: true },
+              })
+            )?.clientId
+          : null);
+    if (!clientId) return null;
+    const c = await this.reachable(tx, businessId, actor, clientId);
+    return { name: c.displayName, email: c.email ?? null, phone: c.phone ?? null };
+  }
+
   private async client(
     tx: TxClient,
     businessId: string,
@@ -320,10 +358,17 @@ export class TemplateRenderService {
    */
   render(t: Renderable, values: Values, isSample: boolean): RenderedTemplate {
     const plain = PLAIN_KINDS.has(t.kind);
-    const body = fill(t.body, values, plain ? 'text' : 'html');
-    const subject = t.subject === null ? null : fill(t.subject, values, 'text');
-    const preview = t.previewText === null ? null : fill(t.previewText, values, 'text');
-    const unresolved = [...new Set([subject, preview, body].flatMap((r) => r?.unresolved ?? []))];
+    // R3-R03: a text is not secure, so an SMS never carries a sensitive field's value.
+    const sms = t.kind === 'SMS';
+    const shown: Values = sms
+      ? new Map([...values].filter(([key]) => !SENSITIVE.has(key)))
+      : values;
+    const body = fill(t.body, shown, plain ? 'text' : 'html');
+    const subject = t.subject === null ? null : fill(t.subject, shown, 'text');
+    const preview = t.previewText === null ? null : fill(t.previewText, shown, 'text');
+    const missing = [...new Set([subject, preview, body].flatMap((r) => r?.unresolved ?? []))];
+    const withheld = sms ? missing.filter((k) => SENSITIVE.has(k.toLowerCase())) : [];
+    const unresolved = missing.filter((k) => !withheld.includes(k));
     const text = plain ? stripTags(body.text) : sanitize(body.text).html;
     return {
       subject: subject ? stripTags(subject.text) : null,
@@ -334,6 +379,8 @@ export class TemplateRenderService {
       sms: t.kind === 'SMS' ? smsLength(text) : null,
       // Y10: the preview adds the firm's branding (see branding()).
       branding: null,
+      withheld,
+      recipient: null,
     };
   }
 }

@@ -1,5 +1,6 @@
 import {
   ArchiveMessageTemplateRequest as ArchiveContract,
+  RestoreTemplateVersionRequest as RestoreVersionContract,
   BulkTemplatesRequest as BulkContract,
   CreateMessageTemplateRequest as CreateContract,
   CreateTemplateCategoryRequest as CreateCategoryContract,
@@ -21,7 +22,7 @@ import {
   UpdateMessageTemplateRequest as UpdateContract,
   UpdateTemplateCategoryRequest as UpdateCategoryContract,
 } from '@firmivra/types';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { badTextPaths } from '../workspaces/input.js';
 
 // The contract's schemas, plus what Postgres cannot hold, refused as 400 VALIDATION_FAILED instead
@@ -39,6 +40,10 @@ export const TemplatesQuery = clean(QueryContract);
 export const CreateTemplateBody = clean(CreateContract);
 export const UpdateTemplateBody = clean(UpdateContract);
 export const ArchiveTemplateBody = clean(ArchiveContract);
+// No body at all (an older client) means no confirmation, as before.
+export const RestoreVersionBody = clean(
+  z.preprocess((value) => value ?? {}, RestoreVersionContract),
+);
 export const SharesBody = clean(SharesContract);
 export const BulkBody = clean(BulkContract);
 export const PreviewBody = clean(PreviewContract);

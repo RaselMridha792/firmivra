@@ -9,8 +9,12 @@ import {
 } from '@firmivra/types';
 import { Button, Input, Select, Textarea } from '@firmivra/ui';
 import { Plus, Trash } from '@phosphor-icons/react';
+import Link from 'next/link';
+import { useState } from 'react';
 import { api } from '../../../../../lib/api';
-import { useApiQuery } from '../../../../../lib/query';
+import { errorMessage } from '../../../../../lib/errors';
+import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { requestListBody, SETUP_ROUTE } from './request-list-lines';
 import { TemplateHelp } from './template-help';
 import { TEMPLATES_KEY, card, quiet } from './templates-shared';
 
@@ -35,6 +39,7 @@ const FREQUENCIES: { value: BookkeepingFrequency; label: string }[] = [
 ];
 
 export type StructureDraft =
+  | { type: 'esign'; id: string }
   | { type: 'link'; id: string }
   | { type: 'tax'; sections: { key: string; title: string; items: string }[] }
   | {
@@ -46,7 +51,10 @@ export type StructureDraft =
 
 /** Whether a kind has a structure to edit here. */
 export const hasStructure = (kind: MessageTemplateKind) =>
-  Boolean(LINKED[kind]) || kind === 'TAX_WORKFLOW' || kind === 'BOOKKEEPING';
+  Boolean(LINKED[kind]) ||
+  kind === 'ENGAGEMENT_AGREEMENT' ||
+  kind === 'TAX_WORKFLOW' ||
+  kind === 'BOOKKEEPING';
 
 /** A row's key: its place when loaded (so an unchanged draft equals its baseline), else new. */
 let added = 0;
@@ -66,6 +74,7 @@ export function draftOf(
   kind: MessageTemplateKind,
   d?: Pick<MessageTemplateDetail, 'linkedTemplate' | 'structure'>,
 ): StructureDraft | null {
+  if (kind === 'ENGAGEMENT_AGREEMENT') return { type: 'esign', id: '' };
   if (LINKED[kind]) return { type: 'link', id: d?.linkedTemplate?.id ?? '' };
   const s = d?.structure;
   if (kind === 'TAX_WORKFLOW') {
@@ -97,7 +106,7 @@ export const linkTarget = (draft: StructureDraft | null): string | null | undefi
 export function structurePayload(draft: StructureDraft | null): {
   structure?: TemplateStructure | null;
 } {
-  if (!draft || draft.type === 'link') return {};
+  if (!draft || draft.type === 'link' || draft.type === 'esign') return {};
   if (draft.type === 'tax') {
     const sections = draft.sections
       .map((s) => ({ title: s.title.trim(), items: lines(s.items) }))
@@ -135,7 +144,15 @@ export function StructurePanel({
       <h2 className="mb-1 flex items-center gap-2 font-display text-lg font-bold text-heading">
         Structure <TemplateHelp area="structure" />
       </h2>
-      {value.type === 'link' && LINKED[kind] ? (
+      {kind === 'ENGAGEMENT_AGREEMENT' ? (
+        templateId ? (
+          <EsignLinkPanel templateId={templateId} disabled={disabled} />
+        ) : (
+          <p className="text-sm text-muted" data-testid="esign-link-save-first">
+            Save this agreement first, then choose the Firm Sign template it opens.
+          </p>
+        )
+      ) : value.type === 'link' && LINKED[kind] ? (
         <LinkedPicker
           kind={LINKED[kind]}
           templateId={templateId}
@@ -149,6 +166,121 @@ export function StructurePanel({
         <BooksParts value={value} onChange={onChange} disabled={disabled} />
       ) : null}
     </section>
+  );
+}
+
+/** R3-R02: link this agreement to one Firm Sign template and map its merge fields. */
+function EsignLinkPanel({ templateId, disabled }: { templateId: string; disabled?: boolean }) {
+  const links = useApiQuery([...TEMPLATES_KEY, 'esign-links'], () => api.templateLinks.esign());
+  const esign = useApiQuery([...TEMPLATES_KEY, 'esign-options'], () => api.esign.templates.list());
+  const current = links.data?.find((l) => l.templateId === templateId);
+  const [esignTemplateId, setEsignTemplateId] = useState('');
+  const [mapping, setMapping] = useState<{ source: string; target: string }[]>([]);
+  const [error, setError] = useState('');
+
+  const save = useApiMutation(
+    (body: {
+      templateId: string;
+      esignTemplateId: string;
+      fieldMapping: { source: string; target: string }[];
+    }) => api.templateLinks.createEsign(body),
+    { invalidate: [...TEMPLATES_KEY, 'esign-links'] },
+  );
+  const remove = useApiMutation((id: string) => api.templateLinks.removeEsign(id), {
+    invalidate: [...TEMPLATES_KEY, 'esign-links'],
+  });
+
+  const chosen = esignTemplateId || current?.esignTemplateId || '';
+  const rows = mapping.length ? mapping : (current?.fieldMapping ?? []);
+
+  return (
+    <div className="flex flex-col gap-3" data-testid="esign-link-panel">
+      <p className="text-sm text-muted">
+        Choose the Firm Sign template this agreement opens. Its fields are carried into a new
+        signature draft; this agreement stays unchanged.
+      </p>
+      <Select
+        label="Firm Sign template"
+        value={chosen}
+        disabled={disabled || !esign.data}
+        onChange={(e) => setEsignTemplateId(e.target.value)}
+        options={[
+          { value: '', label: esign.data ? 'Choose…' : 'Loading…' },
+          ...(esign.data?.items ?? []).map((t) => ({ value: t.id, label: t.name })),
+        ]}
+      />
+      <div className="flex flex-col gap-2">
+        <span className="text-sm font-semibold text-heading">Field mapping</span>
+        {rows.map((m, i) => (
+          <div key={i} className="flex flex-wrap items-center gap-2">
+            <Input
+              label={`Mapping source ${i + 1}`}
+              value={m.source}
+              disabled={disabled}
+              onChange={(e) =>
+                setMapping(rows.map((r, j) => (j === i ? { ...r, source: e.target.value } : r)))
+              }
+            />
+            <span className="text-muted">→</span>
+            <Input
+              label={`Mapping target ${i + 1}`}
+              value={m.target}
+              disabled={disabled}
+              onChange={(e) =>
+                setMapping(rows.map((r, j) => (j === i ? { ...r, target: e.target.value } : r)))
+              }
+            />
+            <Button
+              type="button"
+              className={quiet}
+              aria-label={`Remove mapping ${i + 1}`}
+              disabled={disabled}
+              onClick={() => setMapping(rows.filter((_, j) => j !== i))}
+            >
+              <Trash aria-hidden />
+            </Button>
+          </div>
+        ))}
+        <Button
+          type="button"
+          className={quiet}
+          disabled={disabled}
+          onClick={() => setMapping([...rows, { source: '', target: '' }])}
+        >
+          <Plus aria-hidden /> Add mapping
+        </Button>
+      </div>
+      {error ? <p className="text-sm text-danger">{error}</p> : null}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          disabled={disabled || !chosen || save.isPending}
+          onClick={() => {
+            setError('');
+            save.mutate(
+              {
+                templateId,
+                esignTemplateId: chosen,
+                fieldMapping: rows.filter((m) => m.source.trim() && m.target.trim()),
+              },
+              { onError: (e) => setError(e.message) },
+            );
+          }}
+        >
+          Save Firm Sign link
+        </Button>
+        {current ? (
+          <Button
+            type="button"
+            className={quiet}
+            disabled={disabled || remove.isPending}
+            onClick={() => remove.mutate(current.id)}
+          >
+            Remove link
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
@@ -195,10 +327,23 @@ function LinkedPicker({
         ]}
       />
       {options.isError ? <p className={quiet}>The list is not available right now.</p> : null}
-      {options.data && free.length === 0 ? (
-        <p className={quiet}>
-          There is nothing to choose yet: make one in its module first, then come back.
+      {options.data && free.length === 0 && kind !== 'DOCUMENT_REQUEST' ? (
+        <p className={quiet} data-testid="structure-setup">
+          There is nothing to choose yet.{' '}
+          <Link className="text-link underline" href={SETUP_ROUTE[kind].href}>
+            {SETUP_ROUTE[kind].label}
+          </Link>
+          , then come back to choose it here.
         </p>
+      ) : null}
+      {/* R3-R06: request lists have no page of their own, so one is set up right here. */}
+      {kind === 'DOCUMENT_REQUEST' && options.data && !disabled ? (
+        <RequestListSetup
+          open={free.length === 0}
+          onCreated={(id) => {
+            void options.refetch().then(() => onChange(id));
+          }}
+        />
       ) : null}
       {chosen ? (
         <ol className="list-decimal pl-5 text-sm text-text" data-testid="structure-steps">
@@ -207,6 +352,80 @@ function LinkedPicker({
           ))}
         </ol>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * R3-R06: a new firm request list, made here because Documents has no page for one. It is the
+ * same list Create Document Request offers (owner FIRM), so the request it sends asks for these.
+ */
+function RequestListSetup({
+  open: startOpen,
+  onCreated,
+}: {
+  open: boolean;
+  onCreated: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(startOpen);
+  const [name, setName] = useState('');
+  const [lines, setLines] = useState('');
+  const body = requestListBody(name, lines);
+  const create = useApiMutation(() => api.documentLibrary.createTemplate(body!), {
+    invalidate: ['document-request-templates'],
+    onSuccess: (list) => {
+      setOpen(false);
+      setName('');
+      setLines('');
+      onCreated(list.id);
+    },
+  });
+  if (!open) {
+    return (
+      <Button
+        variant="secondary"
+        className="self-start"
+        onClick={() => setOpen(true)}
+        data-testid="request-list-new"
+      >
+        <Plus aria-hidden className="size-4" /> New request list
+      </Button>
+    );
+  }
+  return (
+    <div className={`${card} flex flex-col gap-3`} data-testid="request-list-setup">
+      <p className="text-sm text-text">
+        Your firm has no request list for this yet. Make one here: it is also offered on Create
+        Document Request.
+      </p>
+      <Input
+        label="Request list name"
+        value={name}
+        maxLength={100}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <Textarea
+        label="Documents to request, one per line"
+        hint='End a line with "(optional)" when the client may skip it.'
+        rows={5}
+        value={lines}
+        onChange={(e) => setLines(e.target.value)}
+      />
+      {create.error ? (
+        <p role="alert" className="text-sm text-danger">
+          {errorMessage(create.error)}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={!body || create.isPending} onClick={() => create.mutate(undefined)}>
+          {create.isPending ? 'Saving…' : 'Save request list'}
+        </Button>
+        {!startOpen ? (
+          <Button variant="secondary" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }

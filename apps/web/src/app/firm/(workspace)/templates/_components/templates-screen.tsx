@@ -198,7 +198,6 @@ export function TemplatesScreen() {
             <h1 className="flex items-center gap-2 font-display text-4xl font-bold text-heading">
               Templates <TemplateHelp area="overview" />
             </h1>
-            <p className="text-xl font-semibold text-action">Create once. Use everywhere.</p>
             <p className="text-base text-muted">
               Save time, maintain consistency, and deliver a professional client experience.
             </p>

@@ -23,6 +23,7 @@ import {
   type DocumentsClient,
   LibraryQuery,
   parseInput,
+  CreateRequestTemplateRequest,
   type RequestPacketDetail,
   type RequestPacketRow,
   RequestPacketsQuery,
@@ -41,6 +42,7 @@ import { SAMPLE_PDF_URL } from './esign-common';
 import { serviceMockClientIds } from './service-engagements';
 import { mockMe } from './appointments';
 import { teamFixtures } from './team';
+import { addMockRequestList } from './templates';
 
 // Synthetic folders and the upload step of the firm's document library (R55 contract,
 // `api.documentLibrary`) for mock mode. Uploads go through the documents mock (`api.documents`),
@@ -1383,7 +1385,34 @@ export function createDocumentLibraryMock(options: {
       await mockDelay();
       return structuredClone(templates);
     },
-    createTemplate: notInMock,
+    // R3-R06: Templates sets a firm request list up here; it is offered there to link as well.
+    createTemplate: async (body) => {
+      await mockDelay();
+      const input = parseInput(CreateRequestTemplateRequest, body);
+      const n = 900 + templates.length;
+      const made: RequestTemplate = {
+        id: templateId(n),
+        name: input.name,
+        description: input.description ?? null,
+        owner: input.owner,
+        items: input.items.map((item, i) => ({
+          id: `0199d2b0-7e00-7000-8000-${String(n * 100 + i + 1).padStart(12, '0')}`,
+          title: item.title,
+          description: item.description ?? null,
+          required: item.required,
+          category: null,
+        })),
+        updatedAt: new Date().toISOString(),
+      };
+      templates.push(made);
+      if (made.owner === 'FIRM')
+        addMockRequestList({
+          id: made.id,
+          name: made.name,
+          steps: made.items.map((i) => (i.required ? i.title : `${i.title} (optional)`)),
+        });
+      return structuredClone(made);
+    },
     updateTemplate: notInMock,
     archiveTemplate: notInMock,
     settings: async () => {

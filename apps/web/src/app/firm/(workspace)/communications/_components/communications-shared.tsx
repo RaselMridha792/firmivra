@@ -154,9 +154,12 @@ export const EXCLUSION_REASON: Record<string, string> = {
   NO_CONSENT: 'No consent',
   DUPLICATE: 'Duplicate',
 };
-/** What a missing channel means: no email, no mobile, or (an announcement, CM-F05) no portal login. */
+/**
+ * What a missing channel means: no email, no mobile, or (an announcement, CM-F05) no portal
+ * login and, R3-R05, no email address to send it to instead.
+ */
 export const MISSING_CHANNEL: Record<CommunicationDetail['channel'], string> = {
   EMAIL: 'No email address',
   SMS: 'No phone number',
-  ANNOUNCEMENT: 'No portal access',
+  ANNOUNCEMENT: 'No portal access or email address',
 };
