@@ -94,6 +94,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'staff.documents_verified',
                 label: 'Staff documents verified - Hana Kim',
                 tone: 'success',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000002',
@@ -101,6 +102,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'staff.role_changed',
                 label: 'Role changed to Manager - Lena Fischer',
                 tone: 'warning',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000003',
@@ -108,6 +110,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'settings.branding_updated',
                 label: 'Branding settings updated',
                 tone: 'info',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000004',
@@ -115,6 +118,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'staff.invited',
                 label: 'New staff user added - S. Whitley',
                 tone: 'user',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000005',
@@ -122,6 +126,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'system.backup_completed',
                 label: 'System backup completed successfully',
                 tone: 'system',
+                actor: 'Mock User',
               },
             ],
       };

@@ -172,6 +172,9 @@ function buildFixtures() {
       portalName: 'LVP Accounting & Taxes Client Portal',
       header: 'Your Documents. Your Information. All in One Place.',
       welcomeMessage: 'Secure. Convenient. Designed for You.',
+      faviconUrl: assetUrl(lvpLogoLight.src),
+      loginBackgroundUrl: assetUrl(lvpLogoLight.src),
+      loginMessage: 'Welcome back. Your tax documents are ready when you are.',
     },
     signUpOpen: true,
     legal: {

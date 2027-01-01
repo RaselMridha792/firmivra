@@ -167,7 +167,7 @@ function ResultGroup({
 /**
  * Header search (Settings review, Overview item 7): clients, and team members for those who manage
  * the team, as you type; each result opens its record. Enter opens the clients list with the text.
- * Locations join the results when their API exists (R1).
+ * OV-7: offices too, for those who manage them; a result opens the office's profile on Locations.
  */
 export function FirmSearch({ team }: { team: boolean }) {
   const router = useRouter();
@@ -191,7 +191,7 @@ export function FirmSearch({ team }: { team: boolean }) {
   const locations = useQuery({
     queryKey: ['header-search', 'locations', term],
     queryFn: () => api.locations.list({ search: term, limit: 5 }),
-    enabled: ready,
+    enabled: ready && team,
     placeholderData: keepPreviousData,
   });
   const shown = open && ready;
@@ -260,7 +260,7 @@ export function FirmSearch({ team }: { team: boolean }) {
             query={locations}
             rows={(locations.data?.items ?? []).map((loc) => ({
               id: loc.id,
-              href: `/settings/locations/${loc.id}`,
+              href: `/settings/locations?location=${loc.id}`,
               name: loc.name,
               detail: loc.addressLine1 ?? loc.city ?? null,
             }))}

@@ -20,6 +20,8 @@ export function LeaveGuard() {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const link = (event.target as Element | null)?.closest?.('a[href]');
       if (!(link instanceof HTMLAnchorElement) || link.target === '_blank' || link.download) return;
+      // A link whose own form offers more (Save and Leave) asks by itself.
+      if (link.dataset['asksItself'] !== undefined) return;
       const url = new URL(link.href, window.location.href);
       if (url.origin !== window.location.origin) return;
       // The same page (a hash or the same address) loses nothing.

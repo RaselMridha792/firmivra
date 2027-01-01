@@ -22,6 +22,7 @@ import {
   UpdateLocationRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
+import { shareLocationStaff } from './location-staff';
 import { mockClientServices } from './clients';
 import { teamFixtures } from './team';
 
@@ -185,6 +186,7 @@ export function createLocationsMock(options: Options = {}): LocationsClient {
           updatedAt: daysAgo(8),
         },
       ];
+  shareLocationStaff(() => rows);
   let actions: LocationAction[] = [];
   const activity: AdminActivityItem[] = options.empty
     ? []
@@ -195,6 +197,7 @@ export function createLocationsMock(options: Options = {}): LocationsClient {
           action: 'location.updated',
           label: 'Location information updated: Auburn Office',
           tone: 'info',
+          actor: 'Mock User',
         },
         {
           id: id('02', 2),
@@ -202,6 +205,7 @@ export function createLocationsMock(options: Options = {}): LocationsClient {
           action: 'location.staff_set',
           label: 'Staff assigned: Lawrenceville Office',
           tone: 'user',
+          actor: 'Mock User',
         },
         {
           id: id('02', 3),
@@ -209,6 +213,7 @@ export function createLocationsMock(options: Options = {}): LocationsClient {
           action: 'location.deactivated',
           label: 'Location deactivated: Virtual Office',
           tone: 'warning',
+          actor: 'Mock User',
         },
         {
           id: id('02', 4),
@@ -216,6 +221,7 @@ export function createLocationsMock(options: Options = {}): LocationsClient {
           action: 'location.created',
           label: 'Location created: Auburn Office',
           tone: 'success',
+          actor: 'Mock User',
         },
       ];
 
@@ -228,7 +234,14 @@ export function createLocationsMock(options: Options = {}): LocationsClient {
     }
   };
   const log = (action: string, label: string, tone: AdminActivityItem['tone']) =>
-    activity.unshift({ id: id('02', ++seq), at: new Date().toISOString(), action, label, tone });
+    activity.unshift({
+      id: id('02', ++seq),
+      at: new Date().toISOString(),
+      action,
+      label,
+      tone,
+      actor: 'Mock User',
+    });
   const find = (locationId: string) => {
     const row = rows.find((r) => r.id === locationId);
     if (!row) throw fail(404, 'NOT_FOUND', 'Not found');

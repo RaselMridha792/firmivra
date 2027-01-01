@@ -83,6 +83,7 @@ import {
   StaffImportRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
+import { worksAt } from './location-staff';
 import { mockUploadTicket } from './upload-ticket';
 
 /**
@@ -772,6 +773,7 @@ export function listStaffRows(
     role?: MembershipRole;
     customRoleId?: string;
     departmentId?: string;
+    locationId?: string;
   },
 ): StaffListItem[] {
   const s = storeFor(options);
@@ -792,6 +794,7 @@ export function listStaffRows(
         return false;
       }
       if (q.customRoleId && d.customRole?.id !== q.customRoleId) return false;
+      if (q.locationId && !worksAt(q.locationId, d.userId)) return false;
       if (
         q.status &&
         q.status !== 'all' &&
