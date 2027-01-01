@@ -2951,6 +2951,30 @@ describe('M01: Used in, for the record a template was used on', () => {
       'NOT_FOUND',
     );
     const theirs = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE' }, people.ownerB, 'b');
+    // Their client can only get a portal message with a portal login of its own.
+    const login = person('client-b');
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: {
+          id: login.id,
+          cognitoSub: login.id,
+          pool: 'CLIENT',
+          email: login.email,
+          name: 'Fake R55m clientB',
+        },
+      }),
+    );
+    await inFirm('b', (tx) =>
+      tx.clientAccount.create({
+        data: {
+          businessId: firms.b,
+          userId: login.id,
+          email: login.email,
+          clientId: clients.cB,
+          status: 'ACTIVE',
+        },
+      }),
+    );
     const made = await sent(people.ownerB, theirs.id, clients.cB, 'b');
     const mine = await getT(t.id);
     expect(mine.recentUses.map((u) => u.usedIn?.id)).not.toContain(made.id);
