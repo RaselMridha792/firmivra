@@ -1,4 +1,10 @@
-import { type ApiRequest, parseInput, toQuery } from '../client.js';
+import {
+  type ApiBinaryDownload,
+  type ApiBinaryFile,
+  type ApiRequest,
+  parseInput,
+  toQuery,
+} from '../client.js';
 import { OkResponse } from '../schemas.js';
 import { ConfirmUploadRequest, DownloadLink, UploadTicket } from '../documents/schemas.js';
 import {
@@ -84,6 +90,14 @@ import {
   UpdateAdvisoryRecommendationRequest,
   UpdateAdvisoryWorkstreamRequest,
 } from './schemas.js';
+import {
+  ConfirmPlanDocPictureUploadRequest,
+  CreatePlanDocPictureUploadRequest,
+  PlanDocPictureFile,
+  PlanDocPictureId,
+  PlanDocView,
+  SavePlanDocRequest,
+} from './plan-document.js';
 
 const BASE = '/business/advisory';
 const advisoryClient = (id: string) => `${BASE}/clients/${parseInput(AdvisoryClientId, id)}`;
@@ -105,7 +119,7 @@ const post = (body?: unknown) => ({ method: 'POST', ...(body === undefined ? {} 
  * anything is sent. No business id is ever sent. Meetings are scheduled in Appointments, notes and
  * documents live in their own modules on the client's engagement.
  */
-export function createAdvisoryClient(request: ApiRequest) {
+export function createAdvisoryClient(request: ApiRequest, binary: ApiBinaryDownload) {
   return {
     // ----- Overview and services -----
     overview: async (): Promise<AdvisoryOverview> => request(AdvisoryOverview, `${BASE}/overview`),
@@ -261,6 +275,40 @@ export function createAdvisoryClient(request: ApiRequest) {
       request(AdvisoryPlanDetail, `${plan(id)}/archive`, post()),
     restorePlan: async (id: string): Promise<AdvisoryPlanDetail> =>
       request(AdvisoryPlanDetail, `${plan(id)}/restore`, post()),
+    // Review 3 BP-05: the plan's paged document (./plan-document.ts).
+    planDocument: async (id: string): Promise<PlanDocView> =>
+      request(PlanDocView, `${plan(id)}/document`),
+    /** 409 SAVE_CONFLICT, PLAN_LOCKED or PLAN_ARCHIVED; 413 DOCUMENT_TOO_LARGE. */
+    savePlanDocument: async (id: string, body: SavePlanDocRequest): Promise<PlanDocView> =>
+      request(PlanDocView, `${plan(id)}/document`, {
+        method: 'PUT',
+        body: parseInput(SavePlanDocRequest, body),
+      }),
+    /** The working copy as a PDF, as it is saved now (a 5-minute link). Audited. */
+    planDocumentPdf: async (id: string): Promise<DownloadLink> =>
+      request(DownloadLink, `${plan(id)}/document/pdf`),
+    /** Step 1 of adding a picture (PNG or JPEG, at most 5 MB). */
+    createPlanDocPictureUpload: async (
+      id: string,
+      body: CreatePlanDocPictureUploadRequest,
+    ): Promise<UploadTicket> =>
+      request(
+        UploadTicket,
+        `${plan(id)}/document/pictures/upload`,
+        post(parseInput(CreatePlanDocPictureUploadRequest, body)),
+      ),
+    /** Step 3: the stored picture checked. Place it, then save the document. */
+    confirmPlanDocPictureUpload: async (
+      id: string,
+      body: ConfirmPlanDocPictureUploadRequest,
+    ): Promise<PlanDocPictureFile> =>
+      request(
+        PlanDocPictureFile,
+        `${plan(id)}/document/pictures`,
+        post(parseInput(ConfirmPlanDocPictureUploadRequest, body)),
+      ),
+    planDocPicture: async (id: string, pictureId: string): Promise<ApiBinaryFile> =>
+      binary(`${plan(id)}/document/pictures/${parseInput(PlanDocPictureId, pictureId)}`, 'picture'),
     versions: async (id: string): Promise<AdvisoryVersionList['items']> =>
       (await request(AdvisoryVersionList, `${plan(id)}/versions`)).items,
     /** BA-07: the version as the PDF the client gets (a 5-minute link). Audited. */

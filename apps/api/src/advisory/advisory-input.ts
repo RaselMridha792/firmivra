@@ -1,5 +1,8 @@
 import {
+  ConfirmPlanDocPictureUploadRequest,
   ConfirmUploadRequest,
+  CreatePlanDocPictureUploadRequest,
+  SavePlanDocRequest,
   SaveAdvisoryResourceRequest,
   StartAdvisoryResourceFileRequest,
   AddAdvisoryWorkstreamRequest,
@@ -70,6 +73,10 @@ export const HistoryQuery = clean(AdvisoryHistoryQuery);
 
 export const PlansQuery = clean(AdvisoryPlansQuery);
 export const CreatePlanBody = clean(CreateAdvisoryPlanRequest);
+/** Review 3 BP-05: the plan's paged document and its pictures. */
+export const SaveDocumentBody = clean(SavePlanDocRequest);
+export const DocPictureUploadBody = clean(CreatePlanDocPictureUploadRequest);
+export const ConfirmDocPictureBody = clean(ConfirmPlanDocPictureUploadRequest);
 export const UpdatePlanBody = clean(UpdateAdvisoryPlanRequest);
 export const SetPlanStatusBody = clean(SetAdvisoryPlanStatusRequest);
 export const FinalizeBody = clean(FinalizeAdvisoryPlanRequest);

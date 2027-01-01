@@ -691,7 +691,7 @@ export const api = {
   advisory:
     dev && mocked('advisory')
       ? createAdvisoryMock({ role: MOCK_ROLE, empty: mockedEmpty('advisory') })
-      : createAdvisoryClient(request),
+      : createAdvisoryClient(request, binary),
   /**
    * Integrations (R55): the main page, marketplace, connect and configure, manage a connection,
    * requests and Custom API. Real API only until its mock is written.

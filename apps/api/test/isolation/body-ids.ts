@@ -220,6 +220,16 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^PUT \/api\/v1\/business\/tax-planning\/plans\/:id\/layout$/,
     why: 'a picture placed in the layout: only a file uploaded for this plan, under the plan’s own folder in the firm’s prefix, is taken (else 400), so another firm’s picture id names nothing here; tax-plan-layout-editing.e2e.test.ts sends one (Tax Planning R02)',
   },
+  ...['document.sections.id', 'document.sections.blocks.id'].map((field) => ({
+    field,
+    routes: /^PUT \/api\/v1\/business\/advisory\/plans\/:id\/document$/,
+    why: 'a section’s or a block’s own id inside the saved document (JSON), made in the browser; it names no record (Business Advisory BP-05)',
+  })),
+  {
+    field: 'document.sections.blocks.pictureId',
+    routes: /^PUT \/api\/v1\/business\/advisory\/plans\/:id\/document$/,
+    why: 'a picture placed in the document: only a file uploaded for this plan, under the plan’s own folder in the firm’s prefix, is taken (else 400), so another firm’s picture id names nothing here; advisory-plan-document.e2e.test.ts sends one (Business Advisory BP-05)',
+  },
   {
     field: 'checklist.id',
     routes: /^POST \/api\/v1\/business\/tasks(\/drafts)?$/,

@@ -1,4 +1,16 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
 import { z } from 'zod';
 import {
   AdvisoryActionItemId,
@@ -47,6 +59,10 @@ import {
   type AdvisoryWorkstreamEngagement,
   AdvisoryWorkstreamId,
   type OkResponse,
+  type PlanDocPictureFile,
+  PlanDocPictureId,
+  type PlanDocView,
+  type UploadPutTicket,
 } from '@firmivra/types';
 import {
   Access,
@@ -100,11 +116,15 @@ import {
   UpdateGoalBody,
   UpdateMilestoneBody,
   UpdatePlanBody,
+  SaveDocumentBody,
+  DocPictureUploadBody,
+  ConfirmDocPictureBody,
   UpdateRecommendationBody,
   UpdateWorkstreamBody,
 } from './advisory-input.js';
 import { AdvisoryOverviewService } from './advisory-overview.service.js';
 import { AdvisoryPlansService } from './advisory-plans.service.js';
+import { PlanDocumentService } from './plan-document.service.js';
 import { AdvisoryReportsService } from './advisory-reports.service.js';
 import { AdvisoryResourcesService } from './advisory-resources.service.js';
 
@@ -113,6 +133,7 @@ type Out<S extends z.ZodType> = z.output<S>;
 const clientPipe = new ZodValidationPipe(AdvisoryClientId);
 const workstreamPipe = new ZodValidationPipe(AdvisoryWorkstreamId);
 const planPipe = new ZodValidationPipe(AdvisoryPlanId);
+const docPicturePipe = new ZodValidationPipe(PlanDocPictureId);
 const goalPipe = new ZodValidationPipe(AdvisoryGoalId);
 const milestonePipe = new ZodValidationPipe(AdvisoryMilestoneId);
 const recommendationPipe = new ZodValidationPipe(AdvisoryRecommendationId);
@@ -144,6 +165,7 @@ export class AdvisoryController {
     private readonly actions: AdvisoryActionsService,
     private readonly reportsService: AdvisoryReportsService,
     private readonly library: AdvisoryResourcesService,
+    private readonly documents: PlanDocumentService,
   ) {}
 
   // ----- Overview and services -----
@@ -458,6 +480,81 @@ export class AdvisoryController {
   ): Promise<AdvisoryPlanDetail> {
     const w = who(auth, tenant);
     return this.plans.setArchived(w.businessId, w.tenant, w.userId, id, false);
+  }
+
+  // ----- Review 3 BP-05: the plan's paged document -----
+
+  @Get('plans/:id/document')
+  planDocument(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<PlanDocView> {
+    const w = who(auth, tenant);
+    return this.documents.view(w.businessId, w.tenant, w.userId, id);
+  }
+
+  @Put('plans/:id/document')
+  savePlanDocument(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(SaveDocumentBody)) body: Out<typeof SaveDocumentBody>,
+  ): Promise<PlanDocView> {
+    const w = who(auth, tenant);
+    return this.documents.save(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** The working copy as a PDF, as it is saved now. */
+  @Get('plans/:id/document/pdf')
+  planDocumentPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<DownloadLink> {
+    const w = who(auth, tenant);
+    return this.documents.pdf(w.businessId, w.tenant, w.userId, id);
+  }
+
+  @Post('plans/:id/document/pictures/upload')
+  @HttpCode(200)
+  planDocPictureUpload(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(DocPictureUploadBody)) body: Out<typeof DocPictureUploadBody>,
+  ): Promise<UploadPutTicket> {
+    const w = who(auth, tenant);
+    return this.documents.ticket(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  @Post('plans/:id/document/pictures')
+  @HttpCode(200)
+  confirmPlanDocPicture(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(ConfirmDocPictureBody)) body: Out<typeof ConfirmDocPictureBody>,
+  ): Promise<PlanDocPictureFile> {
+    const w = who(auth, tenant);
+    return this.documents.confirm(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  @Get('plans/:id/document/pictures/:pictureId')
+  @Header('Cache-Control', 'private, no-store')
+  async planDocPicture(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('pictureId', docPicturePipe) pictureId: string,
+  ): Promise<StreamableFile> {
+    const w = who(auth, tenant);
+    const file = await this.documents.picture(w.businessId, w.tenant, w.userId, id, pictureId);
+    return new StreamableFile(file.bytes, {
+      type: file.type,
+      length: file.bytes.byteLength,
+      disposition: 'inline',
+    });
   }
 
   @Get('plans/:id/versions')

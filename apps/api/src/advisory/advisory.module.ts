@@ -26,6 +26,7 @@ import {
 import { AdvisoryController } from './advisory.controller.js';
 import { MyAdvisoryController } from './my-advisory.controller.js';
 import { MyAdvisoryService } from './my-advisory.service.js';
+import { PlanDocPictureTokens, PlanDocumentService } from './plan-document.service.js';
 
 /**
  * The Business Advisory & Development module (R55; contract in packages/types/src/advisory): the
@@ -42,6 +43,13 @@ import { MyAdvisoryService } from './my-advisory.service.js';
     AdvisoryReadService,
     AdvisoryClientsService,
     AdvisoryPlansService,
+    // Review 3 BP-05: the plan's paged document and its pictures.
+    PlanDocumentService,
+    {
+      provide: PlanDocPictureTokens,
+      inject: [ENV],
+      useFactory: (env: Env) => new PlanDocPictureTokens(poolSecrets(env)),
+    },
     AdvisoryFinancialsService,
     AdvisoryGoalsService,
     AdvisoryActionsService,

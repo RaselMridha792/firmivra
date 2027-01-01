@@ -52,6 +52,13 @@ import {
   UpdateAdvisoryPlanRequest,
   UpdateAdvisoryRecommendationRequest,
   UpdateAdvisoryWorkstreamRequest,
+  ConfirmPlanDocPictureUploadRequest,
+  CreatePlanDocPictureUploadRequest,
+  EMPTY_PLAN_DOC,
+  PLAN_DOC_LIMITS,
+  planDocBytes,
+  planDocPictures,
+  SavePlanDocRequest,
   parseInput,
   type AdvisoryActionItemRow,
   type AdvisoryActivity,
@@ -82,6 +89,8 @@ import {
   type AdvisoryVersionRow,
   type AdvisoryWorkstream,
   type MemberRef,
+  type PlanDoc,
+  type PlanDocView,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockAdoptAdvisoryMeeting, mockAppointmentStatus, mockMe } from './appointments';
@@ -588,6 +597,15 @@ export function createAdvisoryMock({
         : ['SECURE_LINK', 'PDF']) as AdvisoryResource['formats'],
     };
   };
+  // Review 3 BP-05: each plan's paged document, and the pictures uploaded for it (their size is not
+  // read here: every one is 320 by 200 pixels, shown as one synthetic pixel).
+  const planDocs = new Map<
+    string,
+    { document: PlanDoc; revision: number; savedAt: string | null; savedBy: MemberRef | null }
+  >();
+  const docPictures = new Map<string, { planId: string; confirmed: boolean }>();
+  const PIXEL =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const FACTORS = healthFactors();
   let next = 1;
   const id = (block: string) => uid(block, 9000 + next++);
@@ -1520,6 +1538,42 @@ export function createAdvisoryMock({
       etag: String(p.version),
     };
   };
+  const planDocOf = (planId: string) =>
+    planDocs.get(planId) ?? { document: EMPTY_PLAN_DOC, revision: 0, savedAt: null, savedBy: null };
+  const docLockedReason = (p: PlanState): string | null =>
+    p.status === 'ARCHIVED'
+      ? 'This plan is archived. Restore it to change it.'
+      : p.status === 'FINALIZED'
+        ? 'This plan is finalized. Modify Plan starts a new draft revision.'
+        : p.status === 'SENT'
+          ? 'This plan was sent to the client. Modify Plan starts a new draft revision.'
+          : p.status === 'AWAITING_CLIENT_APPROVAL'
+            ? "This plan is waiting for the client's approval. Modify Plan withdraws the request."
+            : null;
+  const planDocView = (p: PlanState): PlanDocView => {
+    const s = planDocOf(p.id);
+    return {
+      document: s.document,
+      revision: s.revision,
+      savedAt: s.savedAt,
+      savedByName: s.savedBy?.name ?? null,
+      canEdit: docLockedReason(p) === null,
+      lockedReason: docLockedReason(p),
+      disclaimer: ADVISORY_DISCLAIMER,
+      plan: {
+        name: p.name,
+        clientName: clientOf(p.advisoryClientId).name,
+        planType: p.planType,
+        targetYear: p.targetYear,
+      },
+    };
+  };
+  const changeableDoc = (planId: string): PlanState => {
+    const p = findPlan(planId);
+    const reason = docLockedReason(p);
+    if (reason) throw fail(409, p.status === 'ARCHIVED' ? 'PLAN_ARCHIVED' : 'PLAN_LOCKED', reason);
+    return p;
+  };
   function snapshot(
     p: PlanState,
     versionNo: number,
@@ -2343,6 +2397,84 @@ export function createAdvisoryMock({
         log(p.advisoryClientId, 'advisory.plan_restored', 'Plan restored');
         return planDetail(p);
       }),
+    // Review 3 BP-05, as the API: the working copy, its saves counted, and its pictures.
+    planDocument: (planId) => run(() => planDocView(findPlan(planId))),
+    savePlanDocument: (planId, body) =>
+      run(() => {
+        const req = parseInput(SavePlanDocRequest, body);
+        if (planDocBytes(req.document) > PLAN_DOC_LIMITS.maxBytes)
+          throw fail(
+            413,
+            'DOCUMENT_TOO_LARGE',
+            'The document is too large to save. Shorten the text or remove some tables.',
+          );
+        const p = changeableDoc(planId);
+        const was = planDocOf(p.id);
+        if (was.revision !== req.revision)
+          throw fail(409, 'SAVE_CONFLICT', 'Someone else saved this first');
+        if (
+          planDocPictures(req.document).some((x) => {
+            const f = docPictures.get(x);
+            return f?.planId !== p.id || !f.confirmed;
+          })
+        )
+          throw fail(
+            400,
+            'VALIDATION_FAILED',
+            'A picture was not uploaded for this plan. Add it again.',
+          );
+        planDocs.set(p.id, {
+          document: copy(req.document),
+          revision: was.revision + 1,
+          savedAt: nowIso(),
+          savedBy: signedIn,
+        });
+        p.updatedAt = nowIso();
+        return planDocView(p);
+      }),
+    planDocumentPdf: (planId) =>
+      run(() => {
+        const p = findPlan(planId);
+        const text = planDocOf(p.id)
+          .document.sections.map((x) => x.title)
+          .join(', ');
+        return {
+          url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock PDF: ${p.name}. ${text}`)}`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        };
+      }),
+    createPlanDocPictureUpload: (planId, body) =>
+      run(() => {
+        parseInput(CreatePlanDocPictureUploadRequest, body);
+        const p = changeableDoc(planId);
+        const pictureId = crypto.randomUUID();
+        docPictures.set(pictureId, { planId: p.id, confirmed: false });
+        return {
+          uploadToken: pictureId,
+          method: 'PUT' as const,
+          url: 'mock://plan-document-picture',
+          headers: {},
+          expiresAt: new Date(Date.now() + 900_000).toISOString(),
+        };
+      }),
+    confirmPlanDocPictureUpload: (planId, body) =>
+      run(() => {
+        const { uploadToken } = parseInput(ConfirmPlanDocPictureUploadRequest, body);
+        const p = changeableDoc(planId);
+        const f = docPictures.get(uploadToken);
+        if (f?.planId !== p.id) throw fail(410, 'UPLOAD_EXPIRED', 'Choose the file again');
+        f.confirmed = true;
+        return { id: uploadToken, widthPx: 320, heightPx: 200 };
+      }),
+    planDocPicture: async (planId, pictureId) => {
+      await mockDelay();
+      if (docPictures.get(pictureId)?.planId !== findPlan(planId).id) throw notFound();
+      return {
+        bytes: Uint8Array.from(atob(PIXEL), (c) => c.charCodeAt(0)),
+        name: 'picture.png',
+        type: 'image/png',
+      };
+    },
     versions: (planId) => run(() => findPlan(planId).versions.map(versionRow).reverse()),
     version: (planId, versionNo) =>
       run(() => {

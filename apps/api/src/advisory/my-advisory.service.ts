@@ -20,6 +20,7 @@ import { day, memberNames, notFound } from '../workspaces/common.js';
 import { advErrors, DISCLAIMER, todayIn } from './advisory.common.js';
 import { AdvisoryResourcesService } from './advisory-resources.service.js';
 import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
+import { PlanDocumentService } from './plan-document.service.js';
 import { renderResourcePdf } from './resource-pdf.js';
 
 type Kept = KeptPlan;
@@ -61,6 +62,7 @@ export class MyAdvisoryService {
     private readonly notifier: Notifier,
     @Inject(REPORT_FILES) private readonly files: ReportFiles,
     private readonly library: AdvisoryResourcesService,
+    private readonly documents: PlanDocumentService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -351,16 +353,18 @@ export class MyAdvisoryService {
     const { version, zone } = found;
     const { clientApprovedAt, clientApprovedVersion } = version.plan;
     const content = clientContent(version.content as Kept);
-    const bytes = await renderPlanPdf({
-      firmName: found.firm,
-      content,
+    const status = {
       version: version.versionNo,
       deliveredOn: todayIn(zone, version.deliveredAt!),
       approvedOn:
         clientApprovedAt && clientApprovedVersion === version.versionNo
           ? todayIn(zone, clientApprovedAt)
           : null,
-    });
+    };
+    // Review 3 BP-05: the paged document, when the version has one.
+    const bytes =
+      (await this.documents.versionPdf(businessId, id, version.content as KeptPlan, status)) ??
+      (await renderPlanPdf({ firmName: found.firm, content, ...status }));
     const link = await pdfLink(
       this.files,
       businessId,

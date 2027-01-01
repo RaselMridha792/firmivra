@@ -34,10 +34,13 @@ import {
   DISCLAIMER,
   effectiveGoalStatus,
   iso,
+  LOCKED_PLAN as LOCKED,
   mergeDocument,
   todayIn,
 } from './advisory.common.js';
 import { clientContent, type KeptPlan, pdfLink, planFileName, renderPlanPdf } from './plan-pdf.js';
+import { keptPlanDoc } from './plan-document.js';
+import { PlanDocumentService } from './plan-document.service.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -77,6 +80,8 @@ interface Content {
   workstreams: { serviceName: string; status: string; role: string }[];
   financials: unknown[];
   disclaimer: string;
+  /** Review 3 BP-05: the paged document as it was then; absent while nothing is written in it. */
+  document?: Record<string, unknown> | undefined;
 }
 
 /** A value with its object keys in order, so two documents compare equal whatever order they were stored in. */
@@ -100,9 +105,6 @@ const awaitingClient = () =>
     "The plan is waiting for the client's approval in their portal. Modify Plan to change it first",
   );
 
-/** Locked for edits: finalized, sent, or waiting for the client's approval (B9, B10). */
-const LOCKED: readonly string[] = ['FINALIZED', 'SENT', 'AWAITING_CLIENT_APPROVAL'];
-
 /** B10: no approval, as a Modify Plan revision starts (all three or none, in SQL). */
 const NO_CLIENT_APPROVAL = {
   clientApprovedAt: null,
@@ -118,6 +120,7 @@ const changedSince = (p: PlanShape, c: Content) =>
     profile: p.profile,
     assessment: p.assessment,
     strategy: p.strategy,
+    document: keptPlanDoc(p.document),
   }) !==
   canon({
     planName: c.planName,
@@ -125,6 +128,7 @@ const changedSince = (p: PlanShape, c: Content) =>
     profile: c.profile,
     assessment: c.assessment,
     strategy: c.strategy,
+    document: c.document,
   });
 
 /**
@@ -155,6 +159,7 @@ export class AdvisoryPlansService {
     private readonly messages: MessagesService,
     @Inject(ENV) private readonly env: Env,
     @Inject(REPORT_FILES) private readonly files: ReportFiles,
+    private readonly documents: PlanDocumentService,
   ) {}
 
   private run<T>(
@@ -576,6 +581,7 @@ export class AdvisoryPlansService {
         })),
         financials: snapshots.map((s) => this.read.financialRow(ctx, s, names)),
         disclaimer: DISCLAIMER,
+        document: keptPlanDoc(p.document),
       },
     };
   }
@@ -1105,16 +1111,18 @@ export class AdvisoryPlansService {
         select: { name: true },
       });
       const content = clientContent(r.content as KeptPlan);
-      const bytes = await renderPlanPdf({
-        firmName: firm.name,
-        content,
+      const status = {
         version: versionNo,
         deliveredOn: r.deliveredAt ? todayIn(ctx.timezone, r.deliveredAt) : null,
         approvedOn:
           plan.clientApprovedAt && plan.clientApprovedVersion === versionNo
             ? todayIn(ctx.timezone, plan.clientApprovedAt)
             : null,
-      });
+      };
+      // Review 3 BP-05: the paged document, when the version has one.
+      const bytes =
+        (await this.documents.versionPdf(businessId, id, r.content as KeptPlan, status)) ??
+        (await renderPlanPdf({ firmName: firm.name, content, ...status }));
       return { advisoryClientId: p.advisoryClientId, bytes, name: content.name };
     });
     const link = await pdfLink(

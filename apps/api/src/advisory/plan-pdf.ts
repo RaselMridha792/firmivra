@@ -26,6 +26,8 @@ export interface KeptPlan {
   }[];
   workstreams?: { serviceName: string; status: string }[];
   disclaimer?: string;
+  /** Review 3 BP-05: the paged document (plan-document.ts), when one was written. */
+  document?: unknown;
 }
 
 type ClientContent = Pick<
