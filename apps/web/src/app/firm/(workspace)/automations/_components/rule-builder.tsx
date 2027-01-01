@@ -1654,6 +1654,15 @@ function BusinessDaysNote({
   );
 }
 
+/** Templates Review 3 M15: what a template choice is called when there is none to choose. */
+const TEMPLATE_NOUN: Record<string, string> = {
+  EMAIL: 'email',
+  SMS: 'text message',
+  PORTAL_MESSAGE: 'portal message',
+  DOCUMENT_REQUEST: 'document request',
+  TASK: 'task',
+};
+
 /** One field of an action's settings, by its type. */
 function ActionField({
   field,
@@ -1835,7 +1844,7 @@ function ActionField({
   if (field.type === 'TEMPLATE') {
     const rows = templates.data?.items ?? [];
     const w = why.data;
-    const noun = field.templateKind === 'SMS' ? 'text message' : 'email';
+    const noun = TEMPLATE_NOUN[field.templateKind ?? ''] ?? 'message';
     return (
       <div className="flex flex-col gap-1">
         <Select
@@ -1860,6 +1869,7 @@ function ActionField({
             ...rows.map((t) => ({ value: t.id, label: t.name })),
           ]}
         />
+        {field.help && !noTemplates ? <p className="text-xs text-muted">{field.help}</p> : null}
         {noTemplates && w ? (
           <p className="text-xs text-muted" data-testid="template-why">
             {w.notIncluded > 0

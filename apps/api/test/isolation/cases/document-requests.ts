@@ -1,7 +1,24 @@
 // Document requests: the firm asks a client for a file; the client answers in the portal.
+import { randomUUID } from 'node:crypto';
 import type { CaseModule } from '../world.js';
 
 export const records: CaseModule['records'] = {
+  /** Templates M14: the active Document Request template a request's instructions came from. */
+  tplRequestWords: {
+    async create({ tx, businessId, owner }) {
+      const row = await tx.messageTemplate.create({
+        data: {
+          businessId,
+          kind: 'DOCUMENT_REQUEST',
+          name: `Fake request words ${randomUUID().slice(0, 8)}`,
+          body: '<p>Fake words</p>',
+          status: 'ACTIVE',
+          ownerUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   /** An open request to client X on their annual return. */
   documentRequest: {
     clientPrivate: true,
@@ -28,7 +45,12 @@ export const cases: CaseModule['cases'] = {
     params: { clientId: 'client' },
     // The request's serviceId is the client's engagement, as for uploads; TR-2: made from a tax
     // return, the client's return.
-    bodyIds: { serviceId: 'engagement', categoryId: 'documentCategory', taxReturnId: 'taxReturn' },
+    bodyIds: {
+      serviceId: 'engagement',
+      categoryId: 'documentCategory',
+      taxReturnId: 'taxReturn',
+      messageTemplateId: 'tplRequestWords',
+    },
     body: { title: 'Fake 1099' },
   },
   // Found, but nothing was uploaded for it yet, so there is nothing to accept or reject.

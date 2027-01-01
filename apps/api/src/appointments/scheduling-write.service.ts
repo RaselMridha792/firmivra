@@ -12,7 +12,11 @@ import { placement } from './history.js';
 import { AppointmentNotices } from './appointment-notices.js';
 import { endsInCalendar } from './appointments.service.js';
 import { DAY, MINUTE, usableTimeZone, wallTime, zonedInstant } from './calendar.js';
-import { checkAppointmentTemplate, recordAppointmentTemplate } from './appointment-template.js';
+import {
+  checkAppointmentTemplate,
+  recordAppointmentTemplate,
+  recordKeptTemplates,
+} from './appointment-template.js';
 import { activeMember, type FirmActor, firmTimeZone } from './calendar-data.js';
 import { lockAppointment, lockEquipment, lockForBooking, retryWhenBusy } from './calendar-locks.js';
 import {
@@ -518,6 +522,7 @@ export class SchedulingWriteService {
       await this.history.record(tx, 'BOOKED', row, { by: 'STAFF', from: null, to: placed(row) });
       await this.addAttendees(tx, businessId, actor, row, attendees);
     }
+    await recordKeptTemplates(tx, businessId, actor, body.usedTemplateIds, firstId, this.audit);
     if (series) {
       await this.audit.logIn(
         tx,
@@ -633,6 +638,10 @@ export class SchedulingWriteService {
       businessId,
       async (tx) => {
         const current = await this.openForChange(tx, businessId, actor, id);
+        // Every template named is checked first: a foreign one is 404, whatever else is wrong.
+        for (const templateId of body.usedTemplateIds ?? []) {
+          await checkAppointmentTemplate(tx, businessId, actor, templateId);
+        }
         if (body.changeTemplateId) {
           await checkAppointmentTemplate(tx, businessId, actor, body.changeTemplateId);
         }
@@ -1035,6 +1044,14 @@ export class SchedulingWriteService {
             ...(current.clientId ? {} : { leadId: current.leadId }),
             fields: [...fields].sort(),
           },
+        );
+        await recordKeptTemplates(
+          tx,
+          businessId,
+          actor,
+          body.usedTemplateIds,
+          current.id,
+          this.audit,
         );
         // The client hears about a new time, staff member, place or link; not about notes or colour.
         const notify =

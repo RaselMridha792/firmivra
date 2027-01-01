@@ -28,6 +28,24 @@ export async function checkAppointmentTemplate(
   if (!t) throw errors.notFound();
 }
 
+/**
+ * Templates M03, M14: the templates whose words the appointment itself keeps (its confirmation
+ * message, client instructions and reminder notes): each checked, then recorded once.
+ */
+export async function recordKeptTemplates(
+  tx: TxClient,
+  businessId: string,
+  actor: FirmActor,
+  templateIds: readonly string[] | undefined,
+  appointmentId: string,
+  audit: Pick<AuditService, 'logIn'>,
+): Promise<void> {
+  for (const id of new Set(templateIds)) {
+    await checkAppointmentTemplate(tx, businessId, actor, id);
+    await recordAppointmentTemplate(tx, businessId, actor, id, appointmentId, audit);
+  }
+}
+
 /** Templates M03: the template's use, on the appointment whose notice carried its words. */
 export function recordAppointmentTemplate(
   tx: TxClient,

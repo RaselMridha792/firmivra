@@ -25,6 +25,7 @@ import {
   loopProblems,
   matches,
   missingSettings,
+  templatesOf,
   triggerSummary,
   viewOf,
 } from './logic.js';
@@ -93,6 +94,15 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Automations Review 3 R03: the firm's day a preview counts on (the rule's own day when ahead). */
 const dayFor = (def: Def, today: string) =>
   def.trigger.onDate && def.trigger.onDate > today ? def.trigger.onDate : today;
+
+/** Templates M15: the kinds the actions take, as a rule's check names them. */
+const KIND_WORDS: Record<string, string> = {
+  EMAIL: 'an Email',
+  SMS: 'a Text Message',
+  PORTAL_MESSAGE: 'a Portal Message',
+  DOCUMENT_REQUEST: 'a Document Request',
+  TASK: 'a Task',
+};
 
 @Injectable()
 export class AutomationsReadService {
@@ -241,16 +251,12 @@ export class AutomationsReadService {
 
     // The firm's records an action names: its template, the person it assigns to, its tags.
     for (const [i, a] of def.actions.entries()) {
-      const templateId = a.config.templateId;
-      if (typeof templateId === 'string') {
+      for (const named of templatesOf(a)) {
         const t = await tx.messageTemplate.findFirst({
-          where: { businessId, id: templateId },
-          select: { status: true, includeInAutomations: true, kind: true },
+          where: { businessId, id: named.id },
+          select: { kind: true, status: true, includeInAutomations: true },
         });
-        const path = `actions.${i}.config.templateId`;
-        // Templates M15: the action takes only its own kind of template (a portal message a
-        // Portal Message template, an email an Email one), as the catalog says.
-        const wanted = actionOf(a.type)?.fields.find((f) => f.key === 'templateId')?.templateKind;
+        const path = `actions.${i}.config.${named.key}`;
         if (!t)
           out.push({
             code: 'MISSING_TEMPLATE',
@@ -258,11 +264,12 @@ export class AutomationsReadService {
             message: 'The message template was not found',
             path,
           });
-        else if (wanted && t.kind !== wanted)
+        // Templates M15: an action takes only its own kind of template, as the catalog says.
+        else if (named.kind && t.kind !== named.kind)
           out.push({
             code: 'MISSING_TEMPLATE',
             severity: 'BLOCK',
-            message: `This action takes ${wanted === 'EMAIL' ? 'an Email' : 'a Portal Message'} template`,
+            message: `This action takes ${KIND_WORDS[named.kind] ?? 'another kind of'} template`,
             path,
           });
         else if (t.status !== 'ACTIVE' || !t.includeInAutomations)
@@ -626,9 +633,7 @@ export class AutomationsReadService {
         message: 'Some matching clients have no email address; their messages will fail',
         path: null,
       });
-    const templateIds = def.actions
-      .map((a) => a.config.templateId)
-      .filter((x): x is string => typeof x === 'string');
+    const templateIds = def.actions.flatMap((a) => templatesOf(a).map((t) => t.id));
     const templates = templateIds.length
       ? await tx.messageTemplate.findMany({
           where: { businessId, id: { in: templateIds } },
@@ -681,8 +686,8 @@ export class AutomationsReadService {
     for (const r of live) {
       for (const a of (Array.isArray(r.currentVersion?.actions)
         ? r.currentVersion.actions
-        : []) as { config?: Record<string, unknown> }[])
-        if (typeof a.config?.templateId === 'string') ids.add(a.config.templateId);
+        : []) as { type?: string; config?: Record<string, unknown> }[])
+        for (const t of templatesOf(a)) ids.add(t.id);
       if (r.ownerUserId) members.add(r.ownerUserId);
     }
     const [templates, active] = await Promise.all([
@@ -708,9 +713,8 @@ export class AutomationsReadService {
       if (r.status === 'ACTIVE') {
         for (const a of (Array.isArray(r.currentVersion?.actions)
           ? r.currentVersion.actions
-          : []) as { config?: Record<string, unknown> }[])
-          if (typeof a.config?.templateId === 'string' && !okTemplate.has(a.config.templateId))
-            bad = true;
+          : []) as { type?: string; config?: Record<string, unknown> }[])
+          if (templatesOf(a).some((t) => !okTemplate.has(t.id))) bad = true;
         if (r.ownerUserId && !okMember.has(r.ownerUserId)) bad = true;
         if (r.expiresOn && day(r.expiresOn)! < ctx.today) bad = true;
       }

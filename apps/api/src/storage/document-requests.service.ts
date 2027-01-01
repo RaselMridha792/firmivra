@@ -11,6 +11,8 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
+import { recordTemplateUse } from '../templates/template-use.js';
+import { visibleTo } from '../templates/templates.common.js';
 import {
   type FirmActor,
   findTarget,
@@ -140,6 +142,24 @@ export class DocumentRequestsService {
         categoryId: body.categoryId,
         clientArchived: archived,
       });
+      // Templates M14: checked before anything is made.
+      if (body.messageTemplateId) {
+        const template = await tx.messageTemplate.findFirst({
+          where: {
+            AND: [
+              {
+                businessId,
+                id: body.messageTemplateId,
+                status: 'ACTIVE',
+                kind: 'DOCUMENT_REQUEST',
+              },
+              visibleTo(actor),
+            ],
+          },
+          select: { id: true },
+        });
+        if (!template) throw notFound();
+      }
       const row = await tx.documentRequest.create({
         data: {
           businessId,
@@ -167,6 +187,20 @@ export class DocumentRequestsService {
         },
         { businessId },
       );
+      if (body.messageTemplateId) {
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.messageTemplateId,
+            purpose: 'MESSAGE',
+            entityType: 'document_request',
+            entityId: row.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
+      }
       return (await this.shaped(tx, [row]))[0]!;
     });
     await this.tell(businessId, 'document.requested', request.id, actor.userId);

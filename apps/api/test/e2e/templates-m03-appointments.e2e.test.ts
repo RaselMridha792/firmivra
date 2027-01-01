@@ -282,6 +282,86 @@ describe('M03: Appointment templates in a cancel, a no-show and a change', () =>
     expect(await usesOf('a', shared)).toHaveLength(0);
   });
 
+  it('words kept on the appointment record each template once; an unusable one changes nothing', async () => {
+    const words = await template();
+    const agenda = await template();
+    const id = await appointment('a', 120);
+    const versionOf = async () =>
+      ((await call('get', `/appointments/${id}/record`, 'ownerA')).body as { version: string })
+        .version;
+    const refused = await call('patch', `/appointments/${id}/details`, 'ownerA', {
+      version: await versionOf(),
+      confirmationMessage: 'Fake words.',
+      usedTemplateIds: [words, await template({}, 'ownerB')],
+    });
+    expect(refused.status).toBe(404);
+    expect(await usesOf('a', words)).toHaveLength(0);
+    expectStatus(
+      await call('patch', `/appointments/${id}/details`, 'ownerA', {
+        version: await versionOf(),
+        confirmationMessage: 'Fake words.',
+        clientInstructions: 'Fake agenda.',
+        usedTemplateIds: [words, agenda, words],
+      }),
+      200,
+    );
+    for (const t of [words, agenda]) {
+      expect(await usesOf('a', t)).toEqual([
+        {
+          entityType: 'appointment',
+          entityId: id,
+          usedByUserId: people.ownerA.id,
+          purpose: 'message',
+        },
+      ]);
+    }
+  });
+
+  it('M14: a document request records the Document Request template its instructions came from', async () => {
+    const businessId = firms.a.id;
+    const serviceId = await runInScope(db, { kind: 'business', businessId }, async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId, kind: 'BOOKKEEPING', name: `Fake service ${run}` },
+        select: { id: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: {
+          businessId,
+          clientId: firms.a.client,
+          serviceId: service.id,
+          title: 'Fake engagement',
+        },
+        select: { id: true },
+      });
+      return engagement.id;
+    });
+    const ask = (title: string, messageTemplateId: string) =>
+      call('post', `/clients/${firms.a.client}/document-requests`, 'ownerA', {
+        serviceId,
+        title,
+        instructions: 'Fake instructions.',
+        messageTemplateId,
+      });
+    const wrongKind = await template();
+    const theirs = await template({ kind: 'DOCUMENT_REQUEST' }, 'ownerB');
+    for (const id of [wrongKind, theirs]) expectStatus(await ask('Fake refused', id), 404);
+    const t = await template({ kind: 'DOCUMENT_REQUEST' });
+    const made = await ask('Fake statement', t);
+    expectStatus(made, 200);
+    expect(await usesOf('a', t)).toEqual([
+      {
+        entityType: 'document_request',
+        entityId: (made.body as { id: string }).id,
+        usedByUserId: people.ownerA.id,
+        purpose: 'message',
+      },
+    ]);
+    const left = await runInScope(db, { kind: 'business', businessId }, (tx) =>
+      tx.documentRequest.count({ where: { title: 'Fake refused' } }),
+    );
+    expect(left).toBe(0);
+  });
+
   it('words longer than 500 characters are refused', async () => {
     const id = await appointment('a', -100);
     const res = await call('post', `/appointments/${id}/no-show`, 'ownerA', {

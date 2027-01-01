@@ -930,6 +930,11 @@ function FormBody({
   // its service (the appointment names the exact return).
   const linkClientId = form.contact?.kind === 'CLIENT' ? form.contact.id : null;
   const [confirmationTemplate, setConfirmationTemplate] = useState<PickedTemplate | null>(null);
+  // Templates M03, M14: the template the client instructions and each reminder note came from,
+  // until edited, so saving records its use.
+  const [textTemplates, setTextTemplates] = useState<
+    Partial<Record<'instructions' | 'EMAIL' | 'SMS' | 'PORTAL', string>>
+  >({});
   // Templates M03: on an existing appointment, the firm's words for the client's notice of this
   // change (a new time or place) and the template they came from; never kept on the appointment.
   const [changeMessage, setChangeMessage] = useState('');
@@ -1444,9 +1449,17 @@ function FormBody({
     if (!check()) return;
     const c = contactInput();
     if (!c) return;
+    const usedTemplateIds = [
+      form.confirmationMessage.trim() ? confirmationTemplate?.templateId : undefined,
+      form.clientInstructions.trim() ? textTemplates.instructions : undefined,
+      ...(['EMAIL', 'SMS', 'PORTAL'] as const).map((ch) =>
+        form.reminders[ch].on && form.reminders[ch].note.trim() ? textTemplates[ch] : undefined,
+      ),
+    ].filter((id, i, all): id is string => !!id && all.indexOf(id) === i);
     const body = {
       ...fields(),
       contact: c,
+      ...(usedTemplateIds.length > 0 ? { usedTemplateIds } : {}),
       ...(record && changeMessage.trim()
         ? {
             changeMessage: changeMessage.trim(),
@@ -2079,7 +2092,10 @@ function FormBody({
               rows={3}
               maxLength={2000}
               value={form.clientInstructions}
-              onChange={(e) => set('clientInstructions', e.target.value)}
+              onChange={(e) => {
+                set('clientInstructions', e.target.value);
+                setTextTemplates((t) => ({ ...t, instructions: undefined }));
+              }}
             />
           </div>
           {/* Templates M14: a meeting's agenda or preparation from the firm's Appointment templates. */}
@@ -2094,7 +2110,10 @@ function FormBody({
                 ...(record?.id ? { appointmentId: record.id } : {}),
               }}
               suggest={isAgendaWords}
-              onPick={(t) => set('clientInstructions', t.text.slice(0, 2000))}
+              onPick={(t) => {
+                set('clientInstructions', t.text.slice(0, 2000));
+                setTextTemplates((all) => ({ ...all, instructions: t.templateId }));
+              }}
             />
           </div>
           {/* Review 2 (B9): each channel on its own; internal notes never show to the client. */}
@@ -2404,12 +2423,13 @@ function FormBody({
                     maxLength={500}
                     className="col-span-3 py-1! text-sm!"
                     value={form.reminders[ch].note}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setReminders({
                         ...form.reminders,
                         [ch]: { ...form.reminders[ch], note: e.target.value },
-                      })
-                    }
+                      });
+                      setTextTemplates((t) => ({ ...t, [ch]: undefined }));
+                    }}
                   />
                 ) : null}
                 {ok && form.reminders[ch].on ? (
@@ -2425,15 +2445,16 @@ function FormBody({
                         ...(record?.id ? { appointmentId: record.id } : {}),
                       }}
                       suggest={isReminderWords}
-                      onPick={(t) =>
+                      onPick={(t) => {
                         setReminders({
                           ...form.reminders,
                           [ch]: {
                             ...form.reminders[ch],
                             note: t.text.replace(/\s+/g, ' ').trim().slice(0, 500),
                           },
-                        })
-                      }
+                        });
+                        setTextTemplates((all) => ({ ...all, [ch]: t.templateId }));
+                      }}
                     />
                   </div>
                 ) : null}

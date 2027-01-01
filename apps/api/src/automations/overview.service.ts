@@ -109,7 +109,7 @@ export class AutomationsOverviewService {
       }),
       taskTemplates: await tx.taskTemplate.findMany({
         where: { businessId, archivedAt: null },
-        select: { id: true, name: true },
+        select: { id: true, name: true, assignmentRule: true, dueOffsetDays: true },
         orderBy: { name: 'asc' },
       }),
       services: await tx.service.findMany({
@@ -147,7 +147,25 @@ export class AutomationsOverviewService {
     }));
     // A setting naming one of the firm's records offers the firm's own (another firm's never).
     const settingChoices: Record<string, { value: string; label: string }[]> = {
-      TASK_TEMPLATE: taskTemplates.map((t) => ({ value: t.id, label: t.name })),
+      // Templates Review 3 M15: with who gets the task and when it is due, as the template says.
+      TASK_TEMPLATE: taskTemplates.map((t) => ({
+        value: t.id,
+        label: [
+          t.name,
+          t.assignmentRule === 'CLIENT_TEAM'
+            ? 'client’s team'
+            : t.assignmentRule === 'SPECIFIC_USER'
+              ? 'a chosen member'
+              : null,
+          t.dueOffsetDays === null
+            ? null
+            : t.dueOffsetDays === 0
+              ? 'due the same day'
+              : `due in ${t.dueOffsetDays} day${t.dueOffsetDays === 1 ? '' : 's'}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      })),
       SERVICE: services.map((t) => ({ value: t.id, label: t.name })),
       RESOURCE: resources.map((r) => ({ value: r.id, label: r.title })),
     };

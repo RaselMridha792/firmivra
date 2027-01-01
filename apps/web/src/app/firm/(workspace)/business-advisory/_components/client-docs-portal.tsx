@@ -630,7 +630,7 @@ function RequestDocumentDialog({
   const [title, setTitle] = useState('');
   const [instructions, setInstructions] = useState('');
   // Templates M14: the Document Request template the instructions came from, until edited.
-  const [fromTemplate, setFromTemplate] = useState<string | null>(null);
+  const [fromTemplate, setFromTemplate] = useState<{ id: string; name: string } | null>(null);
   const [due, setDue] = useState('');
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -642,6 +642,7 @@ function RequestDocumentDialog({
         serviceId: await engagementFor(advisoryClientId, services, serviceId),
         title: title.trim(),
         ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
+        ...(instructions.trim() && fromTemplate ? { messageTemplateId: fromTemplate.id } : {}),
         ...(due ? { dueOn: due } : {}),
       });
       await qc.invalidateQueries({ queryKey: [...BA_KEY] });
@@ -713,12 +714,12 @@ function RequestDocumentDialog({
             context={{ clientId: firmClientId }}
             onPick={(t) => {
               setInstructions(t.text.slice(0, 1000));
-              setFromTemplate(t.name);
+              setFromTemplate({ id: t.templateId, name: t.name });
             }}
           />
           {fromTemplate ? (
             <span className="text-xs text-muted" data-testid="request-template-note">
-              From “{fromTemplate}”. Edit it here; the template is not changed.
+              From “{fromTemplate.name}”. Edit it here; the template is not changed.
             </span>
           ) : null}
         </div>
