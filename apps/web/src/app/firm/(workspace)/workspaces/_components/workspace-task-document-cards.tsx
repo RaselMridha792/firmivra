@@ -1,15 +1,20 @@
 'use client';
 import { type Workspace } from '@firmivra/types';
 import { Badge, Button, Card } from '@firmivra/ui';
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { ChecklistFromTemplate } from '../../../../../components/checklist-from-template';
 import { PageState } from '../../../../../components/page-state';
 import { api } from '../../../../../lib/api';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { TaskForm } from './workspace-forms';
 import { ActionError, Pages } from './workspace-parts';
 export function TaskCard({ workspace }: { workspace: Workspace }) {
   const id = workspace.engagementId;
   const open = workspace.status === 'PENDING' || workspace.status === 'ACTIVE';
+  const can = useMyGrants();
+  const qc = useQueryClient();
   const [taskCursors, setTaskCursors] = useState<(string | undefined)[]>([undefined]);
   const tasks = useApiQuery(['workspaces', id, 'tasks', taskCursors.at(-1)], () =>
     api.tasks.list({ engagementId: id, cursor: taskCursors.at(-1) }),
@@ -22,6 +27,22 @@ export function TaskCard({ workspace }: { workspace: Workspace }) {
       <h2 className="text-xl font-semibold text-heading">Tasks</h2>
       <ActionError error={task.error} />
       {open ? <TaskForm workspace={workspace} /> : null}
+      {/* Templates Review 3 M19: a checklist from the firm's approved Task templates. */}
+      {open && can('TEMPLATES', 'VIEW') && can('TASKS', 'CREATE') ? (
+        <ChecklistFromTemplate
+          client={workspace.client}
+          engagementId={id}
+          choices={[
+            {
+              value: 'workspace',
+              label: 'Workspace checklist',
+              title: `${workspace.title} checklist`.slice(0, 200),
+            },
+          ]}
+          target="Workspace checklist"
+          onDone={() => void qc.invalidateQueries({ queryKey: ['workspaces', id] })}
+        />
+      ) : null}
       <PageState query={tasks} empty="No tasks yet." isEmpty={(data) => !data.items.length}>
         {(data) => (
           <>

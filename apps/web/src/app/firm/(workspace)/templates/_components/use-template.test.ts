@@ -67,13 +67,17 @@ describe('templateUse', () => {
     expect(templateUse(row('TASK', { status: 'DRAFT', linkedTemplateId: linked }), false)).toEqual({
       reason: 'A draft cannot be used yet. Ask an Owner or Admin to activate it.',
     });
-    expect(templateUse(row('LEAD_FOLLOW_UP'), true)).toBeNull();
+    expect(templateUse(row('LETTER_NOTICE'), true)).toBeNull();
   });
 
   it('opens the module where an Appointment, Invoice & Payment or Portal Message one is chosen (M01)', () => {
     expect(templateUse(row('APPOINTMENT'), true)).toEqual({
       href: '/calendar/new',
       label: 'Open in Appointments',
+    });
+    expect(templateUse(row('LEAD_FOLLOW_UP'), true)).toEqual({
+      href: '/leads',
+      label: 'Open in Leads',
     });
     expect(templateUse(row('INVOICE_PAYMENT'), true)).toEqual({
       href: '/invoices',
@@ -96,6 +100,23 @@ describe('usedInHref (M01)', () => {
     expect(usedInHref({ module: 'esign_request', id })).toBe(`/firm-sign/requests/${id}`);
     expect(usedInHref({ module: 'communication', id })).toBe(`/communications/${id}`);
     expect(usedInName('esign_request')).toBe('Firm Sign');
+  });
+
+  it.each([
+    ['appointment', 'Appointments', `/calendar/${id}`],
+    ['bookkeeping_period', 'Bookkeeping', `/bookkeeping/periods/${id}`],
+    ['client', 'Clients', `/clients/${id}`],
+    ['client_account', 'Client Sign-Ups', `/sign-ups?request=${id}`],
+    ['intake', 'Intake Forms', `/intake-forms/${id}`],
+    ['lead', 'Leads', `/leads/${id}`],
+    ['report_schedule', 'Reports', '/reports/library?tab=scheduled'],
+    ['task', 'Tasks', `/tasks/${id}`],
+    ['tax_return', 'Tax Returns', `/tax-returns/${id}`],
+    // One requested document has no page of its own.
+    ['document_request', 'Documents', null],
+  ])('a use on %s is named and opens', (module, name, href) => {
+    expect(usedInName(module)).toBe(name);
+    expect(usedInHref({ module, id })).toBe(href);
   });
 
   it('gives no link without a page, an id, or with an id that is not one', () => {
