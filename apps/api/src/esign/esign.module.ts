@@ -60,6 +60,14 @@ import {
   EsignTemplateSaveController,
   EsignTemplatesController,
 } from './templates/templates.controller.js';
+import { EsignFoldersController } from './folders/folders.controller.js';
+import { EsignFoldersService } from './folders/folders.service.js';
+import { EsignDeliveryController } from './delivery/delivery.controller.js';
+import { EsignDeliveryService } from './delivery/delivery.service.js';
+import { EsignAttachmentsController } from './attachments/attachments.controller.js';
+import { EsignAttachmentsService } from './attachments/attachments.service.js';
+import { EsignOpenPixelsController } from './opens/open-pixels.controller.js';
+import { EsignOpenPixels } from './opens/open-pixels.service.js';
 import { TEMPLATE_REPOSITORY } from './templates/templates.repository.js';
 import { PrismaTemplateRepository } from './templates/prisma-templates.repository.js';
 import { EsignTemplatesService } from './templates/templates.service.js';
@@ -102,6 +110,10 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignTemplateVersionSaveController,
     EsignBulkController,
     EsignExtrasController,
+    EsignFoldersController,
+    EsignDeliveryController,
+    EsignAttachmentsController,
+    EsignOpenPixelsController,
   ],
   providers: [
     EsignRequestsService,
@@ -111,6 +123,10 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignListService,
     EsignSendService,
     EsignTemplatesService,
+    EsignFoldersService,
+    EsignDeliveryService,
+    EsignAttachmentsService,
+    EsignOpenPixels,
     EsignTemplateCopyService,
     // Templates M09: AGREEMENT_WORDS comes from the global AgreementWordsModule (optional here).
     EsignTemplateUseService,

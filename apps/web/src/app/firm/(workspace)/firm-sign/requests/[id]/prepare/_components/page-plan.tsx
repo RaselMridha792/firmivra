@@ -74,7 +74,8 @@ export function PagePlan({ r, locked }: { r: EsignRequestDetail; locked: boolean
               {ready ? (
                 <PageThumb
                   url={api.esign.documentContentUrl(r.id, doc.id)}
-                  isPdf={doc.contentType === 'application/pdf'}
+                  // FS-C04: a Word file's content comes as the PDF it is sent as.
+                  isPdf={!doc.contentType.startsWith('image/')}
                   page={p.page}
                   rotation={p.rotation}
                   size={doc.pageSizes[p.page] ?? { width: 612, height: 792 }}

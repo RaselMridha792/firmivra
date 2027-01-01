@@ -61,7 +61,19 @@ export class EsignTemplatesService {
       visibleTo: seesAll(actor) ? null : actor.userId,
       archived: query.archived,
       ...(query.q && { search: query.q }),
+      ...(query.folderId && { folderId: query.folderId === 'none' ? null : query.folderId }),
     });
+    // FS-R35: by name (A–Z or Z–A) or by last change; newest first when not asked.
+    const dir = query.direction === 'asc' ? 1 : query.direction === 'desc' ? -1 : 0;
+    if (query.sort === 'name') {
+      const order = dir || 1;
+      listed.sort(
+        (a, b) =>
+          order * a.template.name.localeCompare(b.template.name, 'en', { sensitivity: 'base' }),
+      );
+    } else if (dir === 1) {
+      listed.sort((a, b) => a.template.updatedAt.getTime() - b.template.updatedAt.getTime());
+    }
     const items = await Promise.all(
       listed.map(({ template, current }) => this.row(businessId, actor, template, current)),
     );
@@ -188,6 +200,7 @@ export class EsignTemplatesService {
       updatedAt: t.updatedAt.toISOString(),
       archivedAt: t.archivedAt?.toISOString() ?? null,
       canEdit: mayChange(actor, t) && !t.archivedAt,
+      folderId: t.folderId ?? null,
     };
   }
 }

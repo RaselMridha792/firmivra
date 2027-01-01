@@ -2,6 +2,7 @@
 
 import {
   ESIGN_ERRORS,
+  ESIGN_OPEN_STATUSES,
   type EsignAccessRole,
   type EsignDownloadFile,
   type EsignRequestDetail,
@@ -11,9 +12,12 @@ import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
 import { EsignGate } from '../../../../../../../components/esign/esign-gate';
+import { filedFiles } from '../../../../../../../components/esign/filed-to';
+import { inPersonWhy } from '../../../../../../../components/esign/in-person-why';
 import { canCreate, isOwnerOrAdmin } from '../../../../../../../components/esign/esign-role';
 import { shortDate } from '../../../../../../../components/esign/format';
 import { StatusBadge } from '../../../../../../../components/esign/status-badge';
+import { OriginLink } from '../../../../../../../components/origin-link';
 import { PageState } from '../../../../../../../components/page-state';
 import { useFirmTimeZone } from '../../../../intake-forms/_components/expiry';
 import { useMe } from '../../../../../../../components/signed-in';
@@ -22,14 +26,25 @@ import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { RecipientActions } from './recipient-actions';
 import { RequestActions } from './request-actions';
+import { Delivery } from './delivery';
 import { Recipients } from './recipients';
 import { SaveAsTemplate } from './save-as-template';
+import { SignerFiles } from './signer-files';
 import { Timeline, useEvents } from './timeline';
 
 /** One signature request (/firm-sign/requests/{id}): where it is, who signed, and what happened. */
 export function RequestDetail({ id }: { id: string }) {
   return <EsignGate>{(role) => <Detail id={id} role={role} />}</EsignGate>;
 }
+
+/** Whether a signer who is asked for a file can still add one. */
+const mayAddFiles = (r: EsignRequestDetail) =>
+  ESIGN_OPEN_STATUSES.some((s) => s === r.status) &&
+  r.recipients.some(
+    (x) =>
+      x.status !== 'SIGNED' &&
+      r.fields.some((f) => f.type === 'ATTACHMENT' && f.recipientId === x.id),
+  );
 
 function Detail({ id, role }: { id: string; role: EsignAccessRole | null }) {
   const request = useApiQuery(['esign', 'requests', id], () => api.esign.get(id));
@@ -65,7 +80,12 @@ function Detail({ id, role }: { id: string; role: EsignAccessRole | null }) {
               />
               <div className="flex flex-col gap-6 xl:col-start-2 xl:row-span-2 xl:row-start-1">
                 <Facts r={r} role={role} />
+                {/* FS-014: once it went out, how each recipient's emails went. */}
+                {r.sentAt && <Delivery id={id} />}
                 {r.allowedActions.includes('DOWNLOAD') && <Downloads r={r} />}
+                {r.sentAt && r.fields.some((f) => f.type === 'ATTACHMENT') && (
+                  <SignerFiles id={id} waiting={mayAddFiles(r)} save={save} />
+                )}
                 {r.internalNote && (
                   <Card>
                     <h2 className="mb-2 font-display text-2xl text-heading">Internal note</h2>
@@ -103,7 +123,9 @@ function nextStep(r: EsignRequestDetail): string | null {
 function Header({ r, canSave }: { r: EsignRequestDetail; canSave: boolean }) {
   const next = nextStep(r);
   const edit = r.allowedActions.includes('EDIT');
-  const inPerson = r.allowedActions.includes('START_IN_PERSON');
+  const inPerson = r.allowedActions.includes('START_IN_PERSON') && !inPersonWhy(r);
+  // FS-C06 / FS-D01: someone signs in person, but not now: say why instead of hiding the way in.
+  const notNow = r.recipients.some((x) => x.delivery === 'IN_PERSON') ? inPersonWhy(r) : null;
   return (
     <Card className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -118,7 +140,7 @@ function Header({ r, canSave }: { r: EsignRequestDetail; canSave: boolean }) {
         </span>
       </div>
       {next && <p className="text-text">{next}</p>}
-      {(edit || inPerson) && (
+      {(edit || inPerson || notNow) && (
         <div className="flex flex-wrap gap-3">
           {edit && (
             <Link href={`/firm-sign/requests/${r.id}/prepare`} className={LINK_BUTTON}>
@@ -129,6 +151,16 @@ function Header({ r, canSave }: { r: EsignRequestDetail; canSave: boolean }) {
             <Link href={`/firm-sign/in-person/${r.id}`} className={LINK_BUTTON}>
               Sign in person
             </Link>
+          )}
+          {notNow && (
+            <div className="flex flex-col gap-1">
+              <Button variant="secondary" disabled aria-describedby="in-person-why">
+                Sign in person
+              </Button>
+              <p id="in-person-why" data-testid="in-person-why" className="text-sm text-muted">
+                {notNow}
+              </p>
+            </div>
           )}
         </div>
       )}
@@ -173,6 +205,7 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
     isOwnerOrAdmin(role) ||
     r.sender.userId === me.user.id ||
     r.allowedActions.some((a) => !APPROVER_ONLY.includes(a));
+  const filed = filedFiles(r);
   const rows: [string, string][] = [
     ['Engagement', r.engagement?.title ?? '–'],
     [r.status === 'DRAFT' ? 'Prepared by' : 'Sent by', r.sender.name],
@@ -205,6 +238,31 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
             )}
           </dd>
         </div>
+        {clientLink && r.client && filed.length > 0 && (
+          // FS-R32: the signed PDF and certificate as filed in the client's Documents.
+          <div className="contents">
+            <dt className="text-muted">Filed in Documents</dt>
+            <dd data-testid="request-filed" className="flex flex-col items-start gap-1">
+              {filed.map((f) => (
+                <OriginLink
+                  key={f.id}
+                  href={`/documents/${f.id}`}
+                  data-testid={f.testId}
+                  className="text-link hover:underline"
+                >
+                  {f.label}
+                </OriginLink>
+              ))}
+              <Link
+                href={`/clients/${r.client.id}/documents`}
+                data-testid="filed-client-documents"
+                className="text-link hover:underline"
+              >
+                {"All of the client's documents"}
+              </Link>
+            </dd>
+          </div>
+        )}
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
             <dt className="text-muted">{k}</dt>
@@ -220,6 +278,7 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
 function Notices({ r }: { r: EsignRequestDetail }) {
   const zone = useFirmTimeZone();
   const approvals = r.approvalNotes.filter((a) => a.note);
+  const again = r.recipients.filter((x) => x.reSignRequired);
   const any =
     r.voidedAt || r.replacedByRequestId || r.replacesRequestId || r.expiredAt || approvals.length;
   if (!any) return null;
@@ -247,13 +306,19 @@ function Notices({ r }: { r: EsignRequestDetail }) {
       )}
       {r.replacesRequestId && (
         <p>
-          This replaces{' '}
+          {r.correctionVersion ? `Correction ${r.correctionVersion} of ` : 'This replaces '}
           <Link href={`/firm-sign/requests/${r.replacesRequestId}`} className="text-link underline">
-            an earlier request
+            {r.correctionVersion ? 'the original' : 'an earlier request'}
           </Link>
-          .
+          {r.correctionVersion ? ', which stays as it was.' : '.'}
         </p>
       )}
+      {again.length > 0 && (
+        <p data-testid="correction-sign-again">
+          Signs again (signed the original): {again.map((x) => x.name).join(', ')}.
+        </p>
+      )}
+      {r.correction && <CorrectionFacts c={r.correction} />}
       {r.expiredAt && <p>Expired {shortDate(r.expiredAt, zone)} before everyone signed.</p>}
       {approvals.map((a) => (
         <p key={`${a.recipientId}-${a.decision}-${a.note}`}>
@@ -338,5 +403,23 @@ function Downloads({ r }: { r: EsignRequestDetail }) {
         </div>
       )}
     </Card>
+  );
+}
+
+/** FS-N12: what the sent correction changed, and the packet's fingerprint before and after. */
+function CorrectionFacts({ c }: { c: NonNullable<EsignRequestDetail['correction']> }) {
+  const zone = useFirmTimeZone();
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  return (
+    <div data-testid="correction-facts" className="flex flex-col gap-1">
+      <p>
+        Sent {shortDate(c.createdAt, zone)}. Reason: {c.reason}. Changed:{' '}
+        {n(c.changed.documents, 'file', 'files')}, {n(c.changed.fields, 'field', 'fields')},{' '}
+        {n(c.changed.senderValues, 'value your firm filled in', 'values your firm filled in')}.
+      </p>
+      <p className="text-xs break-all text-muted">
+        SHA-256 before: {c.beforeSha256}. After: {c.afterSha256}.
+      </p>
+    </div>
   );
 }

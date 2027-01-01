@@ -89,6 +89,7 @@ export class PrismaTemplateRepository implements EsignTemplateRepository {
           OR: [{ visibility: 'FIRM' }, { ownerUserId: f.visibleTo }],
         }),
         ...(f.search && { name: insensitive(f.search) }),
+        ...(f.folderId !== undefined && { folderId: f.folderId }),
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
       include: { versions: { orderBy: { version: 'desc' }, take: 1 } },

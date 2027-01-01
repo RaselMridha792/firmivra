@@ -21,6 +21,8 @@ const QUICK: { id: EsignQuickFilter; label: string }[] = [
   { id: 'NEEDS_MY_APPROVAL', label: 'Needs my approval' },
 ];
 
+const QUICK_KEY = 'firmivra-esign-request-quick';
+
 /** /firm-sign/requests: every request the caller may see, with the quick filters. */
 export function AllRequests({ status }: { status?: EsignRequestStatus }) {
   return <EsignGate>{(role) => <Requests status={status} role={role} />}</EsignGate>;
@@ -31,7 +33,26 @@ function Requests({ status, role }: { status?: EsignRequestStatus; role: EsignAc
   const summary = useApiQuery(['esign', 'requests', 'summary'], () => api.esign.summary());
   // Only an Owner, Admin or Firm Sign Manager is ever an approver.
   const quickFilters = QUICK.filter((f) => f.id !== 'NEEDS_MY_APPROVAL' || canApprove(role));
-  const [quick, setQuick] = useState<EsignQuickFilter | undefined>();
+  // FS-R34 (#71 item 7): the quick filter is kept like the list's other filters, so coming back
+  // from a request shows the same one. A ?status= from a dashboard counter starts without one.
+  const [quick, setQuickState] = useState<EsignQuickFilter | undefined>(() => {
+    if (status || typeof window === 'undefined') return undefined;
+    try {
+      const saved = sessionStorage.getItem(QUICK_KEY);
+      return QUICK.find((f) => f.id === saved)?.id;
+    } catch {
+      return undefined;
+    }
+  });
+  const setQuick = (next: EsignQuickFilter | undefined) => {
+    setQuickState(next);
+    try {
+      if (next) sessionStorage.setItem(QUICK_KEY, next);
+      else sessionStorage.removeItem(QUICK_KEY);
+    } catch {
+      // Storage can be disabled; the filter still works for this visit.
+    }
+  };
   return (
     <div className="flex flex-col gap-6">
       <h1 data-testid="page-title" className="text-2xl font-semibold text-text">
@@ -65,6 +86,7 @@ function Requests({ status, role }: { status?: EsignRequestStatus; role: EsignAc
         detailed
         quickFilter={quick}
         initial={{ range: 'all', ...(status && { status }) }}
+        canManageFolders={role !== 'VIEWER'}
       />
     </div>
   );

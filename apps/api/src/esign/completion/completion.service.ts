@@ -43,6 +43,10 @@ const quietly = (work: () => Promise<unknown>) =>
     .then(work)
     .catch(() => undefined);
 const failure = (name: string) => Object.assign(new Error(name), { name });
+/** How the signer was checked when they signed (their SIGNED event), else the method chosen. */
+const checkOf = (r: EsignRecipientRecord, events: readonly EsignEventRecord[]) =>
+  events.filter((e) => e.type === 'SIGNED' && e.recipient?.id === r.id).at(-1)?.authMethod ??
+  r.authMethod;
 const pdfName = (title: string, what: string) =>
   `${title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ').trim() || 'Signed document'} - ${what}.pdf`;
 type Notice = { r: EsignRecipientRecord; link: { copyLink: string } | { portalLink: string } };
@@ -143,7 +147,7 @@ export class EsignCompletionService {
           request: { id, title: q.title, firmName: firm.name, sentAt: q.sentAt!, completedAt },
           signers: signers.map((r) => ({
             ...{ name: r.name, email: r.email, role: r.roleLabel ?? r.role },
-            ...{ authMethod: r.authMethod, consentVersion: consent.get(r.id) ?? null },
+            ...{ authMethod: checkOf(r, events), consentVersion: consent.get(r.id) ?? null },
             ...{ viewedAt: r.viewedAt, signedAt: r.signedAt, ip: null, userAgent: null },
           })),
           events: [...events, event].map((e) => ({
@@ -315,8 +319,15 @@ export class EsignCompletionService {
     const marks = new Map(inputs.adoptions.map((a) => [a.recipientId, a.adoption]));
     const people = new Map(parts.recipients.map((r) => [r.id, r]));
     const date = new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'long' });
+    const stampTime = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
     const stamps: Stamp[] = [];
     for (const f of parts.fields) {
+      // Printed on the packet when it was sent (send.service): never stamped again.
+      if (f.type === 'PREPARER_IMAGE') continue;
       const box = { pageIndex: f.pageIndex, x: f.x, y: f.y, w: f.w, h: f.h };
       const who = f.recipientId ? people.get(f.recipientId) : undefined;
       if (signedOnly && f.recipientId && who?.status !== 'SIGNED') continue;
@@ -327,6 +338,9 @@ export class EsignCompletionService {
       else if (mark?.text) stamps.push({ ...box, kind: 'TEXT', text: mark.text });
       else if (f.type === 'DATE_SIGNED' && who?.signedAt) {
         stamps.push({ ...box, kind: 'TEXT', text: date.format(who.signedAt) });
+      } else if (f.type === 'TIMESTAMP' && who?.signedAt) {
+        // Server-filled at signing in the firm's time zone; never a signer-typed value.
+        stamps.push({ ...box, kind: 'TEXT', text: stampTime.format(who.signedAt) });
       } else if (f.type === 'CHECKBOX' || f.type === 'RADIO') {
         stamps.push({ ...box, kind: 'CHECK', checked: value === 'true' });
       } else if (value && f.type !== 'ATTACHMENT')

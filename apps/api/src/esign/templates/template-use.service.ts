@@ -19,6 +19,7 @@ import {
 import { event } from '../lifecycle/lifecycle.service.js';
 import { ESIGN_DIRECTORY, type EsignDirectory } from '../requests/esign-directory.js';
 import type { EsignRecipientRecord } from '../requests/esign.repository.js';
+import { copyImages } from '../requests/field-images.js';
 import {
   type EsignActor,
   EsignRequestsService,
@@ -102,7 +103,7 @@ export class EsignTemplateUseService {
     @Inject(EsignTemplateCopyService) private readonly copies: EsignTemplateCopyService,
     @Inject(TEMPLATE_REPOSITORY) private readonly templates: EsignTemplateRepository,
     @Inject(ESIGN_DIRECTORY) private readonly directory: EsignDirectory,
-    @Inject(ESIGN_STORE) private readonly store: Pick<EsignStore, 'keyFor' | 'put'>,
+    @Inject(ESIGN_STORE) private readonly store: Pick<EsignStore, 'keyFor' | 'read' | 'put'>,
     @Inject(CODE_HASHER) private readonly codes: Pick<CodeHasher, 'hash'>,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Optional() @Inject(AGREEMENT_WORDS) private readonly agreements?: AgreementWords,
@@ -169,11 +170,12 @@ export class EsignTemplateUseService {
       s3Key,
       sha256: v.sha256,
     };
+    const fields = await copyImages(this.store, businessId, t.id, id, v.fields);
     const parts = {
       documents: [document],
       pagePlan: v.pageSizes.map((_, page) => ({ documentId: docId, page, rotation: 0 as const })),
       recipients,
-      fields: v.fields.map(({ roleKey, ...f }) => ({
+      fields: fields.map(({ roleKey, ...f }) => ({
         ...f,
         id: randomUUID(),
         recipientId: roleKey === null ? null : (roleOf.get(roleKey) ?? null),

@@ -23,6 +23,7 @@ import {
   type EsignRequestRecord,
 } from '../requests/esign.repository.js';
 import { filesBusy, packetBudget } from '../requests/esign-uploads.js';
+import { copyImages } from '../requests/field-images.js';
 import {
   type EsignActor,
   EsignRequestsService,
@@ -91,7 +92,8 @@ export class EsignTemplateCopyService {
     await this.withPacket(businessId, current, (bytes) =>
       this.store.put(businessId, s3Key, bytes, 'application/pdf'),
     );
-    const content = { ...current, s3Key };
+    const fields = await copyImages(this.store, businessId, templateId, id, current.fields);
+    const content = { ...current, s3Key, fields };
     const visibility = body.visibility ?? source.visibility;
     const template = { id, name: body.name, description: source.description, visibility };
     return this.created(businessId, actor, content, template, { fromTemplateId: templateId });
@@ -125,7 +127,8 @@ export class EsignTemplateCopyService {
         documents.map(async (d) => {
           const bytes = await this.store.read(businessId, d.s3Key);
           if (!bytes) throw new Error(`esign document ${d.id} is missing from the store`);
-          return { documentId: d.id, contentType: d.contentType, bytes };
+          const { contentType, pageCount } = d;
+          return { documentId: d.id, contentType, bytes, pageCount };
         }),
       );
       const composed = await this.pdf.compose(files, parts.pagePlan).catch((error: unknown) => {
@@ -134,6 +137,10 @@ export class EsignTemplateCopyService {
       await this.store.put(businessId, s3Key, composed, 'application/pdf');
       return { sha256: sha256(composed), sizeBytes: composed.byteLength };
     });
+    const { store } = this;
+    const fields = keepSenderValues
+      ? await copyImages(store, businessId, record.id, templateId, parts.fields)
+      : parts.fields;
     const sizes = new Map(documents.map((d) => [d.id, d.pageSizes]));
     const keyOf = new Map(parts.recipients.map((r, i) => [r.id, `role-${i + 1}`]));
     return {
@@ -155,7 +162,7 @@ export class EsignTemplateCopyService {
         authMethod: r.authMethod,
         colorIndex: r.colorIndex,
       })),
-      fields: parts.fields.map(({ recipientId, filled: _filled, ...f }): EsignTemplateField => {
+      fields: fields.map(({ recipientId, filled: _filled, ...f }): EsignTemplateField => {
         const own = keepSenderValues && recipientId === null && f.mergeKey === null;
         return {
           ...f,

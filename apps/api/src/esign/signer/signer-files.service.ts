@@ -55,9 +55,6 @@ const MAGIC: Record<SignerAttachment['contentType'], number[]> = {
   'application/pdf': [0x25, 0x50, 0x44, 0x46, 0x2d],
   'image/jpeg': [0xff, 0xd8, 0xff],
   'image/png': [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': [
-    0x50, 0x4b, 0x03, 0x04,
-  ],
 };
 
 /**
@@ -155,7 +152,8 @@ export class EsignSignerFilesService {
       }
       const { tokenHash: _t, requestId: _q, recipientId: _r, ...file } = upload;
       const attachment: SignerAttachment = { ...file, scanStatus: 'PENDING' };
-      if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, fieldId, attachment))) {
+      const as = c.session.tokenVersion;
+      if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, as, fieldId, attachment))) {
         throw esignRefusal('REQUEST_CLOSED');
       }
     } catch (error) {
@@ -184,7 +182,8 @@ export class EsignSignerFilesService {
     const attached = await this.repo.attachments(c.firm.id, q.id, me.id);
     const file = attached.find((a) => a.fieldId === field.id);
     if (!file) throw notFound();
-    if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, fieldId, null))) {
+    const as = c.session.tokenVersion;
+    if (!(await this.repo.setAttachment(c.firm.id, q.id, me.id, as, fieldId, null))) {
       throw esignRefusal('REQUEST_CLOSED');
     }
     await this.removeObject(c.firm.id, file.key);

@@ -159,6 +159,20 @@ test('correct a signer’s email', async ({ page }) => {
   );
 });
 
+test('the file a signer added can be downloaded', async ({ page }) => {
+  await open(page, 'Payroll Authorization');
+  const files = page.getByTestId('signer-files');
+  await expect(files).toContainText('Sample photo ID.pdf');
+  await expect(files).toContainText('Photo ID, from Alex Brown');
+  const saved = page.waitForEvent('download');
+  await files.getByRole('button', { name: 'Download Sample photo ID.pdf' }).click();
+  await saved;
+  // A request that asks for no file has no such card.
+  await open(page, 'Bookkeeping Services Agreement');
+  await expect(page.getByTestId('timeline')).toBeVisible();
+  await expect(files).toHaveCount(0);
+});
+
 test('correct and resend makes a linked draft', async ({ page }) => {
   await open(page, 'Bookkeeping Services Agreement');
   await page.getByRole('button', { name: 'Correct and resend' }).click();
@@ -168,7 +182,7 @@ test('correct and resend makes a linked draft', async ({ page }) => {
   await expect(page).not.toHaveURL(new RegExp(REQUESTS['Bookkeeping Services Agreement']));
   await expect(page.getByTestId('request-status')).toHaveText('Draft');
   await expect(page.getByRole('link', { name: 'Continue preparing' })).toBeVisible();
-  await page.getByRole('link', { name: 'an earlier request' }).click();
+  await page.getByRole('link', { name: 'the original' }).click();
   await expect(page.getByTestId('request-status')).toHaveText('Voided');
   await expect(page.getByRole('link', { name: 'a new request' })).toBeVisible();
 });

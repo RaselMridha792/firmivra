@@ -74,6 +74,26 @@ describe('Firm Sign emails', () => {
     expect(out.text).not.toContain('M'.repeat(1000));
   });
 
+  it('FS-014: an open pixel, when given, is a hidden image in the HTML only', () => {
+    const pixel = 'https://portal.example.test/api/v1/portal/sample/sign/opened/synthetic?s=sig';
+    for (const t of ['esign.request', 'esign.reminder'] as const) {
+      const plain = email(t);
+      expect(plain.html).not.toContain('width="1"');
+      const out = email(t, { ...SAMPLE_DATA[t], openPixel: pixel });
+      expect(out.html).toContain(`<img src="${escapeHtml(pixel)}" width="1" height="1" alt=""`);
+      expect(out.text).not.toContain(pixel);
+      // Nothing else changes: the text part is the same as without it.
+      expect(out.text).toBe(plain.text);
+    }
+    // Like every link, only to a Firmivra site.
+    expect(() =>
+      email('esign.request', {
+        ...SAMPLE_DATA['esign.request'],
+        openPixel: 'https://tracker.example.test/p.gif',
+      }),
+    ).toThrow(NotifyTemplateError);
+  });
+
   it('esign.code: the code, valid 15 minutes', () => {
     const out = email('esign.code');
     expect(out.subject).toBe(`Your ${FIRM_NAME} signing code`);

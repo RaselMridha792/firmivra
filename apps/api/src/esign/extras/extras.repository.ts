@@ -42,6 +42,9 @@ export type EsignReportFilter = Pick<EsignRequestFilter, 'visibleTo' | 'senderUs
   sentFrom: Date;
   sentBefore: Date;
   status?: EsignRequestStatus;
+  /** FS-N14: an open request whose expiry falls in this window counts as expiring soon. */
+  expiringFrom: Date;
+  expiringBefore: Date;
 };
 
 /** One sender's requests in a report: how many have each status now, and their turnaround. */
@@ -54,6 +57,8 @@ export interface EsignReportRow {
   pendingSigners: number;
   /** FS-N14: queued emails whose send attempt failed. */
   deliveryFailures: number;
+  /** FS-N14: open requests that expire within the window (not yet expired). */
+  expiringSoon: number;
 }
 
 /** An in-person signing's lock on a staff member's Firm Sign access in one firm. */

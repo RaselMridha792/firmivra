@@ -25,7 +25,7 @@ import type { CompletedUpload, PresignedUpload } from '../../storage/document-st
 /** The refusals of inspect() and compose(): 409 with this code (ESIGN_ERRORS has the text). */
 export type PdfRefusal = Extract<
   EsignErrorCode,
-  'PDF_ENCRYPTED' | 'PDF_UNREADABLE' | 'TOO_MANY_PAGES'
+  'PDF_ENCRYPTED' | 'PDF_UNREADABLE' | 'TOO_MANY_PAGES' | 'WORD_UNREADABLE' | 'WORD_PAGES_CHANGED'
 >;
 
 /** Thrown by the PDF engine; the caller maps `code` to its 409 answer. */
@@ -47,6 +47,8 @@ export interface SourceFile {
   documentId: string;
   contentType: EsignContentType;
   bytes: Uint8Array;
+  /** The pages it had when it was added; a Word file that now has another count is refused. */
+  pageCount?: number;
 }
 
 /** What inspect() reads from a file: what EsignDocument stores as pageCount and pageSizes. */
@@ -109,11 +111,17 @@ export interface CertificateInput {
   timeZone: string;
 }
 
+/** A picture printed on a packet page: a PNG in its field's box. */
+export type PacketPicture = FieldBox & { png: Uint8Array };
+
 export interface PdfEngine {
   /** Pages and sizes. Refuses encrypted, unreadable, XFA and over-100-page files. */
   inspect(file: Pick<SourceFile, 'contentType' | 'bytes'>): Promise<InspectedFile>;
-  /** The packet: the plan's pages in order, each turned by its rotation; images become pages. */
-  compose(files: SourceFile[], plan: EsignPage[]): Promise<Uint8Array>;
+  /**
+   * The packet: the plan's pages in order, each turned by its rotation; images become pages.
+   * `pictures` are printed on it (Preparer images), so everyone reads and signs the same page.
+   */
+  compose(files: SourceFile[], plan: EsignPage[], pictures?: PacketPicture[]): Promise<Uint8Array>;
   /** Stamps values and signatures, adds signature pages and flattens every form field. */
   finalize(packet: Uint8Array, input: FinalizeInput): Promise<Uint8Array>;
   /** Certificate and audit-trail pages. The same input gives the same bytes. */
@@ -221,6 +229,8 @@ export interface SignerSession {
   accessCodePassed: boolean;
   /** The consent version the signer accepted (pinned on the recipient); null until then. */
   consentVersionId: string | null;
+  /** Started from the Signature center: the portal sign-in was the check, not a code. */
+  via?: 'PORTAL' | undefined;
 }
 
 export interface SignerCookieOptions {
@@ -277,7 +287,12 @@ export interface ReadinessInput {
   engagementId: string | null;
   recipients: RuleRecipient[];
   fields: (Pick<EsignField, 'id' | 'recipientId' | 'type' | 'required' | 'mergeKey'> &
-    Partial<Pick<EsignField, 'pageIndex' | 'x' | 'y' | 'w' | 'h'>>)[];
+    Partial<Pick<EsignField, 'pageIndex' | 'x' | 'y' | 'w' | 'h'>> & {
+      /** FS-N07: a Preparer image with no picture chosen. */
+      imageMissing?: boolean;
+      /** A field the sender fills, with neither a value nor a merge field. */
+      valueMissing?: boolean;
+    })[];
   /** FS-N07: each page of the packet in order, with its displayed width and height. Optional
    * for callers that only check recipients; without it geometry problems are skipped. */
   pages?: { width: number; height: number }[];

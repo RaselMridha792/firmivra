@@ -9,6 +9,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { inject } from 'vitest';
 import { createPrismaClient, type PrismaClient, runInScope, type TxClient } from '@firmivra/db';
+import type { EsignMergeKey } from '@firmivra/types';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -207,6 +208,10 @@ type DraftOptions = {
   upload?: boolean;
   /** A staff member who approves it first. */
   approverUserId?: string;
+  /** Also a signer outside the firm, in the same turn: a SIGNATURE, a TEXT and an ATTACHMENT. */
+  outside?: boolean;
+  /** More sender fields, each filled from a merge value. */
+  mergeKeys?: EsignMergeKey[];
 };
 
 /** A draft of firm `f` for its client, with the vault PDF, one signer and two fields. */
@@ -243,6 +248,16 @@ export async function readyDraft(
         ...(opts.accessCode && { accessCode: opts.accessCode }),
         ...(opts.delivery && { delivery: opts.delivery }),
       },
+      ...(opts.outside
+        ? [
+            {
+              role: 'WITNESS',
+              routingOrder: 1,
+              who: { type: 'EXTERNAL', name: 'Fake Outside', email: 'fake-outside@esign.test' },
+              authMethod: 'LINK',
+            },
+          ]
+        : []),
       ...(opts.approverUserId
         ? [
             {
@@ -255,11 +270,14 @@ export async function readyDraft(
         : []),
     ],
   });
-  const detail = recipients.body as { recipients?: { id: string; kind: string }[] };
+  const detail = recipients.body as {
+    recipients?: { id: string; kind: string; link: { type: string } }[];
+  };
   if (!Array.isArray(detail?.recipients)) {
     throw new Error(`put recipients: ${recipients.status} ${JSON.stringify(recipients.body)}`);
   }
   const signer = detail.recipients.find((r) => r.kind === 'SIGNER')!.id;
+  const outside = detail.recipients.find((r) => r.link.type === 'EXTERNAL')?.id ?? '';
   const box = { x: 0.1, y: 0.1, w: 0.3, h: 0.05 };
   const fields = await w.call('put', `${base}/${id}/fields`, sender, {
     fields: [
@@ -272,9 +290,23 @@ export async function readyDraft(
         ...box,
         y: 0.3 + i * 0.1,
       })),
+      ...(opts.outside ? (['SIGNATURE', 'TEXT', 'ATTACHMENT'] as const) : []).map((type, i) => ({
+        recipientId: outside,
+        type,
+        pageIndex: 1,
+        ...box,
+        y: 0.3 + i * 0.1,
+      })),
+      ...(opts.mergeKeys ?? []).map((mergeKey, i) => ({
+        recipientId: null,
+        type: 'TEXT',
+        pageIndex: 0,
+        ...{ ...box, x: 0.6, y: 0.1 + i * 0.1 },
+        mergeKey,
+      })),
     ],
   });
-  return { id, signer, created, doc, recipients, fields };
+  return { id, signer, outside, created, doc, recipients, fields };
 }
 
 /** Uploads the firm's PDF to the draft and marks it scanned CLEAN (as the scanner would). */
@@ -342,6 +374,26 @@ export async function linkToken(
     });
   });
   return token;
+}
+
+/** The signer adds a small PDF to their ATTACHMENT field, as their browser would. */
+export async function attachFile(
+  w: EsignDbWorld,
+  f: EsignFirm,
+  b: ReturnType<typeof signerBrowser>,
+  fieldId: string,
+  fileName = 'fake-id.pdf',
+) {
+  const started = await b.call('post', '/attachments/uploads', {
+    ...{ fieldId, fileName, contentType: 'application/pdf' },
+    ...{ sizeBytes: f.pdf.byteLength, sha256: sha256(f.pdf) },
+  });
+  const { url, uploadToken } = started.body as { url: string; uploadToken: string };
+  const key = url.replace('memory://', '');
+  w.store.objects.set(key, { bytes: f.pdf, contentType: 'application/pdf' });
+  const done = await b.call('post', '/attachments/uploads/confirm', { fieldId, uploadToken });
+  if (done.status !== 200) throw new Error(`attach: ${done.status} ${JSON.stringify(done.body)}`);
+  return key;
 }
 
 /** The signer pages of firm `f` as one browser: the cookie it holds, kept up to date. */

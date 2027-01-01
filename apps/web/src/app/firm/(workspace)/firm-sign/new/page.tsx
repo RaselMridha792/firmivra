@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { STEP_IDS } from '../requests/[id]/prepare/_components/steps';
 import { NewRequest } from './_components/new-request';
+import { START_WAYS } from './_components/start-ways';
 
 export const metadata: Metadata = { title: 'New signature request' };
 
@@ -17,6 +18,8 @@ export default async function NewSignatureRequestPage({
     taxReturnId?: string;
     authorizationId?: string;
     step?: string;
+    // FS-R33 / FS-D02: which way to start (the dashboard's Upload Document, Upload a Template).
+    start?: string;
   }>;
 }) {
   // Send for Signature on a client record opens this page with the client chosen, Use template
@@ -33,6 +36,7 @@ export default async function NewSignatureRequestPage({
     taxReturnId,
     authorizationId,
     step,
+    start,
   } = await searchParams;
   return (
     <NewRequest
@@ -44,6 +48,7 @@ export default async function NewSignatureRequestPage({
       taxReturnId={typeof taxReturnId === 'string' ? taxReturnId : undefined}
       authorizationId={typeof authorizationId === 'string' ? authorizationId : undefined}
       step={STEP_IDS.find((s) => s === step)}
+      start={START_WAYS.find((s) => s === start)}
     />
   );
 }
