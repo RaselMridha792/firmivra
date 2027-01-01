@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import type { ComplianceReminderOut } from '@firmivra/types';
+import { inJobSlot } from '../common/job-slots.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { addDays, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -121,7 +122,7 @@ export class ComplianceReminderJob implements OnApplicationBootstrap, OnModuleDe
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${errorName(error)})`);
     } finally {

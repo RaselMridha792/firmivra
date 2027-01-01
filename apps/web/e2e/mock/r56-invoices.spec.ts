@@ -5,6 +5,10 @@ import { expect, test } from '@playwright/test';
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const app = (path: string) => `http://app.localhost:${port}${path}`;
 
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
+
 test('Payment Methods: the money collected this year by method (IP-F20, D1)', async ({ page }) => {
   await page.goto(app('/invoices'));
   const chart = page.getByTestId('invoice-methods-chart');
