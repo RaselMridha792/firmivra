@@ -1,6 +1,6 @@
 // Pins the decided prod settings (Rasel, Oct 23; docs/work/R1-cicd.md, "Prod go-live checklist"):
 // the same account as dev, plain Fargate with auto scaling from 2 to 6 tasks on CPU, a maximum
-// that stays inside the database's connections, RDS t3.small with 14 days of backups, single-AZ,
+// that stays inside the database's connections, RDS t3.small with 35 days of backups, single-AZ,
 // and a CI stack that reuses dev's account-wide GitHub OIDC provider and image cache. Nothing
 // here talks to AWS: the stacks are synthesized in memory, as `cdk synth` does.
 import { App, type Stack, Validations } from 'aws-cdk-lib';
@@ -39,6 +39,11 @@ describe('prod API environment', () => {
   it('sends texts through SNS (only dev logs them)', () => {
     const defs = JSON.stringify(t(stacks.app).findResources('AWS::ECS::TaskDefinition'));
     expect(defs).toContain('{"Name":"SMS_MODE","Value":"sns"}');
+  });
+
+  it("sends a firm's campaigns to its clients (only dev holds them)", () => {
+    const defs = JSON.stringify(t(stacks.app).findResources('AWS::ECS::TaskDefinition'));
+    expect(defs).toContain('{"Name":"COMMUNICATIONS_MAIL","Value":"live"}');
   });
 });
 
@@ -86,11 +91,11 @@ describe('prod stacks', () => {
     ]);
   });
 
-  it('run PostgreSQL on db.t3.small, single-AZ, with 14 days of backups and 20 to 100 GiB', () => {
+  it('run PostgreSQL on db.t3.small, single-AZ, with 35 days of backups and 20 to 100 GiB', () => {
     t(stacks.data).hasResourceProperties('AWS::RDS::DBInstance', {
       DBInstanceClass: 'db.t3.small',
       MultiAZ: false,
-      BackupRetentionPeriod: 14,
+      BackupRetentionPeriod: 35,
       AllocatedStorage: '20',
       MaxAllocatedStorage: 100,
       DeletionProtection: true,
@@ -270,6 +275,7 @@ describe('prod app alarms (launch readiness, Nov 17)', () => {
   const APP_ALARMS = [
     'api-5xx',
     'alb-5xx',
+    'audit-write-failed',
     'api-unhealthy-targets',
     'web-unhealthy-targets',
     'api-no-healthy-targets',
@@ -282,7 +288,7 @@ describe('prod app alarms (launch readiness, Nov 17)', () => {
       .map((r) => r['Properties'] as Record<string, unknown>)
       .filter((p) => APP_ALARMS.includes(String(p['AlarmName'])));
 
-  it('cover 5xx, target health, and the database, each emailing the alarm topic on ALARM and OK', () => {
+  it('cover 5xx, audit write failures, target health, and the database, each emailing the alarm topic on ALARM and OK', () => {
     const found = alarms();
     expect(found.map((p) => p['AlarmName']).sort()).toEqual([...APP_ALARMS].sort());
     for (const p of found) {
@@ -322,8 +328,8 @@ describe('prod app alarms (launch readiness, Nov 17)', () => {
 });
 
 describe('prod email', () => {
-  it('has no email event feed yet: dev only', () => {
-    t(stacks.app).resourceCountIs('AWS::SES::ConfigurationSetEventDestination', 0);
+  it('has the email event feed: delivered, bounced and complaint results', () => {
+    t(stacks.app).resourceCountIs('AWS::SES::ConfigurationSetEventDestination', 1);
   });
 
   it("writes no DMARC record: firmivra.com keeps its own (the company mail's)", () => {

@@ -2,6 +2,7 @@ import { Duration } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as actions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import type * as sns from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
 import { type EnvConfig, resourceName } from '../config';
@@ -10,6 +11,8 @@ export interface AppAlarmsProps {
   config: EnvConfig;
   alarmTopic: sns.ITopic;
   alb: elbv2.IApplicationLoadBalancer;
+  /** The API's log group, for its audit_write_failed lines. */
+  apiLogs: logs.ILogGroup;
   targets: { api: elbv2.ApplicationTargetGroup; web: elbv2.ApplicationTargetGroup };
 }
 
@@ -18,8 +21,8 @@ const PERIOD = Duration.minutes(5);
 
 /**
  * The running app's alarms (prod launch readiness, Nov 17): server errors from the API and from
- * the load balancer, targets that fail their health checks or are all gone, and the database's
- * free storage and CPU. Each one emails the env's alarm topic on ALARM and on OK, as the malware
+ * the load balancer, audit entries that could not be written, targets that fail their health
+ * checks or are all gone, and the database's free storage and CPU. Each one emails the env's alarm topic on ALARM and on OK, as the malware
  * scan's alarms do.
  *
  * The database is named by its instance identifier (the data stack's `resourceName(config,
@@ -34,7 +37,7 @@ export class AppAlarms extends Construct {
 
   constructor(scope: Construct, id: string, props: AppAlarmsProps) {
     super(scope, id);
-    const { config, alarmTopic, alb, targets } = props;
+    const { config, alarmTopic, alb, apiLogs, targets } = props;
     const notify = new actions.SnsAction(alarmTopic);
     const alarm = (
       key: string,
@@ -90,6 +93,21 @@ export class AppAlarms extends Construct {
           'The load balancer itself answered 10 or more 5xx (502/503/504) in 5 minutes: no healthy target, or targets timing out.',
       },
     );
+
+    // ---------- Audit log ----------
+    const auditFailures = new logs.MetricFilter(this, 'AuditWriteFailedFilter', {
+      logGroup: apiLogs,
+      filterPattern: logs.FilterPattern.literal('"audit_write_failed"'),
+      metricNamespace: `Firmivra/${config.envName}`,
+      metricName: 'AuditWriteFailed',
+      metricValue: '1',
+    });
+    alarm('audit-write-failed', auditFailures.metric({ statistic: 'Sum', period: PERIOD }), {
+      threshold: 1,
+      periods: 1,
+      description:
+        'The API could not write an audit entry. Look for audit_write_failed in the API log group: the line names the action, the firm and the request.',
+    });
 
     // ---------- Target health (1-minute data from the load balancer) ----------
     for (const [svc, tg] of Object.entries(targets)) {

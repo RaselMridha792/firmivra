@@ -26,6 +26,7 @@ import {
 import {
   MemorySecretStore,
   createSecretStore,
+  awsSecretName,
   secretRefOf,
 } from '../../src/integrations/secret-store.js';
 
@@ -270,6 +271,13 @@ describe('the secret store', () => {
     expect(await store.get(ref)).toBe('value');
     await store.remove(ref);
     expect(await store.get(ref)).toBeNull();
+  });
+
+  it("is kept in AWS under the environment's own prefix, and not without one", () => {
+    const ref = 'firmivra/tenant/f/integrations/c';
+    expect(awsSecretName({ APP_ENV: 'dev' }, ref)).toBe('firmivra/dev/tenant/f/integrations/c');
+    expect(awsSecretName({ APP_ENV: 'prod' }, ref)).toBe('firmivra/prod/tenant/f/integrations/c');
+    expect(() => awsSecretName({}, ref)).toThrow(/APP_ENV/);
   });
 
   it('local mode is refused in production', () => {
