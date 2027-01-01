@@ -16,6 +16,22 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** Templates M03: the active Appointment template a booking took its words from. */
+  tplKeptWords: {
+    async create({ tx, businessId, owner }) {
+      const row = await tx.messageTemplate.create({
+        data: {
+          businessId,
+          kind: 'APPOINTMENT',
+          name: `Fake appointment words ${randomUUID().slice(0, 8)}`,
+          body: '<p>Fake words</p>',
+          status: 'ACTIVE',
+          ownerUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   /** Another of the Owner's drafts, which the schedule case books (and so deletes). */
   appointmentDraftToBook: {
     async create({ tx, businessId, owner }) {
@@ -175,6 +191,8 @@ const bookingIds = {
   'related.taxReturnId': 'taxReturn',
   // Invoices Review 3 R06: the invoice the appointment is about, one of the client's own.
   'related.invoiceId': 'invoice',
+  // Templates M03, M14: the templates whose words the appointment keeps.
+  usedTemplateIds: 'tplKeptWords',
 };
 /** R06: a draft keeps the invoice it was opened from (and still refuses the other related items). */
 const draftIds = { ...scheduleIds, 'related.invoiceId': 'invoice' };

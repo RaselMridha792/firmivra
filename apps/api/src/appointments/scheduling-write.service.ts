@@ -638,6 +638,10 @@ export class SchedulingWriteService {
       businessId,
       async (tx) => {
         const current = await this.openForChange(tx, businessId, actor, id);
+        // Every template named is checked first: a foreign one is 404, whatever else is wrong.
+        for (const templateId of body.usedTemplateIds ?? []) {
+          await checkAppointmentTemplate(tx, businessId, actor, templateId);
+        }
         if (body.changeTemplateId) {
           await checkAppointmentTemplate(tx, businessId, actor, body.changeTemplateId);
         }
