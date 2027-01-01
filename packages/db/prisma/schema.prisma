@@ -5005,7 +5005,8 @@ model Invoice {
   /// Client-visible explanation for the discount; blank values are stored as null.
   discountReason          String?                @map("discount_reason")
   /// Tax, kept by the database: the rate is copied from `tax_rate_id` while the invoice is a draft
-  /// or scheduled, and tax is that rate on the taxable lines (after the discount's share).
+  /// or scheduled, or when a correction picks another; a sent invoice keeps the percentage it was
+  /// sent with. Tax is that rate on the taxable lines (after the discount's share).
   taxRateId               String?                @map("tax_rate_id") @db.Uuid
   taxRateBps              Int                    @default(0) @map("tax_rate_bps")
   taxableSubtotalCents    Int                    @default(0) @map("taxable_subtotal_cents")
@@ -6561,7 +6562,8 @@ enum InvoiceDiscountType {
 }
 
 /// A tax rate the firm configures (never hard-coded): an invoice copies the rate it uses.
-/// Archived, not deleted, once used. One live default per firm (SQL-only partial unique index).
+/// Archived, not deleted, once used. One live default per firm, and a name once
+/// among the live rates (SQL-only partial unique indexes): a removed rate's name is free again.
 model InvoiceTaxRate {
   id         String    @id @default(uuid(7)) @db.Uuid
   businessId String    @map("business_id") @db.Uuid
@@ -6577,7 +6579,6 @@ model InvoiceTaxRate {
   invoices  Invoice[]
   recurring RecurringInvoice[]
 
-  @@unique([businessId, name])
   @@unique([businessId, id])
   @@map("invoice_tax_rates")
 }
