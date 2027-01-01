@@ -7371,7 +7371,7 @@ model MessageSettings {
   notifyBulkComplete           Boolean   @default(true) @map("notify_bulk_complete")
   /// Who a new conversation goes to when nobody is named.
   defaultAssigneeUserId        String?   @map("default_assignee_user_id") @db.Uuid
-  readReceiptsEnabled          Boolean   @default(false) @map("read_receipts_enabled")
+  readReceiptsEnabled          Boolean   @default(true) @map("read_receipts_enabled")
   /// Tax Returns Review 2 (Messaging): the firm's defaults for its new-message email to a client.
   /// The message itself is always in the portal; this email says one is waiting.
   clientEmailNotice            Boolean   @default(true) @map("client_email_notice")
@@ -9896,6 +9896,8 @@ model AdvisoryRecommendation {
   rationale        String?
   impactLabel      String?                      @map("impact_label")
   impactCents      Int?                         @map("impact_cents")
+  /// BA-12: the assumptions behind the projected impact, up to 1,000 characters.
+  assumptions      String?
   status           AdvisoryRecommendationStatus @default(PROPOSED)
   clientVisible    Boolean                      @default(false) @map("client_visible")
   decidedAt        DateTime?                    @map("decided_at") @db.Timestamptz(3)
