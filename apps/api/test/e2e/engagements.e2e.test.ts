@@ -778,7 +778,8 @@ describe('Stop Future Billing (SH10)', () => {
       firm('post', `/engagements/${books.id}/billing-stop`, who, body, businessId);
 
     expect((await stop(people.staffA, { stop: true })).status).toBe(403);
-    expect(codeOf(await stop(people.ownerA, { stop: true, stopsOn: inDays(-1) }))).toBe(
+    // Two days back: in the evening in New York, yesterday in UTC is still the firm's today.
+    expect(codeOf(await stop(people.ownerA, { stop: true, stopsOn: inDays(-2) }))).toBe(
       'DATE_IN_PAST',
     );
     const stopped = Engagement.parse(expectOk(await stop(people.ownerA, { stop: true })).body);
