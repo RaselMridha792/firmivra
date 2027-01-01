@@ -33,18 +33,17 @@ async function servePackages(page: Page) {
   });
 }
 
-/** The platform contact from the mock portal info: the API's prelaunch placeholders, as links. */
+/** The platform contact from the mock portal info: the API's prelaunch phone, as a link, and the form. */
 async function expectPlatformSupport(page: Page) {
-  await expect(page.getByText('Firmivra support')).toBeVisible();
+  await expect(page.getByText('Firmivra support', { exact: true })).toBeVisible();
   const support = page.getByTestId('platform-contact');
   await expect(support.getByRole('link', { name: '(404) 555-0100' })).toHaveAttribute(
     'href',
     'tel:4045550100',
   );
-  await expect(support.getByRole('link', { name: 'admin@firmivra.com' })).toHaveAttribute(
-    'href',
-    'mailto:admin@firmivra.com',
-  );
+  // Never the support email (Octavia, Dec 31): a form in its place.
+  await expect(page.getByText('admin@firmivra.com')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Contact Firmivra Support' })).toBeVisible();
 }
 
 test('Prelaunch-N1: the published package page shows Firmivra support under the firm contact', async ({
@@ -72,4 +71,47 @@ test('Prelaunch-N1: the unavailable package page shows it too', async ({ page })
   );
   await expect(page.getByTestId('firm-contact')).toContainText('hello@lvp.example.test');
   await expectPlatformSupport(page);
+});
+
+test('Prelaunch-N1: the support form checks its fields and sends a support request', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await servePackages(page);
+  await page.goto(portal(`/lvp/packages/${LIVE}`));
+  await page.getByRole('button', { name: 'Contact Firmivra Support' }).click({ timeout: 60_000 });
+  const dialog = page.getByRole('dialog', { name: 'Contact Firmivra Support' });
+  await dialog.getByRole('button', { name: 'Send Request' }).click();
+  await expect(dialog.getByText('Enter your name')).toBeVisible();
+  await expect(dialog.getByText('Choose a topic').last()).toBeVisible();
+  await expect(dialog.getByText('Enter your question')).toBeVisible();
+  for (const [width, height, label] of [
+    [390, 844, '390'],
+    [1440, 1000, 'desktop'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.screenshot({ path: `e2e/screenshots/support-form-${label}.png` });
+    const over = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(over).toBeLessThanOrEqual(0);
+  }
+  await dialog.getByLabel('Your name *').fill('Pat Visitor');
+  await dialog.getByLabel('Your email *').fill('pat@example.test');
+  await dialog.getByLabel('Topic *').selectOption({ label: 'Technical help' });
+  await dialog.getByLabel('How can we help? *').fill('The page does not open on my phone (fake).');
+  await dialog.getByRole('button', { name: 'Send Request' }).click();
+  await expect(page.getByTestId('support-sent')).toContainText('Your request was sent.');
+  await expect(dialog).toHaveCount(0);
+  const kept = await page.evaluate(() => sessionStorage.getItem('fv-mock-inquiries'));
+  expect(JSON.parse(kept!)).toEqual([
+    expect.objectContaining({
+      kind: 'SUPPORT',
+      category: 'technical-help',
+      email: 'pat@example.test',
+      message: expect.stringMatching(
+        /^The page does not open on my phone \(fake\)\.\n\nSent from a package page of /,
+      ),
+    }),
+  ]);
 });

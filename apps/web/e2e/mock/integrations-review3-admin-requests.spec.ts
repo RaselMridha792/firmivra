@@ -5,7 +5,8 @@ import { expect, test, type Page } from '@playwright/test';
 // Admin and serves the contract over mocks/admin-integration-requests.ts. Each test opens the page
 // fresh, so the mock starts from its seed: five requests from four firms (Gusto NEW, Karbon In
 // review, Canopy Planned, Ignition In development from a member who has left, Xero Available).
-// Like the API, only Available and Declined tell the requester; the mock answers at once.
+// Like the API, Under Review, Available and Declined tell the requester and the firm's Owner; the
+// mock answers at once.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const admin = (path: string) => `http://admin.localhost:${port}${path}`;
 const GUSTO = 'IR-01A1E79C';
@@ -76,7 +77,7 @@ test('filters by status, firm, tool and reference', async ({ page }) => {
   await expect(page.getByText('No requests match these filters.')).toBeVisible();
 });
 
-test('a request opens with every field; an interim status tells nobody', async ({ page }) => {
+test('a request opens with every field; Under Review tells the firm', async ({ page }) => {
   await page.goto(admin('/integrations/requests'));
   const drawer = await open(page, `${GUSTO} Gusto`);
   const facts = drawer.getByTestId('request-facts');
@@ -97,15 +98,17 @@ test('a request opens with every field; an interim status tells nobody', async (
   await drawer.getByLabel('Status', { exact: true }).selectOption('REVIEWING');
   await drawer.getByRole('button', { name: 'Save' }).click();
   await expect(drawer.getByRole('status')).toContainText(
-    `Saved ${GUSTO}: Under Review. The firm sees "Under Review" on its My requests; no notice is sent to it. Super Admins are notified.`,
+    `Saved ${GUSTO}: Under Review. Riley Sample and the firm's Owners and Admins get one in-app notice each shortly. Super Admins are notified.`,
   );
   const history = drawer.getByTestId('request-history');
   await expect(history).toContainText('Morgan Admin changed the status from New to Under Review');
-  await expect(history).not.toContainText('was told');
+  await expect(history.getByText(/was told: Under Review/)).toHaveCount(2);
   await expect(drawer.getByRole('button', { name: 'Save' })).toBeDisabled();
 });
 
-test('Available with an internal note tells the requester once', async ({ page }) => {
+test('Available with an internal note tells the requester and the Owner once each', async ({
+  page,
+}) => {
   await page.goto(admin('/integrations/requests'));
   const drawer = await open(page, `${GUSTO} Gusto`);
   await drawer.getByLabel('Status', { exact: true }).selectOption('AVAILABLE');
@@ -114,13 +117,14 @@ test('Available with an internal note tells the requester once', async ({ page }
     .fill('Built for the January release.');
   await drawer.getByRole('button', { name: 'Save' }).click();
   await expect(drawer.getByRole('status')).toContainText(
-    `Saved ${GUSTO}: Available. Riley Sample gets one in-app notice shortly.`,
+    `Saved ${GUSTO}: Available. Riley Sample and the firm's Owners and Admins get one in-app notice each shortly.`,
   );
   const history = drawer.getByTestId('request-history');
   await expect(history).toContainText('Riley Sample was told: Available (in-app notice)');
   await expect(history).toContainText('Morgan Admin updated the internal note');
   await expect(history).not.toContainText('Built for the January release.');
-  await expect(history.getByText(/was told/)).toHaveCount(1);
+  await expect(history).toContainText('Olivia Owner was told: Available (in-app notice)');
+  await expect(history.getByText(/was told/)).toHaveCount(2);
 
   await drawer.getByRole('button', { name: 'Close panel' }).click();
   await expect(rows(page).first()).toContainText('Available');
@@ -132,6 +136,6 @@ test('a requester who left the firm is not told, and the history says why', asyn
   await drawer.getByLabel('Status', { exact: true }).selectOption('DECLINED');
   await drawer.getByRole('button', { name: 'Save' }).click();
   await expect(drawer.getByTestId('request-history')).toContainText(
-    'No Unavailable notice sent: the requester is no longer an active member of the firm',
+    'No Unavailable notice sent to the requester: the requester is no longer an active member of the firm',
   );
 });

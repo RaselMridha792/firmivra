@@ -40,7 +40,7 @@ export function RequestStatusBadge({ status }: { status: IntegrationRequestStatu
 const SKIP_REASONS: Record<IntegrationRequestNoticeSkip, string> = {
   REQUESTER_INACTIVE: 'the requester is no longer an active member of the firm',
   STATUS_CHANGED: 'the status changed again before it went out',
-  ALREADY_TOLD: 'the requester was already told this status',
+  ALREADY_TOLD: 'the firm was already told this status',
 };
 
 /** One line of a request's history, in plain words. */
@@ -56,6 +56,6 @@ export function historyLine(event: AdminIntegrationRequestEvent): string {
     case 'NOTICE_SENT':
       return `${event.recipient?.name ?? 'The requester'} was told: ${to} (in-app notice)`;
     case 'NOTICE_SKIPPED':
-      return `No ${to} notice sent: ${event.reason ? SKIP_REASONS[event.reason] : 'not needed'}`;
+      return `No ${to} notice sent${event.reason === 'REQUESTER_INACTIVE' ? ' to the requester' : ''}: ${event.reason ? SKIP_REASONS[event.reason] : 'not needed'}`;
   }
 }

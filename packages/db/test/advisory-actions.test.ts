@@ -77,6 +77,14 @@ describe('recommendations', () => {
     expect(await outcome(rec({ impactCents: -1 }))).toMatch(/recommendations_values/);
     expect(await outcome(rec({ category: 'Tax Strategy' }))).toMatch(/recommendations_values/);
   });
+  it('BA-12: may say the assumptions behind them, never blank and up to 1,000 characters', async () => {
+    expect((await rec()).assumptions).toBeNull();
+    const words = 'Two new hires by June (fake).\nRent stays as it is (fake).';
+    expect((await rec({ assumptions: words })).assumptions).toBe(words);
+    expect(await outcome(rec({ assumptions: 'x'.repeat(1000) }))).toBe('ok');
+    for (const bad of ['', '  \n ', 'x'.repeat(1001)])
+      expect(await outcome(rec({ assumptions: bad }))).toMatch(/recommendations_assumptions/);
+  });
   it('link only to a goal of the same advisory client', async () => {
     expect(await outcome(rec({ goalId: goal }))).toBe('ok');
     expect(await outcome(rec({ goalId: otherGoal }))).toMatch(/ADVISORY_LINK_GOAL/);

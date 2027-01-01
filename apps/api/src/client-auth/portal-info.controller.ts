@@ -37,7 +37,6 @@ export const DEFAULT_ACCENT_COLOR = '#C9A227';
 // saves the real one in System Settings > General. The phone is a synthetic placeholder; the lead
 // replaces it (in settings or here) before launch.
 export const DEFAULT_PLATFORM_SUPPORT_PHONE = '(404) 555-0100';
-export const DEFAULT_PLATFORM_SUPPORT_EMAIL = 'admin@firmivra.com';
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 const KIND = { terms: 'TERMS', privacy: 'PRIVACY' } as const;
@@ -137,20 +136,18 @@ export class PortalInfoService {
   }
 
   /**
-   * Prelaunch-N1: Firmivra's own support contact, from System Settings > General (the
+   * Prelaunch-N1: Firmivra's own support phone, from System Settings > General (the
    * `platform_settings` 'general' row, which Super Admins edit). Until one is saved there, the
-   * prelaunch placeholders, so the public package pages always have a platform contact to show.
+   * prelaunch placeholder, so the public package pages always have one to show. Never the support
+   * email: visitors write through the support form (POST /public/inquiries).
    */
-  async platformContact(): Promise<{ phone: string | null; email: string | null }> {
+  async platformContact(): Promise<{ phone: string | null }> {
     const row = await this.db.forPlatform().platformSetting.findUnique({
       where: { key: 'general' },
       select: { value: true },
     });
     const general = generalOf(row?.value);
-    return {
-      phone: general.supportPhone ?? DEFAULT_PLATFORM_SUPPORT_PHONE,
-      email: general.supportEmail ?? DEFAULT_PLATFORM_SUPPORT_EMAIL,
-    };
+    return { phone: general.supportPhone ?? DEFAULT_PLATFORM_SUPPORT_PHONE };
   }
 
   async info(firmSlug: string): Promise<PortalInfo> {

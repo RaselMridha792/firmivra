@@ -48,7 +48,7 @@ export interface IntegrationRequestNoticeJobOptions {
 export type IntegrationRequestNoticeJobResult =
   { skipped: true } | { skipped: false; sent: number; notSent: number };
 
-/** A decision whose notice is due: a status change to Available or Declined, not yet answered. */
+/** A decision whose notice is due: Under Review, Available or Declined, not yet answered. */
 interface DueDecision {
   id: string;
   requestId: string;
@@ -57,26 +57,31 @@ interface DueDecision {
   label: string | null;
   /** A later decision on the same request answers for it. */
   superseded: boolean;
-  /** The status the requester was last told, if any. */
+  /** The status the firm was last told, if any. */
   lastTold: IntegrationRequestStatus | null;
 }
 
+/** One person's answer; a decision has one for each person it was for. */
 type Outcome =
   | { sent: true; recipient: string; notificationId: string }
   | { sent: false; recipient: string | null; reason: IntegrationRequestNoticeSkip };
 
+/** The Notifier takes this many chosen members a call. */
+const PER_CALL = 20;
+
 /**
- * Integrations Review 3 (R07, O13): tells a firm's requester when Firmivra marks their integration
- * request Available or Declined, and only then. A Super Admin's change is saved in admin scope with
- * a platform audit row (AdminIntegrationRequestsService); the admin site never opens a firm's
- * scope, so this job, the platform's, sends the notice in the firm's own scope through the
- * Notifier: one bell item for the requester while they are an ACTIVE member, no email, keyed by the
- * decision so a retry never writes a second. Each due decision gets exactly one answer in the
- * audit trail: notice_sent (recipient, event, channel, the bell item) or notice_skipped with the
- * reason: the requester is no longer an active member, the status moved on before it went out
- * (the later change decides), or they were already told that status. Under a Postgres advisory
- * lock, so one API task runs it; a request's trouble is logged with ids only and never stops the
- * others.
+ * Integrations Review 3 (R07, O13; Octavia, Dec 31): tells a firm when Firmivra moves its
+ * integration request to Under Review, Available or Declined, and only then: the person who asked
+ * (while an ACTIVE member) and the firm's active Owners and Admins, nobody twice. A Super Admin's
+ * change is saved in admin scope with a platform audit row (AdminIntegrationRequestsService); the
+ * admin site never opens a firm's scope, so this job, the platform's, sends the notice in the
+ * firm's own scope through the Notifier: one bell item each, no email, keyed by the decision so a
+ * retry never writes a second. Each due decision is answered once in the audit trail, all its rows
+ * together: notice_sent for each person told (recipient, event, channel, the bell item), and
+ * notice_skipped with the reason: the requester is no longer an active member, the status moved on
+ * before it went out (the later change decides), or the firm was already told that status. Under a
+ * Postgres advisory lock, so one API task runs it; a request's trouble is logged with ids only and
+ * never stops the others.
  */
 @Injectable()
 export class IntegrationRequestNoticeJob implements OnApplicationBootstrap, OnModuleDestroy {
@@ -136,10 +141,10 @@ export class IntegrationRequestNoticeJob implements OnApplicationBootstrap, OnMo
         for (const decision of due) {
           if (Date.now() > deadline) break;
           try {
-            const outcome = await this.answer(decision);
-            if (!outcome) continue;
-            await this.record(decision, outcome);
-            if (outcome.sent) sent += 1;
+            const outcomes = await this.answer(decision);
+            if (!outcomes) continue;
+            await this.record(decision, outcomes);
+            if (outcomes.some((o) => o.sent)) sent += 1;
             else notSent += 1;
           } catch (error) {
             // Not answered: the next run tries again (the bell item's key keeps it to one).
@@ -221,7 +226,7 @@ export class IntegrationRequestNoticeJob implements OnApplicationBootstrap, OnMo
     });
   }
 
-  /** The request's status and requester now, in the firm's own scope. */
+  /** The request's status now, and who hears of it, in the firm's own scope. */
   private state(businessId: string, requestId: string) {
     return this.database.withScope({ kind: 'business', businessId }, async (tx) => {
       const r = await tx.integrationRequest.findFirst({
@@ -229,69 +234,87 @@ export class IntegrationRequestNoticeJob implements OnApplicationBootstrap, OnMo
         select: { status: true, requestedByUserId: true },
       });
       if (!r) return null;
-      const member = await tx.membership.findFirst({
-        where: { businessId, userId: r.requestedByUserId, status: 'ACTIVE' },
-        select: { id: true },
+      const members = await tx.membership.findMany({
+        where: {
+          businessId,
+          status: 'ACTIVE',
+          OR: [{ userId: r.requestedByUserId }, { role: { in: ['OWNER', 'ADMIN'] } }],
+        },
+        select: { userId: true },
       });
-      return { status: r.status, requester: r.requestedByUserId, active: member !== null };
+      const people = [...new Set(members.map((m) => m.userId))];
+      return {
+        status: r.status,
+        requester: r.requestedByUserId,
+        requesterActive: people.includes(r.requestedByUserId),
+        people,
+      };
     });
   }
 
-  /** Sends the decision's notice or says why not; null when it must be tried again. */
-  private async answer(d: DueDecision): Promise<Outcome | null> {
-    const before = await this.state(d.businessId, d.requestId);
-    const requester = before?.requester ?? null;
-    if (d.superseded || !before || before.status !== d.to)
-      return { sent: false, recipient: requester, reason: 'STATUS_CHANGED' };
-    if (d.lastTold === d.to) return { sent: false, recipient: requester, reason: 'ALREADY_TOLD' };
-    if (!before.active) return { sent: false, recipient: requester, reason: 'REQUESTER_INACTIVE' };
+  /** Tells the decision's people, or says why not; null when it must be tried again. */
+  private async answer(d: DueDecision): Promise<Outcome[] | null> {
+    const now = await this.state(d.businessId, d.requestId);
+    const requester = now?.requester ?? null;
+    const none = (reason: IntegrationRequestNoticeSkip): Outcome[] => [
+      { sent: false, recipient: requester, reason },
+    ];
+    if (d.superseded || !now || now.status !== d.to) return none('STATUS_CHANGED');
+    if (d.lastTold === d.to) return none('ALREADY_TOLD');
+    const left = now.requesterActive ? [] : none('REQUESTER_INACTIVE');
+    if (now.people.length === 0) return left;
 
     const eventKey = `${EVENT}:${d.id}`;
-    const result = await this.notifier.notify({
-      businessId: d.businessId,
-      event: EVENT,
-      recordId: d.requestId,
-      eventKey,
-    });
-    if (result.failed) return null;
+    for (let i = 0; i < now.people.length; i += PER_CALL) {
+      const result = await this.notifier.notify({
+        businessId: d.businessId,
+        event: EVENT,
+        recordId: d.requestId,
+        toUserIds: now.people.slice(i, i + PER_CALL),
+        eventKey,
+      });
+      if (result.failed) return null;
+    }
     // Written now, or by an earlier run whose answer was not recorded.
-    const item = await this.database.forBusiness(d.businessId).notification.findFirst({
-      where: { businessId: d.businessId, recipientUserId: before.requester, eventKey },
-      select: { id: true },
+    const items = await this.database.forBusiness(d.businessId).notification.findMany({
+      where: { businessId: d.businessId, eventKey },
+      orderBy: { recipientUserId: 'asc' },
+      select: { id: true, recipientUserId: true },
     });
-    if (item) return { sent: true, recipient: before.requester, notificationId: item.id };
-    // Nobody was reached: the status or the membership changed meanwhile.
+    const told = items.flatMap((x): Outcome[] =>
+      x.recipientUserId ? [{ sent: true, recipient: x.recipientUserId, notificationId: x.id }] : [],
+    );
+    // The requester's own row first: the trail reads "who asked, then who else".
+    told.sort((a, b) => Number(b.recipient === requester) - Number(a.recipient === requester));
+    if (told.length > 0) return [...told, ...left];
+    // Nobody was reached: the status or the members changed meanwhile.
     const after = await this.state(d.businessId, d.requestId);
-    if (!after || after.status !== d.to)
-      return { sent: false, recipient: requester, reason: 'STATUS_CHANGED' };
-    if (!after.active) return { sent: false, recipient: requester, reason: 'REQUESTER_INACTIVE' };
-    return null;
+    return !after || after.status !== d.to ? none('STATUS_CHANGED') : null;
   }
 
-  /** The decision's answer in the audit trail: a platform row naming the decision it answers. */
-  private async record(d: DueDecision, outcome: Outcome): Promise<void> {
-    const metadata: NoticeMeta = outcome.sent
-      ? { status: d.to, event: EVENT, channel: 'IN_APP', notificationId: outcome.notificationId }
-      : { status: d.to, reason: outcome.reason };
-    await this.database.forPlatform().auditLog.create({
-      data: {
+  /** The decision's answer in the audit trail, all at once: platform rows naming the decision. */
+  private async record(d: DueDecision, outcomes: Outcome[]): Promise<void> {
+    await this.database.forPlatform().auditLog.createMany({
+      data: outcomes.map((o) => ({
         businessId: null,
         actorUserId: null,
-        action: outcome.sent ? ACTIONS.noticeSent : ACTIONS.noticeSkipped,
+        action: o.sent ? ACTIONS.noticeSent : ACTIONS.noticeSkipped,
         entityType: ENTITY,
         entityId: d.requestId,
-        metadata,
-        category: 'INTEGRATION',
-        severity: 'INFO',
-        outcome: 'SUCCESS',
-        actorType: 'SYSTEM',
+        metadata: (o.sent
+          ? { status: d.to, event: EVENT, channel: 'IN_APP', notificationId: o.notificationId }
+          : { status: d.to, reason: o.reason }) satisfies NoticeMeta,
+        category: 'INTEGRATION' as const,
+        severity: 'INFO' as const,
+        outcome: 'SUCCESS' as const,
+        actorType: 'SYSTEM' as const,
         actorName: 'Firmivra platform',
         actorRole: 'System',
         targetLabel: d.label,
         subjectBusinessId: d.businessId,
-        subjectUserId: outcome.recipient,
+        subjectUserId: o.recipient,
         parentEventId: d.id,
-      },
+      })),
     });
   }
 }
