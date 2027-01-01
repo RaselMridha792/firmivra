@@ -104,7 +104,15 @@ export function LibraryScreen({ slug }: { slug: string }) {
     page,
     pageSize: 10,
   };
-  const list = useApiQuery([...TEMPLATES_KEY, 'library', query], () => api.templates.list(query));
+  // While the same list is searched, its rows stay until the answer, so a menu opened on one is not
+  // closed. Another page, filter or sort shows no row of the list before it.
+  const { search: _term, ...sameList } = query;
+  const listKey = JSON.stringify(sameList);
+  const list = useApiQuery(
+    [...TEMPLATES_KEY, 'library', listKey, term],
+    () => api.templates.list(query),
+    { placeholderData: (before, last) => (last?.queryKey.at(-2) === listKey ? before : undefined) },
+  );
   const cats = useApiQuery([...TEMPLATES_KEY, 'categories', kind], () =>
     api.templates.categories({ kind }),
   );
