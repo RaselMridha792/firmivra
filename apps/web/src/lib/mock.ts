@@ -61,6 +61,24 @@ function tabEmpty(): string[] {
   }
 }
 
+/**
+ * Clients Review 3 R20: sessionStorage key a mock spec sets (with `page.addInitScript`) to the
+ * file names (comma-separated) the firm shared with the portal login to view only. The mock has
+ * no grants of its own, so no other spec sees a change.
+ */
+export const MOCK_VIEW_ONLY_KEY = 'fv-mock-view-only';
+export function mockViewOnly(fileName: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (window.sessionStorage.getItem(MOCK_VIEW_ONLY_KEY) ?? '')
+      .split(',')
+      .map((f) => f.trim())
+      .includes(fileName);
+  } catch {
+    return false;
+  }
+}
+
 type MockRole = 'OWNER' | 'ADMIN' | 'STAFF';
 const ROLES: readonly MockRole[] = ['OWNER', 'ADMIN', 'STAFF'];
 

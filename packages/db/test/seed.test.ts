@@ -51,6 +51,9 @@ describe('seed', () => {
       // Appointments Review 4 (R10): written only by a lead's unsigned submit for a service whose
       // client agreement is off; the seed has none.
       'intake_legal_acceptances',
+      // Bookkeeping Review 3 (N6): written only when a client acknowledges an agreement version from an
+      // announcement that links it; the seed has none.
+      'agreement_acknowledgments',
       // Business entities are optional: an existing firm keeps its firm-level invoice identity
       // until a manager creates a separate one.
       'business_entities',
@@ -84,6 +87,8 @@ describe('seed', () => {
       'service_template_links',
       'bookkeeping_draft_approvals',
       'esign_folders',
+      // Firm Sign FS-N12: a row is written only when a sent request is corrected; the seed has none.
+      'esign_corrections',
       // would be gone (no longer read) within the hour.
       'staff_import_previews',
       // The daily MRR rollup is the platform job's to write; the regular seed has no subscriptions.

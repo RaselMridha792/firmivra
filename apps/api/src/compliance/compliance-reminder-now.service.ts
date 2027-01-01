@@ -1,9 +1,6 @@
-import { createHash } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
-  ReminderBlock,
-  ReminderClientBlock,
   ReminderNowPreview,
   ReminderRecipient,
   ReminderSend,
@@ -18,32 +15,24 @@ import { Notifier } from '../notifications/notifier.js';
 import { lockKey } from '../tasks/task-common.js';
 import { memberNames } from '../workspaces/common.js';
 import { type ComplianceActor, reachWhere } from './compliance.mappers.js';
-import { errors, inFirm, OPEN_STATUSES } from './compliance.shared.js';
+import {
+  type Audience,
+  type Channel,
+  CHANNELS,
+  CLIENT_EVENT,
+  nameId,
+  reminderAudience,
+  reminderItem,
+  STAFF_EVENT,
+  type Target,
+} from './compliance-reminder-audience.js';
+import { errors, inFirm } from './compliance.shared.js';
 
-/** Every reminder sent by hand goes to the bell and by email. */
-const CHANNELS = ['IN_APP', 'EMAIL'] as const;
-type Channel = (typeof CHANNELS)[number];
 /** Another send of the same deadline within this long is a double click from another window. */
 const REPEAT_MS = 60_000;
 /** The send waits on the mail provider while it holds the deadline's lock, as the jobs do. */
 const SEND_LIMITS = { timeout: 60_000 } as const;
 const HISTORY = 20;
-
-const STAFF_EVENT = 'compliance-deadline.reminder' as const;
-const CLIENT_EVENT = 'compliance-deadline.client-reminder' as const;
-
-interface Target extends ReminderRecipient {
-  to: 'STAFF' | 'CLIENT';
-  /** The login the bell item is written for. */
-  userId: string;
-}
-interface Audience {
-  clientId: string;
-  blocked: ReminderBlock | null;
-  staff: Target | null;
-  client: Target | null;
-  clientBlocked: ReminderClientBlock | null;
-}
 
 /** The notification's key for one request: a repeat of the request finds the first one's. */
 const eventKey = (deadlineId: string, requestId: string) =>
@@ -60,13 +49,7 @@ export function reminderSendId(
   channel: Channel,
   attempt: number,
 ): string {
-  const h = createHash('sha256')
-    .update(
-      [eventKey(deadlineId, requestId), recipientId.toLowerCase(), channel, attempt].join(':'),
-    )
-    .digest('hex');
-  const variant = ((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  return nameId([eventKey(deadlineId, requestId), recipientId.toLowerCase(), channel, attempt]);
 }
 
 /** The most tries of one email the history looks for. */
@@ -197,20 +180,19 @@ export class ComplianceReminderNowService {
         ...(staff ? { toUserIds: [target.userId] } : {}),
       });
     }
-    let item = await this.itemOf(businessId, key, target.userId);
+    let item = await reminderItem(this.database, businessId, key, target.userId);
     // Tried before and still not delivered: this is the sender's try again.
-    if (item?.delivery && item.delivery.status !== 'SENT' && done.length > 0) {
+    if (item?.delivery && !item.delivery.taken && done.length > 0) {
       await this.notifier.retryDelivery(businessId, item.delivery.id, item.delivery.attempts);
-      item = await this.itemOf(businessId, key, target.userId);
+      item = await reminderItem(this.database, businessId, key, target.userId);
     }
     const outcome: Record<Channel, string | null> = {
       IN_APP: item ? null : 'NOT_WRITTEN',
-      EMAIL:
-        item?.delivery?.status === 'SENT'
-          ? null
-          : item?.delivery?.status === 'SKIPPED'
-            ? 'SKIPPED'
-            : 'NOT_DELIVERED',
+      EMAIL: item?.delivery?.taken
+        ? null
+        : item?.delivery?.status === 'SKIPPED'
+          ? 'SKIPPED'
+          : 'NOT_DELIVERED',
     };
     const attempt = (channel: Channel) => done.filter((r) => r.channel === channel).length;
     const rows = CHANNELS.filter((c) => !sent(c)).map((channel) => ({
@@ -247,21 +229,6 @@ export class ComplianceReminderNowService {
     if (rows.some((r) => r.status === 'FAILED')) {
       this.logger.warn(`reminder of deadline ${id}: not every copy went out`);
     }
-  }
-
-  /** The request's bell item for one login, with its email in the outbox. */
-  private async itemOf(businessId: string, key: string, userId: string) {
-    const row = await this.database.forBusiness(businessId).notification.findFirst({
-      where: { businessId, recipientUserId: userId, eventKey: key },
-      select: {
-        id: true,
-        deliveries: {
-          where: { channel: 'EMAIL' },
-          select: { id: true, status: true, attempts: true },
-        },
-      },
-    });
-    return row && { id: row.id, delivery: row.deliveries[0] ?? null };
   }
 
   /** The recorded tries of one request for one recipient, oldest first. */
@@ -318,79 +285,21 @@ export class ComplianceReminderNowService {
     actor: ComplianceActor,
     id: string,
   ): Promise<Audience> {
-    const d = await tx.complianceDeadline.findFirst({
-      where: { AND: [{ businessId, id }, reachWhere(actor)] },
-      select: {
-        clientId: true,
-        status: true,
-        archivedAt: true,
-        clientVisible: true,
-        client: { select: { assignedUserId: true } },
-        assignedMember: {
-          select: {
-            userId: true,
-            role: true,
-            status: true,
-            user: { select: { name: true, email: true } },
-          },
-        },
-      },
+    const who = await reminderAudience(tx, businessId, {
+      AND: [{ businessId, id }, reachWhere(actor)],
     });
-    if (!d) throw errors.notFound();
-    const m = d.assignedMember;
-    // The bell's own rule: an Owner or Admin, or the member the client is assigned to.
-    const reachable =
-      m?.status === 'ACTIVE' &&
-      (m.role === 'OWNER' || m.role === 'ADMIN' || d.client.assignedUserId === m.userId);
-    const blocked: ReminderBlock | null = d.archivedAt
-      ? 'ARCHIVED'
-      : !(OPEN_STATUSES as readonly string[]).includes(d.status)
-        ? 'CLOSED'
-        : !m
-          ? 'NO_ASSIGNEE'
-          : !reachable
-            ? 'ASSIGNEE_UNAVAILABLE'
-            : null;
-    const login = d.clientVisible
-      ? await tx.clientAccount.findFirst({
-          where: { businessId, clientId: d.clientId, portalRole: 'PRIMARY', status: 'ACTIVE' },
-          select: { id: true, userId: true, email: true, user: { select: { name: true } } },
-        })
-      : null;
-    return {
-      clientId: d.clientId,
-      blocked,
-      staff:
-        m && reachable
-          ? {
-              to: 'STAFF',
-              id: m.userId,
-              userId: m.userId,
-              name: m.user.name,
-              email: m.user.email,
-              channels: [...CHANNELS],
-            }
-          : null,
-      client: login && {
-        to: 'CLIENT',
-        id: login.id,
-        userId: login.userId,
-        name: login.user.name,
-        email: login.email,
-        channels: [...CHANNELS],
-      },
-      clientBlocked: !d.clientVisible ? 'NOT_VISIBLE' : login ? null : 'NO_LOGIN',
-    };
+    if (!who) throw errors.notFound();
+    return who;
   }
 
-  /** The latest tries by hand, with an email the outbox delivered after its try failed. */
+  /** The latest tries, by hand and on schedule, with an email delivered after its try failed. */
   private async history(
     tx: TxClient,
     businessId: string,
     deadlineId: string,
   ): Promise<ReminderSend[]> {
     const rows = await tx.complianceReminderSend.findMany({
-      where: { businessId, deadlineId, kind: 'MANUAL' },
+      where: { businessId, deadlineId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: HISTORY,
       select: {
@@ -441,11 +350,16 @@ export class ComplianceReminderNowService {
   ): Promise<Map<string, Date>> {
     const out = new Map<string, Date>();
     if (failed.length === 0) return out;
+    // Not BOUNCED (Clients Review 3 R01): that retry reached nobody.
+    const arrived = {
+      channel: 'EMAIL',
+      status: { in: ['SENT', 'DELIVERED'] },
+    } satisfies Prisma.NotificationDeliveryWhereInput;
     const where: Prisma.NotificationWhereInput = {
       businessId,
       entityType: 'compliance_deadline',
       entityId: deadlineId,
-      deliveries: { some: { channel: 'EMAIL', status: 'SENT' } },
+      deliveries: { some: arrived },
     };
     const items = await tx.notification.findMany({
       where,
@@ -453,7 +367,7 @@ export class ComplianceReminderNowService {
       take: 100,
       select: {
         eventKey: true,
-        deliveries: { where: { channel: 'EMAIL', status: 'SENT' }, select: { sentAt: true } },
+        deliveries: { where: arrived, select: { sentAt: true } },
       },
     });
     for (const item of items) {

@@ -264,6 +264,48 @@ describe('Templates Review 3 DB items', () => {
     expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
   });
 
+  it('saving a Firm Sign link again replaces it, so an agreement opens one template (R3-R02)', async () => {
+    const other = await inFirm('a', (tx) =>
+      tx.esignTemplate.create({
+        data: {
+          businessId: firms.a,
+          name: mark('esign second'),
+          visibility: 'FIRM',
+          ownerUserId: people.ownerA.id,
+        },
+      }),
+    );
+    const mine = async () =>
+      (
+        (await call('get', '/esign', people.ownerA)).body as {
+          id: string;
+          templateId: string;
+          esignTemplateId: string;
+          fieldMapping: { source: string; target: string }[];
+        }[]
+      ).filter((l) => l.templateId === ids.tpla);
+    const save = async (esignTemplateId: string | undefined, target: string) => {
+      const res = await call('post', '/esign', people.ownerA, {
+        templateId: ids.tpla,
+        esignTemplateId,
+        fieldMapping: [{ source: 'Client Name', target }],
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      return (res.body as { id: string }).id;
+    };
+    await save(ids.esigna, 'Signer Name');
+    // The same template with another mapping, then another template: each is the only link.
+    await save(ids.esigna, 'Full Name');
+    expect(await mine()).toMatchObject([
+      { esignTemplateId: ids.esigna, fieldMapping: [{ target: 'Full Name' }] },
+    ]);
+    const last = await save(other.id, 'Signer Name');
+    expect(await mine()).toMatchObject([{ id: last, esignTemplateId: other.id }]);
+    // Removing it leaves none: an older choice does not come back.
+    expect((await call('delete', `/esign/${last}`, people.ownerA)).status).toBe(200);
+    expect(await mine()).toEqual([]);
+  });
+
   it('keeps audience groups, opt-outs, workflow and service/package links tenant-scoped', async () => {
     const group = await call('post', '/audience-groups', people.ownerA, {
       name: mark('audience'),

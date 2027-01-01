@@ -1,10 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { TxClient } from '@firmivra/db';
-import type {
-  MessageTemplateKind,
-  PreviewTemplateRequest,
-  RenderedTemplate,
-  TemplateBrandingView,
+import {
+  FOOTER_EMAIL_KINDS,
+  type MessageTemplateKind,
+  type PreviewTemplateRequest,
+  type RenderedTemplate,
+  type TemplateBrandingView,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { ENV } from '../config/config.module.js';
@@ -71,7 +72,7 @@ export class TemplateRenderService {
     kind: MessageTemplateKind,
   ): Promise<TemplateBrandingView | null> {
     const letter = kind === 'LETTER_NOTICE';
-    if (!letter && kind !== 'EMAIL' && kind !== 'CAMPAIGN') return null;
+    if (!letter && !FOOTER_EMAIL_KINDS.includes(kind)) return null;
     const { footer, disclaimer } = await firmFooter(tx, businessId);
     if (!letter) return { letterhead: null, signature: null, footer, disclaimer };
     const b = await tx.templateBranding.findUnique({

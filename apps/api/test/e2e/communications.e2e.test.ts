@@ -1484,6 +1484,51 @@ describe('campaigns', () => {
     }
   });
 
+  it('R3-R05: a client who opts out while an announcement email waits is not emailed', async () => {
+    const mail = new FakeGmail();
+    Object.assign(mail, { provider: FIRMIVRA_MAIL });
+    const providers = app.get(CommunicationProviders, { strict: false });
+    const original = providers.get.bind(providers);
+    providers.get = (code: string) => (code === FIRMIVRA_MAIL ? mail : original(code));
+    try {
+      const d = await draft({ channel: 'ANNOUNCEMENT', name: mark('Waiting news') });
+      ok(await edit(d.id, { subject: 'Waiting [Client First Name]', body: '<p>News.</p>' }));
+      ok(await audienceOf(d.id, { clientIds: [people2.p2] }));
+      ok(
+        await call('post', `/${d.id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(d.id)).etag,
+        }),
+      );
+      const row = () =>
+        inFirm('a', (tx) =>
+          tx.communicationRecipient.findFirstOrThrow({
+            where: { communicationId: d.id, clientId: people2.p2 },
+          }),
+        );
+      expect((await row()).status).toBe('QUEUED');
+      await inFirm('a', (tx) =>
+        tx.communicationOptOut.create({
+          data: {
+            businessId: firms.a,
+            clientId: people2.p2,
+            channel: 'EMAIL',
+            category: 'ANNOUNCEMENT',
+            source: 'SETTINGS',
+          },
+        }),
+      );
+      await runJob();
+      expect(mail.sent.filter((m) => m.subject?.startsWith('Waiting'))).toHaveLength(0);
+      expect(await row()).toMatchObject({ status: 'NOT_SENT', failureCode: 'unsubscribed' });
+    } finally {
+      providers.get = original;
+      await inFirm('a', (tx) =>
+        tx.communicationOptOut.deleteMany({ where: { clientId: people2.p2 } }),
+      );
+    }
+  });
+
   it('lists the tabs, filters and archives', async () => {
     const d = await draft({ name: mark('Findme') });
     const find = async (q: string, who: Who = ownerA) =>

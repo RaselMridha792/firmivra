@@ -302,6 +302,9 @@ export const TemplatesSummary = z.object({
 });
 export type TemplatesSummary = z.infer<typeof TemplatesSummary>;
 
+/** R3-R11: a template's saved content, imported or written, at most this many characters. */
+export const TEMPLATE_BODY_MAX_CHARS = 50_000;
+
 const templateFields = {
   categoryId: z.uuid().nullable().optional(),
   name: text(200),
@@ -309,7 +312,7 @@ const templateFields = {
   /** Required for an email, a letter and a notice, when it is made ACTIVE (400 VALIDATION_FAILED). */
   subject: clearable(text(300)),
   previewText: clearable(text(200)),
-  body: z.string().trim().min(1, 'Write the template').max(50_000),
+  body: z.string().trim().min(1, 'Write the template').max(TEMPLATE_BODY_MAX_CHARS),
   status: z.enum(['DRAFT', 'ACTIVE']).optional(),
   access: MessageTemplateAccess.optional(),
   /** With SELECTED: the people it is shared with (members of the firm). */
@@ -449,7 +452,16 @@ export type PreviewTemplateRequest = z.input<typeof PreviewTemplateRequest>;
  * Campaign) gets the footer and disclaimer (never the firm signature: the sender's My Signature
  * stays as it is; no letterhead). A Letter or Notice gets the letterhead (when it is on), the firm
  * signature, the footer and the disclaimer in previews and when printed.
+ *
+ * R3-R12: Preview shows what the client receives, so every kind whose words staff email through
+ * Messages or Communications is here: those emails carry the footer and disclaimer. Notices with
+ * their own email (an appointment's, a lead's) carry neither, so their kinds are not.
  */
+export const FOOTER_EMAIL_KINDS: readonly MessageTemplateKind[] = [
+  'EMAIL',
+  'CAMPAIGN',
+  'INVOICE_PAYMENT',
+];
 export const TemplateBrandingView = z.object({
   /** The firm's logo, name and contact lines; null when the letterhead is off or not a letter. */
   letterhead: z
@@ -514,6 +526,8 @@ export const TEMPLATE_ATTACHMENT_TYPES = [
 export const TEMPLATE_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 /** R3-R11: Word import has its own limit, separate from an attachment's. */
 export const TEMPLATE_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
+/** R3-R11: pasted HTML or plain text to import, at most this many characters. */
+export const TEMPLATE_IMPORT_MAX_CHARS = 200_000;
 /**
  * TP-F06: what an attachment picker takes (its `accept`): each type, and each type's name endings
  * for a file the browser gives no type (some do, for a file dragged in or from a cloud folder).
@@ -636,6 +650,8 @@ export type StartTemplateImportRequest = z.input<typeof StartTemplateImportReque
 /**
  * POST .../templates/import: HTML or plain text in `content`, or a Word document (DOCX, rich
  * kinds only) by its `uploadToken`. Always a private draft; the content is sanitized.
+ * R3-R11: what it becomes, once converted and cleaned, is a template's content, so it holds at
+ * most TEMPLATE_BODY_MAX_CHARS (400 VALIDATION_FAILED on `content` or `uploadToken`).
  */
 export const ImportTemplateRequest = z
   .strictObject({
@@ -643,7 +659,7 @@ export const ImportTemplateRequest = z
     name: text(200),
     categoryId: z.uuid().nullable().optional(),
     format: z.enum(['HTML', 'TEXT', 'DOCX']),
-    content: z.string().min(1).max(200_000).optional(),
+    content: z.string().min(1).max(TEMPLATE_IMPORT_MAX_CHARS).optional(),
     uploadToken: z.string().min(1).max(4_000).optional(),
   })
   .refine(

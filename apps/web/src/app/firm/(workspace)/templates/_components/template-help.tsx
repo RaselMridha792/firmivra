@@ -74,8 +74,9 @@ const HELP = {
   },
   import: {
     topic: 'Importing a template',
-    // Y08: the limits, stated: 50,000 characters of content, a .docx of at most 10 MB.
-    text: 'Paste HTML or plain text (up to 50,000 characters), or choose a Word document (.docx, up to 10 MB) for an email, letter or other formatted kind; a text message takes plain text only. Scripts, unsafe links, a Word document’s images and other unsafe parts are removed, and the document is not kept. It becomes a private draft (Only me, automations off) that you can edit and activate.',
+    // Y08 and R3-R11: import's own limits, stated apart from an attachment's: what is pasted,
+    // a .docx, and the template it makes.
+    text: 'Paste HTML or plain text (up to 200,000 characters), or choose a Word document (.docx, up to 10 MB) for an email, letter or other formatted kind; a text message takes plain text only. The template it makes holds up to 50,000 characters. Scripts, unsafe links, a Word document’s images and other unsafe parts are removed, and the document is not kept. It becomes a private draft (Only me, automations off) that you can edit and activate. Attachments have their own limits: up to 10 files of up to 10 MB each, added in the editor.',
   },
   branding: {
     topic: 'Branding & Letterhead',

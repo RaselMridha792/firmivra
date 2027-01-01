@@ -131,6 +131,8 @@ export const AUTOMATION_ERRORS: Record<string, string> = {
   INVALID_STATUS: 'The rule is not in a state where that can happen.',
   INVALID_DEFINITION: 'The rule’s steps do not fit together. Check them and try again.',
   RERUN_NOT_ALLOWED: 'This run cannot be re-run.',
+  AUTOMATIONS_PAUSED:
+    'The firm’s automations are paused, so nothing can be run again. An Owner or Admin resumes them in Automations.',
   INTEGRATION_INACTIVE: 'Connect the integration first.',
   NOT_A_MEMBER: 'That person is not on your team.',
   TOO_MANY_ROWS: 'Too many rows to export. Narrow the filters.',

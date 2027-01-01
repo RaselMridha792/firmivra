@@ -16,9 +16,20 @@ export const DATABASE = Symbol('DATABASE');
  * (activation sets the Cognito password while it holds the link), or one that can wait for such a
  * transaction (an invite revoking the link an activation holds). It may run 15 s, whatever the
  * default below is; once the global 15 s goes (R2, after #70), every other transaction keeps
- * Prisma's limits (2 s to start, 5 s to run), so one that hangs ends soon.
+ * Prisma's 5 s to run, so one that hangs ends soon.
  */
 export const OUTSIDE_CALL_LIMITS: Readonly<TransactionLimits> = { timeout: 15_000 };
+
+/**
+ * The API's own limits. A transaction waits up to 10 s for a connection (Prisma's default is 2 s):
+ * the background jobs all start in the same second, and while they held every connection a user's
+ * request or another job failed with P2028 instead of starting a moment later (Dec 31, dev).
+ *
+ * Up to 15 s to run for now: sign-up still calls Cognito inside transactions (R3). Activation and
+ * invites pass OUTSIDE_CALL_LIMITS explicitly; R2 drops this global value once sign-up's Cognito
+ * calls move out of their transactions (after #70).
+ */
+export const DATABASE_LIMITS: Readonly<TransactionLimits> = { maxWait: 10_000, timeout: 15_000 };
 
 /**
  * The current firm's data for this request: `this.tenantPrisma.db.client.findMany()`.
@@ -59,11 +70,8 @@ export class PlatformPrisma {
     {
       provide: DATABASE,
       inject: [ENV],
-      // Up to 15 s per transaction for now: sign-up still calls Cognito inside transactions (R3).
-      // Activation and invites pass OUTSIDE_CALL_LIMITS explicitly; R2 drops this global value
-      // once sign-up's Cognito calls move out of their transactions (after #70).
       useFactory: (env: Env): Database =>
-        createDatabase(env.DATABASE_URL_APP, { transactionOptions: { timeout: 15_000 } }),
+        createDatabase(env.DATABASE_URL_APP, { transactionOptions: DATABASE_LIMITS }),
     },
     TenantPrisma,
     PlatformPrisma,

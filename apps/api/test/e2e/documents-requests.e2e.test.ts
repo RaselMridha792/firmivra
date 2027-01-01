@@ -15,6 +15,8 @@ import {
   DocumentAccess,
   DocumentActivityList,
   DocumentShare,
+  notificationLink,
+  ShareEmailResult,
   RequestPacketDetail,
   RequestPacketPage,
   RequestPacketSummary,
@@ -24,6 +26,7 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import { EmailEventRecorder } from '../../src/notifications/email-events/email-events.service.js';
 import { loadEnv } from '../../src/config/env.js';
 
 const fx = inject('fixtures');
@@ -203,7 +206,8 @@ beforeAll(async () => {
     .useValue({
       send: (message: NotifyMessage) => {
         outbox.push(message);
-        return Promise.resolve();
+        // The mail service's own id for what it accepted (SES MessageId), for R01's events.
+        return Promise.resolve({ providerMessageId: `0100019a-share-${outbox.length}-fake` });
       },
     })
     .compile();
@@ -216,6 +220,31 @@ beforeAll(async () => {
 afterAll(async () => {
   await app.close();
 });
+
+/** A clean firm file for the client c1 (every file starts unscanned; this one came back clean). */
+const cleanFirmFile = (fileName: string, of: 'c1' | 'c2' = 'c1') =>
+  inFirm('a', async (tx) => {
+    const tag = randomUUID();
+    const row = await tx.document.create({
+      data: {
+        businessId: firms.a.id,
+        clientId: ids[of]!,
+        engagementId: ids[`${of}e0`]!,
+        direction: 'FIRM_TO_CLIENT',
+        fileName,
+        contentType: 'application/pdf',
+        sizeBytes: 100,
+        sha256: createHash('sha256').update(tag).digest('hex'),
+        s3Key: `tenant/${firms.a.id}/e2e/${tag}.pdf`,
+      },
+      select: { id: true },
+    });
+    await tx.document.update({
+      where: { id: row.id },
+      data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+    });
+    return row.id;
+  });
 
 describe('sharing (Frame 5)', () => {
   it('Client Portal Review 3 R08: names the access that needs no grant, apart from grants', async () => {
@@ -231,6 +260,32 @@ describe('sharing (Frame 5)', () => {
       DocumentAccess,
     );
     expect(internal.inherited.map((i) => i.name)).toEqual(['Owners and Admins', 'Fake staffA']);
+  });
+
+  it("Clients Review 3 R20: a login with a grant on the firm's file is listed by its grant, not as household", async () => {
+    const id = await cleanFirmFile('R20 access.pdf');
+    const household = (a: DocumentAccess) => a.inherited.filter((i) => i.name === 'Fake client');
+    expect(
+      household(ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess)),
+    ).toHaveLength(1);
+    const s = ok(
+      await call('post', `/documents/${id}/shares`, ownerA, {
+        recipient: { kind: 'CLIENT', clientAccountId: ids.login },
+        canDownload: false,
+      }),
+      DocumentShare,
+      201,
+    );
+    const granted = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    expect(household(granted)).toEqual([]);
+    expect(granted.shares.map((g) => g.id)).toEqual([s.id]);
+    // Revoked: that login no longer sees the file, so it is in neither list.
+    ok(await call('post', `/documents/${id}/shares/${s.id}/revoke`, ownerA), {
+      parse: (v) => v,
+    });
+    const revoked = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    expect(household(revoked)).toEqual([]);
+    expect(revoked.shares).toEqual([]);
   });
 
   it('grants, changes and revokes access, within the rules', async () => {
@@ -313,6 +368,220 @@ describe('sharing (Frame 5)', () => {
       DocumentActivityList,
     );
     expect(history.items.map((h) => h.kind)).toEqual(['SHARE_REVOKED', 'SHARE_CHANGED', 'SHARED']);
+  });
+
+  it('Clients Review 3 R12: the share notice, in the bell and by email, opens that exact file under Firm Uploaded Documents', async () => {
+    const slug = firms.a.slug;
+    const portal = async (path: string) =>
+      request(app.getHttpServer())
+        .get(`/api/v1/portal/${slug}/me${path}`)
+        .set('authorization', `Bearer ${await tokenFor(people.client)}`);
+    // A clean firm file of its own, beside the client's other files.
+    const id = await cleanFirmFile('R12 notice (fake).pdf');
+    outbox.length = 0;
+    ok(
+      await call('post', `/documents/${id}/shares`, ownerA, {
+        recipient: { kind: 'CLIENT', clientAccountId: ids.login },
+        notify: true,
+      }),
+      DocumentShare,
+      201,
+    );
+    const page = `/${slug}/documents?source=firm&doc=${id}`;
+
+    // The bell item names this file, and the portal opens it under Firm Uploaded Documents.
+    const bell = await portal('/notifications');
+    expect(bell.status, JSON.stringify(bell.body)).toBe(200);
+    const items = (bell.body as { items: { type: string; target: { kind: string; id: string } }[] })
+      .items;
+    const notice = items.filter((n) => n.target.id === id);
+    expect(notice).toHaveLength(1);
+    expect(notice[0]!.target.kind).toBe('document');
+    expect(
+      notificationLink(
+        { ...notice[0]!.target, kind: 'document', clientId: null },
+        {
+          site: 'portal',
+          firmSlug: slug,
+        },
+      ),
+    ).toBe(page);
+
+    // The email goes to the login's own address with the same page, under the portal's address.
+    const mail = outbox.filter((m) => m.template === 'document.shared');
+    expect(mail.map((m) => m.to)).toEqual([people.client.email]);
+    const link = String((mail[0]!.data as { link: string }).link);
+    expect(link.endsWith(page), link).toBe(true);
+    expect(new URL(link).pathname).toBe(`/${slug}/documents`);
+
+    // The page's file is that file, as a firm file, for this login.
+    const opened = await portal(`/documents/${id}`);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    expect(opened.body).toMatchObject({ id, fileName: 'R12 notice (fake).pdf', source: 'FIRM' });
+    const firmList = await portal('/documents?source=FIRM');
+    expect(firmList.status, JSON.stringify(firmList.body)).toBe(200);
+    expect((firmList.body as { items: { id: string }[] }).items.map((d) => d.id)).toContain(id);
+
+    // A file the login can't see (an internal one, or none) is not found, never another file:
+    // the page says so and stays on the list.
+    expect((await portal(`/documents/${ids.internal}`)).status).toBe(404);
+    expect((await portal(`/documents/${randomUUID()}`)).status).toBe(404);
+  });
+
+  it('Clients Review 3 R13: Resend email sends the share email again, the grant and the file untouched', async () => {
+    const id = await cleanFirmFile('R13 resend (fake).pdf');
+    const grant = ok(
+      await call('post', `/documents/${id}/shares`, staffA, {
+        recipient: { kind: 'CLIENT', clientAccountId: ids.login },
+        canUpload: true,
+        expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      }),
+      DocumentShare,
+      201,
+    );
+    const before = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    outbox.length = 0;
+
+    // Sent: to the client's main login, the same page as the first share email.
+    const sent = ok(
+      await call('post', `/documents/${id}/shares/${grant.id}/resend`, staffA),
+      ShareEmailResult,
+    );
+    expect(sent).toMatchObject({
+      shareId: grant.id,
+      status: 'SENT',
+      to: people.client.email,
+      reason: null,
+    });
+    expect(outbox.map((m) => [m.template, m.to])).toEqual([
+      ['document.shared', people.client.email],
+    ]);
+    const link = String((outbox[0]!.data as { link: string }).link);
+    expect(link.endsWith(`/${firms.a.slug}/documents?source=firm&doc=${id}`), link).toBe(true);
+
+    // The grant is as it was: same person, permissions, expiry and grantor; the file stays shared.
+    const after = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    expect(after.shares).toEqual(before.shares);
+    // Logged: the access history says it, with its result.
+    const history = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(history.items[0]).toMatchObject({
+      kind: 'SHARE_RESENT',
+      label: 'Share email sent again',
+      by: 'Fake staffA',
+    });
+    // R01: the provider's events for that email: delivered, then bounced (suppressed address).
+    const row = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findFirstOrThrow({
+        where: {
+          businessId: firms.a.id,
+          channel: 'EMAIL',
+          notification: { entityId: id, eventKey: { startsWith: `share-resend:${grant.id}:` } },
+        },
+        select: { id: true, providerMessageId: true },
+      }),
+    );
+    expect(outbox[0]!.deliveryId).toBe(row.id);
+    const recorder = app.get(EmailEventRecorder);
+    const event = {
+      kind: 'DELIVERY' as const,
+      messageId: row.providerMessageId!,
+      businessId: firms.a.id,
+      deliveryId: row.id,
+      at: new Date('2026-12-29T11:00:00.000Z'),
+      code: null,
+    };
+    await expect(recorder.apply(event)).resolves.toBe('DELIVERED');
+    const delivered = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(delivered.items[0]!.label).toBe('Share email sent again: delivered');
+    await expect(
+      recorder.apply({ ...event, kind: 'BOUNCE', code: 'SUPPRESSED', at: new Date() }),
+    ).resolves.toBe('BOUNCED');
+    const bounced = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(bounced.items[0]!.label).toBe(
+      'Share email bounced: the mail service no longer sends to this address after earlier bounces',
+    );
+
+    // No active main login: nothing is sent, and the answer says why.
+    await inFirm('a', (tx) =>
+      tx.clientAccount.update({ where: { id: ids.login! }, data: { status: 'DISABLED' } }),
+    );
+    try {
+      outbox.length = 0;
+      const none = ok(
+        await call('post', `/documents/${id}/shares/${grant.id}/resend`, ownerA),
+        ShareEmailResult,
+      );
+      expect(none).toMatchObject({ status: 'FAILED', to: null });
+      expect(none.reason).toMatch(/no active main portal login/);
+      expect(outbox).toEqual([]);
+    } finally {
+      await inFirm('a', (tx) =>
+        tx.clientAccount.update({ where: { id: ids.login! }, data: { status: 'ACTIVE' } }),
+      );
+    }
+    const later = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(later.items[0]!.label).toBe('Share email not sent again (failed)');
+
+    // Only a live client grant has a share email.
+    const member = ok(
+      await call('post', `/documents/${id}/shares`, ownerA, {
+        recipient: { kind: 'MEMBER', userId: adminA.id },
+      }),
+      DocumentShare,
+      201,
+    );
+    expectError(
+      await call('post', `/documents/${id}/shares/${member.id}/resend`, ownerA),
+      409,
+      'INVALID_STATUS',
+    );
+    ok(await call('post', `/documents/${id}/shares/${grant.id}/revoke`, ownerA), {
+      parse: (v) => v,
+    });
+    expectError(
+      await call('post', `/documents/${id}/shares/${grant.id}/resend`, ownerA),
+      409,
+      'INVALID_STATUS',
+    );
+    expectError(
+      await call('post', `/documents/${id}/shares/${randomUUID()}/resend`, ownerA),
+      404,
+      'NOT_FOUND',
+    );
+    // Another firm never reaches it.
+    expect(
+      (await call('post', `/documents/${id}/shares/${member.id}/resend`, ownerB, undefined, 'b'))
+        .status,
+    ).toBe(404);
+
+    // Clients Review 3 R20, roles on the server: no sign-in is 401 and the client's own login 403.
+    // A Staff member reaches only their own clients' files: Cal Two's share is 404 to staffA,
+    // before anything is sent.
+    const resend = (doc: string, share: string, who?: Who) =>
+      call('post', `/documents/${doc}/shares/${share}/resend`, who);
+    expect((await resend(id, grant.id)).status).toBe(401);
+    expect((await resend(id, grant.id, people.client)).status).toBe(403);
+    const theirs = await cleanFirmFile('R20 not staffA (fake).pdf', 'c2');
+    const cal = ok(
+      await call('post', `/documents/${theirs}/shares`, ownerA, {
+        recipient: { kind: 'MEMBER', userId: adminA.id },
+      }),
+      DocumentShare,
+      201,
+    );
+    expect(codeOf(await resend(theirs, cal.id, staffA))).toBe('NOT_FOUND');
   });
 });
 

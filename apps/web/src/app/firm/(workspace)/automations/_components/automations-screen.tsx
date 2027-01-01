@@ -278,6 +278,7 @@ export function AutomationsScreen({
         <ListActivateReview
           id={reviewing.id}
           name={reviewing.name}
+          resuming={reviewing.status === 'PAUSED'}
           onClose={() => setReviewing(undefined)}
           onActivate={() => {
             const r = reviewing;

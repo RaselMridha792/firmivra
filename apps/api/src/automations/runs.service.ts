@@ -386,6 +386,8 @@ export class RunsService {
       if (body.force && !ctx.perms.manage) throw autoErrors.forbidden();
       const run = await this.load(ctx, id);
       if (run.dryRun) throw autoErrors.rerunNotAllowed('A test run cannot be run again');
+      // #81 (Dec 29): the firm's pause holds a run by hand too.
+      if (ctx.settings.pausedAt) throw autoErrors.firmPaused();
       const failed = run.executions.filter((e) => e.status === 'FAILED' && e.retryable);
       const keys = body.actionKeys ?? failed.map((e) => e.actionKey);
       if (keys.some((k) => !failed.some((e) => e.actionKey === k)) || keys.length === 0)

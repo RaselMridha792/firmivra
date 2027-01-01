@@ -358,6 +358,8 @@ describe('Notifier: who gets an event', () => {
         to: people.primary1.email,
         businessId: ids.firmA,
         recipient: { userId: people.primary1.id },
+        // Clients Review 3 R01: the outbox row, so the provider's event finds this email.
+        deliveryId: expect.any(String),
         data: {
           name: people.primary1.name,
           invoiceNumber: 'R6-1',

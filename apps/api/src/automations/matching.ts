@@ -212,6 +212,10 @@ export function missedSince(
   return EVENT_MOMENTS.has(event) ? dueMoment(t, c.at, timezone, calendar) : null;
 }
 
+/** The moment an event that is a row of its own happened; null for a dated record. */
+export const happenedAt = (event: string, c: Pick<Candidate, 'at'>): number | null =>
+  EVENT_MOMENTS.has(event) && c.at ? c.at.getTime() : null;
+
 /** The instant `days` calendar days from `at` in `timezone`, at the same wall-clock time. */
 export function shiftDays(at: Date, days: number, timezone: string, dateOnly = false): number {
   if (dateOnly) return zonedInstant(timezone, addDays(dayOf(at), days), 0);
@@ -271,7 +275,7 @@ const LOADERS: Record<string, Loader> = {
           status: true,
           assignedUserId: true,
           updatedAt: true,
-          tags: { select: { tagId: true } },
+          tags: { select: { tagId: true, createdAt: true } },
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
@@ -286,7 +290,9 @@ const LOADERS: Record<string, Loader> = {
           label: c.displayName,
           at: todayDate(day),
           occurrence: `date:${day}`,
-          changedAt: c.updatedAt,
+          changedAt: new Date(
+            Math.max(c.updatedAt.getTime(), ...c.tags.map((t) => t.createdAt.getTime())),
+          ),
           fields: {
             clientType: c.accountType,
             status: c.status,

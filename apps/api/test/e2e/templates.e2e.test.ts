@@ -31,6 +31,9 @@ import {
   OkResponse,
   RenderedTemplate,
   StarterTemplatesStatus,
+  TEMPLATE_BODY_MAX_CHARS,
+  TEMPLATE_IMPORT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_CHARS,
   TemplateAttachment,
   TemplateBranding,
   TemplateCategory,
@@ -2952,5 +2955,257 @@ describe('M01: Used in, for the record a template was used on', () => {
     const mine = await getT(t.id);
     expect(mine.recentUses.map((u) => u.usedIn?.id)).not.toContain(made.id);
     expectError(await call('get', `/templates/${theirs.id}`, people.ownerA), 404, 'NOT_FOUND');
+  });
+});
+
+describe('R3-R11: import and file limits', () => {
+  const ticket = (sizeBytes: number, more: object = {}) =>
+    call('post', '/templates/import/uploads', people.staffA, {
+      fileName: 'limits.docx',
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      sizeBytes,
+      sha256: 'a'.repeat(64),
+      ...more,
+    });
+  const importText = (content: string, format: 'TEXT' | 'HTML' = 'TEXT', kind = 'EMAIL') =>
+    call('post', '/templates/import', people.staffA, {
+      kind,
+      name: mark('Limits'),
+      format,
+      content,
+    });
+
+  it("a Word document's own limit: exactly 10 MB is taken, a byte more, empty or another type is not", async () => {
+    expect(TEMPLATE_IMPORT_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect((await ticket(TEMPLATE_IMPORT_MAX_BYTES)).status).toBe(201);
+    for (const res of [
+      await ticket(TEMPLATE_IMPORT_MAX_BYTES + 1),
+      await ticket(0),
+      await ticket(1024, { contentType: 'application/pdf' }),
+      await ticket(1024, { fileName: 'limits.doc' }),
+    ]) {
+      expectError(res, 400, 'VALIDATION_FAILED');
+    }
+  });
+
+  it('pasted content up to 200,000 characters; what it makes holds at most 50,000', async () => {
+    // Under the template's limit: taken.
+    const fits = ImportTemplateResult.parse(ok(await importText('a'.repeat(49_000)), 201));
+    expect(fits.template.body.length).toBeLessThanOrEqual(TEMPLATE_BODY_MAX_CHARS);
+    // Within the paste limit, but longer than a template holds once converted: a clear 400.
+    const long = await importText('a'.repeat(TEMPLATE_IMPORT_MAX_CHARS));
+    expectError(long, 400, 'VALIDATION_FAILED');
+    expect(JSON.stringify(long.body)).toContain('50,000 characters');
+    // Over the paste limit.
+    expectError(
+      await importText('a'.repeat(TEMPLATE_IMPORT_MAX_CHARS + 1)),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Escaping counts: 12,500 "<" are 50,000 characters once escaped, plus the paragraph.
+    expectError(await importText('<'.repeat(12_500)), 400, 'VALIDATION_FAILED');
+  });
+
+  it('what is stored and what is shown carry no script, handler, frame or unsafe link', async () => {
+    const html = ImportTemplateResult.parse(
+      ok(
+        await importText(
+          [
+            '<p>Hello [Client First Name]</p>',
+            '<img src="x" onerror="alert(1)">',
+            '<iframe src="https://evil.example.test"></iframe>',
+            '<svg onload="alert(1)"><circle /></svg>',
+            '<form action="https://evil.example.test"><input name="p" /></form>',
+            '<a href="data:text/html;base64,PHNjcmlwdD4=">data</a>',
+            '<a href="https://portal.example.test/ok">ok</a>',
+            '<style>body{display:none}</style>',
+          ].join(''),
+          'HTML',
+        ),
+        201,
+      ),
+    );
+    const unsafe = /<script|onerror|onload|<iframe|<svg|<form|<input|data:text|<style|javascript:/i;
+    expect(html.template.body).not.toMatch(unsafe);
+    expect(html.template.body).toContain('href="https://portal.example.test/ok"');
+    expect(html.removed).toBeGreaterThanOrEqual(5);
+    const shown = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${html.template.id}/preview`, people.staffA, {})),
+    );
+    expect(shown.body).not.toMatch(unsafe);
+
+    // Plain text is never read as markup: it is stored and shown escaped.
+    const text = ImportTemplateResult.parse(
+      ok(await importText('<img src=x onerror=alert(1)> and <b>bold</b>'), 201),
+    );
+    expect(text.template.body).not.toContain('<img');
+    expect(text.template.body).toContain('&lt;img');
+    const plain = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${text.template.id}/preview`, people.staffA, {})),
+    );
+    expect(plain.body).not.toContain('<img');
+    // An SMS takes HTML as its plain text only.
+    const sms = ImportTemplateResult.parse(
+      ok(await importText('<p>Hi <script>alert(1)</script><b>there</b></p>', 'HTML', 'SMS'), 201),
+    );
+    expect(sms.template.body).not.toMatch(/<|script|alert/);
+  });
+});
+
+describe('R3-R12: branding against the firm details, and what was sent', () => {
+  const brandingOf = async (id: string) =>
+    RenderedTemplate.parse(ok(await call('post', `/templates/${id}/preview`, people.ownerA, {})))
+      .branding;
+  const details = {
+    addressLine1: '100 Fake Street',
+    addressLine2: null,
+    city: 'Springfield',
+    state: 'IL',
+    postalCode: '62701',
+    contactPhone: '(555) 010-0000',
+    contactEmail: 'office@firm.example.test',
+    website: 'https://firm.example.test',
+  };
+
+  it("a letter's letterhead is the firm's approved name and details, as they are now", async () => {
+    const before = await inFirm('a', (tx) =>
+      tx.businessSettings.findUnique({ where: { businessId: firms.a } }),
+    );
+    const firm = await asOwner({ kind: 'platform' }, (tx) =>
+      tx.business.findUniqueOrThrow({
+        where: { id: firms.a },
+        select: { name: true, legalName: true },
+      }),
+    );
+    const letter = await make({
+      kind: 'LETTER_NOTICE',
+      subject: 'Letter',
+      body: '<p>Dear client</p>',
+    });
+    try {
+      await inFirm('a', (tx) =>
+        tx.businessSettings.upsert({
+          where: { businessId: firms.a },
+          update: details,
+          create: { businessId: firms.a, ...details },
+        }),
+      );
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: `Fake Legal ${run}` } }),
+      );
+      expect((await brandingOf(letter.id))?.letterhead).toMatchObject({
+        name: `Fake Legal ${run}`,
+        lines: [
+          '100 Fake Street',
+          'Springfield, IL 62701',
+          '(555) 010-0000',
+          'office@firm.example.test',
+          'https://firm.example.test',
+        ],
+      });
+      // Without a legal name, the firm's name; a changed detail shows at once.
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: null } }),
+      );
+      await inFirm('a', (tx) =>
+        tx.businessSettings.update({
+          where: { businessId: firms.a },
+          data: { contactPhone: '(555) 010-9999' },
+        }),
+      );
+      const now = (await brandingOf(letter.id))?.letterhead;
+      expect(now?.name).toBe(firm.name);
+      expect(now?.lines).toContain('(555) 010-9999');
+      // Firm B's letter carries firm B's details, never firm A's.
+      const theirs = await make(
+        { kind: 'LETTER_NOTICE', subject: 'L', body: '<p>x</p>' },
+        people.ownerB,
+        'b',
+      );
+      const b = RenderedTemplate.parse(
+        ok(await call('post', `/templates/${theirs.id}/preview`, people.ownerB, {}, 'b')),
+      ).branding?.letterhead;
+      expect(b?.lines ?? []).not.toContain('100 Fake Street');
+    } finally {
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: firm.legalName } }),
+      );
+      if (before) {
+        const { businessId: _b, ...rest } = before;
+        await inFirm('a', (tx) =>
+          tx.businessSettings.update({
+            where: { businessId: firms.a },
+            data: Object.fromEntries(
+              Object.keys(details).map((k) => [k, rest[k as keyof typeof rest]]),
+            ),
+          }),
+        );
+      }
+    }
+  });
+
+  it('each kind carries only its own branding: an email the footer, a letter the letterhead, a text or a portal message none', async () => {
+    ok(await call('put', '/template-branding', people.ownerA, { footerText: `Footer ${run}` }));
+    try {
+      const of = async (body: object) => brandingOf((await make(body)).id);
+      for (const kind of ['EMAIL', 'CAMPAIGN']) {
+        expect(await of({ kind, subject: 'S' })).toMatchObject({
+          letterhead: null,
+          signature: null,
+          footer: `Footer ${run}`,
+        });
+      }
+      expect((await of({ kind: 'LETTER_NOTICE', subject: 'S' }))?.footer).toBe(`Footer ${run}`);
+      // Emailed from an invoice (Message Client), it carries the footer too, so Preview shows it.
+      expect(await of({ kind: 'INVOICE_PAYMENT', body: '<p>Hello</p>' })).toMatchObject({
+        letterhead: null,
+        signature: null,
+        footer: `Footer ${run}`,
+      });
+      // An appointment's and a lead's own emails carry no firm footer: Preview shows none.
+      for (const kind of ['SMS', 'PORTAL_MESSAGE', 'APPOINTMENT', 'LEAD_FOLLOW_UP']) {
+        expect(await of({ kind, body: 'Hello' })).toBeNull();
+      }
+    } finally {
+      ok(await call('put', '/template-branding', people.ownerA, { footerText: null }));
+    }
+  });
+
+  it('changing the branding changes neither a sent message nor the template', async () => {
+    const t = await make({ status: 'ACTIVE', access: 'TEAM', subject: 'Hello (fake)' });
+    ok(await call('put', '/template-branding', people.ownerA, { footerText: `Old footer ${run}` }));
+    try {
+      const d = ok(
+        await call('post', '/outbound-messages', people.staffA, {
+          channel: 'PORTAL',
+          subject: 'From a template (fake)',
+          body: `Sent before the change (${run})`,
+          clientIds: [clients.c1],
+          templateId: t.id,
+        }),
+        201,
+      ) as { id: string; updatedAt: string };
+      ok(
+        await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+          version: d.updatedAt,
+        }),
+      );
+      const sent = () =>
+        inFirm('a', (tx) =>
+          tx.outboundMessage.findUniqueOrThrow({
+            where: { id: d.id },
+            select: { body: true, subject: true },
+          }),
+        );
+      const was = await sent();
+      ok(
+        await call('put', '/template-branding', people.ownerA, { footerText: `New footer ${run}` }),
+      );
+      expect(await sent()).toEqual(was);
+      const after = await getT(t.id);
+      expect([after.version, after.body]).toEqual([t.version, t.body]);
+    } finally {
+      ok(await call('put', '/template-branding', people.ownerA, { footerText: null }));
+    }
   });
 });

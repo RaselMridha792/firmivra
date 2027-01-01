@@ -7,6 +7,7 @@ import {
   CreateEmailImageUploadRequest,
   CreateMessageTemplateRequest,
   CreateTemplateCategoryRequest,
+  FOOTER_EMAIL_KINDS,
   ImportTemplateRequest,
   StartTemplateImportRequest,
   MergeTemplateCategoryRequest,
@@ -35,6 +36,7 @@ import {
   CreateEsignTemplateLinkRequest,
   type TemplateVersion,
   STARTER_TEMPLATES,
+  TEMPLATE_BODY_MAX_CHARS,
   type StarterTemplate,
   BookkeepingStructure,
   type LinkedModuleTemplate,
@@ -210,7 +212,7 @@ export function createTemplatesMock({
   // on) and the firm signature; other kinds none.
   const brandingView = (kind: MessageTemplateKind) => {
     const letter = kind === 'LETTER_NOTICE';
-    if (!letter && kind !== 'EMAIL' && kind !== 'CAMPAIGN') return null;
+    if (!letter && !FOOTER_EMAIL_KINDS.includes(kind)) return null;
     const footer = branding.footerText?.trim() || null;
     const disclaimer = branding.disclaimer?.trim() || null;
     if (!letter) return { letterhead: null, signature: null, footer, disclaimer };
@@ -1240,9 +1242,22 @@ export function createTemplatesMock({
           input.format !== 'TEXT'
             ? sanitize(content)
             : {
-                clean: `<p>${content.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>')}</p>`,
+                // R3-R11, as the API: plain text is escaped, never read as markup.
+                clean: `<p>${content
+                  .replace(/&/g, '&amp;')
+                  .replace(/</g, '&lt;')
+                  .replace(/>/g, '&gt;')
+                  .replace(/\n{2,}/g, '</p><p>')
+                  .replace(/\n/g, '<br>')}</p>`,
                 removed: 0,
               };
+        // R3-R11, as the API: what it becomes is a template's content, held to its limit.
+        if (clean.length > TEMPLATE_BODY_MAX_CHARS)
+          throw fail(
+            400,
+            'VALIDATION_FAILED',
+            `Once converted, this is longer than a template holds (${TEMPLATE_BODY_MAX_CHARS.toLocaleString('en-US')} characters). Import a shorter part.`,
+          );
         const r = build({
           kind: input.kind,
           name: input.name,

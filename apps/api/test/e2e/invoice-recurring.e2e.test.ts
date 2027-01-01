@@ -2,6 +2,7 @@
 // Oct 27, IP-F05). A recurring draft keeps a schedule that waits PAUSED with auto-send and AutoPay
 // off; sending starts it from the day the invoice opens; turning Recurring off or canceling the
 // draft ends it. Custom is every 1 to 52 weeks, months or years. Synthetic data only.
+import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recurringPeriodOn } from '@firmivra/types';
 import { InvoiceJobs } from '../../src/payments/invoices/invoice-jobs.js';
@@ -271,6 +272,50 @@ describe('managing a recurring invoice (IP-F18, Octavia Oct 27)', () => {
       'recurring_invoice.resumed',
       'recurring_invoice.ended',
     ]);
+  });
+
+  it('archiving the client pauses it and says why; restoring does not resume it', async () => {
+    const { id } = await started();
+    const mine = await started();
+    expectOk(await act(mine.id, 'pause'));
+    const client = async (path: string, body: object = {}, who = t.people.ownerA) =>
+      request(t.app.getHttpServer())
+        .post(`/api/v1/business/clients${path}`)
+        .set('x-business-id', t.ids.firmA)
+        .set('authorization', `Bearer ${await t.tokenFor(who.email)}`)
+        .send(body);
+    const count = async () =>
+      (
+        expectOk(await client('/archive-preview', { clientIds: [t.ids.one] })).body as {
+          recurringInvoices: number;
+        }
+      ).recurringInvoices;
+    const before = await count();
+    expect(before).toBeGreaterThanOrEqual(1);
+    expect((await schedule(id)).status).toBe('ACTIVE');
+    expect(
+      (await client('/archive-preview', { clientIds: [t.ids.one] }, t.people.staffA)).status,
+    ).toBe(403);
+    try {
+      expectOk(await client(`/${t.ids.one}/archive`));
+      const d = expectOk(await one(id)).body as { history: { action: string }[] };
+      expect(d).toMatchObject({ status: 'PAUSED', upcoming: [], pausedReason: 'CLIENT_ARCHIVED' });
+      expect(d.history[0]!.action).toBe('paused_client_archived');
+      // One a person paused keeps its own reason, and nothing is written for it.
+      expect(expectOk(await one(mine.id)).body).toMatchObject({
+        status: 'PAUSED',
+        pausedReason: null,
+      });
+      expect(codeOf(await act(id, 'resume'))).toBe('CLIENT_ARCHIVED');
+      expect(await count()).toBe(0);
+    } finally {
+      expectOk(await client(`/${t.ids.one}/restore`));
+    }
+    expect((await schedule(id)).status).toBe('PAUSED');
+    expect(expectOk(await act(id, 'resume')).body).toMatchObject({
+      status: 'ACTIVE',
+      pausedReason: null,
+    });
   });
 
   it('turns Auto-send on and off; AutoPay cannot be set; a waiting schedule is changed on its draft', async () => {

@@ -34,6 +34,8 @@ import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.j
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 import { IntakeScheduleJobs } from '../../src/intake-workspace/intake-schedule.jobs.js';
 import { IntakeAutomations } from '../../src/intake-workspace/intake-automations.js';
+import type { EmailEvent } from '../../src/notifications/email-events/email-event.js';
+import { EmailEventRecorder } from '../../src/notifications/email-events/email-events.service.js';
 
 class MemoryFiles implements ReportFiles {
   readonly objects = new Map<string, Buffer>();
@@ -53,6 +55,8 @@ const files = new MemoryFiles();
 /** 19b: every email NotifyService was asked to send; `failMail` makes the mail service refuse. */
 const mail: NotifyMessage[] = [];
 let failMail = false;
+/** Clients Review 3 R01: NotifyService answers that it sent nothing (turned off, log only). */
+let skipMail: 'PREFERENCE_OFF' | 'LOG_ONLY' | null = null;
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -284,6 +288,7 @@ beforeAll(async () => {
     .useValue({
       send: (message: NotifyMessage) => {
         if (failMail) return Promise.reject(new Error('Throttling'));
+        if (skipMail) return Promise.resolve({ providerMessageId: null, skipped: skipMail });
         mail.push(message);
         // The mail service's own id for what it accepted (SES MessageId).
         return Promise.resolve({ providerMessageId: `0100019aabcdef${mail.length}-fake` });
@@ -540,6 +545,226 @@ describe('send a form', () => {
       }),
     );
     expect(after).toEqual([{ status: 'FAILED', lastError: 'Error' }]);
+  });
+
+  it('Clients Review 3 R01: a form sent from the client’s service (no channel kept) is resent by email', async () => {
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true },
+      }),
+    );
+    const channel = (deliveryChannel: 'EMAIL' | null) =>
+      inFirm('a', (tx) => tx.intake.update({ where: { id: form.id }, data: { deliveryChannel } }));
+    await channel(null);
+    try {
+      const sent = AssignedFormRecord.parse(
+        ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+      );
+      expect(sent.delivery).toMatchObject({
+        status: 'SENT',
+        channel: 'EMAIL',
+        to: 'm***@client.test',
+        providerRef: '0100019a',
+      });
+      expect(sent.history.at(-1)?.label).toBe('Form resent');
+    } finally {
+      await channel('EMAIL');
+    }
+  });
+
+  it('Clients Review 3 R01: a Resend whose email is skipped says SKIPPED and why, never "Form resent"', async () => {
+    // The form the test above sent by email to the client with a portal login.
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true, accessTokenHash: true },
+      }),
+    );
+    // A Resend that reaches the mail service names the channel and the masked address.
+    const sent = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+    );
+    expect(sent.delivery).toMatchObject({
+      status: 'SENT',
+      channel: 'EMAIL',
+      to: 'm***@client.test',
+      providerRef: '0100019a',
+    });
+    for (const [code, kept, words, label] of [
+      [
+        'PREFERENCE_OFF',
+        'EMAIL_OFF',
+        'the client turned off these emails in their portal settings',
+        'Form resent in the portal; no email: the client turned off these emails',
+      ],
+      [
+        'LOG_ONLY',
+        'EMAIL_LOG_ONLY',
+        'email is not switched on for this site yet',
+        'Form resent in the portal; no email: email is not switched on for this site',
+      ],
+    ] as const) {
+      const linkBefore = (
+        await inFirm('a', (tx) =>
+          tx.intake.findUniqueOrThrow({
+            where: { id: form.id },
+            select: { accessTokenHash: true },
+          }),
+        )
+      ).accessTokenHash;
+      skipMail = code;
+      let res: AssignedFormRecord;
+      try {
+        res = AssignedFormRecord.parse(
+          ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+        );
+      } finally {
+        skipMail = null;
+      }
+      expect(res.delivery).toMatchObject({
+        status: 'SKIPPED',
+        channel: 'EMAIL',
+        to: 'm***@client.test',
+        reason: expect.stringContaining(words) as string,
+        acceptedAt: null,
+        providerRef: null,
+      });
+      expect(res.history.at(-1)?.label).toBe(label);
+      // The outbox row is SKIPPED with its code (never SENT), and the email's link was not kept.
+      const rows = await inFirm('a', (tx) =>
+        tx.notificationDelivery.findMany({
+          where: {
+            businessId: firms.a,
+            channel: 'EMAIL',
+            notification: { entityId: form.id, eventKey: { startsWith: 'intake.resent:' } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { status: true, lastError: true, providerMessageId: true, sentAt: true },
+        }),
+      );
+      expect(rows).toEqual([
+        { status: 'SKIPPED', lastError: code, providerMessageId: null, sentAt: null },
+      ]);
+      const linkAfter = (
+        await inFirm('a', (tx) =>
+          tx.intake.findUniqueOrThrow({
+            where: { id: form.id },
+            select: { accessTokenHash: true },
+          }),
+        )
+      ).accessTokenHash;
+      expect(linkAfter).toBe(linkBefore);
+      // The audit keeps the code only: no address.
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { entityId: form.id, action: 'intake.resent' },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true },
+        }),
+      );
+      expect(audit.metadata).toEqual({
+        delivered: false,
+        status: 'SKIPPED',
+        code: kept,
+        // R01: the send's key, so History finds its delivered or bounced event later.
+        eventKey: expect.stringMatching(/^intake\.resent:[0-9a-f-]{36}$/) as string,
+      });
+      expect(JSON.stringify(audit.metadata)).not.toContain('client.test');
+    }
+    // Staff of another firm never reach it.
+    expectError(await call('post', `/intakes/${form.id}/resend`, ownerB), 404, 'NOT_FOUND');
+  });
+
+  it('Clients Review 3 R01: the provider says Delivered or Bounced, and History says so', async () => {
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true },
+      }),
+    );
+    const before = mail.length;
+    const sent = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+    );
+    expect(sent.delivery?.status).toBe('SENT');
+    expect(sent.history.at(-1)?.label).toBe('Form resent');
+    // The email went with its outbox row's id (the firm's id goes with it as a provider tag).
+    const row = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          channel: 'EMAIL',
+          notification: { entityId: form.id, eventKey: { startsWith: 'intake.resent:' } },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, providerMessageId: true },
+      }),
+    );
+    expect(row.status).toBe('SENT');
+    expect(mail.slice(before).map((m) => m.deliveryId)).toContain(row.id);
+
+    const recorder = app.get(EmailEventRecorder);
+    const event = (over: Partial<EmailEvent>): EmailEvent => ({
+      kind: 'DELIVERY',
+      messageId: row.providerMessageId!,
+      businessId: firms.a,
+      deliveryId: row.id,
+      at: new Date('2026-12-29T10:00:02.000Z'),
+      code: null,
+      ...over,
+    });
+    // A tag alone never moves a row: the provider's message id must match, inside that firm.
+    await expect(recorder.apply(event({ messageId: '0100019a-other' }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({ businessId: firms.b }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({ deliveryId: randomUUID() }))).resolves.toBe('IGNORED');
+    await expect(recorder.apply(event({}))).resolves.toBe('DELIVERED');
+    // A repeat changes nothing.
+    await expect(recorder.apply(event({ at: new Date() }))).resolves.toBe('IGNORED');
+    const delivered = AssignedFormRecord.parse(
+      ok(await call('get', `/intakes/${form.id}/record`, ownerA)),
+    );
+    expect(delivered.history.at(-1)?.label).toBe('Form resent: the email was delivered');
+
+    // A bounce can come after the delivery; then a late delivery changes nothing.
+    await expect(
+      recorder.apply(
+        event({ kind: 'BOUNCE', code: 'BOUNCE_PERMANENT', at: new Date('2026-12-29T10:05:00Z') }),
+      ),
+    ).resolves.toBe('BOUNCED');
+    await expect(recorder.apply(event({}))).resolves.toBe('IGNORED');
+    const bounced = AssignedFormRecord.parse(
+      ok(await call('get', `/intakes/${form.id}/record`, ownerA)),
+    );
+    expect(bounced.history.at(-1)?.label).toBe(
+      'Resend email bounced: the address does not accept email',
+    );
+    expect(bounced.communications.at(-1)?.label).toBe(bounced.history.at(-1)?.label);
+    const after = await inFirm('a', (tx) =>
+      tx.notificationDelivery.findUniqueOrThrow({
+        where: { id: row.id },
+        select: { status: true, lastError: true, deliveredAt: true, bouncedAt: true },
+      }),
+    );
+    expect(after).toEqual({
+      status: 'BOUNCED',
+      lastError: 'BOUNCE_PERMANENT',
+      deliveredAt: new Date('2026-12-29T10:00:02.000Z'),
+      bouncedAt: new Date('2026-12-29T10:05:00.000Z'),
+    });
   });
 
   it('A9: a type asks for its service form; a form sent for an appointment shows on it until completed; another client or a cancelled appointment is refused', async () => {
@@ -1182,7 +1407,9 @@ describe('one form', () => {
       ok(await call('post', `/intakes/${ids.sent}/remind`, ownerA)),
     );
     expect(sent.delivery).toMatchObject({ status: 'SENT', reason: null });
-    expect(sent.history.at(-1)?.label).toBe('Reminder sent');
+    expect(sent.history.at(-1)?.label).toBe(
+      'Reminder sent in the portal; this form is not emailed',
+    );
     // By email to a client with no portal login: nothing reached them, and both say why.
     for (const [path, label] of [
       ['remind', 'Reminder not delivered: the client has no portal sign-in'],
@@ -1203,7 +1430,12 @@ describe('one form', () => {
         select: { metadata: true },
       }),
     );
-    expect(kept.metadata).toEqual({ delivered: false, status: 'FAILED', code: 'NO_PORTAL_LOGIN' });
+    expect(kept.metadata).toEqual({
+      delivered: false,
+      status: 'FAILED',
+      code: 'NO_PORTAL_LOGIN',
+      eventKey: expect.stringMatching(/^intake\.reminded:/) as string,
+    });
     // A record read later has no delivery: it belongs to the answer only.
     const later = AssignedFormRecord.parse(
       ok(await call('get', `/intakes/${ids.emailed}/record`, ownerA)),

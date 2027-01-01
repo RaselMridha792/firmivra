@@ -441,6 +441,11 @@ export class RulesService {
           ]);
         const blocked = await this.blockers(ctx, defOf(viewOf(rule.currentVersion)), rule);
         if (blocked.length > 0) throw autoErrors.notReady(blocked);
+        // #81 (Dec 29): resumed, it acts on what happens from now on, not on the pause's backlog.
+        const skipped =
+          rule.status === 'PAUSED'
+            ? await this.engine.skipBacklog(tx, businessId, id, new Date())
+            : undefined;
         await tx.automationRule.update({
           where: { businessId_id: { businessId, id } },
           data: { status: 'ACTIVE' },
@@ -449,7 +454,12 @@ export class RulesService {
           tx,
           'automation_rule.activated',
           { type: 'automation_rule', id },
-          { ruleId: id, version: rule.currentVersion.version, from: rule.status },
+          {
+            ruleId: id,
+            version: rule.currentVersion.version,
+            from: rule.status,
+            ...(skipped === undefined ? {} : { skipped }),
+          },
         );
       }
       return this.read.detail(ctx, await this.read.load(ctx, id));

@@ -36,6 +36,7 @@ import {
   addressOf,
   CommunicationAudienceService,
   e164,
+  FAILURE_CODE,
   keyOf,
   type Person,
 } from './communications-audience.service.js';
@@ -1726,13 +1727,6 @@ export class CommunicationsService {
     c: Row,
     audience: Awaited<ReturnType<CommunicationAudienceService['compute']>>,
   ) {
-    const failure: Record<string, string> = {
-      UNSUBSCRIBED: 'unsubscribed',
-      INVALID: 'invalid_address',
-      MISSING_CHANNEL: 'missing_address',
-      NO_CONSENT: 'no_consent',
-      DUPLICATE: 'duplicate',
-    };
     const channel = c.channel;
     const pick = (p: Person) => ({
       businessId: ctx.businessId,
@@ -1758,7 +1752,7 @@ export class CommunicationsService {
           ...pick(x.person),
           status: 'NOT_SENT' as const,
           addressMask: mask(addressOf(x.person, channel)) || '***',
-          failureCode: failure[x.reason],
+          failureCode: FAILURE_CODE[x.reason],
         })),
       ],
       skipDuplicates: true,
