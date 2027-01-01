@@ -1,3 +1,4 @@
+import type { TxClient } from '@firmivra/db';
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
 import type { z } from 'zod';
@@ -48,7 +49,9 @@ export interface AgreementWords {
     clientId: string | null,
     engagementId: string | null,
   ): Promise<{ subject: string | null; message: string; version: number }>;
+  /** In the transaction that saves the draft, so neither is kept without the other. */
   recordAgreementUse(
+    tx: TxClient,
     businessId: string,
     use: { templateId: string; version: number; requestId: string; userId: string },
   ): Promise<void>;
@@ -182,8 +185,20 @@ export class EsignTemplateUseService {
     await this.copies.withPacket(businessId, v, (bytes) =>
       this.store.put(businessId, s3Key, bytes, 'application/pdf'),
     );
+    const { agreements } = this;
+    const agreementId = body.agreementTemplateId;
+    const recordUse =
+      agreement && agreementId && agreements
+        ? (tx: TxClient) =>
+            agreements.recordAgreementUse(tx, businessId, {
+              templateId: agreementId,
+              version: agreement.version,
+              requestId: id,
+              userId: actor.userId,
+            })
+        : undefined;
     const written = await this.copies.removingOnFailure(businessId, s3Key, () =>
-      this.templates.createDraft(businessId, { record, parts, event: created }),
+      this.templates.createDraft(businessId, { record, parts, event: created }, recordUse),
     );
     await this.audit.log(
       'esign.request_created',
@@ -197,14 +212,6 @@ export class EsignTemplateUseService {
         ...(agreement && { agreementTemplateId: body.agreementTemplateId }),
       },
     );
-    if (agreement && body.agreementTemplateId) {
-      await this.agreements?.recordAgreementUse(businessId, {
-        templateId: body.agreementTemplateId,
-        version: agreement.version,
-        requestId: id,
-        userId: actor.userId,
-      });
-    }
     return this.requests.answer(businessId, written);
   }
 

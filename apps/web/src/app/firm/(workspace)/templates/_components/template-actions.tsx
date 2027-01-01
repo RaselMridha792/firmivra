@@ -20,6 +20,7 @@ import { OriginLink, useOriginNavigate } from '../../../../../components/origin-
 import { api } from '../../../../../lib/api';
 import { ApiRequestError } from '@firmivra/types';
 import { errorMessage } from '../../../../../lib/errors';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { DialogLead, PreviewDialog } from './template-dialogs';
 import { TEMPLATES_KEY, TEMPLATE_ERRORS, dayText, quiet } from './templates-shared';
@@ -52,7 +53,9 @@ export function TemplateMenu({
   );
   const restore = useApiMutation(() => api.templates.restore(row.id), options);
   const { role } = useFirm();
-  const canActivate = role === 'OWNER' || role === 'ADMIN';
+  const can = useMyGrants();
+  // M19: who holds Approve on Templates (by default the Owner and Admins).
+  const canActivate = role === 'OWNER' || can('TEMPLATES', 'APPROVE');
   const activate = useApiMutation(async () => {
     const t = await api.templates.get(row.id);
     return api.templates.update(row.id, { status: 'ACTIVE', etag: t.etag });
@@ -330,7 +333,9 @@ export function UseTemplate({
 }) {
   const { role } = useFirm();
   const reasonId = useId();
-  const canActivate = role === 'OWNER' || role === 'ADMIN';
+  const can = useMyGrants();
+  // M19: who holds Approve on Templates (by default the Owner and Admins).
+  const canActivate = role === 'OWNER' || can('TEMPLATES', 'APPROVE');
   const links = useApiQuery([...TEMPLATES_KEY, 'esign-links'], () => api.templateLinks.esign());
   const base = templateUse(row, canActivate);
   // R3-R02: an Engagement Agreement opens a Firm Sign draft from its linked esign template,

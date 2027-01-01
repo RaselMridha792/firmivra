@@ -175,12 +175,18 @@ export class PrismaTemplateRepository implements EsignTemplateRepository {
     }
   }
 
-  async createDraft(businessId: string, draft: EsignTemplateDraft): Promise<EsignRequestRecord> {
+  async createDraft(
+    businessId: string,
+    draft: EsignTemplateDraft,
+    also?: (tx: TxClient) => Promise<void>,
+  ): Promise<EsignRequestRecord> {
     const { record, parts, event } = draft;
     const sealed = await this.values.seal(businessId, parts.fields);
-    return inFirm(this.database, businessId, (tx) =>
-      insertDraft(tx, businessId, record, parts, sealed, event),
-    );
+    return inFirm(this.database, businessId, async (tx) => {
+      const written = await insertDraft(tx, businessId, record, parts, sealed, event);
+      await also?.(tx);
+      return written;
+    });
   }
 
   addVersion(

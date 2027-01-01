@@ -3,7 +3,9 @@
 // filled for the client, become the request's email (still editable), and the use is recorded on
 // the agreement. Only an Active agreement the sender may use, linked to that Firm Sign template,
 // is accepted; another firm's is never found. Synthetic data only.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AGREEMENT_WORDS } from '../../src/esign/templates/template-use.service.js';
+import type { AgreementWords } from '../../src/esign/templates/template-use.service.js';
 import { type EsignDbWorld, esignDbWorld, readyDraft } from './esign-db.js';
 
 let w: EsignDbWorld;
@@ -117,6 +119,27 @@ describe('M09: Use in Firm Sign from an approved agreement', () => {
         tx.esignRequest.count({ where: { templateId: esignTemplateId } }),
       ),
     ).toBe(before);
+  });
+
+  it('when the use cannot be saved, no draft is left either', async () => {
+    const id = await agreement();
+    await link(id);
+    const made = () =>
+      w.inFirm(w.a.id, (tx) => tx.esignRequest.count({ where: { templateId: esignTemplateId } }));
+    const before = await made();
+    const words = w.app.get<AgreementWords>(AGREEMENT_WORDS, { strict: false });
+    const failing = vi
+      .spyOn(words, 'recordAgreementUse')
+      .mockRejectedValueOnce(new Error('Fake: the use was not saved'));
+    try {
+      expect((await use(id)).status).toBe(500);
+      expect(failing).toHaveBeenCalledTimes(1);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(await made()).toBe(before);
+    expect((await use(id)).status).toBe(201);
+    expect(await made()).toBe(before + 1);
   });
 
   it('only an active agreement linked to this Firm Sign template; nothing is made otherwise', async () => {

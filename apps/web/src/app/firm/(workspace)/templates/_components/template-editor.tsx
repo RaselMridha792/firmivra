@@ -39,6 +39,7 @@ import { OriginLink } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { markReturn, ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { uploadFile } from '../../../../../lib/upload';
@@ -233,7 +234,9 @@ function Editor({
   const eligible = AUTOMATION_KINDS.includes(kind);
   // CM-F12: Owner and Admin make a template active; Staff save drafts (and keep an active one).
   const { role } = useFirm();
-  const canActivate = role === 'OWNER' || role === 'ADMIN' || saved?.status === 'ACTIVE';
+  const can = useMyGrants();
+  // M19: who holds Approve on Templates (by default the Owner and Admins).
+  const canActivate = role === 'OWNER' || can('TEMPLATES', 'APPROVE') || saved?.status === 'ACTIVE';
 
   // TP-F05: unsaved work asks before it is lost: closing or reloading the tab (the browser's
   // words), the shared Back bar (SH1), and Cancel or the breadcrumb (Stay or Discard).
@@ -519,8 +522,8 @@ function Editor({
           </div>
           {canActivate ? null : (
             <p className="-mt-2 text-xs text-muted" data-testid="activate-note">
-              Only an Owner or Admin can activate a template. Save it as a draft and ask one to
-              activate it.
+              Only an Owner, an Admin or someone with the Approve permission can activate a
+              template. Save it as a draft and ask one of them to activate it.
             </p>
           )}
           {hasSubject ? (

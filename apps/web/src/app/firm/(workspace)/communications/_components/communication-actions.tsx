@@ -24,6 +24,7 @@ import { useOriginNavigate } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { zonedInputDateTime, zonedInputToIso } from '../../../../../lib/firm-zone';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { COMM_ERRORS, COMM_KEY, hrefOf } from './communications-shared';
 
@@ -135,8 +136,10 @@ export function SaveTemplateDialog({
   const [busy, setBusy] = useState(false);
   // CM-F12: an Owner or Admin can save it Active, so Use Template offers it at once.
   const { role } = useFirm();
-  const canActivate = role === 'OWNER' || role === 'ADMIN';
-  const [activate, setActivate] = useState(canActivate);
+  const can = useMyGrants();
+  // Templates M19: who holds Approve on Templates (by default the Owner and Admins).
+  const canActivate = role === 'OWNER' || can('TEMPLATES', 'APPROVE');
+  const [activate, setActivate] = useState(true);
   return (
     <Modal
       open

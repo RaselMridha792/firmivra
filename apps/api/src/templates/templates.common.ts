@@ -9,10 +9,14 @@ import type {
   MemberRef,
   MessageTemplateKind,
   MessageTemplateRow,
+  PermissionCapability,
+  PermissionModule,
   TemplateCategory,
   TemplateErrorCode,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
+import type { TenantContext } from '../common/request-context.js';
+import type { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { conflict, memberRef } from '../workspaces/common.js';
 import { BUILT_IN_FIELDS, fieldsIn } from './merge-fields.js';
 
@@ -57,7 +61,8 @@ export const templateErrors = {
   activateNotAllowed: () =>
     new ForbiddenException({
       code: 'ACTIVATE_NOT_ALLOWED',
-      message: 'Only an Owner or an Admin can make a template active',
+      message:
+        'Only an Owner, an Admin or someone with the Approve permission for Templates can make a template active',
     }),
   sensitiveFieldNotAllowed: (field: string) =>
     new ForbiddenException({
@@ -67,7 +72,8 @@ export const templateErrors = {
   deactivateNotAllowed: () =>
     new ForbiddenException({
       code: 'DEACTIVATE_NOT_ALLOWED',
-      message: 'Only an Owner or an Admin can deactivate a template',
+      message:
+        'Only an Owner, an Admin or someone with the Approve permission for Templates can deactivate a template',
     }),
   testRefused: () =>
     new BadRequestException({
@@ -118,6 +124,27 @@ export const PLAIN_KINDS: ReadonlySet<MessageTemplateKind> = new Set(['SMS', 'TA
 
 /** Owner and Admin administer every template; the legacy Staff role only what it may see. */
 export const isAdmin = (actor: ClientsActor) => actor.role !== 'STAFF';
+
+/** A member writing a template; `approver`: Staff Management gives them Approve on Templates. */
+export type TemplateActor = ClientsActor & { approver?: boolean };
+
+/**
+ * One right as the role guard reads it: the member's own change (Staff Management), then their
+ * custom role's or their role's grid.
+ */
+export const holds = async (
+  grants: Pick<PermissionGrantsService, 'memberCell' | 'canTenant'>,
+  tenant: TenantContext,
+  userId: string,
+  module: PermissionModule,
+  capability: PermissionCapability,
+): Promise<boolean> =>
+  (await grants.memberCell(tenant.businessId, userId, module, capability)) ??
+  (await grants.canTenant(tenant, module, capability));
+
+/** Templates Review 3 M19: who may make a template active, or take an active one back to draft. */
+export const mayActivate = (actor: TemplateActor) =>
+  actor.role === 'OWNER' || (actor.approver ?? isAdmin(actor));
 
 /**
  * The templates the actor may see: Owner and Admin all; others their own, the team's, and those

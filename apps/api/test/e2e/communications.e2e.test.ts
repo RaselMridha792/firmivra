@@ -40,6 +40,7 @@ import {
   SegmentPreview,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { PermissionGrantsService } from '../../src/roles/permission-grants.service.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import {
@@ -2308,6 +2309,42 @@ describe('test send, templates and files', () => {
       403,
       'ACTIVATE_NOT_ALLOWED',
     );
+    // Templates M19: with Approve on Templates, given in Staff Management, they may.
+    const grants = app.get(PermissionGrantsService);
+    const membershipId = await inFirm('a', async (tx) => {
+      const member = await tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: staffA.id },
+        select: { id: true },
+      });
+      await tx.memberPermission.create({
+        data: {
+          businessId: firms.a,
+          membershipId: member.id,
+          module: 'TEMPLATES',
+          capability: 'APPROVE',
+          granted: true,
+        },
+      });
+      return member.id;
+    });
+    grants.invalidateMember(firms.a);
+    try {
+      const approved = MessageTemplateDetail.parse(
+        ok(
+          await call('post', `/${mine.id}/save-as-template`, staffA, {
+            name: mark('Approver'),
+            activate: true,
+          }),
+          201,
+        ),
+      );
+      expect(approved.status).toBe('ACTIVE');
+    } finally {
+      await inFirm('a', (tx) =>
+        tx.memberPermission.deleteMany({ where: { businessId: firms.a, membershipId } }),
+      );
+      grants.invalidateMember(firms.a);
+    }
   });
 
   it('an image for the content uploads under the firm; firm B neither confirms the ticket nor reads the key (CM-F08)', async () => {

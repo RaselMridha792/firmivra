@@ -128,9 +128,10 @@ export const COMM_ERRORS: Record<string, string> = {
     'That is more than 5,000 people one by one. Narrow the search, or choose a saved segment such as All Clients.',
   EXPORT_NOT_ALLOWED: 'Your role cannot export results.',
   FORBIDDEN: 'Your role cannot do this.',
-  ACTIVATE_NOT_ALLOWED: 'Only an Owner or Admin can activate a template. Ask one to activate it.',
+  ACTIVATE_NOT_ALLOWED:
+    'Only an Owner, an Admin or someone with the Approve permission can activate a template. Ask one of them to activate it.',
   DEACTIVATE_NOT_ALLOWED:
-    'Only an Owner or Admin can deactivate a template. Ask one to deactivate it.',
+    'Only an Owner, an Admin or someone with the Approve permission can deactivate a template. Ask one of them to deactivate it.',
   SUBJECT_REQUIRED: 'Add a subject line before activating the template.',
 };
 
