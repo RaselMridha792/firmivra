@@ -29,6 +29,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { NOT_LOADED, SettingsCard, SettingsHeader } from '../../_components/settings-parts';
 
 // D4 and D5 (Octavia's Oct 25 dashboard review): Settings > Dashboard Cards. Owner and Admin choose
@@ -363,6 +364,8 @@ function CardDialog({
   onSaved: (text: string) => void;
 }) {
   const [d, setD] = useState<Draft>(() => draftOf(card));
+  // CC-8: closing or reloading the tab with this unsaved asks first.
+  useUnsavedChanges(JSON.stringify(d) !== JSON.stringify(draftOf(card)));
   const [error, setError] = useState('');
   const service = services.find((s) => s.id === d.serviceId) ?? null;
   const statuses = statusesFor(d.metric, service?.kind ?? null);

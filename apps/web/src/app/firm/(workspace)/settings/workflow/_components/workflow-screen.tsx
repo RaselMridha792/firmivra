@@ -18,6 +18,7 @@ import {
   SettingsHeader,
 } from '../../_components/settings-parts';
 import { fromWorkflow } from './back-to-workflow';
+import { CustomWorkflowsCard } from './custom-workflows';
 
 /**
  * Settings > Workflow & Automations (guide §11: automation defaults, assignment behavior and the
@@ -82,6 +83,8 @@ export function WorkflowScreen() {
             }
           </Loaded>
         </SettingsCard>
+
+        <CustomWorkflowsCard />
 
         <SettingsCard
           title="Automations"

@@ -10,6 +10,7 @@ import { useFirm } from '../../../../../../components/firm-context';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { NOT_LOADED, Quiet, SettingsCard, SettingsHeader } from '../../_components/settings-parts';
 
 interface Form {
@@ -126,6 +127,9 @@ function CommunicationsForm({
   };
   const savedForm = fromBranding(branding);
   const dirty = (Object.keys(savedForm) as (keyof Form)[]).some((k) => form[k] !== savedForm[k]);
+
+  // CC-8: leaving any other way with this unsaved asks first.
+  useUnsavedChanges(dirty);
 
   /** Checks the draft: the update to send, or null with the field errors shown. */
   const validate = (): NonNullable<UpdateBrandingRequest['email']> | null => {
@@ -274,6 +278,7 @@ function CommunicationsForm({
           </p>
           <Link
             href={COMMUNICATIONS_HREF}
+            data-asks-itself=""
             className="text-sm font-semibold text-link hover:underline"
             onClick={(event) => {
               // A new tab or window keeps this page and its draft, so only a plain click asks.

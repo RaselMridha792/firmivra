@@ -15,6 +15,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { LEAD_PIPELINE_KEY, PRIORITIES, SOURCES } from '../../../leads/_components/lead-shared';
 
 const ROUTING_KEY = ['lead-routing'] as const;
@@ -87,6 +88,14 @@ function RoutingForm({ routing }: { routing: LeadRouting }) {
       next.splice(index + by, 0, rule!);
       return next;
     });
+
+  // CC-8: leaving with this unsaved asks first.
+  const entries = (on: boolean, to: string, list: Draft[]) =>
+    JSON.stringify([on, to, list.map(({ key: _key, ...r }) => r)]);
+  useUnsavedChanges(
+    entries(enabled, fallback, rules) !==
+      entries(routing.enabled, routing.fallback?.userId ?? '', routing.rules.map(toDraft)),
+  );
 
   function submit() {
     const body = {

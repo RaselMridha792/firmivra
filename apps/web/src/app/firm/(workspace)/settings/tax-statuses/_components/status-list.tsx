@@ -13,6 +13,7 @@ import { RequireRole } from '../../../../../../components/require-role';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { MAPS_TO_OPTIONS, STATUS_ERRORS, TAX_STATUSES, mapsToLabel } from './shared';
 
 /** The statuses in order, each with rename, move up or down, and archive. */
@@ -120,6 +121,8 @@ function StatusName({ row }: { row: TaxStatus }) {
     resolver: zodResolver(RenameTaxStatusRequest),
     defaultValues: { name: row.name },
   });
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(editing && form.formState.isDirty);
   const rename = useApiMutation(
     (body: RenameTaxStatusRequest) => api.taxStatuses.rename(row.id, body),
     { invalidate: TAX_STATUSES },

@@ -2,7 +2,7 @@
 
 import { ApiRequestError, type PortalInfo } from '@firmivra/types';
 import { notFound, useParams, usePathname } from 'next/navigation';
-import { createContext, use, type CSSProperties, type ReactNode } from 'react';
+import { createContext, use, useEffect, type CSSProperties, type ReactNode } from 'react';
 import { PageState } from '../../../components/page-state';
 import { portalAuth } from '../../../lib/auth';
 import { useApiQuery } from '../../../lib/query';
@@ -34,6 +34,7 @@ export default function FirmPortalLayout({ children }: { children: ReactNode }) 
           ...firmThemeVars(query.data?.branding),
         }
   ) as CSSProperties;
+  useFavicon(query.data?.branding.faviconUrl ?? null);
   return (
     <div data-theme="portal" className="min-h-screen bg-canvas text-firm-text" style={colors}>
       <PageState query={query}>
@@ -41,4 +42,18 @@ export default function FirmPortalLayout({ children }: { children: ReactNode }) 
       </PageState>
     </div>
   );
+}
+
+/** CC-4: the firm's own browser icon on its portal, in place of Firmivra's while it is open. */
+function useFavicon(href: string | null) {
+  useEffect(() => {
+    if (!href) return;
+    const link = document.createElement('link');
+    link.rel = 'icon';
+    link.href = href;
+    link.dataset['firm'] = 'favicon';
+    // The browser takes the last icon of the page.
+    document.head.append(link);
+    return () => link.remove();
+  }, [href]);
 }

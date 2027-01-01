@@ -2,6 +2,7 @@
 
 import { Card, PageContainer, Stepper } from '@firmivra/ui';
 import { LockKeyhole, ShieldCheck, type LucideIcon } from 'lucide-react';
+import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { usePortal } from '../../../layout';
 import { SIGN_UP_STEPS, type SignUpStepId } from './shared';
@@ -31,6 +32,7 @@ export function SignUpFrame({
   intro,
   benefits,
   children,
+  backdrop = null,
   signUpLook = false,
 }: {
   /** The sign-up step; none on sign-in and the password pages. */
@@ -41,6 +43,8 @@ export function SignUpFrame({
   intro: string;
   benefits: readonly Benefit[];
   children: ReactNode;
+  /** A picture behind the page, faint enough to read over (the firm's sign-in background). */
+  backdrop?: string | null;
   /** The sign-up mockup's appearance, without changing the other portal screens. */
   signUpLook?: boolean;
 }) {
@@ -48,51 +52,67 @@ export function SignUpFrame({
   const verificationLook = signUpLook && (step === 'email' || step === 'phone');
   const SecurityIcon = verificationLook ? ShieldCheck : LockKeyhole;
   return (
-    <PageContainer className="grid gap-8 py-8 lg:grid-cols-5 lg:py-12">
-      <section className="lg:col-span-2 lg:pt-16" aria-label={branding.portalName}>
-        <p className="text-sm font-bold tracking-eyebrow text-firm-text uppercase">Client portal</p>
-        <p
-          className={`mt-4 font-display text-4xl font-bold md:text-5xl ${verificationLook ? 'text-platform-navy' : 'text-heading'}`}
-        >
-          {heading}{' '}
-          <span
-            className={`${signUpLook ? 'text-platform-blue' : 'text-firm-accent'} ${verificationLook ? 'block' : ''}`}
+    <div className="relative">
+      {backdrop ? (
+        <Image
+          unoptimized
+          src={backdrop}
+          alt=""
+          fill
+          data-testid="login-background"
+          className="object-cover opacity-20"
+        />
+      ) : null}
+      <PageContainer className="relative grid gap-8 py-8 lg:grid-cols-5 lg:py-12">
+        <section className="lg:col-span-2 lg:pt-16" aria-label={branding.portalName}>
+          <p className="text-sm font-bold tracking-eyebrow text-firm-text uppercase">
+            Client portal
+          </p>
+          <p
+            className={`mt-4 font-display text-4xl font-bold md:text-5xl ${verificationLook ? 'text-platform-navy' : 'text-heading'}`}
           >
-            {highlight}
-          </span>
-        </p>
-        <p className="mt-4 text-text">{intro}</p>
-        <ul className="mt-8 grid gap-6">
-          {benefits.map(([Icon, title, description]) => (
-            <li key={title} className="flex items-center gap-4">
-              <Icon
-                aria-hidden
-                className="size-14 shrink-0 rounded-full bg-folder-surface p-3 text-firm-text"
-              />
-              <div>
-                <p className="font-bold text-heading">{title}</p>
-                <p className="text-sm text-text">{description}</p>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <Card className="lg:col-span-3 md:p-8">
-        {step ? (
-          <div className={`mb-8 flex justify-center ${signUpLook ? SIGN_UP_PROGRESS_CLASSES : ''}`}>
-            <Stepper steps={SIGN_UP_STEPS} current={step} label="Sign-up progress" />
-          </div>
-        ) : null}
-        {children}
-        <p className="mt-6 flex items-center justify-center gap-2 text-center text-sm text-text">
-          <SecurityIcon
-            aria-hidden
-            className={`size-5 shrink-0 ${verificationLook ? 'fill-platform-blue text-white' : 'text-firm-text'}`}
-          />
-          Your information is encrypted and secure.
-        </p>
-      </Card>
-    </PageContainer>
+            {heading}{' '}
+            <span
+              className={`${signUpLook ? 'text-platform-blue' : 'text-firm-accent'} ${verificationLook ? 'block' : ''}`}
+            >
+              {highlight}
+            </span>
+          </p>
+          <p className="mt-4 whitespace-pre-line text-text">{intro}</p>
+          <ul className="mt-8 grid gap-6">
+            {benefits.map(([Icon, title, description]) => (
+              <li key={title} className="flex items-center gap-4">
+                <Icon
+                  aria-hidden
+                  className="size-14 shrink-0 rounded-full bg-folder-surface p-3 text-firm-text"
+                />
+                <div>
+                  <p className="font-bold text-heading">{title}</p>
+                  <p className="text-sm text-text">{description}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <Card className="lg:col-span-3 md:p-8">
+          {step ? (
+            <div
+              className={`mb-8 flex justify-center ${signUpLook ? SIGN_UP_PROGRESS_CLASSES : ''}`}
+            >
+              <Stepper steps={SIGN_UP_STEPS} current={step} label="Sign-up progress" />
+            </div>
+          ) : null}
+          {children}
+          <p className="mt-6 flex items-center justify-center gap-2 text-center text-sm text-text">
+            <SecurityIcon
+              aria-hidden
+              className={`size-5 shrink-0 ${verificationLook ? 'fill-platform-blue text-white' : 'text-firm-text'}`}
+            />
+            Your information is encrypted and secure.
+          </p>
+        </Card>
+      </PageContainer>
+    </div>
   );
 }
 

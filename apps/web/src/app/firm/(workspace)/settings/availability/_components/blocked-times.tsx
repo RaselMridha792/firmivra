@@ -13,6 +13,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { AVAILABILITY, CALENDAR, CALENDAR_ERRORS } from '../../../calendar/_components/shared';
 import {
   addDays,
@@ -165,6 +166,8 @@ function AddBlock({
   const [reason, setReason] = useState('');
   const [problem, setProblem] = useState('');
   const [done, setDone] = useState('');
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(!done && !!reason.trim());
   /** The appointments a refused block would cover, while the choice is open. */
   const [clashes, setClashes] = useState<{
     body: CreateBlockedTimeRequest;

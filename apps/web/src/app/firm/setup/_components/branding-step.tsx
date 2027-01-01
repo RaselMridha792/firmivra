@@ -27,8 +27,16 @@ export function BrandingStep({ firm, onBack, onNext }: StepProps & { firm: FirmS
   );
 }
 
-/** Also Settings > Branding. */
-export function BrandingFields({ form, firm }: { form: StepForm; firm: FirmSettings }) {
+/** Also Settings > Branding, which has the colours (and their preview) in cards of their own. */
+export function BrandingFields({
+  form,
+  firm,
+  colours = true,
+}: {
+  form: StepForm;
+  firm: FirmSettings;
+  colours?: boolean;
+}) {
   const [portalName, primary, accent] = form.watch(['portalName', 'primaryColor', 'accentColor']);
   const defaultName = `${firm.name} Client Portal`;
 
@@ -41,10 +49,12 @@ export function BrandingFields({ form, firm }: { form: StepForm; firm: FirmSetti
         error={form.formState.errors.portalName?.message}
         {...form.register('portalName')}
       />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <ColorField form={form} name="primaryColor" label="Primary colour" />
-        <ColorField form={form} name="accentColor" label="Accent colour" />
-      </div>
+      {colours ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <ColorField form={form} name="primaryColor" label="Primary colour" />
+          <ColorField form={form} name="accentColor" label="Accent colour" />
+        </div>
+      ) : null}
       <LogoReuploadNote firm={firm} />
       <LogoField firm={firm} variant="dark" label="Logo for dark backgrounds (sidebar)" />
       <LogoField
@@ -66,15 +76,17 @@ export function BrandingFields({ form, firm }: { form: StepForm; firm: FirmSetti
           {...form.register('sidebarMotto')}
         />
       </div>
-      <BrandPreview
-        name={portalName || defaultName}
-        logoUrl={firm.logoLightUrl}
-        primary={primary}
-        accent={accent}
-        header={firm.portalHeader}
-        welcome={firm.welcomeMessage}
-        signUp={firm.clientSignUpEnabled}
-      />
+      {colours ? (
+        <BrandPreview
+          name={portalName || defaultName}
+          logoUrl={firm.logoLightUrl}
+          primary={primary}
+          accent={accent}
+          header={firm.portalHeader}
+          welcome={firm.welcomeMessage}
+          signUp={firm.clientSignUpEnabled}
+        />
+      ) : null}
     </>
   );
 }

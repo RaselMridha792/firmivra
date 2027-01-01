@@ -15,6 +15,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { SettingsCard } from '../../_components/settings-parts';
 import { RESOURCE_ERRORS, RESOURCES, upcomingLabel, useResourceChange } from './shared';
 
@@ -49,6 +50,8 @@ function AddRoom({ offices }: { offices: NamedItem[] }) {
     resolver: zodResolver(CreateRoomRequest),
     defaultValues: { officeId: offices[0]?.id ?? '', name: '' },
   });
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(!!form.formState.dirtyFields.name);
   const add = useResourceChange((body: CreateRoomRequest) =>
     api.appointmentResources.addRoom(body),
   );
@@ -128,6 +131,7 @@ function RoomRow({ room, onArchive }: { room: FirmRoom; onArchive: () => void })
     resolver: zodResolver(UpdateRoomRequest),
     defaultValues: { name: room.name },
   });
+  useUnsavedChanges(editing && form.formState.isDirty);
   const rename = useResourceChange((body: UpdateRoomRequest) =>
     api.appointmentResources.renameRoom(room.id, body),
   );

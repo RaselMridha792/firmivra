@@ -15,6 +15,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { SettingsCard } from '../../_components/settings-parts';
 import { RESOURCE_ERRORS, RESOURCES, upcomingLabel, useResourceChange } from './shared';
 
@@ -59,6 +60,8 @@ function AddEquipment({ offices }: { offices: NamedItem[] }) {
     resolver: zodResolver(CreateEquipmentRequest),
     defaultValues: { name: '', officeId: null, description: '' },
   });
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(form.formState.isDirty);
   const add = useResourceChange((body: CreateEquipmentRequest) =>
     api.appointmentResources.addEquipment(body),
   );
@@ -226,6 +229,7 @@ function EditItem({
       description: item.description ?? '',
     },
   });
+  useUnsavedChanges(form.formState.isDirty);
   const save = useResourceChange((body: UpdateEquipmentRequest) =>
     api.appointmentResources.updateEquipment(item.id, body),
   );

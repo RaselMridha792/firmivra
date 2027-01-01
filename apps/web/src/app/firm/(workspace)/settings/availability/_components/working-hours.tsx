@@ -10,6 +10,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { CALENDAR, CALENDAR_ERRORS } from '../../../calendar/_components/shared';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -43,6 +44,10 @@ export function WorkingHours({
     save.reset();
     setHours(next);
   };
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(
+    editable && !save.isSuccess && JSON.stringify(hours) !== JSON.stringify(member.hours),
+  );
   const change = (index: number, patch: Partial<WorkingHoursRange>) =>
     edit(hours.map((range, i) => (i === index ? { ...range, ...patch } : range)));
   const submit = () => {

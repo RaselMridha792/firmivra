@@ -17,9 +17,14 @@ import {
   Warning,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useFirm } from '../../../../../../../components/firm-context';
 import { api } from '../../../../../../../lib/api';
+import {
+  clearManagerReturn,
+  managerReturn,
+  managerReturnHref,
+} from '../../../../../../../lib/manager-return';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { NOT_LOADED } from '../../../_components/quiet-card';
 import {
@@ -72,6 +77,13 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
   // R01: Send Invitation asks who it goes to; saving the record alone sent nothing.
   const [inviting, setInviting] = useState(false);
   const [sentNote, setSentNote] = useState('');
+  // LOC-Edit-06: created from a location's Reassign Manager. Read as text, so it stays the same.
+  const keptFor = useSyncExternalStore(
+    () => () => undefined,
+    () => JSON.stringify(managerReturn()),
+    () => 'null',
+  );
+  const returnTo = JSON.parse(keptFor) as ReturnType<typeof managerReturn>;
   const m = member.data;
   const invited = m?.status === 'INVITED';
   const subtitle = m
@@ -128,6 +140,24 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
           {subtitle}
         </p>
       </div>
+
+      {returnTo && m ? (
+        <div
+          data-testid="manager-return"
+          className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 rounded-xl border border-divider bg-surface p-4"
+        >
+          <p className="text-sm text-heading">
+            You were choosing a manager for <strong>{returnTo.name}</strong>.
+          </p>
+          <Link
+            href={managerReturnHref(returnTo, m.userId)}
+            onClick={clearManagerReturn}
+            className="inline-flex min-h-10 items-center rounded-control bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover"
+          >
+            Return to the location with {m.name} chosen
+          </Link>
+        </div>
+      ) : null}
 
       {documentsFailed > 0 ? (
         <Callout icon={Warning} tone="amber" surface="warning" size="compact">

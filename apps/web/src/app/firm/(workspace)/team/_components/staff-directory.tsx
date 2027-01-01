@@ -87,6 +87,11 @@ export function StaffDirectory({
   const [search, setSearch] = useState(start.search);
   const term = useDeferredValue(search.trim());
   const [departmentId, setDepartmentId] = useState(start.departmentId);
+  // LOC-OV-24: Locations opens the list with one office's staff; Owner and Admin can change it.
+  const [locationId, setLocationId] = useState(start.locationId);
+  const offices = useApiQuery(['locations', 'directory'], () =>
+    admin ? api.locations.list({ limit: 100 }) : Promise.resolve(null),
+  );
   const [view, setView] = useState<DirectoryStatus>(start.view);
   const drafts = view === DRAFTS;
   const status: StaffStatusFilter = drafts ? 'all' : view;
@@ -99,6 +104,7 @@ export function StaffDirectory({
   const query = {
     ...(term ? { search: term } : {}),
     ...(departmentId ? { departmentId } : {}),
+    ...(locationId ? { locationId } : {}),
     status,
     page,
     pageSize,
@@ -111,10 +117,10 @@ export function StaffDirectory({
   // Back, Cancel and the browser's Back from a person's pages open this list as it was left.
   useListReturn(
     LAST_STAFF_LIST,
-    staffPlaceHref(home, { search: term, departmentId, view, page, pageSize }),
+    staffPlaceHref(home, { search: term, departmentId, locationId, view, page, pageSize }),
     drafts || !!data,
   );
-  const filtered = Boolean(term || departmentId || status !== 'all');
+  const filtered = Boolean(term || departmentId || locationId || status !== 'all');
   // Drafts are Owner and Admin only, as the drafts API (Octavia's SM5: they could not be found).
   const views: { value: DirectoryStatus; label: string }[] = admin
     ? [...STATUSES, { value: DRAFTS, label: 'Drafts' }]
@@ -274,6 +280,20 @@ export function StaffDirectory({
               onChange={(event) => resetTo(setDepartmentId)(event.target.value)}
             />
           </div>
+          {offices.data && (offices.data.items.length > 1 || locationId) ? (
+            <div className="w-full sm:w-44">
+              <Select
+                label="Location"
+                hideLabel
+                options={[
+                  { value: '', label: 'All Locations' },
+                  ...offices.data.items.map((l) => ({ value: l.id, label: l.name })),
+                ]}
+                value={locationId}
+                onChange={(event) => resetTo(setLocationId)(event.target.value)}
+              />
+            </div>
+          ) : null}
           <div className="w-full sm:w-40">
             <Select
               label="Status"

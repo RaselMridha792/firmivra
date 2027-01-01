@@ -17,6 +17,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { ClientPicker } from '../../../documents/upload/_components/client-picker';
 
 const QUERY = ['portal-tabs', 'custom'];
@@ -199,6 +200,8 @@ function CustomTabDialog({ tab, onClose }: { tab: PortalCustomTab | null; onClos
   const [clients, setClients] = useState<{ id: string; name: string }[]>(tab?.clients ?? []);
   const [picked, setPicked] = useState<ClientListItem | null>(null);
   const [tried, setTried] = useState(false);
+  // CC-8: closing or reloading the tab with a name typed asks first.
+  useUnsavedChanges(label !== (tab?.label ?? ''));
   const save = useApiMutation(
     (body: CreatePortalCustomTab | UpdatePortalCustomTab) =>
       tab
