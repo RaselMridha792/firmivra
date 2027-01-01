@@ -21,7 +21,7 @@ const kept: KeptPlan = {
   goals: [
     {
       title: 'Sign a lease (fake)',
-      area: 'EXPANSION',
+      area: 'BUSINESS_SETUP',
       targetDate: '2027-03-01',
       status: 'PLANNING',
     },
@@ -75,6 +75,7 @@ describe('BA-07 plan PDF', () => {
       'Open a second shop (fake).',
       'Expansion',
       'Sign a lease (fake)',
+      'Business Setup · Target 2027-03-01',
       'Estimated impact: +10% Revenue',
       'Business Planning (fake)',
       'In Progress',

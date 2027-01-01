@@ -782,21 +782,17 @@ export class AdvisoryPlansService {
     const subject = `Your business plan: ${p.name}`.slice(0, 200);
     if (!version) return { version: null, subject, text: '', missing };
     const content = version.content as unknown as Content;
-    const [recs, actions] = await Promise.all([
-      tx.advisoryRecommendation.findMany({
-        where: { businessId, planId: id, clientVisible: true },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      }),
-      tx.advisoryActionItem.findMany({
-        where: {
-          businessId,
-          planId: id,
-          clientVisible: true,
-          status: { in: ['NOT_STARTED', 'IN_PROGRESS'] },
-        },
-        orderBy: [{ dueOn: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
-      }),
-    ]);
+    // What the client opens: the version's own recommendations, not the plan's newer ones.
+    const recs = content.recommendations.filter((r) => r.clientVisible);
+    const actions = await tx.advisoryActionItem.findMany({
+      where: {
+        businessId,
+        planId: id,
+        clientVisible: true,
+        status: { in: ['NOT_STARTED', 'IN_PROGRESS'] },
+      },
+      orderBy: [{ dueOn: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
+    });
     const summary = typeof content.strategy.summary === 'string' ? content.strategy.summary : null;
     const text = [
       `Your business plan, ${content.planName} (${content.targetYear}), is ready.`,

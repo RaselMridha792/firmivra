@@ -237,7 +237,11 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
       item(
         g.title,
         null,
-        [g.area, g.targetDate ? `Target ${g.targetDate}` : null, statusText(g.status)]
+        [
+          g.area && (AREA[g.area as AdvisoryArea] ?? statusText(g.area)),
+          g.targetDate ? `Target ${g.targetDate}` : null,
+          statusText(g.status),
+        ]
           .filter(Boolean)
           .join(' · '),
       );

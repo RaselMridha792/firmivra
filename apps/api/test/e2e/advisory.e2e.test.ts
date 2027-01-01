@@ -2452,6 +2452,16 @@ describe('plans: finalize, versions and delivery', () => {
         where: { clientId: clients.c2, subject: { startsWith: 'Your business plan' } },
       }),
     );
+    // Written after the version the client opens: the message does not name it.
+    ok(
+      await call('post', '/recommendations', ownerA, {
+        advisoryClientId: shared.a2,
+        planId: id,
+        title: 'Written later (fake)',
+        clientVisible: true,
+      }),
+      201,
+    );
     const preview = AdvisoryPlanSendPreview.parse(
       ok(
         await call('post', `/plans/${id}/send-preview`, adminA, {
@@ -2474,7 +2484,7 @@ describe('plans: finalize, versions and delivery', () => {
     expect(preview.subject).toMatch(/^Your business plan/);
     expect(preview.body).toMatch(/Visible recommendation/);
     expect(preview.body).toMatch(/See you soon/);
-    expect(preview.body).not.toMatch(/Hidden/);
+    expect(preview.body).not.toMatch(/Hidden|Written later/);
     expect(
       await inFirm('a', (tx) =>
         tx.messageThread.count({
