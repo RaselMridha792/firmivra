@@ -2904,147 +2904,51 @@ describe('M07: invoice and payment messages from a template', () => {
   });
 });
 
-describe('M06: document request messages, apart from request checklists', () => {
-  const page = (who: Who, firm: 'a' | 'b' = 'a') =>
-    call(
-      'get',
-      '/templates?tab=all&kind=DOCUMENT_REQUEST&status=ACTIVE&pageSize=100',
-      who,
-      undefined,
-      firm,
-    ).then((r) => MessageTemplatePage.parse(ok(r)).items.map((i) => i.id));
-
-  it("a request's message comes from a Document Request template, for the chosen client", async () => {
-    const t = await make({
-      kind: 'DOCUMENT_REQUEST',
-      status: 'ACTIVE',
-      access: 'TEAM',
-      subject: 'Documents for [Client First Name]',
-      body: '<p>Hello [Client First Name], please upload the documents listed below.</p>',
-    });
-    // Staff pick it (a team template); another firm never sees it.
-    expect(await page(people.staffA)).toContain(t.id);
-    expect(await page(people.ownerB, 'b')).not.toContain(t.id);
-    // The words only: the documents asked for are the request checklist's, not the template's.
-    const shown = RenderedTemplate.parse(
-      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c1 })),
-    );
-    expect(shown.unresolved).toEqual([]);
-    expect(shown.body).toContain('please upload the documents listed below');
-    expect(shown.recipient).not.toBeNull();
-    // Staff reach only their own clients; another firm's template is not found.
-    expectError(
-      await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c2 }),
-      404,
-      'NOT_FOUND',
-    );
-    expectError(
-      await call('post', `/templates/${t.id}/preview`, people.ownerB, {}, 'b'),
-      404,
-      'NOT_FOUND',
-    );
-  });
-
-  it('a document message sent from an Email template records the use', async () => {
-    const t = await make({
-      status: 'ACTIVE',
-      access: 'TEAM',
-      name: mark('Missing Documents'),
-      subject: 'A few documents are still needed',
-    });
+describe('M01: Used in, for the record a template was used on', () => {
+  /** A message sent from the template on the outbound path: its own record. */
+  const sent = async (who: Who, templateId: string, clientId: string, firm: 'a' | 'b') => {
     const d = ok(
-      await call('post', '/outbound-messages', people.staffA, {
-        channel: 'EMAIL',
-        subject: 'A few documents are still needed',
-        body: `Please upload the rest (${run})`,
-        clientIds: [clients.c1],
-        templateId: t.id,
-      }),
+      await call(
+        'post',
+        '/outbound-messages',
+        who,
+        {
+          clientIds: [clientId],
+          channel: 'PORTAL',
+          subject: 'Used in (fake)',
+          body: `Hello (${run})`,
+          templateId,
+        },
+        firm,
+      ),
       201,
     ) as { id: string; updatedAt: string };
-    ok(
-      await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
-        version: d.updatedAt,
-      }),
-    );
-    const after = await getT(t.id);
-    expect(after.useCount).toBe(1);
-    expect(after.recentUses[0]).toMatchObject({
-      purpose: 'MESSAGE',
-      usedIn: { module: 'outbound_message', id: d.id },
-    });
-  });
-});
-
-describe('M08: New Message from a shared template', () => {
-  const thread = (who: Who, templateId: string, clientId = clients.c1, firm: 'a' | 'b' = 'a') =>
-    call(
-      'post',
-      `/clients/${clientId}/message-threads`,
-      who,
-      { subject: 'From a template (fake)', body: `Hello (${run})`, templateId },
-      firm,
-    );
-
-  it('records the use of a template the sender may use', async () => {
-    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
-    const made = ok(await thread(people.staffA, t.id), 201) as { id: string };
-    const after = await getT(t.id);
-    expect(after.useCount).toBe(1);
-    expect(after.recentUses[0]).toMatchObject({
-      version: 1,
-      purpose: 'MESSAGE',
-      usedBy: { userId: people.staffA.id },
-      usedIn: { module: 'message_thread', id: made.id },
-    });
-  });
-
-  it("another's private, a draft, or another firm's template is not found, and nothing is sent", async () => {
-    const own = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'PRIVATE' });
-    const draft = await make({ kind: 'PORTAL_MESSAGE', access: 'TEAM' });
-    const other = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE' }, people.ownerB, 'b');
-    for (const id of [own.id, draft.id, other.id, randomUUID()]) {
-      expectError(await thread(people.staffA, id), 404, 'NOT_FOUND');
-    }
-    expect((await getT(own.id)).useCount).toBe(0);
-    // The other firm cannot use this firm's template for its own client either.
-    const team = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
-    expectError(await thread(people.ownerB, team.id, clients.cB, 'b'), 404, 'NOT_FOUND');
-  });
-});
-
-describe('M01: Used in, for the record a template was used on', () => {
-  const thread = (who: Who, templateId: string, clientId: string, firm: 'a' | 'b') =>
-    call(
-      'post',
-      `/clients/${clientId}/message-threads`,
-      who,
-      { subject: 'Used in (fake)', body: `Hello (${run})`, templateId },
-      firm,
-    );
+    ok(await call('post', `/outbound-messages/${d.id}/send`, who, { version: d.updatedAt }, firm));
+    return d;
+  };
 
   it('each use names its module and its own record, newest first', async () => {
     const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
-    const first = ok(await thread(people.staffA, t.id, clients.c1, 'a'), 201) as { id: string };
-    const second = ok(await thread(people.ownerA, t.id, clients.c1, 'a'), 201) as { id: string };
+    const first = await sent(people.staffA, t.id, clients.c1, 'a');
+    const second = await sent(people.ownerA, t.id, clients.c1, 'a');
     const after = await getT(t.id);
     expect(after.useCount).toBe(2);
     expect(after.recentUses.map((u) => u.usedIn)).toEqual([
-      { module: 'message_thread', id: second.id },
-      { module: 'message_thread', id: first.id },
+      { module: 'outbound_message', id: second.id },
+      { module: 'outbound_message', id: first.id },
     ]);
   });
 
   it('another firm sees neither the template nor where it was used; its own uses stay its own', async () => {
     const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
-    ok(await thread(people.staffA, t.id, clients.c1, 'a'), 201);
+    await sent(people.staffA, t.id, clients.c1, 'a');
     expectError(
       await call('get', `/templates/${t.id}`, people.ownerB, undefined, 'b'),
       404,
       'NOT_FOUND',
     );
     const theirs = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE' }, people.ownerB, 'b');
-    const made = ok(await thread(people.ownerB, theirs.id, clients.cB, 'b'), 201) as { id: string };
+    const made = await sent(people.ownerB, theirs.id, clients.cB, 'b');
     const mine = await getT(t.id);
     expect(mine.recentUses.map((u) => u.usedIn?.id)).not.toContain(made.id);
     expectError(await call('get', `/templates/${theirs.id}`, people.ownerA), 404, 'NOT_FOUND');

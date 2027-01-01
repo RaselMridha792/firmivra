@@ -35,7 +35,6 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useEffect, useId, useRef, useState } from 'react';
 import { MessageFiles } from '../../../../../components/message-files';
 import { OriginLink } from '../../../../../components/origin-link';
-import { TemplatePicker as SharedTemplatePicker } from '../../../../../components/template-picker';
 import { api } from '../../../../../lib/api';
 import { useFirmZone, zonedDayKey, zonedTime, zonedWhen } from '../../../../../lib/firm-zone';
 import { errorMessage } from '../../../../../lib/errors';
@@ -1255,8 +1254,6 @@ export function NewMessageDialog({
     ...listed,
   ];
   const [body, setBody] = useState('');
-  // Templates M08: the shared Portal Message template the words came from, recorded on send.
-  const [template, setTemplate] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const choices = useEmailChoices(clientId || undefined);
@@ -1285,7 +1282,6 @@ export function NewMessageDialog({
                   const t = await api.messages.create(clientId, {
                     subject: subject.trim(),
                     body: body.trim(),
-                    ...(template ? { templateId: template.id } : {}),
                     ...(choices.delivery ? { delivery: choices.delivery } : {}),
                   });
                   onSent(t);
@@ -1320,27 +1316,6 @@ export function NewMessageDialog({
             </select>
           </label>
           <Input label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
-          {/* Templates M08: the firm's shared Portal Message templates, filled for this client and
-              reviewed first; the words stay editable and the template is not changed. */}
-          <div className="flex flex-wrap items-center gap-3">
-            <SharedTemplatePicker
-              kind="PORTAL_MESSAGE"
-              context={clientId ? { clientId } : {}}
-              target="new-message"
-              channel="Client portal message"
-              maxLength={10_000}
-              onPick={(p) => {
-                setBody(p.text);
-                if (p.subject) setSubject(p.subject);
-                setTemplate({ id: p.templateId, name: p.name });
-              }}
-            />
-            {template ? (
-              <span className="text-sm text-muted" data-testid="new-message-template">
-                From the template {template.name}
-              </span>
-            ) : null}
-          </div>
           <Textarea
             label="Message"
             rows={5}

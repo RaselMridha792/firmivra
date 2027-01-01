@@ -183,12 +183,6 @@ export const CreateMessageThreadRequest = z.strictObject({
   related: z.strictObject({ type: RelatedRecord.shape.type, id: z.uuid() }).optional(),
   /** Default true. */
   repliesEnabled: z.boolean().optional(),
-  /**
-   * Templates M08: the shared template the message was written from (Use a Template). One the
-   * sender may use (theirs, a team one, or one shared with them) and active, else 404; the use is
-   * recorded on the template. The message keeps its own text.
-   */
-  templateId: z.uuid().optional(),
   /** Tax Returns Review 2 (Messaging): this send's email choices (see MessageDelivery). */
   delivery: MessageDelivery.optional(),
   /**

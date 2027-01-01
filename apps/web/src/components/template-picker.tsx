@@ -17,10 +17,9 @@ import { toPlainText } from './template-text';
 const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string }>> = {
   APPOINTMENT: { slug: 'appointment', noun: 'Appointment' },
   INVOICE_PAYMENT: { slug: 'invoice-payment', noun: 'Invoice & Payment' },
-  // Templates M06: a document request's message, and a document follow-up by email.
+  // Templates M07 and M14: a payment email, a follow-up message and a document request's words.
   DOCUMENT_REQUEST: { slug: 'document-request', noun: 'Document Request' },
   EMAIL: { slug: 'email', noun: 'Email' },
-  // Templates M08: New Message's portal message.
   PORTAL_MESSAGE: { slug: 'portal-message', noun: 'Portal Message' },
 };
 

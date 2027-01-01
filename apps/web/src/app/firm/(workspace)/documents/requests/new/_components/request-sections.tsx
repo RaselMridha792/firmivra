@@ -16,7 +16,6 @@ import {
   type Icon,
 } from '@phosphor-icons/react';
 import { type ReactNode, useId, useRef, useState } from 'react';
-import { TemplatePicker } from '../../../../../../../components/template-picker';
 import { RowMenu } from '../../../../team/_components/row-menu';
 import { ClientPicker } from '../../../upload/_components/client-picker';
 import {
@@ -569,15 +568,11 @@ export function MessageSection({
   number?: number;
 }) {
   const areaRef = useRef<HTMLTextAreaElement>(null);
-  // Templates M06: the message may come from a Document Request template. Only the words: the
-  // documents asked for stay as chosen (the request checklist is its own, in Documents).
-  const [fromTemplate, setFromTemplate] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
   const [url, setUrl] = useState('');
   const [urlError, setUrlError] = useState('');
   const write = (message: string, cursor?: number) => {
     onChange({ message, messageEdited: true });
-    setFromTemplate(null);
     if (cursor !== undefined)
       requestAnimationFrame(() => areaRef.current?.setSelectionRange(cursor, cursor));
   };
@@ -597,28 +592,6 @@ export function MessageSection({
 
   return (
     <Section title={`${number}. Message to Recipient`} testId="message">
-      <div className="flex flex-wrap items-center gap-3">
-        <TemplatePicker
-          kind="DOCUMENT_REQUEST"
-          context={draft.client ? { clientId: draft.client.id } : {}}
-          target="request-message"
-          channel="Document request email"
-          maxLength={MESSAGE_MAX}
-          onPick={(p) => {
-            onChange({
-              message: p.text,
-              messageEdited: true,
-              ...(p.subject ? { subject: p.subject, subjectEdited: true } : {}),
-            });
-            setFromTemplate(p.name);
-          }}
-        />
-        <span className="text-sm text-muted" data-testid="request-message-template">
-          {fromTemplate
-            ? `Message from “${fromTemplate}”. The documents asked for are unchanged.`
-            : 'A template fills the message only; the documents asked for come from a checklist.'}
-        </span>
-      </div>
       <Input
         label="Subject Line *"
         value={draft.subject}

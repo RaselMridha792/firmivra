@@ -47,8 +47,6 @@ import {
   likeEscape,
 } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
-import { recordTemplateUse } from '../templates/template-use.js';
-import { visibleTo } from '../templates/templates.common.js';
 import { MessageNotices } from './message-notices.js';
 
 type FirmListQuery = z.output<typeof ListMessageThreadsQuery>;
@@ -559,14 +557,6 @@ export class MessagesService {
         });
         if (!engagement) throw notFound();
       }
-      // Templates M08: a template the sender may use, and active (as Messages' other sends).
-      if (body.templateId) {
-        const t = await tx.messageTemplate.findFirst({
-          where: { AND: [{ businessId, id: body.templateId, status: 'ACTIVE' }, visibleTo(actor)] },
-          select: { id: true },
-        });
-        if (!t) throw notFound();
-      }
       // New Message's Email channel sends its own email: no notice.
       choices = await this.emailChoices(
         tx,
@@ -608,22 +598,8 @@ export class MessagesService {
         {
           clientId,
           messageId: message.id,
-          ...(body.templateId ? { templateId: body.templateId } : {}),
         },
       );
-      if (body.templateId)
-        await recordTemplateUse(
-          tx,
-          {
-            businessId,
-            templateId: body.templateId,
-            purpose: 'MESSAGE',
-            entityType: 'message_thread',
-            entityId: thread.id,
-            usedByUserId: actor.userId,
-          },
-          this.audit,
-        );
       const made = await this.firmDetail(
         tx,
         businessId,
