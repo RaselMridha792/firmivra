@@ -107,6 +107,7 @@ const CLIENT_TYPES = [
 export function ReportDetail({ reportId }: { reportId: string }) {
   const router = useRouter();
   const params = useSearchParams();
+  const may = useMayChange();
   // RP-F14 (Octavia, Oct 28): `/reports/custom?d=` is the builder's unsaved definition, run in
   // full with every control; it is saved (Save Report) before it is exported or scheduled.
   const [unsaved] = useState(() =>
@@ -489,7 +490,6 @@ export function ReportDetail({ reportId }: { reportId: string }) {
   // RP-F03: opened from the library, the page's Back (SH1's bar above it, "Back to Report
   // Library") and its Saved Reports crumb return to that tab, page, search and filters.
   const from = safeOrigin(params.get(ORIGIN_PARAM));
-  const may = useMayChange();
   // RP-F13: Save Changes keeps the report's id; Save As makes a new one.
   const canSaveChanges = !!savedOne.data?.canEdit && !savedOne.data.archived;
   const saveChanges = async () => {

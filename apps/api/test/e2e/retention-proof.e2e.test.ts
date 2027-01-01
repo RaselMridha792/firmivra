@@ -38,6 +38,7 @@ import { SubscriptionTrialExpiryJob } from '../../src/admin-subscriptions/subscr
 import { WaitlistJob } from '../../src/appointments/waitlist.job.js';
 import { AutomationJob } from '../../src/automations/automation.job.js';
 import { BeginOnlineSweep } from '../../src/begin-online/begin-online-sweep.js';
+import { BookkeepingStatusJob } from '../../src/bookkeeping/bookkeeping-status.job.js';
 import { CommunicationDelivery } from '../../src/communications/communications-delivery.service.js';
 import { ComplianceReminderJob } from '../../src/compliance/compliance-reminder.job.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -634,6 +635,8 @@ function timedJobs(businessIds: string[]): [string, () => Promise<unknown>][] {
     ['outbound messages', () => job(OutboundMessagesJob).run({ now, businessIds })],
     ['communications delivery', () => job(CommunicationDelivery).run({ now, businessIds })],
     ['automations', () => job(AutomationJob).run({ now, businessIds })],
+    // It only moves the automatic bookkeeping statuses; nothing is removed.
+    ['bookkeeping statuses', () => job(BookkeepingStatusJob).run({ now, businessIds })],
     ['task series', () => job(TaskSeriesJob).run({ now, businessIds })],
     ['appointment waitlist', () => job(WaitlistJob).run({ now, businessIds })],
     ['invoices', () => job(InvoiceJobs).run({ now, businessIds })],
@@ -666,6 +669,7 @@ const JOB_FILES = [
   'appointments/waitlist.job.ts',
   'automations/automation.job.ts',
   'begin-online/begin-online-sweep.ts',
+  'bookkeeping/bookkeeping-status.job.ts',
   'communications/communications-delivery.service.ts',
   'compliance/compliance-reminder.job.ts',
   'crm/crm-nurture.job.ts',
