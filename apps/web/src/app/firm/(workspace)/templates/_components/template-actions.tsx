@@ -78,13 +78,16 @@ export function TemplateMenu({
     ...(row.status === 'DRAFT'
       ? [
           canActivate
-            ? item('Activate', CheckCircle, () =>
-                activate.mutate(undefined, {
-                  onSuccess: () =>
-                    onNotice(`${row.name} is active and can be used now.`, 'success'),
-                  onError: fail,
-                }),
-              )
+            ? // Awaited, not mutate's callbacks: those are dropped when the list reloads under the
+              // menu (a search still loading), and the reason would never show.
+              item('Activate', CheckCircle, () => {
+                activate
+                  .mutateAsync(undefined)
+                  .then(
+                    () => onNotice(`${row.name} is active and can be used now.`, 'success'),
+                    fail,
+                  );
+              })
             : {
                 ...item('Activate', CheckCircle, () =>
                   onNotice('Ask an Owner or Admin to activate this template.', 'error'),
@@ -116,12 +119,11 @@ export function TemplateMenu({
       favorite.mutate(undefined, { onError: fail }),
     ),
     row.status === 'ARCHIVED'
-      ? item('Restore', ArrowCounterClockwise, () =>
-          restore.mutate(undefined, {
-            onSuccess: () => onNotice(`${row.name} restored as a draft.`, 'success'),
-            onError: fail,
-          }),
-        )
+      ? item('Restore', ArrowCounterClockwise, () => {
+          restore
+            .mutateAsync(undefined)
+            .then(() => onNotice(`${row.name} restored as a draft.`, 'success'), fail);
+        })
       : item('Archive', Archive, () => setDialog('archive'), true),
   ];
   return (

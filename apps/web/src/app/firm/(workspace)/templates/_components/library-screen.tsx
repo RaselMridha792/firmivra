@@ -104,7 +104,10 @@ export function LibraryScreen({ slug }: { slug: string }) {
     page,
     pageSize: 10,
   };
-  const list = useApiQuery([...TEMPLATES_KEY, 'library', query], () => api.templates.list(query));
+  // While a search or filter loads, this library's rows stay, so a menu opened on one is not closed.
+  const list = useApiQuery([...TEMPLATES_KEY, 'library', query], () => api.templates.list(query), {
+    placeholderData: (before) => (before?.items.every((r) => r.kind === kind) ? before : undefined),
+  });
   const cats = useApiQuery([...TEMPLATES_KEY, 'categories', kind], () =>
     api.templates.categories({ kind }),
   );
