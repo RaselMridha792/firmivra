@@ -404,6 +404,7 @@ function ProfileStepForm({
   return (
     <WizardFrame
       step={1}
+      savedAt={plan?.updatedAt}
       {...(plan ? { planId: plan.id } : {})}
       saving={saving}
       dirty={dirty}

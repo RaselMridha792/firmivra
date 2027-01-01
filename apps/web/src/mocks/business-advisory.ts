@@ -1639,6 +1639,7 @@ export function createAdvisoryMock({
       deliveredAt: null,
       deliveredChannel: null,
       deliveredBy: null,
+      hasPages: false,
       planName: p.name,
       targetYear: p.targetYear,
       profile: copy(p.profile),
@@ -1792,6 +1793,7 @@ export function createAdvisoryMock({
       'INVALID_STATUS',
       "The plan is waiting for the client's approval in their portal. Modify Plan to change it first",
     );
+  const REVISE_FIRST = 'The client asked for changes; revise the plan first';
   /** The newest version the client was given, or null. */
   const lastDelivered = (p: PlanState) =>
     p.versions.filter((v) => v.deliveredAt !== null).at(-1)?.versionNo ?? null;
@@ -2339,6 +2341,7 @@ export function createAdvisoryMock({
         if (!canSend) throw forbidden();
         if (p.status === 'ARCHIVED') throw fail(409, 'PLAN_ARCHIVED', 'This plan is archived');
         if (p.status === 'AWAITING_CLIENT_APPROVAL') throw awaitingClient();
+        if (p.status === 'CHANGES_REQUESTED') throw fail(409, 'INVALID_STATUS', REVISE_FIRST);
         const v = req.version
           ? p.versions.find((x) => x.versionNo === req.version)
           : p.versions.at(-1);
@@ -2375,6 +2378,8 @@ export function createAdvisoryMock({
             code: 'INVALID_STATUS',
             message: "The plan is waiting for the client's approval in their portal",
           });
+        if (p.status === 'CHANGES_REQUESTED')
+          problems.push({ code: 'INVALID_STATUS', message: REVISE_FIRST });
         if (!v) problems.push({ code: 'PLAN_NOT_READY', message: 'Finalize the plan first' });
         const noLogin = NO_PORTAL_LOGIN.includes(c.client.name);
         return {
@@ -2483,7 +2488,9 @@ export function createAdvisoryMock({
                 }
               : null,
             website:
-              website && Object.values(website).some(Boolean)
+              website &&
+              website.included !== false &&
+              (website.brandIdentity || website.status || website.objectives || website.plannedWork)
                 ? {
                     brandIdentity: website.brandIdentity ?? null,
                     status: website.status ?? null,

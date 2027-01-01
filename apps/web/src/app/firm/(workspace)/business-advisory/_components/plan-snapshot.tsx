@@ -1,7 +1,9 @@
 'use client';
 
-import type { AdvisoryVersionDetail } from '@firmivra/types';
+import { type AdvisoryVersionDetail, planSections, planTypeLabel } from '@firmivra/types';
 import type { ReactNode } from 'react';
+import { REGISTRATION_STATUS } from './plan-registration';
+import { WEBSITE_STATUS } from './plan-website';
 import { AREA_LABEL, GOAL_STATUS, REC_STATUS, SOURCE, dayText, money } from './ba-shared';
 
 const WORKSTREAM_STATUS: Record<string, string> = {
@@ -56,8 +58,27 @@ export function PlanSnapshot({ version: v }: { version: AdvisoryVersionDetail })
   const p = v.profile;
   const a = v.assessment;
   const s = v.strategy;
+  const registration = p.registration;
+  const website = s.website;
+  const sections = planSections(v.planType, v.document).filter((x) => x.included && x.text);
   return (
     <div className="flex flex-col gap-3" data-testid="plan-snapshot-full">
+      <Part
+        title="Plan"
+        rows={[
+          ['Plan type', planTypeLabel(v.planType)],
+          ['What changed', v.revisionSummary],
+        ]}
+      >
+        {v.hasPages ? (
+          <p className="text-muted">
+            This version also has laid-out pages: see its PDF in Version History.
+          </p>
+        ) : null}
+      </Part>
+      {sections.length ? (
+        <Part title="Written Sections" rows={sections.map((x) => [x.title, x.text])} />
+      ) : null}
       <Part
         title="Business Profile"
         rows={[
@@ -96,6 +117,21 @@ export function PlanSnapshot({ version: v }: { version: AdvisoryVersionDetail })
           ['Notes', p.notes],
         ]}
       />
+      {registration ? (
+        <Part
+          title="Business Registration"
+          rows={[
+            ['Status', registration.status ? REGISTRATION_STATUS[registration.status] : ''],
+            ['State or place', registration.jurisdiction],
+            [
+              'Steps',
+              (registration.steps ?? [])
+                .map((x) => `${x.title} (${x.done ? 'done' : 'to do'})`)
+                .join('\n'),
+            ],
+          ]}
+        />
+      ) : null}
       <Part
         title="Financial & Business Assessment"
         rows={[
@@ -160,6 +196,19 @@ export function PlanSnapshot({ version: v }: { version: AdvisoryVersionDetail })
           <p className="text-muted">No goals.</p>
         )}
       </Part>
+      {website ? (
+        <Part
+          title="Website & Branding"
+          rows={[
+            ['In the client’s plan', website.included === false ? 'No, kept for staff' : 'Yes'],
+            ['Brand identity', website.brandIdentity],
+            ['Website status', website.status ? WEBSITE_STATUS[website.status] : ''],
+            ['Objectives', website.objectives],
+            ['Planned work', website.plannedWork],
+            ['Staff notes', website.staffNotes],
+          ]}
+        />
+      ) : null}
       <Part title="Recommendations">
         {v.recommendations.length ? (
           <ul className="flex flex-col gap-2" aria-label="Recommendations">

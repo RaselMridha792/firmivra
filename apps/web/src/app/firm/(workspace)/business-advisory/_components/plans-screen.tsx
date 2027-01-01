@@ -259,7 +259,7 @@ export function BusinessPlans() {
       );
     if ((p.status === 'DRAFT' || p.status === 'IN_REVIEW') && !approvalFirst)
       list.push(item('Finalize Plan', SealCheck, () => finalize(p)));
-    if (canSend && p.currentVersion > 0 && !awaiting)
+    if (canSend && p.currentVersion > 0 && !awaiting && !asked)
       list.push(item('Send to Client', PaperPlaneTilt, () => setDialog({ kind: 'send', plan: p })));
     if (p.status === 'FINALIZED' || p.status === 'SENT')
       list.push(

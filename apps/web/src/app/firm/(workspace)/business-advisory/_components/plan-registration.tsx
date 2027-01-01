@@ -14,6 +14,7 @@ export const REGISTRATION_STATUS: Record<Status, string> = {
   IN_PROGRESS: 'Registration in progress',
   NOT_REGISTERED: 'Not registered yet',
   NOT_APPLICABLE: 'Not needed',
+  NOT_SURE: 'Not sure yet',
 };
 
 export interface RegistrationForm {
@@ -26,11 +27,14 @@ export const registrationForm = (profile: AdvisoryPlanProfile | undefined): Regi
   jurisdiction: profile?.registration?.jurisdiction ?? '',
   steps: profile?.registration?.steps ?? [],
 });
+/** Something may be left to do, also when nobody is sure yet. */
+const hasSteps = (s: RegistrationForm['status']) =>
+  s === 'IN_PROGRESS' || s === 'NOT_REGISTERED' || s === 'NOT_SURE';
 export const registrationBody = (f: RegistrationForm) => ({
   status: f.status || null,
   jurisdiction: f.jurisdiction.trim() || null,
   // A registered business, or one that needs none, has nothing left to do.
-  steps: f.status === 'IN_PROGRESS' || f.status === 'NOT_REGISTERED' ? f.steps : [],
+  steps: hasSteps(f.status) ? f.steps : [],
 });
 
 export function RegistrationCard({
@@ -44,7 +48,7 @@ export function RegistrationCard({
   entityType: string;
 }) {
   const [step, setStep] = useState('');
-  const open = f.status === 'IN_PROGRESS' || f.status === 'NOT_REGISTERED';
+  const open = hasSteps(f.status);
   const add = () => {
     const title = step.trim();
     if (!title || f.steps.length >= 20) return;

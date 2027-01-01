@@ -233,7 +233,10 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
                   <SealCheck aria-hidden weight="fill" className="size-4 text-action" /> Review
                   &amp; Finalize
                 </Link>
-                {p.canSend && p.currentVersion > 0 ? (
+                {p.canSend &&
+                p.currentVersion > 0 &&
+                p.status !== 'AWAITING_CLIENT_APPROVAL' &&
+                p.status !== 'CHANGES_REQUESTED' ? (
                   <button type="button" className={outlined} onClick={() => setSending(p)}>
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-4 text-action" /> Send
                     to Client

@@ -1,8 +1,9 @@
 'use client';
 
 import type { AdvisoryPlanStrategy } from '@firmivra/types';
-import { Select, Textarea } from '@firmivra/ui';
+import { Checkbox, Select, Textarea } from '@firmivra/ui';
 import { Globe } from '@phosphor-icons/react';
+import Link from 'next/link';
 import { SectionHead, card } from './ba-shared';
 
 // Business Advisory Review 3 BP-06: the Website & Branding tab of Goals & Strategy (step 3).
@@ -20,26 +21,36 @@ export interface WebsiteForm {
   status: Status | '';
   objectives: string;
   plannedWork: string;
+  /** In the plan the client gets. */
+  included: boolean;
+  staffNotes: string;
 }
 export const websiteForm = (s: AdvisoryPlanStrategy): WebsiteForm => ({
   brandIdentity: s.website?.brandIdentity ?? '',
   status: s.website?.status ?? '',
   objectives: s.website?.objectives ?? '',
   plannedWork: s.website?.plannedWork ?? '',
+  included: s.website?.included ?? true,
+  staffNotes: s.website?.staffNotes ?? '',
 });
 export const websiteBody = (f: WebsiteForm) => ({
   brandIdentity: f.brandIdentity.trim() || null,
   status: f.status || null,
   objectives: f.objectives.trim() || null,
   plannedWork: f.plannedWork.trim() || null,
+  included: f.included,
+  staffNotes: f.staffNotes.trim() || null,
 });
 
 export function WebsiteTab({
   value: f,
   onChange,
+  stepHref,
 }: {
   value: WebsiteForm;
   onChange: (next: WebsiteForm) => void;
+  /** The plan's Action Plan step: its tasks, resources and documents. */
+  stepHref: string;
 }) {
   return (
     <section
@@ -51,8 +62,20 @@ export function WebsiteTab({
       <SectionHead
         icon={Globe}
         title="Website & Branding"
-        subtitle="Optional. What you write here is part of the plan the client reads."
+        subtitle="Optional. Choose whether it is part of the plan the client reads."
       />
+      <div className="mb-4">
+        <Checkbox
+          label="Include in the client's plan"
+          checked={f.included}
+          onChange={(e) => onChange({ ...f, included: e.target.checked })}
+        />
+        {f.included ? null : (
+          <p className="pl-8 text-sm text-muted">
+            Kept for your team: not in the portal, the PDF or what you send for approval.
+          </p>
+        )}
+      </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Textarea
           label="Brand identity"
@@ -91,6 +114,22 @@ export function WebsiteTab({
             onChange={(e) => onChange({ ...f, plannedWork: e.target.value })}
           />
         </div>
+        <div className="lg:col-span-2">
+          <Textarea
+            label="Staff notes (the client never sees these)"
+            rows={3}
+            maxLength={2000}
+            value={f.staffNotes}
+            onChange={(e) => onChange({ ...f, staffNotes: e.target.value })}
+          />
+        </div>
+        <p className="text-sm text-text lg:col-span-2">
+          Add action items, resources and documents for this work in{' '}
+          <Link href={stepHref} className="font-semibold text-link hover:underline">
+            Action Plan, step 4
+          </Link>
+          .
+        </p>
       </div>
     </section>
   );

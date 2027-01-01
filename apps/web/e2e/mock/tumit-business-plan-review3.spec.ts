@@ -89,6 +89,52 @@ test('BP-06: Website & Branding is a tab of Goals & Strategy, saved with it', as
   );
 });
 
+test('BP-02, BP-07, BP-13: words outlive a change of type, a step says when it was saved, and leaving asks', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${base}/plans/${PLAN}/edit`);
+  const type = page.getByLabel('Plan Type');
+  const saved = page.getByTestId('plan-saved-state');
+  await expect(saved).toContainText('Last saved', { timeout: 60_000 });
+  await type.selectOption({ label: 'Comprehensive' });
+  const words = page.getByTestId('plan-sections').getByLabel('Company & Ownership');
+  await words.fill('A two-owner LLC (fake).');
+  await expect(saved).toContainText('Not saved yet.');
+  await type.selectOption({ label: 'Regular' });
+  await expect(page.getByTestId('plan-sections')).toHaveCount(0);
+  const registration = page.getByTestId('step-registration');
+  await registration.getByLabel(/Registration status/).selectOption({ label: 'Not sure yet' });
+  await expect(registration.getByLabel('Add a registration step')).toBeVisible();
+  await page.getByRole('button', { name: 'Save as Draft' }).click();
+  await expect(saved).toHaveText(/^Last saved/);
+  await type.selectOption({ label: 'Comprehensive' });
+  await expect(words).toHaveValue('A two-owner LLC (fake).');
+
+  // A link of the side menu asks first; Stay keeps the edit.
+  await page.getByRole('link', { name: 'Leads', exact: true }).click();
+  const ask = page.getByRole('dialog', { name: 'Leave without saving?' });
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Stay on this page' }).click();
+  await expect(words).toHaveValue('A two-owner LLC (fake).');
+});
+
+test('BP-06: the website part can stay with staff, with their own notes', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${base}/plans/${PLAN}/edit/goals`);
+  await page.getByRole('tab', { name: 'Website & Branding' }).click({ timeout: 60_000 });
+  const tab = page.getByTestId('step-website');
+  const include = tab.getByRole('checkbox', { name: "Include in the client's plan" });
+  await expect(include).toBeChecked();
+  await include.uncheck();
+  await expect(tab).toContainText('Kept for your team');
+  await tab.getByLabel(/^Staff notes/).fill('Ask about the logo (fake).');
+  await page.getByRole('button', { name: 'Save as Draft' }).click();
+  await expect(page.getByTestId('plan-saved-state')).toHaveText(/^Last saved/);
+  await tab.getByRole('link', { name: 'Action Plan, step 4' }).click();
+  await expect(page).toHaveURL(/\/edit\/action-plan$/, { timeout: 60_000 });
+});
+
 test('BP-01, BP-10, BP-14: from the list, a revision is previewed, explained and sent', async ({
   page,
 }) => {

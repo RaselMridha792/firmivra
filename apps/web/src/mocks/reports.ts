@@ -442,13 +442,16 @@ function buildRows(empty: boolean) {
   // Business Advisory Review 3 BA-02: the firm's business plans, as the API's advisory source,
   // with the client approval apart from finalizing.
   for (let i = 0; i < 12; i += 1) {
-    const status = ['SENT', 'AWAITING_CLIENT_APPROVAL', 'DRAFT', 'IN_PROGRESS'][i % 4]!;
+    const status =
+      i === 9
+        ? 'CHANGES_REQUESTED'
+        : ['SENT', 'AWAITING_CLIENT_APPROVAL', 'DRAFT', 'IN_PROGRESS'][i % 4]!;
     const version = status === 'DRAFT' ? null : 1 + (i % 2);
     const approved = status === 'SENT' || status === 'IN_PROGRESS';
     rows.advisory!.push({
       client: NAMES[i % NAMES.length]!,
       plan: ['Growth Plan', 'Exit Plan', 'Cash Flow Plan'][i % 3]!,
-      planType: ['REGULAR', 'COMPREHENSIVE'][i % 2]!,
+      planType: ['Regular', 'Comprehensive'][i % 2]!,
       targetYear: new Date().getUTCFullYear(),
       status,
       version,
@@ -456,7 +459,9 @@ function buildRows(empty: boolean) {
         ? 'APPROVED'
         : status === 'AWAITING_CLIENT_APPROVAL'
           ? 'PENDING_APPROVAL'
-          : 'NOT_REQUESTED',
+          : status === 'CHANGES_REQUESTED'
+            ? status
+            : 'NOT_REQUESTED',
       approvedVersion: approved ? version : null,
       advisor: STAFF[i % STAFF.length]!,
       openGoals: 2 + (i % 4),
@@ -1080,11 +1085,17 @@ function sources(): Record<string, SourceDef> {
         fld('planType', 'Plan Type', 'TEXT'),
         fld('targetYear', 'Target Year', 'NUMBER', { aggregatable: false, groupable: true }),
         fld('status', 'Status', 'STATUS', {
-          options: opts('DRAFT', 'AWAITING_CLIENT_APPROVAL', 'SENT', 'IN_PROGRESS'),
+          options: opts(
+            'DRAFT',
+            'AWAITING_CLIENT_APPROVAL',
+            'CHANGES_REQUESTED',
+            'SENT',
+            'IN_PROGRESS',
+          ),
         }),
         fld('version', 'Current Version', 'NUMBER', { aggregatable: false }),
         fld('clientApproval', 'Client Approval', 'STATUS', {
-          options: opts('APPROVED', 'PENDING_APPROVAL', 'NOT_REQUESTED'),
+          options: opts('APPROVED', 'PENDING_APPROVAL', 'CHANGES_REQUESTED', 'NOT_REQUESTED'),
         }),
         fld('approvedVersion', 'Approved Version', 'NUMBER', { aggregatable: false }),
         fld('advisor', 'Advisor', 'TEXT'),

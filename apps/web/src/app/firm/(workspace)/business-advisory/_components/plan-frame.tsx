@@ -6,7 +6,10 @@ import { ArrowLeft, ArrowRight, FilePlus } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
+import { LeaveGuard } from '../../../../../components/leave-guard';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
+import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { ErrorLine } from './ba-dialogs';
 import { BASE, BA_KEY, errorText, outlined, primary } from './ba-shared';
 
@@ -30,6 +33,8 @@ export interface FrameProps {
   step: WizardStep;
   /** Missing while a new plan has not been saved. */
   planId?: string;
+  /** When the plan was last saved. */
+  savedAt?: string | undefined;
   saving: boolean;
   dirty: boolean;
   error?: string | undefined;
@@ -48,6 +53,7 @@ export interface FrameProps {
 export function WizardFrame({
   step,
   planId,
+  savedAt,
   saving,
   dirty,
   error,
@@ -61,6 +67,9 @@ export function WizardFrame({
 }: FrameProps) {
   const router = useRouter();
   const [leaving, setLeaving] = useState<string>();
+  // BP-13: every other way out (a link of the step, the side menu, closing the tab) asks too.
+  useUnsavedChanges(dirty);
+  const zone = useFirmZone();
   const go = (href: string) => (dirty ? setLeaving(href) : router.push(href));
   const next = STEPS[step];
   const back = step > 1 && planId ? stepHref(planId, step - 1) : `${BASE}/plans`;
@@ -114,6 +123,17 @@ export function WizardFrame({
           )}
         </div>
       </header>
+
+      <p className="-mt-3 text-sm text-muted" role="status" data-testid="plan-saved-state">
+        {saving
+          ? 'Saving…'
+          : dirty
+            ? `Not saved yet.${savedAt ? ` Last saved ${zonedWhen(savedAt, zone)}.` : ''}`
+            : savedAt
+              ? `Last saved ${zonedWhen(savedAt, zone)}.`
+              : null}
+      </p>
+      <LeaveGuard />
 
       <Stepper
         variant="wizard"

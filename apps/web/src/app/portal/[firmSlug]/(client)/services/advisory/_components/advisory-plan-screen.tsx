@@ -42,6 +42,9 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
   const [approving, setApproving] = useState(false);
   const [asking, setAsking] = useState(false);
   const [notice, setNotice] = useState('');
+  // BP-10: an earlier version they approved stays theirs while a revision is with them.
+  const earlier =
+    p.approvedVersion && p.approvedVersion.version !== p.version ? p.approvedVersion : null;
   return (
     <>
       <header className="flex flex-wrap items-start gap-3" data-testid="advisory-plan-header">
@@ -75,7 +78,7 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
           {notice}
         </p>
       ) : null}
-      {p.can.approve || p.approval || p.changeRequest ? (
+      {p.can.approve || p.approval || p.changeRequest || earlier ? (
         <Card title="Your approval">
           {p.changeRequest ? (
             <div className="text-sm text-text" data-testid="plan-change-request">
@@ -88,7 +91,24 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
               </p>
             </div>
           ) : null}
-          {p.approval ? (
+          {earlier ? (
+            <div
+              className="mb-3 flex flex-wrap items-center justify-between gap-3 text-sm text-text"
+              data-testid="plan-approved-earlier"
+            >
+              <p>
+                You approved version {earlier.version} on {dayText(earlier.approvedAt)}. It stays
+                your approved plan until you approve a new version.
+              </p>
+              <LinkDownload
+                label={`Download Version ${earlier.version} (PDF)`}
+                name={`${p.name}, version ${earlier.version}, which you approved, as a PDF`}
+                fileName={planPdfName(p.name, earlier.version)}
+                fetchLink={() => api.myAdvisory(slug).planPdf(p.id, { version: earlier.version })}
+              />
+            </div>
+          ) : null}
+          {p.approval && !earlier ? (
             <p className="text-sm text-text" data-testid="plan-approval">
               You approved version {p.approval.version} on {dayText(p.approval.approvedAt)}.
             </p>

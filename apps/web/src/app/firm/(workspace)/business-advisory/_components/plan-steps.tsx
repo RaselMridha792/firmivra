@@ -281,6 +281,7 @@ export function AssessmentStep({ plan }: { plan: Plan }) {
   return (
     <WizardFrame
       step={2}
+      savedAt={plan.updatedAt}
       planId={plan.id}
       saving={saving}
       dirty={JSON.stringify(form) !== initial || drafts.dirty}
@@ -612,6 +613,7 @@ export function StrategyStep({ plan }: { plan: Plan }) {
   return (
     <WizardFrame
       step={3}
+      savedAt={plan.updatedAt}
       planId={plan.id}
       saving={saving}
       dirty={JSON.stringify(form) !== initial || JSON.stringify(site) !== firstSite}
@@ -624,14 +626,22 @@ export function StrategyStep({ plan }: { plan: Plan }) {
         label="Goals and strategy"
         variant="underline"
         value={tab}
-        onChange={(id) => setTab(id as typeof tab)}
+        onChange={(id) => {
+          setTab(id as typeof tab);
+          // In the address too: a save opens the step anew, on the same tab.
+          window.history.replaceState(
+            null,
+            '',
+            id === 'website' ? '#website' : window.location.pathname,
+          );
+        }}
         items={[
           { id: 'strategy', label: 'Goals & Strategy' },
           { id: 'website', label: 'Website & Branding' },
         ]}
       />
       {tab === 'website' ? (
-        <WebsiteTab value={site} onChange={setSite} />
+        <WebsiteTab value={site} onChange={setSite} stepHref={stepHref(plan.id, 4)} />
       ) : (
         <>
           <section
@@ -837,7 +847,7 @@ export function StrategyStep({ plan }: { plan: Plan }) {
 
 export function ActionStep({ plan }: { plan: Plan }) {
   const drafts = usePlanSections(plan, plan.planType ?? '');
-  const { to, saving, error, reload } = useMove(plan, drafts.body);
+  const { save, to, saving, error, reload } = useMove(plan, drafts.body);
   const [dialog, setDialog] = useState<{ kind: 'task' } | { kind: 'goal'; goalId: string }>();
   type Task = Plan['actionItems'][number];
   const cols: Column<Task>[] = [
@@ -873,15 +883,13 @@ export function ActionStep({ plan }: { plan: Plan }) {
   return (
     <WizardFrame
       step={4}
+      savedAt={plan.updatedAt}
       planId={plan.id}
       saving={saving}
       dirty={drafts.dirty}
       error={error}
       onReload={reload}
-      onSaveDraft={async () => {
-        await to(4);
-        return true;
-      }}
+      onSaveDraft={() => save({ step: Math.max(plan.step, 4), ...drafts.body })}
       onNext={() => void to(5)}
     >
       <section className={card} aria-label="Milestones" data-testid="step-milestones">
@@ -1113,6 +1121,8 @@ export function ReviewStep({ plan }: { plan: Plan }) {
   const drafts = usePlanSections(plan, plan.planType ?? '');
   // B10: waiting for the client's approval in the portal: their Approve finalizes it.
   const awaiting = plan.status === 'AWAITING_CLIENT_APPROVAL';
+  // BA-13: while their request for changes is open, only the revision goes to them.
+  const withClient = awaiting || plan.status === 'CHANGES_REQUESTED';
   // B10 (the lead's decision B): with a portal login, the client's approval finalizes the plan.
   const approvalFirst = plan.clientApprovalRequired && !plan.clientApproval;
   // BP-09: the one next step; everything else here is secondary.
@@ -1154,6 +1164,7 @@ export function ReviewStep({ plan }: { plan: Plan }) {
   return (
     <WizardFrame
       step={5}
+      savedAt={plan.updatedAt}
       planId={plan.id}
       saving={saving}
       dirty={drafts.dirty}
@@ -1343,7 +1354,7 @@ export function ReviewStep({ plan }: { plan: Plan }) {
             <ClockCounterClockwise aria-hidden weight="bold" className="size-4 text-action" />{' '}
             Version History
           </button>
-          {plan.canSend && plan.currentVersion > 0 && !awaiting ? (
+          {plan.canSend && plan.currentVersion > 0 && !withClient ? (
             <button
               type="button"
               className={`${outlined} min-h-9 px-3`}

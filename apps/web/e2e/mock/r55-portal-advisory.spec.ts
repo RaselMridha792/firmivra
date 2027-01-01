@@ -83,6 +83,16 @@ test('BA-CP: a delivered plan opens read-only at the version delivered', async (
   await expect(page).toHaveURL(portal('/lvp/services/advisory'));
 });
 
+test('BP-10: an earlier version the client approved stays there to download', async ({ page }) => {
+  await page.goto(portal('/lvp/services/advisory/plans/0199d600-0000-7000-8000-000000000001'));
+  const earlier = page.getByTestId('plan-approved-earlier');
+  await expect(earlier).toContainText('You approved version 1 on', { timeout: 60_000 });
+  await expect(
+    earlier.getByRole('button', { name: /version 1, which you approved/ }),
+  ).toBeVisible();
+  await expect(page.getByTestId('read-only-note')).toContainText('version 2');
+});
+
 test("BA-CP: a plan that isn't the client's shows the not-found state", async ({ page }) => {
   await page.goto(portal('/lvp/services/advisory/plans/0199d600-0000-7000-8000-000000000003'));
   await expect(page.getByTestId('page-not-found')).toBeVisible({ timeout: 60_000 });

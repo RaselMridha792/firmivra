@@ -6,6 +6,7 @@ import {
   type MyAdvisory,
   type MyAdvisoryClient,
   type MyAdvisoryPlan,
+  MyAdvisoryPlanPdfQuery,
   RequestMyAdvisoryPlanChangesRequest,
   parseInput,
 } from '@firmivra/types';
@@ -42,6 +43,7 @@ const PLAIN = {
   website: null,
   sections: [],
   changeRequest: null,
+  approvedVersion: null,
 } satisfies Partial<MyAdvisoryPlan>;
 
 function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
@@ -120,6 +122,8 @@ function seed(): { view: MyAdvisory; plans: MyAdvisoryPlan[] } {
       ],
       disclaimer: ADVISORY_DISCLAIMER,
       ...PLAIN,
+      // BP-10: version 1 is the one they approved; version 2 was sent for them to read.
+      approvedVersion: { version: 1, approvedAt: ago(60) },
       can: { approve: false, requestChanges: false },
     },
     {
@@ -310,13 +314,17 @@ export function createMyAdvisoryMock(options: { enrolled?: boolean } = {}): MyAd
       return copy(p);
     },
     // BA-07, as the API: the plan version the client reads, as a PDF (another plan is 404).
-    planPdf: async (id) => {
+    // BP-10: or a version they approved earlier.
+    planPdf: async (id, query = {}) => {
       await mockDelay();
       const planId = parseInput(AdvisoryPlanId, id);
+      const { version } = parseInput(MyAdvisoryPlanPdfQuery, query);
       const p = options.enrolled === false ? undefined : all().plans.find((x) => x.id === planId);
       if (!p) throw notFound();
+      if (version && version !== p.version && version !== p.approvedVersion?.version)
+        throw notFound();
       return {
-        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock PDF: ${p.name}, version ${p.version}`)}`,
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock PDF: ${p.name}, version ${version ?? p.version}`)}`,
         expiresAt: new Date(Date.now() + 300_000).toISOString(),
       };
     },
@@ -375,6 +383,7 @@ export function createMyAdvisoryMock(options: { enrolled?: boolean } = {}): MyAd
         throw invalid(`Version ${version} is not the one awaiting your approval: reload the plan`);
       p.state = 'APPROVED';
       p.approval = { version, approvedAt: new Date().toISOString() };
+      p.approvedVersion = p.approval;
       p.can = { approve: false, requestChanges: false };
       const listed = state.view.plans.find((x) => x.id === planId);
       if (listed) Object.assign(listed, { state: p.state, approval: p.approval });

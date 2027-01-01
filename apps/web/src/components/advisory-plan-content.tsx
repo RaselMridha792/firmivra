@@ -20,6 +20,7 @@ const REGISTRATION: Record<string, string> = {
   IN_PROGRESS: 'Registration in progress',
   NOT_REGISTERED: 'Not registered yet',
   NOT_APPLICABLE: 'Registration not needed',
+  NOT_SURE: 'Registration to be confirmed',
 };
 
 /**
