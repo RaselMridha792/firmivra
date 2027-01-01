@@ -125,15 +125,25 @@ const NO_CLIENT_APPROVAL = {
 } as const;
 
 /** The plan's own content differs from what a version kept (what a person can edit in stages 1 to 3). */
-const changedSince = (p: PlanShape, c: Content) =>
+export const changedSince = (
+  p: Pick<
+    PlanShape,
+    'name' | 'targetYear' | 'profile' | 'assessment' | 'strategy' | 'document' | 'planType'
+  >,
+  c: Pick<
+    Content,
+    'planName' | 'targetYear' | 'profile' | 'assessment' | 'strategy' | 'document' | 'planType'
+  >,
+) =>
   canon({
     planName: p.name,
     targetYear: p.targetYear,
     profile: p.profile,
     assessment: p.assessment,
     strategy: p.strategy,
-    // A version kept before the sections has none: only compared when it has them.
-    ...(c.document ? { document: p.document, planType: p.planType } : {}),
+    // A version kept before the sections has neither: words written since then still count.
+    document: p.document ?? {},
+    ...(c.planType !== undefined ? { planType: p.planType } : {}),
   }) !==
   canon({
     planName: c.planName,
@@ -141,7 +151,8 @@ const changedSince = (p: PlanShape, c: Content) =>
     profile: c.profile,
     assessment: c.assessment,
     strategy: c.strategy,
-    ...(c.document ? { document: c.document, planType: c.planType ?? null } : {}),
+    document: c.document ?? {},
+    ...(c.planType !== undefined ? { planType: c.planType } : {}),
   });
 
 /**
