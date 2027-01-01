@@ -171,8 +171,14 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/reports/runs/:id/download`]: { params: { id: 'reportRun' } },
   [`POST ${BASE}/reports/schedules`]: {
     params: {},
-    bodyIds: { 'target.id': 'reportSaved', recipientUserIds: 'adminUser' },
+    bodyIds: {
+      'target.id': 'reportSaved',
+      recipientUserIds: 'adminUser',
+      // Templates M17: the template the email's own message came from.
+      deliveryTemplateId: 'tplActive',
+    },
     body: () => ({
+      deliveryMessage: 'Fake words for the team',
       target: { kind: 'SAVED', id: PLACEHOLDER },
       name: `Fake new schedule ${tag()}`,
       frequency: 'DAILY',
@@ -185,8 +191,12 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/reports/schedules/:id`]: { params: { id: 'reportSchedule' } },
   [`PATCH ${BASE}/reports/schedules/:id`]: {
     params: { id: 'reportSchedule' },
-    bodyIds: { recipientUserIds: 'adminUser' },
-    body: { name: 'Fake renamed schedule', recipientUserIds: [PLACEHOLDER] },
+    bodyIds: { recipientUserIds: 'adminUser', deliveryTemplateId: 'tplActive' },
+    body: {
+      name: 'Fake renamed schedule',
+      recipientUserIds: [PLACEHOLDER],
+      deliveryMessage: 'Fake words for the team',
+    },
   },
   [`DELETE ${BASE}/reports/schedules/:id`]: { params: { id: 'reportSchedule' } },
   [`POST ${BASE}/reports/schedules/:id/pause`]: { params: { id: 'reportSchedule' } },
