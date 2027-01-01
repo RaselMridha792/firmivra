@@ -19,12 +19,11 @@ const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string 
   INVOICE_PAYMENT: { slug: 'invoice-payment', noun: 'Invoice & Payment' },
 };
 
-/** What the picker gives back: the template's words, and any field it could not fill. */
+/** What the picker gives back: the template's words, with every field filled or taken out. */
 export interface PickedTemplate {
   templateId: string;
   name: string;
   text: string;
-  unresolved: string[];
 }
 
 interface TemplatePickerProps {
@@ -32,6 +31,11 @@ interface TemplatePickerProps {
   kind: MessageTemplateKind;
   /** The record and client its fields are filled from, when known. */
   context: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId'>;
+  /**
+   * Values the screen holds that are not saved yet (an appointment's new time), by field name.
+   * They win over the saved record's.
+   */
+  values?: Record<string, string>;
   onPick: (picked: PickedTemplate) => void;
   /** The text box it fills (data-target, for tests; the visible name stays "Use a Template"). */
   target: string;
@@ -51,6 +55,7 @@ interface TemplatePickerProps {
 export function TemplatePicker({
   kind,
   context,
+  values,
   onPick,
   target,
   channel,
@@ -71,6 +76,7 @@ export function TemplatePicker({
         <PickerDialog
           kind={kind}
           context={context}
+          values={values}
           channel={channel}
           maxLength={maxLength}
           onClose={() => setOpen(false)}
@@ -87,6 +93,7 @@ export function TemplatePicker({
 function PickerDialog({
   kind,
   context,
+  values,
   channel,
   maxLength,
   onClose,
@@ -94,6 +101,7 @@ function PickerDialog({
 }: {
   kind: MessageTemplateKind;
   context: TemplatePickerProps['context'];
+  values?: TemplatePickerProps['values'];
   channel: string;
   maxLength: number;
   onClose: () => void;
@@ -120,10 +128,20 @@ function PickerDialog({
   // Fills the template from this client and record; the template is only read.
   const fill = useApiMutation(
     ({ id }: { id: string; name: string }) =>
-      api.templates.preview(
-        id,
-        Object.fromEntries(Object.entries(context).filter(([, v]) => typeof v === 'string' && v)),
-      ),
+      api.templates.preview(id, {
+        ...Object.fromEntries(
+          Object.entries(context).filter(([, v]) => typeof v === 'string' && v),
+        ),
+        // These words reach a person: never made-up values, and the screen's own unsaved ones.
+        live: true,
+        ...(values && {
+          sample: Object.fromEntries(
+            Object.entries(values)
+              .filter(([, v]) => v)
+              .map(([k, v]) => [k, v.slice(0, 500)]),
+          ),
+        }),
+      }),
     {
       onSuccess: (rendered, { id, name }) => setReview({ id, name, rendered }),
     },
@@ -141,7 +159,6 @@ function PickerDialog({
             templateId: review.id,
             name: review.name,
             text,
-            unresolved: review.rendered.unresolved,
           })
         }
       />
@@ -244,6 +261,10 @@ function ReviewStep({
 }) {
   const [text, setText] = useState(() => toPlainText(rendered.body).slice(0, maxLength));
   const to = rendered.recipient;
+  // A field still in the words would reach the client as [Field]: they fill it or take it out.
+  const left = rendered.unresolved.filter((u) =>
+    text.toLowerCase().includes(`[${u.toLowerCase()}]`),
+  );
   return (
     <Modal
       open
@@ -255,7 +276,7 @@ function ReviewStep({
           <Button variant="secondary" onClick={onBack}>
             Back
           </Button>
-          <Button disabled={!text.trim()} onClick={() => onUse(text)}>
+          <Button disabled={!text.trim() || left.length > 0} onClick={() => onUse(text)}>
             Use these words
           </Button>
         </>
@@ -269,17 +290,17 @@ function ReviewStep({
           <dd className="text-heading" data-testid="review-recipient">
             {to
               ? `${to.name}${to.email ? ` · ${to.email}` : ''}`
-              : 'No client chosen yet: sample values are shown'}
+              : 'No client chosen yet: the client’s fields are not filled'}
           </dd>
           <dt className="text-muted">Sent as</dt>
           <dd className="text-heading" data-testid="review-channel">
             {channel}
           </dd>
         </dl>
-        {rendered.unresolved.length > 0 && (
+        {left.length > 0 && (
           <p role="alert" className="rounded-lg bg-warning-soft p-3 text-sm text-warning">
-            Not filled: {rendered.unresolved.map((u) => `[${u}]`).join(', ')}. Replace these before
-            it goes out.
+            Not filled: {left.map((u) => `[${u}]`).join(', ')}. Replace or remove these to use the
+            words.
           </p>
         )}
         <Textarea

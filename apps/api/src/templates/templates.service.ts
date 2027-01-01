@@ -713,7 +713,8 @@ export class TemplatesService {
     id: string,
     body: Preview,
   ): Promise<RenderedTemplate> {
-    const live = Boolean(body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId);
+    const named = Boolean(body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId);
+    const live = named || body.live === true;
     const rendered = await this.inFirm(businessId, async (tx) => {
       const t = await this.find(tx, businessId, actor, id);
       const base = live
@@ -731,12 +732,10 @@ export class TemplatesService {
       return {
         ...this.renderer.render(shown, values, !live),
         branding: await this.renderer.branding(tx, businessId, t.kind),
-        recipient: body.clientId
-          ? await this.renderer.recipient(tx, businessId, actor, body.clientId)
-          : null,
+        recipient: await this.renderer.recipient(tx, businessId, actor, body),
       };
     });
-    if (live) {
+    if (named) {
       await this.audit.log(
         'message_template.previewed',
         { type: ENTITY, id },
