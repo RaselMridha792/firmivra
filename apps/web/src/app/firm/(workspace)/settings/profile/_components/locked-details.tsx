@@ -17,6 +17,7 @@ import { type ReactNode, createElement, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 
 /** The firm's change requests; both cards read the one list. */
 export const PROFILE_CHANGES = ['settings', 'profile-changes'] as const;
@@ -208,6 +209,8 @@ function RequestChangeModal({
   const [requestId] = useState(() => crypto.randomUUID());
   const [values, setValues] = useState<Partial<Record<ProfileChangeField, string>>>({});
   const [reason, setReason] = useState('');
+  // CC-8: closing or reloading the tab with a request typed asks first.
+  useUnsavedChanges(!!reason.trim() || Object.values(values).some((v) => !!v?.trim()));
   const [errors, setErrors] = useState<Errors>({});
   const send = useApiMutation(
     (body: CreateProfileChangeRequest) => api.profileChanges.create(body),

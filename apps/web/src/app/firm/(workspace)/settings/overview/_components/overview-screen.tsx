@@ -11,6 +11,7 @@ import {
   Database,
   FileText,
   GearSix,
+  PlugsConnected,
   type Icon,
   Info,
   PaintBrush,
@@ -26,7 +27,8 @@ import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import {
   BandCard,
-  NOT_LOADED,
+  Loaded,
+  NotLoaded,
   Quiet,
   SettingsHeader,
   SettingsKpi,
@@ -36,6 +38,7 @@ import {
   type LocationOpen,
   LocationRowMenu,
 } from '../../locations/_components/location-actions';
+import { activityHref } from '../../_components/activity-href';
 import { LOCATIONS, StatusBadge, streetText } from '../../locations/_components/location-parts';
 
 const QUICK: {
@@ -154,6 +157,7 @@ export function OverviewScreen() {
   const qc = useQueryClient();
   const overview = useApiQuery([...OVERVIEW], () => api.settingsOverview.get());
   const options = useApiQuery([...LOCATIONS, 'options'], () => api.locations.options());
+  const apps = useApiQuery([...OVERVIEW, 'apps'], () => api.integrations.overview());
   const superAdmin = options.data?.canManageSchedules ?? false;
   const [open, setOpen] = useState<LocationOpen>(null);
   const [notice, setNotice] = useState('');
@@ -177,6 +181,16 @@ export function OverviewScreen() {
         subtitle="Manage your company, locations, users, security, billing, branding, and system preferences."
       />
       {notice ? <Toast tone="success" message={notice} onDismiss={() => setNotice('')} /> : null}
+      {/* CC-1: the figures below are not zero, they did not load. */}
+      {!loading && !o ? (
+        <div
+          role="alert"
+          data-testid="overview-failed"
+          className="rounded-xl border border-divider bg-surface p-4 shadow-sm"
+        >
+          <NotLoaded retry={() => overview.refetch()} />
+        </div>
+      ) : null}
 
       <div
         className="grid grid-cols-1 gap-4 sm:grid-cols-2 min-[1440px]:grid-cols-4"
@@ -272,7 +286,7 @@ export function OverviewScreen() {
             {loading ? (
               <Skeleton className="my-2 h-32" />
             ) : !o?.locations ? (
-              <Quiet>{NOT_LOADED}</Quiet>
+              <NotLoaded retry={() => overview.refetch()} />
             ) : !o.locations.length ? (
               <Quiet>No locations yet. Add your first office.</Quiet>
             ) : (
@@ -388,6 +402,39 @@ export function OverviewScreen() {
         </section>
 
         <BandCard
+          title="Connected Apps"
+          testId="connected-apps"
+          action={
+            <Link
+              href="/integrations"
+              className="inline-flex items-center gap-1 text-sm font-semibold text-link hover:underline"
+            >
+              Manage Integrations
+              <ArrowRight aria-hidden weight="bold" className="size-4" />
+            </Link>
+          }
+        >
+          <div className="px-4 py-3 text-sm">
+            <Loaded query={apps} lines="h-10">
+              {({ summary }) => (
+                <p className="flex flex-wrap items-center gap-2 text-heading">
+                  <PlugsConnected aria-hidden weight="fill" className="size-6 text-action" />
+                  {summary.connected
+                    ? `${summary.connected} ${summary.connected === 1 ? 'app is' : 'apps are'} connected.`
+                    : 'No apps are connected yet.'}
+                  {summary.needsAttention ? (
+                    <span className="font-semibold text-danger">
+                      {summary.needsAttention} {summary.needsAttention === 1 ? 'needs' : 'need'}{' '}
+                      attention.
+                    </span>
+                  ) : null}
+                </p>
+              )}
+            </Loaded>
+          </div>
+        </BandCard>
+
+        <BandCard
           title="Recent Administrative Activity"
           testId="recent-admin-activity"
           action={
@@ -404,7 +451,9 @@ export function OverviewScreen() {
             {loading ? (
               <Skeleton className="my-3 h-40" />
             ) : !o ? (
-              <p className="my-3 rounded-lg bg-subtle p-4 text-sm text-muted">{NOT_LOADED}</p>
+              <div className="my-3">
+                <NotLoaded retry={() => overview.refetch()} />
+              </div>
             ) : o.recentActivity.length ? (
               <ul className="flex flex-col divide-y divide-divider">
                 {o.recentActivity.slice(0, 5).map((a) => {
@@ -416,7 +465,13 @@ export function OverviewScreen() {
                         weight: 'fill',
                         className: `size-7 shrink-0 ${color}`,
                       })}
-                      <span className="min-w-0 flex-1 text-sm text-link">{a.label}</span>
+                      <span className="flex min-w-0 flex-1 flex-col text-sm">
+                        {/* CC-1: to the page the change was made on. OV-17: who made it. */}
+                        <Link href={activityHref(a.action)} className="text-link hover:underline">
+                          {a.label}
+                        </Link>
+                        <span className="text-muted">by {a.actor ?? 'Firmivra (automatic)'}</span>
+                      </span>
                       <time dateTime={a.at} className="shrink-0 text-sm text-muted">
                         {when(a.at)}
                       </time>

@@ -5,10 +5,12 @@ import { ActionMenu } from '@firmivra/ui';
 import {
   CalendarCheck,
   CheckCircle,
+  ClockCounterClockwise,
   DotsThree,
   Eye,
   PencilSimple,
   Star,
+  UserSwitch,
   UsersThree,
   WarningCircle,
 } from '@phosphor-icons/react';
@@ -20,18 +22,28 @@ import {
   ActivateLocationDialog,
   DeactivateLocationDialog,
   ManageStaffDialog,
+  ReassignManagerDialog,
   ScheduleDialog,
   SetPrimaryDialog,
 } from './location-dialogs';
+import { LocationHistoryDialog } from './location-history';
 import { LOCATIONS } from './location-parts';
 import { LocationProfileDialog, useLocation } from './location-profile';
 
 // A location's actions, the same on Settings > Locations and the Overview's Location Management
-// (Overview guide 24: View Profile, Edit Location, Manage Staff, Set as Primary,
-// Activate/Deactivate; no Delete). Deactivating and schedules are the Super Administrator's.
+// (Overview guide 24: View Profile, Edit Location, Manage Staff, Change Manager, View History, Set
+// as Primary, Activate/Deactivate; no Delete). Deactivating and schedules are the Super Administrator's.
 
 export type LocationOpen = {
-  kind: 'profile' | 'staff' | 'deactivate' | 'activate' | 'primary' | 'schedule';
+  kind:
+    | 'profile'
+    | 'staff'
+    | 'manager'
+    | 'history'
+    | 'deactivate'
+    | 'activate'
+    | 'primary'
+    | 'schedule';
   id: string;
 } | null;
 
@@ -61,6 +73,9 @@ export function LocationRowMenu({
               onSelect: () => router.push(`/settings/locations/${row.id}/edit`),
             },
             { label: 'Manage Staff', icon: UsersThree, onSelect: open('staff') },
+            // OV-12.
+            { label: 'Change Manager', icon: UserSwitch, onSelect: open('manager') },
+            { label: 'View History', icon: ClockCounterClockwise, onSelect: open('history') },
             ...(!row.isMain && row.status === 'ACTIVE'
               ? [{ label: 'Set as Primary', icon: Star, onSelect: open('primary') }]
               : []),
@@ -112,8 +127,13 @@ export function LocationOpened({
       />
     );
   }
+  if (kind === 'history') return <LocationHistoryDialog locationId={open.id} onClose={onClose} />;
   const l = q.data;
   if (!l) return null;
+  if (kind === 'manager')
+    return (
+      <ReassignManagerDialog location={l} members={members} onClose={onClose} onDone={onDone} />
+    );
   if (kind === 'staff')
     return <ManageStaffDialog location={l} members={members} onClose={onClose} onDone={onDone} />;
   if (kind === 'primary')

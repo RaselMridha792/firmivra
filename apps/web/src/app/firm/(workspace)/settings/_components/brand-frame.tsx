@@ -85,17 +85,21 @@ export function BrandCard({
   title,
   subtitle,
   testId,
+  id,
   className = '',
   children,
 }: {
   title: string;
   subtitle?: string;
   testId?: string;
+  /** What a link to this card names (`#theme`). */
+  id?: string;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <section
+      id={id}
       aria-label={title}
       data-testid={testId}
       className={`flex min-w-0 flex-col gap-3 rounded-xl border border-divider bg-surface p-4 shadow-sm ${className}`}

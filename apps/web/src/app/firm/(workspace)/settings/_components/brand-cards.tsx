@@ -47,7 +47,6 @@ import { useApiMutation } from '../../../../../lib/query';
 import { firmThemeVars } from '../../../../../lib/theme';
 import { uploadLogo } from '../../../../../lib/upload';
 import { BrandPreview } from '../../../setup/_components/brand-preview';
-import { LogoReuploadNote } from '../../../setup/_components/logo-field';
 import { FIRM_SETTINGS } from '../../../setup/_components/shared';
 import { BrandCard } from './brand-frame';
 import type { BrandDraft, BrandDraftState } from './brand-draft';
@@ -77,35 +76,20 @@ function useTokenColour(token: string) {
   );
 }
 
-/**
- * Upload or remove one brand image: the company logo (`api.settings`, light backgrounds) or a
- * branding asset (`api.branding`). Saves at once, as the contract's confirm step does.
- */
-function useBrandImage(firm: FirmSettings, kind: 'LOGO' | BrandAssetKind, onDone: () => void) {
+/** Upload or remove one branding asset (`api.branding`). Saves at once, as its confirm step does. */
+function useBrandImage(firm: FirmSettings, kind: BrandAssetKind, onDone: () => void) {
   const client = useQueryClient();
   const upload = useApiMutation(
-    async (file: File) => {
-      if (kind === 'LOGO') {
-        await uploadLogo(file, {
-          start: (body) => api.settings.createLogoUpload({ ...body, variant: 'light' }),
-          finish: (uploadToken) => api.settings.confirmLogoUpload({ uploadToken }),
-        });
-      } else {
-        await uploadLogo(file, {
-          start: (body) => api.branding.createAssetUpload({ ...body, kind }),
-          finish: (uploadToken) => api.branding.confirmAssetUpload({ uploadToken }),
-        });
-      }
-    },
-    { invalidate: kind === 'LOGO' ? FIRM_SETTINGS : BRANDING },
+    (file: File) =>
+      uploadLogo(file, {
+        start: (body) => api.branding.createAssetUpload({ ...body, kind }),
+        finish: (uploadToken) => api.branding.confirmAssetUpload({ uploadToken }),
+      }),
+    { invalidate: BRANDING },
   );
-  const remove = useApiMutation(
-    async (_: void) => {
-      if (kind === 'LOGO') await api.settings.removeLogo('light');
-      else await api.branding.removeAsset(kind);
-    },
-    { invalidate: kind === 'LOGO' ? FIRM_SETTINGS : BRANDING },
-  );
+  const remove = useApiMutation((_: void) => api.branding.removeAsset(kind), {
+    invalidate: BRANDING,
+  });
   const after = () => {
     onDone();
     // The firm sidebar reads the logo from the portal info, under its own key.
@@ -125,7 +109,7 @@ function useBrandImage(firm: FirmSettings, kind: 'LOGO' | BrandAssetKind, onDone
   };
 }
 
-/** One image of Logo & Brand Assets: the preview box, Change and the bin, and the guidance. */
+/** One branding image: the preview box, Change and the bin, and the guidance. */
 function BrandImage({
   firm,
   kind,
@@ -136,7 +120,7 @@ function BrandImage({
   testId,
 }: {
   firm: FirmSettings;
-  kind: 'LOGO' | BrandAssetKind;
+  kind: BrandAssetKind;
   label: string;
   url: string | null;
   recommended: string;
@@ -147,7 +131,7 @@ function BrandImage({
   const inputRef = useRef<HTMLInputElement>(null);
   const [done, setDone] = useState('');
   const image = useBrandImage(firm, kind, () => setDone(`${label} saved.`));
-  const short = kind === 'LOGO' ? 'Logo' : 'Favicon';
+  const short = label;
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid={testId}>
       <p className="text-sm font-semibold text-heading">{label}</p>
@@ -218,8 +202,8 @@ function BrandImage({
   );
 }
 
-/** Logo & Brand Assets: the company logo and the favicon. */
-export function LogoAssetsCard({
+/** Favicon: the browser tab's icon (the logos are with the portal name, above). */
+export function FaviconCard({
   firm,
   branding,
 }: {
@@ -228,29 +212,18 @@ export function LogoAssetsCard({
 }) {
   return (
     <BrandCard
-      title="Logo & Brand Assets"
-      subtitle="Upload your logo, favicon, and brand images. Recommended formats: PNG or JPG."
+      title="Favicon"
+      subtitle="The small icon in the browser tab of your client portal."
       testId="brand-assets"
     >
-      <LogoReuploadNote firm={firm} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <BrandImage
-          firm={firm}
-          kind="LOGO"
-          label="Company Logo *"
-          url={firm.logoLightUrl}
-          recommended={`400 x 200 px (${LOGO_LIMITS.typeNames})`}
-          testId="brand-logo"
-        />
-        <BrandImage
-          firm={firm}
-          kind="FAVICON"
-          label="Favicon"
-          url={branding.faviconUrl}
-          recommended="64 x 64 px (PNG)"
-          testId="brand-favicon"
-        />
-      </div>
+      <BrandImage
+        firm={firm}
+        kind="FAVICON"
+        label="Favicon"
+        url={branding.faviconUrl}
+        recommended="64 x 64 px (PNG)"
+        testId="brand-favicon"
+      />
     </BrandCard>
   );
 }
@@ -274,6 +247,7 @@ export function BrandColorsCard({ state }: { state: BrandDraftState }) {
       title="Brand Colors"
       subtitle="Customize the platform colors to match your brand."
       testId="brand-colors"
+      id="theme"
     >
       <div className="grid grid-cols-2 gap-3 min-[1700px]:grid-cols-4">
         {fields.map(([key, label, fallback]) => (
@@ -430,6 +404,7 @@ export function LoginPageCard({
       title="Login Page Customization (Optional)"
       subtitle="Add a custom image or message to your login page."
       testId="login-page"
+      id="login"
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-2">
@@ -617,7 +592,8 @@ function DashboardPreview({ d, firm }: { d: BrandDraft; firm: FirmSettings }) {
   );
 }
 
-function LoginPreview({
+/** The portal's sign-in page in the draft's values. */
+export function LoginPreview({
   d,
   firm,
   branding,
@@ -796,7 +772,7 @@ export function LivePreviewCard({
   );
 }
 
-/** Actions: Save Changes, Preview Full Platform, and Reset to Default Brand Settings (asks first). */
+/** Actions: Save Colors & Login Page (the form above has its own Save changes), Preview Full Platform, and Reset to Default Brand Settings (asks first). */
 export function BrandActionsCard({
   state,
   firm,
@@ -835,7 +811,7 @@ export function BrandActionsCard({
         onClick={state.submit}
       >
         <FloppyDisk aria-hidden weight="fill" className="size-5" />
-        {state.save.isPending ? 'Saving…' : 'Save Changes'}
+        {state.save.isPending ? 'Saving…' : 'Save Colors & Login Page'}
       </Button>
       <Button
         type="button"

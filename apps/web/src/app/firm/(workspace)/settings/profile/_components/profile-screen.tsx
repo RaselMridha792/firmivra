@@ -8,22 +8,20 @@ import {
 } from '@firmivra/types';
 import { Input, Select, Textarea } from '@firmivra/ui';
 import { Buildings, ShieldCheck } from '@phosphor-icons/react';
-import {
-  BrandActionsCard,
-  BrandCardFrame,
-  BrandColorsCard,
-  LivePreviewCard,
-  LoginPageCard,
-  LogoAssetsCard,
-  ThemeColorsCard,
-  ThemeOptionsCard,
-} from '../../_components/brand-cards';
+import { BrandCardFrame } from '../../_components/brand-cards';
 import { type BrandDraftState, useBrandDraft } from '../../_components/brand-draft';
 import { BrandCard, BrandFrame } from '../../_components/brand-frame';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import { NOT_LOADED, Quiet } from '../../_components/settings-parts';
 import { LockedDetailsCard } from './locked-details';
+import {
+  BrandColorStatusCard,
+  CompanyLinksCard,
+  LoginStatusCard,
+  LogoStatusCard,
+  QuickActionsCard,
+} from './profile-cards';
 
 /**
  * Business Type choices: a short list of the firm categories the design and guide name; the
@@ -42,8 +40,7 @@ const einShown = (last4: string | null) => (last4 ? `••-•••${last4}` :
 
 /**
  * Company Information (her guide B2): the legal name and the EIN are locked; Request Change asks
- * Firmivra. The company's display details below stay editable here (Rasel, Oct 24: the editors
- * stay on Company Profile for now).
+ * Firmivra. The company's display details below stay editable here.
  */
 function CompanyInformationCard({ state, firm }: { state: BrandDraftState; firm: FirmSettings }) {
   const d = state.draft;
@@ -206,6 +203,7 @@ function ContactInformationCard({ state }: { state: BrandDraftState }) {
       title="Contact Information"
       subtitle="This information is used for system notifications and client communications."
       testId="contact-information"
+      id="contact-information"
     >
       <Input
         label="Address"
@@ -270,14 +268,12 @@ function ContactInformationCard({ state }: { state: BrandDraftState }) {
 }
 
 /**
- * Settings > Company Profile & Branding, the Company Profile tab
- * (company-profile-branding-and-white-label.jpg, guide §4, §17): Company and Contact
- * Information, Logo & Brand Assets, Brand Colors, Theme Options, Login Page Customization, the
- * Live Preview of the unsaved values, and Save Changes, Preview Full Platform and Reset to Default
- * Brand Settings. One Save sends what changed to `api.settings` and `api.branding`. Every card
- * keeps its frame while loading or when its call fails.
+ * Settings > Company Profile & Branding, the Company Profile tab (guide §4, §17; Review One PRF-B5 to
+ * B9): Company, Licensing and Contact Information are edited here, with Company Links to copy. The
+ * logo, colours and sign-in page show as they are and are changed on Branding. Every card keeps its
+ * frame while loading or when its call fails.
  */
-export function ProfileScreen() {
+export function ProfileScreen({ portalBase }: { portalBase: string }) {
   const state = useBrandDraft();
   const firm = state.settings.data;
   const branding = state.branding.data;
@@ -286,7 +282,7 @@ export function ProfileScreen() {
   const frame = (title: string) => <BrandCardFrame key={title} title={title} loading={loading} />;
   return (
     <BrandFrame tab="profile">
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 min-[1700px]:grid-cols-[1fr_1.25fr_1fr]">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 min-[1700px]:grid-cols-3">
         <div className="flex min-w-0 flex-col gap-4">
           {ready ? (
             <CompanyInformationCard state={state} firm={firm} />
@@ -294,33 +290,27 @@ export function ProfileScreen() {
             frame('Company Information')
           )}
           {ready ? <LicensingCard firm={firm} /> : frame('Professional Licensing Information')}
-          {ready ? <ContactInformationCard state={state} /> : frame('Contact Information')}
         </div>
         <div className="flex min-w-0 flex-col gap-4">
+          {ready ? <ContactInformationCard state={state} /> : frame('Contact Information')}
           {ready ? (
-            <LogoAssetsCard firm={firm} branding={branding} />
+            <CompanyLinksCard firm={firm} portalBase={portalBase} />
           ) : (
-            frame('Logo & Brand Assets')
-          )}
-          {ready ? <BrandColorsCard state={state} /> : frame('Brand Colors')}
-          {ready ? <ThemeColorsCard state={state} /> : frame('Theme Colors')}
-          {ready ? <ThemeOptionsCard state={state} /> : frame('Theme Options')}
-          {ready ? (
-            <LoginPageCard state={state} firm={firm} branding={branding} />
-          ) : (
-            frame('Login Page Customization (Optional)')
+            frame('Company Links')
           )}
         </div>
-        <div className="flex min-w-0 flex-col gap-4 lg:col-span-2 lg:grid lg:grid-cols-[2fr_1fr] min-[1700px]:col-span-1 min-[1700px]:flex">
+        <div className="flex min-w-0 flex-col gap-4 lg:col-span-2 lg:grid lg:grid-cols-2 lg:items-start min-[1700px]:col-span-1 min-[1700px]:flex">
           {ready ? (
-            <LivePreviewCard state={state} firm={firm} branding={branding} />
+            <QuickActionsCard state={state} firm={firm} branding={branding} />
           ) : (
-            frame('Live Preview')
+            frame('Quick Actions')
           )}
+          {ready ? <LogoStatusCard firm={firm} branding={branding} /> : frame('Logo')}
+          {ready ? <BrandColorStatusCard state={state} /> : frame('Brand Color')}
           {ready ? (
-            <BrandActionsCard state={state} firm={firm} branding={branding} />
+            <LoginStatusCard state={state} firm={firm} branding={branding} />
           ) : (
-            frame('Actions')
+            frame('Login Page')
           )}
         </div>
       </div>

@@ -7,6 +7,7 @@ import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { keepManagerReturn } from '../../../../../../lib/manager-return';
 import { LOCATION_ERRORS, LOCATIONS } from './location-parts';
 
 // The Locations dialogs (guide: actions menu 03, Edit Location 04 to 06, final decisions 1, 2 and
@@ -166,7 +167,16 @@ export function ManageStaffDialog({
       onClose={onClose}
       testId="manage-staff-dialog"
     >
-      <p>Choose who works here. Staff Management keeps their details.</p>
+      <p>
+        Choose who works here. Staff Management keeps their details:{' '}
+        <Link
+          href={`/team?location=${location.id}`}
+          className="font-semibold text-link hover:underline"
+        >
+          open this location&apos;s staff there
+        </Link>
+        .
+      </p>
       <ul className="flex max-h-64 flex-col gap-2 overflow-y-auto">
         {members.map((m) => (
           <li key={m.userId}>
@@ -322,15 +332,19 @@ export function ActivateLocationDialog({
 export function ReassignManagerDialog({
   location,
   members,
+  preselect,
   onClose,
   onDone,
 }: {
   location: LocationProfile;
   members: Members;
+  /** LOC-Edit-06: the person just created for this location (their user id). */
+  preselect?: string | undefined;
   onClose: () => void;
   onDone: (text: string) => void;
 }) {
-  const [userId, setUserId] = useState('');
+  const known = members.some((m) => m.userId === preselect);
+  const [userId, setUserId] = useState(known && preselect ? preselect : '');
   const [later, setLater] = useState(false);
   const [at, setAt] = useState('');
   const zone = location.effectiveTimeZone;
@@ -374,7 +388,17 @@ export function ReassignManagerDialog({
             .map((m) => ({ value: m.userId, label: m.name })),
         ]}
       />
-      <Link href="/team/new" className="w-fit font-semibold text-link hover:underline">
+      {preselect && !known ? (
+        <p className="rounded-lg bg-warning-soft p-3 text-heading" data-testid="manager-not-joined">
+          The person you just added can manage a location once they accept their invitation. Come
+          back and choose them then, or choose someone else now.
+        </p>
+      ) : null}
+      <Link
+        href="/team/new"
+        onClick={() => keepManagerReturn(location)}
+        className="w-fit font-semibold text-link hover:underline"
+      >
         Create New Manager in Staff Management
       </Link>
       <When zone={zone} later={later} onLater={setLater} at={at} onAt={setAt} />

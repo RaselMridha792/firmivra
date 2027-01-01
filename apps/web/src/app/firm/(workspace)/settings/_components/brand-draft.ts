@@ -12,6 +12,7 @@ import {
 import { use, useState } from 'react';
 import { FirmContext } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
+import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { FIRM_SETTINGS } from '../../../setup/_components/shared';
 
@@ -179,6 +180,8 @@ export function useBrandDraft() {
   const [saved, setSaved] = useState('');
   const initial = settings.data && branding.data ? fromData(settings.data, branding.data) : null;
   const draft = initial ? { ...initial, ...changes } : null;
+  // CC-8: leaving with unsaved changes asks first; a failed save keeps what was typed.
+  useUnsavedChanges(Object.keys(changes).length > 0);
   const set = <K extends keyof BrandDraft>(key: K, value: BrandDraft[K]) => {
     setChanges((c) => ({ ...c, [key]: value }));
     setSaved('');

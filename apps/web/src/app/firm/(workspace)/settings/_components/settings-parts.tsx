@@ -1,4 +1,4 @@
-import { Skeleton, type TileTone, tileTones } from '@firmivra/ui';
+import { Button, Skeleton, type TileTone, tileTones } from '@firmivra/ui';
 import type { Icon } from '@phosphor-icons/react';
 import { ArrowUp, CaretRight } from '@phosphor-icons/react/ssr';
 import Link from 'next/link';
@@ -225,18 +225,32 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
+/** A part that did not load, with Retry (CC-1). */
+export function NotLoaded({ retry }: { retry?: (() => unknown) | undefined }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3" data-testid="not-loaded">
+      <Quiet>Could not load this right now.</Quiet>
+      {retry ? (
+        <Button variant="secondary" onClick={() => void retry()}>
+          Retry
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** A card's body: a skeleton while loading, the quiet line when the call failed, else its data. */
 export function Loaded<T>({
   query,
   lines = 'h-24',
   children,
 }: {
-  query: { isPending: boolean; data: T | undefined };
+  query: { isPending: boolean; data: T | undefined; refetch?: () => unknown };
   lines?: string;
   children: (data: T) => ReactNode;
 }) {
   if (query.isPending) return <Skeleton className={lines} />;
-  if (query.data === undefined) return <Quiet>{NOT_LOADED}</Quiet>;
+  if (query.data === undefined) return <NotLoaded retry={query.refetch} />;
   return <>{children(query.data)}</>;
 }
 
