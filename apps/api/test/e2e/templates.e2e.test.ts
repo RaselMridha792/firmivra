@@ -3130,12 +3130,14 @@ describe('R3-M08, M13, M16: the template behind a message, a checklist or a docu
   /** What the firm holds of each record these places make. */
   const made = () =>
     inFirm('a', async (tx) => ({
-      threads: await tx.messageThread.count(),
-      messages: await tx.message.count(),
-      tasks: await tx.task.count(),
-      packets: await tx.documentRequestPacket.count(),
-      planRequests: await tx.taxPlanRequest.count(),
-      uses: await tx.auditLog.count({ where: { action: 'message_template.used' } }),
+      threads: await tx.messageThread.count({ where: { businessId: firms.a } }),
+      messages: await tx.message.count({ where: { businessId: firms.a } }),
+      tasks: await tx.task.count({ where: { businessId: firms.a } }),
+      packets: await tx.documentRequestPacket.count({ where: { businessId: firms.a } }),
+      planRequests: await tx.taxPlanRequest.count({ where: { businessId: firms.a } }),
+      uses: await tx.auditLog.count({
+        where: { businessId: firms.a, action: 'message_template.used' },
+      }),
     }));
 
   it.each(places)('$what records its template once, on its own record', async (place) => {
