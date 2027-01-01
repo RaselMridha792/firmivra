@@ -1,3 +1,5 @@
+import { bulletMark } from './docx-marks.js';
+
 // Firm Sign Word files (FS-C04): the number Word shows before each list paragraph ("1.", "(a)",
 // "2.1"). Clauses refer to those numbers, so they are worked out as Word does, from
 // word/numbering.xml, and written into the paragraph for the Word reader to pass on: the reader
@@ -13,6 +15,8 @@ interface Level {
   start: number;
   format: string;
   text: string;
+  /** A bullet that is a check box or mark, which is drawn as one. */
+  mark: string | null;
   /** Every number in the label is a plain one, also of the levels above. */
   legal: boolean;
   /** Starts again after a higher level (Word's default). */
@@ -68,6 +72,7 @@ function levelsIn(xml: string): Levels {
           start: whole(val(l, 'start'), 1),
           format: val(l, 'numFmt') ?? 'decimal',
           text: unescaped(val(l, 'lvlText') ?? ''),
+          mark: bulletMark(l, unescaped(val(l, 'lvlText') ?? '')),
           legal: on(l, 'isLgl'),
           restarts: val(l, 'lvlRestart') !== '0',
           style: val(l, 'pStyle'),
@@ -242,7 +247,7 @@ export function markNumbers(xml: string, numberingXml: string, stylesXml: string
     count.set(index, count.has(index) ? count.get(index)! + 1 : level.start);
     for (const i of [...count.keys()])
       if (i > index && (list.levels.get(i)?.restarts ?? true)) count.delete(i);
-    if (level.format === 'bullet') return null;
+    if (level.format === 'bullet') return level.mark;
     if (level.format === 'none') return level.text.replace(/%\d/g, '').trim();
     return level.text
       .replace(/%(\d)/g, (_, d: string) => {

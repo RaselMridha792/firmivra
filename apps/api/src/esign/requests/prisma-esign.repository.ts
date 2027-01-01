@@ -426,6 +426,8 @@ export class PrismaEsignRepository implements EsignRepository {
         where: { id },
         data: {
           status: 'SENT',
+          // FS-R35: a Drafts folder holds drafts only.
+          folderId: null,
           sentAt: write.sentAt,
           expiresAt: write.expiresAt,
           originalSha256: write.originalSha256,

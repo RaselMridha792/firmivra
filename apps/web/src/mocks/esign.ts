@@ -1297,6 +1297,11 @@ export function createEsignMock(
           declineReason: null,
           lastRemindedAt: null,
           reminderCount: 0,
+          reSignRequired:
+            !!old?.reSignRequired &&
+            x.kind === 'SIGNER' &&
+            old.name === name &&
+            old.email === email,
         };
       });
       for (const x of list) {
@@ -1372,6 +1377,7 @@ export function createEsignMock(
         }
       }
       r.status = 'SENT';
+      r.folderId = null;
       r.sentAt = iso(now);
       r.expiresAt = iso(now + r.expiryDays * DAY);
       r.originalSha256 = SHA(nextId++);

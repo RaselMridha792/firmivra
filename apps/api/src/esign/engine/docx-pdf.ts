@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import { checkbox, cutAtMarks, drawMark, markOf, markWidth } from './docx-marks.js';
 import { labelIn, markNumbers } from './docx-numbering.js';
 import { EsignEngineError } from './engine.types.js';
 import { printableWith } from './pdf-finalize.js';
@@ -9,9 +10,10 @@ import { printableWith } from './pdf-finalize.js';
 // Every Word page break starts a new PDF page: explicit breaks (<w:br w:type="page"/>), "page
 // break before" on a paragraph or its style, and section breaks that are not continuous. Headings,
 // bold, italic, underline, lists with their numbers, alignment, indents, paragraph spacing and
-// simple tables are kept; all text of a table cell is drawn, over more pages when it is long.
+// tables with their merged cells are kept; all text of a table cell is drawn, over more pages when it
+// is long. Check boxes are drawn (docx-marks.ts).
 // Images, headers, footers and notes are not drawn: docxLeavesOut says so, for the sender to see.
-// Everything runs in memory on a file of at most 10 MB.
+// Everything runs in memory on a file of at most 10 MB, and at most 50 MB once unzipped.
 
 const DOCUMENT = 'word/document.xml';
 const STYLES = 'word/styles.xml';
@@ -89,9 +91,18 @@ interface Paragraph {
   indent: number;
   inlines: Inline[];
 }
+interface Cell {
+  text: string;
+  /** Its first column, and how many it covers. */
+  column: number;
+  span: number;
+  /** Its first and last row: a cell merged down has its words in the first and is open below. */
+  first: boolean;
+  last: boolean;
+}
 interface TableBlock {
   type: 'table';
-  rows: string[][];
+  rows: Cell[][];
 }
 type Block = Paragraph | TableBlock | { type: 'page' };
 
@@ -106,6 +117,11 @@ interface DocElement {
   alignment?: string | null;
   numbering?: { isOrdered?: boolean; level?: string | number } | null;
   indent?: { start?: string | null };
+  /** A check box. */
+  checked?: boolean;
+  /** A table cell's. */
+  colSpan?: number;
+  rowSpan?: number;
   isBold?: boolean;
   isItalic?: boolean;
   isUnderline?: boolean;
@@ -147,7 +163,9 @@ export function blocksOf(root: DocElement): Block[] {
       if (el.type === 'text') {
         const text = el.value ?? '';
         if (labelIn(text) === null) current.inlines.push({ text, ...style });
-      } else if (el.type === 'tab') current.inlines.push({ text: ' ', ...style });
+      } else if (el.type === 'checkbox')
+        current.inlines.push({ text: checkbox(el.checked), ...style });
+      else if (el.type === 'tab') current.inlines.push({ text: ' ', ...style });
       else if (el.type === 'break' && el.breakType === 'page') {
         if (current.inlines.length) {
           blocks.push(current);
@@ -201,6 +219,7 @@ const textOf = (el: DocElement): string => {
     const label = labelIn(text);
     return label === null ? text : label && `${label} `;
   }
+  if (el.type === 'checkbox') return checkbox(el.checked);
   if (el.type === 'tab') return ' ';
   if (el.type === 'break') return '\n';
   const inner = (el.children ?? []).map(textOf).join('');
@@ -208,10 +227,35 @@ const textOf = (el: DocElement): string => {
   const bullet = el.numbering && !el.numbering.isOrdered && markedLabel(el) === null;
   return `${bullet ? '• ' : ''}${inner}\n`;
 };
-function rowsOf(table: DocElement): string[][] {
+/** Word's own limit of columns. */
+const MAX_COLUMNS = 63;
+/** The table's rows with each cell in its own column, past the cells merged into this row. */
+function rowsOf(table: DocElement): Cell[][] {
+  /** Cells merged down from the rows above, by column: what they cover and the rows left. */
+  let open = new Map<number, { span: number; left: number }>();
   return (table.children ?? [])
     .filter((r) => r.type === 'tableRow')
-    .map((r) => (r.children ?? []).map((c) => textOf(c).trim()));
+    .map((r) => {
+      const row: Cell[] = [];
+      const below: typeof open = new Map();
+      let column = 0;
+      const goOn = (at: number, { span, left }: { span: number; left: number }) => {
+        row.push({ text: '', column: at, span, first: false, last: left === 1 });
+        if (left > 1) below.set(at, { span, left: left - 1 });
+        column = at + span;
+      };
+      for (const c of r.children ?? []) {
+        for (let m = open.get(column); m; m = open.get(column)) goOn(column, m);
+        const span = Math.min(Math.max(1, c.colSpan ?? 1), MAX_COLUMNS);
+        const down = c.rowSpan ?? 1;
+        row.push({ text: textOf(c).trim(), column, span, first: true, last: down <= 1 });
+        if (down > 1) below.set(column, { span, left: down - 1 });
+        column += span;
+      }
+      for (const [at, m] of [...open].sort(([a], [b]) => a - b)) if (at >= column) goOn(at, m);
+      open = below;
+      return row;
+    });
 }
 
 // ---------- Drawing ----------
@@ -244,6 +288,13 @@ interface Word {
   /** A space goes before it on the same line. */
   spaced: boolean;
 }
+const wordWidth = (w: Pick<Word, 'text' | 'font'>, size: number) =>
+  markOf(w.text) ? markWidth(size) : w.font.widthOfTextAtSize(w.text, size);
+function drawWord(page: PDFPage, w: Word, x: number, y: number, size: number) {
+  const mark = markOf(w.text);
+  if (mark) drawMark(page, mark, x, y, size);
+  else page.drawText(w.text, { x, y, size, font: w.font, color: INK });
+}
 
 /** Lines of words that fit `width`; a word longer than a line is cut. */
 function wrap(inlines: Inline[], fonts: Fonts, size: number, width: number, heading: boolean) {
@@ -256,19 +307,19 @@ function wrap(inlines: Inline[], fonts: Fonts, size: number, width: number, head
       continue;
     }
     const font = fontFor(fonts, { ...piece, bold: piece.bold || heading });
-    const parts = piece.text.split(/(\s+)/);
+    const parts = piece.text.split(/(\s+)/).flatMap(cutAtMarks);
     for (const part of parts) {
       if (!part) continue;
       if (/^\s+$/.test(part)) {
         pendingSpace = true;
         continue;
       }
-      let text = printableWith(font, part);
+      let text = markOf(part) ? part : printableWith(font, part);
       while (text) {
         const line = lines[lines.length - 1]!;
         const used = lineWidth(line, size);
         const space = line.length && pendingSpace ? font.widthOfTextAtSize(' ', size) : 0;
-        const w = font.widthOfTextAtSize(text, size);
+        const w = wordWidth({ text, font }, size);
         if (used + space + w <= width) {
           line.push({
             text,
@@ -279,6 +330,9 @@ function wrap(inlines: Inline[], fonts: Fonts, size: number, width: number, head
           text = '';
         } else if (line.length) {
           lines.push([]);
+        } else if (markOf(text)) {
+          line.push({ text, font, underline: false, spaced: false });
+          text = '';
         } else {
           // Longer than a whole line: cut it.
           let n = Math.max(1, text.length - 1);
@@ -296,10 +350,7 @@ function wrap(inlines: Inline[], fonts: Fonts, size: number, width: number, head
 }
 const lineWidth = (line: Word[], size: number) =>
   line.reduce(
-    (sum, w) =>
-      sum +
-      w.font.widthOfTextAtSize(w.text, size) +
-      (w.spaced ? w.font.widthOfTextAtSize(' ', size) : 0),
+    (sum, w) => sum + wordWidth(w, size) + (w.spaced ? w.font.widthOfTextAtSize(' ', size) : 0),
     0,
   );
 
@@ -327,10 +378,11 @@ function drawParagraph(w: Writer, p: Paragraph, fonts: Fonts) {
   const size = SIZES[p.kind];
   const heading = p.kind !== 'body';
   const lead = size * LINE;
-  const label = p.label && printableWith(fonts.regular, p.label);
-  const labelIndent = label
-    ? Math.max(14, fonts.regular.widthOfTextAtSize(label, size) + size * 0.4)
-    : 0;
+  const text = markOf(p.label) ? p.label : p.label && printableWith(fonts.regular, p.label);
+  const label: Word | null = text
+    ? { text, font: fonts.regular, underline: false, spaced: false }
+    : null;
+  const labelIndent = label ? Math.max(14, wordWidth(label, size) + size * 0.4) : 0;
   const left = MARGIN + p.indent + labelIndent;
   const width = LETTER.width - MARGIN - left;
   if (heading && w.used) w.y -= size * 0.5;
@@ -345,19 +397,11 @@ function drawParagraph(w: Writer, p: Paragraph, fonts: Fonts) {
           ? left + width - used
           : left;
     const base = w.y - size;
-    if (i === 0 && label) {
-      w.page.drawText(label, {
-        x: left - labelIndent,
-        y: base,
-        size,
-        font: fonts.regular,
-        color: INK,
-      });
-    }
+    if (i === 0 && label) drawWord(w.page, label, left - labelIndent, base, size);
     for (const word of line) {
       if (word.spaced) x += word.font.widthOfTextAtSize(' ', size);
-      w.page.drawText(word.text, { x, y: base, size, font: word.font, color: INK });
-      const wide = word.font.widthOfTextAtSize(word.text, size);
+      drawWord(w.page, word, x, base, size);
+      const wide = wordWidth(word, size);
       if (word.underline) {
         w.page.drawLine({
           start: { x, y: base - 1.5 },
@@ -377,13 +421,14 @@ function drawParagraph(w: Writer, p: Paragraph, fonts: Fonts) {
 }
 
 function drawTable(w: Writer, t: TableBlock, fonts: Fonts) {
-  const columns = Math.max(1, ...t.rows.map((r) => r.length));
+  const columns = Math.max(1, ...t.rows.flat().map((c) => c.column + c.span));
   const colWidth = (LETTER.width - MARGIN * 2) / columns;
   const wholePage = cellLines(LETTER.height - MARGIN * 2);
   for (const row of t.rows) {
-    const cells = Array.from({ length: columns }, (_, i) =>
-      wrap(
-        (row[i] ?? '')
+    const cells = row.map((cell) => ({
+      ...cell,
+      lines: wrap(
+        cell.text
           .split('\n')
           .flatMap((text, n): Inline[] => [
             ...(n ? [{ br: true as const }] : []),
@@ -391,11 +436,11 @@ function drawTable(w: Writer, t: TableBlock, fonts: Fonts) {
           ]),
         fonts,
         CELL_SIZE,
-        colWidth - CELL_PAD * 2,
+        colWidth * cell.span - CELL_PAD * 2,
         false,
       ),
-    );
-    const total = Math.max(...cells.map((c) => c.length));
+    }));
+    const total = Math.max(1, ...cells.map((c) => c.lines.length));
     // A row that fits a page stays whole; a longer one goes on over the next pages.
     if (total <= wholePage) w.room(total * CELL_LEAD + CELL_PAD * 2);
     else if (cellLines(w.y - MARGIN) < 3) w.newPage();
@@ -403,7 +448,7 @@ function drawTable(w: Writer, t: TableBlock, fonts: Fonts) {
       const count = Math.min(total - from, Math.max(1, cellLines(w.y - MARGIN)));
       drawRow(
         w,
-        cells.map((c) => c.slice(from, from + count)),
+        cells.map((c) => ({ ...c, lines: c.lines.slice(from, from + count) })),
         count,
         colWidth,
       );
@@ -415,31 +460,31 @@ function drawTable(w: Writer, t: TableBlock, fonts: Fonts) {
 }
 
 /** One table row, or the part of it on this page: `count` lines high. */
-function drawRow(w: Writer, cells: Word[][][], count: number, colWidth: number) {
+function drawRow(
+  w: Writer,
+  cells: (Cell & { lines: Word[][] })[],
+  count: number,
+  colWidth: number,
+) {
   const height = count * CELL_LEAD + CELL_PAD * 2;
   const top = w.y;
-  cells.forEach((lines, i) => {
-    const x = MARGIN + i * colWidth;
-    w.page.drawRectangle({
-      x,
-      y: top - height,
-      width: colWidth,
-      height,
-      borderColor: INK,
-      borderWidth: 0.5,
-    });
-    lines.forEach((line, n) => {
+  const line = (x1: number, y1: number, x2: number, y2: number) =>
+    w.page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 0.5, color: INK });
+  const pageTop = top === LETTER.height - MARGIN;
+  cells.forEach((cell) => {
+    const x = MARGIN + cell.column * colWidth;
+    const right = x + cell.span * colWidth;
+    line(x, top, x, top - height);
+    line(right, top, right, top - height);
+    // A cell merged down has no line inside it.
+    if (cell.first || pageTop) line(x, top, right, top);
+    if (cell.last) line(x, top - height, right, top - height);
+    cell.lines.forEach((words, n) => {
       let cx = x + CELL_PAD;
-      for (const word of line) {
+      for (const word of words) {
         if (word.spaced) cx += word.font.widthOfTextAtSize(' ', CELL_SIZE);
-        w.page.drawText(word.text, {
-          x: cx,
-          y: top - CELL_PAD - n * CELL_LEAD - CELL_SIZE,
-          size: CELL_SIZE,
-          font: word.font,
-          color: INK,
-        });
-        cx += word.font.widthOfTextAtSize(word.text, CELL_SIZE);
+        drawWord(w.page, word, cx, top - CELL_PAD - n * CELL_LEAD - CELL_SIZE, CELL_SIZE);
+        cx += wordWidth(word, CELL_SIZE);
       }
     });
   });
@@ -451,16 +496,56 @@ const hasText = (blocks: Block[]) =>
   blocks.some((b) =>
     b.type === 'paragraph'
       ? b.inlines.some((i) => 'text' in i && i.text.trim() !== '')
-      : b.type === 'table' && b.rows.some((r) => r.some((c) => c.trim() !== '')),
+      : b.type === 'table' && b.rows.some((r) => r.some((c) => c.text !== '')),
   );
+
+/** A Word file's parts together, unzipped. One over it is refused before anything is read. */
+const MAX_UNZIPPED = 50 * 1024 * 1024;
+/** The Word file's parts. Throws for one that is no ZIP or unzips to more than 50 MB. */
+async function openDocx(bytes: Uint8Array): Promise<JSZip> {
+  const zip = await JSZip.loadAsync(bytes);
+  const files = Object.values(zip.files).filter((f) => !f.dir);
+  const tooLarge = () => new EsignEngineError('WORD_UNREADABLE');
+  // First the sizes the file states, then the real ones, counted without keeping the parts: what
+  // a file states about itself may be wrong.
+  const stated = files.map(
+    (f) => (f as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0,
+  );
+  if (stated.reduce((a, b) => a + b, 0) > MAX_UNZIPPED) throw tooLarge();
+  let size = 0;
+  for (const file of files)
+    await new Promise<void>((resolve, reject) => {
+      const part = file.nodeStream();
+      part.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= MAX_UNZIPPED) return;
+        part.pause();
+        reject(tooLarge());
+      });
+      part.on('end', resolve);
+      part.on('error', reject);
+    });
+  return zip;
+}
+
+/** A row that starts after empty columns, given an empty cell over them. */
+const fillGridBefore = (xml: string) =>
+  xml.replace(/<w:trPr\b[^>]*>(?:(?!<\/w:trPr>)[\s\S])*<\/w:trPr>/g, (props) => {
+    const columns = Number(/<w:gridBefore\b[^>]*w:val="(\d{1,2})"/.exec(props)?.[1] ?? 0);
+    return columns
+      ? `${props}<w:tc><w:tcPr><w:gridSpan w:val="${columns}"/></w:tcPr><w:p></w:p></w:tc>`
+      : props;
+  });
 
 /** The Word file's blocks, page breaks and list numbers marked. */
 async function blocksIn(bytes: Uint8Array): Promise<Block[]> {
-  const zip = await JSZip.loadAsync(bytes);
+  const zip = await openDocx(bytes);
   const part = async (name: string) => (await zip.file(name)?.async('string')) ?? '';
   const styles = await part(STYLES);
   // A tracked change to a paragraph's settings holds the old ones, which are not shown.
-  const main = (await part(DOCUMENT)).replace(/<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, '');
+  const main = fillGridBefore(
+    (await part(DOCUMENT)).replace(/<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, ''),
+  );
   if (main) {
     const numbered = markNumbers(main, await part(NUMBERING), styles);
     zip.file(DOCUMENT, markPageBreaks(numbered, breakBeforeStyles(styles)));
@@ -485,7 +570,7 @@ async function blocksIn(bytes: Uint8Array): Promise<Block[]> {
  */
 export async function docxLeavesOut(bytes: Uint8Array): Promise<boolean> {
   try {
-    const zip = await JSZip.loadAsync(bytes);
+    const zip = await openDocx(bytes);
     const drawn = /<w:(?:drawing|pict|object)\b/;
     if (drawn.test((await zip.file(DOCUMENT)?.async('string')) ?? '')) return true;
     const filled =

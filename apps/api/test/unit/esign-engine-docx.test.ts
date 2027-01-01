@@ -9,7 +9,7 @@ import {
   markPageBreaks,
 } from '../../src/esign/engine/docx-pdf.js';
 import { compose, inspect } from '../../src/esign/engine/pdf-compose.js';
-import { DOCX, zip } from '../office-files.js';
+import { DOCX, zip, type ZipEntry } from '../office-files.js';
 
 // FS-C04: a Word file keeps its page order: every Word page break starts a new PDF page, and
 // headings, bold and lists stay readable. Synthetic text only.
@@ -19,7 +19,7 @@ const para = (text: string, props = '') =>
   `<w:p>${props && `<w:pPr>${props}</w:pPr>`}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 const pageBreak = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
 
-function docx(body: string, styles?: string, more: { name: string; data: string }[] = []): Buffer {
+function docx(body: string, styles?: string, more: ZipEntry[] = []): Buffer {
   return zip([
     ...more,
     {
@@ -53,21 +53,35 @@ function docx(body: string, styles?: string, more: { name: string; data: string 
       : []),
   ]);
 }
-/** The words drawn on each page, in drawing order. */
-async function drawn(bytes: Uint8Array): Promise<string[]> {
+/** What each page draws, as PDF operators. */
+async function drawing(bytes: Uint8Array): Promise<string[]> {
   const doc = await PDFDocument.load(await docxToPdf(bytes));
   return doc.getPages().map((page) => {
     const contents = page.node.normalizedEntries().Contents!;
-    let text = '';
+    let code = '';
     for (let i = 0; i < contents.size(); i += 1) {
       const stream = doc.context.lookup(contents.get(i));
-      if (!(stream instanceof PDFRawStream)) continue;
-      const code = Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1');
-      for (const m of code.matchAll(/<([0-9A-Fa-f]+)> Tj/g))
-        text += `${Buffer.from(m[1]!, 'hex').toString('latin1')} `;
+      if (stream instanceof PDFRawStream)
+        code += Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1');
     }
-    return text.trim();
+    return code;
   });
+}
+const plain = (hex: string) => Buffer.from(hex, 'hex').toString('latin1');
+/** The words drawn on each page, in drawing order. */
+const drawn = async (bytes: Uint8Array): Promise<string[]> =>
+  (await drawing(bytes)).map((code) =>
+    [...code.matchAll(/<([0-9A-Fa-f]+)> Tj/g)]
+      .map((m) => plain(m[1]!))
+      .join(' ')
+      .trim(),
+  );
+/** How many lines and box outlines the first page has. */
+async function strokes(bytes: Uint8Array): Promise<{ lines: number; boxes: number }> {
+  const code = (await drawing(bytes))[0]!;
+  // pdf-lib closes a rectangle's outline (h) and leaves a line open.
+  const boxes = code.match(/^h$/gm)?.length ?? 0;
+  return { lines: (code.match(/^S$/gm)?.length ?? 0) - boxes, boxes };
 }
 const pages = async (bytes: Uint8Array) =>
   (await PDFDocument.load(await docxToPdf(bytes))).getPageCount();
@@ -170,6 +184,85 @@ describe('Word tables, lists and what is left out (FS-C04)', () => {
     expect(all[1]!.split(' ')).toEqual(lines(30, 'B'));
     const narrow = table(Array.from({ length: 60 }, () => cell('xy')).join(''));
     expect((await drawn(docx(narrow))).join(' ').match(/x/g)).toHaveLength(60);
+  });
+
+  /** Where each word of a one-page table is drawn: its x. */
+  const columnsOf = async (body: string) => {
+    const code = (await drawing(docx(body)))[0]!;
+    const at: Record<string, number> = {};
+    for (const m of code.matchAll(/1 0 0 1 ([\d.]+) [\d.]+ Tm\s*<([0-9A-Fa-f]+)> Tj/g))
+      at[plain(m[2]!)] = Math.round(Number(m[1]));
+    return at;
+  };
+  const merged = (text: string, props: string) =>
+    `<w:tc><w:tcPr>${props}</w:tcPr>${para(text)}</w:tc>`;
+
+  it('keeps the cells after a merged one in their own columns', async () => {
+    const restart = '<w:vMerge w:val="restart"/>';
+    const at = await columnsOf(
+      table(
+        cell('A1') + cell('B1') + cell('C1') + cell('D1'),
+        // Over two columns, then down two rows.
+        merged('Wide', '<w:gridSpan w:val="2"/>') + cell('C2') + cell('D2'),
+        merged('Down', restart) + cell('B3') + merged('Late', restart) + cell('D3'),
+        merged('', '<w:vMerge/>') + cell('B4') + merged('', '<w:vMerge/>') + cell('D4'),
+        cell('A5') + cell('B5') + cell('C5') + cell('D5'),
+      ),
+    );
+    expect([at['B3'], at['B4'], at['B5']]).toEqual([at['B1'], at['B1'], at['B1']]);
+    expect([at['C2'], at['Late'], at['C5']]).toEqual([at['C1'], at['C1'], at['C1']]);
+    expect([at['D2'], at['D3'], at['D4']]).toEqual([at['D1'], at['D1'], at['D1']]);
+    expect([at['Wide'], at['Down']]).toEqual([at['A1'], at['A1']]);
+  });
+
+  it('a row that starts after empty columns stays there', async () => {
+    const late = `<w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr>${cell('C2')}</w:tr>`;
+    const at = await columnsOf(
+      `<w:tbl><w:tr>${cell('A1')}${cell('B1')}${cell('C1')}</w:tr>${late}</w:tbl>`,
+    );
+    expect(at['C2']).toBe(at['C1']);
+  });
+
+  it('draws check boxes: typed ones, Word’s own control, a symbol font and a list', async () => {
+    const typed = docx(para('☒ Joint ☐ Single ☑Yes'));
+    expect(await drawn(typed)).toEqual(['Joint Single Yes']);
+    // A cross and a tick are two lines each.
+    expect(await strokes(typed)).toEqual({ lines: 4, boxes: 3 });
+
+    const control = (on: 0 | 1) =>
+      '<w:sdt xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:sdtPr>' +
+      `<w14:checkbox><w14:checked w14:val="${on}"/></w14:checkbox></w:sdtPr><w:sdtContent>` +
+      `<w:r><w:t>${on ? '☒' : '☐'}</w:t></w:r></w:sdtContent></w:sdt>`;
+    const words = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+    const form = `<w:p>${control(1)}${words(' Joint ')}${control(0)}${words(' Single')}</w:p>`;
+    expect(await drawn(docx(form))).toEqual(['Joint Single']);
+    expect(await strokes(docx(form))).toEqual({ lines: 2, boxes: 2 });
+
+    const symbol = `<w:p><w:r><w:sym w:font="Wingdings" w:char="F0FE"/></w:r>${words(' Filed')}</w:p>`;
+    expect(await strokes(docx(symbol))).toEqual({ lines: 2, boxes: 1 });
+    const inCell = docx(table(cell('☐ In a cell')));
+    expect(await drawn(inCell)).toEqual(['In a cell']);
+    expect(await strokes(inCell)).toEqual({ lines: 4, boxes: 1 });
+
+    const list = {
+      name: 'word/numbering.xml',
+      data: `<w:numbering ${W}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="\uF0A8"/><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+    };
+    const item = para('To bring', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>');
+    expect(await drawn(docx(item, undefined, [list]))).toEqual(['To bring']);
+    expect(await strokes(docx(item, undefined, [list]))).toEqual({ lines: 0, boxes: 1 });
+  });
+
+  it('refuses a file over 50 MB unzipped, also one that states a smaller size', async () => {
+    const data = Buffer.alloc(51 * 1024 * 1024);
+    for (const claimedSize of [undefined, 10]) {
+      const big = docx(para('Fake'), undefined, [
+        { name: 'word/media/big.bin', data, claimedSize },
+      ]);
+      expect(big.length).toBeLessThan(1024 * 1024);
+      await expect(docxToPdf(big)).rejects.toMatchObject({ code: 'WORD_UNREADABLE' });
+      expect(await docxLeavesOut(big)).toBe(false);
+    }
   });
 
   const level = (i: number, fmt: string, text: string, more = '') =>
@@ -324,6 +417,15 @@ describe('Word page breaks and structure (FS-C04)', () => {
       inlines: [{ text: 'Bold', bold: true }],
     });
     expect(blocks[3]).toMatchObject({ inlines: [{ text: 'Next', bold: false }] });
-    expect(blocks[4]).toEqual({ type: 'table', rows: [['Fake A', 'Fake B']] });
+    const whole = { span: 1, first: true, last: true };
+    expect(blocks[4]).toEqual({
+      type: 'table',
+      rows: [
+        [
+          { text: 'Fake A', column: 0, ...whole },
+          { text: 'Fake B', column: 1, ...whole },
+        ],
+      ],
+    });
   });
 });

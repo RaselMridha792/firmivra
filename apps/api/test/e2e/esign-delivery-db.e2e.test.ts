@@ -98,6 +98,11 @@ describe('FS-014 Firm Sign delivery on PostgreSQL', () => {
         recipients: Row[];
       };
 
+    // A firm that never saved its message settings: on.
+    const first = await sentRequest(w, w.a, 'Fake letter before any setting');
+    expect((await report(first.id)).readReceipts).toBe(true);
+    expect(pixelTo(to)).toBeDefined();
+
     // Off: no pixel goes out, and the report says opens are not tracked.
     await readReceipts(false);
     const off = await sentRequest(w, w.a, 'Fake untracked letter');

@@ -150,6 +150,35 @@ describe('FS-N12 corrections on PostgreSQL', () => {
     expect(JSON.stringify(audits)).not.toContain('Fake fee was wrong');
   });
 
+  it('someone put in place of a signer who had signed is not told to sign again', async () => {
+    const owner = w.a.people.owner;
+    const q = await twoSigners('Fake letter for another spouse');
+    await signAs(q.id, q.client);
+    const made = await w.call('post', `${base}/${q.id}/correction`, owner, { reason: 'Fake' });
+    const draft = made.body as EsignRequestDetail;
+    const put = async (change: (who: object, i: number) => object) => {
+      const now = await detail(draft.id);
+      const res = await w.call('put', `${base}/${draft.id}/recipients`, owner, {
+        recipients: now.recipients.map((r, i) => ({
+          ...{ id: r.id, kind: r.kind, role: r.role, routingOrder: r.routingOrder },
+          ...{ delivery: r.delivery, authMethod: r.authMethod },
+          who: change(
+            r.link.type === 'EXTERNAL'
+              ? { type: 'EXTERNAL', name: r.name, email: r.email }
+              : r.link,
+            i,
+          ),
+        })),
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return (res.body as EsignRequestDetail).recipients.map((r) => r.reSignRequired);
+    };
+    // Saved as they are: the one who signed still signs again.
+    expect(await put((who) => who)).toEqual([true, false]);
+    const other = { type: 'EXTERNAL', name: 'Fake Newcomer', email: 'fake-newcomer@fir71.test' };
+    expect(await put((who, i) => (i === 0 ? other : who))).toEqual([false, false]);
+  });
+
   it('refuses a closed or unsent request, a bad reason, and another firm', async () => {
     const owner = w.a.people.owner;
     const q = await twoSigners('Fake letter refused corrections');

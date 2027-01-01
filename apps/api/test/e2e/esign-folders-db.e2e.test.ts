@@ -101,6 +101,22 @@ describe('FS-R35 Firm Sign folders on PostgreSQL', () => {
     const counted = await w.call('get', `${esign}/folders?kind=DRAFT`, owner);
     expect(items<Folder>(counted).find((f) => f.id === drafts)?.itemCount).toBe(1);
 
+    // Sent, it is no draft any more: it leaves the folder, which can then be deleted. So can one
+    // that still holds a request sent before sending did that.
+    const sent = await w.call('post', `${esign}/requests/${d.id}/send`, owner, { confirm: true });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    const folderOf = () =>
+      w.inFirm(w.a.id, async (tx) => {
+        const row = await tx.esignRequest.findUniqueOrThrow({ where: { id: d.id } });
+        return row.folderId;
+      });
+    expect(await folderOf()).toBeNull();
+    await w.inFirm(w.a.id, (tx) =>
+      tx.esignRequest.update({ where: { id: d.id }, data: { folderId: drafts } }),
+    );
+    expect((await w.call('delete', `${esign}/folders/${drafts}`, owner)).status).toBe(200);
+    expect(await folderOf()).toBeNull();
+
     // A folder with something in it is kept; once empty it goes.
     const busy = await w.call('delete', `${esign}/folders/${templates}`, owner);
     expect([busy.status, code(busy)]).toEqual([409, 'FOLDER_NOT_EMPTY']);

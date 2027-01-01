@@ -99,16 +99,24 @@ export class EsignFoldersService {
     return toFolder(row, counts.get(id) ?? 0);
   }
 
-  /** 404, 409 FOLDER_NOT_EMPTY (archived templates and every request count, seen or not). */
+  /**
+   * 404, 409 FOLDER_NOT_EMPTY (archived templates and every draft or signed request count, seen or
+   * not). A request sent before sending took it out of its Drafts folder is taken out here.
+   */
   async remove(businessId: string, actor: EsignActor, id: string): Promise<{ ok: true }> {
     writer(actor);
-    await this.find(businessId, id);
+    const { kind } = await this.find(businessId, id);
     const db = this.db(businessId);
+    const status = kind === 'DRAFT' ? 'DRAFT' : 'COMPLETED';
     const [templates, requests] = await Promise.all([
       db.esignTemplate.count({ where: { folderId: id } }),
-      db.esignRequest.count({ where: { folderId: id } }),
+      db.esignRequest.count({ where: { folderId: id, status } }),
     ]);
     if (templates + requests > 0) throw esignRefusal('FOLDER_NOT_EMPTY');
+    await db.esignRequest.updateMany({
+      where: { folderId: id, status: { not: status } },
+      data: { folderId: null },
+    });
     await db.esignFolder.delete({ where: { id } });
     await this.audit.log('esign.folder_deleted', folderEntity(id), {});
     return { ok: true };

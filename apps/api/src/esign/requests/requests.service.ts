@@ -354,6 +354,8 @@ export class EsignRequestsService {
       }
       // A kept id that is now someone else needs a new code: the old one was given to another.
       const samePerson = old && sameLink(old.link, who.link) && old.email === who.email;
+      // FS-N12: only the person who signed the original signs again, not someone put in their place.
+      const signsAgain = !!old?.reSignRequired && input.kind === 'SIGNER' && samePersonAs(old, who);
       let accessCodeHash: string | null = null;
       if (input.authMethod === 'ACCESS_CODE' && input.delivery !== 'IN_PERSON') {
         accessCodeHash = input.accessCode
@@ -382,6 +384,7 @@ export class EsignRequestsService {
         declineReason: null,
         lastRemindedAt: null,
         reminderCount: 0,
+        reSignRequired: signsAgain,
       });
     }
     const signers = new Set(recipients.filter((r) => r.kind === 'SIGNER').map((r) => r.id));
@@ -708,6 +711,16 @@ export function savedOrRefused(record: EsignRequestRecord | null): EsignRequestR
 }
 
 /** The same person by link: type and id compared field by field (never by JSON key order). */
+type Person = Pick<EsignRecipient, 'link' | 'name' | 'email'>;
+/** One person: the same login or member; for someone typed in, the same name and email. */
+function samePersonAs(a: Person, b: Person): boolean {
+  if (!sameLink(a.link, b.link)) return false;
+  if (a.link.type !== 'EXTERNAL') return true;
+  const same = (x: string | null, y: string | null) =>
+    (x ?? '').trim().toLowerCase() === (y ?? '').trim().toLowerCase();
+  return same(a.name, b.name) && same(a.email, b.email);
+}
+
 function sameLink(a: EsignRecipient['link'], b: EsignRecipient['link']): boolean {
   if (a.type === 'STAFF') return b.type === 'STAFF' && a.userId === b.userId;
   if (a.type === 'CLIENT_LOGIN') {

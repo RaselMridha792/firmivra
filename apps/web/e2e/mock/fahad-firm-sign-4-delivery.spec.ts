@@ -47,16 +47,20 @@ test('FS-014: a delivered invitation shows when the link was opened and viewed',
 });
 
 test('FS-014: email opens follow the Messages Read receipts setting', async ({ page }) => {
-  // Off (the setting's default): no Email opened row, and the card says why.
+  // On (the setting's default): an open shows apart from a view, which is never counted as one.
   let card = await delivery(page, REQUESTS.bookkeeping);
-  await expect(card.getByText('Email opened')).toHaveCount(0);
+  const dana = card.getByTestId('delivery-recipient').filter({ hasText: 'Dana Greenfield' });
+  await expect(dana.getByText('Email opened')).toBeVisible();
+  await expect(dana.getByText('Not seen')).toBeVisible();
   await expect(page.getByTestId('delivery-opens-note')).toHaveText(
-    'Email opens aren’t tracked: Read receipts is Off in Messages settings.',
+    'Some email apps block open tracking, so “Not seen” doesn’t mean the email wasn’t read.',
   );
 
-  // On in Messages settings, then back to the request in the same session (no reload).
+  // Off in Messages settings, then back to the request in the same session (no reload).
   await page.goto(app('/messages/settings'));
-  await page.getByRole('switch', { name: 'Read receipts' }).click();
+  const toggle = page.getByRole('switch', { name: 'Read receipts' });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
   await page.getByRole('button', { name: 'Save Changes' }).click();
   // Saved: nothing left to save.
   await expect(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
@@ -68,11 +72,8 @@ test('FS-014: email opens follow the Messages Read receipts setting', async ({ p
   await page.getByRole('link', { name: 'Bookkeeping Services Agreement' }).first().click();
   card = page.getByTestId('delivery');
   await expect(card).toBeVisible({ timeout: 15_000 });
-  const dana = card.getByTestId('delivery-recipient').filter({ hasText: 'Dana Greenfield' });
-  // Viewing the document is never counted as an email open.
-  await expect(dana.getByText('Email opened')).toBeVisible();
-  await expect(dana.getByText('Not seen')).toBeVisible();
+  await expect(card.getByText('Email opened')).toHaveCount(0);
   await expect(page.getByTestId('delivery-opens-note')).toHaveText(
-    'Some email apps block open tracking, so “Not seen” doesn’t mean the email wasn’t read.',
+    'Email opens aren’t tracked: Read receipts is Off in Messages settings.',
   );
 });
