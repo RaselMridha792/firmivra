@@ -80,7 +80,7 @@ const form = (
     // An international number: application phones take R3's international Phone.
     alternatePhone: '+44 20 7946 0958',
   },
-  account: { requestedPlan: 'STARTER', teamSize: 3, clientVolume: 'UNDER_100' },
+  account: { requestedPlan: 'TEAMFIRM', teamSize: 3, clientVolume: 'UNDER_100' },
   credentials: [{ type: 'PTIN', number: 'P00000001' }],
   agreement: { acceptedTerms: true, certifiedAccurate: true },
   ...(over.honeypot !== undefined ? { honeypot: over.honeypot } : {}),
@@ -200,6 +200,7 @@ describe('POST /firm-applications', () => {
         website: 'https://sample-1.example.test',
       },
       primaryAdmin: { alternatePhone: '+442079460958', title: null, preferredContact: 'EMAIL' },
+      account: { requestedPlan: 'TEAMFIRM' },
       credentials: [{ type: 'PTIN', number: 'P00000001', issuedBy: null }],
     });
 

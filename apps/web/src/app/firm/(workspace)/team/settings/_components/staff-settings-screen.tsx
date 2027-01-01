@@ -104,7 +104,7 @@ const securityRows = (d: StaffSecurityDefaults): [string, ReactNode][] => [
       Always required
     </Badge>,
   ],
-  ['Sign-in methods', `${d.allowedAuthMethods.length} allowed`],
+  ['Sign-in methods', `${d.allowedAuthMethods.length} allowed (saved, not active)`],
   [
     'Access from',
     // Staff Review 3 R10: a saved list is not checked at sign-in, and the summary says so.

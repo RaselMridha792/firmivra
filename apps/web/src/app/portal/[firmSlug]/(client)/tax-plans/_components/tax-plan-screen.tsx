@@ -256,7 +256,7 @@ function PlanFiles({ plan: p, slug }: { plan: MyTaxPlan; slug: string }) {
     <Card title="Files from the firm">
       {p.documents.length === 0 ? (
         <p className="text-sm text-muted" data-testid="plan-files-empty">
-          The firm shared no files with this plan.
+          There are no files for you to open with this plan.
         </p>
       ) : (
         <ul className="flex flex-col" aria-label="Files from the firm" data-testid="plan-files">
@@ -270,20 +270,30 @@ function PlanFiles({ plan: p, slug }: { plan: MyTaxPlan; slug: string }) {
                 {d.category ? <span className="text-sm text-muted">{d.category}</span> : null}
               </span>
               <span className="flex flex-wrap gap-2">
-                <Button
-                  variant="secondary"
-                  aria-label={`View ${d.fileName}`}
-                  onClick={() => void open(d.documentId, true)}
-                >
-                  View
-                </Button>
-                <Button
-                  variant="secondary"
-                  aria-label={`Download ${d.fileName}`}
-                  onClick={() => void open(d.documentId, false)}
-                >
-                  Download
-                </Button>
+                {d.downloadOnly ? null : (
+                  <Button
+                    variant="secondary"
+                    aria-label={`View ${d.fileName}`}
+                    onClick={() => void open(d.documentId, true)}
+                  >
+                    View
+                  </Button>
+                )}
+                {d.viewOnly ? (
+                  <span className="self-center text-sm text-muted" data-testid="view-only">
+                    {d.downloadOnly
+                      ? 'View only, and this type of file cannot open here. Ask the firm for a PDF copy.'
+                      : 'View only'}
+                  </span>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    aria-label={`Download ${d.fileName}`}
+                    onClick={() => void open(d.documentId, false)}
+                  >
+                    Download
+                  </Button>
+                )}
               </span>
             </li>
           ))}

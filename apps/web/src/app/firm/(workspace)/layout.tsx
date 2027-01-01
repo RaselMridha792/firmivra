@@ -50,6 +50,7 @@ import {
   HelpSupportPanel,
   NewMenu,
 } from '../../../components/app-shell/firm-controls';
+import { IdleWarning } from '../../../components/app-shell/idle-warning';
 import type { NavItem } from '../../../components/app-shell/types';
 import { FirmContext } from '../../../components/firm-context';
 import { useNonce } from '../../../components/nonce';
@@ -60,6 +61,7 @@ import { COMPANY } from '../../../lib/company';
 import { portalAuth } from '../../../lib/auth';
 import { useApiQuery } from '../../../lib/query';
 import { applyFirmTheme } from '../../../lib/theme';
+import { errorMessage } from '../../../lib/errors';
 import { claimCache } from '../../../lib/session';
 import { pageCallsScript, startEarly, takeEarly } from '../../../lib/early';
 import { mocked } from '../../../lib/mock';
@@ -77,6 +79,8 @@ type MenuItem = Omit<NavItem, 'children'> & {
   managers?: true;
   /** Communications follow-up B01: shown only to a member whose grants include viewing it. */
   module?: PermissionModule;
+  /** Staff open it by their role, although the default grid does not list it for them. */
+  staff?: true;
   children?: MenuItem[];
 };
 
@@ -108,7 +112,11 @@ const items: MenuItem[] = [
   link('Tax Returns', IdentificationCard, '/tax-returns'),
   link('Bookkeeping', Calculator, '/bookkeeping'),
   link('Payroll', CurrencyDollar, '/payroll'),
-  link('Tax Planning & Strategy', ChartPieSlice, '/tax-planning'),
+  {
+    ...link('Tax Planning & Strategy', ChartPieSlice, '/tax-planning'),
+    module: 'TAX_PLANNING' as const,
+    staff: true as const,
+  },
   link('Business Advisory & Development', Briefcase, '/business-advisory'),
   link('Invoices & Payments', Receipt, '/invoices'),
   link('Messages', ChatCircleDots, '/messages'),
@@ -197,7 +205,7 @@ function FirmArea({ children }: { children: ReactNode }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [firm, setFirm] = useState<BusinessSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ code: string; text: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -216,7 +224,15 @@ function FirmArea({ children }: { children: ReactNode }) {
         else if (e instanceof ApiRequestError && e.status === 401) router.replace('/sign-in');
         // An in-person signing locked this session: only the kiosk's own pages open (R13).
         else if (code === 'KIOSK_LOCKED') router.replace('/firm-sign/in-person');
-        else setError(code);
+        else
+          setError({
+            code,
+            // The Access Start Date's own text says the day.
+            text:
+              code === 'ACCESS_NOT_STARTED'
+                ? errorMessage(e)
+                : (FIRM_ERRORS[code] ?? "We couldn't open your firm."),
+          });
       },
     );
     return () => {
@@ -236,10 +252,8 @@ function FirmArea({ children }: { children: ReactNode }) {
         data-testid="firm-error"
         className="mx-auto flex max-w-xl flex-col items-start gap-3 p-6"
       >
-        <p className="font-medium text-text">
-          {FIRM_ERRORS[error] ?? "We couldn't open your firm."}
-        </p>
-        <p className="text-sm text-muted">({error})</p>
+        <p className="font-medium text-text">{error.text}</p>
+        <p className="text-sm text-muted">({error.code})</p>
         <Button variant="secondary" onClick={() => void signOut()}>
           Sign out
         </Button>
@@ -260,6 +274,7 @@ function FirmArea({ children }: { children: ReactNode }) {
     <FirmShell firm={firm} role={role} manager={manager}>
       {/* Pages read the firm and the role with useFirm() (and <RequireRole>). */}
       <FirmContext value={{ firm, role, refresh }}>{children}</FirmContext>
+      <IdleWarning />
     </FirmShell>
   );
 }
@@ -309,7 +324,9 @@ function FirmShell({
       clockFallback={clockFallback}
       sections={[
         items
-          .filter((i) => (manager || !i.managers) && mayView(i.module))
+          .filter(
+            (i) => (manager || !i.managers) && (mayView(i.module) || (i.staff && role === 'STAFF')),
+          )
           .map((i) =>
             i.children ? { ...i, children: i.children.filter((c) => manager || !c.managers) } : i,
           )

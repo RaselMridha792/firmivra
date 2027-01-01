@@ -23,7 +23,15 @@ import {
   type TeamView,
 } from './team-api';
 import { TeamKpis } from './team-kpis';
-import { ButtonLink, members as countText, QuietLine, TEAM_KEY, UNREACHABLE } from './team-parts';
+import {
+  ButtonLink,
+  members as countText,
+  QuietLine,
+  TEAM_ADD_ACTIVE,
+  TEAM_ADD_INACTIVE,
+  TEAM_KEY,
+  UNREACHABLE,
+} from './team-parts';
 import {
   type BulkCommand,
   FilterRow,
@@ -212,12 +220,12 @@ export function TeamScreen() {
               <PaperPlaneTilt aria-hidden weight="fill" className="size-5" />
               Team Communication
             </Button>
-            {can?.add ? (
+            {can?.add && TEAM_ADD_ACTIVE ? (
               <ButtonLink href="/team/new">
                 <Plus aria-hidden weight="bold" className="size-5" />
                 Add Team Member
               </ButtonLink>
-            ) : rightsUnknown ? (
+            ) : can?.add || rightsUnknown ? (
               <Button disabled>
                 <Plus aria-hidden weight="bold" className="size-5" />
                 Add Team Member
@@ -226,6 +234,12 @@ export function TeamScreen() {
           </>
         }
       />
+
+      {can?.add && !TEAM_ADD_ACTIVE ? (
+        <p data-testid="team-add-inactive" className="text-sm text-muted">
+          {TEAM_ADD_INACTIVE}
+        </p>
+      ) : null}
 
       {feedback ? (
         <Toast

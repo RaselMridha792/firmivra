@@ -288,25 +288,6 @@ export const BillingPaymentIssuesSummary = z.object({
 });
 export type BillingPaymentIssuesSummary = z.infer<typeof BillingPaymentIssuesSummary>;
 
-export const RetryBillingInvoiceRequest = z
-  .strictObject({
-    manual: z.boolean().default(true),
-  })
-  .default({ manual: true });
-export type RetryBillingInvoiceRequest = z.input<typeof RetryBillingInvoiceRequest>;
-
-export const SendFailureEmailRequest = z
-  .strictObject({
-    recipientEmail: z.string().email().optional(),
-  })
-  .default({});
-export type SendFailureEmailRequest = z.input<typeof SendFailureEmailRequest>;
-
-export const BillingActionReasonRequest = z.strictObject({
-  reason: text(500, 'many', 'Provide a required reason'),
-});
-export type BillingActionReasonRequest = z.input<typeof BillingActionReasonRequest>;
-
 export const SaveDisputeNoteRequest = z.strictObject({
   notes: text(2000, 'many', 'Provide notes'),
 });
@@ -495,6 +476,8 @@ export const BillingInvoiceDetail = BillingInvoice.extend({
   credits: z.array(BillingInvoiceCredit),
   history: z.array(BillingEvent),
   schedule: z.object({ id: Id, description: z.string() }).nullable(),
+  /** Where this request emailed the invoice (the firm's billing contact now); null: it did not. */
+  emailedTo: z.string().nullable(),
 });
 export type BillingInvoiceDetail = z.infer<typeof BillingInvoiceDetail>;
 

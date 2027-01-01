@@ -8,7 +8,16 @@ import {
   type MyRequestPacketItem,
   UPLOAD_LIMITS,
 } from '@firmivra/types';
-import { Badge, Button, Card, FileDropzone, Select, Skeleton } from '@firmivra/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  checkFiles,
+  FileDropzone,
+  type FileRejection,
+  Select,
+  Skeleton,
+} from '@firmivra/ui';
 import {
   AlertCircle,
   ArrowLeft,
@@ -30,6 +39,7 @@ import { documentMaxBytes } from '../../../../../../../lib/document-limit';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { refusedFiles } from '../../../../../../../lib/refused-files';
 import { checkUploadBatch, uploadFile } from '../../../../../../../lib/upload';
 import { useSupportRecord } from '../../../_components/support-record';
 import { usePortal } from '../../../../layout';
@@ -100,6 +110,8 @@ export function PacketScreen() {
   const [tab, setTab] = useState<Tab>('checklist');
   const [target, setTarget] = useState('');
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  /** The files of the last choice that were not sent; it stays beside the result of the others. */
+  const [refused, setRefused] = useState('');
   const p = packet.data;
   useSupportRecord(p ? `the document request for ${p.service.title}` : null);
   // DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB.
@@ -135,8 +147,13 @@ export function PacketScreen() {
     openLinkInNewTab(() => api.myDocuments(slug).view(id)),
   );
 
+  const refuse = (rejections: FileRejection[]) => {
+    setNotice(null);
+    setRefused(refusedFiles(rejections, { types: UPLOAD_LIMITS.typeNames, maxBytes }));
+  };
   const send = (item: MyRequestPacketItem, files: File[]) => {
     setNotice(null);
+    setRefused('');
     upload.mutate(
       { item, files: p?.allowMultipleFiles ? files : files.slice(0, 1) },
       {
@@ -148,6 +165,12 @@ export function PacketScreen() {
         onError: (e) => setNotice({ tone: 'error', text: errorMessage(e, DOCUMENT_ERRORS) }),
       },
     );
+  };
+  /** An item's own Upload file button takes what the drop area takes. */
+  const pick = (item: MyRequestPacketItem, files: File[]) => {
+    const { accepted, rejected } = checkFiles(files, { accept: ACCEPT, maxBytes });
+    if (accepted.length) send(item, accepted);
+    if (rejected.length) refuse(rejected);
   };
   const view = (id: string) =>
     download.mutate(id, {
@@ -273,6 +296,11 @@ export function PacketScreen() {
           {notice.text}
         </p>
       ) : null}
+      {refused ? (
+        <p role="alert" className="text-sm wrap-anywhere text-danger">
+          {refused}
+        </p>
+      ) : null}
 
       <div className="grid min-w-0 gap-5 lg:grid-cols-[1fr_22rem]">
         <Card className="flex min-w-0 flex-col p-0!" data-testid="packet-tabs">
@@ -322,7 +350,7 @@ export function PacketScreen() {
                           item={item}
                           busy={upload.isPending}
                           onView={view}
-                          onPick={(files) => send(item, files)}
+                          onPick={(files) => pick(item, files)}
                         />
                       ))}
                     </ul>
@@ -459,9 +487,7 @@ export function PacketScreen() {
                   disabled={upload.isPending || !chosen}
                   hints={[`${UPLOAD_LIMITS.typeNames}, up to ${megabytes(maxBytes)} each.`]}
                   onFiles={(files) => chosen && send(chosen, files)}
-                  onReject={() =>
-                    setNotice({ tone: 'error', text: DOCUMENT_ERRORS.FILE_TYPE_NOT_ALLOWED })
-                  }
+                  onReject={refuse}
                 />
                 {upload.isPending ? (
                   <p role="status" className="text-sm text-muted">

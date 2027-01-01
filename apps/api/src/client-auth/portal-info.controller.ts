@@ -34,9 +34,8 @@ export const DEFAULT_PRIMARY_COLOR = '#1F3A6B';
 /** Until the firm picks its own accent (settings or the setup wizard): the mockups' gold. */
 export const DEFAULT_ACCENT_COLOR = '#C9A227';
 // Prelaunch-N1: the platform support contact the public package pages show until a Super Admin
-// saves the real one in System Settings > General. The phone is a synthetic placeholder; the lead
-// replaces it (in settings or here) before launch.
-export const DEFAULT_PLATFORM_SUPPORT_PHONE = '(404) 555-0100';
+// saves one in System Settings > General: the company phone on the website (apps/web lib/company.ts).
+export const DEFAULT_PLATFORM_SUPPORT_PHONE = '(770) 238-9815';
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 const KIND = { terms: 'TERMS', privacy: 'PRIVACY' } as const;

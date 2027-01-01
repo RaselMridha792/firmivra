@@ -357,6 +357,122 @@ describe('the saved grid decides what the guard allows', () => {
     expect((await make()).status).toBe(201);
   });
 
+  it('closes a module the firm took away from the Staff role, and only that one', async () => {
+    const view = (path: string) => call('get', path, staffA);
+    // A grid the firm never saved closes nothing, also where the Staff default has no cell.
+    expect(cell(await grid('STAFF'), 'TEMPLATES', 'VIEW')?.granted).toBe(false);
+    expect((await view('/templates')).status).toBe(200);
+    expect((await view('/invoices')).status).toBe(200);
+    const invoices = (await grid('STAFF')).cells.filter((c) => c.module === 'INVOICES_PAYMENTS');
+    ok(
+      await save(
+        'STAFF',
+        invoices.map((c) => ({ module: c.module, capability: c.capability, granted: false })),
+      ),
+    );
+    expectError(await view('/invoices'), 403, 'FORBIDDEN');
+    // What the firm did not take away stays as it was.
+    expect((await view('/templates')).status).toBe(200);
+    expect((await view('/tasks')).status).toBe(200);
+    ok(await call('delete', '/roles/STAFF/permissions', ownerA));
+    expect((await view('/invoices')).status).toBe(200);
+  });
+
+  it('without the Dashboard the workspace still opens for everyone; its numbers do not', async () => {
+    const grants = app.get(PermissionGrantsService);
+    /** What the workspace asks for on every page: the firm, the member's permissions, the bell. */
+    const shell = async (who: Who) => {
+      expect(ok(await call('get', '', who))).toEqual({
+        id: firms.a,
+        slug: `r55r-a-${run}`,
+        name: `Firm r55r-a-${run}`,
+        status: 'ACTIVE',
+      });
+      const mine = ok(await call('get', '/dashboard/permissions', who)) as {
+        grants: Record<string, string[]>;
+      };
+      ok(await call('get', '/me/notifications', who));
+      ok(await call('get', '/me/notifications/unread-count', who));
+      ok(await call('post', '/me/notifications/read-all', who, {}));
+      // Someone else's notice, or none: the bell's own 404, not a 403.
+      expect((await call('post', `/me/notifications/${randomUUID()}/read`, who, {})).status).toBe(
+        404,
+      );
+      return mine.grants['DASHBOARD'];
+    };
+    const closed = async (who: Who) => {
+      expect(await shell(who)).toEqual([]);
+      for (const path of ['/dashboard/summary', '/me/profile', '/me/notification-preferences'])
+        expectError(await call('get', path, who), 403, 'FORBIDDEN');
+    };
+    const open = async (who: Who) => {
+      expect(await shell(who)).toContain('VIEW');
+      ok(await call('get', '/dashboard/summary', who));
+    };
+    const off = (await grid('STAFF')).cells
+      .filter((c) => c.module === 'DASHBOARD')
+      .map(({ module, capability }) => ({ module, capability, granted: false }));
+
+    // The role's own grid: Staff, Admin and a grid role.
+    for (const [role, who] of [
+      ['STAFF', staffA],
+      ['ADMIN', adminA],
+      ['TAX_PREPARER', preparerA],
+    ] as const) {
+      await open(who);
+      ok(await save(role, off));
+      await closed(who);
+      ok(await call('delete', `/roles/${role}/permissions`, ownerA));
+      await open(who);
+    }
+
+    // A custom role, on Staff and on a grid role.
+    for (const [basedOn, who] of [
+      ['STAFF', staffA],
+      ['TAX_PREPARER', preparerA],
+    ] as const) {
+      const made = ok(
+        await call('post', '/roles/custom', ownerA, {
+          name: `No dashboard ${basedOn}`,
+          basedOn,
+          grants: off,
+        }),
+        201,
+      ) as { id: string };
+      const give = (customRoleId: string | null) =>
+        inFirm('a', (tx) =>
+          tx.membership.updateMany({
+            where: { businessId: firms.a, userId: who.id },
+            data: { customRoleId },
+          }),
+        );
+      await give(made.id);
+      await closed(who);
+      await give(null);
+      await open(who);
+    }
+
+    // The member's own refusal.
+    for (const who of [staffA, adminA, preparerA]) {
+      const { id: membershipId } = await inFirm('a', (tx) =>
+        tx.membership.findFirstOrThrow({
+          where: { businessId: firms.a, userId: who.id },
+          select: { id: true },
+        }),
+      );
+      await inFirm('a', (tx) =>
+        tx.memberPermission.createMany({
+          data: off.map((cell) => ({ businessId: firms.a, membershipId, ...cell })),
+        }),
+      );
+      grants.invalidateMember(firms.a);
+      await closed(who);
+      await inFirm('a', (tx) => tx.memberPermission.deleteMany({ where: { membershipId } }));
+      grants.invalidateMember(firms.a);
+      await open(who);
+    }
+  });
+
   it('takes a default away too', async () => {
     const tasks = () => call('get', '/tasks', preparerA);
     const before = await tasks();

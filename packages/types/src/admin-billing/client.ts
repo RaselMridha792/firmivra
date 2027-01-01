@@ -54,9 +54,6 @@ import {
   BillingPaymentIssuesPage,
   PlatformPaymentAttemptItem,
   PlatformDisputeItem,
-  RetryBillingInvoiceRequest,
-  SendFailureEmailRequest,
-  BillingActionReasonRequest,
   SaveDisputeNoteRequest,
   UploadDisputeEvidenceRequest,
   DisputeDecisionRequest,
@@ -340,42 +337,11 @@ export function createAdminBillingClient(request: ApiRequest) {
         `${BASE}/payment-issues${listQuery(BillingPaymentIssuesQuery, query)}`,
       ),
 
-    retryInvoice: async (
-      id: string,
-      body: RetryBillingInvoiceRequest = {},
-    ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: BillingInvoiceDetail }> =>
-      request(
-        z.object({ attempt: PlatformPaymentAttemptItem, invoice: BillingInvoiceDetail }),
-        `${invoice(id)}/retry`,
-        post(parseInput(RetryBillingInvoiceRequest, body)),
-      ),
-
     invoiceAttempts: async (id: string): Promise<PlatformPaymentAttemptItem[]> =>
       request(z.array(PlatformPaymentAttemptItem), `${invoice(id)}/attempts`),
 
-    sendFailureEmail: async (id: string, body: SendFailureEmailRequest = {}): Promise<BillingOk> =>
-      request(
-        BillingOk,
-        `${invoice(id)}/send-failure-email`,
-        post(parseInput(SendFailureEmailRequest, body)),
-      ),
-
     contactFirm: async (id: string): Promise<BillingOk> =>
       request(BillingOk, `${invoice(id)}/contact-firm`, post()),
-
-    suspendFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
-      request(
-        BillingOk,
-        `${BASE}/firms/${firmId}/suspend`,
-        post(parseInput(BillingActionReasonRequest, body)),
-      ),
-
-    cancelFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
-      request(
-        BillingOk,
-        `${BASE}/firms/${firmId}/cancel`,
-        post(parseInput(BillingActionReasonRequest, body)),
-      ),
 
     disputes: async (): Promise<PlatformDisputeItem[]> =>
       request(z.array(PlatformDisputeItem), `${BASE}/disputes`),

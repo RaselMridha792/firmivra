@@ -58,6 +58,10 @@ const FIRMS = [
   'date',
   'formula',
   'free',
+  'held',
+  'byhand',
+  'owing',
+  'ended',
 ] as const;
 type FirmKey = (typeof FIRMS)[number];
 const firms = {} as Record<FirmKey, { id: string; name: string }>;
@@ -194,6 +198,7 @@ beforeAll(async () => {
           slug: `subs-${run}-${key}`,
           name,
           status: key === 'pending' ? 'PENDING_SETUP' : 'ACTIVE',
+          activatedAt: key === 'pending' ? null : new Date(),
         },
         select: { id: true },
       });
@@ -388,7 +393,7 @@ describe('Add Subscription and Start Trial', () => {
       status: 'PENDING',
       balanceCents: 12_000,
       description: `Fake BASIC ${run} (Monthly)`,
-      sendError: 'EMAIL_NOT_SET_UP',
+      sendError: null,
     });
     expect(record.amountDueCents).toBe(12_000);
     expect(record).toMatchObject({ currentPeriodStart: today(), paidThroughOn: next });
@@ -911,6 +916,130 @@ describe('Auto-Renew, suspension and reactivation', () => {
     const schedules = await schedulesOf(id);
     expect(schedules.map((s) => s.status)).toEqual(['CANCELED', 'ACTIVE']);
     expect((await detail(id)).closure).toBeNull();
+  });
+});
+
+describe('the firm’s account actions', () => {
+  const firmAction = async (key: FirmKey, action: 'suspend' | 'reactivate' | 'close') =>
+    ok(
+      await request(app.getHttpServer())
+        .post(`/api/v1/admin/firms/${firms[key].id}/${action}`)
+        .set('authorization', `Bearer ${await tokenFor(fx.users.admin.email)}`)
+        .set('x-forwarded-for', viewer())
+        .send({ reason: `Fake: ${action}` }),
+    );
+  /** A recurring invoice of the firm made by hand in Billing, not the subscription's. */
+  const byHand = (key: FirmKey, status: 'ACTIVE' | 'PAUSED') =>
+    owner('admin', (tx) =>
+      tx.platformRecurringInvoice.create({
+        data: {
+          businessId: firms[key].id,
+          description: 'Fake bookkeeping add-on',
+          amountCents: 5_000,
+          frequency: 'MONTHLY',
+          startDate: asDate(subscriptionAddDays(today(), -60)),
+          nextInvoiceDate: asDate(subscriptionAddDays(today(), 20)),
+          status,
+          createdByUserId: fx.users.admin.id,
+        },
+      }),
+    );
+  const schedule = (id: string) =>
+    owner('admin', (tx) => tx.platformRecurringInvoice.findUniqueOrThrow({ where: { id } }));
+  /** Whether the subscription is among those the MRR counts. */
+  const paying = async (id: string) =>
+    SubscriptionPage.parse(
+      ok(await call('get', `?search=${run}&status=PAYING&pageSize=100`)),
+    ).items.some((r) => r.id === id);
+
+  it('Suspend pauses the subscription and the schedules; Reactivate brings the same back', async () => {
+    await subscribe('held');
+    const id = subs.held!;
+    const on = await byHand('held', 'ACTIVE');
+    const off = await byHand('held', 'PAUSED');
+    expect(await paying(id)).toBe(true);
+    const next = (await schedulesOf(id))[0]!.nextInvoiceDate;
+
+    await firmAction('held', 'suspend');
+    const suspended = await detail(id);
+    expect(suspended.status).toBe('SUSPENDED');
+    expect(suspended.suspension).toMatchObject({ kind: 'ADMIN', reason: 'Fake: suspend' });
+    expect(suspended.events[0]).toMatchObject({ fromStatus: 'ACTIVE', toStatus: 'SUSPENDED' });
+    expect((await schedulesOf(id))[0]).toMatchObject({ status: 'PAUSED', nextInvoiceDate: next });
+    expect((await schedule(on.id)).status).toBe('PAUSED');
+    expect(await paying(id)).toBe(false);
+
+    await firmAction('held', 'reactivate');
+    const back = await detail(id);
+    expect(back).toMatchObject({ status: 'ACTIVE', suspension: null });
+    expect(back.events[0]).toMatchObject({ fromStatus: 'SUSPENDED', toStatus: 'ACTIVE' });
+    expect((await schedulesOf(id))[0]).toMatchObject({ status: 'ACTIVE', nextInvoiceDate: next });
+    expect((await schedule(on.id)).status).toBe('ACTIVE');
+    expect((await schedule(off.id)).status).toBe('PAUSED');
+    expect(await paying(id)).toBe(true);
+  });
+
+  it('an invoice day that passed while suspended becomes today, once', async () => {
+    const id = subs.held!;
+    await firmAction('held', 'suspend');
+    const manual = await owner('admin', async (tx) => {
+      // As if three months went by.
+      await tx.platformRecurringInvoice.updateMany({
+        where: { businessId: firms.held.id, status: 'PAUSED' },
+        data: { nextInvoiceDate: asDate(subscriptionAddDays(today(), -90)) },
+      });
+      return tx.platformRecurringInvoice.findFirstOrThrow({
+        where: { businessId: firms.held.id, subscriptionId: null },
+        orderBy: { createdAt: 'asc' },
+      });
+    });
+    await firmAction('held', 'reactivate');
+    expect((await schedulesOf(id))[0]!.nextInvoiceDate).toEqual(asDate(today()));
+    expect((await detail(id)).nextBillingOn).toBe(subscriptionAddMonths(today(), 1));
+    expect((await schedule(manual.id)).nextInvoiceDate).toEqual(asDate(today()));
+  });
+
+  it('a subscription suspended by hand stays suspended when its firm comes back', async () => {
+    await subscribe('byhand');
+    const id = subs.byhand!;
+    result(await post(id, 'suspend', { kind: 'PAUSE', reason: 'Fake: their pause' }));
+    await firmAction('byhand', 'suspend');
+    await firmAction('byhand', 'reactivate');
+    expect((await detail(id)).suspension).toMatchObject({
+      kind: 'PAUSE',
+      reason: 'Fake: their pause',
+    });
+    expect((await schedulesOf(id))[0]!.status).toBe('PAUSED');
+  });
+
+  it('Past Due comes back as Past Due while money is owed, and as Active once it is paid', async () => {
+    await subscribe('owing');
+    const id = subs.owing!;
+    await owner('admin', (tx) =>
+      tx.platformFirmSubscription.update({ where: { id }, data: { status: 'PAST_DUE' } }),
+    );
+    await firmAction('owing', 'suspend');
+    await firmAction('owing', 'reactivate');
+    expect((await detail(id)).status).toBe('PAST_DUE');
+    await firmAction('owing', 'suspend');
+    await payOpen(firms.owing.id);
+    await firmAction('owing', 'reactivate');
+    expect((await detail(id)).status).toBe('ACTIVE');
+  });
+
+  it('Close ends the subscription, with its history row, and every schedule', async () => {
+    await subscribe('ended');
+    const id = subs.ended!;
+    const on = await byHand('ended', 'ACTIVE');
+    const off = await byHand('ended', 'PAUSED');
+    await firmAction('ended', 'close');
+    const closed = await detail(id);
+    expect(closed).toMatchObject({ status: 'CANCELLED', autoRenew: false, nextBillingOn: null });
+    expect(closed.closure).toMatchObject({ reason: 'Fake: close' });
+    expect(closed.events[0]).toMatchObject({ action: 'CANCELED', toStatus: 'CANCELLED' });
+    for (const s of [...(await schedulesOf(id)), await schedule(on.id), await schedule(off.id)])
+      expect(s.status).toBe('CANCELED');
+    expect((await auditsOf(id)).map((a) => a.action)).toContain('subscription.closed');
   });
 });
 

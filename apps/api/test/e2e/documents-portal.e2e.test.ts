@@ -1037,6 +1037,18 @@ describe('portal lists, views and downloads', () => {
       const refused = await call('get', `/me/documents/${f.id}/download`, people.spouse);
       expectError(refused, 403, 'VIEW_ONLY');
       expect(codeOf(refused)?.message).toBe(DOCUMENT_ERRORS.VIEW_ONLY);
+      // A Word file opens in no browser tab, so View would save it: refused too.
+      const word = await firmFile(
+        { shareWithClient: true, fileName: 'R20_view_only.docx', contentType: DOCX },
+        office('docx'),
+      );
+      await grant(word.id, 'spouse', { canDownload: false });
+      for (const query of ['', '?view=1'])
+        expectError(
+          await call('get', `/me/documents/${word.id}/download${query}`, people.spouse),
+          403,
+          'VIEW_ONLY',
+        );
       // The other household login has no grant on it: it downloads as before.
       expect((await listed(people.primary, f.id))?.viewOnly).toBe(false);
       const link = await call('get', `/me/documents/${f.id}/download`, people.primary);

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createRolesMock, createStaffMock } from '../mocks/staff-management';
 
 const give = {
-  grants: [{ module: 'INTEGRATIONS' as const, capability: 'VIEW' as const, granted: true }],
+  grants: [{ module: 'SETTINGS' as const, capability: 'VIEW' as const, granted: true }],
   acknowledgeEscalation: true,
 };
 const refused = { status: 403, code: 'CANNOT_GRANT' };
@@ -14,10 +14,10 @@ const refused = { status: 403, code: 'CANNOT_GRANT' };
 describe('staff management mock: SM02', () => {
   it('an Admin gives no cell they lack themselves; one they have, they still give', async () => {
     const admin = createRolesMock({ role: 'ADMIN' });
-    // Integrations taken from the Admin role: this Admin lacks it now.
+    // Settings taken from the Admin role: this Admin lacks it now.
     await admin.savePermissions('ADMIN', {
       grants: PermissionCapability.options.map((capability) => ({
-        module: 'INTEGRATIONS' as const,
+        module: 'SETTINGS' as const,
         capability,
         granted: false,
       })),
@@ -32,7 +32,7 @@ describe('staff management mock: SM02', () => {
     await expect(staff.setPermissions(hana!.id, give)).rejects.toMatchObject(refused);
     await expect(
       staff.setOverrides(hana!.id, {
-        overrides: [{ module: 'INTEGRATIONS', capability: 'VIEW', mode: 'ALLOW' }],
+        overrides: [{ module: 'SETTINGS', capability: 'VIEW', mode: 'ALLOW' }],
         acknowledgeEscalation: true,
       }),
     ).rejects.toMatchObject(refused);
@@ -50,7 +50,7 @@ describe('staff management mock: SM02', () => {
     const owner = createRolesMock({ role: 'OWNER' });
     const saved = await owner.savePermissions('TAX_PREPARER', give);
     expect(
-      saved.cells.find((c) => c.module === 'INTEGRATIONS' && c.capability === 'VIEW')?.granted,
+      saved.cells.find((c) => c.module === 'SETTINGS' && c.capability === 'VIEW')?.granted,
     ).toBe(true);
   });
 });

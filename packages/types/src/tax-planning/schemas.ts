@@ -365,6 +365,14 @@ export const PlanDocument = z.object({
   sharedWithClient: z.boolean(),
   /** False for a firm-only (internal) document: it is never shown to a client. */
   shareable: z.boolean(),
+  /**
+   * The newest version of a file that was replaced in Documents: the client is no longer shown
+   * the one on the plan. Null when it was not replaced. Optional for older readers.
+   */
+  newerVersion: z
+    .object({ documentId: z.uuid(), fileName: z.string(), versionNo: z.number().int() })
+    .nullable()
+    .optional(),
   addedBy: MemberRef.nullable(),
   addedAt: DateTime,
 });
@@ -615,6 +623,8 @@ export const CreateTaxPlanRequest = z.strictObject({
   otherGoal: clearable(text(300)),
   /** Review 3 R13: the custom goals. With any, the plan's goals include OTHER. */
   customGoals: CustomGoals.optional(),
+  /** Internal notes, as the plan update takes them: never shown to the client. */
+  notes: clearable(text(5_000, 'many')),
   assignedUserId: z.uuid().nullable().optional(),
   targetCompletionOn: CalendarDate.nullable().optional(),
   nextDiscussionOn: CalendarDate.nullable().optional(),
@@ -754,11 +764,17 @@ export const ReorderPlanStrategiesRequest = z.strictObject({
 });
 export type ReorderPlanStrategiesRequest = z.input<typeof ReorderPlanStrategiesRequest>;
 
-/** POST .../plans/{id}/documents (stage 4): links a document of the plan's client (uploaded in Documents). */
+/**
+ * POST .../plans/{id}/documents (stage 4): links a document of the plan's client (uploaded in
+ * Documents). With `replacesDocumentId` it takes the place of that file of the plan, whose
+ * `newerVersion` it must be; the category and strategy are kept, and it stays internal until
+ * staff share it.
+ */
 export const AttachPlanDocumentRequest = z.strictObject({
   documentId: z.uuid(),
   category: clearable(text(60)),
   planStrategyId: PlanStrategyId.nullable().optional(),
+  replacesDocumentId: z.uuid().optional(),
 });
 export type AttachPlanDocumentRequest = z.input<typeof AttachPlanDocumentRequest>;
 
@@ -776,6 +792,12 @@ export const PlanClientFile = z.object({
   documentId: z.uuid(),
   fileName: z.string(),
   category: z.string().nullable(),
+  /** In the portal: the firm shared this file with this login to view only (403 VIEW_ONLY). */
+  viewOnly: z.boolean().optional(),
+  /** In the portal: a type no browser tab shows (Word, Excel), so there is nothing to View. */
+  downloadOnly: z.boolean().optional(),
+  /** In the Client Plan: shared with the plan, but the client's access to the file was ended. */
+  accessEnded: z.boolean().optional(),
 });
 export type PlanClientFile = z.infer<typeof PlanClientFile>;
 
@@ -804,7 +826,7 @@ export const TaxPlanClientView = z.object({
   documents: z.array(PlanClientFile),
   /**
    * What the client has in the portal now: the newest version sent or delivered and the files they
-   * can open with it. Null when the plan was never sent.
+   * can open with it (never one whose access was ended). Null when the plan was never sent.
    */
   sent: z
     .object({
@@ -1618,7 +1640,8 @@ export type TaxOpportunityEventList = z.infer<typeof TaxOpportunityEventList>;
  * clients for a tax year under the documented rules. It never overrides a Not Applicable or
  * Dismissed opportunity before its suppression date or without a material change, and leaves an
  * opportunity a person reviewed as it is. Runs in the background for many clients: the answer
- * says how many were found and updated so far.
+ * says how many were found and updated so far. With no tax year it screens the newest year that has
+ * tax tables; a year without them is 400.
  */
 export const RunScreeningRequest = z.strictObject({
   clientId: z.uuid().optional(),
@@ -1626,6 +1649,8 @@ export const RunScreeningRequest = z.strictObject({
 });
 export type RunScreeningRequest = z.input<typeof RunScreeningRequest>;
 export const RunScreeningResult = z.object({
+  /** The tax year screened. */
+  taxYear: z.number().int(),
   clientsScreened: z.number().int(),
   created: z.number().int(),
   updated: z.number().int(),

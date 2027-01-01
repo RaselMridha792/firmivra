@@ -72,10 +72,13 @@ import {
   type TaxPlanningClient,
   type TaxScenario,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockNoView } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockNewerVersion } from './document-library';
+import { addMockClientFile, mockFirmDocument } from './documents';
 import { mockPlanDocx } from './plan-docx';
 import { mockPlanPdf, mockPlanPdfName } from './plan-pdf';
+import { registerServiceEngagement } from './service-engagements';
 
 /** Mock mode only: the firm's logo for the plan's document view (a synthetic badge). */
 const mockLogo = () =>
@@ -139,6 +142,18 @@ const olderRecords = (): boolean => {
   if (typeof window === 'undefined') return false;
   try {
     return window.sessionStorage.getItem('firmivra-mock:tax-plan-older') === 'on';
+  } catch {
+    return false;
+  }
+};
+/**
+ * A spec's switch (sessionStorage 'firmivra-mock:tax-plan-linked' = 'on', set before the page
+ * loads): the first client's current plan has a client discussion, and its file is in Documents.
+ */
+const linkedRecords = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem('firmivra-mock:tax-plan-linked') === 'on';
   } catch {
     return false;
   }
@@ -483,6 +498,9 @@ export function createTaxPlanningMock({
   const id = (block: string) => uid(block, next++);
   const run = async <T>(work: () => T): Promise<T> => {
     await mockDelay();
+    // As the API: a role without Tax Planning is refused.
+    if (mockNoView().has('TAX_PLANNING'))
+      throw fail(403, 'FORBIDDEN', 'You do not have access to this action');
     return copy(work());
   };
   /** Review 3 (R02): the plan's client-facing sections, as the document view shows them. */
@@ -883,8 +901,11 @@ export function createTaxPlanningMock({
     'DRAFT',
     'SCHEDULED',
     'IN_PROGRESS',
+    'UNDER_REVIEW',
     'AWAITING_CLIENT',
     'READY_FOR_REVIEW',
+    'CLIENT_APPROVED',
+    'FINALIZED',
   ];
   const strip = <T extends object>(x: T): Omit<T, '_versions' | '_events'> => {
     const {
@@ -903,6 +924,10 @@ export function createTaxPlanningMock({
       const may = role !== 'STAFF';
       d.canEdit = may && !CONTENT_FROZEN.includes(d.status) && d.status !== 'CLOSED';
       d.canTrack = may && d.status !== 'CLOSED';
+      d.documents = d.documents.map((f) => ({
+        ...f,
+        newerVersion: mockNewerVersion(f.documentId),
+      }));
     }
     return rest as Omit<T, '_versions' | '_events'>;
   };
@@ -1204,6 +1229,30 @@ export function createTaxPlanningMock({
   // Review 3 R10: two older records, for a spec that asks for them in its tab (sessionStorage
   // 'firmivra-mock:tax-plan-older' = 'on', set before the page loads): one Implemented with nothing
   // recorded behind it, and one sent for review that was left In Progress.
+  if (!empty && linkedRecords()) {
+    const plan = plans.find((x) => x.documents.length > 0)!;
+    plan.discussions = [
+      {
+        id: uid('d5f1', 1),
+        startsAt: '2026-11-15T20:50:00.000Z',
+        endsAt: '2026-11-15T21:20:00.000Z',
+        timeZone: 'America/Chicago',
+        status: 'CONFIRMED',
+        staff: ALEX,
+      },
+    ];
+    const service = { id: uid('d5f2', 1), title: 'Tax Planning' };
+    registerServiceEngagement({
+      id: service.id,
+      clientId: plan.client.id,
+      clientName: plan.client.name,
+      kind: 'ANNUAL_TAX',
+      title: service.title,
+      status: 'ACTIVE',
+    });
+    const { documentId, fileName } = plan.documents[0]!;
+    addMockClientFile({ id: documentId, clientId: plan.client.id, service, fileName });
+  }
   if (!empty && olderRecords()) {
     const bare = newPlan(7, `${YEAR - 1} Older Plan`, 'IMPLEMENTED', [260_000]);
     bare.version = 0;
@@ -1246,7 +1295,7 @@ export function createTaxPlanningMock({
   /** R04: the plan's files shared with the client now. */
   const sharedFiles = (p: TaxPlanDetail) =>
     p.documents
-      .filter((d) => d.sharedWithClient && d.shareable)
+      .filter((d) => d.sharedWithClient && d.shareable && !mockNewerVersion(d.documentId))
       .map((d) => ({ documentId: d.documentId, fileName: d.fileName, category: d.category }));
   const findPlan = (pid: string) => {
     const p = plans.find((x) => x.id === pid);
@@ -1648,6 +1697,7 @@ export function createTaxPlanningMock({
         p.goals =
           input.customGoals !== undefined ? withOther(input.goals, p.customGoals) : input.goals;
         p.otherGoal = p.customGoals[0] ?? null;
+        p.notes = input.notes ?? null;
         p.targetCompletionOn = input.targetCompletionOn ?? null;
         p.nextDiscussionOn = input.nextDiscussionOn ?? null;
         p.inputs = [];
@@ -1792,6 +1842,7 @@ export function createTaxPlanningMock({
         ];
         if (declines || Object.keys(input).some((k) => content.includes(k))) frozen(p);
         work(p);
+        saveInBetween(p);
         conflict(p, input.etag);
         const s = p.strategies.find((x) => x.id === sid);
         if (!s) throw fail(404, 'NOT_FOUND', 'That strategy is not in the plan.');
@@ -1842,17 +1893,25 @@ export function createTaxPlanningMock({
         const p = findPlan(pid);
         editable(p);
         work(p);
+        const old = p.documents.find((d) => d.documentId === input.replacesDocumentId);
+        if (input.replacesDocumentId) {
+          if (!old) throw fail(404, 'NOT_FOUND', 'That document is not attached to the plan.');
+          if (mockNewerVersion(old.documentId)?.documentId !== input.documentId)
+            throw fail(400, 'VALIDATION_FAILED', 'This is not the newest version of that file');
+          p.documents = p.documents.filter((d) => d !== old);
+        }
+        const file = mockFirmDocument(input.documentId);
         p.documents.push({
           documentId: input.documentId,
-          fileName: 'Client_Document.pdf',
-          category: input.category ?? null,
-          planStrategyId: input.planStrategyId ?? null,
+          fileName: file?.fileName ?? 'Client_Document.pdf',
+          category: input.category ?? old?.category ?? null,
+          planStrategyId: input.planStrategyId ?? old?.planStrategyId ?? null,
           sharedWithClient: false,
-          shareable: true,
+          shareable: file?.direction !== 'INTERNAL',
           addedBy: mockMe,
           addedAt: nowIso(),
         });
-        return strip(p);
+        return strip(recompute(p));
       }),
     // Review 3 R04: staff share a plan file with the client, or stop sharing it.
     shareDocument: (pid, did, body) =>
@@ -1918,7 +1977,7 @@ export function createTaxPlanningMock({
         const p = findPlan(pid);
         editable(p);
         p.documents = p.documents.filter((d) => d.documentId !== did);
-        return strip(p);
+        return strip(recompute(p));
       }),
     setStatus: (pid, body) =>
       run(() => {
@@ -2835,8 +2894,13 @@ export function createTaxPlanningMock({
     runScreening: (body = {}) =>
       run(() => {
         manage();
-        parseInput(RunScreeningRequest, body);
+        const input = parseInput(RunScreeningRequest, body);
+        // As the API: the newest year with tax tables (2025 and 2026); any other year is refused.
+        const taxYear = input.taxYear ?? Math.min(YEAR, 2026);
+        if (taxYear !== 2025 && taxYear !== 2026)
+          throw fail(400, 'VALIDATION_FAILED', `Tax tables for ${taxYear} are not loaded.`);
         return {
+          taxYear,
           clientsScreened: refs.length,
           created: 0,
           updated: opps.length,

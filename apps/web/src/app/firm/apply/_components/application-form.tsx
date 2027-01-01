@@ -3,6 +3,7 @@
 import {
   CLIENT_VOLUMES,
   CREDENTIAL_TYPES,
+  CURRENT_FIRM_PLANS,
   ENTITY_TYPES,
   FIRM_PLANS,
   FIRM_SERVICES,
@@ -27,7 +28,7 @@ import { useFieldArray, useForm, type DefaultValues } from 'react-hook-form';
 import { api } from '../../../../lib/api';
 import { LEGAL_PATHS } from '../../../../lib/company';
 import { errorMessage } from '../../../../lib/errors';
-import { useApiMutation } from '../../../../lib/query';
+import { useApiMutation, useApiQuery } from '../../../../lib/query';
 
 const choices = <T extends Record<string, string>>(items: T) =>
   Object.entries(items).map(([value, label]) => ({ value, label }));
@@ -54,7 +55,7 @@ const defaults: DefaultValues<ApplicationBody> = {
     alternatePhone: '',
   },
   account: {
-    requestedPlan: 'STARTER',
+    requestedPlan: 'SOLOFIRM',
     teamSize: 1,
     clientVolume: 'UNDER_100',
     heardFrom: '',
@@ -101,6 +102,11 @@ export function ApplicationForm() {
   });
   const credentials = useFieldArray({ control: form.control, name: 'credentials' });
   const submit = useApiMutation((body: ApplicationBody) => api.firmApplications.submit(body));
+  const plans = useApiQuery(['public-plans'], () => api.publicPlans.list());
+  const offered = (plans.data ?? []).filter((plan) => plan.code in CURRENT_FIRM_PLANS);
+  const planOptions = offered.length
+    ? offered.map((plan) => ({ value: plan.code, label: plan.name }))
+    : choices(CURRENT_FIRM_PLANS);
 
   async function send(body: ApplicationBody) {
     try {
@@ -196,7 +202,10 @@ export function ApplicationForm() {
               }
             </ReviewRow>
             <ReviewRow label="Alternate Phone">{values.primaryAdmin.alternatePhone}</ReviewRow>
-            <ReviewRow label="Requested Plan">{FIRM_PLANS[values.account.requestedPlan]}</ReviewRow>
+            <ReviewRow label="Requested Plan">
+              {planOptions.find((option) => option.value === values.account.requestedPlan)?.label ??
+                FIRM_PLANS[values.account.requestedPlan]}
+            </ReviewRow>
             <ReviewRow label="Estimated Team Size">{values.account.teamSize}</ReviewRow>
             <ReviewRow label="Estimated Client Volume (per year)">
               {CLIENT_VOLUMES[values.account.clientVolume]}
@@ -380,7 +389,7 @@ export function ApplicationForm() {
             <div className="grid gap-4 sm:grid-cols-2">
               <Select
                 label="Requested Plan"
-                options={choices(FIRM_PLANS)}
+                options={planOptions}
                 error={issues.account?.requestedPlan?.message}
                 {...form.register('account.requestedPlan')}
               />

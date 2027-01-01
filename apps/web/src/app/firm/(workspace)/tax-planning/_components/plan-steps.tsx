@@ -2,7 +2,7 @@
 
 import { CheckCircle, WarningCircle } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   type PlanFacts,
   type StepField,
@@ -23,8 +23,6 @@ import { card, useWhen, subtle } from './tp-shared';
 // Tax Planning Review 3 R03: the editor's named steps with their progress, the saved state and its
 // time, where to resume, and the links from the next action to the exact fields still open.
 
-const CHANGED = 'firmivra:tax-plan-resume';
-
 /** Keeps where the user is working on this plan (this browser only: a step and a field id). */
 export function rememberPosition(planId: string, step: StepNo, field: string | null = null) {
   try {
@@ -32,20 +30,11 @@ export function rememberPosition(planId: string, step: StepNo, field: string | n
       resumeKey(planId),
       JSON.stringify({ step, field, at: new Date().toISOString() }),
     );
-    window.dispatchEvent(new Event(CHANGED));
   } catch {
     // Storage is off (a private window): the plan still opens at its first unfinished step.
   }
 }
 
-const subscribe = (onChange: () => void) => {
-  window.addEventListener(CHANGED, onChange);
-  window.addEventListener('storage', onChange);
-  return () => {
-    window.removeEventListener(CHANGED, onChange);
-    window.removeEventListener('storage', onChange);
-  };
-};
 const read = (planId: string | undefined) => {
   if (!planId) return null;
   try {
@@ -122,11 +111,8 @@ export function PlanSteps({
   const steps = planSteps(plan);
   const progress = progressOf(steps);
   const kind = saveKindOf({ ...save, saved: !!plan });
-  const stored = useSyncExternalStore(
-    subscribe,
-    () => read(planId),
-    () => null,
-  );
+  // Read once, as the step opens: working on the step must not move the page under the pointer.
+  const [stored] = useState(() => read(planId));
   const resume = plan ? resumeOf(parseResume(stored), steps, step, plan.canEdit) : null;
   const here = steps[step - 1]!;
 

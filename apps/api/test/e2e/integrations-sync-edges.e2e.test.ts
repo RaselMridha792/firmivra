@@ -299,6 +299,20 @@ describe('the schedule', () => {
     expect(await scheduled()).toBeGreaterThan(Date.now());
   });
 
+  it('waits for a first sync again once the connection is made anew', async () => {
+    await set({ entities: ['returns'] });
+    await syncNow();
+    expect(await scheduled()).toBeGreaterThan(Date.now());
+    ok(await on('disconnect', { confirm: true }));
+    ok(await on('reconnect', { credentials: { apiKey: 'fake-key' } }));
+    // The sync before belongs to the account connected then: saving settings starts no schedule.
+    expect((await connection()).lastSyncAt).not.toBeNull();
+    ok(await call('patch', `/integrations/connections/${conn}/settings`, { syncEveryMinutes: 30 }));
+    expect(await scheduled()).toBe(0);
+    await syncNow();
+    expect(await scheduled()).toBeGreaterThan(Date.now());
+  });
+
   it('comes back when a connection test clears the problem that stopped it', async () => {
     await syncNow();
     fake.sync = () => Promise.reject(new AdapterError('permission_missing'));

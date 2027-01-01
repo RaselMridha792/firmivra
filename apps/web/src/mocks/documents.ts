@@ -755,6 +755,23 @@ export function addMockGeneratedDocument(input: {
   return id;
 }
 
+/** A file the firm shared with a client of another mock, as Documents holds it. */
+export function addMockClientFile(
+  input: Pick<FirmDocument, 'id' | 'clientId' | 'service' | 'fileName'>,
+): void {
+  firmStore?.documents.unshift({
+    ...structuredClone(firmStore.documents[0]!),
+    ...input,
+    category: null,
+    requestId: null,
+    direction: 'FIRM_TO_CLIENT',
+    contentType: 'application/pdf',
+    taxYear: null,
+    scanStatus: 'CLEAN',
+    createdAt: new Date().toISOString(),
+  });
+}
+
 /** Flow-N8: Publish Report to Client shares the report's file with the client. */
 export function shareMockGeneratedDocument(id: string): void {
   const d = firmStore?.documents.find((x) => x.id === id);

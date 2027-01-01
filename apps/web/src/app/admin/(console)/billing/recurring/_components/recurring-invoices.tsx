@@ -188,10 +188,17 @@ export function RecurringInvoices({ create }: { create: boolean }) {
   function runNow(row: BillingRecurring) {
     generate.mutate(row, {
       onSuccess: (invoice) =>
-        showNotice({
-          tone: 'success',
-          message: `${invoice.number} was generated from ${row.template}.`,
-        }),
+        showNotice(
+          invoice.sendStatus === 'FAILED'
+            ? {
+                tone: 'error',
+                message: `${invoice.number} was generated from ${row.template}, but it was not emailed. Resend it or download it.`,
+              }
+            : {
+                tone: 'success',
+                message: `${invoice.number} was generated from ${row.template}.`,
+              },
+        ),
       onError: fail,
     });
   }

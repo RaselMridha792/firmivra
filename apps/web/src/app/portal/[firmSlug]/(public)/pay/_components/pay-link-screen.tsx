@@ -108,7 +108,7 @@ export function PayLinkScreen() {
 
   return (
     <PageContainer className="py-8">
-      <div data-testid="pay-link" className="mx-auto grid max-w-3xl gap-4">
+      <div data-testid="pay-link" className="mx-auto grid max-w-3xl gap-4 print:block">
         {state.kind === 'loading' ? (
           <Skeleton className="h-96 w-full" />
         ) : state.kind === 'open' ? (
@@ -216,7 +216,8 @@ function LinkedInvoice({
       : []),
   ];
   return (
-    <Card className="grid min-w-0 gap-6">
+    // Printed as blocks: a grid row does not grow with the table's header on each new page.
+    <Card className="grid min-w-0 gap-6 print:block print:space-y-6">
       <header className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-heading">{i.issuer?.legalName ?? business.name}</p>

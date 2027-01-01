@@ -441,7 +441,7 @@ export function ReviewCard({
 }: {
   title: string;
   icon?: ReactNode;
-  onEdit: () => void;
+  onEdit?: (() => void) | undefined;
   children: ReactNode;
   className?: string;
 }) {
@@ -450,15 +450,17 @@ export function ReviewCard({
       <header className="mb-2 flex items-center gap-3">
         {icon && <span className="shrink-0 text-accent">{icon}</span>}
         <h3 className="min-w-0 flex-1 font-display text-lg font-bold text-heading">{title}</h3>
-        <Button
-          variant="outline"
-          onClick={onEdit}
-          aria-label={`Edit ${title}`}
-          className="min-h-8 gap-1! px-3! py-1! text-sm!"
-        >
-          <Pencil aria-hidden="true" className="size-3" />
-          Edit
-        </Button>
+        {onEdit && (
+          <Button
+            variant="outline"
+            onClick={onEdit}
+            aria-label={`Edit ${title}`}
+            className="min-h-8 gap-1! px-3! py-1! text-sm!"
+          >
+            <Pencil aria-hidden="true" className="size-3" />
+            Edit
+          </Button>
+        )}
       </header>
       {children}
     </Card>

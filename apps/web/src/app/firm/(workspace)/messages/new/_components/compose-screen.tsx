@@ -42,6 +42,7 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { ORIGIN_PARAM, safeOrigin } from '../../../../../../lib/origin';
 import { useApiQuery } from '../../../../../../lib/query';
+import { refusedFiles } from '../../../../../../lib/refused-files';
 import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { LeaveDialog } from '../../../../../../components/leave-message-dialog';
 import { uploadFile } from '../../../../../../lib/upload';
@@ -913,6 +914,7 @@ function ComposeFiles({
 }) {
   const settings = useApiQuery(['messages', 'settings'], () => api.messages.settings());
   const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState('');
   const files = message?.files ?? [];
   const editable = !message || message.editable;
   const types: readonly string[] = settings.data?.allowedAttachmentTypes ?? [];
@@ -920,8 +922,10 @@ function ComposeFiles({
   const accept = Object.values(UPLOAD_LIMITS.types)
     .flat()
     .filter((e) => types.includes(e.slice(1)));
+  const formats = accept.map((e) => e.slice(1).toUpperCase()).join(', ');
   const room = OUTBOUND_FILES_MAX - files.length;
   const add = async (picked: File[]) => {
+    setRefused('');
     setBusy(true);
     try {
       const m = await prepare();
@@ -999,14 +1003,28 @@ function ComposeFiles({
           maxFiles={room}
           disabled={busy || !canSave || accept.length === 0}
           hints={[
-            `Accepted formats: ${accept.map((e) => e.slice(1).toUpperCase()).join(', ')}`,
+            `Accepted formats: ${formats}`,
             `Max size: ${maxMb} MB per file, up to ${OUTBOUND_FILES_MAX} files`,
             canSave
               ? 'Files go to clients through their portal (Portal channel), never by email or text.'
               : 'Choose recipients first (and write the message for email or text): files go on the saved draft.',
           ]}
           onFiles={(picked) => void add(picked)}
+          onReject={(rejections) =>
+            setRefused(
+              refusedFiles(rejections, {
+                types: formats,
+                maxBytes: maxMb * 1024 * 1024,
+                maxFiles: OUTBOUND_FILES_MAX,
+              }),
+            )
+          }
         />
+      ) : null}
+      {refused ? (
+        <p role="alert" className="text-sm wrap-anywhere text-danger">
+          {refused}
+        </p>
       ) : null}
     </div>
   );

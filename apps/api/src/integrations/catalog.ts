@@ -452,7 +452,7 @@ export const PROVIDERS: readonly IntegrationProvider[] = [
     category: 'CUSTOM',
     summary: 'Custom connections',
     description:
-      'Connect a system Firmivra does not support yet with your own endpoint, events and a signing secret.',
+      'Connect a system Firmivra does not support yet with your own endpoint, events and a signing secret. For now only a test event is sent to it.',
     popularity: 60,
     authMethod: 'NONE',
     // I-R2-07 (Integrations Review Two): it only sends events out, so it offers only that way.

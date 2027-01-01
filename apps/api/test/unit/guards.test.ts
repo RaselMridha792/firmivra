@@ -9,7 +9,7 @@ import { Reflector } from '@nestjs/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@firmivra/db';
 import { AuthGuard } from '../../src/auth/auth.guard.js';
-import { Access, Public, Roles } from '../../src/auth/decorators.js';
+import { Access, EveryMember, Public, Roles } from '../../src/auth/decorators.js';
 import { RolesGuard } from '../../src/auth/roles.guard.js';
 import type { StaffSessions } from '../../src/auth/staff-sessions.js';
 import { TenantGuard } from '../../src/auth/tenant.guard.js';
@@ -384,6 +384,9 @@ class GridProbe {
   @Access('TAX_RETURNS') @Roles('OWNER', 'ADMIN', 'STAFF') view() {}
   @Access('PAYROLL') @Roles('OWNER', 'ADMIN', 'STAFF') payroll() {}
   @Roles('OWNER', 'ADMIN', 'STAFF') noModule() {}
+  @Access('DASHBOARD') @Roles('OWNER', 'ADMIN', 'STAFF') numbers() {}
+  @Access('DASHBOARD') @Roles('OWNER', 'ADMIN', 'STAFF') @EveryMember() shell() {}
+  @Access('DASHBOARD') @Roles('OWNER', 'ADMIN') @EveryMember() managers() {}
 }
 const gridCtx = (method: keyof GridProbe, req: Req): ExecutionContext =>
   ({
@@ -397,6 +400,7 @@ describe('RolesGuard and a member’s own permissions', () => {
     const grants = {
       memberCell: vi.fn().mockResolvedValue(own),
       can: vi.fn().mockResolvedValue(roleCanIt),
+      changes: vi.fn().mockResolvedValue(new Map()),
     };
     return { guard: new RolesGuard(reflector, fakeDb({}), grants as never), grants };
   };
@@ -443,8 +447,8 @@ describe('RolesGuard and a member’s own permissions', () => {
   });
 });
 
-describe('RolesGuard and the Admin role grid', () => {
-  // Octavia's review (Oct 20): a cell the firm takes away from the Admin role is enforced.
+describe('RolesGuard and the Admin and Staff role grids', () => {
+  // A cell the firm takes away from the role is enforced.
   const guardWith = (removed: string[], own: boolean | undefined = undefined) => {
     const grants = {
       memberCell: vi.fn().mockResolvedValue(own),
@@ -458,28 +462,79 @@ describe('RolesGuard and the Admin role grid', () => {
     tenant: { kind: 'staff', role, businessId: FIRM },
   });
 
-  it('refuses an Admin a cell the firm took away from the Admin role', async () => {
-    const { guard, grants } = guardWith(['TAX_RETURNS:VIEW']);
-    await expect(guard.canActivate(gridCtx('view', as('ADMIN')))).rejects.toBeInstanceOf(
-      ForbiddenException,
-    );
-    expect(grants.changes).toHaveBeenCalledWith(FIRM, 'ADMIN');
-  });
+  it.each(['ADMIN', 'STAFF'])(
+    'refuses a cell the firm took away from the %s role',
+    async (role) => {
+      const { guard, grants } = guardWith(['TAX_RETURNS:VIEW']);
+      await expect(guard.canActivate(gridCtx('view', as(role)))).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(grants.changes).toHaveBeenCalledWith(FIRM, role);
+    },
+  );
 
-  it('keeps an Admin in when the firm changed nothing, or another cell', async () => {
-    await expect(guardWith([]).guard.canActivate(gridCtx('view', as('ADMIN')))).resolves.toBe(true);
-    await expect(
-      guardWith(['TAX_RETURNS:EDIT']).guard.canActivate(gridCtx('view', as('ADMIN'))),
-    ).resolves.toBe(true);
-  });
+  it.each(['ADMIN', 'STAFF'])(
+    'keeps the %s role in when the firm changed nothing, or another cell',
+    async (role) => {
+      await expect(guardWith([]).guard.canActivate(gridCtx('view', as(role)))).resolves.toBe(true);
+      await expect(
+        guardWith(['TAX_RETURNS:EDIT']).guard.canActivate(gridCtx('view', as(role))),
+      ).resolves.toBe(true);
+    },
+  );
 
-  it("lets the Admin's own grant win over the role, and never touches Owner or Staff", async () => {
+  it("lets the member's own grant win over the role, and never touches the Owner", async () => {
     const own = guardWith(['TAX_RETURNS:VIEW'], true);
     await expect(own.guard.canActivate(gridCtx('view', as('ADMIN')))).resolves.toBe(true);
+    await expect(own.guard.canActivate(gridCtx('view', as('STAFF')))).resolves.toBe(true);
     const other = guardWith(['TAX_RETURNS:VIEW']);
     await expect(other.guard.canActivate(gridCtx('view', as('OWNER')))).resolves.toBe(true);
-    await expect(other.guard.canActivate(gridCtx('view', as('STAFF')))).resolves.toBe(true);
     expect(other.grants.changes).not.toHaveBeenCalled();
+  });
+});
+
+describe('RolesGuard and the routes every page needs (@EveryMember)', () => {
+  // Every layer says no to the Dashboard: the member's own, the custom role's and the role's.
+  const closed = (own: boolean | undefined, custom: boolean | undefined) =>
+    new RolesGuard(reflector, fakeDb({}), {
+      memberCell: vi.fn().mockResolvedValue(own),
+      customCell: vi.fn().mockResolvedValue(custom),
+      can: vi.fn().mockResolvedValue(false),
+      changes: vi.fn().mockResolvedValue(new Map([['DASHBOARD:VIEW', false]])),
+    } as never);
+  const as = (role: string, kind = 'staff') => ({
+    auth: { userId: 'u1' },
+    tenant: { kind, role, businessId: FIRM, ...(kind === 'staff' && { customRoleId: 'c1' }) },
+  });
+  const layers = [
+    ['role', closed(undefined, undefined)],
+    ['custom role', closed(undefined, false)],
+    ['own', closed(false, undefined)],
+  ] as const;
+
+  it.each(['ADMIN', 'STAFF', 'MANAGER', 'BOOKKEEPER', 'READ_ONLY'])(
+    'stay open to %s without the Dashboard, and only those',
+    async (role) => {
+      for (const [layer, guard] of layers) {
+        await expect(guard.canActivate(gridCtx('shell', as(role))), layer).resolves.toBe(true);
+        await expect(guard.canActivate(gridCtx('numbers', as(role))), layer).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+      }
+    },
+  );
+
+  it('never let in a role the route does not name, a client, or someone outside the firm', async () => {
+    const guard = closed(undefined, undefined);
+    for (const [method, req] of [
+      ['managers', as('STAFF')],
+      ['managers', as('MANAGER')],
+      ['shell', as('CLIENT', 'client')],
+      ['shell', { auth: { userId: 'u1' } }],
+    ] as const)
+      await expect(guard.canActivate(gridCtx(method, req))).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
   });
 });
 
@@ -539,7 +594,7 @@ describe('RolesGuard and a custom role', () => {
 
   it('never asks without a custom role', async () => {
     const { guard, grants } = guardWith(false, { roleCanIt: true });
-    await expect(guard.canActivate(gridCtx('view', as('STAFF', null)))).resolves.toBe(true);
+    await expect(guard.canActivate(gridCtx('payroll', as('STAFF', null)))).resolves.toBe(true);
     await expect(guard.canActivate(gridCtx('view', as('MANAGER', null)))).resolves.toBe(true);
     expect(grants.customCell).not.toHaveBeenCalled();
   });

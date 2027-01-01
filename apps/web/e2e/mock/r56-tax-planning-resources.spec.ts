@@ -87,3 +87,30 @@ test('Resources category filter and view modal with body content, download, and 
   await expect(dialog.getByRole('button', { name: 'Edit' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 });
+
+test('Send to Client says when the client has no portal login, and sends once', async ({
+  page,
+}) => {
+  await page.goto(app('/tax-planning/resources'));
+  const list = page.getByTestId('tp-resources');
+  const row = list.getByRole('listitem').filter({ hasText: 'Retirement Contribution Guide' });
+  await row.getByRole('button', { name: 'Send to Client' }).click({ timeout: 60_000 });
+  const dialog = page.getByRole('dialog', { name: 'Send Client Resource' });
+  await expect(dialog.getByTestId('no-portal-login')).toHaveCount(0);
+  await dialog.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
+  await expect(dialog.getByTestId('no-portal-login')).toContainText(
+    'This client has no active primary portal login, so nobody is notified.',
+  );
+  await dialog.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Sending…' })).toBeDisabled();
+  await expect(page.getByText('Resource sent.')).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+});
+
+test('Run Screening says which tax year it screened', async ({ page }) => {
+  await page.goto(app('/tax-planning/opportunities'));
+  await page.getByRole('button', { name: 'Run Screening' }).click({ timeout: 60_000 });
+  await expect(
+    page.getByText(/^Screening finished for tax year 202\d: 0 new, \d+ updated\./),
+  ).toBeVisible();
+});

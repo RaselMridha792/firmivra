@@ -317,6 +317,9 @@ export function invoiceStatus(
 /** The send_error recorded when a document is issued without its email. */
 export const NOT_EMAILED = 'NOT_EMAILED';
 export const EMAIL_NOT_SET_UP = 'EMAIL_NOT_SET_UP';
+/** Issued, its email not sent yet; and an email that did not go out. */
+export const EMAIL_PENDING = 'EMAIL_PENDING';
+export const EMAIL_FAILED = 'EMAIL_FAILED';
 export function sendStatusOf(row: {
   sentAt: Date | null;
   sendError: string | null;

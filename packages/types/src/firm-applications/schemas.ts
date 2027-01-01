@@ -5,6 +5,7 @@ import { CalendarDate, ContactMethod } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { BusinessStatus, MembershipRole, MembershipStatus, ScanStatus } from '../db-enums.js';
 import { BusinessSummary } from '../schemas.js';
+import { stored } from '../website-inquiries/stored-text.js';
 
 // Firm applications (R4): a business applies on the firm site without an account; a Firmivra
 // Super Admin reviews it, requests information, approves or declines; approval creates the firm
@@ -60,7 +61,18 @@ export const FIRM_SERVICES = {
 export const FirmService = codes(FIRM_SERVICES);
 export type FirmService = z.infer<typeof FirmService>;
 
+/** The plans an applicant can ask for now: the codes of GET /public/plans. */
+export const CURRENT_FIRM_PLANS = {
+  SOLOFIRM: 'SoloFirm',
+  SOLOFIRM_PRO: 'SoloFirm Pro',
+  DUOFIRM: 'DuoFirm',
+  TEAMFIRM: 'TeamFirm',
+  GROWFIRM: 'GrowFirm',
+  SCALEFIRM: 'ScaleFirm',
+} as const;
+/** With the earlier plans that stored applications still name. */
 export const FIRM_PLANS = {
+  ...CURRENT_FIRM_PLANS,
   STARTER: 'Starter',
   PROFESSIONAL: 'Professional',
   ENTERPRISE: 'Enterprise',
@@ -891,11 +903,12 @@ export type FirmRecord = z.infer<typeof FirmRecord>;
  * it is never sent to the firm. Suspend: from Active or Pending Setup; the firm's people are
  * refused (403 BUSINESS_INACTIVE) until it is reactivated. Reactivate: from Suspended, back to
  * Active (or Pending Setup if the owner never finished setup). Close: from any status but Closed;
- * final, and the database records the closure time. 409 FIRM_STATUS_CHANGED when the firm is no
+ * final, and the database records the closure time. The firm's subscription and recurring invoices
+ * follow in the same change: paused, started again, or ended. 409 FIRM_STATUS_CHANGED when the firm is no
  * longer in a status the action starts from; 404 for an unknown firm. Answers the firm page.
  */
 export const FirmAccountActionRequest = z.strictObject({
-  reason: text(1000, 'many', 'Enter the reason'),
+  reason: stored(1000, 'many', 'Enter the reason'),
 });
 export type FirmAccountActionRequest = z.input<typeof FirmAccountActionRequest>;
 export const FIRM_ACCOUNT_ACTIONS = ['suspend', 'reactivate', 'close'] as const;

@@ -27,6 +27,9 @@ const MESSAGES: Record<string, string> = {
   // Client Portal Review 3 R15: a turned-off portal login, after the right password.
   PORTAL_TURNED_OFF:
     'Your client portal account is turned off. Your records are kept. To turn it back on, contact your firm.',
+  // A staff member whose Access Start Date is still to come (the day, when sent: startDay).
+  ACCESS_NOT_STARTED:
+    "Your access to this firm has not started yet. Ask the firm's Owner or Admin for your start date.",
   // R15: the verified email change.
   EMAIL_TAKEN: 'Another login already uses this email. Choose a different email.',
   SAME_EMAIL: 'This is already your sign-in email.',
@@ -66,9 +69,18 @@ const MESSAGES: Record<string, string> = {
 const NETWORK = "We can't reach Firmivra. Check your connection and try again.";
 const UNKNOWN = 'Something went wrong. Try again in a moment.';
 
+/** ACCESS_NOT_STARTED with its day: "Your access to this firm starts on January 11, 2027." */
+function startDay(error: ApiRequestError): string | undefined {
+  if (error.code !== 'ACCESS_NOT_STARTED') return undefined;
+  const day = (error.rawDetails as { startsOn?: unknown } | undefined)?.startsOn;
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined;
+  const long = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });
+  return `Your access to this firm starts on ${long.format(new Date(`${day}T00:00:00Z`))}.`;
+}
+
 export function errorMessage(error: unknown, overrides: Record<string, string> = {}): string {
   if (error instanceof ApiRequestError) {
-    const text = overrides[error.code] ?? MESSAGES[error.code];
+    const text = overrides[error.code] ?? startDay(error) ?? MESSAGES[error.code];
     if (text) return text;
     if (error.status === 429) return MESSAGES['RATE_LIMITED'] ?? UNKNOWN;
     if (error.status >= 500) return MESSAGES['INTERNAL_ERROR'] ?? UNKNOWN;

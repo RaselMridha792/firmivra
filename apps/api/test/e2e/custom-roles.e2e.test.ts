@@ -381,6 +381,25 @@ describe('The guard reads the custom grid', () => {
     expect((await call('get', '/invoices', booksA)).status).toBe(403);
   });
 
+  it('shows the Integrations a role based on Staff can read, and closes them when unticked', async () => {
+    const view = async (granted?: boolean) => {
+      const path = `/roles/custom/${roles.desk}`;
+      const res =
+        granted === undefined
+          ? await call('get', path, ownerA)
+          : await call('patch', path, ownerA, { grants: [cell('INTEGRATIONS', 'VIEW', granted)] });
+      return CustomRoleDetail.parse(ok(res)).cells.find(
+        (c) => c.module === 'INTEGRATIONS' && c.capability === 'VIEW',
+      )?.granted;
+    };
+    expect(await view()).toBe(true);
+    expect((await call('get', '/integrations', deskA)).status).toBe(200);
+    expect(await view(false)).toBe(false);
+    expect((await call('get', '/integrations', deskA)).status).toBe(403);
+    expect(await view(true)).toBe(true);
+    expect((await call('get', '/integrations', deskA)).status).toBe(200);
+  });
+
   it('applies Edit Permissions on the next request', async () => {
     const saved = CustomRoleDetail.parse(
       ok(
@@ -460,24 +479,24 @@ describe('Another firm', () => {
 
 describe('SM02: only what the granter has', () => {
   it("an Admin gives no cell they lack themselves, in a custom role or a role's grid; the Owner still does", async () => {
-    const integrations = (mode: 'DENY' | 'INHERIT') =>
+    const settings = (mode: 'DENY' | 'INHERIT') =>
       PermissionCapability.options.map((capability) => ({
-        module: 'INTEGRATIONS',
+        module: 'SETTINGS',
         capability,
         mode,
       }));
     const refused = (res: Response) => {
       expectError(res, 403, 'CANNOT_GRANT');
       expect((res.body as { error: { details: object[] } }).error.details).toContainEqual(
-        expect.objectContaining({ module: 'INTEGRATIONS', capability: 'VIEW' }),
+        expect.objectContaining({ module: 'SETTINGS', capability: 'VIEW' }),
       );
     };
-    const give = { grants: [cell('INTEGRATIONS', 'VIEW', true)], acknowledgeEscalation: true };
+    const give = { grants: [cell('SETTINGS', 'VIEW', true)], acknowledgeEscalation: true };
     const integrator = { name: 'Integrator', basedOn: 'STAFF', ...give };
-    // The Owner takes Integrations from this Admin alone.
+    // The Owner takes Settings from this Admin alone.
     ok(
       await call('patch', `/staff/${member.adminA}/permissions`, ownerA, {
-        overrides: integrations('DENY'),
+        overrides: settings('DENY'),
       }),
     );
     try {
@@ -493,7 +512,7 @@ describe('SM02: only what the granter has', () => {
         cells: { module: string; capability: string; granted: boolean }[];
       };
       expect(
-        manager.cells.find((c) => c.module === 'INTEGRATIONS' && c.capability === 'VIEW')?.granted,
+        manager.cells.find((c) => c.module === 'SETTINGS' && c.capability === 'VIEW')?.granted,
       ).toBe(false);
       // What the Admin has, they still give; the Owner gives anything.
       ok(
@@ -509,7 +528,7 @@ describe('SM02: only what the granter has', () => {
     } finally {
       ok(
         await call('patch', `/staff/${member.adminA}/permissions`, ownerA, {
-          overrides: integrations('INHERIT'),
+          overrides: settings('INHERIT'),
         }),
       );
     }

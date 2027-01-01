@@ -25,6 +25,7 @@ import {
   effectiveRateBp,
   estimateStrategy,
   groupOf,
+  newestTableYear,
   roomUnderLimit,
   standardDeductionCents,
   tableFor,
@@ -60,6 +61,10 @@ describe('the tax tables', () => {
     expect(groupOf('HEAD_OF_HOUSEHOLD')).toBe('head');
     expect(tableFor(2025)).toBeDefined();
     expect(tableFor(2024)).toBeUndefined();
+    // The newest year with a table, never a later one; none before the first.
+    expect(newestTableYear(2025)).toBe(2025);
+    expect(newestTableYear(2024)).toBeUndefined();
+    expect(tableFor(newestTableYear(2100)!)).toBeDefined();
   });
 
   it('has top bands that never stop, so any income is taxed', () => {

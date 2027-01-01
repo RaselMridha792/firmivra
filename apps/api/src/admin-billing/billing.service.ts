@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Prisma, TxClient } from '@firmivra/db';
 import {
   type ApplyBillingCreditRequest,
@@ -36,7 +36,6 @@ import {
   type SetBillingEstimateStatusRequest,
   type SetBillingRecurringStatusRequest,
   type VoidBillingRequest,
-  type BillingActionReasonRequest,
   type BillingOk,
   type BillingPaymentIssueItem,
   type BillingPaymentIssuesPage,
@@ -45,14 +44,15 @@ import {
   type DisputeDecisionRequest,
   type PlatformDisputeItem,
   type PlatformPaymentAttemptItem,
-  type RetryBillingInvoiceRequest,
   type SaveDisputeNoteRequest,
-  type SendFailureEmailRequest,
   type UploadDisputeEvidenceRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { AdminPrisma } from '../firm-applications/admin-prisma.js';
+import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { revenueReport } from './billing-revenue.js';
 import {
   ADJUSTMENT_LINE,
@@ -64,7 +64,9 @@ import {
   creditInclude,
   creditView,
   day,
+  EMAIL_FAILED,
   EMAIL_NOT_SET_UP,
+  EMAIL_PENDING,
   estimateInclude,
   estimateView,
   historyOf,
@@ -99,13 +101,33 @@ const RUN_EVERY_MS = 60_000;
 /** At most this many invoices a schedule catches up in one run. */
 const CATCH_UP = 12;
 
+/** "January 31, 2027": a calendar date, no zone. */
+const longDate = (d: string) =>
+  new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(asDate(d));
+
+/**
+ * The invoice email (no amount in it): the number, the due date and where to see it. `due` is null
+ * once nothing is left to pay.
+ */
+const invoiceEmail = (name: string, number: string, due: string | null, link: string) => ({
+  name,
+  subject: `Your Firmivra invoice ${number}`,
+  body: [
+    due
+      ? `Your Firmivra invoice ${number} is ready. It is due on ${longDate(due)}.`
+      : `Here is a copy of your Firmivra invoice ${number}. Nothing is due on it.`,
+    'Sign in to Firmivra to see it:',
+    link,
+  ].join('\n\n'),
+});
+
 /**
  * Super Admin Billing documents (R60 on R0's B3), in the Super Admin's admin scope: invoices and
  * their payments and refunds, credit notes and their applications, estimates, and recurring
  * schedules. The database numbers documents and keeps every total, money column and the statuses
  * that follow; the API moves the hand-set statuses, refuses what B3 refuses with a clear code, and
- * writes a platform audit row for every change (the record's history). No email goes out yet:
- * sending issues the document and records why it was not emailed.
+ * writes a platform audit row for every change (the record's history). An issued invoice is emailed
+ * once its transaction commits; estimates are issued without an email.
  */
 @Injectable()
 export class BillingService {
@@ -115,6 +137,8 @@ export class BillingService {
   constructor(
     private readonly admin: AdminPrisma,
     private readonly audit: AuditService,
+    @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
+    @Inject(ENV) private readonly env: Pick<Env, 'APP_BASE_URL'>,
   ) {}
 
   private log(
@@ -283,18 +307,17 @@ export class BillingService {
       })),
       history: await historyOf(tx, 'billing_invoice', id, team),
       schedule: recurring,
+      emailedTo: null,
     };
   }
 
-  createInvoice(body: Out<typeof SaveBillingInvoiceRequest>): Promise<BillingInvoiceDetail> {
-    return this.admin.transaction(async (tx) =>
-      this.invoiceDetail(tx, await this.createInvoiceIn(tx, body)),
-    );
+  async createInvoice(body: Out<typeof SaveBillingInvoiceRequest>): Promise<BillingInvoiceDetail> {
+    return this.emailed(await this.admin.transaction((tx) => this.createInvoiceIn(tx, body)));
   }
 
   /**
    * Create Invoice in the caller's transaction: the invoice id. Subscriptions bills a change
-   * through it, on the subscription (`subscriptionId`).
+   * through it, on the subscription (`subscriptionId`), then calls `emailInvoice`.
    */
   async createInvoiceIn(
     tx: TxClient,
@@ -342,11 +365,11 @@ export class BillingService {
     return row.id;
   }
 
-  updateInvoice(
+  async updateInvoice(
     id: string,
     body: Out<typeof SaveBillingInvoiceRequest>,
   ): Promise<BillingInvoiceDetail> {
-    return this.admin.transaction(async (tx) => {
+    await this.admin.transaction(async (tx) => {
       const row = await tx.platformInvoice.findUnique({
         where: { id },
         select: { status: true, businessId: true, sourceEstimateId: true },
@@ -383,8 +406,8 @@ export class BillingService {
         lines: body.lines.length,
       });
       if (body.send) await this.issue(tx, id, firm.id, body.emailFirm);
-      return this.invoiceDetail(tx, id);
     });
+    return this.emailed(id);
   }
 
   /**
@@ -411,7 +434,7 @@ export class BillingService {
     else await tx.platformEstimate.update({ where: { id }, data: { discountCents: cents } });
   }
 
-  /** DRAFT -> SENT (the database stamps the time); the email is recorded as not sent yet. */
+  /** DRAFT -> SENT (the database stamps the time); `emailInvoice` sends it after the commit. */
   private async issue(tx: TxClient, id: string, businessId: string, email: boolean) {
     const row = await tx.platformInvoice.findUniqueOrThrow({
       where: { id },
@@ -423,7 +446,7 @@ export class BillingService {
       if (row.totalCents <= 0) throw invalid('An invoice needs an amount to send');
       await tx.platformInvoice.update({
         where: { id },
-        data: { status: 'SENT', sendError: email ? EMAIL_NOT_SET_UP : NOT_EMAILED },
+        data: { status: 'SENT', sendError: email ? EMAIL_PENDING : NOT_EMAILED },
       });
       await this.log(tx, 'billing_invoice.issued', { type: 'billing_invoice', id }, businessId, {
         detail: row.number,
@@ -431,32 +454,104 @@ export class BillingService {
     } else {
       await tx.platformInvoice.update({
         where: { id },
-        data: { sendError: email ? EMAIL_NOT_SET_UP : NOT_EMAILED },
+        data: { sendError: email ? EMAIL_PENDING : NOT_EMAILED },
       });
     }
-    if (email)
-      await this.log(
-        tx,
-        'billing_invoice.send_failed',
-        { type: 'billing_invoice', id },
-        businessId,
-        {
-          detail: 'Billing emails are not set up yet',
-        },
-      );
   }
 
-  sendInvoice(id: string, body: Out<typeof SendBillingRequest>): Promise<BillingInvoiceDetail> {
-    return this.admin.transaction(async (tx) => {
+  /**
+   * Emails an issued invoice that waits for its email to the firm's billing contact now (the
+   * invoice's own when the firm has none), and records whether it went out. The address it went to,
+   * or null.
+   */
+  async emailInvoice(id: string): Promise<string | null> {
+    const invoice = await this.admin.transaction(async (tx) => {
+      const row = await tx.platformInvoice.findUnique({
+        where: { id },
+        select: {
+          number: true,
+          businessId: true,
+          billToName: true,
+          billToEmail: true,
+          dueDate: true,
+          sendError: true,
+          totalCents: true,
+          paidCents: true,
+          creditedCents: true,
+        },
+      });
+      if (row?.sendError !== EMAIL_PENDING) return null;
+      const firm = (await loadFirms(tx, row.businessId)).get(row.businessId);
+      return firm?.contactEmail
+        ? { ...row, billToName: firm.contactName, billToEmail: firm.contactEmail }
+        : row;
+    });
+    if (!invoice) return null;
+    const open = invoice.totalCents - invoice.paidCents - invoice.creditedCents > 0;
+    let sendError: string | null = null;
+    try {
+      const sent = await this.notify.send({
+        template: 'platform.message-email',
+        to: invoice.billToEmail,
+        businessId: null,
+        data: invoiceEmail(
+          invoice.billToName,
+          invoice.number,
+          open ? day(invoice.dueDate) : null,
+          new URL('/settings/billing', this.env.APP_BASE_URL).href,
+        ),
+      });
+      if (sent?.skipped) sendError = EMAIL_NOT_SET_UP;
+    } catch (error) {
+      sendError = EMAIL_FAILED;
+      this.logger.warn(`Invoice ${id}: the email failed (${(error as Error).name})`);
+    }
+    await this.admin.transaction(async (tx) => {
+      await tx.platformInvoice.update({ where: { id }, data: { sendError } });
+      await this.log(
+        tx,
+        sendError ? 'billing_invoice.send_failed' : 'billing_invoice.sent',
+        { type: 'billing_invoice', id },
+        invoice.businessId,
+        {
+          detail:
+            sendError === EMAIL_NOT_SET_UP
+              ? 'Email is not set up yet'
+              : sendError
+                ? 'The email could not be sent'
+                : invoice.billToEmail,
+        },
+      );
+    });
+    return sendError ? null : invoice.billToEmail;
+  }
+
+  private async emailed(id: string): Promise<BillingInvoiceDetail> {
+    const emailedTo = await this.emailInvoice(id);
+    return { ...(await this.invoice(id)), emailedTo };
+  }
+
+  async sendInvoice(
+    id: string,
+    body: Out<typeof SendBillingRequest>,
+  ): Promise<BillingInvoiceDetail> {
+    await this.admin.transaction(async (tx) => {
       const row = await tx.platformInvoice.findUnique({
         where: { id },
         select: { businessId: true, status: true },
       });
       if (!row) throw notFound('Invoice');
-      if (row.status === 'DRAFT') await billableFirm(tx, row.businessId);
+      if (row.status === 'DRAFT') {
+        // The bill-to is fixed once issued: a draft takes the firm's billing contact now.
+        const firm = await billableFirm(tx, row.businessId);
+        await tx.platformInvoice.update({
+          where: { id },
+          data: { billToName: firm.contactName, billToEmail: firm.contactEmail },
+        });
+      }
       await this.issue(tx, id, row.businessId, body.email);
-      return this.invoiceDetail(tx, id);
     });
+    return this.emailed(id);
   }
 
   duplicateInvoice(id: string): Promise<BillingInvoiceDetail> {
@@ -1824,10 +1919,29 @@ export class BillingService {
     }
   }
 
-  runRecurring(id: string): Promise<BillingInvoiceDetail> {
-    return this.admin.transaction(async (tx) =>
-      this.invoiceDetail(tx, await this.runRecurringIn(tx, id)),
-    );
+  /**
+   * Resume a paused schedule in the caller's transaction, without the invoices it missed: a next
+   * invoice day before `from` becomes `from` (none once its end date passed). Whether it moved.
+   */
+  async resumeRecurringIn(tx: TxClient, id: string, from: string): Promise<boolean> {
+    const row = await tx.platformRecurringInvoice.findUnique({
+      where: { id },
+      select: { nextInvoiceDate: true, endDate: true },
+    });
+    if (!row) throw notFound('Schedule');
+    const missed = row.nextInvoiceDate !== null && day(row.nextInvoiceDate) < from;
+    const ended = row.endDate !== null && day(row.endDate) < from;
+    if (missed)
+      await tx.platformRecurringInvoice.update({
+        where: { id },
+        data: { nextInvoiceDate: ended ? null : asDate(from) },
+      });
+    await this.setRecurringStatusIn(tx, id, 'ACTIVE');
+    return missed && !ended;
+  }
+
+  async runRecurring(id: string): Promise<BillingInvoiceDetail> {
+    return this.emailed(await this.admin.transaction((tx) => this.runRecurringIn(tx, id)));
   }
 
   /** Run Now in the caller's transaction: the invoice for the schedule's next occurrence. */
@@ -1934,7 +2048,8 @@ export class BillingService {
     if (!force && now - this.ranAt < RUN_EVERY_MS) return;
     this.ranAt = now;
     try {
-      await this.admin.transaction(async (tx) => {
+      const issued = await this.admin.transaction(async (tx) => {
+        const ids: string[] = [];
         await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(4600061)) AS l`;
         const due = await tx.platformRecurringInvoice.findMany({
           where: { status: 'ACTIVE', nextInvoiceDate: { lte: asDate(today()) } },
@@ -1949,10 +2064,13 @@ export class BillingService {
           ) {
             const made = await this.generate(tx, row, row.createdByUserId);
             if (!made) break;
+            ids.push(made);
             row = await tx.platformRecurringInvoice.findUnique({ where: { id: schedule.id } });
           }
         }
+        return ids;
       });
+      for (const id of issued) await this.emailInvoice(id);
     } catch (error) {
       this.ranAt = 0;
       this.logger.warn(`Recurring billing did not run: ${(error as Error).name}`);
@@ -2095,90 +2213,6 @@ export class BillingService {
     });
   }
 
-  async retryInvoice(
-    id: string,
-    _body: Out<typeof RetryBillingInvoiceRequest>,
-  ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: BillingInvoiceDetail }> {
-    return this.admin.transaction(async (tx) => {
-      const inv = await tx.platformInvoice.findUnique({
-        where: { id },
-        include: invoiceInclude,
-      });
-      if (!inv) throw notFound('Invoice');
-      if (inv.status === 'PAID' || inv.status === 'VOIDED' || inv.status === 'DRAFT') {
-        throw billingError(409, 'INVOICE_NOT_OPEN', 'Only an open unpaid invoice can be retried');
-      }
-
-      const currentAttempts = inv.retryAttemptCount;
-      if (currentAttempts >= 4) {
-        if (!inv.contactFirm) {
-          await tx.platformInvoice.update({ where: { id }, data: { contactFirm: true } });
-        }
-        throw billingError(
-          409,
-          'RETRY_LIMIT_EXCEEDED',
-          'Maximum 4 retry attempts reached. Contact firm.',
-        );
-      }
-
-      const attemptNumber = currentAttempts + 1;
-      const now = new Date();
-      const attemptRow = await tx.platformPaymentAttempt.create({
-        data: {
-          businessId: inv.businessId,
-          invoiceId: inv.id,
-          attemptNumber,
-          status: 'FAILED',
-          failureReason: 'Payment method declined by issuing bank',
-          scheduledAt: now,
-          attemptedAt: now,
-        },
-      });
-
-      const nextRetryDate = attemptNumber < 4 ? new Date(now.getTime() + 3 * 86_400_000) : null;
-      const contactFirm = attemptNumber >= 4 ? true : inv.contactFirm;
-
-      await tx.platformInvoice.update({
-        where: { id },
-        data: {
-          retryAttemptCount: attemptNumber,
-          nextRetryDate,
-          contactFirm,
-        },
-      });
-
-      await this.log(
-        tx,
-        'billing_invoice.retried',
-        { type: 'billing_invoice', id },
-        inv.businessId,
-        {
-          attemptNumber,
-          failureReason: attemptRow.failureReason,
-          nextRetryDate: nextRetryDate?.toISOString() ?? null,
-          contactFirm,
-        },
-      );
-
-      const attemptItem: PlatformPaymentAttemptItem = {
-        id: attemptRow.id,
-        businessId: attemptRow.businessId,
-        invoiceId: attemptRow.invoiceId,
-        attemptNumber: attemptRow.attemptNumber,
-        status: attemptRow.status,
-        failureReason: attemptRow.failureReason,
-        paymentId: attemptRow.paymentId,
-        scheduledAt: attemptRow.scheduledAt.toISOString(),
-        attemptedAt: attemptRow.attemptedAt ? attemptRow.attemptedAt.toISOString() : null,
-        createdAt: attemptRow.createdAt.toISOString(),
-        updatedAt: attemptRow.updatedAt.toISOString(),
-      };
-
-      const freshInvoice = await this.invoiceDetail(tx, id);
-      return { attempt: attemptItem, invoice: freshInvoice };
-    });
-  }
-
   async invoiceAttempts(id: string): Promise<PlatformPaymentAttemptItem[]> {
     return this.admin.transaction(async (tx) => {
       const rows = await tx.platformPaymentAttempt.findMany({
@@ -2201,31 +2235,6 @@ export class BillingService {
     });
   }
 
-  async sendFailureEmail(
-    id: string,
-    body: Out<typeof SendFailureEmailRequest>,
-  ): Promise<BillingOk> {
-    return this.admin.transaction(async (tx) => {
-      const inv = await tx.platformInvoice.findUnique({
-        where: { id },
-        select: { businessId: true, number: true, billToEmail: true },
-      });
-      if (!inv) throw notFound('Invoice');
-      const email = body.recipientEmail ?? inv.billToEmail;
-      await this.log(
-        tx,
-        'billing_invoice.failure_email_sent',
-        { type: 'billing_invoice', id },
-        inv.businessId,
-        {
-          detail: `Payment failure email sent to ${email} with Update payment method and Pay now links`,
-          recipientEmail: email,
-        },
-      );
-      return { ok: true };
-    });
-  }
-
   async contactFirm(id: string): Promise<BillingOk> {
     return this.admin.transaction(async (tx) => {
       const inv = await tx.platformInvoice.findUnique({
@@ -2244,62 +2253,6 @@ export class BillingService {
         inv.businessId,
         { detail: `Contact firm flag set on invoice ${inv.number}` },
       );
-      return { ok: true };
-    });
-  }
-
-  async suspendFirm(
-    firmId: string,
-    body: Out<typeof BillingActionReasonRequest>,
-  ): Promise<BillingOk> {
-    return this.admin.transaction(async (tx) => {
-      const firm = await tx.business.findUnique({ where: { id: firmId } });
-      if (!firm) throw notFound('Firm');
-      await tx.business.update({
-        where: { id: firmId },
-        data: { status: 'SUSPENDED' },
-      });
-      const now = new Date();
-      await tx.platformFirmSubscription.updateMany({
-        where: { businessId: firmId },
-        data: {
-          status: 'SUSPENDED',
-          suspendedAt: now,
-          suspendedReason: body.reason,
-        },
-      });
-      await this.log(tx, 'billing_firm.suspended', { type: 'business', id: firmId }, firmId, {
-        reason: body.reason,
-        firmName: firm.name,
-      });
-      return { ok: true };
-    });
-  }
-
-  async cancelFirm(
-    firmId: string,
-    body: Out<typeof BillingActionReasonRequest>,
-  ): Promise<BillingOk> {
-    return this.admin.transaction(async (tx) => {
-      const firm = await tx.business.findUnique({ where: { id: firmId } });
-      if (!firm) throw notFound('Firm');
-      const now = new Date();
-      await tx.platformFirmSubscription.updateMany({
-        where: { businessId: firmId },
-        data: {
-          status: 'CANCELLED',
-          autoRenew: false,
-          cancelRequestedAt: now,
-          cancelReason: body.reason,
-          cancelRequestSource: 'super_admin',
-          closedAt: now,
-          closedReason: body.reason,
-        },
-      });
-      await this.log(tx, 'billing_firm.cancelled', { type: 'business', id: firmId }, firmId, {
-        reason: body.reason,
-        firmName: firm.name,
-      });
       return { ok: true };
     });
   }

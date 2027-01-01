@@ -17,14 +17,9 @@ import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { Notifier } from '../notifications/notifier.js';
-import {
-  documentSelect,
-  LIVE_DOCUMENT,
-  portalLogin,
-  sourceOf,
-} from '../storage/document-records.js';
-import { visible } from '../storage/my-documents.service.js';
-import { UploadsService } from '../storage/uploads.service.js';
+import { documentSelect, portalLogin, sourceOf } from '../storage/document-records.js';
+import { viewOnlyOf, viewOnlyRefusal, visible } from '../storage/my-documents.service.js';
+import { UploadsService, VIEWABLE_TYPES } from '../storage/uploads.service.js';
 import { notFound } from '../workspaces/common.js';
 import { todayIn, tpErrors, versionAwaitingApproval } from './tax-planning.common.js';
 import { clientRequestMoves } from './workflow.js';
@@ -196,7 +191,7 @@ export class MyTaxPlansService {
       const clientId = await this.clientOf(tx, businessId, clientAccountId);
       const { plan } = await this.plan(tx, businessId, clientId, id);
       if (plan.archivedAt) throw notFound();
-      return this.view(tx, businessId, clientId!, id);
+      return this.view(tx, businessId, clientAccountId, clientId!, id);
     });
   }
 
@@ -204,6 +199,7 @@ export class MyTaxPlansService {
   private async view(
     tx: TxClient,
     businessId: string,
+    clientAccountId: string,
     clientId: string,
     id: string,
   ): Promise<MyTaxPlan> {
@@ -227,7 +223,7 @@ export class MyTaxPlansService {
       this.firmRequestRows(tx, businessId, clientId, id),
     ]);
     const snapshot = (kept?.snapshot ?? {}) as Snapshot;
-    const documents = await this.sharedFiles(tx, businessId, clientId, id, snapshot);
+    const documents = await this.sharedFiles(tx, businessId, clientAccountId, id, snapshot);
     const open = !plan.archivedAt && plan.status !== 'CLOSED';
     return {
       id: plan.id,
@@ -275,39 +271,67 @@ export class MyTaxPlansService {
 
   /**
    * Review 3 R04: the plan's files the client may open: the ones shared when the version they
-   * have was sent, as long as staff still share them and they are still the client's own live
-   * documents (never a firm-only one). A file staff stop sharing is gone at once; one shared since
-   * arrives with the next version sent.
+   * have was sent, as long as staff still share them and this login may see them in My Documents
+   * (never a firm-only one, nor one whose access was revoked or ended). A file staff stop sharing
+   * is gone at once; one shared since arrives with the next version sent.
    */
   private async sharedFiles(
     tx: TxClient,
     businessId: string,
-    clientId: string,
+    clientAccountId: string,
     planId: string,
     snapshot: Snapshot,
   ): Promise<PlanClientFile[]> {
     const ids = (snapshot.sharedDocuments ?? []).map((d) => d.documentId);
     if (ids.length === 0) return [];
+    const account = await tx.clientAccount.findFirst({
+      where: { businessId, id: clientAccountId },
+      select: { userId: true },
+    });
+    if (!account) return [];
+    const login = await portalLogin(tx, { businessId, clientAccountId, userId: account.userId });
+    const sources = [visible(login, 'FIRM'), visible(login, 'MINE')].filter((w) => w !== null);
+    if (sources.length === 0) return [];
     const rows = await tx.taxPlanDocument.findMany({
       where: {
         businessId,
         planId,
         documentId: { in: ids },
         sharedWithClient: true,
-        document: { clientId, ...LIVE_DOCUMENT, direction: { not: 'INTERNAL' } },
+        document: { OR: sources },
       },
-      select: { documentId: true, category: true, document: { select: { fileName: true } } },
+      select: {
+        documentId: true,
+        category: true,
+        document: { select: { fileName: true, direction: true, contentType: true } },
+      },
     });
+    const viewOnly = await viewOnlyOf(
+      tx,
+      login,
+      rows.filter((r) => r.document.direction === 'FIRM_TO_CLIENT').map((r) => r.documentId),
+    );
     const byId = new Map(rows.map((r) => [r.documentId, r]));
     return ids.flatMap((documentId) => {
       const row = byId.get(documentId);
-      return row ? [{ documentId, fileName: row.document.fileName, category: row.category }] : [];
+      if (!row) return [];
+      return [
+        {
+          documentId,
+          fileName: row.document.fileName,
+          category: row.category,
+          ...(viewOnly.has(documentId) && { viewOnly: true }),
+          ...(!VIEWABLE_TYPES.has(row.document.contentType) && { downloadOnly: true }),
+        },
+      ];
     });
   }
 
   /**
    * R04: a 5-minute link to a file shared with the plan. 404 for another client's plan, a plan
-   * never sent, and any file that is not shared with this client on it (as an unknown one).
+   * never sent, and any file that is not shared with this client on it (as an unknown one). A file
+   * shared with the login to view only opens with `view`; its download is 403 VIEW_ONLY, and so is
+   * its view when it is a type no browser tab shows (the link would save it).
    */
   async documentLink(
     caller: { businessId: string; clientAccountId: string },
@@ -327,11 +351,13 @@ export class MyTaxPlansService {
       const files = await this.sharedFiles(
         tx,
         businessId,
-        clientId,
+        clientAccountId,
         id,
         (kept?.snapshot ?? {}) as Snapshot,
       );
-      if (!files.some((f) => f.documentId === documentId)) throw notFound();
+      const file = files.find((f) => f.documentId === documentId);
+      if (!file) throw notFound();
+      if (file.viewOnly && (!view || file.downloadOnly)) throw viewOnlyRefusal();
       const doc = await tx.document.findFirst({
         where: { businessId, id: documentId, clientId },
         select: documentSelect,

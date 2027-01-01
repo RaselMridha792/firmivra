@@ -41,18 +41,21 @@ import {
 } from '@phosphor-icons/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { useFirm } from '../../../../../../components/firm-context';
 import { YearSelect } from '../../../../../../components/year-select';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { useMyGrants } from '../../../../../../lib/my-grants';
+import { ORIGIN_PARAM, withOrigin } from '../../../../../../lib/origin';
 import { formatPhone } from '../../../clients/_components/client-parts';
 import { FileIcon } from '../../_components/file-icon';
 import { sizeText } from '../share/_components/share-parts';
 import { COLORS } from '../../settings/_components/folder-parts';
 import { atText, cleanTag, REVIEW_LOOKS, reviewMoves } from './details-parts';
 import { DocumentViewer } from './document-viewer';
+import { NewVersionDialog } from './new-version-dialog';
 import { moveFolderChoices } from '../../_components/move-folder-choices';
 
 const ERRORS: Record<string, string> = {
@@ -176,7 +179,9 @@ function ClientVisibility({
  */
 export function DocumentDetailsScreen({ id }: { id: string }) {
   const router = useRouter();
+  const origin = useSearchParams().get(ORIGIN_PARAM) ?? '';
   const queryClient = useQueryClient();
+  const can = useMyGrants();
   const { role } = useFirm();
   const manager = role === 'OWNER' || role === 'ADMIN';
   const key = ['library-document', id];
@@ -219,6 +224,7 @@ export function DocumentDetailsScreen({ id }: { id: string }) {
   const [trashing, setTrashing] = useState(false);
   const [tagging, setTagging] = useState(false);
   const [allVersions, setAllVersions] = useState(false);
+  const [newVersion, setNewVersion] = useState(false);
   const [allActivity, setAllActivity] = useState(false);
 
   async function act(done: string, run: () => Promise<unknown>): Promise<boolean> {
@@ -302,6 +308,12 @@ export function DocumentDetailsScreen({ id }: { id: string }) {
   const contact = c ? [c.email, formatPhone(c.phone)].filter(Boolean).join('  |  ') : '';
   const versionRows = versions.data ?? [];
   const events = activity.data ?? [];
+  // A client's own upload is replaced by the client; a file is replaced once, so only the newest.
+  const canReplace =
+    can('DOCUMENTS', 'CREATE') &&
+    d.direction !== 'CLIENT_TO_FIRM' &&
+    !d.trashedAt &&
+    versionRows[0]?.id === d.id;
 
   const more = (
     <ActionMenu
@@ -628,6 +640,12 @@ export function DocumentDetailsScreen({ id }: { id: string }) {
                 ))}
               </ul>
             )}
+            {canReplace ? (
+              <Button variant="outline" onClick={() => setNewVersion(true)}>
+                <UploadSimple aria-hidden weight="bold" className="size-5" />
+                Upload new version
+              </Button>
+            ) : null}
           </RailCard>
 
           <RailCard
@@ -681,6 +699,19 @@ export function DocumentDetailsScreen({ id }: { id: string }) {
         </aside>
       </div>
 
+      {newVersion ? (
+        <NewVersionDialog
+          doc={d}
+          onClose={() => setNewVersion(false)}
+          onUploaded={(newId) => {
+            setNewVersion(false);
+            void queryClient.invalidateQueries({ queryKey: key });
+            void queryClient.invalidateQueries({ queryKey: ['documents'] });
+            void queryClient.invalidateQueries({ queryKey: ['tax-planning'] });
+            router.push(withOrigin(`/documents/${newId}`, origin));
+          }}
+        />
+      ) : null}
       <EditDialog
         open={editing}
         doc={d}

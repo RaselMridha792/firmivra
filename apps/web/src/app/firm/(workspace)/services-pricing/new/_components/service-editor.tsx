@@ -32,6 +32,7 @@ import { InvoiceEntitySelect } from '../../_components/invoice-entity-select';
 import { ServiceAgreementSection } from '../../_components/service-agreement';
 import { ServiceReadiness } from '../../_components/service-readiness';
 import { lineCents, serviceTotalCents } from '../../_components/service-total';
+import { useFirstError } from '../../_components/use-first-error';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { CatalogHeader, ClientPreview, IconPicker, money, Panel, TextList } from './service-parts';
 
@@ -98,6 +99,7 @@ export function ServiceEditor({
   const form = useForm<Values, unknown, ReturnType<typeof CreateCatalogServiceRequest.parse>>({
     resolver: zodResolver(CreateCatalogServiceRequest),
     defaultValues: defaults,
+    shouldFocusError: false,
   });
   const {
     register,
@@ -105,8 +107,9 @@ export function ServiceEditor({
     setValue,
     reset,
     handleSubmit,
-    formState: { errors, isDirty },
+    formState: { errors, isDirty, submitCount },
   } = form;
+  const { formRef, showFirstError } = useFirstError(submitCount);
   const value = useWatch({ control }) as Values;
   const lines = useFieldArray({ control, name: 'lineItems' });
   const [cancel, setCancel] = useState(false);
@@ -151,29 +154,24 @@ export function ServiceEditor({
         onError: (error) => {
           const code = errorCode(error);
           if (code === 'DUPLICATE_NAME') {
-            form.setError(
-              'name',
-              {
-                message:
-                  'Another service or package already uses this name, possibly a draft (see Drafts). Choose another name.',
-              },
-              { shouldFocus: true },
-            );
+            form.setError('name', {
+              message:
+                'Another service or package already uses this name, possibly a draft (see Drafts). Choose another name.',
+            });
           } else if (code === 'ACTIVATION_INCOMPLETE') {
             const gap = activationGap(body);
-            if (gap) form.setError(gap.field, { message: gap.message }, { shouldFocus: true });
+            if (gap) form.setError(gap.field, { message: gap.message });
           } else if (code === 'CATEGORY_INACTIVE') {
-            form.setError(
-              'categoryId',
-              { message: 'That category is inactive. Choose an active one.' },
-              { shouldFocus: true },
-            );
+            form.setError('categoryId', {
+              message: 'That category is inactive. Choose an active one.',
+            });
           } else if (error instanceof ApiRequestError && error.details?.length) {
             for (const detail of error.details) {
               const field = detail.path.split('.')[0] as FieldPath<Values>;
               if (field in body) form.setError(field, { message: detail.message });
             }
           }
+          showFirstError();
         },
       }),
     )();
@@ -205,6 +203,7 @@ export function ServiceEditor({
         onBack={() => (isDirty ? setCancel(true) : router.push('/services-pricing'))}
       />
       <form
+        ref={formRef}
         onSubmit={(e) => {
           e.preventDefault();
           submit(active);

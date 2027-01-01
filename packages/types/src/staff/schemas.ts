@@ -455,6 +455,8 @@ export type InvitationOutcome = z.infer<typeof InvitationOutcome>;
 export const CreateStaffResponse = z.object({
   staff: StaffDetail,
   invitation: InvitationOutcome,
+  /** How many of the draft's saved files could not be added to the member; left out when none. */
+  filesNotAdded: z.number().int().optional(),
 });
 export type CreateStaffResponse = z.infer<typeof CreateStaffResponse>;
 
@@ -921,6 +923,8 @@ export type StaffImportResult = z.infer<typeof StaffImportResult>;
 export const StaffErrorCode = z.enum([
   /** 409: a member or open invite at this firm already has this email (route to that record). */
   'DUPLICATE_EMAIL',
+  /** 409: another member at this firm already has this employee ID. */
+  'EMPLOYEE_ID_TAKEN',
   /** 409: someone saved this member after it was loaded; reload and reapply. */
   'SAVE_CONFLICT',
   /** 409: the grid gives more than the role; resend with acknowledgeEscalation. */
@@ -931,7 +935,7 @@ export const StaffErrorCode = z.enum([
   'PERMISSION_NEEDS_VIEW',
   /** 409: the department or team is not active. */
   'GROUP_INACTIVE',
-  /** 409: the file is still being scanned or failed the scan. */
+  /** 409: the file (or, on create, one saved with the draft) is still being scanned or failed. */
   'DOCUMENT_NOT_READY',
   /** 400: an import preview that expired or belongs to someone else. */
   'IMPORT_PREVIEW_EXPIRED',

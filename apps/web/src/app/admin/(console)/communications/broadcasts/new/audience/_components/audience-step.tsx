@@ -93,7 +93,7 @@ const segmentView = (seg: AdminCommSegment, index: number): AudienceSegment => {
   };
 };
 
-type AudienceTab = 'saved' | 'filters' | 'upload' | 'individuals';
+type AudienceTab = 'saved' | 'upload';
 type AudienceSort = 'recent' | 'contacts' | 'name';
 
 const PAGE_SIZE = 8;
@@ -120,9 +120,7 @@ const toneClass: Record<AudienceSegmentTone, string> = {
 
 const tabs: { id: AudienceTab; label: string }[] = [
   { id: 'saved', label: 'Saved Segments' },
-  { id: 'filters', label: 'Advanced Filters' },
   { id: 'upload', label: 'Upload List' },
-  { id: 'individuals', label: 'Select Individually' },
 ];
 
 function AudienceProgress() {
@@ -228,7 +226,6 @@ function BroadcastSummary({
 function NeedHelpCard() {
   const resources = [
     'How to Create an Audience Segment',
-    'Using Advanced Filters',
     'Uploading a Contact List',
     'Best Practices for Broadcasts',
   ];
@@ -303,55 +300,33 @@ function SegmentRow({
   );
 }
 
-function EmptyTab({
-  tab,
+function UploadTab({
   fileName,
   onFileChange,
 }: {
-  tab: AudienceTab;
   fileName: string;
   onFileChange: (name: string) => void;
 }) {
-  if (tab === 'upload') {
-    return (
-      <div className="flex min-h-80 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
-        <span className="flex size-12 items-center justify-center rounded-full bg-info-soft text-action">
-          <FileText aria-hidden weight="fill" className="size-6" />
-        </span>
-        <h3 className="font-display text-lg font-bold text-heading">Upload a contact list</h3>
-        <p className="max-w-md text-sm text-muted">
-          A broadcast reaches a saved segment: an uploaded list is not kept yet. Choose or create a
-          segment instead.
-        </p>
-        <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-control border border-action bg-surface px-4 text-sm font-medium text-action hover:bg-info-soft">
-          <Plus aria-hidden weight="bold" className="size-4" />
-          {fileName || 'Choose CSV file'}
-          <input
-            accept=".csv,text/csv"
-            className="sr-only"
-            onChange={(event) => onFileChange(event.target.files?.[0]?.name ?? '')}
-            type="file"
-          />
-        </label>
-      </div>
-    );
-  }
-
-  const filterMode = tab === 'filters';
-  const Glyph = filterMode ? Funnel : UsersThree;
   return (
     <div className="flex min-h-80 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
       <span className="flex size-12 items-center justify-center rounded-full bg-info-soft text-action">
-        <Glyph aria-hidden weight="fill" className="size-6" />
+        <FileText aria-hidden weight="fill" className="size-6" />
       </span>
-      <h3 className="font-display text-lg font-bold text-heading">
-        {filterMode ? 'Advanced Filters' : 'Select Individually'}
-      </h3>
+      <h3 className="font-display text-lg font-bold text-heading">Upload a contact list</h3>
       <p className="max-w-md text-sm text-muted">
-        {filterMode
-          ? 'No filters have been applied. Choose a saved segment or create a new segment to continue.'
-          : 'No individual contacts have been selected. Choose a saved segment or upload a contact list.'}
+        A broadcast reaches a saved segment: an uploaded list is not kept yet. Choose or create a
+        segment instead.
       </p>
+      <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-control border border-action bg-surface px-4 text-sm font-medium text-action hover:bg-info-soft">
+        <Plus aria-hidden weight="bold" className="size-4" />
+        {fileName || 'Choose CSV file'}
+        <input
+          accept=".csv,text/csv"
+          className="sr-only"
+          onChange={(event) => onFileChange(event.target.files?.[0]?.name ?? '')}
+          type="file"
+        />
+      </label>
     </div>
   );
 }
@@ -514,8 +489,8 @@ export function AudienceStep({ broadcastId }: { broadcastId?: string }) {
           <div className="px-5 pt-4">
             <h2 className="font-display text-xl font-bold text-heading">Audience</h2>
             <p className="mt-1 text-sm text-muted">
-              Choose who will receive this broadcast. You can use a saved segment, create a new
-              segment, apply filters, upload a list, or select individuals.
+              Choose who will receive this broadcast. You can use a saved segment or create a new
+              segment.
             </p>
           </div>
 
@@ -724,11 +699,7 @@ export function AudienceStep({ broadcastId }: { broadcastId?: string }) {
             </>
           ) : (
             <div role="tabpanel" className="px-3 pb-3">
-              <EmptyTab
-                fileName={selectedFileName}
-                onFileChange={setSelectedFileName}
-                tab={activeTab}
-              />
+              <UploadTab fileName={selectedFileName} onFileChange={setSelectedFileName} />
             </div>
           )}
 

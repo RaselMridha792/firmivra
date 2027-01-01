@@ -183,14 +183,15 @@ describe('sections', () => {
   // Prelaunch-N1 (#67): the public package pages show Firmivra's support contact from this
   // section. This file owns the `general` row, so the exact values are asserted here, where no
   // other file's save can land between a write and a read.
-  it('Prelaunch-N1: the portal serves the support phone, a placeholder until General saves one, never the email', async () => {
+  it('Prelaunch-N1: the portal serves the support phone, the company number until General saves one, never the email', async () => {
     const rawInfo = async () =>
       ok(await request(app.getHttpServer()).get(`/api/v1/portal/r55s-${run}/info`));
     const portalInfo = async () => PortalInfo.parse(await rawInfo());
-    // Nothing saved yet: the prelaunch placeholders.
+    // Nothing saved yet: the company phone, never a 555 placeholder.
     expect((await portalInfo()).platformContact).toEqual({
       phone: DEFAULT_PLATFORM_SUPPORT_PHONE,
     });
+    expect(DEFAULT_PLATFORM_SUPPORT_PHONE).toBe('(770) 238-9815');
     // A Super Admin saves Support Email and Support Phone in General: the portal shows the phone only.
     const before = AdminGeneralSection.parse(ok(await call('get', '/general')));
     const saved = AdminGeneralSection.parse(
@@ -210,7 +211,7 @@ describe('sections', () => {
     });
     // The support email stays inside Super Admin (Octavia, Dec 31).
     expect(JSON.stringify(await rawInfo())).not.toContain(`fake-support-${run}`);
-    // Cleared again: back to the placeholders, never an empty contact card.
+    // Cleared again: back to the company phone, never an empty contact card.
     ok(await call('put', '/general', { version: saved.version, value: before.value }));
     expect((await portalInfo()).platformContact).toEqual({
       phone: DEFAULT_PLATFORM_SUPPORT_PHONE,

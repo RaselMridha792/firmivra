@@ -317,6 +317,8 @@ export const FirmDocument = z.object({
   createdAt: DateTime,
   /** R09: the return the client uploaded it for. Optional for older readers. */
   taxReturn: ReturnRef.nullable().optional(),
+  /** True when a newer version has replaced it. */
+  superseded: z.boolean().optional(),
 });
 export type FirmDocument = z.infer<typeof FirmDocument>;
 

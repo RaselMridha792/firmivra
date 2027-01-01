@@ -12,7 +12,6 @@ import {
   Copy,
   CreditCard,
   DownloadSimple,
-  Envelope,
   FilePdf,
   FileText,
   NotePencil,
@@ -73,8 +72,11 @@ const SAVED: Record<string, string> = {
   draft: 'Invoice saved as a draft.',
   sent: 'Invoice saved and sent to the client.',
   issued: 'Invoice saved and issued without an email.',
+  notEmailed: 'Invoice saved and issued, but it was not emailed. Resend it or download it.',
   updated: 'Invoice changes saved.',
   recurring: 'Invoice saved and set up as a recurring invoice.',
+  recurringNotEmailed:
+    'Invoice saved and set up as a recurring invoice, but it was not emailed. Resend it or download it.',
 };
 
 const primaryLink =
@@ -189,6 +191,13 @@ function activityItems(invoice: InvoiceDetail): TimelineItem[] {
   });
 }
 
+/** Where the invoice was last emailed, from its history: the client's contact can change later. */
+function lastSentTo(invoice: InvoiceDetail): string | undefined {
+  return invoice.history
+    .filter((event) => /^(Sent|Resent)$/.test(event.action))
+    .sort((a, b) => b.at.localeCompare(a.at))[0]?.detail;
+}
+
 function documentData(invoice: InvoiceDetail): InvoiceDocumentData {
   return {
     number: invoice.number,
@@ -280,7 +289,12 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
     adminBilling.invoice(invoiceId),
   );
   const savedText = saved ? SAVED[saved] : undefined;
-  const initial: Notice | null = savedText ? { tone: 'success', message: savedText } : null;
+  const initial: Notice | null = savedText
+    ? {
+        tone: saved === 'notEmailed' || saved === 'recurringNotEmailed' ? 'error' : 'success',
+        message: savedText,
+      }
+    : null;
   const [notice, showNotice, clearNotice] = useNotice(initial);
   const actions = useInvoiceActions(showNotice);
   const downloadDoc = useApiMutation((doc: BillingDocument) => adminBilling.download(doc));
@@ -289,41 +303,6 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
   );
   const attempts = attemptsQuery.data ?? [];
 
-  const retryMutation = useApiMutation(
-    () => adminBilling.retryInvoice(invoiceId, { manual: true }),
-    {
-      invalidate: ['admin-billing'],
-      onSuccess: ({ attempt }) => {
-        showNotice({
-          tone: 'success',
-          message: `Retry attempt ${attempt.attemptNumber} of 4 executed (${attempt.status}).`,
-        });
-      },
-    },
-  );
-
-  const emailMutation = useApiMutation(() => adminBilling.sendFailureEmail(invoiceId), {
-    invalidate: ['admin-billing'],
-    onSuccess: () => {
-      showNotice({ tone: 'success', message: 'Payment failure notice emailed to firm.' });
-    },
-  });
-
-  const handleRetry = async () => {
-    try {
-      await retryMutation.mutateAsync();
-    } catch (err) {
-      showNotice({ tone: 'error', message: (err as Error).message || 'Retry failed' });
-    }
-  };
-
-  const handleSendEmail = async () => {
-    try {
-      await emailMutation.mutateAsync();
-    } catch (err) {
-      showNotice({ tone: 'error', message: (err as Error).message || 'Failed to send email' });
-    }
-  };
   const invoice = query.data;
 
   if (!invoice) {
@@ -387,6 +366,7 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
   }
 
   const can = invoiceAbilities(invoice);
+  const sentTo = lastSentTo(invoice);
   const status = statusView(invoice);
   const StatusIcon = status.icon;
   const sendLabel = invoice.sentAt ? 'Resend' : 'Send';
@@ -771,23 +751,6 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
                 reason="Nothing is owed on this invoice"
                 onClick={() => actions.open('pay', invoice)}
               />
-              {can.pay && (
-                <ActionRow
-                  icon={ArrowCounterClockwise}
-                  label={attempts.length >= 4 ? 'Max Retries Reached (4/4)' : 'Retry Payment Now'}
-                  disabled={attempts.length >= 4 || retryMutation.isPending}
-                  reason={attempts.length >= 4 ? 'Maximum 4 retries reached' : undefined}
-                  onClick={handleRetry}
-                />
-              )}
-              {can.pay && (
-                <ActionRow
-                  icon={Envelope}
-                  label="Send Failure Notice"
-                  disabled={emailMutation.isPending}
-                  onClick={handleSendEmail}
-                />
-              )}
               <ActionRow
                 icon={Receipt}
                 label="Apply Credit Note"
@@ -819,7 +782,14 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
       </div>
 
       {actions.dialogs}
-      <BillingNotice notice={notice} onDismiss={clearNotice} />
+      <BillingNotice
+        notice={
+          notice?.message === SAVED.sent && sentTo
+            ? { ...notice, message: `Invoice saved and sent to ${sentTo}.` }
+            : notice
+        }
+        onDismiss={clearNotice}
+      />
     </div>
   );
 }

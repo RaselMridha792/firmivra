@@ -234,6 +234,12 @@ export function createBrandingMock(options: Options = {}): BrandingClient {
       const b = current();
       if (input.version !== b.version)
         throw fail(409, 'SAVE_CONFLICT', 'Someone saved the branding first');
+      if (input.preferences?.numberFormat && input.preferences.numberFormat !== '1,234.56')
+        throw fail(
+          400,
+          'VALIDATION_FAILED',
+          'Only the 1,234.56 number format is available for now',
+        );
       if (
         input.secondaryColor &&
         input.backgroundColor &&

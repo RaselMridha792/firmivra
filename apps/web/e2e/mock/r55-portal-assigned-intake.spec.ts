@@ -32,5 +32,9 @@ test('opens a sent form by its own address, saves a step, and shows a completed 
   const done = sent.getByRole('listitem').filter({ hasText: '2024 Personal Tax' });
   await done.getByRole('link', { name: /^View Submission:/ }).click();
   await expect(page.getByTestId('intake-read-only')).toBeVisible();
+  const answers = page.getByTestId('assigned-intake');
+  await expect(answers).toContainText('Uploaded');
+  await expect(answers.getByRole('button', { name: /edit|replace/i })).toHaveCount(0);
+  await expect(answers).not.toContainText(/\bedit\b|replace|make changes/i);
   await expect(page.getByTestId('intake-next')).toHaveCount(0);
 });
