@@ -9,7 +9,7 @@ import {
   EsignRecipientRole,
   EsignRequestStatus,
 } from './enums.js';
-import { EsignContentType, EsignFieldId } from './schemas.js';
+import { EsignFieldId } from './schemas.js';
 
 // Firm Sign (R13), signer side: the pages a recipient opens from their email, on the portal host
 // at /{slug}/sign#t=<token>, and the portal's Signature center for signed-in clients.
@@ -27,10 +27,11 @@ import { EsignContentType, EsignFieldId } from './schemas.js';
 //   not replace the recipient's chosen method: the portal session is the check there (no email
 //   or access code), and the chosen method, ACCESS_CODE included, still applies to emailed links.
 // - In person: the kiosk's link (`signingUrl` of `api.esign.inPerson.start`) is the only one
-//   an IN_PERSON signer has. It opens at CONSENT (no email or access code: the staff member
-//   vouches), the events record authMethod IN_PERSON, and every signer call keeps the staff
-//   member's kiosk from timing out. Past the link's expiry, or once the kiosk has ended or been
-//   idle ESIGN_KIOSK_IDLE_MINUTES, it answers 404 LINK_INVALID.
+//   an IN_PERSON signer signs with (the completed-copy link opens their signed copy as usual). It
+//   opens at CONSENT (no email or access code: the staff member vouches), the events record
+//   authMethod IN_PERSON, and every signer call keeps the staff member's kiosk from timing out.
+//   Past the link's expiry, or once the kiosk has ended or been idle ESIGN_KIOSK_IDLE_MINUTES, it
+//   answers 404 LINK_INVALID.
 // - Responses never carry the request's internal note or another signer's field values.
 
 /** The email code: 6 digits, valid 15 minutes, 5 tries. */
@@ -255,6 +256,16 @@ export type SignerDeclineBody = z.input<typeof SignerDeclineBody>;
  * 100 MB; a PUT or, for a larger file, a multipart upload). Takes `uploadFile()`'s facts plus the
  * field. The file is checked for malware before the firm can open it.
  */
+/**
+ * FS-C04: what a signer may attach: PDF, JPG or PNG. Word files are refused with a 400 here (the
+ * attachment table takes no Word file).
+ */
+export const SignerAttachmentContentType = z.enum(
+  ['application/pdf', 'image/jpeg', 'image/png'],
+  'Attach a PDF, JPG or PNG file. Word files can’t be attached here.',
+);
+export type SignerAttachmentContentType = z.infer<typeof SignerAttachmentContentType>;
+
 export const SignerAttachmentUploadBody = z
   .strictObject({
     fieldId: EsignFieldId,
@@ -263,7 +274,7 @@ export const SignerAttachmentUploadBody = z
       .min(1)
       .max(255)
       .regex(/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/\\]+$/u, 'This file name is not allowed'),
-    contentType: EsignContentType,
+    contentType: SignerAttachmentContentType,
     sizeBytes: z
       .number()
       .int()

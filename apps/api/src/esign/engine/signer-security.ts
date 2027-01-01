@@ -113,6 +113,7 @@ const Sealed = z.object({
   emailCodePassed: z.boolean(),
   accessCodePassed: z.boolean(),
   consentVersionId: z.uuid().nullable(),
+  via: z.literal('PORTAL').optional(),
 });
 
 /**

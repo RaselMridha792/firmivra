@@ -3,6 +3,7 @@
 // approver's decision (the last one sends it in the sender's name; a failed send leaves the
 // approvals standing and tells the sender), a rejection back to DRAFT with its note kept for staff
 // only, who reaches it (an approver only to decide), and the approver picker. Synthetic data only.
+import { PngSignatureCheck } from '../../src/esign/engine/signer-security.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,7 +51,15 @@ beforeEach(() => {
   notify = new FakeNotify();
   extras = new InMemoryExtrasRepository(w.repo);
   requests = new EsignRequestsService(w.repo, w.directory, w.modules, w.store, w.audit, fakeHasher);
-  const prepare = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+  const prepare = new EsignPrepareService(
+    requests,
+    w.repo,
+    w.directory,
+    esignRules,
+    w.audit,
+    w.store,
+    new PngSignatureCheck(),
+  );
   const tokens = new RandomLinkTokens();
   const env = { PORTAL_BASE_URL: PORTAL, APP_BASE_URL: APP };
   const send = new EsignSendService(

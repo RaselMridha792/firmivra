@@ -3,7 +3,7 @@
 import {
   ApiRequestError,
   DOCUMENT_ERRORS,
-  EsignContentType,
+  SignerAttachmentContentType,
   ESIGN_ERRORS,
   type SignerField,
   type SigningClient,
@@ -60,6 +60,12 @@ export function FieldPanel(props: FieldPanelProps) {
     }
     case 'DATE_SIGNED':
       return <p className="text-sm text-text">Today&apos;s date goes here when you finish.</p>;
+    case 'TIMESTAMP':
+      return (
+        <p className="text-sm text-text" data-testid="timestamp-readonly">
+          The time you sign goes here in your firm&apos;s time zone. You do not type it.
+        </p>
+      );
     case 'CHECKBOX':
       return (
         <Checkbox
@@ -77,7 +83,11 @@ export function FieldPanel(props: FieldPanelProps) {
             <Radio
               key={o.id}
               name={`radio-${f.groupKey ?? f.id}`}
-              label={o.label || `Option ${i + 1}`}
+              // Options made with Duplicate share a label: the choice tells them apart.
+              label={
+                [...new Set([o.label, o.options[0]])].filter(Boolean).join(': ') ||
+                `Option ${i + 1}`
+              }
               checked={filled.values[o.id] === 'true'}
               onChange={() => props.onRadio(o.id)}
             />
@@ -136,8 +146,8 @@ function AttachmentInput({
     try {
       const saved = await uploadFile(file, {
         start: (facts) => {
-          // Attachments take PDF, JPG and PNG only (uploadFile also knows Excel and Word).
-          const type = EsignContentType.safeParse(facts.contentType);
+          // Attachments take PDF, JPG and PNG only (uploadFile also knows Excel and Word; FS-C04).
+          const type = SignerAttachmentContentType.safeParse(facts.contentType);
           if (!type.success) {
             throw new ApiRequestError(400, 'FILE_TYPE_NOT_ALLOWED', 'Not PDF, JPG or PNG');
           }

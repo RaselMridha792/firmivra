@@ -23,6 +23,20 @@ function ViewLink({ row }: { row: FirmDocument }) {
   );
 }
 
+/** FS-R32: a signed PDF or certificate Firm Sign filed links back to its request. */
+function SignedFrom({ row }: { row: FirmDocument }) {
+  if (!row.esignRequestId) return null;
+  return (
+    <OriginLink
+      href={`/firm-sign/requests/${row.esignRequestId}`}
+      className="text-xs text-link wrap-anywhere hover:underline"
+      data-testid="document-esign-request"
+    >
+      From a signature request
+    </OriginLink>
+  );
+}
+
 const columns: Column<FirmDocument>[] = [
   // Client Portal Review 3 R06: the service (engagement) each file belongs to, under its name
   // (a column of its own would push the table wider than a tablet).
@@ -41,6 +55,7 @@ const columns: Column<FirmDocument>[] = [
             For {row.taxReturn.label}
           </span>
         ) : null}
+        <SignedFrom row={row} />
       </span>
     ),
   },
@@ -161,6 +176,7 @@ export function DocumentList({
             <p className="text-sm text-muted">
               Date: <FirmDay iso={row.createdAt} />
             </p>
+            <SignedFrom row={row} />
             {row.scanStatus === 'CLEAN' && (
               <OriginLink
                 href={`/firm-sign/new?clientId=${encodeURIComponent(row.clientId)}&documentId=${encodeURIComponent(row.id)}`}

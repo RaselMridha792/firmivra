@@ -22,6 +22,7 @@ import { compose } from '../../src/esign/engine/pdf-compose.js';
 import {
   embedNoto,
   finalize,
+  fitText,
   notoSans,
   placeBox,
   printableWith,
@@ -146,6 +147,20 @@ describe('finalize', () => {
     );
     const ops = content(out.getPage(0));
     expect(ops.match(/ Tj/g)?.length).toBe(3); // the fixture label, the name, the X
+  });
+
+  it('FS-N07: a long mailing address wraps inside its box instead of running over its neighbours', async () => {
+    const address = '1234 Example Boulevard, Suite 5600, Faketown, NY 10001-2345, United States';
+    const narrow = { ...box, w: 0.18, h: 0.06 };
+    const out = await PDFDocument.load(
+      await finalize(await pdf([[612, 792]]), {
+        stamps: [{ ...narrow, kind: 'TEXT', text: address }],
+        signaturePages: [],
+        timeZone: 'UTC',
+      }),
+    );
+    // The fixture's label plus more than one line of the address.
+    expect(content(out.getPage(0)).match(/ Tj/g)!.length).toBeGreaterThan(2);
   });
 
   it('flattens form fields, also after compose', async () => {
@@ -460,5 +475,51 @@ describe('visible box', () => {
     const all = placeBox(big, { pageIndex: 1, x: 0, y: 0, w: 1, h: 1 });
     expect(all.at(0, 0)).toEqual({ x: 0, y: 0 });
     expect([all.w, all.h]).toEqual([600, 800]);
+  });
+});
+
+describe('fitText (FS-N07)', () => {
+  const fontOf = async () => embedNoto(await PDFDocument.create());
+  const inside = (
+    font: Awaited<ReturnType<typeof fontOf>>,
+    fit: { size: number; lines: string[] },
+    w: number,
+    h: number,
+  ) => {
+    for (const line of fit.lines)
+      expect(font.widthOfTextAtSize(line, fit.size)).toBeLessThanOrEqual(w * 0.95);
+    expect((fit.lines.length - 1) * fit.size * 1.15 + fit.size).toBeLessThanOrEqual(
+      Math.max(h * 0.95, fit.size),
+    );
+  };
+
+  it('keeps a short value on one line at the size it always had', async () => {
+    const font = await fontOf();
+    const fit = fitText(font, 'Fake Name', 200, 20);
+    expect(fit).toEqual({ size: 14, lines: ['Fake Name'] });
+  });
+
+  it('wraps a long address onto lines that stay inside the box', async () => {
+    const font = await fontOf();
+    const address = '1234 Example Boulevard, Suite 5600, Faketown, NY 10001-2345, United States';
+    const fit = fitText(font, address, 110, 48);
+    expect(fit.lines.length).toBeGreaterThan(1);
+    expect(fit.lines.join(' ')).toBe(address);
+    inside(font, fit, 110, 48);
+  });
+
+  it('cuts a value that cannot fit even at 4 pt with an ellipsis, still inside the box', async () => {
+    const font = await fontOf();
+    const fit = fitText(font, 'Faketown Avenue '.repeat(40).trim(), 60, 12);
+    expect(fit.size).toBe(4);
+    expect(fit.lines.at(-1)!.endsWith('…')).toBe(true);
+    inside(font, fit, 60, 12);
+  });
+
+  it('breaks a single word wider than the box', async () => {
+    const font = await fontOf();
+    const fit = fitText(font, 'X'.repeat(80), 40, 40);
+    expect(fit.lines.length).toBeGreaterThan(1);
+    inside(font, fit, 40, 40);
   });
 });

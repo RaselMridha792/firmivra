@@ -31,6 +31,8 @@ export interface EsignTemplateRecord {
    */
   updatedAt: Date;
   archivedAt: Date | null;
+  /** FS-R35: its TEMPLATE folder (unset in the in-memory test store). */
+  folderId?: string | null;
 }
 
 /** What a version holds: what using the template copies. */
@@ -70,6 +72,8 @@ export interface EsignTemplateFilter {
   archived: boolean;
   /** Case-insensitive substring of the name (Prisma: ILIKE with %, _ and \ escaped). */
   search?: string;
+  /** FS-R35: in this folder, or (null) in none. */
+  folderId?: string | null;
 }
 
 /** A list row: the template and its newest version. */

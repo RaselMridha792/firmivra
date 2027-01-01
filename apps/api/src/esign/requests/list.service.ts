@@ -169,6 +169,7 @@ export class EsignListService {
       ...this.visible(actor),
       ...(statuses && { statuses }),
       ...(q.clientId && { clientId: q.clientId }),
+      ...(q.folderId && { folderId: q.folderId === 'none' ? null : q.folderId }),
       ...(q.senderId && { senderUserId: q.senderId }),
       ...(q.from && { lastActivityFrom: new Date(`${q.from}T00:00:00.000Z`) }),
       ...(q.to && { lastActivityBefore: new Date(Date.parse(`${q.to}T00:00:00.000Z`) + DAY) }),

@@ -1,6 +1,7 @@
 import { Body, Controller, HttpCode, Param, Post } from '@nestjs/common';
 import type { z } from 'zod';
 import {
+  EsignCorrectionBody,
   EsignCorrectRecipientBody,
   EsignRecipientId,
   EsignRemindBody,
@@ -71,5 +72,18 @@ export class EsignLifecycleController {
     @Body(new ZodValidationPipe(EsignReplaceBody)) body: z.output<typeof EsignReplaceBody>,
   ): Promise<EsignRequestDetail> {
     return this.lifecycle.replace(tenant.businessId, actorOf(auth, tenant), id, body.reason);
+  }
+
+  /** FS-N12, 201: the new DRAFT revision; the original stays as it is (voided, signatures kept). */
+  @Post('correction')
+  correction(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(EsignCorrectionBody)) body: z.output<typeof EsignCorrectionBody>,
+  ): Promise<EsignRequestDetail> {
+    return this.lifecycle.replace(tenant.businessId, actorOf(auth, tenant), id, body.reason, {
+      correction: true,
+    });
   }
 }

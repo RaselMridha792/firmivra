@@ -119,10 +119,12 @@ export function documentFixtures(): Readonly<Fixtures> {
       taxYear: null,
       uploadedBy: spouse,
     }),
+    // FS-R32: filed by Firm Sign; it links back to the mock's first (completed) request.
     doc(5, {
       fileName: 'Engagement_Letter_2025.pdf',
       direction: 'FIRM_TO_CLIENT',
       uploadedBy: staff,
+      esignRequestId: '0199b6e0-0000-7000-8000-000000000001',
     }),
     doc(6, {
       fileName: 'Tax_Return_2024.pdf',

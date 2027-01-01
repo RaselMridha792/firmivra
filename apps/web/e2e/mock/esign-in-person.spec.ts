@@ -29,6 +29,10 @@ test('start with the in-person signer, hand over, then unlock with the password'
     'framenavigated',
     (f) => f === page.mainFrame() && visited.push(new URL(f.url()).pathname),
   );
+  // FS-C06: the staff member confirms the signer's ID first.
+  await page
+    .getByLabel("I checked Taylor Sample's photo ID, and they are the person signing.")
+    .check();
   await page.getByRole('button', { name: 'Start signing with Taylor Sample' }).click();
   await expect(
     page.getByRole('heading', { name: 'Hand this device to Taylor Sample' }),
@@ -67,6 +71,10 @@ const navigate = (page: Page, path: string) =>
 
 test('while the kiosk is open, the staff member can only get back to it', async ({ page }) => {
   await page.goto(app(`/firm-sign/in-person/${MOCK_IN_PERSON_REQUEST_ID}`));
+  // FS-C06: the staff member confirms the signer's ID first.
+  await page
+    .getByLabel("I checked Taylor Sample's photo ID, and they are the person signing.")
+    .check();
   await page.getByRole('button', { name: 'Start signing with Taylor Sample' }).click();
   const handOver = page.getByRole('heading', { name: 'Hand this device to Taylor Sample' });
   await expect(handOver).toBeVisible();

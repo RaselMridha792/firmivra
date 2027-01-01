@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EsignFolderFilter } from './folders.js';
 import { Email } from '../auth/schemas.js';
 import { Phone } from '../client-auth/schemas.js';
 import { MemberRef } from '../clients/schemas.js';
@@ -164,6 +165,8 @@ export const EsignRequestRow = z.object({
   completedAt: DateTime.nullable(),
   /** For the row's Actions menu, without a `get()` per row. */
   allowedActions: z.array(EsignAction),
+  /** FS-R35: its DRAFT or SIGNED folder; null when in none. */
+  folderId: z.uuid().nullable().optional(),
 });
 export type EsignRequestRow = z.infer<typeof EsignRequestRow>;
 
@@ -181,6 +184,8 @@ export const ListEsignRequestsQuery = z
     from: z.iso.date().optional(),
     to: z.iso.date().optional(),
     q: SearchText.optional(),
+    /** FS-R35: one DRAFT or SIGNED folder's requests, or 'none' for those in no folder. */
+    folderId: EsignFolderFilter.optional(),
     cursor: z.string().max(200).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(25),
   })
@@ -291,6 +296,8 @@ export const EsignRecipient = z.object({
   declineReason: z.string().nullable(),
   lastRemindedAt: DateTime.nullable(),
   reminderCount: z.number().int().min(0),
+  /** FS-N12: on a correction's revision, this signer had signed the original and signs again. */
+  reSignRequired: z.boolean().optional(),
 });
 export type EsignRecipient = z.infer<typeof EsignRecipient>;
 
@@ -317,7 +324,10 @@ export const EsignField = z.object({
   options: z.array(z.string()),
   /** The radio fields that form one group share this key. */
   groupKey: z.string().nullable(),
-  /** A sender-filled field's typed value; null for signer fields and merge fields. */
+  /**
+   * A sender-filled field's typed value, or a merge field's value as it was sent (null until
+   * then); null for signer fields.
+   */
   value: z.string().nullable(),
   /** True once the signer filled it in. */
   filled: z.boolean(),
@@ -389,6 +399,26 @@ export const EsignRequestDetail = EsignRequestRow.extend({
   /** The filed documents (client record > Documents) once completed. */
   finalDocumentId: z.uuid().nullable(),
   certificateDocumentId: z.uuid().nullable(),
+  /** FS-N12: 0 for a first send; N for the Nth correction (`replacesRequestId` is the original). */
+  correctionVersion: z.number().int().min(0).optional(),
+  /** FS-N12: what the correction changed, once the revision was sent; null before (or none). */
+  correction: z
+    .object({
+      version: z.number().int().min(1),
+      originalRequestId: z.uuid(),
+      /** Staff only, like voidReason. */
+      reason: z.string(),
+      changed: z.object({
+        documents: z.number().int().min(0),
+        fields: z.number().int().min(0),
+        senderValues: z.number().int().min(0),
+      }),
+      beforeSha256: Sha256,
+      afterSha256: Sha256,
+      createdAt: DateTime,
+    })
+    .nullable()
+    .optional(),
 });
 export type EsignRequestDetail = z.infer<typeof EsignRequestDetail>;
 
@@ -435,6 +465,13 @@ export type UpdateEsignRequestBody = z.input<typeof UpdateEsignRequestBody>;
 
 // ---------- Documents and pages ----------
 /**
+ * GET /esign/requests/{id}/documents/{documentId}/word-check: whether a Word file has an image, a
+ * header, a footer or notes that its PDF pages do not show. False for any other type.
+ */
+export const EsignWordCheck = z.strictObject({ leavesOut: z.boolean() });
+export type EsignWordCheck = z.infer<typeof EsignWordCheck>;
+
+/**
  * POST /esign/requests/{id}/documents/uploads (DRAFT only): step 1 of an upload, as in Documents
  * (`uploadFile()` runs all three steps). The answer is an UploadTicket.
  */
@@ -472,7 +509,7 @@ export { UploadTicket as EsignUploadTicket };
 
 /**
  * POST /esign/requests/{id}/documents/uploads/confirm: the API reads the stored file (pages and
- * sizes; 409 PDF_ENCRYPTED, PDF_UNREADABLE or TOO_MANY_PAGES) and adds its pages to the end of
+ * sizes; 409 PDF_ENCRYPTED, PDF_UNREADABLE, WORD_UNREADABLE or TOO_MANY_PAGES) and adds its pages to the end of
  * the page plan. 410 UPLOAD_EXPIRED, 409 UPLOAD_MISMATCH.
  */
 export const ConfirmEsignUploadBody = z.strictObject({ uploadToken: z.string().min(1).max(4000) });
@@ -610,6 +647,28 @@ export type EsignPutRecipientsBody = z.input<typeof EsignPutRecipientsBody>;
 
 // ---------- Fields ----------
 const Fraction = z.number().min(0).max(1);
+/** A Preparer image field's value: the SHA-256 of its picture, stored with the request. */
+const IMAGE_REF = /^img:([0-9a-f]{64})$/;
+/** The SHA-256 a Preparer image field's value names, or null (no picture chosen). */
+export const esignImageRef = (value: string | null | undefined): string | null =>
+  IMAGE_REF.exec(value ?? '')?.[1] ?? null;
+/** A field image's limits: the same as a signature image's. */
+export const ESIGN_FIELD_IMAGE = { maxBytes: 200 * 1024, maxWidth: 1600, maxHeight: 600 } as const;
+/**
+ * POST /esign/requests/{id}/field-images (DRAFT only): a Preparer image field's picture, a PNG
+ * in base64 (the screen turns a JPG into one). 400 IMAGE_INVALID. The answer's `value` goes into
+ * the field's own value with the next PUT fields.
+ */
+export const EsignFieldImageBody = z.strictObject({
+  png: z
+    .string()
+    .min(1)
+    .max(Math.ceil(ESIGN_FIELD_IMAGE.maxBytes / 3) * 4 + 4, 'The image is too large')
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/, 'Not a PNG image'),
+});
+export type EsignFieldImageBody = z.input<typeof EsignFieldImageBody>;
+export const EsignFieldImage = z.strictObject({ value: z.string().regex(IMAGE_REF) });
+export type EsignFieldImage = z.infer<typeof EsignFieldImage>;
 
 /** One field in PUT /esign/requests/{id}/fields. `id` keeps an existing field. */
 export const EsignPutField = z
@@ -650,13 +709,23 @@ export const EsignPutField = z
     if (f.type === 'PREPARER_IMAGE' && f.recipientId !== null) {
       issue('recipientId', 'A preparer image is placed by staff, never by a signer');
     }
+    if (f.type === 'PREPARER_IMAGE') {
+      if (f.mergeKey !== undefined || (f.value !== undefined && !IMAGE_REF.test(f.value)))
+        issue('value', 'Choose an image for this field');
+    }
     if (f.type === 'TIMESTAMP' && (f.value !== undefined || f.mergeKey !== undefined)) {
       issue('value', 'A timestamp is filled by the server when the signer signs');
     }
     if (f.recipientId !== null && (f.mergeKey !== undefined || f.value !== undefined)) {
       issue('value', 'Only the sender’s fields take a value or a merge field');
     }
-    if (f.recipientId === null && f.mergeKey === undefined && f.value === undefined) {
+    // A Preparer image may wait for its picture; the readiness check asks for it before sending.
+    if (
+      f.type !== 'PREPARER_IMAGE' &&
+      f.recipientId === null &&
+      f.mergeKey === undefined &&
+      f.value === undefined
+    ) {
       issue('value', 'Give the field a value or a merge field');
     }
     if (f.mergeKey !== undefined && f.value !== undefined) {
@@ -738,6 +807,10 @@ export const EsignReadinessCode = z.enum([
   'FIELD_CLIPPED',
   /** FS-N07: a field points at a page that is not in the packet. */
   'FIELD_OFF_PAGE',
+  /** FS-N07: a Preparer image field has no picture. */
+  'IMAGE_MISSING',
+  /** A field the sender fills has no value (a template can leave the typed text out). */
+  'VALUE_MISSING',
 ]);
 export type EsignReadinessCode = z.infer<typeof EsignReadinessCode>;
 
@@ -757,10 +830,12 @@ export const ESIGN_READINESS_TEXT = {
   REMINDER_AFTER_EXPIRY: 'The first reminder would come after the request expires.',
   APPROVAL_PENDING: 'An approver has not approved it yet.',
   APPROVER_MISSING: 'Your firm asks for an approval first. Add an approver.',
-  NO_CONSENT: 'Publish your firm’s consent text in Signing Settings first.',
+  NO_CONSENT: 'Your firm has not published its consent text yet.',
   FIELD_OVERLAP: 'Two fields cover each other. Move one before sending.',
   FIELD_CLIPPED: 'A field runs past the edge of the page. Move it inside the page.',
   FIELD_OFF_PAGE: 'A field is on a page that is no longer in the packet.',
+  IMAGE_MISSING: 'Choose the picture for a Preparer image field.',
+  VALUE_MISSING: 'A field your firm fills in is empty.',
 } as const satisfies Record<EsignReadinessCode, string>;
 
 export const EsignReadiness = z.object({
@@ -784,7 +859,7 @@ export type EsignReadiness = z.infer<typeof EsignReadiness>;
 
 /**
  * POST /esign/requests/{id}/send: `confirm: true` is the review screen's explicit confirmation.
- * 409 NOT_READY when the readiness check fails, INVALID_STATE unless DRAFT.
+ * 409 NOT_READY when the readiness check fails, CONSENT_NOT_PUBLISHED, INVALID_STATE unless DRAFT.
  */
 export const SendEsignRequestBody = z.strictObject({ confirm: z.literal(true) });
 export type SendEsignRequestBody = z.input<typeof SendEsignRequestBody>;
@@ -821,6 +896,16 @@ export type EsignCorrectRecipientBody = z.input<typeof EsignCorrectRecipientBody
  */
 export const EsignReplaceBody = z.strictObject({ reason: text(500, 'many', 'Give a reason') });
 export type EsignReplaceBody = z.input<typeof EsignReplaceBody>;
+
+/**
+ * POST /esign/requests/{id}/correction (FS-N12): voids an open request (its files, signatures and
+ * audit stay as they are) and answers a new DRAFT revision copied from it to fix and send. Signers
+ * who had signed the original sign the revision again.
+ */
+export const EsignCorrectionBody = z.strictObject({
+  reason: text(500, 'many', 'Say what is wrong'),
+});
+export type EsignCorrectionBody = z.input<typeof EsignCorrectionBody>;
 
 /**
  * POST /esign/requests/{id}/resend-copy: emails a fresh link to the completed copy (valid 30

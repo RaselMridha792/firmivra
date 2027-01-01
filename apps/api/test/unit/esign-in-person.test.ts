@@ -160,6 +160,15 @@ describe('starting an in-person signing', () => {
     // The lock screen's state: the sign page, never the token again.
     const state = await svc.state(w.a, owner);
     expect(state.session?.signingUrl).toBe(`${PORTAL}/fake-firm-a/sign`);
+    // FS-C06: the signer's status, read fresh, so the kiosk knows when they have finished.
+    expect(state.session?.signerStatus).toBe('SENT');
+    w.repo.seed(w.a, id, (row) => {
+      row.parts.recipients[0]!.status = 'SIGNED';
+    });
+    expect((await svc.state(w.a, owner)).session?.signerStatus).toBe('SIGNED');
+    w.repo.seed(w.a, id, (row) => {
+      row.parts.recipients[0]!.status = 'SENT';
+    });
     expect(await svc.state(w.a, as(w.users.staffA, 'STAFF'))).toEqual({ session: null });
     // One kiosk at a time per member.
     expect(await refused(svc.start(w.a, owner, id, signerId))).toEqual([409, 'INVALID_STATE']);

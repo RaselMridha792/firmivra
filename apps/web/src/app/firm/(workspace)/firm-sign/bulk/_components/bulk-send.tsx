@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { EsignGate } from '../../../../../../components/esign/esign-gate';
 import { canCreate, isOwnerOrAdmin } from '../../../../../../components/esign/esign-role';
+import { ConsentNotice } from '../../../../../../components/esign/consent-notice';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
@@ -137,6 +138,7 @@ function BulkForm({ canListMembers }: { canListMembers: boolean }) {
       <h1 data-testid="page-title" className="font-display text-3xl text-heading">
         Bulk send
       </h1>
+      <ConsentNotice />
       <Card>
         <form
           noValidate

@@ -107,7 +107,11 @@ export class EsignInPersonService implements KioskEnder {
   async state(businessId: string, actor: EsignActor): Promise<EsignInPersonState> {
     const lock = await this.extras.kioskLock(businessId, actor.userId);
     if (!lock) return { session: null };
-    return { session: this.session(lock, `${await this.portal(businessId)}/sign`) };
+    // FS-C06: where the signer is now, so the kiosk can say when the device can come back.
+    const { recipients } = await this.repo.parts(businessId, lock.requestId);
+    const signerStatus = recipients.find((r) => r.id === lock.recipientId)?.status;
+    const session = this.session(lock, `${await this.portal(businessId)}/sign`);
+    return { session: signerStatus ? { ...session, signerStatus } : session };
   }
 
   async exit(

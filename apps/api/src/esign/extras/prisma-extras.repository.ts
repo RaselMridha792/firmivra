@@ -166,7 +166,7 @@ export class PrismaExtrasRepository implements EsignExtrasRepository {
     });
     // FS-N14: signer and delivery figures over the same requests, in the same firm scope.
     const inRange = { ...where, sentAt: { gte: f.sentFrom, lt: f.sentBefore } };
-    const [requests, waiting, failed] = await Promise.all([
+    const [requests, waiting, failed, expiring] = await Promise.all([
       this.db(businessId).esignRequest.findMany({
         where: inRange,
         select: { id: true, senderUserId: true },
@@ -188,6 +188,15 @@ export class PrismaExtrasRepository implements EsignExtrasRepository {
         where: { request: inRange, status: 'FAILED' },
         _count: { _all: true },
       }),
+      // Expiring soon: still out for signature, with its expiry inside the window.
+      this.db(businessId).esignRequest.groupBy({
+        by: ['senderUserId'],
+        where: {
+          AND: [inRange, { status: { in: [...ESIGN_OPEN_STATUSES] } }],
+          expiresAt: { gte: f.expiringFrom, lt: f.expiringBefore },
+        },
+        _count: { _all: true },
+      }),
     ]);
     const senderOf = new Map(requests.map((q) => [q.id, q.senderUserId]));
     const rows = new Map<string, EsignReportRow>();
@@ -202,6 +211,7 @@ export class PrismaExtrasRepository implements EsignExtrasRepository {
             completionMs: 0,
             pendingSigners: 0,
             deliveryFailures: 0,
+            expiringSoon: 0,
           }),
         );
       return row;
@@ -214,6 +224,7 @@ export class PrismaExtrasRepository implements EsignExtrasRepository {
     for (const r of waiting) rowOf(senderOf.get(r.requestId) ?? '').pendingSigners += r._count._all;
     for (const e of failed)
       rowOf(senderOf.get(e.requestId) ?? '').deliveryFailures += e._count._all;
+    for (const g of expiring) rowOf(g.senderUserId).expiringSoon += g._count._all;
     return [...rows.values()].filter((r) => r.senderUserId !== '');
   }
 

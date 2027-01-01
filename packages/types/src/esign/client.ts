@@ -5,6 +5,16 @@ import { FirmSlug, OkResponse } from '../schemas.js';
 import { DownloadLink, type UploadFileFacts, UploadTicket } from '../documents/schemas.js';
 import { ESIGN_ERRORS } from './errors.js';
 import {
+  CreateEsignFolderBody,
+  EsignFolder,
+  EsignFolderList,
+  ListEsignFoldersQuery,
+  MoveToEsignFolderBody,
+  RenameEsignFolderBody,
+} from './folders.js';
+import { EsignDeliveryReport } from './delivery.js';
+import { EsignAttachmentId, EsignAttachmentList } from './attachments.js';
+import {
   ConfirmEsignUploadBody,
   EsignCorrectRecipientBody,
   CreateEsignRequestBody,
@@ -18,6 +28,10 @@ import {
   EsignMergeValues,
   EsignReadiness,
   EsignRecipientId,
+  EsignFieldImage,
+  EsignFieldImageBody,
+  esignImageRef,
+  EsignWordCheck,
   EsignRequestDetail,
   EsignRequestId,
   EsignContentType,
@@ -31,6 +45,7 @@ import {
   EsignPutRecipientsBody,
   EsignRemindBody,
   EsignReplaceBody,
+  EsignCorrectionBody,
   EsignResendCopyBody,
   SendEsignRequestBody,
   UpdateEsignRequestBody,
@@ -184,6 +199,20 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
      */
     documentContentUrl: (id: string, documentId: string): string =>
       `${baseUrl}${one(id)}/documents/${parseInput(EsignDocumentId, documentId)}/content`,
+    /** Whether a Word file has something its PDF pages do not show. */
+    wordCheck: async (id: string, documentId: string): Promise<EsignWordCheck> =>
+      request(
+        EsignWordCheck,
+        `${one(id)}/documents/${parseInput(EsignDocumentId, documentId)}/word-check`,
+      ),
+    /** A Preparer image field's picture (a PNG); its `value` goes into the field. */
+    addFieldImage: async (id: string, body: EsignFieldImageBody): Promise<EsignFieldImage> =>
+      post(EsignFieldImage, `${one(id)}/field-images`, parseInput(EsignFieldImageBody, body)),
+    /** Same-origin address of that picture, from the field's value; null without one. */
+    fieldImageUrl: (id: string, value: string | null): string | null => {
+      const sha256 = esignImageRef(value);
+      return sha256 && `${baseUrl}${one(id)}/field-images/${sha256}/content`;
+    },
     putPagePlan: async (id: string, body: EsignPutPagePlanBody): Promise<EsignRequestDetail> =>
       put(EsignRequestDetail, `${one(id)}/page-plan`, parseInput(EsignPutPagePlanBody, body)),
     putRecipients: async (id: string, body: EsignPutRecipientsBody): Promise<EsignRequestDetail> =>
@@ -218,6 +247,9 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
     /** Voids it and answers the new DRAFT. 409 REQUEST_CLOSED. */
     replace: async (id: string, body: EsignReplaceBody): Promise<EsignRequestDetail> =>
       post(EsignRequestDetail, `${one(id)}/replace`, parseInput(EsignReplaceBody, body)),
+    /** FS-N12: voids an open request (signatures kept) and answers the new DRAFT revision. */
+    correction: async (id: string, body: EsignCorrectionBody): Promise<EsignRequestDetail> =>
+      post(EsignRequestDetail, `${one(id)}/correction`, parseInput(EsignCorrectionBody, body)),
     /** COMPLETED only (409 INVALID_STATE). */
     resendCopy: async (id: string, body: EsignResendCopyBody = {}): Promise<OkResponse> =>
       post(OkResponse, `${one(id)}/resend-copy`, parseInput(EsignResendCopyBody, body)),
@@ -230,6 +262,18 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
     /** The timeline, oldest first. */
     events: async (id: string): Promise<EsignEventList> =>
       request(EsignEventList, `${one(id)}/events`),
+    /** FS-014: each recipient's delivery, from the email outbox and the request's events (staff). */
+    delivery: async (id: string): Promise<EsignDeliveryReport> =>
+      request(EsignDeliveryReport, `${one(id)}/delivery`),
+    /** The files signers added, once they finished and the files passed the virus scan (staff). */
+    attachments: async (id: string): Promise<EsignAttachmentList> =>
+      request(EsignAttachmentList, `${one(id)}/attachments`),
+    /** A 5-minute download link to one of them. */
+    downloadAttachment: async (id: string, attachmentId: string): Promise<DownloadLink> =>
+      request(
+        DownloadLink,
+        `${one(id)}/attachments/${parseInput(EsignAttachmentId, attachmentId)}/download`,
+      ),
 
     /** A new template, PRIVATE unless asked (see SaveEsignTemplateBody). 409 TEMPLATE_HAS_CLIENT_FILES. */
     saveAsTemplate: async (id: string, body: SaveEsignTemplateBody): Promise<EsignTemplateDetail> =>
@@ -320,6 +364,35 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
       /** The caller's own job title (any member). */
       updateMyProfile: async (body: UpdateEsignProfileBody): Promise<EsignSettings> =>
         put(EsignSettings, `${BASE}/me/profile`, parseInput(UpdateEsignProfileBody, body)),
+    },
+
+    /**
+     * FS-R35: named folders for templates, drafts and signed files (one flat set per kind).
+     * 409 FOLDER_NAME_TAKEN, FOLDER_NOT_EMPTY, FOLDER_KIND_MISMATCH.
+     */
+    folders: {
+      list: async (query: ListEsignFoldersQuery): Promise<EsignFolderList> =>
+        request(
+          EsignFolderList,
+          `${BASE}/folders${toQuery(parseInput(ListEsignFoldersQuery, query))}`,
+        ),
+      create: async (body: CreateEsignFolderBody): Promise<EsignFolder> =>
+        post(EsignFolder, `${BASE}/folders`, parseInput(CreateEsignFolderBody, body)),
+      rename: async (folderId: string, body: RenameEsignFolderBody): Promise<EsignFolder> =>
+        request(EsignFolder, `${BASE}/folders/${parseInput(EsignRequestId, folderId)}`, {
+          method: 'PATCH',
+          body: parseInput(RenameEsignFolderBody, body),
+        }),
+      remove: async (folderId: string): Promise<OkResponse> =>
+        request(OkResponse, `${BASE}/folders/${parseInput(EsignRequestId, folderId)}`, {
+          method: 'DELETE',
+        }),
+      /** Puts a template in a TEMPLATE folder, or takes it out (null). */
+      moveTemplate: async (templateId: string, body: MoveToEsignFolderBody): Promise<OkResponse> =>
+        put(OkResponse, `${template(templateId)}/folder`, parseInput(MoveToEsignFolderBody, body)),
+      /** Puts a DRAFT in a DRAFT folder or a COMPLETED request in a SIGNED one, or out (null). */
+      moveRequest: async (id: string, body: MoveToEsignFolderBody): Promise<OkResponse> =>
+        put(OkResponse, `${one(id)}/folder`, parseInput(MoveToEsignFolderBody, body)),
     },
 
     /** Templates the caller may use: FIRM ones and their own PRIVATE ones. */

@@ -551,6 +551,36 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /esign/requests/{id}/attachments:
+    parameters: [{ $ref: '#/components/parameters/RequestId' }]
+    get:
+      tags: [esign]
+      operationId: esignAttachments
+      x-roles: [OWNER, ADMIN, MANAGER, STAFF, VIEWER]
+      summary: The files signers who finished added, CLEAN ones only (`EsignAttachmentList`)
+      responses:
+        '200':
+          description: '`EsignAttachmentList`'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Zod' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /esign/requests/{id}/attachments/{attachmentId}/download:
+    parameters:
+      - { $ref: '#/components/parameters/RequestId' }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [esign]
+      operationId: downloadEsignAttachment
+      x-roles: [OWNER, ADMIN, MANAGER, STAFF, VIEWER]
+      summary: A 5-minute download link to a listed file (`DownloadLink`)
+      responses:
+        '200':
+          description: '`DownloadLink`'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Zod' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /esign/requests/{id}/events:
     parameters: [{ $ref: '#/components/parameters/RequestId' }]
     get:

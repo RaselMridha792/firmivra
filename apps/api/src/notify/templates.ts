@@ -64,7 +64,9 @@ type Block =
   /** `secondary`: drawn as an outline, under the main button (R2-19b/21's portal button). */
   | { kind: 'button'; label: string; url: string; secondary?: true }
   /** Formatted text a member wrote (email-html.ts, cleaned again here), with its plain form. */
-  | { kind: 'html'; html: string; text: string };
+  | { kind: 'html'; html: string; text: string }
+  /** FS-014: a hidden 1x1 image whose load records the email as opened (HTML only). */
+  | { kind: 'pixel'; url: string };
 
 type Content = { channel: 'email'; subject: string; blocks: Block[] } | RenderedSms;
 
@@ -133,6 +135,12 @@ function code(data: { code: string }): string {
  * `options.linkOrigins`, with no user name or password and no space, control or format character
  * anywhere. Returns the parsed, normalised form (the fragment of an activation link stays).
  */
+/** FS-014: the open pixel, when the sender gave one (a Firmivra link, as every link). */
+function openPixel(data: { openPixel?: string }, options: RenderOptions): Block[] {
+  if (data.openPixel === undefined) return [];
+  return [{ kind: 'pixel', url: link(data, 'openPixel', options) }];
+}
+
 function link<D extends object>(data: D, key: keyof D & string, options: RenderOptions): string {
   const value = field(data, key);
   const url =
@@ -1404,9 +1412,17 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       blocks: [
         hello(d),
         text(`${sender} at ${firm} asks you to sign "${title}".`),
+        ...(d.signAgain === true
+          ? [
+              text(
+                'The document was corrected after you signed it. Your earlier signature stays on the earlier version. Review the corrected document and sign it again.',
+              ),
+            ]
+          : []),
         ...(message === null ? [] : [quote(`Message from ${sender}`, message)]),
         button('Review and sign', link(d, 'link', o)),
         small(NO_FORWARD),
+        ...openPixel(d, o),
       ],
     };
   },
@@ -1433,6 +1449,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
         text(`This is a reminder that ${b.name} asked you to sign "${title}".`),
         button('Review and sign', link(d, 'link', o)),
         small(NO_FORWARD),
+        ...openPixel(d, o),
       ],
     };
   },
@@ -1632,9 +1649,13 @@ function plainText(blocks: Block[], brand: string, foot: string[]): string {
         return `${block.label}:\n${block.url}`;
       case 'html':
         return block.text;
+      case 'pixel':
+        return '';
     }
   });
-  return [brand, ...parts, `--\n${foot.join('\n')}`].join('\n\n') + '\n';
+  return (
+    [brand, ...parts.filter((part) => part !== ''), `--\n${foot.join('\n')}`].join('\n\n') + '\n'
+  );
 }
 
 function htmlBody(blocks: Block[], b: Branding): string {
@@ -1688,6 +1709,8 @@ function htmlBody(blocks: Block[], b: Branding): string {
         }
         case 'html':
           return `<div style="${p}">${block.html}</div>`;
+        case 'pixel':
+          return `<img src="${escapeHtml(block.url)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0;">`;
       }
     })
     .join('\n');
