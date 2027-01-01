@@ -58,10 +58,20 @@ export function TemplateMenu({
     return api.templates.update(row.id, { status: 'ACTIVE', etag: t.etag });
   }, options);
   // C22: an active template back to draft: no longer offered for use until it is activated again.
-  const deactivate = useApiMutation(async () => {
+  const deactivate = useApiMutation(async (confirm: boolean) => {
     const t = await api.templates.get(row.id);
-    return api.templates.update(row.id, { status: 'DRAFT', etag: t.etag });
+    return api.templates.update(row.id, {
+      status: 'DRAFT',
+      etag: t.etag,
+      ...(confirm ? { confirmAutomationImpact: true } : {}),
+    });
   }, options);
+  // An active automation sends it: the dialog says so, and its next press is the confirmation.
+  const [inUse, setInUse] = useState<string>();
+  const closeDeactivate = () => {
+    setDialog(undefined);
+    setInUse(undefined);
+  };
   const item = (
     label: string,
     icon: typeof Eye,
@@ -163,25 +173,29 @@ export function TemplateMenu({
           open
           title="Deactivate this template?"
           subtitle={row.name}
-          onClose={() => setDialog(undefined)}
+          onClose={closeDeactivate}
           footer={
             <>
-              <Button variant="secondary" onClick={() => setDialog(undefined)}>
+              <Button variant="secondary" onClick={closeDeactivate}>
                 Keep Active
               </Button>
               <Button
                 disabled={deactivate.isPending}
-                onClick={() =>
-                  deactivate.mutate(undefined, {
-                    onSuccess: () => {
-                      setDialog(undefined);
+                onClick={() => {
+                  deactivate.mutateAsync(inUse !== undefined).then(
+                    () => {
+                      closeDeactivate();
                       onNotice(`${row.name} is a draft again.`, 'success');
                     },
-                    onError: fail,
-                  })
-                }
+                    (e: unknown) => {
+                      if (e instanceof ApiRequestError && e.code === 'AUTOMATION_IN_USE')
+                        setInUse(e.message);
+                      else fail(e as Error);
+                    },
+                  );
+                }}
               >
-                Deactivate
+                {inUse === undefined ? 'Deactivate' : 'Deactivate Anyway'}
               </Button>
             </>
           }
@@ -193,6 +207,11 @@ export function TemplateMenu({
             It goes back to draft: New Message, Communications and automations stop offering it
             until an Owner or Admin activates it again. What was already sent stays as it is.
           </p>
+          {inUse === undefined ? null : (
+            <p role="alert" className="mt-3 text-sm text-warning" data-testid="automation-warning">
+              {inUse} Deactivating it stops them from sending it.
+            </p>
+          )}
         </Modal>
       ) : null}
       {dialog === 'archive' ? (
