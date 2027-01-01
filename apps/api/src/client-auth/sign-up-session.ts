@@ -46,6 +46,8 @@ const SignUpSession = z.object({
   /** R04: a Business sign-up's business and whether the account type needs the firm's review. */
   business: SignUpBusiness.nullable(),
   classificationReview: z.boolean(),
+  /** R3-R05: no announcements; an attempt from before this field keeps the default. */
+  announcementOptOut: z.boolean().default(false),
 });
 export type SignUpSession = z.infer<typeof SignUpSession>;
 

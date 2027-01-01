@@ -10,7 +10,12 @@ import {
   type SignupOperationKind,
   type TxClient,
 } from '@firmivra/db';
-import { BUSINESS_COLUMNS, createClientFromSignUp, lockClientEmails } from './client-records.js';
+import {
+  BUSINESS_COLUMNS,
+  createClientFromSignUp,
+  keepSignUpOptOut,
+  lockClientEmails,
+} from './client-records.js';
 
 export const staleVersion = () =>
   new ConflictException({
@@ -150,7 +155,14 @@ export async function recordOperation(
 
 /** What Automatic Approval did with a completed sign-up. */
 export type AutomaticDecision =
-  | { approved: true; clientId: string; policyVersion: number; correlationId: string }
+  | {
+      approved: true;
+      clientId: string;
+      policyVersion: number;
+      correlationId: string;
+      /** R3-R05: the person chose no announcements, kept as the client's opt-outs. */
+      announcementsOff: boolean;
+    }
   | { approved: false };
 
 /**
@@ -181,6 +193,7 @@ export async function approveAutomatically(
       classificationReview: true,
       ...BUSINESS_COLUMNS,
       selectedOfficeId: true,
+      announcementOptOut: true,
       user: { select: { name: true, phone: true } },
     },
   });
@@ -224,6 +237,7 @@ export async function approveAutomatically(
     where: { id: account.id },
     data: { clientId, portalRole: 'PRIMARY' },
   });
+  await keepSignUpOptOut(tx, businessId, clientId, account.announcementOptOut);
   const correlationId = randomUUID();
   const payload = { kind: 'APPROVE', clientAccountId: account.id, automatic: true };
   await recordOperation(tx, {
@@ -244,5 +258,11 @@ export async function approveAutomatically(
     correlationId,
     actorUserId: null,
   });
-  return { approved: true, clientId, policyVersion: policy.version, correlationId };
+  return {
+    approved: true,
+    clientId,
+    policyVersion: policy.version,
+    correlationId,
+    announcementsOff: account.announcementOptOut,
+  };
 }

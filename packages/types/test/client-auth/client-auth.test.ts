@@ -65,6 +65,9 @@ describe('#72 review: one-line names, strict queue requests', () => {
       accepted: { termsVersion: 1, privacyVersion: 1 },
     };
     expect(SignUpRequest.safeParse(base).success).toBe(true);
+    // R3-R05: announcements are on unless the person turned them off.
+    expect(SignUpRequest.parse(base).announcements).toBe(true);
+    expect(SignUpRequest.parse({ ...base, announcements: false }).announcements).toBe(false);
     for (const name of ['Jane\nClient', 'Jane\u0007', 'Jane\u001b[31m']) {
       expect([name, SignUpRequest.safeParse({ ...base, name }).success]).toEqual([name, false]);
     }

@@ -40,6 +40,7 @@ import { CLIENT_CODE_SENDER, type ClientCodeSender } from './client-code-sender.
 import {
   BUSINESS_COLUMNS,
   createClientFromSignUp,
+  keepSignUpOptOut,
   takeChosenOffice,
   linkable,
   lockClientEmails,
@@ -628,6 +629,7 @@ export class ClientSignUpsService {
       });
       if (clientId)
         await takeChosenOffice(tx, actor.businessId, linkedTo, account.selectedOfficeId);
+      await keepSignUpOptOut(tx, actor.businessId, linkedTo, account.announcementOptOut);
       if (message) {
         await requireEmailTemplate(tx, actor.businessId, message.templateId);
         await recordTemplateUse(tx, {
@@ -694,6 +696,7 @@ export class ClientSignUpsService {
         ...(separated.length ? { separateFrom: separated } : {}),
         ...(confirmed ? { accountType: confirmed, accountTypeWas: account.accountType } : {}),
         ...(message ? { templateId: message.templateId } : {}),
+        ...(account.announcementOptOut ? { announcementsOff: true } : {}),
         policyVersion: policy,
         correlationId,
       },
@@ -1040,6 +1043,7 @@ export class ClientSignUpsService {
         data: { clientId: candidateClientId, portalRole: 'PRIMARY' },
       });
       await takeChosenOffice(tx, actor.businessId, candidateClientId, account.selectedOfficeId);
+      await keepSignUpOptOut(tx, actor.businessId, candidateClientId, account.announcementOptOut);
       await this.resolve(tx, actor, account.id, candidate, 'VERIFIED', null);
       const result: ApproveSignUpResponse = {
         clientAccountId: account.id,
@@ -1070,6 +1074,7 @@ export class ClientSignUpsService {
         clientId: result.clientId,
         linked: true,
         checked: true,
+        ...(account.announcementOptOut ? { announcementsOff: true } : {}),
         policyVersion: policy,
         correlationId,
       },
@@ -1616,6 +1621,7 @@ export class ClientSignUpsService {
         classificationReview: true,
         ...BUSINESS_COLUMNS,
         selectedOfficeId: true,
+        announcementOptOut: true,
         version: true,
         emailVerifiedAt: true,
         phoneVerifiedAt: true,

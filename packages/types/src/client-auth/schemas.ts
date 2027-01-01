@@ -323,6 +323,11 @@ export const SignUpFields = z.object({
    * Automatic Approval leaves the sign-up waiting.
    */
   accountTypeUnsure: z.boolean().default(false),
+  /**
+   * Templates Review 3 R3-R05: whether the person wants the firm's announcements. False becomes
+   * the client's opt-outs on approval; they can change it later in My Profile.
+   */
+  announcements: z.boolean().default(true),
 });
 
 /**

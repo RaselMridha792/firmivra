@@ -89,6 +89,30 @@ export async function takeChosenOffice(
   });
 }
 
+/**
+ * Templates Review 3 R3-R05: a sign-up that chose no announcements becomes the client's opt-outs,
+ * in the approval's own transaction. Wanting them changes nothing: a linked record's own opt-outs
+ * stay, and an opt-out already there keeps where it came from.
+ */
+export async function keepSignUpOptOut(
+  tx: TxClient,
+  businessId: string,
+  clientId: string,
+  optOut: boolean,
+): Promise<void> {
+  if (!optOut) return;
+  await tx.communicationOptOut.createMany({
+    data: (['PORTAL', 'EMAIL'] as const).map((channel) => ({
+      businessId,
+      clientId,
+      channel,
+      category: 'ANNOUNCEMENT' as const,
+      source: 'SIGNUP' as const,
+    })),
+    skipDuplicates: true,
+  });
+}
+
 export async function createClientFromSignUp(
   tx: TxClient,
   businessId: string,

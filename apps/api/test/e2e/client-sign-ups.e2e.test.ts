@@ -79,7 +79,11 @@ const signUps = {} as Record<
   | 'unsureAuto'
   | 'wordsYes'
   | 'wordsNo'
-  | 'wordsOff',
+  | 'wordsOff'
+  | 'quietNew'
+  | 'quietLinked'
+  | 'quietMatched'
+  | 'quietOfY',
   SignUp
 >;
 const records = {} as Record<
@@ -96,7 +100,9 @@ const records = {} as Record<
   | 'separateB'
   | 'emailB'
   | 'business'
-  | 'businessAuto',
+  | 'businessAuto'
+  | 'quietLinked'
+  | 'quietMatched',
   string
 >;
 /** When true, the client notices fail (a mail outage). */
@@ -185,6 +191,7 @@ async function signUp(
     verified?: boolean;
     email?: string;
     at?: Date;
+    announcementOptOut?: boolean;
   } = {},
 ) {
   const p = person(key);
@@ -214,6 +221,7 @@ async function signUp(
         status: fields.status ?? 'PENDING_APPROVAL',
         emailVerifiedAt: verified ? new Date() : null,
         phoneVerifiedAt: verified ? new Date() : null,
+        announcementOptOut: fields.announcementOptOut ?? false,
         createdAt: fields.at ?? new Date(Date.UTC(2026, 9, 7, 9, minute)),
       },
     }),
@@ -1729,5 +1737,110 @@ describe('Templates Review 3 M02: approve and decline in the firm’s own words'
     expect(off.status).toBe(200);
     expect(outbox.length).toBe(sent);
     expect((await uses(mine)).map((u) => u.entityId)).not.toContain(signUps.wordsOff.accountId);
+  });
+});
+
+describe('Templates Review 3 R3-R05: no announcements, chosen at sign-up', () => {
+  const optOuts = (clientId: string, businessId = firmX.id) =>
+    asOwner({ kind: 'business', businessId }, (tx) =>
+      tx.communicationOptOut.findMany({
+        where: { clientId },
+        orderBy: { channel: 'asc' },
+        select: { businessId: true, channel: true, category: true, source: true },
+      }),
+    );
+  const off = (channel: 'EMAIL' | 'PORTAL', source: 'SIGNUP' | 'LINK', businessId = firmX.id) => ({
+    businessId,
+    channel,
+    category: 'ANNOUNCEMENT',
+    source,
+  });
+
+  beforeAll(async () => {
+    await signUp('quietNew', firmX, 50, { announcementOptOut: true });
+    await signUp('quietLinked', firmX, 51, { announcementOptOut: true });
+    await signUp('quietMatched', firmX, 52, { announcementOptOut: true });
+    await signUp('quietOfY', firmY, 53, { announcementOptOut: true });
+    await record('quietLinked', firmX, signUps.quietLinked.email);
+    await record('quietMatched', firmX, `r3-q-quiet-record-${tag}@example.com`, '(770) 555-0152');
+  });
+
+  it('a new client starts with the opt-outs, and the audit entry says so', async () => {
+    const res = await approve(signUps.quietNew);
+    expect(res.status).toBe(200);
+    const { clientId } = res.body as ApproveSignUpResponse;
+    expect(await optOuts(clientId)).toEqual([off('EMAIL', 'SIGNUP'), off('PORTAL', 'SIGNUP')]);
+    const entry = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { entityId: signUps.quietNew.accountId, action: 'client_account.approved' },
+        select: { metadata: true },
+      }),
+    );
+    expect(entry.metadata).toMatchObject({ announcementsOff: true });
+  });
+
+  it('a linked record gets them too, and keeps an opt-out it already had', async () => {
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.communicationOptOut.create({
+        data: {
+          businessId: firmX.id,
+          clientId: records.quietLinked,
+          channel: 'EMAIL',
+          category: 'ANNOUNCEMENT',
+          source: 'LINK',
+        },
+      }),
+    );
+    expect((await approve(signUps.quietLinked, { clientId: records.quietLinked })).status).toBe(
+      200,
+    );
+    expect(await optOuts(records.quietLinked)).toEqual([
+      off('EMAIL', 'LINK'),
+      off('PORTAL', 'SIGNUP'),
+    ]);
+  });
+
+  it('Link Existing Record after the three checks keeps the choice', async () => {
+    const at = `/${signUps.quietMatched.accountId}`;
+    const candidateClientId = records.quietMatched;
+    const checked = await as(staff.ownerX, 'post', `${at}/checks`, {
+      candidateClientId,
+      contactRef: 'CLIENT_PHONE',
+      callOutcome: 'REACHED',
+      identityResult: 'VERIFIED',
+      permissionScope: 'LINK_RECORD',
+    });
+    expect(checked.status).toBe(200);
+    const linked = await as(staff.ownerX, 'post', `${at}/link`, {
+      candidateClientId,
+      version: (await account(signUps.quietMatched)).version,
+      idempotencyKey: randomUUID(),
+    });
+    expect(linked.status).toBe(200);
+    expect(await optOuts(candidateClientId)).toEqual([
+      off('EMAIL', 'SIGNUP'),
+      off('PORTAL', 'SIGNUP'),
+    ]);
+  });
+
+  it("another firm's sign-up is never decided here, and its opt-outs stay in its own firm", async () => {
+    const refused = await as(staff.ownerX, 'post', `/${signUps.quietOfY.accountId}/approve`, {
+      version: 1,
+      idempotencyKey: randomUUID(),
+    });
+    expect(refused.status).toBe(404);
+    const res = await as(
+      ownerY,
+      'post',
+      `/${signUps.quietOfY.accountId}/approve`,
+      { version: 1, idempotencyKey: randomUUID() },
+      firmY.id,
+    );
+    expect(res.status).toBe(200);
+    const { clientId } = res.body as ApproveSignUpResponse;
+    expect(await optOuts(clientId, firmY.id)).toEqual([
+      off('EMAIL', 'SIGNUP', firmY.id),
+      off('PORTAL', 'SIGNUP', firmY.id),
+    ]);
   });
 });
