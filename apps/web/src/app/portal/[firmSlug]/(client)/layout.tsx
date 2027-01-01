@@ -333,9 +333,7 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
                   </span>
                   !
                 </p>
-                <p className="hidden text-base font-normal md:block">
-                  Your documents. Your services. All in one place.
-                </p>
+                {/* Clients Review 3 R24: no slogan under the greeting at the top of the page. */}
               </>
             }
           />

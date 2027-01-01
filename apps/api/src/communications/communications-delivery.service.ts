@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { AnnouncementPlace } from '@firmivra/types';
+import { inJobSlot } from '../common/job-slots.js';
 import { AuditService } from '../audit/audit.service.js';
 import { announcementSettingsIn } from '../client-portal/announcement-policy.js';
 import { ENV } from '../config/config.module.js';
@@ -136,7 +137,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${error instanceof Error ? error.name : 'Error'})`);
     } finally {

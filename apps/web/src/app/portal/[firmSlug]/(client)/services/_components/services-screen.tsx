@@ -141,7 +141,8 @@ export function ServicesScreen() {
 
   return (
     <div className="grid min-w-0 gap-4" style={SERVICES_THEME}>
-      <header className="flex items-center justify-between gap-6">
+      {/* Clients Review 3 R24: the plain header, without the script line beside it. */}
+      <header>
         <div className="min-w-0">
           <h1 className="font-display text-4xl leading-tight font-bold text-firm-text md:text-5xl">
             My <span className="text-firm-accent">Services</span>
@@ -150,13 +151,6 @@ export function ServicesScreen() {
             View and manage the services you&apos;ve purchased with {business.name}.
           </p>
         </div>
-        <p
-          aria-hidden
-          className="hidden shrink-0 -rotate-6 text-right font-display text-xl text-heading italic md:block"
-        >
-          More Than Taxes.
-          <span className="block">We Build Futures.</span>
-        </p>
       </header>
       {focusGone ? (
         <p role="status" className="text-sm text-text">

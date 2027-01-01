@@ -7,7 +7,8 @@
 //   SUPER_ADMIN_SUB, OWNER_SUB: the two users' Cognito subs
 //   FIRM_LEGAL_NAME: LVP's legal name, given by Rasel when the task runs (FIRM_NAME: the name the
 //   app shows, if not the legal name)
-// To add one more Super Admin later: ADD_SUPER_ADMIN=yes with only SUPER_ADMIN_SUB.
+// The first Super Admin and no firm (LVP signs up itself): SUPER_ADMIN_ONLY=yes with only
+// SUPER_ADMIN_SUB. To add one more Super Admin later: ADD_SUPER_ADMIN=yes with only SUPER_ADMIN_SUB.
 // Overrides are recorded in CloudTrail, so they hold no emails: the task reads each person's email
 // and name from Cognito (ListUsers with the filter sub = "<sub>", as link-dev-users does).
 // Refuses to run unless APP_ENV=prod (set on the prod task definition only). The firm's KMS key

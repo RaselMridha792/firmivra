@@ -78,6 +78,8 @@ export class ClientSignUpsController {
     return this.signUps.get(
       { businessId: tenant.businessId, userId: auth.userId },
       clientAccountId,
+      // R23: the role decides which values of the matching records are shown.
+      tenant.kind === 'staff' ? tenant : undefined,
     );
   }
 

@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { inJobSlot } from '../../common/job-slots.js';
 import { esignJobsOn } from '../lifecycle/lifecycle.job.js';
 import { COMPLETION_REPOSITORY, type EsignCompletionRepository } from './completion.repository.js';
 import { EsignCompletionService } from './completion.service.js';
@@ -39,7 +40,7 @@ export class EsignCompletionJob implements OnApplicationBootstrap, OnModuleDestr
     this.timer = setInterval(() => {
       if (this.running) return; // a run still going in this task is not started again
       this.running = true;
-      void this.run().finally(() => (this.running = false));
+      void inJobSlot(() => this.run()).finally(() => (this.running = false));
     }, COMPLETION_JOB_INTERVAL_MS);
     this.timer.unref();
   }

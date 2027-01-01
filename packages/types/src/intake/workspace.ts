@@ -464,9 +464,11 @@ export const SendIntakeFormResult = z.object({
      * By Email: SENT when the mail service accepted the email (not proof it reached the inbox),
      * RETRYING when the first attempt failed and the outbox tries again for about 25 minutes,
      * FAILED when no email could be sent (`reason` says why). In the portal: SENT when the portal
-     * notice was written. FAILED keeps the assigned form; offer Resend.
+     * notice was written. FAILED keeps the assigned form; offer Resend. SKIPPED (Clients Review 3
+     * R01): no email went out on purpose (the client turned these emails off, email is only
+     * written to the log, or the login has no address); the portal notice is there.
      */
-    status: z.enum(['SENT', 'RETRYING', 'FAILED']),
+    status: z.enum(['SENT', 'RETRYING', 'FAILED', 'SKIPPED']),
     /** Masked address: "d***@example.test". */
     to: z.string(),
     /** The client's portal notice (the bell item) was written. */
@@ -477,7 +479,8 @@ export const SendIntakeFormResult = z.object({
      * Review Two 19b: when the mail service accepted the email, and its reference for it (the
      * first 8 characters of the provider's message id). Both null when it was not accepted, or
      * the send went through a path that keeps no provider answer. Accepted is not delivered:
-     * delivered and bounced need the mail service's event feed, which is not connected.
+     * Clients Review 3 R01: the mail service's delivered and bounced events arrive later (where
+     * the event feed is set up) and show in the form's History, never in this answer.
      */
     acceptedAt: DateTime.nullable().default(null),
     providerRef: z.string().nullable().default(null),
@@ -575,13 +578,17 @@ export const AssignedFormRecord = AssignedFormRow.extend({
   /**
    * Review Two 19b: only in the answer to Resend or Remind, what really happened, as a send's
    * `delivery` says it (SENT: the mail service took the email or the portal notice was written;
-   * RETRYING: the outbox tries again; FAILED: nothing reached them, `reason` says why). History
-   * records the same. Absent everywhere else.
+   * RETRYING: the outbox tries again; FAILED: nothing reached them, `reason` says why; SKIPPED:
+   * no email went out on purpose, `reason` says why). History records the same. Absent
+   * everywhere else.
    */
   delivery: z
     .object({
-      status: z.enum(['SENT', 'RETRYING', 'FAILED']),
+      status: z.enum(['SENT', 'RETRYING', 'FAILED', 'SKIPPED']),
       reason: z.string().nullable(),
+      /** Clients Review 3 R01: how it went (EMAIL or PORTAL), and to whom: a masked address. */
+      channel: FormDeliveryChannel.optional(),
+      to: z.string().optional(),
       /** As a send's `delivery` says (19b). */
       acceptedAt: DateTime.nullable().default(null),
       providerRef: z.string().nullable().default(null),

@@ -40,7 +40,10 @@ test('a phone another client has asks first, then Create Anyway saves it', async
   });
 });
 
-test('G10: a ZIP from another state warns but never blocks the save', async ({ page }) => {
+// Clients Review 3 R03: G10's warning now blocks the save (the server refuses it too).
+test('G10/R03: a ZIP from another state is said while typing and blocks the save until fixed', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(app('/clients?new=1'));
   const dialog = page.getByRole('dialog', { name: 'Add New Client' });
@@ -58,6 +61,10 @@ test('G10: a ZIP from another state warns but never blocks the save', async ({ p
   await dialog.getByLabel('ZIP code *').fill('42801');
   await expect(dialog.getByTestId('zip-warning')).toHaveText(/can't verify ZIP code 42801/);
   await dialog.getByLabel('ZIP code *').fill('10001');
+  await dialog.getByRole('button', { name: 'Add Client' }).click();
+  await expect(dialog).toContainText('ZIP code 10001 is usually in NY, not GA');
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('ZIP code *').fill('30301');
   await dialog.getByRole('button', { name: 'Add Client' }).click();
   await expect(page.getByTestId('page-title')).toHaveText('Zip Mismatch (fake)', {
     timeout: 60_000,

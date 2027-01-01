@@ -1,6 +1,7 @@
 import {
   ApiRequestError,
   SetClientTagsRequest,
+  ArchivePreviewRequest,
   BulkClientsRequest,
   ClientId,
   ClientTimelineQuery,
@@ -37,6 +38,7 @@ import {
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
 import { serviceEntriesOf, timelineOf } from './client-timeline';
+import { mockActiveSchedules, mockPauseSchedules } from './recurring-archive-link';
 import { mockFirmTags, mockResolveTags } from './tags';
 import { taxStatusFixtures } from './tax-statuses';
 import { teamFixtures } from './team';
@@ -592,7 +594,10 @@ export function createClientsMock(
       customFields: nextCustomFields,
       address: {
         ...row.profile.address,
-        ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
+        // R03: confirmCity only answers the city check; as the API, it is not stored.
+        ...Object.fromEntries(
+          Object.entries(address ?? {}).filter(([k, v]) => v !== undefined && k !== 'confirmCity'),
+        ),
       },
       ...(ssn !== undefined ? { ssnLast4: ssn === null ? null : ssn.slice(-4) } : {}),
       ...(ein !== undefined ? { einLast4: ein === null ? null : ein.slice(-4) } : {}),
@@ -791,6 +796,7 @@ export function createClientsMock(
           unchanged += 1;
           continue;
         } else {
+          if (req.action === 'ARCHIVE') await mockPauseSchedules(id, 'Adam Admin');
           save({ ...row, archivedAt: req.action === 'ARCHIVE' ? now() : null, updatedAt: now() });
         }
         updated += 1;
@@ -1055,11 +1061,47 @@ export function createClientsMock(
       await pause();
       const row = find(parseInput(ClientId, id));
       const { limit } = parseInput(ClientTimelineQuery, query);
+      // Loaded here: the intake forms mock reaches this module through the tax returns mock.
+      const { mockClientIntakeActivity } = await import('./intake-forms');
       // N8-05: as the API, the client's own recorded changes too (here: when it was added).
       const all = [
         ...timelineOf(row.id),
         // E01a A01: as the API, the client's Bookkeeping Activity too.
         ...serviceEntriesOf(row.id),
+        // Clients Review 3 R16: as the API, each of the client's services added; it opens Services.
+        ...(work()[Number(row.id.slice(-12))]?.services ?? []).map((s, i) => ({
+          id: row.id.replace(/^.{8}/, `5e${String(i).padStart(6, '0')}`),
+          kind: 'OTHER' as const,
+          title: 'Service added',
+          summary: s.name,
+          occurredAt: new Date(Date.parse(row.createdAt) + (i + 1) * 60_000).toISOString(),
+          href: `/clients/${row.id}/services`,
+          createdBy: null,
+        })),
+        // R22: as the API, the client's intake forms sent, submitted and completed, by title.
+        ...mockClientIntakeActivity(row.id).flatMap((f, i) =>
+          (
+            [
+              ['Intake form sent', f.sentAt],
+              ['Intake form submitted', f.submittedAt],
+              ['Intake form completed', f.completedAt],
+            ] as const
+          ).flatMap(([summary, at], k) =>
+            at
+              ? [
+                  {
+                    id: row.id.replace(/^.{8}/, `1f${String(i * 3 + k).padStart(6, '0')}`),
+                    kind: 'OTHER' as const,
+                    title: f.title,
+                    summary,
+                    occurredAt: at,
+                    href: `/intake-forms/${f.id}`,
+                    createdBy: null,
+                  },
+                ]
+              : [],
+          ),
+        ),
         {
           id: row.id.replace(/^.{8}/, 'ad0000ad'),
           kind: 'OTHER' as const,
@@ -1125,11 +1167,19 @@ export function createClientsMock(
         updatedAt: now(),
       });
     },
+    archivePreview: async (body) => {
+      await pause();
+      const { clientIds } = parseInput(ArchivePreviewRequest, body);
+      if (staffOnly) throw forbidden();
+      clientIds.forEach((id) => find(id));
+      return { recurringInvoices: await mockActiveSchedules(clientIds) };
+    },
     archive: async (id) => {
       await pause();
       const cid = parseInput(ClientId, id);
       if (staffOnly) throw forbidden();
       const row = find(cid);
+      if (!row.archivedAt) await mockPauseSchedules(cid, 'Adam Admin');
       return row.archivedAt
         ? structuredClone(row)
         : save({ ...row, archivedAt: now(), updatedAt: now() });

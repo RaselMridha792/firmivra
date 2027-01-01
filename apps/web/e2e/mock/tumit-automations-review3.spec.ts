@@ -130,6 +130,22 @@ test('R26: log retention takes 90 to 3,650 days, as the database does', async ({
 });
 
 /** The rules list redraws while it settles: open the row menu and pick the item until it lands. */
+/** The page at both widths, for the pull request; never wider than the screen. */
+const shot = async (page: Page, name: string) => {
+  for (const [width, height, label] of [
+    [1440, 1000, 'desktop'],
+    [390, 844, '390'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.screenshot({ path: `e2e/screenshots/${name}-${label}.png` });
+    const over = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(over).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+};
+
 const pickFromMenu = async (page: Page, rule: string, item: string) =>
   expect(async () => {
     await page.getByRole('button', { name: `Actions for ${rule}` }).click();
@@ -174,8 +190,15 @@ test('R27: one review before activation, from the builder and the list; Test Onl
   ).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Search rules' }).fill('invoice overdue');
-  await pickFromMenu(page, 'Invoice Overdue Notice', 'Activate');
+  // A paused rule is resumed, and the dialog says the pause's events are not acted on.
+  await pickFromMenu(page, 'Invoice Overdue Notice', 'Resume');
+  await expect(page.getByRole('dialog', { name: 'Review before resuming' })).toBeVisible();
+  await expect(page.getByTestId('resume-note')).toContainText(
+    'acts only on what happens after you resume it',
+  );
   await expect(page.getByTestId('review-eligible')).toBeVisible();
+  await expect(page.getByTestId('review-activate')).toHaveText('Resume');
+  await shot(page, 'resume-note');
   await page.getByTestId('review-activate').click();
   await expect(page.getByText('Invoice Overdue Notice is active.')).toBeVisible();
 });
@@ -366,4 +389,30 @@ test('R03: a custom event is confirmed for a client by its name, with no other r
   await expect(dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' })).toBeVisible();
   await dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' }).click();
   await expect(client).toHaveValue('Northwind Bakery LLC (fake)');
+});
+
+test('#81: while the firm is paused a failed run is not run again, and the dialog says why', async ({
+  page,
+}) => {
+  await page.goto(base);
+  await page.getByRole('button', { name: 'Pause automations' }).click({ timeout: 60_000 });
+  await expect(page.getByRole('button', { name: 'Resume automations' })).toBeVisible();
+  // Inside the app: a reload would start the mock again.
+  await page
+    .getByRole('link', { name: /View (Full )?Logs|Automation Logs/i })
+    .first()
+    .click();
+  await page.getByLabel('Status', { exact: true }).selectOption('failed');
+  await page
+    .getByTestId('logs-table')
+    .getByRole('button', { name: /^View / })
+    .first()
+    .click();
+  await page.getByTestId('rerun').click();
+  await page.getByLabel('Why are you re-running it?').fill('Fake reason');
+  await page.getByRole('dialog').getByRole('button', { name: 'Re-run' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText(
+    'automations are paused, so nothing can be run again',
+  );
+  await shot(page, 'rerun-paused');
 });

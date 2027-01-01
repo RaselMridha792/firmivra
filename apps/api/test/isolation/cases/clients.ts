@@ -127,6 +127,11 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { clientIds: 'client', assignedUserId: 'staffUser' },
     body: { action: 'ASSIGN', clientIds: [PLACEHOLDER], assignedUserId: PLACEHOLDER },
   },
+  'POST /api/v1/business/clients/archive-preview': {
+    params: {},
+    bodyIds: { clientIds: 'client' },
+    body: { clientIds: [PLACEHOLDER] },
+  },
   // Export Selected: another firm's client refuses the export (404), nothing is made. No file
   // store in tests: a found client's export can't be written, so the firm's own get 503.
   'POST /api/v1/business/clients/export': {

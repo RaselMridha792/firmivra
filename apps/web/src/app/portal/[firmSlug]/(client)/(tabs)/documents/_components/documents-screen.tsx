@@ -328,7 +328,12 @@ export function DocumentTable({
       label: 'Actions',
       cell: (d) => (
         <span className="flex min-w-40 flex-wrap items-center gap-x-3 gap-y-1">
-          {d.status === 'READY' ? (
+          {d.status === 'READY' && d.viewOnly ? (
+            // R20: shared to view only: no Download (View is in the file's details).
+            <span className="text-sm text-muted" data-testid="view-only">
+              View only
+            </span>
+          ) : d.status === 'READY' ? (
             <Button
               variant="ghost"
               className="whitespace-nowrap text-action! underline"

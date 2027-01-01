@@ -187,7 +187,7 @@ export function SendReminderDialog({
 function History({ items }: { items: ReminderSend[] }) {
   return (
     <div data-testid="reminder-history">
-      <h3 className="mb-2 text-sm font-semibold text-heading">Sent by hand before</h3>
+      <h3 className="mb-2 text-sm font-semibold text-heading">Sent before</h3>
       <ul className="flex flex-col gap-2 text-sm text-text">
         {items.map((s) => (
           <li key={s.id} className="flex flex-wrap items-center justify-between gap-2">
@@ -195,7 +195,7 @@ function History({ items }: { items: ReminderSend[] }) {
               {CHANNEL[s.channel]} to {s.recipient}
               <span className="block text-xs text-muted">
                 {stamp(s.sentAt)}
-                {s.sentBy ? ` by ${s.sentBy}` : ''}
+                {s.sentBy ? ` by ${s.sentBy}` : ', scheduled reminder'}
                 {s.deliveredLaterAt ? `, delivered on a retry ${stamp(s.deliveredLaterAt)}` : ''}
               </span>
             </span>

@@ -408,6 +408,18 @@ beforeAll(async () => {
           },
         },
       });
+      // Bookkeeping Review 3 Flow-N6: the client login's acknowledgment of that version.
+      await tx.agreementAcknowledgment.create({
+        data: {
+          businessId: firm,
+          agreementVersionId: version.id,
+          clientId: record.id,
+          clientAccountId: c.id,
+          printedName: 'Fake Client',
+          acknowledgments: [{ ...acknowledgment, checked: true }],
+          bodySha256: version.bodySha256,
+        },
+      });
       const inv = await tx.invite.create({
         data: {
           businessId: firm,
@@ -544,6 +556,7 @@ describe('no scope set', () => {
     expect(await unscopedApp.firmAgreementVersion.findMany()).toEqual([]);
     expect(await unscopedApp.intakeSignature.findMany()).toEqual([]);
     expect(await unscopedApp.intakeSignatureAgreement.findMany()).toEqual([]);
+    expect(await unscopedApp.agreementAcknowledgment.findMany()).toEqual([]);
     expect(await unscopedApp.intakeSettings.findMany()).toEqual([]);
     expect(await unscopedApp.intakeTemplate.findMany()).toEqual([]);
     expect(await unscopedApp.documentFolder.findMany()).toEqual([]);
@@ -624,6 +637,7 @@ describe('business scope: firm B', () => {
       await b().firmAgreementVersion.findMany(),
       await b().intakeSignature.findMany(),
       await b().intakeSignatureAgreement.findMany(),
+      await b().agreementAcknowledgment.findMany(),
     ]) {
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.every((r) => r.businessId === ids.firmB)).toBe(true);
@@ -906,6 +920,7 @@ describe('platform scope', () => {
     expect(await p.firmAgreementVersion.findMany()).toEqual([]);
     expect(await p.intakeSignature.findMany()).toEqual([]);
     expect(await p.intakeSignatureAgreement.findMany()).toEqual([]);
+    expect(await p.agreementAcknowledgment.findMany()).toEqual([]);
   });
 });
 

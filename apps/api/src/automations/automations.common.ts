@@ -26,6 +26,11 @@ export const autoErrors = {
   ruleArchived: () => refusal('RULE_ARCHIVED', 'Restore the rule before changing it'),
   invalidStatus: (message: string) => refusal('INVALID_STATUS', message),
   rerunNotAllowed: (message: string) => refusal('RERUN_NOT_ALLOWED', message),
+  firmPaused: () =>
+    refusal(
+      'AUTOMATIONS_PAUSED',
+      "The firm's automations are paused, so nothing can be run again. An Owner or Admin resumes them in Automations.",
+    ),
   tooManyRows: () =>
     refusal('TOO_MANY_ROWS', 'There are too many runs to export; narrow the filter'),
   templateUnavailable: (message: string) => refusal('TEMPLATE_UNAVAILABLE', message),

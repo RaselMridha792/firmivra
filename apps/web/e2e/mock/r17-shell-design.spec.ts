@@ -55,7 +55,8 @@ test('the signed-in shell greets the client and shows the footer links', async (
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(portal('/lvp/documents'));
   await expect(page.getByText('Welcome Back, John!')).toBeVisible();
-  await expect(page.getByText('Your documents. Your services. All in one place.')).toBeVisible();
+  // Clients Review 3 R24: no slogan under the greeting at the top of the page.
+  await expect(page.getByText('Your documents. Your services. All in one place.')).toHaveCount(0);
   const motto = page.getByTestId('sidebar-motto').first();
   await expect(motto).toContainText('PEOPLE');
   await expect(motto).toContainText('PLANS');

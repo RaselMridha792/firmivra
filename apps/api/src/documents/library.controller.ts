@@ -21,6 +21,7 @@ import type {
   LibrarySummary,
   OkResponse,
   UploadTicket,
+  ShareEmailResult,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
@@ -256,6 +257,19 @@ export class DocumentLibraryController {
     @Body(new ZodValidationPipe(UpdateShareBody)) body: Out<typeof UpdateShareBody>,
   ): Promise<DocumentShare> {
     return this.shares.update(tenant, auth.userId, id, shareId, body);
+  }
+
+  /** Clients Review 3 R13: the share email again, the grant untouched. */
+  @Post(':id/shares/:shareId/resend')
+  @HttpCode(200)
+  @Access('DOCUMENTS', 'EDIT')
+  resendShare(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('shareId', idPipe) shareId: string,
+  ): Promise<ShareEmailResult> {
+    return this.shares.resend(tenant, auth.userId, id, shareId);
   }
 
   @Post(':id/shares/:shareId/revoke')

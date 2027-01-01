@@ -627,7 +627,14 @@ export type NotificationCategory = z.infer<typeof NotificationCategory>;
 export const DeliveryChannel = z.enum(['EMAIL', 'SMS']);
 export type DeliveryChannel = z.infer<typeof DeliveryChannel>;
 
-export const DeliveryStatus = z.enum(['QUEUED', 'SENT', 'FAILED', 'SKIPPED']);
+export const DeliveryStatus = z.enum([
+  'QUEUED',
+  'SENT',
+  'FAILED',
+  'SKIPPED',
+  'DELIVERED',
+  'BOUNCED',
+]);
 export type DeliveryStatus = z.infer<typeof DeliveryStatus>;
 
 export const AppointmentStatus = z.enum(['SCHEDULED', 'CANCELLED', 'COMPLETED', 'NO_SHOW']);

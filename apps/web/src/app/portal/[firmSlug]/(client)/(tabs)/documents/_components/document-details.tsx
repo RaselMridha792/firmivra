@@ -97,7 +97,8 @@ export function DocumentDetailsDialog({
                 <Eye aria-hidden className="size-4" /> View
               </Button>
             ) : null}
-            {doc.status === 'READY' ? (
+            {/* R20: a file shared to view only has no Download. */}
+            {doc.status === 'READY' && !doc.viewOnly ? (
               <Button
                 variant="secondary"
                 className="border-firm-primary text-firm-text hover:bg-folder-surface"

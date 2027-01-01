@@ -27,13 +27,21 @@ import { checkAssignee, conflict, memberNames, notFound, toDay } from '../worksp
 import { renderIntakePdf } from './intake-pdf.js';
 import {
   type DeliveryOutcome,
+  goesByEmail,
   IntakeSendService,
   LEAD_EMAIL_FAILED,
+  maskEmail,
 } from './intake-send.service.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { checkDue, chosenExpiry } from './intake-expiry.js';
 import { newLeadLink } from './lead-link.js';
 import { endClientLink, linkOpensIn } from '../intake-link/client-link.js';
+import {
+  bounceWords,
+  type EmailEventResult,
+  emailEventsOf,
+  eventKeyOf,
+} from '../notifications/email-events/email-outcomes.js';
 import { rowInclude, toRow } from './intake-workspace.service.js';
 import type { UpdateAssignedBody } from './workspace-input.js';
 import { day, iso, reachOf } from './workspace.common.js';
@@ -103,6 +111,9 @@ const UNDELIVERED: Record<string, string> = {
   NOT_OPEN: 'the form is no longer open',
   NO_EMAIL_ADDRESS: 'the portal login has no email address',
   LEAD_EMAIL_FAILED: 'the email could not be sent',
+  // Clients Review 3 R01: skipped on purpose.
+  EMAIL_OFF: 'the client turned off these emails',
+  EMAIL_LOG_ONLY: 'email is not switched on for this site',
 };
 
 /**
@@ -154,16 +165,33 @@ function secureLinkOf(row: {
   return { active, expiresAt: expiresAt?.toISOString() ?? null };
 }
 
-/** A Resend or Remind in History, with its true result (19b). Older rows: delivered only. */
-function nudgeLabel(action: string, metadata: unknown): string {
-  const m = (metadata ?? {}) as { delivered?: boolean; status?: string; code?: string };
+/**
+ * A Resend or Remind in History, with its true result (19b). Older rows: delivered only. Clients
+ * Review 3 R01: an email the mail service took says Delivered or Bounced once its event arrives
+ * (`event`); until then it says what the send said.
+ */
+function nudgeLabel(action: string, metadata: unknown, event?: EmailEventResult): string {
+  const m = (metadata ?? {}) as {
+    delivered?: boolean;
+    status?: string;
+    code?: string;
+    channel?: string;
+  };
   const what = action === 'intake.resent' ? 'Form resent' : 'Reminder sent';
   const which = action === 'intake.resent' ? 'Resend' : 'Reminder';
+  if (event?.status === 'BOUNCED') return `${which} email bounced: ${bounceWords(event.code)}`;
+  if (event?.status === 'DELIVERED') return `${what}: the email was delivered`;
   if (m.status === 'RETRYING') return `${what}: the email is being tried again`;
+  // R01: the portal notice is there, but no email went: never "Form resent" alone.
+  if (m.status === 'SKIPPED') {
+    const why = m.code ? UNDELIVERED[m.code] : undefined;
+    return `${what} in the portal; no email${why ? `: ${why}` : ''}`;
+  }
   if (m.status === 'FAILED' || m.delivered === false) {
     const why = m.code ? UNDELIVERED[m.code] : undefined;
     return `${which} not delivered${why ? `: ${why}` : ''}`;
   }
+  if (m.channel === 'PORTAL') return `${what} in the portal; this form is not emailed`;
   return what;
 }
 
@@ -311,6 +339,16 @@ export class IntakeRecordService {
     );
     const byOf = (userId: string | null) =>
       userId === null ? null : (names.get(userId) ?? 'Client');
+    // R01: the provider's delivered and bounced events of each Resend and Remind.
+    const emailEvents = await emailEventsOf(
+      tx,
+      businessId,
+      logs.flatMap((l) =>
+        l.action === 'intake.resent' || l.action === 'intake.reminded'
+          ? (eventKeyOf(l.metadata) ?? [])
+          : [],
+      ),
+    );
     const history: AssignedFormEvent[] = [];
     for (const l of logs) {
       const fieldsChanged = ((l.metadata as { fields?: unknown } | null)?.fields ?? []) as string[];
@@ -322,7 +360,11 @@ export class IntakeRecordService {
       } else if (l.action === 'intake.office_notified') {
         event = { kind: 'SUBMITTED', label: officeNoticeLabel(l.metadata) };
       } else if (l.action === 'intake.resent' || l.action === 'intake.reminded') {
-        event = { ...event!, label: nudgeLabel(l.action, l.metadata) };
+        const key = eventKeyOf(l.metadata);
+        event = {
+          ...event!,
+          label: nudgeLabel(l.action, l.metadata, key ? emailEvents.get(key) : undefined),
+        };
       } else if (l.action === 'intake.updated') {
         if (fieldsChanged.includes('assignedUserId')) {
           history.push({
@@ -565,9 +607,12 @@ export class IntakeRecordService {
           usedByUserId: userId,
         });
       }
-      // 19b: a form sent by Email is resent or reminded by email too.
+      // 19b: a form that went by email is resent or reminded by email too.
       return { token: link?.token ?? null, channel: row.deliveryChannel };
     });
+    // R01: this send's notices and their email rows, so History can find its delivered or
+    // bounced event later (the key, never an address).
+    const eventKey = `${action}:${randomUUID()}`;
     // 19b: what really happened, shown to the member and kept in History (a code, no address).
     const outcome: Pick<
       DeliveryOutcome,
@@ -580,27 +625,34 @@ export class IntakeRecordService {
           businessId,
           id,
           userId,
-          `${action}:${randomUUID()}`,
+          eventKey,
           // M05: chosen words are an email, also for a form that went to the portal only.
-          channel === 'EMAIL' || !!message,
+          goesByEmail(channel) || !!message,
         );
     await this.audit.log(
       action,
       { type: 'intake', id },
       {
-        delivered: outcome.status !== 'FAILED',
+        delivered: outcome.status !== 'FAILED' && outcome.status !== 'SKIPPED',
         status: outcome.status,
         ...(outcome.code ? { code: outcome.code } : {}),
         ...(message ? { templateId: message.templateId } : {}),
         ...(outcome.providerRef ? { providerRef: outcome.providerRef } : {}),
+        ...(token ? {} : { eventKey }),
+        // A form sent in the portal only: History says no email was part of it.
+        ...(token || goesByEmail(channel) || message ? {} : { channel: 'PORTAL' }),
       },
     );
     const record = await this.load(tenant, userId, id);
+    // R01: the channel this went by, and to whom (masked), as a send's answer says it.
+    const byEmail = token !== null || goesByEmail(channel) || !!message;
     return {
       ...record,
       delivery: {
         status: outcome.status,
         reason: outcome.reason,
+        channel: byEmail ? 'EMAIL' : 'PORTAL',
+        to: byEmail ? maskEmail(record.recipient.email) : 'Client portal',
         acceptedAt: outcome.acceptedAt?.toISOString() ?? null,
         providerRef: outcome.providerRef ?? null,
       },
