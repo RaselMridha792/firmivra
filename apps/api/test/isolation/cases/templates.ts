@@ -111,6 +111,23 @@ export const records: CaseModule['records'] = {
   templateCategoryOrder: category(),
   templateField: field(),
   templateFieldDelete: field(),
+  /** M03: an active Appointment template, whose words a client's notice takes. */
+  tplAppointmentActive: template({ kind: 'APPOINTMENT', status: 'ACTIVE' }),
+  /** M09: an active agreement linked to the world's Firm Sign template. */
+  tplAgreementLinked: {
+    async create(ctx) {
+      const id = await template({ kind: 'ENGAGEMENT_AGREEMENT', status: 'ACTIVE' }).create(ctx);
+      await ctx.tx.esignTemplateLink.create({
+        data: {
+          businessId: ctx.businessId,
+          templateId: id,
+          esignTemplateId: await ctx.get('esignTemplate'),
+          fieldMapping: [],
+        },
+      });
+      return id;
+    },
+  },
 };
 
 export const cases: CaseModule['cases'] = {
