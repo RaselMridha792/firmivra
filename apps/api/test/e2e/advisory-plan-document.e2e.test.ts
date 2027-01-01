@@ -429,6 +429,37 @@ describe('BP-05: the plan document', () => {
     ).toBe(404);
   });
 
+  it('BP-08: takes a logo uploaded for this plan only, and keeps the header, footer and numbers', async () => {
+    const id = await newPlan();
+    const letterhead = {
+      logo: {
+        pictureId: randomUUID(),
+        ratio: 1,
+        side: 'left' as const,
+        on: 'selected' as const,
+        pages: [1, 3],
+      },
+      header: 'Fake Bakery',
+      footer: 'Confidential (fake)',
+      pageNumbers: 'of' as const,
+      skipFirst: false,
+    };
+    const document = { ...docOf(words('Text (fake)')), letterhead };
+    // Not uploaded: refused.
+    expect(
+      (await call('put', `${id}/document`, people.ownerA, { revision: 0, document })).status,
+    ).toBe(400);
+    storage.objects.set(
+      `tenant/${firms.a}/advisory-plan-documents/${id}/${letterhead.logo.pictureId}`,
+      PIXEL,
+    );
+    ok(await call('put', `${id}/document`, people.ownerA, { revision: 0, document }));
+    expect((await view(id)).document.letterhead).toEqual(letterhead);
+    const [page] = await pdfOf(await call('get', `${id}/document/pdf`));
+    for (const text of ['Fake Bakery', 'Confidential (fake)', 'Page 1 of 1'])
+      expect(page).toContain(text);
+  });
+
   it('keeps the document in the version a client approves, and makes that version’s PDF of it', async () => {
     const id = await newPlan('a', 'IN_REVIEW');
     ok(

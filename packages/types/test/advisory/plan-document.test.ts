@@ -9,6 +9,9 @@ import {
   type PlanDocBlock,
   type PlanDocChart,
   planDocIsEmpty,
+  type PlanDocLetterhead,
+  planDocLogoSize,
+  planDocPageHead,
   planDocPictures,
 } from '../../src/index.js';
 
@@ -175,6 +178,49 @@ describe('BP-05: what a document may hold', () => {
       height: 50,
     }));
     expect(refused(doc(...pictures))).toContain('at most 30 pictures');
+  });
+});
+
+describe('BP-08: the logo, the header and the footer', () => {
+  const head: PlanDocLetterhead = {
+    logo: { pictureId: uuid(70), ratio: 2, side: 'left', on: 'all', pages: [] },
+    header: 'Fake Bakery',
+    footer: 'Confidential (fake)',
+    pageNumbers: 'of',
+    skipFirst: false,
+  };
+  const on = (h: PlanDocLetterhead | undefined) =>
+    [1, 2, 3].map((page) => planDocPageHead(h, page, 3));
+
+  it('shows the logo on the cover, on every page or on the pages chosen', () => {
+    const logo = head.logo!;
+    const pages = (change: Partial<typeof logo>) =>
+      on({ ...head, logo: { ...logo, ...change } }).map((p) => p.logo);
+    expect(pages({ on: 'cover' })).toEqual([true, false, false]);
+    expect(pages({ on: 'all' })).toEqual([true, true, true]);
+    expect(pages({ on: 'selected', pages: [2, 9] })).toEqual([false, true, false]);
+  });
+
+  it('leaves the lines off the first page when asked, and numbers every page by its place', () => {
+    expect(on({ ...head, skipFirst: true }).map((p) => [p.header, p.footer, p.number])).toEqual([
+      ['', '', ''],
+      ['Fake Bakery', 'Confidential (fake)', 'Page 2 of 3'],
+      ['Fake Bakery', 'Confidential (fake)', 'Page 3 of 3'],
+    ]);
+    expect(on({ ...head, pageNumbers: 'number' }).map((p) => p.number)).toEqual(['1', '2', '3']);
+    expect(on(undefined)[0]).toEqual({ logo: false, header: '', footer: '', number: '' });
+  });
+
+  it('keeps the logo in its own shape inside the margin, and counts it among the pictures', () => {
+    for (const ratio of [0.2, 1, 3, 12]) {
+      const size = planDocLogoSize(ratio);
+      expect(size.width / size.height).toBeCloseTo(ratio);
+      expect(size.width).toBeLessThanOrEqual(160);
+      expect(size.height).toBeLessThanOrEqual(40.001);
+    }
+    expect(planDocPictures({ ...doc(), letterhead: head })).toEqual([uuid(70)]);
+    expect(PlanDoc.safeParse(doc()).success).toBe(true);
+    expect(PlanDoc.safeParse({ ...doc(), letterhead: head }).success).toBe(true);
   });
 });
 

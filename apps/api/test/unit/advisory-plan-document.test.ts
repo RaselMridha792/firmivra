@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_PLAN_DOC, type PlanDoc, type PlanDocBlock } from '@firmivra/types';
 import {
@@ -192,6 +192,64 @@ describe('BP-05: the plan document as a PDF', () => {
     );
     expect(withPicture.length).toBeGreaterThan(without.length);
     expect((await pdfPages(without))[0]).toContain('Shop (fake)');
+  });
+
+  it('BP-08: writes the header, the footer and the page number on each page', async () => {
+    const document: PlanDoc = {
+      sections: [
+        section('One', words('First.')),
+        { ...section('Two', words('Second.')), newPage: true },
+      ],
+      letterhead: {
+        logo: null,
+        header: 'Fake Bakery',
+        footer: 'Confidential (fake)',
+        pageNumbers: 'of',
+        skipFirst: true,
+      },
+    };
+    const [first, second] = await pdfPages(await render(document));
+    expect(first).not.toContain('Fake Bakery');
+    expect(first).not.toContain('Page 1');
+    // The header above the text, the footer and the number under it.
+    const at = ['Fake Bakery', 'Two', 'Second.', 'Confidential (fake)', 'Page 2 of 2'].map((w) =>
+      second!.indexOf(w),
+    );
+    expect(
+      at.every((n) => n >= 0),
+      second,
+    ).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  it('BP-08: draws the logo once per page it is on, from one file', async () => {
+    const pictureId = id();
+    const bytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const withLogo = async (on: 'cover' | 'all') => {
+      const made = await render(
+        {
+          sections: [section('One'), { ...section('Two'), newPage: true }],
+          letterhead: {
+            logo: { pictureId, ratio: 1, side: 'right', on, pages: [] },
+            header: '',
+            footer: '',
+            pageNumbers: 'none',
+            skipFirst: false,
+          },
+        },
+        new Map([[pictureId, { bytes, type: 'image/png' as const }]]),
+      );
+      const pdf = await PDFDocument.load(made);
+      return pdf.getPages().map((p) => {
+        const objects = p.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+        return objects?.keys().length ?? 0;
+      });
+    };
+    expect(await withLogo('cover')).toEqual([1, 0]);
+    expect(await withLogo('all')).toEqual([1, 1]);
   });
 
   it('breaks lines at spaces, at a line break, and inside a word too wide for the line', async () => {

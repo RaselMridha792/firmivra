@@ -3,15 +3,19 @@
 import {
   PLAN_DOC_BODY,
   PLAN_DOC_END,
+  PLAN_DOC_HEAD,
   PLAN_DOC_LIMITS,
   PLAN_DOC_PAGE,
   PLAN_DOC_TITLE,
   type PlanDoc,
+  type PlanDocLetterhead,
+  planDocLogoSize,
+  planDocPageHead,
   type PlanDocParagraph,
 } from '@firmivra/types';
 import { X } from '@phosphor-icons/react';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { PlacedView } from './blocks';
+import { PictureView, PlacedView } from './blocks';
 import { isPlaced, type PlacedBlock, type Spot } from './doc-ops';
 import { layOutPages, nearestSpot, type PageLayout, sheetsHeight, sheetTop } from './page-layout';
 import { RICH_CSS } from './rich-dom';
@@ -34,6 +38,79 @@ function useScale(): [RefObject<HTMLDivElement | null>, number] {
     return () => watch.disconnect();
   }, []);
   return [ref, scale];
+}
+
+/** BP-08: a page's margins, as the PDF has them. */
+function PageHead({
+  planId,
+  letterhead,
+  page,
+  pages,
+  localPictures,
+}: {
+  planId: string;
+  letterhead: PlanDocLetterhead | undefined;
+  page: number;
+  pages: number;
+  localPictures: Readonly<Record<string, string>>;
+}) {
+  const shows = planDocPageHead(letterhead, page, pages);
+  const logo = shows.logo ? letterhead?.logo : null;
+  const size = planDocLogoSize(logo?.ratio ?? 1);
+  const h = PLAN_DOC_HEAD;
+  const margin = pt(PLAN_DOC_PAGE.margin);
+  // Beside the logo where there is one, so the two never meet.
+  const headerRight = logo?.side === 'left';
+  const line = { fontSize: pt(h.size), lineHeight: pt(h.line) };
+  return (
+    <div className="text-muted" data-testid="page-head">
+      {logo ? (
+        <span
+          data-testid="page-logo"
+          className="absolute block"
+          style={{
+            top: pt(h.logo.top),
+            [logo.side]: margin,
+            width: pt(size.width),
+            height: pt(size.height),
+          }}
+        >
+          <PictureView
+            planId={planId}
+            pictureId={logo.pictureId}
+            alt="Business logo"
+            local={localPictures[logo.pictureId]}
+          />
+        </span>
+      ) : null}
+      <span
+        data-testid="page-header"
+        className={`absolute wrap-anywhere ${headerRight ? 'text-right' : ''}`}
+        style={{
+          ...line,
+          top: pt(h.header),
+          [headerRight ? 'right' : 'left']: margin,
+          width: pt(PLAN_DOC_BODY.width - (logo ? size.width + 12 : 0)),
+        }}
+      >
+        {shows.header}
+      </span>
+      <span
+        data-testid="page-footer"
+        className="absolute wrap-anywhere"
+        style={{ ...line, top: pt(h.footer), left: margin, width: pt(PLAN_DOC_BODY.width - 90) }}
+      >
+        {shows.footer}
+      </span>
+      <span
+        data-testid="page-number"
+        className="absolute text-right"
+        style={{ ...line, top: pt(h.footer), right: margin, width: '90pt' }}
+      >
+        {shows.number}
+      </span>
+    </div>
+  );
 }
 
 export function DocPages({
@@ -132,6 +209,13 @@ export function DocPages({
               <span className="sr-only">
                 Page {i + 1} of {pages}
               </span>
+              <PageHead
+                planId={planId}
+                letterhead={doc.letterhead}
+                page={i + 1}
+                pages={pages}
+                localPictures={localPictures}
+              />
             </div>
           ))}
           <div

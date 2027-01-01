@@ -28,6 +28,7 @@ export const PLAN_DOC_LIMITS = {
   boxParagraphs: 30,
   boxChars: 1_500,
   titleChars: 200,
+  headChars: 120,
   columns: 8,
   rows: 60,
   cellChars: 300,
@@ -224,8 +225,83 @@ export const PlanDocSection = z.strictObject({
 });
 export type PlanDocSection = z.infer<typeof PlanDocSection>;
 
+/**
+ * BP-08: what stands in the pages' margins: the business's logo (one picture, shown on the pages
+ * chosen), a header and a footer line, and the page number.
+ */
+export const PlanDocLetterhead = z.strictObject({
+  logo: z
+    .strictObject({
+      pictureId: z.uuid(),
+      /** Its own shape: width over height. */
+      ratio: z.number().finite().min(0.02).max(50),
+      side: z.enum(['left', 'right']),
+      /** The first page, every page, or the pages in `pages`. */
+      on: z.enum(['cover', 'all', 'selected']),
+      /** Page numbers from 1; one past the document's end shows nothing. */
+      pages: z.array(z.number().int().min(1).max(500)).max(100),
+    })
+    .nullable(),
+  header: z.string().max(PLAN_DOC_LIMITS.headChars),
+  footer: z.string().max(PLAN_DOC_LIMITS.headChars),
+  pageNumbers: z.enum(['none', 'number', 'of']),
+  /** The first page (a cover) carries no header, footer or page number. */
+  skipFirst: z.boolean(),
+});
+export type PlanDocLetterhead = z.infer<typeof PlanDocLetterhead>;
+export const NO_LETTERHEAD: PlanDocLetterhead = {
+  logo: null,
+  header: '',
+  footer: '',
+  pageNumbers: 'none',
+  skipFirst: false,
+};
+/** The letterhead's measures, in points from the page's top left corner. */
+export const PLAN_DOC_HEAD = {
+  size: 9,
+  line: 12,
+  /** The logo's box: as large as fits in it, in its own shape. */
+  logo: { top: 20, height: 40, width: 160 },
+  /** The top of the header's and of the footer's first line. */
+  header: 26,
+  footer: PLAN_DOC_PAGE.height - 46,
+} as const;
+
+/** The logo's size in the top margin. */
+export function planDocLogoSize(ratio: number): { width: number; height: number } {
+  const box = PLAN_DOC_HEAD.logo;
+  const width = Math.min(box.width, box.height * ratio);
+  return { width, height: width / ratio };
+}
+
+/** What a page (from 1) shows in its margins. */
+export function planDocPageHead(
+  head: PlanDocLetterhead | undefined,
+  page: number,
+  pages: number,
+): { logo: boolean; header: string; footer: string; number: string } {
+  const h = head ?? NO_LETTERHEAD;
+  const lines = !(h.skipFirst && page === 1);
+  return {
+    logo:
+      h.logo !== null &&
+      (h.logo.on === 'all' || (h.logo.on === 'cover' ? page === 1 : h.logo.pages.includes(page))),
+    header: lines ? h.header.trim() : '',
+    footer: lines ? h.footer.trim() : '',
+    number:
+      !lines || h.pageNumbers === 'none'
+        ? ''
+        : h.pageNumbers === 'of'
+          ? `Page ${page} of ${pages}`
+          : String(page),
+  };
+}
+
 export const PlanDoc = z
-  .strictObject({ sections: z.array(PlanDocSection).max(PLAN_DOC_LIMITS.sections) })
+  .strictObject({
+    sections: z.array(PlanDocSection).max(PLAN_DOC_LIMITS.sections),
+    letterhead: PlanDocLetterhead.optional(),
+  })
   .superRefine((doc, ctx) => {
     const seen = new Set<string>();
     let pictures = 0;
@@ -255,11 +331,12 @@ export const planDocBytes = (doc: PlanDoc): number =>
 
 /** Every picture the document shows. */
 export const planDocPictures = (doc: PlanDoc): string[] => [
-  ...new Set(
-    doc.sections.flatMap((s) =>
+  ...new Set([
+    ...(doc.letterhead?.logo ? [doc.letterhead.logo.pictureId] : []),
+    ...doc.sections.flatMap((s) =>
       s.blocks.flatMap((b) => (b.type === 'picture' ? [b.pictureId] : [])),
     ),
-  ),
+  ]),
 ];
 
 const hasText = (paragraphs: PlanDocParagraph[]) =>

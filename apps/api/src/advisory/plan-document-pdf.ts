@@ -6,12 +6,15 @@ import {
   PLAN_DOC_BOX_PAD,
   PLAN_DOC_CELL,
   PLAN_DOC_END,
+  PLAN_DOC_HEAD,
   PLAN_DOC_OBJECT_GAP,
   PLAN_DOC_PAGE,
   PLAN_DOC_TEXT,
   PLAN_DOC_TITLE,
   type PlanDoc,
   type PlanDocBlock,
+  planDocLogoSize,
+  planDocPageHead,
   type PlanDocParagraph,
   type PlanDocUnit,
 } from '@firmivra/types';
@@ -469,6 +472,40 @@ export async function renderPlanDocPdf(input: PlanDocPdfInput): Promise<Uint8Arr
         };
       },
     });
+  });
+
+  // BP-08: the margins of every page: the logo, the header and footer, and the page number.
+  const letterhead = input.document.letterhead;
+  const logo = letterhead?.logo ? images.get(letterhead.logo.pictureId) : undefined;
+  const logoSize = planDocLogoSize(letterhead?.logo?.ratio ?? 1);
+  const h = PLAN_DOC_HEAD;
+  const line = (page: PDFPage, text: string, top: number, side: 'left' | 'right', room: number) =>
+    breakLines(text ? [{ text }] : [], fonts, h.size, room).forEach((l, i) => {
+      const start = side === 'left' ? LEFT : LEFT + PLAN_DOC_BODY.width - l.width;
+      for (const piece of l.pieces)
+        page.drawText(piece.text, {
+          x: start + piece.x,
+          y: PLAN_DOC_PAGE.height - top - i * h.line - baseline(h.line, h.size),
+          size: h.size,
+          font: piece.font,
+          color: GREY,
+        });
+    });
+  sheets.forEach((page, i) => {
+    const shows = planDocPageHead(letterhead, i + 1, pages);
+    const side = letterhead?.logo?.side ?? 'left';
+    if (shows.logo && logo)
+      page.drawImage(logo, {
+        x: side === 'left' ? LEFT : LEFT + PLAN_DOC_BODY.width - logoSize.width,
+        y: PLAN_DOC_PAGE.height - h.logo.top - logoSize.height,
+        ...logoSize,
+      });
+    // Beside the logo where there is one, so the two never meet.
+    const beside = shows.logo && side === 'left' ? 'right' : 'left';
+    const taken = shows.logo ? logoSize.width + 12 : 0;
+    line(page, shows.header, h.header, beside, PLAN_DOC_BODY.width - taken);
+    line(page, shows.footer, h.footer, 'left', PLAN_DOC_BODY.width - 90);
+    line(page, shows.number, h.footer, 'right', 90);
   });
   return pdf.save();
 }

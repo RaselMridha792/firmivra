@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  NO_LETTERHEAD,
   PLAN_DOC_LIMITS,
   PLAN_DOC_PICTURE_TYPES,
   type PlanDoc,
@@ -54,6 +55,7 @@ import {
   stepBlock,
 } from './doc-ops';
 import { docHistory, startHistory } from './history';
+import { LetterheadPanel } from './letterhead-panel';
 import type { PageLayout } from './page-layout';
 import { DocPages } from './pages';
 import { selectedParagraphs, setParagraphs } from './rich-dom';
@@ -220,24 +222,42 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
   useEffect(() => {
     insertRef.current = insert;
   });
+  /** What the file chosen next is for: a picture on the page, or the logo in the margins. */
+  const forLogoRef = useRef(false);
   const picture = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ file, logo }: { file: File; logo: boolean }) => {
       const placed = await uploadImage(file, {
         contentTypes: PLAN_DOC_PICTURE_TYPES,
         maxBytes: PLAN_DOC_LIMITS.pictureMaxBytes,
         start: (body) => api.advisory.createPlanDocPictureUpload(planId, body),
         finish: (uploadToken) => api.advisory.confirmPlanDocPictureUpload(planId, { uploadToken }),
       });
-      return { placed, url: URL.createObjectURL(file) };
+      return { placed, logo, url: URL.createObjectURL(file) };
     },
-    onSuccess: ({ placed, url }) => {
+    onSuccess: ({ placed, logo, url }) => {
       setLocalPictures((all) => ({ ...all, [placed.id]: url }));
-      insertRef.current(newPicture(placed));
+      if (!logo) insertRef.current(newPicture(placed));
+      else {
+        const ratio = Math.min(50, Math.max(0.02, placed.widthPx / placed.heightPx));
+        change((d) => {
+          const head = d.letterhead ?? NO_LETTERHEAD;
+          // A new file keeps the place the old one had.
+          const place = head.logo ?? { side: 'left' as const, on: 'all' as const, pages: [] };
+          return {
+            ...d,
+            letterhead: { ...head, logo: { ...place, pictureId: placed.id, ratio } },
+          };
+        });
+      }
     },
     onError: (e) => setToast({ message: errorText(e), tone: 'error' }),
   });
+  const choose = (logo: boolean) => {
+    forLogoRef.current = logo;
+    fileRef.current?.click();
+  };
   const onInsert = (kind: InsertKind) => {
-    if (kind === 'picture') fileRef.current?.click();
+    if (kind === 'picture') choose(false);
     else if (kind === 'chart') setChart({ chart: newChart(), isNew: true });
     else insert(kind === 'box' ? newBox() : kind === 'table' ? newTable() : newBreak());
   };
@@ -360,7 +380,7 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
-          if (file) picture.mutate(file);
+          if (file) picture.mutate({ file, logo: forLogoRef.current });
         }}
       />
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_19rem]">
@@ -402,6 +422,18 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
               change((d) => addSection(d, section, null));
             }}
           />
+          {editable ? (
+            <LetterheadPanel
+              planId={planId}
+              letterhead={doc.letterhead}
+              localLogo={
+                doc.letterhead?.logo ? localPictures[doc.letterhead.logo.pictureId] : undefined
+              }
+              busy={picture.isPending}
+              onChange={(letterhead, key) => change((d) => ({ ...d, letterhead }), key)}
+              onChooseLogo={() => choose(true)}
+            />
+          ) : null}
           <p className="text-sm text-muted" data-testid="page-count">
             {layout.pages === 1 ? '1 page' : `${layout.pages} pages`}, US Letter
           </p>
