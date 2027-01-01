@@ -366,6 +366,7 @@ describe('app', () => {
       'secretsmanager:DeleteSecret',
       'secretsmanager:GetSecretValue',
       'secretsmanager:PutSecretValue',
+      'secretsmanager:RestoreSecret',
     ]);
     expect(
       [secrets[0]!.Resource]

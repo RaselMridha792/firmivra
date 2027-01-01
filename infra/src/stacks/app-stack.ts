@@ -503,6 +503,8 @@ export class AppStack extends Stack {
           'secretsmanager:PutSecretValue',
           'secretsmanager:GetSecretValue',
           'secretsmanager:DeleteSecret',
+          // A connection made again within 7 days of its removal takes its secret's name back.
+          'secretsmanager:RestoreSecret',
         ],
         resources: integrationSecrets(config),
       }),

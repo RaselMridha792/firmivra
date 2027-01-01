@@ -2,9 +2,11 @@ import {
   CreateSecretCommand,
   DeleteSecretCommand,
   GetSecretValueCommand,
+  InvalidRequestException,
   PutSecretValueCommand,
   ResourceExistsException,
   ResourceNotFoundException,
+  RestoreSecretCommand,
   SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 import { Injectable } from '@nestjs/common';
@@ -14,7 +16,9 @@ import { Injectable } from '@nestjs/common';
 // looks like a token). Production uses AWS Secrets Manager, named per firm and connection, under
 // the firm's own prefix; development and tests use an in-memory store that is refused in
 // production. A secret is written once per change, read only by the adapter that needs it, and
-// removed on disconnect. Nothing here returns a secret to a caller of the API.
+// removed on disconnect. AWS keeps a removed secret for 7 days under its name: until then it counts
+// as gone here, and a connection made again in that time takes the name back. Nothing here returns
+// a secret to a caller of the API.
 
 export interface SecretStore {
   /** Saves `value` under `ref` (a new secret or a new version) and returns the ref. */
@@ -67,7 +71,10 @@ export class AwsSecretsManagerStore implements SecretStore {
     try {
       await this.client.send(new CreateSecretCommand({ Name: name, SecretString: value }));
     } catch (error) {
-      if (!(error instanceof ResourceExistsException)) throw error;
+      if (error instanceof InvalidRequestException) {
+        // The name belongs to a removed secret for 7 more days: take it back, then write over it.
+        await this.client.send(new RestoreSecretCommand({ SecretId: name }));
+      } else if (!(error instanceof ResourceExistsException)) throw error;
       await this.client.send(new PutSecretValueCommand({ SecretId: name, SecretString: value }));
     }
   }
@@ -77,7 +84,10 @@ export class AwsSecretsManagerStore implements SecretStore {
       const out = await this.client.send(new GetSecretValueCommand({ SecretId: this.nameOf(ref) }));
       return out.SecretString ?? null;
     } catch (error) {
-      if (error instanceof ResourceNotFoundException) return null;
+      // InvalidRequest: the secret was removed and waits to be deleted.
+      if (error instanceof ResourceNotFoundException || error instanceof InvalidRequestException) {
+        return null;
+      }
       throw error;
     }
   }
@@ -88,7 +98,12 @@ export class AwsSecretsManagerStore implements SecretStore {
         new DeleteSecretCommand({ SecretId: this.nameOf(ref), RecoveryWindowInDays: 7 }),
       );
     } catch (error) {
-      if (!(error instanceof ResourceNotFoundException)) throw error;
+      // InvalidRequest: it was removed already and waits to be deleted.
+      if (!(
+        error instanceof ResourceNotFoundException || error instanceof InvalidRequestException
+      )) {
+        throw error;
+      }
     }
   }
 }

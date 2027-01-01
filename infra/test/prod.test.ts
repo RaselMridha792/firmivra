@@ -295,7 +295,10 @@ describe('prod app alarms (launch readiness, Nov 17)', () => {
       for (const key of ['AlarmActions', 'OKActions']) {
         expect(JSON.stringify(p[key])).toMatch(/AlarmTopic/);
       }
-      expect(p['TreatMissingData']).toBe('notBreaching');
+      // With no task left the load balancer counts no target at all: that is down, not quiet.
+      expect(p['TreatMissingData'], String(p['AlarmName'])).toBe(
+        String(p['AlarmName']).endsWith('-no-healthy-targets') ? 'breaching' : 'notBreaching',
+      );
     }
   });
 

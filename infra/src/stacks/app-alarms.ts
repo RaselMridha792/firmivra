@@ -29,8 +29,9 @@ const PERIOD = Duration.minutes(5);
  * 'postgres')`), not by reference: a reference would add a cross-stack export, and prod's data
  * stack is deployed by hand while Deploy prod deploys only this stack.
  *
- * Missing data is NOT_BREACHING throughout: no requests means no 5xx data points, and the load
- * balancer reports target counts every minute while the target groups exist.
+ * Missing data is NOT_BREACHING, since no requests means no 5xx data points, except for "no healthy
+ * targets": the load balancer counts targets only while some are registered, and a service with no
+ * task at all has none, so there no data means the site is down.
  */
 export class AppAlarms extends Construct {
   readonly alarms: cloudwatch.Alarm[] = [];
@@ -46,6 +47,8 @@ export class AppAlarms extends Construct {
         threshold: number;
         periods: number;
         below?: boolean;
+        /** No data counts as crossing the threshold. */
+        missingIsBreaching?: boolean;
         description: string;
       },
     ) => {
@@ -59,7 +62,9 @@ export class AppAlarms extends Construct {
         comparisonOperator: o.below
           ? cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD
           : cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        treatMissingData: o.missingIsBreaching
+          ? cloudwatch.TreatMissingData.BREACHING
+          : cloudwatch.TreatMissingData.NOT_BREACHING,
       });
       a.addAlarmAction(notify);
       a.addOkAction(notify);
@@ -129,6 +134,7 @@ export class AppAlarms extends Construct {
           threshold: 1,
           periods: 2,
           below: true,
+          missingIsBreaching: true,
           description: `No healthy ${svc} task for 2 minutes: the ${svc} site is down.`,
         },
       );
