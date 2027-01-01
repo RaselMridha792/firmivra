@@ -49,6 +49,12 @@ afterAll(async () => {
   await Promise.all([owner.$disconnect(), pooled.$disconnect()]);
 });
 
+it('connections do not use JIT, with or without a pool size (#92)', async () => {
+  for (const client of [owner, pooled]) {
+    expect(await client.$queryRaw`SHOW jit`).toEqual([{ jit: 'off' }]);
+  }
+});
+
 describe('scope does not outlive its transaction on a pooled connection', () => {
   it('after a forBusiness-style query', async () => {
     const pid = await backendPid();
