@@ -111,13 +111,12 @@ export const PortalInfo = z.object({
    */
   contact: PortalContact,
   /**
-   * Prelaunch-N1: Firmivra's own support phone and email, shown on the public package pages. A
-   * Super Admin edits them in System Settings > General (Support Email, Support Phone); until
-   * then the API answers its prelaunch placeholders. The default stands in for an older API.
+   * Prelaunch-N1: Firmivra's own support phone, shown on the public package pages beside a support
+   * form. A Super Admin edits it in System Settings > General (Support Phone); until then the API
+   * answers its prelaunch placeholder. The support email is never public (Octavia, Dec 31). The
+   * default stands in for an older API.
    */
-  platformContact: z
-    .object({ phone: z.string().nullable(), email: z.string().nullable() })
-    .default({ phone: null, email: null }),
+  platformContact: z.object({ phone: z.string().nullable() }).default({ phone: null }),
   /**
    * SM10: the firm's time zone (an IANA name), which the portal header's clock shows, named, as
    * the firm workspace's does. The default stands in for an answer from before it existed.

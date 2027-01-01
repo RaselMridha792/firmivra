@@ -62,16 +62,16 @@ export function FirmContactLinks({ className = '' }: { className?: string }) {
 }
 
 /**
- * Prelaunch-N1: Firmivra's own support phone and email on the public package pages. The values
- * come from the API (System Settings > General, where a Super Admin edits them); an older API
- * sends none, and then the block shows nothing.
+ * Prelaunch-N1: Firmivra's own support phone on the public package pages. It comes from the API
+ * (System Settings > General, where a Super Admin edits it); an older API sends none, and then the
+ * block shows nothing. The support email is never shown: visitors use the support form.
  */
 export function PlatformContactLinks({ className = '' }: { className?: string }) {
   const { platformContact } = usePortal();
   return (
     <ContactLinks
       phone={platformContact.phone}
-      email={platformContact.email}
+      email={null}
       testId="platform-contact"
       className={className}
     />

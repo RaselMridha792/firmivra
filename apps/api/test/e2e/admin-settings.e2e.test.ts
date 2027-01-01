@@ -34,10 +34,7 @@ import {
   type UploadPutTicket,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
-import {
-  DEFAULT_PLATFORM_SUPPORT_EMAIL,
-  DEFAULT_PLATFORM_SUPPORT_PHONE,
-} from '../../src/client-auth/portal-info.controller.js';
+import { DEFAULT_PLATFORM_SUPPORT_PHONE } from '../../src/client-auth/portal-info.controller.js';
 import { LOCAL_PASSWORD } from '../../src/auth/identity/local-identity.provider.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -186,17 +183,15 @@ describe('sections', () => {
   // Prelaunch-N1 (#67): the public package pages show Firmivra's support contact from this
   // section. This file owns the `general` row, so the exact values are asserted here, where no
   // other file's save can land between a write and a read.
-  it('Prelaunch-N1: the portal serves the support contact, placeholders until General saves one', async () => {
-    const portalInfo = async () =>
-      PortalInfo.parse(
-        ok(await request(app.getHttpServer()).get(`/api/v1/portal/r55s-${run}/info`)),
-      );
+  it('Prelaunch-N1: the portal serves the support phone, a placeholder until General saves one, never the email', async () => {
+    const rawInfo = async () =>
+      ok(await request(app.getHttpServer()).get(`/api/v1/portal/r55s-${run}/info`));
+    const portalInfo = async () => PortalInfo.parse(await rawInfo());
     // Nothing saved yet: the prelaunch placeholders.
     expect((await portalInfo()).platformContact).toEqual({
       phone: DEFAULT_PLATFORM_SUPPORT_PHONE,
-      email: DEFAULT_PLATFORM_SUPPORT_EMAIL,
     });
-    // A Super Admin saves Support Email and Support Phone in General: the portal shows them.
+    // A Super Admin saves Support Email and Support Phone in General: the portal shows the phone only.
     const before = AdminGeneralSection.parse(ok(await call('get', '/general')));
     const saved = AdminGeneralSection.parse(
       ok(
@@ -212,13 +207,13 @@ describe('sections', () => {
     );
     expect((await portalInfo()).platformContact).toEqual({
       phone: '(404) 555-0199',
-      email: `fake-support-${run}@firmivra.test`,
     });
+    // The support email stays inside Super Admin (Octavia, Dec 31).
+    expect(JSON.stringify(await rawInfo())).not.toContain(`fake-support-${run}`);
     // Cleared again: back to the placeholders, never an empty contact card.
     ok(await call('put', '/general', { version: saved.version, value: before.value }));
     expect((await portalInfo()).platformContact).toEqual({
       phone: DEFAULT_PLATFORM_SUPPORT_PHONE,
-      email: DEFAULT_PLATFORM_SUPPORT_EMAIL,
     });
   });
 
