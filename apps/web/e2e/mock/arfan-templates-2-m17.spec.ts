@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 // Templates Review 3 M17 (mock mode, an Owner): a scheduled report's email takes the firm's own
 // message, from an Email template or typed. Nothing is made up for a client, an unfilled field
-// holds the save, and an emptied message goes back to the standard email. Synthetic data.
+// holds the words, and an emptied message goes back to the standard email. Synthetic data.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/reports`;
 
@@ -34,17 +34,16 @@ for (const width of [1440, 375]) {
     // No sample client slips into a real email.
     await expect(review.getByLabel('Words to use')).not.toHaveValue(/Jamie/);
     await expect(review.getByRole('alert')).toContainText('Not filled: [Client First Name]');
-    await page.getByRole('button', { name: 'Use these words' }).click();
-    await expect(box).toHaveValue(/Thank you for referring a friend\./);
+    // The template greets a client, and there is none here: it holds the words until replaced.
+    const use = page.getByRole('button', { name: 'Use these words' });
+    await expect(use).toBeDisabled();
+    const words = review.getByLabel('Words to use');
+    await words.fill((await words.inputValue()).replace('[Client First Name]', 'team'));
+    await use.click();
+    await expect(box).toHaveValue(/^Hi team,[\s\S]*Thank you for referring a friend\./);
 
     const save = dialog.getByRole('button', { name: 'Save Changes' });
-    const open = dialog.getByTestId('schedule-message-unfilled');
-    // The template greets a client, and there is none here: it holds the save until replaced.
-    await expect(box).toHaveValue(/^Hi \[Client First Name\],/);
-    await expect(open).toContainText('[Client First Name]');
-    await expect(save).toBeDisabled();
     await box.fill('Please read this before the Monday meeting.');
-    await expect(open).toBeHidden();
     await box.scrollIntoViewIfNeeded();
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

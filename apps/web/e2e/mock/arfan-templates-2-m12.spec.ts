@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M12: payroll onboarding and pay-period checklists start from a Task template,
 // and the client approval and missing-hours messages from a Payroll template, on the pay run.
@@ -66,7 +67,7 @@ test('M12: a missing-hours notice takes a Payroll template’s words', async ({ 
   await expect(page.getByTestId('review-channel')).toHaveText(
     'Message in the client portal conversation',
   );
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
   const message = dialog.getByLabel('Message', { exact: true });
   await expect(message).toHaveValue(/payroll cutoff/);
   await message.fill('Please send the hours by Friday.');

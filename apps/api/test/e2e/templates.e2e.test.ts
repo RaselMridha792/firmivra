@@ -1033,6 +1033,22 @@ describe('preview and test send', () => {
     expect(audit.some((a) => a.action === 'message_template.previewed')).toBe(true);
     expect(JSON.stringify(audit)).not.toMatch(/Jamie/);
 
+    // Words for a real person, with nobody chosen yet: no made-up values, the fields stay listed;
+    // what the screen knows (an unsaved time) is filled.
+    const nobody = RenderedTemplate.parse(
+      ok(
+        await call('post', `/templates/${t.id}/preview`, people.ownerA, {
+          live: true,
+          sample: { 'Appointment Date': 'Thursday, March 11, 2027' },
+        }),
+      ),
+    );
+    expect(nobody.sample).toBe(false);
+    expect(nobody.recipient).toBeNull();
+    expect(nobody.body).not.toContain('Jamie');
+    expect(nobody.body).toContain('Dear [Client Full Name], Thursday, March 11, 2027, ABC123');
+    expect(nobody.unresolved).toEqual(['Client First Name', 'Client Full Name', 'Tax Year']);
+
     const sms = await make({ kind: 'SMS', body: 'Hi [Client First Name]' });
     expect(
       RenderedTemplate.parse(
@@ -1099,6 +1115,8 @@ describe('preview and test send', () => {
       ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
     );
     expect(shown.unresolved).toEqual([]);
+    // Only the invoice was named: its own client is who it goes to.
+    expect(shown.recipient?.name).toBe('Jamie Sample (fake)');
     expect(shown.body).toMatch(new RegExp(`/invoices/${invoiceId}(?![/\\w-])`));
     await inFirm('a', (tx) =>
       tx.invoice.update({

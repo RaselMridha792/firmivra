@@ -1113,6 +1113,17 @@ function EditorForm({
                       ...(clientId ? { clientId } : {}),
                       ...(invoiceId ? { invoiceId } : {}),
                     }}
+                    // The due date as the form shows it now, not the saved invoice's.
+                    values={{
+                      'Due Date': shownDue
+                        ? new Date(`${shownDue}T12:00:00Z`).toLocaleDateString('en-US', {
+                            timeZone: 'UTC',
+                            month: 'long',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })
+                        : '',
+                    }}
                     onPick={(t) => {
                       setNotesToClient(t.text.slice(0, 1000));
                       setNotesTemplate(t);
@@ -1125,12 +1136,6 @@ function EditorForm({
                     </span>
                   )}
                 </div>
-                {notesTemplate && notesTemplate.unresolved.length > 0 && (
-                  <p className="text-xs text-warning" data-testid="notes-template-unresolved">
-                    No value yet for: {notesTemplate.unresolved.join(', ')}. Fill these in before
-                    you send.
-                  </p>
-                )}
               </div>
               <div>
                 <Textarea

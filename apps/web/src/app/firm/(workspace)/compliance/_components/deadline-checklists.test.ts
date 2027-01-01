@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { deadlineChecklist, deadlineEscalation, dueText, withDueDate } from './deadline-checklists';
+import {
+  deadlineChecklist,
+  deadlineEscalation,
+  deadlineValues,
+  dueText,
+} from './deadline-checklists';
 
 const d = { name: 'Form 941', dueOn: '2031-05-20', daysUntilDue: 3, assignedTo: null };
 
@@ -24,8 +29,6 @@ describe('M16 deadline checklists', () => {
   });
 
   it('fills only the due date', () => {
-    expect(withDueDate('[Due Date], [Invoice Number]', d.dueOn)).toBe(
-      'May 20, 2031, [Invoice Number]',
-    );
+    expect(deadlineValues(d.dueOn)).toEqual({ 'Due Date': 'May 20, 2031' });
   });
 });

@@ -227,8 +227,34 @@ export class TemplateRenderService {
     return client;
   }
 
-  /** R3-R03: the client a real send goes to, as the actor may see them (404 otherwise). */
-  async recipient(tx: TxClient, businessId: string, actor: ClientsActor, clientId: string) {
+  /**
+   * R3-R03: the client a real send goes to, as the actor may see them (404 otherwise): the one
+   * chosen, else the appointment's or the invoice's own. Null when none is known.
+   */
+  async recipient(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    ids: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId'>,
+  ) {
+    const clientId =
+      ids.clientId ??
+      (ids.appointmentId
+        ? (
+            await tx.appointment.findFirst({
+              where: { businessId, id: ids.appointmentId },
+              select: { clientId: true },
+            })
+          )?.clientId
+        : ids.invoiceId
+          ? (
+              await tx.invoice.findFirst({
+                where: { businessId, id: ids.invoiceId },
+                select: { clientId: true },
+              })
+            )?.clientId
+          : null);
+    if (!clientId) return null;
     const c = await this.reachable(tx, businessId, actor, clientId);
     return { name: c.displayName, email: c.email ?? null, phone: c.phone ?? null };
   }

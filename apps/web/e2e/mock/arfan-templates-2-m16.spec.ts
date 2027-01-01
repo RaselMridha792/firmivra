@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M16: an open deadline's client reminder, escalation and checklist take the
 // firm's templates. Mock mode, as an Owner. Synthetic data only. The mock's store lives for one
@@ -26,9 +27,7 @@ async function add(page: Page, name: string, visible = false) {
 const openPicker = (page: Page, target: string) =>
   page.locator(`[data-testid="use-template"][data-target="${target}"]`).click();
 
-test('M16: the client’s reminder takes a template’s words and this deadline’s due date', async ({
-  page,
-}) => {
+test('M16: the client’s reminder takes a template’s words', async ({ page }) => {
   await add(page, 'M16 Monthly Books', true);
   await page.getByRole('button', { name: 'Write a Reminder' }).click();
   const dialog = page.getByTestId('deadline-message');
@@ -38,11 +37,10 @@ test('M16: the client’s reminder takes a template’s words and this deadline�
     .getByRole('button', { name: /^Use (?!a Template|these words)/ })
     .first()
     .click();
-  // The due date comes from this deadline; no template can fill a field it does not know.
-  await page.getByLabel('Words to use').fill('Your books are due [Due Date].');
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await page.getByLabel('Words to use').fill('Your books are due soon.');
+  await takeWords(page);
   await expect(dialog.getByLabel('Message', { exact: true })).toHaveValue(
-    'Your books are due May 20, 2031.',
+    'Your books are due soon.',
   );
   await dialog.getByRole('button', { name: 'Send Reminder' }).click();
   await expect(page.getByText('The reminder was sent to the client’s portal.')).toBeVisible();

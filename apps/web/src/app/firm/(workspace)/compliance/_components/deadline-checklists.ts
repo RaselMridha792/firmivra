@@ -35,6 +35,5 @@ export const deadlineEscalation = (
   assignees: managers,
 });
 
-/** The deadline's own date in a template's words; any other field stays for staff to replace. */
-export const withDueDate = (text: string, dueOn: string): string =>
-  text.replaceAll('[Due Date]', dayText(dueOn));
+/** What the deadline itself fills in a template's words: its own date. */
+export const deadlineValues = (dueOn: string) => ({ 'Due Date': dayText(dueOn) });

@@ -47,7 +47,7 @@ export function PlanChecklists({
 
 /**
  * Templates Review 3 M13: a message to the plan's client, which one of the firm's Portal Message
- * templates can fill. `blocked` holds the send while a field is unfilled or the text is too long.
+ * templates can fill. `blocked` holds the send while the text is too long.
  */
 export function useClientWords({
   clientId,
@@ -81,7 +81,7 @@ export function useClientWords({
   });
   const over = value.trim().length > limit;
   return {
-    blocked: template.unfilled || over,
+    blocked: over,
     used: template.used,
     sent: template.sent,
     reset: template.reset,

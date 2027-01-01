@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M08: a message to one client is posted as written, so a Portal Message
 // template is filled from that client before it goes in the box, in the inbox and on the client's
@@ -19,7 +20,7 @@ async function use(page: Page, target: string) {
     .getByRole('button', { name: 'Use New Portal Message Notification' })
     .click();
   await expect(page.getByTestId('review-recipient')).toContainText('Jamie Sample');
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
 }
 
 test('an inbox reply takes the template filled in, never its [fields]', async ({ page }) => {

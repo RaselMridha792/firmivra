@@ -7,7 +7,7 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { nudgeNotice } from '../../../../../../lib/intake-delivery';
 import { useApiMutation } from '../../../../../../lib/query';
-import { formWords } from '../../_components/form-words';
+import { formValues } from '../../_components/form-words';
 import { DETAIL_KEY } from './detail-shared';
 
 const OPEN: readonly string[] = ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'];
@@ -36,7 +36,7 @@ export function ReminderDialog({
         ? 'This goes to a lead who has not finished their form. Choose a reminder.'
         : EXISTING_CLIENT,
     adds: 'The form’s link is added.',
-    fill: formWords({ dueOn: record.dueOn, emailed: true }),
+    values: formValues({ dueOn: record.dueOn, emailed: true }),
     maxLength: INTAKE_MESSAGE_MAX,
   });
   const remind = useApiMutation(

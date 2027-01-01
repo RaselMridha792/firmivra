@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M05: a form's invite, resume reminder, missing-information request and
 // receipt, each its own message in the firm's template words. Mock mode as the Owner. Synthetic.
@@ -20,7 +21,7 @@ async function pick(page: Page, target: string, name: string) {
     .getByRole('button', { name: `Use ${name}`, exact: true })
     .click();
   await expect(page.getByTestId('review-recipient')).toContainText('@example.test');
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
 }
 
 test('invite: the form’s email is worded from a template, and an open field holds the send', async ({
@@ -33,6 +34,7 @@ test('invite: the form’s email is worded from a template, and an open field ho
   await page.getByRole('option', { name: /Jamie Sample/ }).click();
   await page.getByRole('radio', { name: /^Email/ }).check();
   await pick(page, 'Form Invite', 'Tax Organizer Ready');
+  // The words had their open fields filled in the review; the subject still holds its own.
   const message = page.getByRole('textbox', { name: /^Message/ });
   await expect(message).toHaveValue(/^Hello Jamie,/);
   await expect(message).toHaveValue(/here: the link below\./);
@@ -47,7 +49,6 @@ test('invite: the form’s email is worded from a template, and an open field ho
 
   const subject = page.getByRole('textbox', { name: /^Subject/ });
   await subject.fill((await subject.inputValue()).replaceAll('[Tax Year]', '2026'));
-  await message.fill((await message.inputValue()).replace(/\[[^\]]+\]/g, '2026'));
   await expect(page.getByTestId('send-words-unfilled')).toHaveCount(0);
   await page.getByRole('button', { name: 'Send Form' }).click();
   await expect(page.getByTestId('send-result')).toContainText('Form Sent');

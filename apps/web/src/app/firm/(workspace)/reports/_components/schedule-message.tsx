@@ -8,13 +8,7 @@ import { TemplatePicker } from '../../../../../components/template-picker';
 export interface DeliveryMessage {
   text: string;
   templateId?: string;
-  /** The template's fields that had no value. */
-  unresolved: string[];
 }
-
-/** The unfilled fields still in the message: it goes out as written, so they hold the save. */
-export const openIn = (m: DeliveryMessage): string[] =>
-  m.unresolved.filter((f) => m.text.includes(`[${f}]`));
 
 /**
  * Templates Review 3 M17: what the firm says in a scheduled report's email, above the link to the
@@ -28,7 +22,6 @@ export function ScheduleMessage({
   value: DeliveryMessage;
   onChange: (value: DeliveryMessage) => void;
 }) {
-  const open = openIn(value);
   return (
     <section
       aria-label="Email message"
@@ -44,9 +37,7 @@ export function ScheduleMessage({
           channel="Email, above the link to the report"
           subtitle="The template's words fill the box. You can edit them; the template itself is not changed."
           maxLength={REPORT_DELIVERY_MESSAGE_MAX}
-          onPick={(t) =>
-            onChange({ text: t.text, templateId: t.templateId, unresolved: t.unresolved })
-          }
+          onPick={(t) => onChange({ text: t.text, templateId: t.templateId })}
         />
       </div>
       <Textarea
@@ -57,11 +48,6 @@ export function ScheduleMessage({
         value={value.text}
         onChange={(e) => onChange({ ...value, text: e.target.value })}
       />
-      {open.length > 0 ? (
-        <p role="alert" className="text-sm text-warning" data-testid="schedule-message-unfilled">
-          Replace {open.map((f) => `[${f}]`).join(', ')} before you save.
-        </p>
-      ) : null}
     </section>
   );
 }

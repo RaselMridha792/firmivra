@@ -157,6 +157,55 @@ describe('correcting a sent invoice with no money on it (I-N06)', () => {
     });
   });
 
+  it('keeps the tax percentage it was sent with after the firm changes or removes that rate (#89)', async () => {
+    const inv = await sent();
+    const { taxRateId } = await read(inv.id);
+    await firmA().invoiceTaxRate.update({ where: { id: taxRateId! }, data: { rateBps: 1200 } });
+    await firmA().invoice.update({
+      where: { id: inv.id },
+      data: { dueOn: new Date('2031-02-01'), taxRateBps: 5000 },
+    });
+    expect(await read(inv.id)).toMatchObject({
+      taxRateBps: 800,
+      taxCents: 1600,
+      totalCents: 56600,
+    });
+    // New lines are taxed at the percentage it was sent with.
+    await addLine(inv.id, 10000, true);
+    expect(await read(inv.id)).toMatchObject({ taxRateBps: 800, taxCents: 2400 });
+    await firmA().invoiceTaxRate.update({
+      where: { id: taxRateId! },
+      data: { archivedAt: new Date() },
+    });
+    await addLine(inv.id, 10000, true);
+    expect(await read(inv.id)).toMatchObject({ taxRateBps: 800, taxCents: 3200 });
+    // Another rate, chosen in the correction, is copied; no rate means no tax.
+    const other = await newRate(500);
+    await firmA().invoice.update({ where: { id: inv.id }, data: { taxRateId: other.id } });
+    expect(await read(inv.id)).toMatchObject({ taxRateBps: 500, taxCents: 2000 });
+    await firmA().invoice.update({ where: { id: inv.id }, data: { taxRateId: null } });
+    expect(await read(inv.id)).toMatchObject({ taxRateBps: 0, taxCents: 0 });
+  });
+
+  it('a draft still follows its rate until it is sent (#89)', async () => {
+    const rate = await newRate(800);
+    const inv = await firmA().invoice.create({
+      data: {
+        ...A(),
+        clientId: ids.client,
+        number: `INV-C-${++invoiceNumber}`,
+        taxRateId: rate.id,
+      },
+    });
+    await addLine(inv.id, 10000, true);
+    await firmA().invoiceTaxRate.update({ where: { id: rate.id }, data: { rateBps: 900 } });
+    await firmA().invoice.update({
+      where: { id: inv.id },
+      data: { status: 'OPEN', issuedAt: new Date() },
+    });
+    expect(await read(inv.id)).toMatchObject({ taxRateBps: 900, taxCents: 900 });
+  });
+
   it('a failed Stripe payment leaves it correctable', async () => {
     const inv = await sent();
     await stripeSettle((await stripePayment(inv.id, 56600)).id, 'FAILED');

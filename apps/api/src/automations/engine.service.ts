@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { HttpException, Inject, Injectable } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import { canonicalJson } from '../esign/core/evidence.js';
@@ -212,6 +212,8 @@ export function quietUntil(
 /** The run engine: starts runs for the matching records, runs the actions in order, keeps every action once. */
 @Injectable()
 export class AutomationEngine {
+  private readonly logger = new Logger(AutomationEngine.name);
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly read: AutomationsReadService,
@@ -1393,6 +1395,8 @@ export class AutomationEngine {
           }),
         );
       };
+      // Written after the action is done (a message is already sent), so a failure here is logged and
+      // never fails the step: a retry would send the client the same thing twice.
       const recordUse = (
         used: { id: string; version: number } | undefined,
         entityType: string,
@@ -1412,6 +1416,10 @@ export class AutomationEngine {
                   usedByUserId: actor.userId,
                 },
                 this.audit,
+              ),
+            ).catch((e: unknown) =>
+              this.logger.warn(
+                `run ${run.id}: template use not recorded (${e instanceof Error ? e.name : 'unknown'})`,
               ),
             )
           : Promise.resolve();

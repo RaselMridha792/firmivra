@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M06: a request's checklist and its delivery message are two separate template
 // choices, in Create Document Request and from a client's record and service. Mock mode as the
@@ -40,7 +41,7 @@ test('the message comes from a message template, apart from the checklist', asyn
   const review = page.getByTestId('template-review');
   await expect(review.getByTestId('review-recipient')).toContainText('Jamie Sample');
   await expect(review.getByTestId('review-channel')).toContainText('document request');
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
   await expect(message.getByTestId('message-template-note')).toContainText(
     'From “Missing Documents Follow-Up”',
   );

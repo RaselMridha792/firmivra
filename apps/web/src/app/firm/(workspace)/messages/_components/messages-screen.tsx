@@ -618,7 +618,7 @@ function Conversation({
   const send = async () => {
     // M22: files may go without text (the message then says what was sent).
     if (!body.trim() && files.length === 0) return;
-    if (choices.problem(files) || template.unfilled) return;
+    if (choices.problem(files)) return;
     setBusy(true);
     try {
       await api.messages.send(thread.id, {
@@ -788,12 +788,7 @@ function Conversation({
         <button
           type="submit"
           aria-label="Send message"
-          disabled={
-            busy ||
-            (!body.trim() && files.length === 0) ||
-            !!choices.problem(files) ||
-            template.unfilled
-          }
+          disabled={busy || (!body.trim() && files.length === 0) || !!choices.problem(files)}
           className="flex size-12 shrink-0 items-center justify-center rounded-control bg-gold text-on-action disabled:opacity-50"
         >
           <PaperPlaneRight aria-hidden weight="fill" className="size-5" />
@@ -1297,7 +1292,7 @@ export function NewMessageDialog({
               Cancel
             </Button>
             <Button
-              disabled={busy || !clientId || !subject.trim() || !body.trim() || template.unfilled}
+              disabled={busy || !clientId || !subject.trim() || !body.trim()}
               onClick={async () => {
                 setBusy(true);
                 try {

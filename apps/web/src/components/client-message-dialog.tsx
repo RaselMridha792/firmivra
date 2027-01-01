@@ -32,7 +32,7 @@ export function ClientMessageDialog({
   engagementId,
   related,
   before,
-  fill = (text) => text,
+  values,
   sendLabel = 'Send Message',
   children,
   onSent,
@@ -52,8 +52,8 @@ export function ClientMessageDialog({
   /** M10: the record the conversation is linked to, as Send Message does from it. */
   related?: CreateMessageThreadRequest['related'];
   before?: () => Promise<unknown>;
-  /** Fills what the record itself knows into a template's words, e.g. its due date. */
-  fill?: (text: string) => string;
+  /** What the record itself knows, by field name, e.g. its due date. */
+  values?: Record<string, string>;
   sendLabel?: string;
   /** What staff should know first; `add` puts a line under the message. */
   children?: (add: (line: string) => void) => ReactNode;
@@ -70,7 +70,8 @@ export function ClientMessageDialog({
     clientId: client.id,
     text: `${subject}\n${body}`,
     target,
-    onUse: (t) => add(fill(t.text)),
+    values,
+    onUse: (t) => add(t.text),
   });
   const choices = useEmailChoices(client.id);
   const send = useApiMutation(
@@ -106,7 +107,7 @@ export function ClientMessageDialog({
           data-testid={testId}
           onSubmit={(e) => {
             e.preventDefault();
-            if (!template.unfilled) send.mutate();
+            send.mutate();
           }}
         >
           {children?.(add)}
@@ -138,7 +139,7 @@ export function ClientMessageDialog({
           <Button
             type="submit"
             className="self-end"
-            disabled={send.isPending || template.unfilled || !subject.trim() || !body.trim()}
+            disabled={send.isPending || !subject.trim() || !body.trim()}
           >
             {send.isPending ? 'Sending…' : sendLabel}
           </Button>

@@ -7,7 +7,7 @@ import { type ReactNode, useState } from 'react';
 import { ClientMessageDialog } from '../../../../../../components/client-message-dialog';
 import { useFirm } from '../../../../../../components/firm-context';
 import { LeadMessageDialog } from '../../../leads/_components/lead-message-dialog';
-import { formWords } from '../../_components/form-words';
+import { formValues } from '../../_components/form-words';
 import { InfoCard } from './detail-cards';
 import { useDetail } from './detail-frame';
 import { OutstandingList, useOutstanding } from './outstanding-list';
@@ -138,7 +138,7 @@ export function FormMessages() {
           }
           target={missing ? 'Form Missing Information' : 'Form Receipt'}
           engagementId={responses?.engagement?.id}
-          fill={formWords({ dueOn: record.dueOn, emailed: false })}
+          values={formValues({ dueOn: record.dueOn, emailed: false })}
           onSent={() => {
             close();
             notify(missing ? 'Request sent.' : 'Receipt sent.');

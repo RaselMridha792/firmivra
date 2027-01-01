@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M10: a return's organizer, its preparation and review checklists, its
 // missing-information request and its status notice, each from the firm's templates and from the
@@ -69,9 +70,9 @@ test('the organizer sent from a return is worded with its year', async ({ page }
     timeout: 60_000,
   });
   await useTemplate(page, 'Form Invite', 'Tax Organizer Ready');
-  // The template has the year open; the return it was opened from fills it.
-  await expect(page.getByTestId('template-review')).toContainText('[Tax Year]');
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  // The return it was opened from fills the year.
+  await expect(page.getByLabel('Words to use')).toHaveValue(/Your \d{4} tax organizer/);
+  await takeWords(page);
   await expect(page.getByRole('textbox', { name: /^Subject/ })).toHaveValue(
     /^Your \d{4} tax organizer is ready$/,
   );
@@ -92,7 +93,7 @@ test('the missing-information request comes from the return', async ({ page }) =
   const form = page.getByTestId('return-missing');
   await expect(form.getByLabel('Subject')).toHaveValue(/^Information needed for your \d{4} .+/);
   await useTemplate(page, 'Return Missing Information', 'Missing Documents Follow-Up');
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
   await expect(form.getByLabel('Message')).toHaveValue(/^Hello Morgan,/);
   await page.screenshot({ path: `${shots}/missing.png` });
   await form.getByRole('button', { name: 'Send Message' }).click();

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M02: the emails an action sends (invite, approve, decline) and the
 // document-ready message take the firm's own template words where the action is confirmed. A new
@@ -26,7 +27,7 @@ async function pick(page: Page, target: string, name: string, audience: RegExp) 
     .getByTestId('template-picker')
     .getByRole('button', { name: `Use ${name}` })
     .click();
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
 }
 
 test('approve: a new sign-up gets the firm’s welcome words', async ({ page }) => {

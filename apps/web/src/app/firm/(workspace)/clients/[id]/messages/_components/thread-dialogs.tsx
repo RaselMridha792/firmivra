@@ -109,7 +109,6 @@ export function ThreadDialog({ threadId, onClose }: { threadId: string; onClose:
               className="flex flex-col gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (template.unfilled) return;
                 send.mutate(reply, {
                   onSuccess: () => {
                     setReply('');
@@ -134,11 +133,7 @@ export function ThreadDialog({ threadId, onClose }: { threadId: string; onClose:
               <Recipient clientId={t.client.id} />
               <EmailChoices choices={choices} clientName={t.client.displayName} />
               <Problem error={send.error} />
-              <Button
-                type="submit"
-                className="self-end"
-                disabled={send.isPending || template.unfilled}
-              >
+              <Button type="submit" className="self-end" disabled={send.isPending}>
                 {send.isPending ? 'Sending…' : 'Send Reply'}
               </Button>
             </form>
@@ -210,7 +205,6 @@ export function NewThreadDialog({
           className="flex flex-col gap-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (template.unfilled) return;
             create.mutate(undefined, {
               onSuccess: () => {
                 // The client's Activity and Last Activity show the new entry.
@@ -255,7 +249,7 @@ export function NewThreadDialog({
             </p>
           </div>
           <Problem error={create.error} />
-          <Button type="submit" disabled={create.isPending || template.unfilled}>
+          <Button type="submit" disabled={create.isPending}>
             {create.isPending ? 'Sending…' : 'Send Message'}
           </Button>
         </form>

@@ -8,7 +8,7 @@ import { api } from '../../../../../lib/api';
 import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiQuery } from '../../../../../lib/query';
 import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, dayText, quiet, subtle } from './compliance-shared';
-import { deadlineChecklist, deadlineEscalation, withDueDate } from './deadline-checklists';
+import { deadlineChecklist, deadlineEscalation, deadlineValues } from './deadline-checklists';
 import { DetailCard } from './detail-card';
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -86,7 +86,7 @@ export function DeadlineTemplatesCard({
           subject={`Reminder: ${d.name}`.slice(0, 200)}
           target="Deadline reminder"
           engagementId={d.engagementId ?? undefined}
-          fill={(text) => withDueDate(text, d.dueOn)}
+          values={deadlineValues(d.dueOn)}
           sendLabel="Send Reminder"
           onClose={() => setWriting(false)}
           onSent={() => {

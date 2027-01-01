@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M13: a tax plan's discovery, strategy review and implementation checklists
 // start separately from a Task template, and its client messages take a Portal Message template.
@@ -25,7 +26,7 @@ const useFirstMessage = async (page: Page, target: string) => {
   await expect(page.getByTestId('review-channel')).toHaveText(
     'Message in the client portal conversation',
   );
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
 };
 
 test('M13: discovery and strategy review are two checklists, each a task on the plan', async ({

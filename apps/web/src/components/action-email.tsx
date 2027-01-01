@@ -40,7 +40,7 @@ export function useActionEmail({
   audience,
   adds,
   store,
-  fill = (text) => text,
+  values,
   maxLength = TEXT_LIMIT,
 }: {
   /** An existing client, a waiting sign-up or a lead: one only, so their notices stay separate. */
@@ -53,8 +53,8 @@ export function useActionEmail({
   adds: string;
   /** The longest text this action's email takes. */
   maxLength?: number;
-  /** Fills what the record itself knows into the words, e.g. a form's link (M05). */
-  fill?: (text: string) => string;
+  /** What the record itself knows, by field name, e.g. a form's link (M05). */
+  values?: Record<string, string>;
   /** Where the words are kept when they outlast this screen (M04: Convert to Client's steps). */
   store?: {
     draft: ActionEmailDraft | undefined;
@@ -84,6 +84,7 @@ export function useActionEmail({
           kind="EMAIL"
           target={target}
           context={context}
+          values={values}
           channel="Email"
           subtitle={audience}
           maxLength={maxLength}
@@ -91,8 +92,8 @@ export function useActionEmail({
             setDraft({
               templateId: t.templateId,
               name: t.name,
-              subject: fill(t.subject ?? '').slice(0, SUBJECT_LIMIT),
-              text: fill(t.text).slice(0, maxLength),
+              subject: (t.subject ?? '').slice(0, SUBJECT_LIMIT),
+              text: t.text,
               unresolved: t.unresolved,
             })
           }

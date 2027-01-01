@@ -27,7 +27,7 @@ import {
   unfilledFields,
 } from './send-model';
 import { TemplatePicker } from '../../../../../../components/template-picker';
-import { formWords, type ReturnWords } from '../../_components/form-words';
+import { formValues, type ReturnWords } from '../../_components/form-words';
 
 /**
  * A calendar day (or none): the calendar icon, the day as "Oct 10, 2026" and a clear button. The
@@ -248,12 +248,12 @@ export function MessagePanel({
             target="Form Invite"
             channel={emailed ? 'Email with the form’s secure link' : 'Client portal'}
             maxLength={MESSAGE_MAX}
+            values={formValues({ dueOn: values.dueOn || null, emailed, taxReturn })}
             onPick={(t) => {
-              const fill = formWords({ dueOn: values.dueOn || null, emailed, taxReturn });
               set({
                 template: { id: t.templateId, name: t.name, unresolved: t.unresolved },
-                message: fill(t.text).slice(0, MESSAGE_MAX),
-                ...(t.subject ? { subject: fill(t.subject).slice(0, 200) } : {}),
+                message: t.text,
+                ...(t.subject ? { subject: t.subject.slice(0, 200) } : {}),
               });
             }}
           />

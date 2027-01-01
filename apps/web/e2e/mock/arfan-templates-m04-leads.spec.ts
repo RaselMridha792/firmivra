@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { takeWords } from './template-words';
 
 // Templates Review 3 M04: first response, follow-up, consultation invite and the welcome of a
 // conversion, each from the lead record with the firm's own templates, filled in from that lead.
@@ -18,7 +19,7 @@ async function pick(page: Page, target: string, name: string) {
     .getByRole('button', { name: `Use ${name}`, exact: true })
     .click();
   await expect(page.getByTestId('review-recipient')).toContainText('@example.test');
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
 }
 
 test('first response and follow-up: the lead’s email is worded from a template', async ({
@@ -45,18 +46,23 @@ test('first response and follow-up: the lead’s email is worded from a template
   await expect(dialog.getByTestId('message-result')).toHaveText('Email sent to 1 lead.');
 });
 
-test('a field the lead has no value for holds the send until it is replaced', async ({ page }) => {
+test('a field the lead has no value for holds the words until it is replaced', async ({ page }) => {
   await page.goto(app(`/leads/${lead(1)}/communications`));
   await page
     .getByTestId('card-communications')
     .getByRole('button', { name: 'Send SMS' })
     .click({ timeout: 60_000 });
   const dialog = page.getByTestId('lead-message-sms');
-  await pick(page, 'Lead SMS', 'Consultation Reminder');
-  await expect(dialog.getByTestId('lead-message-unfilled')).toContainText('[Appointment Date]');
-  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+  await page.locator('[data-testid="use-template"][data-target="Lead SMS"]').click();
+  await page.getByRole('button', { name: 'Use Consultation Reminder', exact: true }).click();
+  const review = page.getByTestId('template-review');
+  await expect(review.getByRole('alert')).toContainText('[Appointment Date]');
+  const use = page.getByRole('button', { name: 'Use these words' });
+  await expect(use).toBeDisabled();
   await page.screenshot({ path: `${shots}/unfilled.png` });
-  await dialog.getByLabel('Message').fill('Hello, shall we find a time to talk?');
+  await review.getByLabel('Words to use').fill('Hello, shall we find a time to talk?');
+  await use.click();
+  await expect(dialog.getByLabel('Message')).toHaveValue('Hello, shall we find a time to talk?');
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
 });
 
@@ -71,10 +77,8 @@ test('consultation invite: from the appointment, with its day and time', async (
   await pick(page, 'Lead Email', 'Consultation Reminder');
   const box = dialog.getByRole('textbox', { name: 'Message' });
   await expect(box).toContainText(/on \w+day, \w+ \d+, \d{4} at \d+:\d\d [AP]M/);
-  // The mock appointment has no place yet, so that field waits for the person.
-  await expect(dialog.getByTestId('lead-message-unfilled')).toHaveText(
-    'Replace [Appointment Location/Link] before you send.',
-  );
+  // The mock appointment has no place yet, so that field was filled by hand.
+  await expect(box).toContainText('Fake value');
   await page.screenshot({ path: `${shots}/consultation-invite.png` });
 });
 
@@ -91,7 +95,7 @@ test('conversion: the welcome goes with the portal invitation, kept across the s
     .getByTestId('template-picker')
     .getByRole('button', { name: 'Use New Client Welcome Email' })
     .click();
-  await page.getByRole('button', { name: 'Use these words' }).click();
+  await takeWords(page);
   await expect(card.getByLabel('Email subject')).toHaveValue(/^Welcome to /);
   const next = page.getByRole('button', { name: /Review & Continue/ });
   await card.getByLabel('Email subject').fill('');

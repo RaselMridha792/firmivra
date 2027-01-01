@@ -8,7 +8,7 @@ import { ClientMessageDialog } from '../../../../../../components/client-message
 import { useFirm } from '../../../../../../components/firm-context';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
-import { returnWords } from '../../../intake-forms/_components/form-words';
+import { returnValues } from '../../../intake-forms/_components/form-words';
 import { checklistRequests } from '../../_components/checklist-filter';
 import type { Notice } from '../../_components/return-actions';
 import { Panel, textButton } from '../../_components/review-panels';
@@ -53,7 +53,7 @@ function ReturnMessage({ detail, sent, onNotice, onClose, ...dialog }: DialogPro
       about={`${detail.taxYear} ${title}`}
       engagementId={detail.engagement?.id}
       related={{ type: 'tax_return', id: detail.id }}
-      fill={returnWords({ taxYear: detail.taxYear, title })}
+      values={returnValues({ taxYear: detail.taxYear, title })}
       onClose={onClose}
       onSent={() => {
         onClose();

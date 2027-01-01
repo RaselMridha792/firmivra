@@ -446,6 +446,11 @@ export const PreviewTemplateRequest = z.strictObject({
    * member's own fields are filled; the others stay open, never a made-up value.
    */
   firmOnly: z.literal(true).optional(),
+  /**
+   * The words will be used for a real person, so never made-up values: with no client or record
+   * chosen yet, their fields stay as [Field] and are listed in `unresolved`.
+   */
+  live: z.boolean().optional(),
   /** Values for the preview only, by field name without brackets. */
   sample: z.record(z.string().max(60), z.string().max(500)).optional(),
   /**
