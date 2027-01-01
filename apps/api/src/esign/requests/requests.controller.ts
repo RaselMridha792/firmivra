@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   NotFoundException,
   Param,
@@ -10,12 +11,15 @@ import {
   Post,
   Put,
   Query,
+  StreamableFile,
 } from '@nestjs/common';
-import type { z } from 'zod';
+import { z } from 'zod';
 import {
   CreateEsignRequestBody,
   type DownloadLink,
   EsignDownloadFile,
+  type EsignFieldImage,
+  EsignFieldImageBody,
   EsignPutFieldsBody,
   EsignPutPagePlanBody,
   EsignPutRecipientsBody,
@@ -167,6 +171,30 @@ export class EsignRequestsController {
     @Body(new ZodValidationPipe(EsignPutFieldsBody)) body: z.output<typeof EsignPutFieldsBody>,
   ): Promise<EsignRequestDetail> {
     return this.prepare.putFields(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  @Post(':id/field-images')
+  addFieldImage(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(EsignFieldImageBody)) body: z.output<typeof EsignFieldImageBody>,
+  ): Promise<EsignFieldImage> {
+    return this.prepare.addImage(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /** A Preparer image's picture, on this site only. */
+  @Get(':id/field-images/:sha256/content')
+  @Header('Cache-Control', 'no-store')
+  @Header('Cross-Origin-Resource-Policy', 'same-origin')
+  async fieldImage(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('sha256', new ZodValidationPipe(z.string().regex(/^[0-9a-f]{64}$/))) sha256: string,
+  ): Promise<StreamableFile> {
+    const png = await this.prepare.image(tenant.businessId, actorOf(auth, tenant), id, sha256);
+    return new StreamableFile(png, { type: 'image/png', length: png.byteLength });
   }
 
   @Get(':id/merge-values')

@@ -5,6 +5,8 @@ import {
   CreateEsignUploadBody,
   type EsignAction,
   type EsignAccessRole,
+  type EsignAttachment,
+  EsignAttachmentId,
   type EsignAuthMethod,
   type EsignClient,
   EsignContentType,
@@ -14,7 +16,9 @@ import {
   type EsignEvent,
   type EsignEventType,
   type EsignField,
+  EsignFieldImageBody,
   EsignFromVaultBody,
+  esignImageRef,
   type EsignMergeKey,
   type EsignReadiness,
   type EsignRecipient,
@@ -37,6 +41,7 @@ import {
   EsignPutPagePlanBody,
   EsignPutRecipientsBody,
   EsignRemindBody,
+  EsignCorrectionBody,
   EsignReplaceBody,
   EsignResendCopyBody,
   SendEsignRequestBody,
@@ -47,6 +52,7 @@ import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { documentFixtures } from './documents';
+import { esignDeliveryReport } from './esign-delivery';
 import { engagementFixtures } from './engagements';
 import {
   copy,
@@ -60,7 +66,14 @@ import {
   SAMPLE_PNG_BASE64,
 } from './esign-common';
 import { esignExtrasMock, esignKioskOpen, esignMockMayApprove } from './esign-extras';
-import { esignAdminMock, type EsignBaseClient, esignDefaults } from './esign-signing';
+import { esignFoldersMock } from './esign-folders';
+import {
+  esignAdminMock,
+  type EsignBaseClient,
+  esignConsent,
+  esignDefaults,
+  esignTemplateStore,
+} from './esign-signing';
 import { mockBusiness } from './me';
 import { serviceEngagement } from './service-engagements';
 import { mockUploadTicket } from './upload-ticket';
@@ -153,6 +166,8 @@ interface Seed {
   inPerson?: boolean;
   /** A member who approves the request (an APPROVER recipient), not yet decided. */
   approver?: MemberRef;
+  /** The first signer is asked for a file: the field's label. */
+  attachment?: string;
 }
 
 /** The SENT request whose first signer, Taylor Sample, signs in person (`inPerson.start`). */
@@ -216,6 +231,10 @@ function seeded(n: number, s: Seed): { detail: EsignRequestDetail; events: Esign
   ]);
   for (const f of fields)
     f.filled = recipients.find((r) => r.id === f.recipientId)?.status === 'SIGNED';
+  if (s.attachment) {
+    const at = field(id('4', n * 100 + 50), recipients[0]!.id, 'ATTACHMENT', 1, 0.12, 0.7);
+    fields.push({ ...at, label: s.attachment, filled: recipients[0]!.status === 'SIGNED' });
+  }
   if (s.approver) {
     const member = STAFF.find((m) => m.userId === s.approver!.userId);
     recipients.push({
@@ -457,6 +476,7 @@ function buildFixtures(): { details: EsignRequestDetail[]; events: Map<string, E
       sender: mockMe,
       signers: ['Alex Brown', 'Jordan Brown'],
       signed: 1,
+      attachment: 'Photo ID',
       createdAt: oct(4, 10),
       sentAt: oct(4),
       lastActivityAt: oct(6, 14),
@@ -619,6 +639,25 @@ const MERGE_ROW = (r: EsignRequestDetail): Record<EsignMergeKey, string | null> 
   };
 };
 
+/** The sample file of each ATTACHMENT field whose signer has finished (its id is the field's). */
+const signerFiles = (r: EsignRequestDetail): EsignAttachment[] =>
+  r.fields.flatMap((f) => {
+    const x = r.recipients.find((k) => k.id === f.recipientId);
+    if (f.type !== 'ATTACHMENT' || x?.status !== 'SIGNED') return [];
+    return [
+      {
+        id: f.id,
+        recipientId: x.id,
+        recipientName: x.name,
+        fieldLabel: f.label,
+        fileName: 'Sample photo ID.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 1209,
+        createdAt: x.signedAt ?? r.lastActivityAt,
+      },
+    ];
+  });
+
 /** An in-memory `api.esign`. `enabled: false` shows Firm Sign turned off (403 MODULE_OFF). */
 export function createEsignMock(
   options: { role?: MockFirmRole | EsignAccessRole; enabled?: boolean } = {},
@@ -709,6 +748,8 @@ export function createEsignMock(
       for (const x of r.recipients) if (x.kind === 'APPROVER') x.status = 'WAITING';
     r.lastActivityAt = iso(Date.now());
     derive(r);
+    // Like the API, a saved change (recipients, fields, pages) is still there after a reload.
+    persistEsignStore();
   };
   const actions = (r: EsignRequestDetail): EsignAction[] => {
     const approver = r.recipients.some(
@@ -725,10 +766,12 @@ export function createEsignMock(
       return r.sentAt ? [...decide, 'DOWNLOAD'] : decide;
     }
     const approvers = r.recipients.filter((x) => x.kind === 'APPROVER');
+    // A replacement stays: the request it replaced names it.
+    const discard: EsignAction[] = r.replacesRequestId ? [] : ['DISCARD'];
     if (r.status === 'DRAFT')
       return approvers.some((x) => x.status !== 'APPROVED')
-        ? ['EDIT', 'DISCARD', 'SUBMIT_FOR_APPROVAL']
-        : ['EDIT', 'DISCARD', 'SEND'];
+        ? ['EDIT', ...discard, 'SUBMIT_FOR_APPROVAL']
+        : ['EDIT', ...discard, 'SEND'];
     if (r.status === 'NEEDS_APPROVAL') return approver ? ['APPROVE', 'VOID'] : ['VOID'];
     if (OPEN.includes(r.status) && r.recipients.some((x) => x.delivery === 'IN_PERSON'))
       return ['REMIND', 'VOID', 'CORRECT', 'REPLACE', 'DOWNLOAD', 'START_IN_PERSON'];
@@ -773,6 +816,7 @@ export function createEsignMock(
       expiresAt,
       completedAt,
       allowedActions: actions(r),
+      folderId: r.folderId ?? null,
     });
   };
   const quick: Record<string, (r: EsignRequestDetail) => boolean> = {
@@ -817,6 +861,7 @@ export function createEsignMock(
     if (own && ['PENDING', 'ACTIVE'].includes(own.status)) return { id: own.id, title: own.title };
     throw fail(409, 'ENGAGEMENT_MISMATCH', 'Choose one of the client’s open services');
   };
+  const fieldImages = new Map<string, string>();
   const readiness = (r: EsignRequestDetail): EsignReadiness => {
     const problems: EsignReadiness['problems'] = [];
     const add = (
@@ -855,14 +900,79 @@ export function createEsignMock(
     }
     const values = MERGE_ROW(r);
     for (const f of r.fields) {
-      if (f.mergeKey && values[f.mergeKey] === null)
+      if (f.mergeKey && !values[f.mergeKey]?.trim())
         add('MERGE_MISSING', { fieldId: f.id, mergeKey: f.mergeKey });
     }
     if (r.reminders.max > 0 && r.reminders.firstAfterDays >= r.expiryDays)
       add('REMINDER_AFTER_EXPIRY');
     if (esignDefaults().requireApproval && !r.recipients.some((x) => x.kind === 'APPROVER'))
       add('APPROVER_MISSING');
+    for (const f of r.fields)
+      if (f.type === 'PREPARER_IMAGE' && !f.value) add('IMAGE_MISSING', { fieldId: f.id });
+      else if (f.recipientId === null && !f.mergeKey && !f.value?.trim())
+        add('VALUE_MISSING', { fieldId: f.id });
+    if (!esignConsent()) add('NO_CONSENT');
     return { ready: problems.length === 0, problems, autoSignaturePage: r.fields.length === 0 };
+  };
+
+  /** Replace, or (FS-N12) correct an open request: who had signed the original signs again. */
+  const remake = (requestId: string, reason: string, correction: boolean) => {
+    const old = open(requestId, !correction);
+    const docIds = new Map(old.documents.map((d) => [d.id, newId('2')]));
+    const recipientIds = new Map(old.recipients.map((x) => [x.id, newId('3')]));
+    const at = iso(Date.now());
+    const r: EsignRequestDetail = {
+      ...copy(old),
+      id: newId('0'),
+      status: 'DRAFT',
+      sender: me,
+      createdAt: at,
+      sentAt: null,
+      lastActivityAt: at,
+      expiresAt: null,
+      completedAt: null,
+      documents: old.documents.map((d) => ({ ...copy(d), id: docIds.get(d.id)!, createdAt: at })),
+      pagePlan: old.pagePlan.map((p) => ({ ...p, documentId: docIds.get(p.documentId)! })),
+      recipients: old.recipients.map((x) => ({
+        ...copy(x),
+        id: recipientIds.get(x.id)!,
+        status: 'WAITING',
+        sentAt: null,
+        viewedAt: null,
+        signedAt: null,
+        declinedAt: null,
+        declineReason: null,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        reSignRequired: correction && x.status === 'SIGNED',
+      })),
+      fields: old.fields.map((f) => ({
+        ...copy(f),
+        id: newId('4'),
+        recipientId: f.recipientId === null ? null : recipientIds.get(f.recipientId)!,
+        value: f.mergeKey ? null : f.value,
+        filled: false,
+      })),
+      replacesRequestId: old.id,
+      replacedByRequestId: null,
+      template: null,
+      approvalNotes: [],
+      originalSha256: null,
+      allowedActions: [],
+      correctionVersion: correction ? (old.correctionVersion ?? 0) + 1 : 0,
+      correction: null,
+    };
+    derive(r);
+    old.status = 'VOIDED';
+    old.voidedAt = at;
+    old.voidReason = reason;
+    old.voidedBy = me;
+    old.replacedByRequestId = r.id;
+    touched(old);
+    record(old, 'REPLACED', { reason });
+    esignStore().details.push(r);
+    record(r, 'CREATED');
+    return view(r);
   };
 
   const client: EsignBaseClient = {
@@ -886,6 +996,7 @@ export function createEsignMock(
               (q.status === 'SENT' && r.status === 'DELIVERED')) &&
             (!q.quickFilter || quick[q.quickFilter]!(r)) &&
             (!q.clientId || r.client?.id === q.clientId) &&
+            (!q.folderId || (r.folderId ?? 'none') === q.folderId) &&
             (!q.senderId || r.sender.userId === q.senderId) &&
             (!q.from || r.lastActivityAt.slice(0, 10) >= q.from) &&
             (!q.to || r.lastActivityAt.slice(0, 10) <= q.to) &&
@@ -1025,6 +1136,9 @@ export function createEsignMock(
       if (contentType === 'application/pdf' && name.includes('broken')) {
         throw fail(409, 'PDF_UNREADABLE', 'The file could not be read');
       }
+      if (name.endsWith('.docx') && name.includes('broken')) {
+        throw fail(409, 'WORD_UNREADABLE', 'The Word file could not be read');
+      }
       const pageCount = contentType === 'application/pdf' ? 2 : 1;
       if (r.pagePlan.length + pageCount > ESIGN_MAX_PAGES) {
         throw fail(409, 'TOO_MANY_PAGES', 'At most 100 pages');
@@ -1096,14 +1210,35 @@ export function createEsignMock(
       touched(r);
       return view(r);
     },
+    addFieldImage: async (requestId, body) => {
+      await on();
+      const { png } = parseInput(EsignFieldImageBody, body);
+      draft(requestId);
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(png));
+      const hex = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      fieldImages.set(hex, png);
+      return { value: `img:${hex}` };
+    },
+    fieldImageUrl: (_requestId, value) => {
+      const png = fieldImages.get(esignImageRef(value) ?? '');
+      return png ? `data:image/png;base64,${png}` : null;
+    },
+    // Mock: a Word file named "letterhead" has a header its PDF pages do not show.
+    wordCheck: async (requestId, documentId) => {
+      await on();
+      const d = find(requestId).documents.find((x) => x.id === documentId);
+      if (!d) throw notFound();
+      return { leavesOut: /letterhead.*\.docx$/i.test(d.fileName) };
+    },
     documentContentUrl: (requestId, documentId) => {
       parseInput(EsignRequestId, requestId);
       parseInput(EsignDocumentId, documentId);
       const d = esignStore()
         .details.flatMap((r) => r.documents)
         .find((x) => x.id === documentId);
-      // Every image shows the same small PNG, whatever its type.
-      return d && d.contentType !== 'application/pdf'
+      // Every image shows the same small PNG, whatever its type; a Word file comes as its PDF
+      // (FS-C04), as from the API.
+      return d && d.contentType.startsWith('image/')
         ? `data:image/png;base64,${SAMPLE_PNG_BASE64}`
         : SAMPLE_PDF_URL;
     },
@@ -1193,6 +1328,11 @@ export function createEsignMock(
           declineReason: null,
           lastRemindedAt: null,
           reminderCount: 0,
+          reSignRequired:
+            !!old?.reSignRequired &&
+            x.kind === 'SIGNER' &&
+            old.name === name &&
+            old.email === email,
         };
       });
       for (const x of list) {
@@ -1243,7 +1383,7 @@ export function createEsignMock(
       const r = find(requestId);
       const values = MERGE_ROW(r);
       const missing = [...new Set(r.fields.map((f) => f.mergeKey))].filter(
-        (k): k is EsignMergeKey => k !== null && values[k] === null,
+        (k): k is EsignMergeKey => k !== null && !values[k]?.trim(),
       );
       return { values, missing };
     },
@@ -1255,8 +1395,13 @@ export function createEsignMock(
       await on();
       parseInput(SendEsignRequestBody, body);
       const r = draft(requestId);
+      if (!esignConsent())
+        throw fail(409, 'CONSENT_NOT_PUBLISHED', 'Publish your consent text in Signing Settings.');
       if (!readiness(r).ready) throw fail(409, 'NOT_READY', 'The request is not ready to send');
       const now = Date.now();
+      // The request keeps the merge values it was sent with.
+      const values = MERGE_ROW(r);
+      for (const f of r.fields) if (f.mergeKey) f.value = values[f.mergeKey];
       const signers = r.recipients.filter((x) => x.kind === 'SIGNER');
       const first = Math.min(...signers.map((x) => x.routingOrder));
       for (const x of signers) {
@@ -1266,9 +1411,30 @@ export function createEsignMock(
         }
       }
       r.status = 'SENT';
+      r.folderId = null;
       r.sentAt = iso(now);
       r.expiresAt = iso(now + r.expiryDays * DAY);
       r.originalSha256 = SHA(nextId++);
+      // FS-N12: a correction's revision records what changed against the original.
+      const original = r.replacesRequestId && find(r.replacesRequestId);
+      if (r.correctionVersion && original) {
+        const value = (f: EsignField | undefined) =>
+          f?.recipientId === null ? (f.value ?? '') : null;
+        r.correction = {
+          version: r.correctionVersion,
+          originalRequestId: original.id,
+          reason: original.voidReason ?? '',
+          changed: {
+            documents: r.documents.filter((d, i) => original.documents[i]?.fileName !== d.fileName)
+              .length,
+            fields: Math.abs(r.fields.length - original.fields.length),
+            senderValues: r.fields.filter((f, i) => value(f) !== value(original.fields[i])).length,
+          },
+          beforeSha256: original.originalSha256 ?? SHA(nextId++),
+          afterSha256: r.originalSha256,
+          createdAt: iso(now),
+        };
+      }
       touched(r);
       record(r, 'SENT');
       return view(r);
@@ -1321,6 +1487,11 @@ export function createEsignMock(
       if (!x) throw notFound();
       if (DONE.includes(x.status)) throw fail(409, 'RECIPIENT_DONE', 'This recipient has finished');
       if (x.link.type !== 'EXTERNAL') throw invalidState();
+      if ((input.name ?? x.name) !== x.name || (input.email ?? x.email) !== x.email) {
+        // Another person: they start from the beginning.
+        x.viewedAt = null;
+        if (TURN.includes(x.status)) x.status = 'SENT';
+      }
       if (input.name !== undefined) x.name = input.name;
       if (input.email !== undefined) x.email = input.email;
       if (input.phone !== undefined) x.phone = input.phone;
@@ -1331,58 +1502,12 @@ export function createEsignMock(
     replace: async (requestId, body) => {
       await on();
       const { reason } = parseInput(EsignReplaceBody, body);
-      const old = open(requestId, true);
-      const docIds = new Map(old.documents.map((d) => [d.id, newId('2')]));
-      const recipientIds = new Map(old.recipients.map((x) => [x.id, newId('3')]));
-      const at = iso(Date.now());
-      const r: EsignRequestDetail = {
-        ...copy(old),
-        id: newId('0'),
-        status: 'DRAFT',
-        sender: me,
-        createdAt: at,
-        sentAt: null,
-        lastActivityAt: at,
-        expiresAt: null,
-        completedAt: null,
-        documents: old.documents.map((d) => ({ ...copy(d), id: docIds.get(d.id)!, createdAt: at })),
-        pagePlan: old.pagePlan.map((p) => ({ ...p, documentId: docIds.get(p.documentId)! })),
-        recipients: old.recipients.map((x) => ({
-          ...copy(x),
-          id: recipientIds.get(x.id)!,
-          status: 'WAITING',
-          sentAt: null,
-          viewedAt: null,
-          signedAt: null,
-          declinedAt: null,
-          declineReason: null,
-          lastRemindedAt: null,
-          reminderCount: 0,
-        })),
-        fields: old.fields.map((f) => ({
-          ...copy(f),
-          id: newId('4'),
-          recipientId: f.recipientId === null ? null : recipientIds.get(f.recipientId)!,
-          filled: false,
-        })),
-        replacesRequestId: old.id,
-        replacedByRequestId: null,
-        template: null,
-        approvalNotes: [],
-        originalSha256: null,
-        allowedActions: [],
-      };
-      derive(r);
-      old.status = 'VOIDED';
-      old.voidedAt = at;
-      old.voidReason = reason;
-      old.voidedBy = me;
-      old.replacedByRequestId = r.id;
-      touched(old);
-      record(old, 'REPLACED', { reason });
-      esignStore().details.push(r);
-      record(r, 'CREATED');
-      return view(r);
+      return remake(requestId, reason, false);
+    },
+    correction: async (requestId, body) => {
+      await on();
+      const { reason } = parseInput(EsignCorrectionBody, body);
+      return remake(requestId, reason, true);
     },
     resendCopy: async (requestId, body = {}) => {
       await on();
@@ -1409,6 +1534,35 @@ export function createEsignMock(
       const r = find(requestId);
       return { items: copy(esignStore().events.get(r.id) ?? []) };
     },
+    attachments: async (requestId) => {
+      await on();
+      const r = find(requestId);
+      return { items: signerFiles(r), checking: 0, blocked: 0 };
+    },
+    downloadAttachment: async (requestId, attachmentId) => {
+      await on();
+      const file = parseInput(EsignAttachmentId, attachmentId);
+      if (!signerFiles(find(requestId)).some((f) => f.id === file)) throw notFound();
+      return { url: SAMPLE_PDF_URL, expiresAt: iso(Date.now() + 5 * 60 * 1000) };
+    },
+    // FS-014: each recipient's delivery. Reached only as its approver, or as a Viewer: look, never act.
+    delivery: async (requestId) => {
+      await on();
+      const r = find(requestId);
+      const mayAct =
+        role !== 'VIEWER' && (firmWide || r.sender.userId === me.userId || assigned(r.client?.id));
+      // Read receipts is the Messages setting (as the API reads it), not a Firm Sign one.
+      // Loaded here, not at the top: the Messages mock pulls in image files that browser specs
+      // importing this module cannot load.
+      const { createMessagesMock } = await import('./messages');
+      const { readReceiptsEnabled } = await createMessagesMock().settings();
+      return esignDeliveryReport(
+        r,
+        esignStore().events.get(r.id) ?? [],
+        mayAct,
+        readReceiptsEnabled,
+      );
+    },
   };
   const shared = {
     client,
@@ -1430,11 +1584,37 @@ export function createEsignMock(
     visible: () => esignStore().details.filter(visible),
     members,
   });
+  // FS-R35: folders for templates, drafts and signed files.
+  const templateManager = firmWide || role === 'MANAGER';
+  const folders = esignFoldersMock({
+    on,
+    templates: () =>
+      esignTemplateStore(me).filter(
+        (t) => t.visibility === 'FIRM' || t.owner.userId === me.userId || firmWide,
+      ),
+    editableTemplate: (t) => {
+      if (!(templateManager || t.owner.userId === me.userId)) {
+        throw fail(403, 'FORBIDDEN', 'Only its owner or a template manager can move it');
+      }
+      if (t.archivedAt) throw fail(409, 'TEMPLATE_ARCHIVED', 'This template is archived');
+    },
+    requests: () => esignStore().details.filter(visible),
+    writableRequest: (requestId) => {
+      const r = find(requestId);
+      // Reached only as an approver: they may decide, never change it.
+      if (!(firmWide || r.sender.userId === me.userId || assigned(r.client?.id))) {
+        throw fail(403, 'FORBIDDEN', 'You can’t change this request');
+      }
+      return r;
+    },
+    persistRequests: persistEsignStore,
+  });
   const { versions, restoreVersion, duplicate, bulkSend, ...rest } = extras;
   const all: EsignClient = {
     ...client,
     ...admin,
     ...rest,
+    folders,
     templates: { ...admin.templates, versions, restoreVersion, duplicate, bulkSend },
   };
   return role === 'VIEWER' ? readOnly(all) : all;
@@ -1449,11 +1629,17 @@ const VIEWER_CALLS = [
   'readiness',
   'mergeValues',
   'documentContentUrl',
+  'fieldImageUrl',
+  'wordCheck',
   'download',
   'events',
+  'attachments',
+  'downloadAttachment',
+  'delivery',
   'settings.get',
   'settings.consentVersions',
   'settings.updateMyProfile',
+  'folders.list',
   'templates.list',
   'templates.get',
   'templates.packetUrl',

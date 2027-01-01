@@ -243,7 +243,8 @@ export function DrawPanel({
   onChange: (png: string | null) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const drawingRef = useRef(false);
+  /** The pointer drawing now; a palm or a second finger meanwhile draws nothing. */
+  const drawingRef = useRef<number | null>(null);
   const [empty, setEmpty] = useState(!initial);
   const firstRef = useRef(initial);
   const [tooBig, setTooBig] = useState(false);
@@ -276,10 +277,16 @@ export function DrawPanel({
   }
 
   function start(e: PointerEvent<HTMLCanvasElement>) {
+    if (drawingRef.current !== null) return;
     const ctx = e.currentTarget.getContext('2d');
     if (!ctx) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drawingRef.current = true;
+    try {
+      // Keeps the stroke when the finger slides off the box; a pointer already gone cannot be held.
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Draw without it.
+    }
+    drawingRef.current = e.pointerId;
     const { x, y } = point(e);
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -289,17 +296,25 @@ export function DrawPanel({
   }
 
   function move(e: PointerEvent<HTMLCanvasElement>) {
-    if (!drawingRef.current) return;
+    if (drawingRef.current !== e.pointerId) return;
     const ctx = e.currentTarget.getContext('2d');
     if (!ctx) return;
-    const { x, y } = point(e);
-    ctx.lineTo(x, y);
+    // A fast finger or pen sends several points per frame; use them all for a smooth line.
+    const native = e.nativeEvent;
+    const points = native.getCoalescedEvents?.() ?? [];
+    for (const p of points.length > 0 ? points : [native]) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      ctx.lineTo(
+        ((p.clientX - rect.left) / rect.width) * WIDTH,
+        ((p.clientY - rect.top) / rect.height) * HEIGHT,
+      );
+    }
     ctx.stroke();
   }
 
   function end(e: PointerEvent<HTMLCanvasElement>) {
-    if (!drawingRef.current) return;
-    drawingRef.current = false;
+    if (drawingRef.current !== e.pointerId) return;
+    drawingRef.current = null;
     setEmpty(false);
     const png = e.currentTarget.toDataURL('image/png');
     // Scribbling over the whole box can outgrow what the API takes.

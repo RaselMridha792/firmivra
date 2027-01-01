@@ -343,6 +343,35 @@ describe('correct a recipient', () => {
     expect(JSON.stringify(audit)).not.toContain('fixed@example.test');
   });
 
+  it('another name or email starts over and drops their files; a phone number does not', async () => {
+    const at = new Date();
+    const other = outside({ name: 'Fake other', status: 'VIEWED', viewedAt: at });
+    const x = outside({ status: 'VIEWED', viewedAt: at });
+    const { id } = await sentRequest([x, other]);
+    const key = w.store.keyFor(w.a, id, 'attachments/fake-file');
+    await w.store.put(w.a, key, new TextEncoder().encode('fake'), 'application/pdf');
+    lc.signerFiles.of(w.a).set(x.id, [key]);
+    const people = async () =>
+      (await w.repo.parts(w.a, id)).recipients.map((r) => [r.status, r.viewedAt]);
+
+    // The same name and email sent again with a phone number: the same person.
+    await svc.correct(w.a, owner, id, x.id, { name: x.name, email: x.email!, phone: null });
+    expect(await people()).toEqual([
+      ['VIEWED', at],
+      ['VIEWED', at],
+    ]);
+    expect(await w.store.read(w.a, key)).not.toBeNull();
+    expect(w.audit.entries.at(-1)!.metadata).toMatchObject({ startedOver: false, filesRemoved: 0 });
+
+    await svc.correct(w.a, owner, id, x.id, { email: 'fixed@example.test' });
+    expect(await people()).toEqual([
+      ['SENT', null],
+      ['VIEWED', at],
+    ]);
+    expect(await w.store.read(w.a, key)).toBeNull();
+    expect(w.audit.entries.at(-1)!.metadata).toMatchObject({ startedOver: true, filesRemoved: 1 });
+  });
+
   it('sends nothing to one not yet in turn, but their earlier links still stop', async () => {
     const first = recipient(w);
     const x = outside({ status: 'WAITING', sentAt: null, routingOrder: 2 });
@@ -436,6 +465,19 @@ describe('replace', () => {
       entity: { id },
       metadata: { clientId: w.ids.c1, replacedByRequestId: created.id },
     });
+  });
+
+  it('reads a merge value again when the new draft is sent', async () => {
+    const { id } = await sentRequest();
+    w.repo.seed(w.a, id, (row) => {
+      const own = { ...row.parts.fields[0]!, recipientId: null, type: 'TEXT' as const };
+      row.parts.fields.push(
+        { ...own, id: randomUUID(), mergeKey: 'CLIENT_FULL_NAME', value: 'Fake old name' },
+        { ...own, id: randomUUID(), value: 'Fake typed value' },
+      );
+    });
+    const created = await svc.replace(w.a, owner, id, 'Fake reason');
+    expect(created.fields.map((f) => f.value)).toEqual([null, null, 'Fake typed value']);
   });
 
   it('removes the copied files when the write loses (409 INVALID_STATE), changing nothing', async () => {

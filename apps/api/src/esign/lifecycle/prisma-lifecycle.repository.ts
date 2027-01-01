@@ -92,8 +92,9 @@ export class PrismaLifecycleRepository implements EsignLifecycleRepository {
     return this.apply(businessId, id, write, readAt, (tx) => voided(tx, id, write));
   }
 
-  correct(businessId: string, id: string, write: CorrectWrite, readAt: Date) {
-    return this.apply(businessId, id, write, readAt, async (tx) => {
+  async correct(businessId: string, id: string, write: CorrectWrite, readAt: Date) {
+    let removedKeys: string[] = [];
+    const written = await this.apply(businessId, id, write, readAt, async (tx) => {
       const { recipientId } = write;
       // token_version + 1: every earlier link of theirs stops; an open email code goes too.
       await tx.esignRecipient.update({
@@ -101,8 +102,10 @@ export class PrismaLifecycleRepository implements EsignLifecycleRepository {
         data: { ...write.patch, tokenVersion: { increment: 1 } },
       });
       await tx.esignVerificationCode.deleteMany({ where: { recipientId, kind: 'EMAIL' } });
+      if (write.newPerson) removedKeys = await clearSigner(tx, id, recipientId, write.at);
       if (write.link) await addLinks(tx, businessId, id, [write.link], 'SIGN');
     });
+    return written && { ...written, removedKeys };
   }
 
   async replace(
@@ -147,6 +150,39 @@ export class PrismaLifecycleRepository implements EsignLifecycleRepository {
     }
     return due;
   }
+}
+
+/**
+ * Removes what a recipient did before they finished, and what was counted for them (reminders,
+ * wrong access codes); answers their files' store keys.
+ */
+async function clearSigner(tx: TxClient, requestId: string, recipientId: string, at: Date) {
+  const mine = { requestId, recipientId };
+  await tx.esignRecipient.update({
+    where: { id: recipientId },
+    data: {
+      ...{ consentVersionId: null, consentedAt: null, printedName: null, viewedAt: null },
+      ...{ signatureMethod: null, signatureText: null, signaturePng: null },
+      ...{ initialsMethod: null, initialsText: null, initialsPng: null, adoptedAt: null },
+      ...{ reminderCount: 0, lastRemindedAt: null },
+    },
+  });
+  // Their turn starts now: the next reminder is counted from here.
+  await tx.esignRecipient.updateMany({
+    where: { id: recipientId, status: { in: ['SENT', 'DELIVERED', 'VIEWED'] } },
+    data: { status: 'SENT', sentAt: at },
+  });
+  await tx.esignVerificationCode.updateMany({
+    where: { recipientId, kind: 'ACCESS' },
+    data: { tries: 0 },
+  });
+  await tx.esignField.updateMany({ where: mine, data: { valueEnc: null, filled: false } });
+  const select = { s3Key: true } as const;
+  const files = await tx.esignAttachment.findMany({ where: mine, select });
+  const uploads = await tx.esignPendingUpload.findMany({ where: mine, select });
+  await tx.esignAttachment.deleteMany({ where: mine });
+  await tx.esignPendingUpload.deleteMany({ where: mine });
+  return [...files, ...uploads].map((f) => f.s3Key);
 }
 
 /** VOIDED: the time, the reason (staff only) and who; with the request that replaces it. */

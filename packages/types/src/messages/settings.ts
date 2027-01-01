@@ -42,7 +42,7 @@ export const MESSAGE_SETTINGS_DEFAULTS = {
   notifyFailure: true,
   notifyBulkComplete: true,
   defaultAssigneeUserId: null,
-  readReceiptsEnabled: false,
+  readReceiptsEnabled: true,
   retentionMonths: null,
   attachmentMaxMb: 10,
   allowedAttachmentTypes: ['pdf', 'doc', 'docx', 'jpg', 'png'],

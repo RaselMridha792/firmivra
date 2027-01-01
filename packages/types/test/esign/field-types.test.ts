@@ -39,17 +39,15 @@ describe('FS-007/FS-N07 field types', () => {
     );
   });
 
-  it('keeps Preparer image staff-only and never lets a signer fill it', () => {
-    expect(
-      EsignPutField.safeParse({
-        ...base,
-        recipientId: null,
-        type: 'PREPARER_IMAGE',
-        value: 'Preparer image',
-      }).success,
-    ).toBe(true);
-    expect(
-      EsignPutField.safeParse({ ...base, recipientId: SIGNER, type: 'PREPARER_IMAGE' }).success,
-    ).toBe(false);
+  it('keeps Preparer image staff-only, with a picture and never words', () => {
+    const image = { ...base, recipientId: null, type: 'PREPARER_IMAGE' };
+    // It may wait for its picture; the readiness check asks for it before the send.
+    expect(EsignPutField.safeParse(image).success).toBe(true);
+    expect(EsignPutField.safeParse({ ...image, value: `img:${'a'.repeat(64)}` }).success).toBe(
+      true,
+    );
+    expect(EsignPutField.safeParse({ ...image, value: 'Preparer image' }).success).toBe(false);
+    expect(EsignPutField.safeParse({ ...image, mergeKey: 'CLIENT_NAME' }).success).toBe(false);
+    expect(EsignPutField.safeParse({ ...image, recipientId: SIGNER }).success).toBe(false);
   });
 });

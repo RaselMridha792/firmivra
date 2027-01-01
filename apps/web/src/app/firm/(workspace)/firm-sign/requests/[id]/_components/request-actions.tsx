@@ -111,10 +111,16 @@ export function RequestActions({ r, extra }: { r: EsignRequestDetail; extra?: Re
       {dialog === 'replace' && (
         <ReasonDialog
           title="Correct and resend"
-          text="This voids the request and makes a new draft copied from it, linked to this one. Fix the draft, then send it."
+          text={<CorrectionScope r={r} />}
           confirm="Void and make a new draft"
           onClose={close}
-          run={(reason) => api.esign.replace(r.id, { reason })}
+          run={(reason) =>
+            // FS-N12: a sent request is corrected (signatures kept, signers asked again); one
+            // waiting for approval is simply replaced.
+            r.status === 'NEEDS_APPROVAL'
+              ? api.esign.replace(r.id, { reason })
+              : api.esign.correction(r.id, { reason })
+          }
           onDone={(next) => router.push(`/firm-sign/requests/${next.id}`)}
         />
       )}
@@ -134,7 +140,7 @@ function ReasonDialog({
   onDone,
 }: {
   title: string;
-  text: string;
+  text: ReactNode;
   confirm: string;
   onClose: () => void;
   run: (reason: string) => Promise<EsignRequestDetail>;
@@ -167,7 +173,7 @@ function ReasonDialog({
           if (value) action.mutate(value, { onSuccess: finish });
         }}
       >
-        <p className="text-sm text-text">{text}</p>
+        <div className="text-sm text-text">{text}</div>
         <Input
           label="Reason"
           maxLength={500}
@@ -286,5 +292,38 @@ function ApproveDialog({ id, onClose }: { id: string; onClose: () => void }) {
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * FS-N12: what a correction does, before anyone confirms it. The signed original never changes;
+ * who already signed is named, since they are asked to sign the corrected copy again.
+ */
+export function CorrectionScope({ r }: { r: EsignRequestDetail }) {
+  if (r.status === 'NEEDS_APPROVAL') {
+    return (
+      <p>
+        This voids the request and makes a new draft copied from it, linked to this one. Fix the
+        draft, then send it.
+      </p>
+    );
+  }
+  const signed = r.recipients.filter((x) => x.kind === 'SIGNER' && x.status === 'SIGNED');
+  return (
+    <div data-testid="correction-scope" className="flex flex-col gap-2">
+      <p>
+        The request stops here and stays as it is: its files, every signature and its history are
+        kept. You get a draft copy to fix, linked to this one. When you send it, Firm Sign records
+        what changed.
+      </p>
+      {signed.length > 0 ? (
+        <p data-testid="correction-resign">
+          Already signed: {signed.map((x) => x.name).join(', ')}. They are asked to review the
+          corrected copy and sign it again. Everyone else signs it once.
+        </p>
+      ) : (
+        <p>Nobody has signed yet, so nobody signs twice.</p>
+      )}
+    </div>
   );
 }

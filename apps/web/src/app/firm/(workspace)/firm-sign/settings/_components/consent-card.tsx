@@ -1,6 +1,11 @@
 'use client';
 
-import { ESIGN_ERRORS, type EsignSettings, PublishEsignConsentBody } from '@firmivra/types';
+import {
+  ESIGN_DEFAULT_CONSENT_MARKDOWN,
+  ESIGN_ERRORS,
+  type EsignSettings,
+  PublishEsignConsentBody,
+} from '@firmivra/types';
 import { Button, Card, Modal } from '@firmivra/ui';
 import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
@@ -16,7 +21,9 @@ const when = (iso: string) => new Date(iso).toLocaleDateString(undefined, { date
  * one. A new version applies from then on; signers who accepted an older one keep theirs.
  */
 export function ConsentCard({ s }: { s: EsignSettings }) {
-  const [draft, setDraft] = useState<string | null>(null);
+  // FS-008: a firm with no text yet starts from the standard one, ready to publish as it is.
+  const first = !s.consent && s.canEdit;
+  const [draft, setDraft] = useState<string | null>(first ? ESIGN_DEFAULT_CONSENT_MARKDOWN : null);
   const [error, setError] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const versions = useApiQuery(CONSENTS, () => api.esign.settings.consentVersions());
@@ -60,14 +67,17 @@ export function ConsentCard({ s }: { s: EsignSettings }) {
       ) : (
         <p className="text-sm text-danger">
           {s.canEdit
-            ? 'No consent text yet. Requests cannot be sent until you publish one.'
+            ? 'No consent text yet. Requests cannot be sent until you publish one. Below is a standard text: publish it as it is, or change it first.'
             : 'No consent text yet. Requests cannot be sent until an Owner or Admin publishes one.'}
         </p>
       )}
       {s.canEdit &&
         (draft === null ? (
           <div>
-            <Button variant="secondary" onClick={() => setDraft(current?.bodyMarkdown ?? '')}>
+            <Button
+              variant="secondary"
+              onClick={() => setDraft(current?.bodyMarkdown ?? ESIGN_DEFAULT_CONSENT_MARKDOWN)}
+            >
               {current ? 'Write a new version' : 'Write the consent text'}
             </Button>
           </div>

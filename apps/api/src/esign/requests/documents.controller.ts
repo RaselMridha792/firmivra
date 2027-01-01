@@ -22,6 +22,7 @@ import {
   EsignFromVaultBody,
   EsignRequestId,
   type EsignRequestDetail,
+  type EsignWordCheck,
   type UploadTicket,
 } from '@firmivra/types';
 import { CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../../auth/decorators.js';
@@ -101,6 +102,17 @@ export class EsignDocumentsController {
   ): Promise<EsignRequestDetail> {
     const actor = actorOf(auth, tenant);
     return this.documents.removeDocument(tenant.businessId, actor, id, documentId);
+  }
+
+  @Get(':documentId/word-check')
+  wordCheck(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('documentId', documentIdPipe) documentId: string,
+  ): Promise<EsignWordCheck> {
+    const actor = actorOf(auth, tenant);
+    return this.documents.wordCheck(tenant.businessId, actor, id, documentId);
   }
 
   /**

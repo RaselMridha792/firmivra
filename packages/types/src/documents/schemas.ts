@@ -319,6 +319,8 @@ export const FirmDocument = z.object({
   taxReturn: ReturnRef.nullable().optional(),
   /** True when a newer version has replaced it. */
   superseded: z.boolean().optional(),
+  /** FS-R32: the Firm Sign request that filed it (its signed PDF or certificate), else null. */
+  esignRequestId: z.uuid().nullable().optional(),
 });
 export type FirmDocument = z.infer<typeof FirmDocument>;
 

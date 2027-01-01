@@ -56,11 +56,14 @@ export interface VoidWrite extends LifecycleWrite {
 
 /**
  * The recipient's name, email or phone. token_version + 1, so every earlier link of theirs stops
- * working, and an open email code is dropped; then `link`, when it is their turn.
+ * working, and an open email code is dropped; then `link`, when it is their turn. `newPerson` (the
+ * name or email changed): what the former person did goes too (consent, signature and initials,
+ * printed name, field values, files, viewed time), never the timeline.
  */
 export interface CorrectWrite extends LifecycleWrite {
   recipientId: string;
   patch: Partial<Pick<EsignRecipientRecord, 'name' | 'email' | 'phone'>>;
+  newPerson: boolean;
   link: IssuedLink | null;
 }
 
@@ -106,12 +109,13 @@ export interface EsignLifecycleRepository {
     write: VoidWrite,
     readAt: Date,
   ): Promise<LifecycleWritten | null>;
+  /** `removedKeys`: the store keys of the former person's files, for the caller to delete. */
   correct(
     businessId: string,
     id: string,
     write: CorrectWrite,
     readAt: Date,
-  ): Promise<LifecycleWritten | null>;
+  ): Promise<(LifecycleWritten & { removedKeys: string[] }) | null>;
   /**
    * Voids the request as `void` does, with replacedByRequestId, and inserts the new DRAFT (its
    * replacesRequestId set) with its documents, page plan, recipients, fields and CREATED event.

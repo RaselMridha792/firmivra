@@ -40,7 +40,8 @@ export const signersOf = (recipients: readonly EsignRecipientRecord[]) =>
  * only as an approver, who may decide and download but never change it. A VIEWER only downloads.
  */
 export function allowedActions(
-  record: Pick<EsignRequestRecord, 'status' | 'sentAt'>,
+  record: Pick<EsignRequestRecord, 'status' | 'sentAt'> &
+    Partial<Pick<EsignRequestRecord, 'replacesRequestId'>>,
   recipients: readonly EsignRecipientRecord[],
   actor: EsignActor | null,
   approverOnly: boolean,
@@ -60,9 +61,14 @@ export function allowedActions(
   if (approverOnly) return deciding ? ['APPROVE', ...download] : download;
   switch (record.status) {
     case 'DRAFT':
-      return recipients.some((r) => r.kind === 'APPROVER' && r.status !== 'APPROVED')
-        ? ['EDIT', 'DISCARD', 'SUBMIT_FOR_APPROVAL']
-        : ['EDIT', 'DISCARD', 'SEND'];
+      return [
+        'EDIT',
+        // A replacement stays: the request it replaced points at it.
+        ...(record.replacesRequestId ? [] : (['DISCARD'] as const)),
+        recipients.some((r) => r.kind === 'APPROVER' && r.status !== 'APPROVED')
+          ? 'SUBMIT_FOR_APPROVAL'
+          : 'SEND',
+      ];
     case 'NEEDS_APPROVAL':
       return deciding ? ['APPROVE', 'VOID'] : ['VOID'];
     case 'COMPLETED':

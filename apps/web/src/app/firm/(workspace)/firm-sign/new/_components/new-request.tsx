@@ -21,6 +21,7 @@ import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../../lib/orig
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { requestKey, stepHref, type StepId } from '../../requests/[id]/prepare/_components/steps';
 import { ClientPicker } from './client-picker';
+import type { StartWay } from './start-ways';
 import { TEMPLATES, templateKey } from '../../templates/_components/keys';
 import {
   askedRoles,
@@ -42,7 +43,10 @@ export function NewRequest({
   taxReturnId,
   authorizationId,
   step,
+  start,
 }: {
+  /** Upload Document opens with Upload chosen; Upload a Template also says how it is saved. */
+  start?: StartWay;
   clientId?: string;
   templateId?: string;
   /** The wizard step the new draft opens on (FS-R36: a template's content edit, 'fields'). */
@@ -79,6 +83,7 @@ export function NewRequest({
             }
             canListMembers={isOwnerOrAdmin(role)}
             step={step}
+            start={start}
           />
         ) : (
           <Card>
@@ -98,7 +103,9 @@ function StartForm({
   forReturn,
   canListMembers,
   step,
+  start,
 }: {
+  start?: StartWay;
   fromClient?: string;
   fromTemplate?: string;
   fromDocument?: string;
@@ -111,7 +118,11 @@ function StartForm({
   // FS-R33 / FS-D02: one entry, three clear ways to start. 'upload' means add files in the
   // wizard, 'vault' picks one of this client's documents, 'template' copies a saved template.
   const [source, setSource] = useState<'upload' | 'vault' | 'template'>(
-    fromTemplate ? 'template' : 'vault',
+    fromTemplate || start === 'template'
+      ? 'template'
+      : start === 'upload' || start === 'new-template'
+        ? 'upload'
+        : 'vault',
   );
   const [templateId, setTemplateId] = useState(fromTemplate ?? '');
   const [roles, setRoles] = useState<Record<string, RoleDraft>>({});
@@ -165,6 +176,8 @@ function StartForm({
   const back = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
   const [linkFailed, setLinkFailedState] = useState<{ id: string; message: string }>();
   const linkFailedRef = useRef<{ id: string; message: string } | undefined>(undefined);
+  // FS-R33 (#71 item 6): the chosen file could not be added; the draft waits here with why.
+  const [fileFailed, setFileFailed] = useState<{ id: string; message: string }>();
   const setLinkFailed = (v: { id: string; message: string }) => {
     linkFailedRef.current = v;
     setLinkFailedState(v);
@@ -179,6 +192,7 @@ function StartForm({
 
   async function opened(made: EsignRequestDetail) {
     let r = made;
+    let fileFailedId: string | undefined;
     // From Documents' Request e-sign: the chosen file is the request's first document. If it
     // can't be added, the wizard still opens, where Add from Documents is one step.
     const startingDocument = fromDocument || (source === 'vault' ? documentId : '');
@@ -186,8 +200,10 @@ function StartForm({
       try {
         await api.esign.addFromVault(r.id, { documentId: startingDocument });
         r = await api.esign.get(r.id);
-      } catch {
-        // The draft stands without it.
+      } catch (e) {
+        // The draft stands without it, and the user is told the file was not added and why.
+        setFileFailed({ id: r.id, message: errorMessage(e, ESIGN_ERRORS) });
+        fileFailedId = r.id;
       }
     }
     // F03db: from a tax return's Signatures, the request is that return's signature line from
@@ -220,6 +236,7 @@ function StartForm({
     queryClient.setQueryData(requestKey(r.id), r);
     void queryClient.invalidateQueries({ queryKey: ['esign', 'requests', 'list'] });
     void queryClient.invalidateQueries({ queryKey: ['esign', 'summary'] });
+    if (fileFailedId === r.id) return;
     if (forReturn && !linked(r.id)) return;
     router.push(prepareHref(r.id));
   }
@@ -303,6 +320,20 @@ function StartForm({
             submit();
           }}
         >
+          {start === 'new-template' ? (
+            // FS-R33 (#71 item 5): Upload a Template opens this form, so it says how a template is made.
+            <div
+              className="rounded-control border border-border bg-canvas p-3 text-sm text-text"
+              data-testid="esign-new-template-note"
+            >
+              <p className="font-medium text-heading">Making a reusable template</p>
+              <p>
+                Start a request with the document, place its signers&apos; fields, then choose{' '}
+                <strong>Save as template</strong> on the request&apos;s page. Nothing is sent until
+                you send it.
+              </p>
+            </div>
+          ) : null}
           {/* FS-R33 / FS-D02: one entry with three explicit ways to start. */}
           <fieldset className="flex flex-col gap-1">
             <legend className="text-sm font-medium text-text">Start from</legend>
@@ -375,6 +406,24 @@ function StartForm({
                 ? `For ${forReturnDetail.data.client.name}'s ${returnName} return. The request is linked to its signature line when you create it.`
                 : 'For a tax return: the request is linked to its signature line when you create it.'}
             </p>
+          ) : null}
+          {fileFailed ? (
+            <div
+              role="alert"
+              className="rounded-lg bg-danger-soft px-3 py-2 text-sm"
+              data-testid="file-not-added"
+            >
+              <p className="font-semibold text-danger">
+                The draft was made, but the chosen file was not added.
+              </p>
+              <p className="text-text">
+                {fileFailed.message} In the draft, add it again with Add from Documents, or upload
+                it.
+              </p>
+              <Button className="mt-2" onClick={() => router.push(prepareHref(fileFailed.id))}>
+                Continue to the draft
+              </Button>
+            </div>
           ) : null}
           {linkFailed ? (
             <div

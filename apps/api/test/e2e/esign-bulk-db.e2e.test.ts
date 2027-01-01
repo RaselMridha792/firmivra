@@ -32,6 +32,7 @@ describe('Firm Sign bulk send on PostgreSQL', () => {
     const saved = await w.call('post', `${base}/${d.id}/save-as-template`, owner, {
       name: 'Fake bulk template',
       visibility: 'FIRM',
+      keepSenderValues: true,
     });
     expect(saved.status).toBe(201);
     const templateId = (saved.body as { id: string }).id;
@@ -60,5 +61,26 @@ describe('Firm Sign bulk send on PostgreSQL', () => {
       confirm: true,
     });
     expect([theirs.status, code(theirs)]).toEqual([409, 'ENGAGEMENT_MISMATCH']);
+  });
+
+  it('does not send a request whose sender field is empty', async () => {
+    const owner = w.a.people.owner;
+    const d = await readyDraft(w, w.a, 'Fake bulk source, no value', { upload: true });
+    // The template leaves the sender's typed value out.
+    const saved = await w.call('post', `${base}/${d.id}/save-as-template`, owner, {
+      name: 'Fake bulk template, no value',
+      visibility: 'FIRM',
+      keepSenderValues: false,
+    });
+    const templateId = (saved.body as { id: string }).id;
+    const bulk = await w.call('post', `${esign}/templates/${templateId}/bulk-send`, owner, {
+      clients: [{ clientId: w.a.ids.client, engagementId: w.a.ids.engagement }],
+      confirm: true,
+    });
+    await w.app.get(EsignBulkJob).run({ businessIds: [w.a.id] });
+    const batchId = (bulk.body as { id: string }).id;
+    const batch = await w.call('get', `${esign}/bulk/${batchId}`, owner);
+    const { items } = batch.body as { items: { state: string; problem: string | null }[] };
+    expect(items.map((i) => [i.state, i.problem])).toEqual([['NOT_SENT', 'VALUE_MISSING']]);
   });
 });

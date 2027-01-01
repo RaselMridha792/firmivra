@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
+import { ESIGN_SIGNED_CATEGORY } from '@firmivra/types';
 import {
   addEvents,
   addLinks,
@@ -20,7 +21,7 @@ import type {
 } from './completion.repository.js';
 
 /** The vault category Firm Sign files into (created on first use, kept for good). */
-export const SIGNED_CATEGORY = 'Signed Documents';
+export const SIGNED_CATEGORY = ESIGN_SIGNED_CATEGORY;
 /** A Firm Sign job's run: its advisory lock is held by a transaction capped at 30 s. */
 export const JOB_LIMITS = { timeout: 30_000 } as const;
 

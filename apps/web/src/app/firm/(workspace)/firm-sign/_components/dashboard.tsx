@@ -41,7 +41,7 @@ export function FirmSignDashboard() {
 function Dashboard({ role }: { role: EsignAccessRole | null }) {
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="firm-sign-dashboard">
-      <Hero />
+      <Header />
       <StartTiles role={role} />
       <Counters />
       <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-4">
@@ -55,36 +55,14 @@ function Dashboard({ role }: { role: EsignAccessRole | null }) {
   );
 }
 
-function Hero() {
+function Header() {
   return (
-    <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-border bg-gradient-to-r from-surface via-subtle to-brand-50 px-6 py-4 shadow-card">
-      <div className="flex max-w-lg flex-col gap-2">
-        <h1
-          data-testid="page-title"
-          className="font-display text-3xl font-bold text-heading sm:text-4xl"
-        >
-          Firm Sign
-        </h1>
-        <span aria-hidden="true" className="h-0.5 w-24 rounded-pill bg-warning" />
-        <p className="font-display text-xl font-semibold text-heading">
-          Send. Sign. Secure. All in One Place.
-        </p>
-        <p className="max-w-sm text-sm text-muted">
-          Create, send, and track documents for e-signature with a simple, secure, and professional
-          experience.
-        </p>
-      </div>
-      <p
-        aria-hidden="true"
-        className="hidden text-sm font-semibold tracking-eyebrow text-heading uppercase sm:block"
-      >
-        Documents
-        <br />
-        People
-        <br />
-        Progress
-      </p>
-    </section>
+    <header>
+      <h1 data-testid="page-title" className="text-3xl font-bold text-heading">
+        Firm Sign
+      </h1>
+      <p className="mt-1 text-sm text-text">Create, send and track documents for e-signature.</p>
+    </header>
   );
 }
 
@@ -111,7 +89,7 @@ const TILES: Tile[] = [
     title: 'Upload Document',
     text: 'Upload PDF or Word files to send for signature',
     icon: Upload,
-    href: '/firm-sign/new',
+    href: '/firm-sign/new?start=upload',
   },
   {
     title: 'Use Template',
@@ -123,7 +101,7 @@ const TILES: Tile[] = [
     title: 'Upload a Template',
     text: 'Prepare a document to save as a reusable template',
     icon: CloudUpload,
-    href: '/firm-sign/new',
+    href: '/firm-sign/new?start=new-template',
   },
   // Client record entry point (FS-003): keyboard-accessible route to client selection.
   {

@@ -3,6 +3,7 @@
 // record has its PDF in `esignStore`, the suite's file store, so a positive control that reads the
 // file answers 2xx. Synthetic data only.
 import { createHash, randomUUID } from 'node:crypto';
+import { png } from '../../unit/esign-engine-fixtures.js';
 import { MemoryEsignStore } from '../../../src/esign/engine/esign-store.js';
 import { pdf } from '../../unit/esign-engine-fixtures.js';
 import type { CaseModule, SeedContext } from '../world.js';
@@ -90,6 +91,13 @@ async function draft(ctx: SeedContext, prefix: string, shape: Shape = {}) {
       ...{ scanStatus: 'CLEAN', scannedAt: new Date() },
     },
   });
+  // A Preparer image of its own (any bytes: only its hash is checked when it is read).
+  const image = Buffer.from(randomUUID());
+  esignStore.objects.set(esignStore.keyFor(businessId, id, `image-${sha256(image)}.png`), {
+    bytes: image,
+    contentType: 'image/png',
+  });
+  set(`${prefix}Image`, sha256(image));
   const signer = await tx.esignRecipient.create({
     data: {
       ...{ businessId, requestId: id, position: 0, kind: 'SIGNER', role: 'CLIENT' },
@@ -131,12 +139,20 @@ const partOf = (owner: string, key: string, clientPrivate = false) => ({
   },
 });
 
+const folderOf = (kind: 'TEMPLATE' | 'DRAFT') => ({
+  async create({ tx, businessId }: SeedContext) {
+    const name = `Fake folder ${randomUUID().slice(0, 8)}`;
+    return (await tx.esignFolder.create({ data: { businessId, kind, name } })).id;
+  },
+});
+
 export const records: CaseModule['records'] = {
   /** Client X's portal login (a request's signer). */
   esignLogin: { clientPrivate: true, create: async (ctx) => (await loginOf(ctx)).id },
   /** A DRAFT the Owner sends: ready to send. */
   esignDraft: { create: async (ctx) => (await draft(ctx, 'esignDraft')).id },
   esignDraftDocument: partOf('esignDraft', 'esignDraftDocument'),
+  esignDraftImage: partOf('esignDraft', 'esignDraftImage'),
   esignDraftRecipient: partOf('esignDraft', 'esignDraftRecipient'),
   esignDraftField: partOf('esignDraft', 'esignDraftField'),
   /** The same, SENT: client X's turn (their Signature center lists it). */
@@ -174,6 +190,44 @@ export const records: CaseModule['records'] = {
   },
   esignSentRecipient: partOf('esignSent', 'esignSentRecipient', true),
   esignSentExternal: partOf('esignSent', 'esignSentExternal'),
+  /** A request client X signed, with the CLEAN file they added. */
+  esignSigned: {
+    clientPrivate: true,
+    async create(ctx) {
+      const { tx, businessId } = ctx;
+      const d = await draft(ctx, 'esignSigned');
+      const mine = { businessId, requestId: d.id, recipientId: d.signer };
+      const field = await tx.esignField.create({
+        data: {
+          ...{ ...mine, position: 1, type: 'ATTACHMENT', pageIndex: 0, ...BOX, required: true },
+        },
+      });
+      const sentAt = new Date();
+      await tx.esignRequest.update({
+        where: { id: d.id },
+        data: {
+          ...{ status: 'SENT', sentAt, originalSha256: sha256(d.file) },
+          expiresAt: new Date(+sentAt + SETTINGS.expiryDays * 86_400_000),
+        },
+      });
+      const id = randomUUID();
+      await tx.esignAttachment.create({
+        data: {
+          ...{ ...mine, id, fieldId: field.id, fileName: 'fake-id.pdf' },
+          ...{ contentType: 'application/pdf', sizeBytes: d.file.byteLength },
+          s3Key: esignStore.keyFor(businessId, d.id, `attachments/${id}`),
+          ...{ sha256: sha256(d.file), scanStatus: 'CLEAN', scannedAt: sentAt },
+        },
+      });
+      await tx.esignRecipient.update({
+        where: { id: d.signer },
+        data: { status: 'SIGNED', sentAt, signedAt: sentAt },
+      });
+      ctx.set('esignSignedFile', id);
+      return d.id;
+    },
+  },
+  esignSignedFile: partOf('esignSigned', 'esignSignedFile', true),
   /** A DRAFT a Staff member made with the Owner as its approver, not yet submitted. */
   esignToApprove: {
     async create(ctx) {
@@ -225,6 +279,9 @@ export const records: CaseModule['records'] = {
    * A firm-wide template at version 1 (its PDF in `esignStore`): a CLIENT role and a PREPARER
    * role, each with a SIGNATURE.
    */
+  // FS-R35: one folder of each kind a case moves something into.
+  esignTemplateFolder: folderOf('TEMPLATE'),
+  esignDraftFolder: folderOf('DRAFT'),
   esignTemplate: {
     async create({ tx, businessId, owner }) {
       const file = await twoPages();
@@ -329,6 +386,13 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { 'fields.id': 'esignDraftField', 'fields.recipientId': 'esignDraftRecipient' },
   },
   'GET /api/v1/esign/requests/:id/merge-values': { params: { id: 'esignDraft' } },
+  'POST /api/v1/esign/requests/:id/field-images': {
+    params: { id: 'esignDraft' },
+    body: { png: Buffer.from(png(4, 2)).toString('base64') },
+  },
+  'GET /api/v1/esign/requests/:id/field-images/:sha256/content': {
+    params: { id: 'esignDraft', sha256: 'esignDraftImage' },
+  },
   'GET /api/v1/esign/requests/:id/readiness': { params: { id: 'esignDraft' } },
   'GET /api/v1/esign/requests/:id/download': { params: { id: 'esignSent' } },
   'GET /api/v1/esign/requests/:id/events': { params: { id: 'esignDraft' } },
@@ -364,6 +428,9 @@ export const cases: CaseModule['cases'] = {
   'GET /api/v1/esign/requests/:id/documents/:documentId/content': {
     params: { id: 'esignDraft', documentId: 'esignDraftDocument' },
   },
+  'GET /api/v1/esign/requests/:id/documents/:documentId/word-check': {
+    params: { id: 'esignDraft', documentId: 'esignDraftDocument' },
+  },
 
   // ---------- After sending ----------
   'POST /api/v1/esign/requests/:id/remind': {
@@ -381,6 +448,33 @@ export const cases: CaseModule['cases'] = {
   'POST /api/v1/esign/requests/:id/replace': {
     params: { id: 'esignSent' },
     body: { reason: 'Fake reason' },
+  },
+  // FS-N12: a correction makes a new draft of the firm's own sent request.
+  'POST /api/v1/esign/requests/:id/correction': {
+    params: { id: 'esignSent' },
+    body: { reason: 'Fake reason' },
+  },
+  // FS-014: how each email of the request went.
+  'GET /api/v1/esign/requests/:id/delivery': { params: { id: 'esignSent' } },
+  // The files its signers added.
+  'GET /api/v1/esign/requests/:id/attachments': { params: { id: 'esignSigned' } },
+  'GET /api/v1/esign/requests/:id/attachments/:attachmentId/download': {
+    params: { id: 'esignSigned', attachmentId: 'esignSignedFile' },
+  },
+
+  // ---------- Folders (FS-R35) ----------
+  'PATCH /api/v1/esign/folders/:folderId': {
+    params: { folderId: 'esignDraftFolder' },
+    body: { name: 'Fake renamed folder' },
+  },
+  'DELETE /api/v1/esign/folders/:folderId': { params: { folderId: 'esignDraftFolder' } },
+  'PUT /api/v1/esign/templates/:templateId/folder': {
+    params: { templateId: 'esignTemplate' },
+    bodyIds: { folderId: 'esignTemplateFolder' },
+  },
+  'PUT /api/v1/esign/requests/:id/folder': {
+    params: { id: 'esignDraft' },
+    bodyIds: { folderId: 'esignDraftFolder' },
   },
   // Found; the signer is not an in-person one (409), so no kiosk locks the Owner's session.
   'POST /api/v1/esign/requests/:id/in-person': {
@@ -480,6 +574,9 @@ export const excluded: CaseModule['excluded'] = {
   'GET /api/v1/portal/:firmSlug/sign/consent': SIGNER,
   'POST /api/v1/portal/:firmSlug/sign/consent': SIGNER,
   'POST /api/v1/portal/:firmSlug/sign/session/end': SIGNER,
+  // FS-014: the open pixel, always the same image: it answers nothing about any request.
+  'GET /api/v1/portal/:firmSlug/sign/opened/:emailId':
+    'public: a fixed 1x1 image, whatever the id; an open counts only with the email’s own signature',
   'GET /api/v1/portal/:firmSlug/sign/envelope': SIGNER,
   'GET /api/v1/portal/:firmSlug/sign/packet': SIGNER,
   'POST /api/v1/portal/:firmSlug/sign/adopt': SIGNER,

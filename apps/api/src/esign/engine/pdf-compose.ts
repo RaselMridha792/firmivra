@@ -3,24 +3,26 @@ import {
   PDFArray,
   PDFDict,
   PDFDocument,
+  type PDFImage,
   PDFName,
   PDFNull,
   type PDFObject,
   type PDFPage,
   PDFRef,
-  rgb,
-  StandardFonts,
 } from 'pdf-lib';
-import mammoth from 'mammoth';
 import { ESIGN_MAX_PAGES, type EsignPage, UPLOAD_LIMITS } from '@firmivra/types';
 import {
   EsignEngineError,
   type InspectedFile,
+  type PacketPicture,
   type PageSize,
   type SourceFile,
 } from './engine.types.js';
 import { type ImageHeader, readImageHeader } from './images.js';
-import { printableWith } from './pdf-finalize.js';
+import { docxToPdf } from './docx-pdf.js';
+import { drawInBox } from './pdf-finalize.js';
+
+export { docxToPdf };
 
 // Inspect and compose (R18 step 3). Everything runs in memory on files of at most 10 MB.
 
@@ -179,86 +181,6 @@ function imageShownSize(header: ImageHeader): PageSize {
     : imagePageSize(header.width, header.height);
 }
 
-/** Converts a DOCX Word document to a clean PDF with its paragraphs rendered onto Letter pages. */
-export async function docxToPdf(bytes: Uint8Array): Promise<Uint8Array> {
-  let rawText: string;
-  try {
-    const res = await mammoth.extractRawText({ buffer: Buffer.from(bytes) });
-    rawText = res.value;
-  } catch {
-    rawText = '';
-  }
-
-  const doc = await PDFDocument.create({ updateMetadata: false });
-  const font = doc.embedStandardFont(StandardFonts.Helvetica);
-
-  const margin = 54;
-  const pageWidth = LETTER.short;
-  const pageHeight = LETTER.long;
-  const contentWidth = pageWidth - margin * 2;
-  const fontSize = 10.5;
-  const lineHeight = 15;
-  const paragraphGap = 8;
-
-  let page = doc.addPage([pageWidth, pageHeight]);
-  let y = pageHeight - margin;
-
-  const paragraphs = rawText.split(/\r?\n/);
-  for (const para of paragraphs) {
-    const trimmed = para.trim();
-    if (!trimmed) {
-      y -= paragraphGap;
-      if (y < margin + lineHeight) {
-        page = doc.addPage([pageWidth, pageHeight]);
-        y = pageHeight - margin;
-      }
-      continue;
-    }
-
-    const words = trimmed.split(/\s+/);
-    let currentLine = '';
-    for (const word of words) {
-      const candidate = currentLine ? `${currentLine} ${word}` : word;
-      const cleanCandidate = printableWith(font, candidate);
-      const width = font.widthOfTextAtSize(cleanCandidate, fontSize);
-      if (width > contentWidth && currentLine) {
-        if (y < margin + lineHeight) {
-          page = doc.addPage([pageWidth, pageHeight]);
-          y = pageHeight - margin;
-        }
-        page.drawText(printableWith(font, currentLine), {
-          x: margin,
-          y: y - fontSize,
-          size: fontSize,
-          font,
-          color: rgb(0.1, 0.1, 0.1),
-        });
-        y -= lineHeight;
-        currentLine = word;
-      } else {
-        currentLine = candidate;
-      }
-    }
-
-    if (currentLine) {
-      if (y < margin + lineHeight) {
-        page = doc.addPage([pageWidth, pageHeight]);
-        y = pageHeight - margin;
-      }
-      page.drawText(printableWith(font, currentLine), {
-        x: margin,
-        y: y - fontSize,
-        size: fontSize,
-        font,
-        color: rgb(0.1, 0.1, 0.1),
-      });
-      y -= lineHeight + paragraphGap;
-    }
-  }
-
-  return doc.save({ useObjectStreams: false });
-}
-
 /** Pages and their shown sizes; an image is one page. */
 export async function inspect(
   file: Pick<SourceFile, 'contentType' | 'bytes'>,
@@ -285,7 +207,11 @@ export async function inspect(
  * rotation (clockwise), so nothing is redrawn. An image becomes a page of imagePageSize().
  * A plan naming a file or page that doesn't exist is the caller's bug and throws a plain Error.
  */
-export async function compose(files: SourceFile[], plan: EsignPage[]): Promise<Uint8Array> {
+export async function compose(
+  files: SourceFile[],
+  plan: EsignPage[],
+  pictures: PacketPicture[] = [],
+): Promise<Uint8Array> {
   if (plan.length < 1) throw new Error('The page plan is empty');
   if (plan.length > ESIGN_MAX_PAGES) throw new EsignEngineError('TOO_MANY_PAGES');
 
@@ -296,6 +222,12 @@ export async function compose(files: SourceFile[], plan: EsignPage[]): Promise<U
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       ) {
         const bytes = await docxToPdf(file.bytes);
+        // The plan was made from the pages it had then: with another count, pages would be missing
+        // or fields on the wrong page.
+        if (file.pageCount !== undefined) {
+          const { length } = (await loadPdf(bytes)).getPages();
+          if (length !== file.pageCount) throw new EsignEngineError('WORD_PAGES_CHANGED');
+        }
         return { ...file, bytes, contentType: 'application/pdf' as const };
       }
       return file;
@@ -357,6 +289,14 @@ export async function compose(files: SourceFile[], plan: EsignPage[]): Promise<U
       page.setRotation(degrees(embedded.header.turn));
     }
     page.setRotation(degrees((ownRotation(page) + entry.rotation) % 360));
+  }
+  const embedded = new Map<Uint8Array, PDFImage>();
+  for (const p of pictures) {
+    const page = out.getPages()[p.pageIndex];
+    if (!page) throw new Error(`No packet page ${p.pageIndex}`);
+    const image = embedded.get(p.png) ?? (await out.embedPng(p.png));
+    embedded.set(p.png, image);
+    drawInBox(page, p, image);
   }
   dropLeftOutPages(out);
   return out.save({ useObjectStreams: false });
