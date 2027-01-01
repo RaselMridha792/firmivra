@@ -317,7 +317,7 @@ export function ClientDocumentsTab({ advisoryClientId }: { advisoryClientId: str
             data-testid="services-waiting"
           >
             {waiting.join(', ')} {waiting.length === 1 ? 'is' : 'are'} waiting for review, so
-            nothing can be filed or requested for {waiting.length === 1 ? 'it' : 'them'} yet. Accept
+            nothing can be filed or requested for {waiting.length === 1 ? 'it' : 'them'} yet. Accept{' '}
             {waiting.length === 1 ? 'it' : 'them'} from the client&apos;s profile first.
           </p>
         ) : c && engagements.query.isSuccess && !open.length ? (

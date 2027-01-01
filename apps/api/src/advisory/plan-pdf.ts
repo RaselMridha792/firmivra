@@ -220,7 +220,7 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
     input.approvedOn
       ? `Approved by the client on ${input.approvedOn}.`
       : input.deliveredOn
-        ? `Delivered on ${input.deliveredOn}; not approved by the client.`
+        ? `Delivered on ${input.deliveredOn}.`
         : 'Not delivered to the client yet.',
     10,
     regular,

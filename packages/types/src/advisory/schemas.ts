@@ -1423,6 +1423,8 @@ export type AddAdvisoryActionNoteRequest = z.input<typeof AddAdvisoryActionNoteR
 export const AdvisoryMeetingsQuery = z.strictObject({
   advisoryClientId: AdvisoryClientId.optional(),
   when: z.enum(['upcoming', 'past', 'all']).optional().default('upcoming'),
+  /** With `upcoming`: leaves the canceled ones out (a client's next meeting). */
+  scheduledOnly: z.union([z.boolean(), z.stringbool()]).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(100).optional().default(25),
 });
