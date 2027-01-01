@@ -86,6 +86,39 @@ describe('M09: Use in Firm Sign from an approved agreement', () => {
     });
   });
 
+  it('no raw [Field] reaches the signer: the signing link is the email’s button, a missing value is refused', async () => {
+    const starter = await agreement({
+      body: '<p>Please review and sign it securely here: [Signature Link].</p>',
+    });
+    await link(starter);
+    const made = await use(starter);
+    expect(made.status).toBe(201);
+    const row = await w.inFirm(w.a.id, (tx) =>
+      tx.esignRequest.findUniqueOrThrow({
+        where: { id: (made.body as { id: string }).id },
+        select: { emailMessage: true },
+      }),
+    );
+    expect(row.emailMessage).toBe(
+      'Please review and sign it securely here: use the button in this email.',
+    );
+
+    // The service comes from the request's own; with none chosen, nothing is made.
+    const service = await agreement({ body: '<p>Your agreement for [Service Name].</p>' });
+    await link(service);
+    const before = await w.inFirm(w.a.id, (tx) =>
+      tx.esignRequest.count({ where: { templateId: esignTemplateId } }),
+    );
+    const refused = await use(service);
+    expect([refused.status, code(refused)]).toEqual([400, 'VALIDATION_FAILED']);
+    expect(JSON.stringify(refused.body)).toContain('[Service Name]');
+    expect(
+      await w.inFirm(w.a.id, (tx) =>
+        tx.esignRequest.count({ where: { templateId: esignTemplateId } }),
+      ),
+    ).toBe(before);
+  });
+
   it('only an active agreement linked to this Firm Sign template; nothing is made otherwise', async () => {
     // Counted from this file's own Firm Sign template: other files make requests in the same firm.
     const before = await w.inFirm(w.a.id, (tx) =>

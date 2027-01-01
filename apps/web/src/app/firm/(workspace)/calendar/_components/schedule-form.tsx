@@ -1524,6 +1524,31 @@ function FormBody({
     );
   };
 
+  // "Use a Template" fills the appointment's fields from the form as it is now, never from the
+  // saved appointment: an edit may have moved it. What is not known yet stays as [Field].
+  const templateValues: Record<string, string> = {
+    'Appointment Date': form.date
+      ? new Date(`${form.date}T12:00:00Z`).toLocaleDateString('en-US', {
+          timeZone: 'UTC',
+          weekday: 'long',
+          month: 'long',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      : '',
+    'Appointment Time': form.allDay || !form.start ? '' : clockLabel(form.start),
+    'Appointment Type': type?.name ?? '',
+    'Service Name': o.services.find((s) => s.id === form.serviceId)?.name ?? '',
+    'Appointment Location/Link':
+      form.method === 'VIDEO'
+        ? generating
+          ? ''
+          : form.videoUrl.trim()
+        : form.details.trim() ||
+          (form.method === 'IN_PERSON'
+            ? (o.offices?.find((x) => x.id === form.officeId)?.name ?? '')
+            : ''),
+  };
   const typeName = type?.name ?? '—';
   const staffNames = o.staff.filter((s) => form.staffUserIds.includes(s.userId)).map((s) => s.name);
   const office = o.offices?.find((x) => x.id === form.officeId)?.name;
@@ -2105,10 +2130,8 @@ function FormBody({
               target="Client Instructions"
               channel="Client instructions, shown to the client where you choose below"
               maxLength={2000}
-              context={{
-                ...(linkClientId ? { clientId: linkClientId } : {}),
-                ...(record?.id ? { appointmentId: record.id } : {}),
-              }}
+              context={linkClientId ? { clientId: linkClientId } : {}}
+              values={templateValues}
               suggest={isAgendaWords}
               onPick={(t) => {
                 set('clientInstructions', t.text.slice(0, 2000));
@@ -2159,10 +2182,8 @@ function FormBody({
               target="Confirmation message"
               channel="Confirmation message, in the appointment confirmation the client receives"
               maxLength={2000}
-              context={{
-                ...(linkClientId ? { clientId: linkClientId } : {}),
-                ...(record?.id ? { appointmentId: record.id } : {}),
-              }}
+              context={linkClientId ? { clientId: linkClientId } : {}}
+              values={templateValues}
               onPick={(t) => {
                 set('confirmationMessage', t.text.slice(0, 2000));
                 setConfirmationTemplate(t);
@@ -2174,12 +2195,6 @@ function FormBody({
               </span>
             )}
           </div>
-          {confirmationTemplate && confirmationTemplate.unresolved.length > 0 && (
-            <p className="text-xs text-warning" data-testid="confirmation-template-unresolved">
-              No value yet for: {confirmationTemplate.unresolved.join(', ')}. Fill these in, or they
-              show as blanks.
-            </p>
-          )}
           {record ? (
             // Templates M03: the words for the client's notice of this change.
             <div className="flex flex-col gap-1" data-testid="change-message">
@@ -2200,10 +2215,8 @@ function FormBody({
                   target="Message about this change"
                   channel="Message about this change, in the email the client receives"
                   maxLength={500}
-                  context={{
-                    ...(linkClientId ? { clientId: linkClientId } : {}),
-                    appointmentId: record.id,
-                  }}
+                  context={linkClientId ? { clientId: linkClientId } : {}}
+                  values={templateValues}
                   suggest={isChangeWords}
                   onPick={(t) => {
                     setChangeMessage(t.text.slice(0, 500));
@@ -2440,10 +2453,8 @@ function FormBody({
                       target={`${label} note`}
                       channel={`${label} reminder note, in the reminder the client receives`}
                       maxLength={500}
-                      context={{
-                        ...(linkClientId ? { clientId: linkClientId } : {}),
-                        ...(record?.id ? { appointmentId: record.id } : {}),
-                      }}
+                      context={linkClientId ? { clientId: linkClientId } : {}}
+                      values={templateValues}
                       suggest={isReminderWords}
                       onPick={(t) => {
                         setReminders({

@@ -20,7 +20,7 @@ test('R3-R03: the words are reviewed with recipient and channel, and only this c
   await expect(review.getByTestId('review-channel')).toHaveText(
     'Notes to Client, on the invoice the client receives',
   );
-  // No client chosen yet: it says the values are samples, never a made-up person as the recipient.
+  // No client chosen yet: it says so, and never shows a made-up person.
   await expect(review.getByTestId('review-recipient')).toContainText('No client chosen yet');
   const words = review.getByLabel('Words to use');
   await expect(words).not.toHaveValue('');

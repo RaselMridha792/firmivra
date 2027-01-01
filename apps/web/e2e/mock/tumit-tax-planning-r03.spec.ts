@@ -6,7 +6,7 @@ import { type Page, expect, test } from '@playwright/test';
 // stay, and a save that failed never reads as an unfinished item. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/tax-planning`;
-const year = new Date().getFullYear();
+const year = 2026;
 const STEPS = [
   'Client & Plan Details',
   'Financial Overview',
@@ -35,6 +35,10 @@ async function openSeeded(page: Page) {
     .click();
   await expect(page.getByTestId('plan-editor')).toBeVisible();
 }
+
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
 
 test('R03: named steps with progress, the saved time, and one next action linking to the exact fields', async ({
   page,

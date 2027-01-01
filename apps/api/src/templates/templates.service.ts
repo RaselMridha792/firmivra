@@ -123,7 +123,8 @@ export class TemplatesService {
    * Templates M09: an approved (Active) Engagement Agreement's words for a Firm Sign request made
    * from the Firm Sign template it is linked to, filled for the client when one is chosen. One the
    * sender may use, and linked to that Firm Sign template, else 404. Plain text, as the request's
-   * email carries it.
+   * email carries it. The email has its own signing button, which [Signature Link] points to. A
+   * field left with no value is refused (400), so no signer reads a raw [Field].
    */
   async agreementWords(
     businessId: string,
@@ -131,6 +132,7 @@ export class TemplatesService {
     id: string,
     esignTemplateId: string,
     clientId: string | null,
+    engagementId: string | null,
   ): Promise<{ subject: string | null; message: string; version: number }> {
     return this.inFirm(businessId, async (tx) => {
       const t = await tx.messageTemplate.findFirst({
@@ -150,7 +152,26 @@ export class TemplatesService {
       const values = await this.renderer.liveValues(tx, businessId, actor, {
         ...(clientId ? { clientId } : {}),
       });
-      const r = this.renderer.render(t, values, false);
+      const engagement = engagementId
+        ? await tx.engagement.findFirst({
+            where: { businessId, id: engagementId },
+            select: { service: { select: { name: true } } },
+          })
+        : null;
+      const r = this.renderer.render(
+        t,
+        this.renderer.withSample(values, {
+          'Signature Link': 'use the button in this email',
+          ...(engagement ? { 'Service Name': engagement.service.name } : {}),
+        }),
+        false,
+      );
+      if (r.unresolved.length > 0) {
+        throw templateErrors.invalid(
+          'agreementTemplateId',
+          `The agreement has no value for ${r.unresolved.map((u) => `[${u}]`).join(', ')}. Choose the client and the service, or take these out of the agreement in Templates`,
+        );
+      }
       return {
         subject: r.subject ? toPlainText(r.subject) : null,
         message: toPlainText(r.body),
@@ -778,7 +799,8 @@ export class TemplatesService {
     id: string,
     body: Preview,
   ): Promise<RenderedTemplate> {
-    const live = Boolean(body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId);
+    const named = Boolean(body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId);
+    const live = named || body.live === true;
     const rendered = await this.inFirm(businessId, async (tx) => {
       const t = await this.find(tx, businessId, actor, id);
       const base = live
@@ -796,12 +818,10 @@ export class TemplatesService {
       return {
         ...this.renderer.render(shown, values, !live),
         branding: await this.renderer.branding(tx, businessId, t.kind),
-        recipient: body.clientId
-          ? await this.renderer.recipient(tx, businessId, actor, body.clientId)
-          : null,
+        recipient: await this.renderer.recipient(tx, businessId, actor, body),
       };
     });
-    if (live) {
+    if (named) {
       await this.audit.log(
         'message_template.previewed',
         { type: ENTITY, id },

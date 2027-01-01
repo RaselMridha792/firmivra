@@ -46,6 +46,7 @@ export interface AgreementWords {
     id: string,
     esignTemplateId: string,
     clientId: string | null,
+    engagementId: string | null,
   ): Promise<{ subject: string | null; message: string; version: number }>;
   recordAgreementUse(
     businessId: string,
@@ -126,7 +127,7 @@ export class EsignTemplateUseService {
     const service = body.engagementId ?? null;
     const engagementId = await this.requests.openService(businessId, clientId, service);
     const recipients = await this.recipients(businessId, actor, clientId, v, body.roles);
-    const agreement = await this.agreement(businessId, actor, t.id, clientId, body);
+    const agreement = await this.agreement(businessId, actor, t.id, clientId, engagementId, body);
     const [id, docId, now] = [options.id ?? randomUUID(), randomUUID(), new Date()];
     const s3Key = this.store.keyFor(businessId, id, `source/${docId}`);
     const roleOf = new Map(v.roles.map((role, i) => [role.key, recipients[i]!.id]));
@@ -213,6 +214,7 @@ export class EsignTemplateUseService {
     actor: EsignActor,
     esignTemplateId: string,
     clientId: string | null,
+    engagementId: string | null,
     body: z.output<typeof UseEsignTemplateBody>,
   ) {
     if (!body.agreementTemplateId || !this.agreements) return null;
@@ -224,6 +226,7 @@ export class EsignTemplateUseService {
       body.agreementTemplateId,
       esignTemplateId,
       clientId,
+      engagementId,
     );
     if ((words.subject?.length ?? 0) > SUBJECT_MAX)
       throw invalid(

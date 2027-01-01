@@ -122,7 +122,7 @@ const FIELD_DEFS: [MergeField['group'], string, string, string][] = [
   ['APPOINTMENT', 'Appointment Date', 'Upcoming appointment date', 'Nov 4, 2026'],
   ['APPOINTMENT', 'Appointment Time', 'Upcoming appointment time', '10:00 AM'],
   ['APPOINTMENT', 'Appointment Type', 'Type of appointment', 'Tax Consultation'],
-  ['APPOINTMENT', 'Appointment Location', 'Location or meeting link', 'Video call'],
+  ['APPOINTMENT', 'Appointment Location/Link', 'Location or meeting link', 'Video call'],
   [
     'APPOINTMENT',
     'Reschedule Link',
@@ -683,11 +683,17 @@ export function createTemplatesMock({
       });
     }
   };
-  const render = (text: string, sample: Record<string, string> = {}, omit?: readonly string[]) => {
+  const render = (
+    text: string,
+    sample: Record<string, string> = {},
+    omit?: readonly string[],
+    unknown?: ReadonlySet<string>,
+  ) => {
     const unresolved: string[] = [];
     const byKey = new Map<string, string>();
     for (const [, key, , example] of FIELD_DEFS) {
-      if (!omit?.includes(key.toLowerCase())) byKey.set(key.toLowerCase(), example);
+      if (!omit?.includes(key.toLowerCase()) && !unknown?.has(key))
+        byKey.set(key.toLowerCase(), example);
     }
     for (const c of customs) byKey.set(c.key.toLowerCase(), c.fallback ?? c.example);
     for (const [k, v] of Object.entries(sample)) {
@@ -1056,15 +1062,40 @@ export function createTemplatesMock({
         grid('VIEW');
         const input = parseInput(PreviewTemplateRequest, body);
         const r = find(templateId);
+        // As the API: words for a real person never carry made-up values, so a field whose client or
+        // record is not chosen yet has none.
+        const anyRecord = input.appointmentId ?? input.invoiceId ?? input.taskId;
+        const noRecord: Partial<Record<MergeField['group'], boolean>> = {
+          CLIENT: !input.clientId && !anyRecord,
+          APPOINTMENT: !input.appointmentId,
+          INVOICE: !input.invoiceId,
+          TAX: true,
+          WORKFLOW: !input.taskId,
+        };
+        const unknown = new Set(
+          input.live
+            ? FIELD_DEFS.filter(
+                ([group, key]) =>
+                  noRecord[group] &&
+                  !['Client Portal Link', 'Reschedule Link', 'Document Upload Link'].includes(
+                    key,
+                  ) &&
+                  key !== 'Portal Message Link',
+              ).map(([, key]) => key)
+            : [],
+        );
         // TP-F04: the editor's unsaved words, as the API previews them (nothing saved).
         const shownSubject = input.draft ? (input.draft.subject ?? null) : r.d.subject;
-        const subject = render(shownSubject ?? '', input.sample);
+        const subject = render(shownSubject ?? '', input.sample, undefined, unknown);
         const text = render(
           input.draft?.body ?? r.d.body,
           input.sample,
           r.d.kind === 'SMS' ? SENSITIVE : undefined,
+          unknown,
         );
-        const pv = r.d.previewText ? render(r.d.previewText, input.sample) : null;
+        const pv = r.d.previewText
+          ? render(r.d.previewText, input.sample, undefined, unknown)
+          : null;
         const plainText = text.out.replace(/<[^>]+>/g, '');
         // R3-R03, as the API: an SMS never carries a sensitive field's value; the selected client
         // is who a real send goes to.
