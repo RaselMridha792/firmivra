@@ -236,6 +236,9 @@ describe('Approve', () => {
         fx.users.admin.id,
         { applicationId: ids.plain, fields: ['entityType', 'services', 'teamSize'] },
       ],
+      // Written by the database function, which names no person.
+      ['module.enabled', firm?.id, null, { module: 'esign', reason: 'New firm' }],
+      ['module.enabled', firm?.id, null, { module: 'calculators', reason: 'New firm' }],
       // Tax Planning Review 3 (R13): the new firm's own starter strategies.
       ['tax_strategy.starter_set_added', firm?.id, fx.users.admin.id, { count: 2 }],
     ]);
@@ -329,6 +332,8 @@ describe('Approve', () => {
       'firm_application.viewed',
       'business.created',
       'settings.copied_from_application',
+      'module.enabled',
+      'module.enabled',
       'tax_strategy.starter_set_added',
     ]);
   });

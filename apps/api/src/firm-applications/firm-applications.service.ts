@@ -1155,7 +1155,8 @@ export class FirmApplicationsService {
    * The application's entity type, services and team size as the new firm's business details
    * (setup step 2 shows them), in the firm's own scope; never the EIN, which the owner enters in
    * setup. Codes outside the lists are left out, as the settings API does. A firm that already
-   * has settings keeps them.
+   * has any of these details keeps them; a row that only holds the firm's modules (its settings
+   * could not be copied when it was approved) is filled in.
    */
   private async copySettings(
     id: string,
@@ -1176,11 +1177,24 @@ export class FirmApplicationsService {
       teamSize: teamSize >= 1 && teamSize <= 10_000 ? teamSize : null,
     };
     await this.database.withScope({ kind: 'business', businessId: firmId }, async (tx) => {
-      const { count } = await tx.businessSettings.createMany({
+      const { count: made } = await tx.businessSettings.createMany({
         data: [{ businessId: firmId, ...details }],
         skipDuplicates: true,
       });
-      if (count === 0) return;
+      if (made === 0) {
+        if (!entityType && services.length === 0 && details.teamSize === null) return;
+        const { count: filled } = await tx.businessSettings.updateMany({
+          where: {
+            businessId: firmId,
+            entityType: null,
+            teamSize: null,
+            services: { isEmpty: true },
+            setupCompletedAt: null,
+          },
+          data: details,
+        });
+        if (filled === 0) return;
+      }
       await this.audit.logIn(
         tx,
         'settings.copied_from_application',
@@ -1193,11 +1207,21 @@ export class FirmApplicationsService {
 
   /**
    * Firm Sign and Calculators, on for every new firm. The database writes the firm's audit row
-   * with each change; a module that is already on stays as it is.
+   * with each change. A module that was ever turned on or off for the firm stays as it is, so a
+   * second run repairs a first one that failed and never undoes a choice.
    */
   private async turnOnModules(firmId: string): Promise<void> {
+    const changes = await this.database.withScope({ kind: 'business', businessId: firmId }, (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firmId, action: { in: ['module.enabled', 'module.disabled'] } },
+        select: { metadata: true },
+      }),
+    );
+    const decided = changes.map((c) => (c.metadata as { module?: unknown } | null)?.module);
+    const names = ['esign', 'calculators'].filter((name) => !decided.includes(name));
+    if (names.length === 0) return;
     await this.database.withScope({ kind: 'platform' }, async (tx) => {
-      for (const name of ['esign', 'calculators']) {
+      for (const name of names) {
         await tx.$queryRaw`
           SELECT app_platform_set_business_module(${firmId}::uuid, ${name}, true, 'New firm')`;
       }
@@ -1257,9 +1281,14 @@ export class FirmApplicationsService {
     // Only before the owner has joined: no membership yet, or an invite still open (or whose link
     // step failed). An owner the firm deactivated is never brought back from here.
     if (owner && owner.status !== 'INVITED') throw inviteNotNeeded();
-    // The starter strategies, if approval could not add them: only before the owner has joined,
-    // and only for a firm with no strategy at all (R13).
+    // The modules and the starter strategies, if approval could not add them: only before the
+    // owner has joined, and the strategies only for a firm with none at all (R13).
     if (firm.status === 'PENDING_SETUP') {
+      try {
+        await this.turnOnModules(firm.id);
+      } catch (e) {
+        this.logger.warn(`Firm ${firm.id}: modules not turned on (${failureOf(e)})`);
+      }
       try {
         await this.copyStarterStrategies(firm.id);
       } catch (e) {
