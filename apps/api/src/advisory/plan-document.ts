@@ -5,6 +5,7 @@ import {
   PlanDoc,
   planDocBytes,
   planDocIsEmpty,
+  planSections,
 } from '@firmivra/types';
 
 // Business Advisory Review 3 BP-05: what the editor keeps in `advisory_plans.document`, and what a
@@ -62,6 +63,24 @@ export function keptPlanDoc(stored: unknown): Record<string, unknown> {
   const document = planDocOf(stored);
   return planDocIsEmpty(document) ? rest : { ...rest, layout: { format: FORMAT, document } };
 }
+
+/** BP-12: the plan's executive summary in the builder's sections; null on a plan without one. */
+export const summaryOf = (planType: string | null | undefined, stored: unknown) =>
+  planSections(planType, objectOf(stored)).find((s) => s.key === 'EXECUTIVE_SUMMARY') ?? null;
+
+/** The column with the executive summary's words replaced, and nothing else. */
+export const withSummary = (
+  planType: string | null,
+  before: unknown,
+  words: string | null,
+): Record<string, unknown> => ({
+  ...objectOf(before),
+  sections: planSections(planType, objectOf(before)).map(({ key, included, text }) => ({
+    key,
+    included,
+    text: key === 'EXECUTIVE_SUMMARY' ? words : text,
+  })),
+});
 
 /** 413 DOCUMENT_TOO_LARGE: more than the plan can keep. */
 export function assertPlanDocSize(doc: PlanDoc): void {

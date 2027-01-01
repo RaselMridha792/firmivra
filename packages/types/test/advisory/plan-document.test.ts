@@ -13,6 +13,7 @@ import {
   planDocLogoSize,
   planDocPageHead,
   planDocPictures,
+  withPlanDocSummary,
 } from '../../src/index.js';
 
 const uuid = (n: number) => `0199d000-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -221,6 +222,23 @@ describe('BP-08: the logo, the header and the footer', () => {
     expect(planDocPictures({ ...doc(), letterhead: head })).toEqual([uuid(70)]);
     expect(PlanDoc.safeParse(doc()).success).toBe(true);
     expect(PlanDoc.safeParse({ ...doc(), letterhead: head }).success).toBe(true);
+  });
+});
+
+describe('BP-12: the executive summary', () => {
+  const doc = { sections: [{ id: uuid(1), title: 'Market', newPage: false, blocks: [] }] };
+  it('stands first, a paragraph a line, in a document that stays valid', () => {
+    const shown = withPlanDocSummary(doc, { title: 'Summary', text: 'One.\n\nTwo.' });
+    expect(shown.sections.map((s) => s.title)).toEqual(['Summary', 'Market']);
+    expect(shown.sections[0]!.blocks[0]).toMatchObject({
+      paragraphs: [{ runs: [{ text: 'One.' }] }, { runs: [{ text: 'Two.' }] }],
+    });
+    expect(PlanDoc.safeParse(shown).success).toBe(true);
+    expect(doc.sections).toHaveLength(1);
+  });
+  it('is left out while it has no words, or on a plan without one', () => {
+    expect(withPlanDocSummary(doc, { title: 'Summary', text: ' \n' })).toBe(doc);
+    expect(withPlanDocSummary(doc, null)).toBe(doc);
   });
 });
 

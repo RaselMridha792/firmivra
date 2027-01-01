@@ -11,6 +11,8 @@ import {
   planDocPictures,
   type PlanDocView,
   type UploadPutTicket,
+  missingSections,
+  withPlanDocSummary,
 } from '@firmivra/types';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -33,6 +35,7 @@ import type {
   ConfirmDocPictureBody,
   DocPictureUploadBody,
   SaveDocumentBody,
+  SaveDocumentSummaryBody,
 } from './advisory-input.js';
 import { type AdvisoryCtx, AdvisoryReadService } from './advisory-read.service.js';
 import { advErrors, DISCLAIMER, LOCKED_PLAN } from './advisory.common.js';
@@ -43,6 +46,8 @@ import {
   planDocPictureKey,
   storedPlanDoc,
   toStore,
+  summaryOf,
+  withSummary,
 } from './plan-document.js';
 import { pdfLink, planFileName } from './plan-pdf.js';
 
@@ -156,6 +161,7 @@ export class PlanDocumentService {
     const s = storedPlanDoc(p.document);
     const names = await memberNames(ctx.tx, ctx.businessId, [s.savedByUserId]);
     const locked = lockedReason(p);
+    const summary = summaryOf(p.planType, p.document);
     return {
       document: s.document,
       revision: s.revision,
@@ -163,6 +169,13 @@ export class PlanDocumentService {
       savedByName: s.savedByUserId ? (names.get(s.savedByUserId) ?? null) : null,
       canEdit: ctx.perms.editPlans && locked === null,
       lockedReason: locked,
+      summary: summary && {
+        title: summary.title,
+        text: summary.text,
+        unwritten: missingSections(p.planType, p.document as Record<string, unknown>)
+          .filter((x) => x.key !== summary.key)
+          .map((x) => x.title),
+      },
       disclaimer: DISCLAIMER,
       plan: {
         name: p.name,
@@ -234,6 +247,37 @@ export class PlanDocumentService {
           sections: body.document.sections.length,
           blocks: body.document.sections.reduce((n, s) => n + s.blocks.length, 0),
         },
+      );
+      return this.viewOf(ctx, await this.load(ctx, id));
+    });
+  }
+
+  /** BP-12: the executive summary's words; the pages and the other sections stay as they are. */
+  saveSummary(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Out<typeof SaveDocumentSummaryBody>,
+  ): Promise<PlanDocView> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      const p = await this.changeable(ctx, id);
+      const now = summaryOf(p.planType, p.document);
+      if (!now)
+        throw advErrors.invalid('text', 'Only a Comprehensive plan has an executive summary.');
+      if (now.text !== body.before) throw advErrors.saveConflict();
+      await ctx.tx.advisoryPlan.update({
+        where: { businessId_id: { businessId, id } },
+        data: {
+          document: withSummary(p.planType, p.document, body.text) as Prisma.InputJsonObject,
+          updatedByUserId: userId,
+        },
+      });
+      await this.audit.logIn(
+        ctx.tx,
+        'advisory_plan.summary_saved',
+        { type: 'advisory_plan', id },
+        { advisoryClientId: p.advisoryClientId, written: body.text !== null },
       );
       return this.viewOf(ctx, await this.load(ctx, id));
     });
@@ -335,7 +379,8 @@ export class PlanDocumentService {
     id: string,
   ): Promise<DownloadLink> {
     const p = await this.run(businessId, tenant, userId, (ctx) => this.load(ctx, id));
-    const bytes = await this.render(businessId, id, planDocOf(p.document), p.name, 'Working copy.');
+    const document = withPlanDocSummary(planDocOf(p.document), summaryOf(p.planType, p.document));
+    const bytes = await this.render(businessId, id, document, p.name, 'Working copy.');
     const link = await pdfLink(
       this.files,
       businessId,
@@ -357,7 +402,7 @@ export class PlanDocumentService {
   async versionPdf(
     businessId: string,
     planId: string,
-    kept: { document?: unknown; planName?: string },
+    kept: { document?: unknown; planName?: string; planType?: string | null },
     status: { version: number; deliveredOn: string | null; approvedOn: string | null },
   ): Promise<Uint8Array | null> {
     const document = planDocOf(kept.document);
@@ -370,7 +415,7 @@ export class PlanDocumentService {
     return this.render(
       businessId,
       planId,
-      document,
+      withPlanDocSummary(document, summaryOf(kept.planType, kept.document)),
       kept.planName ?? 'Business plan',
       `Version ${status.version} \u2022 ${line}`,
     );

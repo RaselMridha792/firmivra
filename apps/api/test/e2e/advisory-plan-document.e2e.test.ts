@@ -502,6 +502,93 @@ describe('BP-05: the plan document', () => {
     expect(text).toContain('Version 1');
   });
 
+  it('BP-12: the executive summary, written last, comes first in the PDF and its version', async () => {
+    const id = await newPlan('a', 'IN_REVIEW');
+    // A Regular plan has none.
+    const write = (before: string | null, text: string | null, who = people.ownerA) =>
+      call('put', `${id}/document/summary`, who, { before, text });
+    expect((await write(null, 'No (fake)')).status).toBe(400);
+    const risks = { key: 'RISKS', included: true, text: 'A rival opens (fake).' };
+    await asOwner(firms.a, (tx) =>
+      tx.advisoryPlan.update({
+        where: { id },
+        data: { planType: 'COMPREHENSIVE', document: { sections: [risks] } },
+      }),
+    );
+    const before = (await view(id)).summary;
+    expect(before).toMatchObject({ title: 'Executive Summary', text: null });
+    expect(before!.unwritten).toContain('Products & Services');
+    expect(before!.unwritten).not.toContain('Risks');
+
+    const document = docOf(words('The market (fake).'));
+    ok(await call('put', `${id}/document`, people.ownerA, { revision: 0, document }));
+    const saved = PlanDocView.parse(ok(await write(null, 'In short (fake).')));
+    // The pages and the builder's other sections stay as they were.
+    expect(saved).toMatchObject({ revision: 1, document, summary: { text: 'In short (fake).' } });
+    const row = await asOwner(firms.a, (tx) => tx.advisoryPlan.findFirstOrThrow({ where: { id } }));
+    expect((row.document as { sections: unknown[] }).sections).toContainEqual(risks);
+    // Written from older words: refused, and nothing is lost.
+    const late = await write(null, 'Over it (fake).', people.staffIn);
+    expect([late.status, codeOf(late)]).toEqual([409, 'SAVE_CONFLICT']);
+    for (const who of [people.staffOut, people.ownerB])
+      expect((await write('In short (fake).', 'Not theirs (fake)', who)).status).toBe(404);
+
+    const inOrder = (pages: string[]) => {
+      const text = pages.join(' ');
+      expect(text).toContain('In short (fake).');
+      expect(text.indexOf('In short (fake).')).toBeLessThan(text.indexOf('The market (fake).'));
+    };
+    inOrder(await pdfOf(await call('get', `${id}/document/pdf`)));
+    await asOwner(firms.a, (tx) =>
+      tx.advisoryPlanVersion.create({
+        data: {
+          businessId: firms.a,
+          planId: id,
+          versionNo: 1,
+          createdByUserId: people.ownerA.id,
+          content: {
+            planName: row.name,
+            targetYear: 2027,
+            planType: row.planType,
+            document: row.document as object,
+            disclaimer: 'Fake',
+          },
+        },
+      }),
+    );
+    inOrder(await pdfOf(await call('get', `${id}/versions/1/pdf`)));
+    const rows = await asOwner(firms.a, (tx) =>
+      tx.auditLog.findMany({ where: { businessId: firms.a, entityId: id } }),
+    );
+    expect(rows.map((r) => r.action)).toContain('advisory_plan.summary_saved');
+    expect(JSON.stringify(rows)).not.toContain('In short');
+  });
+
+  it('makes the PDF of a version with written sections but no pages from the sections', async () => {
+    const id = await newPlan();
+    await asOwner(firms.a, (tx) =>
+      tx.advisoryPlanVersion.create({
+        data: {
+          businessId: firms.a,
+          planId: id,
+          versionNo: 1,
+          createdByUserId: people.ownerA.id,
+          content: {
+            planName: 'Fake growth plan',
+            targetYear: 2027,
+            planType: 'COMPREHENSIVE',
+            document: {
+              sections: [{ key: 'RISKS', included: true, text: 'A rival opens (fake).' }],
+            },
+            disclaimer: 'Fake',
+          },
+        },
+      }),
+    );
+    const text = (await pdfOf(await call('get', `${id}/versions/1/pdf`))).join(' ');
+    expect(text).toContain('A rival opens (fake).');
+  });
+
   it('is out of reach for staff of other clients and for another firm', async () => {
     const id = await newPlan();
     const save = { revision: 0, document: docOf(words('Mine (fake)')) };

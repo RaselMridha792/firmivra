@@ -59,6 +59,8 @@ import {
   planDocBytes,
   planDocPictures,
   SavePlanDocRequest,
+  SavePlanDocSummaryRequest,
+  withPlanDocSummary,
   missingSections,
   planKindOf,
   planSections,
@@ -1579,9 +1581,14 @@ export function createAdvisoryMock({
           ? 'This plan was sent to the client. Modify Plan starts a new draft revision.'
           : p.status === 'AWAITING_CLIENT_APPROVAL'
             ? "This plan is waiting for the client's approval. Modify Plan withdraws the request."
-            : null;
+            : p.status === 'CHANGES_REQUESTED'
+              ? 'The client asked for changes to this plan. Modify Plan starts a new draft revision.'
+              : null;
+  const summaryOf = (p: PlanState) =>
+    planSections(p.planType, p.document).find((x) => x.key === 'EXECUTIVE_SUMMARY');
   const planDocView = (p: PlanState): PlanDocView => {
     const s = planDocOf(p.id);
+    const summary = summaryOf(p);
     return {
       document: s.document,
       revision: s.revision,
@@ -1589,6 +1596,15 @@ export function createAdvisoryMock({
       savedByName: s.savedBy?.name ?? null,
       canEdit: docLockedReason(p) === null,
       lockedReason: docLockedReason(p),
+      summary: summary
+        ? {
+            title: summary.title,
+            text: summary.text,
+            unwritten: missingSections(p.planType, p.document)
+              .filter((x) => x.key !== summary.key)
+              .map((x) => x.title),
+          }
+        : null,
       disclaimer: ADVISORY_DISCLAIMER,
       plan: {
         name: p.name,
@@ -2566,11 +2582,40 @@ export function createAdvisoryMock({
         p.updatedAt = nowIso();
         return planDocView(p);
       }),
+    // BP-12, as the API: the words go in the builder's own section.
+    savePlanDocSummary: (planId, body) =>
+      run(() => {
+        const req = parseInput(SavePlanDocSummaryRequest, body);
+        const p = changeableDoc(planId);
+        const write = (text: string | null) => {
+          p.document = {
+            ...p.document,
+            sections: planSections(p.planType, p.document).map((x) => ({
+              key: x.key,
+              included: x.included,
+              text: x.key === 'EXECUTIVE_SUMMARY' ? text : x.text,
+            })),
+          };
+          p.version++;
+          p.updatedAt = nowIso();
+        };
+        if (!summaryOf(p))
+          throw fail(
+            400,
+            'VALIDATION_FAILED',
+            'Only a Comprehensive plan has an executive summary.',
+          );
+        if (mockSwitch('plan-summary-other-save', true)) write('Written by someone else (fake)');
+        if (summaryOf(p)!.text !== req.before)
+          throw fail(409, 'SAVE_CONFLICT', 'Someone else saved this first');
+        write(req.text);
+        return planDocView(p);
+      }),
     planDocumentPdf: (planId) =>
       run(() => {
         const p = findPlan(planId);
-        const text = planDocOf(p.id)
-          .document.sections.map((x) => x.title)
+        const text = withPlanDocSummary(planDocOf(p.id).document, summaryOf(p) ?? null)
+          .sections.map((x) => x.title)
           .join(', ');
         return {
           url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock PDF: ${p.name}. ${text}`)}`,

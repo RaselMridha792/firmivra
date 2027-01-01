@@ -10,11 +10,22 @@ import {
   type PlanDoc,
   type PlanDocLetterhead,
   planDocLogoSize,
+  PLAN_DOC_SUMMARY_ID,
   planDocPageHead,
   type PlanDocParagraph,
+  type PlanDocView,
+  withPlanDocSummary,
 } from '@firmivra/types';
 import { X } from '@phosphor-icons/react';
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { PictureView, PlacedView } from './blocks';
 import { isPlaced, type PlacedBlock, type Spot } from './doc-ops';
 import { layOutPages, nearestSpot, type PageLayout, sheetsHeight, sheetTop } from './page-layout';
@@ -116,8 +127,9 @@ function PageHead({
 export function DocPages({
   planId,
   doc,
+  summary,
   closing,
-  editable,
+  editable: canEdit,
   selected,
   localPictures,
   onSelect,
@@ -132,6 +144,8 @@ export function DocPages({
 }: {
   planId: string;
   doc: PlanDoc;
+  /** BP-12: stands first; its words are written in its own panel. */
+  summary: PlanDocView['summary'];
   /** The lines that end the document. */
   closing: string[];
   editable: boolean;
@@ -148,23 +162,24 @@ export function DocPages({
   onRemoveBreak: (id: string) => void;
   onLayout: (layout: PageLayout) => void;
 }) {
+  const shown = useMemo(() => withPlanDocSummary(doc, summary), [doc, summary]);
   const [fitRef, scale] = useScale();
   const flowRef = useRef<HTMLDivElement>(null);
   const [pages, setPages] = useState(1);
   /** Where what is being carried would land, in points from the first page's text. */
   const [drop, setDrop] = useState<number | null>(null);
-  const shownRef = useRef('');
+  const laidOutRef = useRef('');
 
   const layOut = useCallback(() => {
     if (!flowRef.current) return;
     const layout = layOutPages(flowRef.current, scale);
-    const shown = JSON.stringify(layout);
-    if (shown === shownRef.current) return;
-    shownRef.current = shown;
+    const laidOut = JSON.stringify(layout);
+    if (laidOut === laidOutRef.current) return;
+    laidOutRef.current = laidOut;
     setPages(layout.pages);
     onLayout(layout);
   }, [scale, onLayout]);
-  useLayoutEffect(layOut, [layOut, doc]);
+  useLayoutEffect(layOut, [layOut, shown]);
   // A width change, a font or a picture that arrives late.
   useEffect(() => {
     const flow = flowRef.current;
@@ -227,98 +242,109 @@ export function DocPages({
               width: pt(PLAN_DOC_BODY.width),
             }}
           >
-            {doc.sections.map((s, i) => (
-              <div key={s.id} data-section={s.id} className="relative flow-root">
-                {s.newPage ? <div data-break-next="" /> : null}
-                {editable || s.title.trim() ? (
-                  <div
-                    // An empty title takes no room on the page, as in the PDF: its hint stands above.
-                    {...(s.title.trim()
-                      ? { 'data-unit': '', 'data-keep': '', 'data-gap': PLAN_DOC_TITLE.gap }
-                      : {})}
-                    className={
-                      s.title.trim() ? '' : 'absolute inset-x-0 z-10 -translate-y-full opacity-60'
-                    }
-                    style={{
-                      fontSize: pt(PLAN_DOC_TITLE.size),
-                      lineHeight: pt(PLAN_DOC_TITLE.line),
-                    }}
-                  >
-                    <CellText
-                      text={s.title}
-                      editable={editable}
-                      label={`Title of section ${i + 1}`}
-                      placeholder="Section title"
-                      maxLength={PLAN_DOC_LIMITS.titleChars}
-                      className="font-bold text-heading"
-                      onChange={(t) => onTitle(s.id, t)}
-                    />
-                  </div>
-                ) : null}
-                {s.blocks.map((b) =>
-                  b.type === 'text' ? (
-                    <RichText
-                      key={b.id}
-                      blockId={b.id}
-                      paragraphs={b.paragraphs}
-                      editable={editable}
-                      label={`Text of ${s.title.trim() || `section ${i + 1}`}`}
-                      onChange={onText}
-                      onActive={onActive}
-                    />
-                  ) : isPlaced(b) ? (
-                    <PlacedView
-                      key={b.id}
-                      block={b}
-                      planId={planId}
-                      local={b.type === 'picture' ? localPictures[b.pictureId] : undefined}
-                      editable={editable}
-                      selected={selected === b.id}
-                      scale={scale}
-                      onSelect={() => onSelect(b.id)}
-                      onChange={onBlock}
-                      onText={onText}
-                      onActive={onActive}
-                      onCell={onCell}
-                      onCarry={(y) => {
-                        const found = spotAt(b.id, y);
-                        const top = flowRef.current?.getBoundingClientRect().top ?? 0;
-                        setDrop(found ? ((found.y - top) / scale) * 0.75 : null);
-                      }}
-                      onDropAt={(dx, y) => {
-                        setDrop(null);
-                        const found = Number.isNaN(dx) ? null : spotAt(b.id, y);
-                        if (found) onMove(b.id, found.spot);
-                      }}
-                    />
-                  ) : (
+            {shown.sections.map((s, at) => {
+              const isSummary = s.id === PLAN_DOC_SUMMARY_ID;
+              const editable = canEdit && !isSummary;
+              // The place among the sections written here.
+              const i = at - (shown.sections.length - doc.sections.length);
+              return (
+                <div
+                  key={s.id}
+                  // Nothing is dropped into the summary, so it is no `data-section`.
+                  {...(isSummary ? { 'data-testid': 'doc-summary' } : { 'data-section': s.id })}
+                  className="relative flow-root"
+                >
+                  {s.newPage ? <div data-break-next="" /> : null}
+                  {editable || s.title.trim() ? (
                     <div
-                      key={b.id}
-                      data-block={b.id}
-                      data-break-next=""
-                      data-testid="doc-break"
-                      className="relative h-0"
+                      // An empty title takes no room on the page, as in the PDF: its hint stands above.
+                      {...(s.title.trim()
+                        ? { 'data-unit': '', 'data-keep': '', 'data-gap': PLAN_DOC_TITLE.gap }
+                        : {})}
+                      className={
+                        s.title.trim() ? '' : 'absolute inset-x-0 z-10 -translate-y-full opacity-60'
+                      }
+                      style={{
+                        fontSize: pt(PLAN_DOC_TITLE.size),
+                        lineHeight: pt(PLAN_DOC_TITLE.line),
+                      }}
                     >
-                      {editable ? (
-                        <span className="absolute inset-x-0 top-1 flex items-center gap-2 text-xs text-muted">
-                          <span aria-hidden className="h-px flex-1 border-t border-dashed" />
-                          Page break
-                          <button
-                            type="button"
-                            aria-label="Remove the page break"
-                            onClick={() => onRemoveBreak(b.id)}
-                            className="rounded-pill p-1 hover:bg-canvas"
-                          >
-                            <X aria-hidden weight="bold" className="size-3" />
-                          </button>
-                          <span aria-hidden className="h-px flex-1 border-t border-dashed" />
-                        </span>
-                      ) : null}
+                      <CellText
+                        text={s.title}
+                        editable={editable}
+                        label={isSummary ? `Title of ${s.title}` : `Title of section ${i + 1}`}
+                        placeholder="Section title"
+                        maxLength={PLAN_DOC_LIMITS.titleChars}
+                        className="font-bold text-heading"
+                        onChange={(t) => onTitle(s.id, t)}
+                      />
                     </div>
-                  ),
-                )}
-              </div>
-            ))}
+                  ) : null}
+                  {s.blocks.map((b) =>
+                    b.type === 'text' ? (
+                      <RichText
+                        key={b.id}
+                        blockId={b.id}
+                        paragraphs={b.paragraphs}
+                        editable={editable}
+                        label={`Text of ${s.title.trim() || `section ${i + 1}`}`}
+                        onChange={onText}
+                        onActive={onActive}
+                      />
+                    ) : isPlaced(b) ? (
+                      <PlacedView
+                        key={b.id}
+                        block={b}
+                        planId={planId}
+                        local={b.type === 'picture' ? localPictures[b.pictureId] : undefined}
+                        editable={editable}
+                        selected={selected === b.id}
+                        scale={scale}
+                        onSelect={() => onSelect(b.id)}
+                        onChange={onBlock}
+                        onText={onText}
+                        onActive={onActive}
+                        onCell={onCell}
+                        onCarry={(y) => {
+                          const found = spotAt(b.id, y);
+                          const top = flowRef.current?.getBoundingClientRect().top ?? 0;
+                          setDrop(found ? ((found.y - top) / scale) * 0.75 : null);
+                        }}
+                        onDropAt={(dx, y) => {
+                          setDrop(null);
+                          const found = Number.isNaN(dx) ? null : spotAt(b.id, y);
+                          if (found) onMove(b.id, found.spot);
+                        }}
+                      />
+                    ) : (
+                      <div
+                        key={b.id}
+                        data-block={b.id}
+                        data-break-next=""
+                        data-testid="doc-break"
+                        className="relative h-0"
+                      >
+                        {editable ? (
+                          <span className="absolute inset-x-0 top-1 flex items-center gap-2 text-xs text-muted">
+                            <span aria-hidden className="h-px flex-1 border-t border-dashed" />
+                            Page break
+                            <button
+                              type="button"
+                              aria-label="Remove the page break"
+                              onClick={() => onRemoveBreak(b.id)}
+                              className="rounded-pill p-1 hover:bg-canvas"
+                            >
+                              <X aria-hidden weight="bold" className="size-3" />
+                            </button>
+                            <span aria-hidden className="h-px flex-1 border-t border-dashed" />
+                          </span>
+                        ) : null}
+                      </div>
+                    ),
+                  )}
+                </div>
+              );
+            })}
             <div
               data-unit=""
               data-end=""

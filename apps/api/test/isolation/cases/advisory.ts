@@ -467,6 +467,12 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'advisoryPlanInReview' },
     body: { revision: 0, document: { sections: [] } },
   },
+  // Found, then refused: the fixture's plan is Regular, which has no executive summary.
+  [`PUT ${BASE}/plans/:id/document/summary`]: {
+    params: { id: 'advisoryPlanInReview' },
+    body: { before: null, text: null },
+    expect: 400,
+  },
   [`GET ${BASE}/plans/:id/document/pdf`]: { params: { id: 'advisoryPlan' }, expect: 503 },
   [`POST ${BASE}/plans/:id/document/pictures/upload`]: {
     params: { id: 'advisoryPlanInReview' },

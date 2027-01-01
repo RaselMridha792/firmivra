@@ -98,6 +98,7 @@ import {
   PlanDocPictureId,
   PlanDocView,
   SavePlanDocRequest,
+  SavePlanDocSummaryRequest,
 } from './plan-document.js';
 
 const BASE = '/business/advisory';
@@ -287,6 +288,12 @@ export function createAdvisoryClient(request: ApiRequest, binary: ApiBinaryDownl
       request(PlanDocView, `${plan(id)}/document`, {
         method: 'PUT',
         body: parseInput(SavePlanDocRequest, body),
+      }),
+    /** BP-12: 409 SAVE_CONFLICT when someone changed the summary since it was read. */
+    savePlanDocSummary: async (id: string, body: SavePlanDocSummaryRequest): Promise<PlanDocView> =>
+      request(PlanDocView, `${plan(id)}/document/summary`, {
+        method: 'PUT',
+        body: parseInput(SavePlanDocSummaryRequest, body),
       }),
     /** The working copy as a PDF, as it is saved now (a 5-minute link). Audited. */
     planDocumentPdf: async (id: string): Promise<DownloadLink> =>

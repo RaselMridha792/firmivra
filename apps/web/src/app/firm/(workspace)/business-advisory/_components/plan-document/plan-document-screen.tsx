@@ -9,6 +9,7 @@ import {
   type PlanDocChart,
   type PlanDocParagraph,
   type PlanDocView,
+  planTypeLabel,
 } from '@firmivra/types';
 import { Badge, Button, EmptyState, PageHeader, Skeleton, Toast } from '@firmivra/ui';
 import { ArrowLeft, FilePdf, FileText, FloppyDisk } from '@phosphor-icons/react';
@@ -62,6 +63,7 @@ import { selectedParagraphs, setParagraphs } from './rich-dom';
 import { type ActiveText, paragraphOf } from './rich-text';
 import { ObjectPanel, SectionsPanel } from './side-panels';
 import { SaveNotices, SaveState } from './save-notices';
+import { SummaryPanel } from './summary-panel';
 import { DocToolbar, type InsertKind, type TextFormat } from './toolbar';
 import { savesDone, useDocSaving } from './use-doc-saving';
 
@@ -125,6 +127,7 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
   const replace = useCallback((next: PlanDoc) => change(() => next), [change]);
   const saving = useDocSaving({ planId, userId: me.user.id, initial, doc, replace });
   const { saved } = saving;
+  const [summary, setSummary] = useState(initial.summary);
   const editable = saved.canEdit;
   // A page left with changes saves them, or keeps a copy; it only asks when it can do neither.
   useUnsavedChanges(saving.dirty && saving.problem !== null && !saving.kept);
@@ -313,7 +316,7 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
       <PageHeader
         icon={FileText}
         title={plan.name}
-        subtitle={[plan.clientName, plan.planType, String(plan.targetYear)]
+        subtitle={[plan.clientName, planTypeLabel(plan.planType), String(plan.targetYear)]
           .filter(Boolean)
           .join(' • ')}
         above={
@@ -401,6 +404,17 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
               }
             />
           ) : null}
+          {summary ? (
+            <SummaryPanel
+              planId={planId}
+              summary={summary}
+              canEdit={editable}
+              onSaved={(next) => {
+                setSummary(next);
+                setToast({ message: 'Executive summary saved.', tone: 'success' });
+              }}
+            />
+          ) : null}
           <SectionsPanel
             doc={doc}
             pageOf={layout.sections}
@@ -441,6 +455,7 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
         <DocPages
           planId={planId}
           doc={doc}
+          summary={summary}
           closing={closing}
           editable={editable}
           selected={selected}

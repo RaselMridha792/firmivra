@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AdvisoryPlanSection } from './plan-outline.js';
 
 // Business Advisory Review 3 BP-05: the business plan's paged document (`advisory_plans.document`).
 // Sections in the staff's own order, each a flow of blocks: formatted text, text boxes, tables,
@@ -349,6 +350,38 @@ export const planDocIsEmpty = (doc: PlanDoc): boolean =>
     ),
   );
 
+// ---------- BP-12: the executive summary ----------
+
+/**
+ * A Comprehensive plan's executive summary is written last and stands first on the pages. Its words
+ * are the plan's own `EXECUTIVE_SUMMARY` section (plan-outline.ts), one text for the builder and the
+ * editor; the pages show it as a section of this fixed id, never kept in the document itself.
+ */
+export const PLAN_DOC_SUMMARY_ID = '00000000-0000-4000-8000-000000000012';
+const SUMMARY_TEXT_ID = '00000000-0000-4000-8000-000000000013';
+
+/** The document as the pages and the PDF show it: the executive summary first, when it has words. */
+export function withPlanDocSummary(
+  doc: PlanDoc,
+  summary: { title: string; text: string | null } | null,
+): PlanDoc {
+  const lines = (summary?.text ?? '').split(/\r?\n/).filter((l) => l.trim());
+  if (!summary || lines.length === 0) return doc;
+  const section: PlanDocSection = {
+    id: PLAN_DOC_SUMMARY_ID,
+    title: summary.title,
+    newPage: false,
+    blocks: [
+      {
+        id: SUMMARY_TEXT_ID,
+        type: 'text',
+        paragraphs: lines.map((text) => ({ style: 'p', align: 'left', runs: [{ text }] })),
+      },
+    ],
+  };
+  return { ...doc, sections: [section, ...doc.sections] };
+}
+
 // ---------- Where pages break ----------
 
 export interface PlanDocUnit {
@@ -643,6 +676,15 @@ export const PlanDocView = z.object({
   canEdit: z.boolean(),
   /** Why it cannot be changed now, in words; null when it can. */
   lockedReason: z.string().nullable(),
+  /** BP-12: null on a plan that has none (Regular). */
+  summary: z
+    .object({
+      title: z.string(),
+      text: z.string().nullable(),
+      /** The other written sections that still need words: the summary is best written after them. */
+      unwritten: z.array(z.string()),
+    })
+    .nullable(),
   /** Ends every plan's PDF. */
   disclaimer: z.string(),
   plan: z.object({
@@ -664,6 +706,14 @@ export const SavePlanDocRequest = z.strictObject({
   document: PlanDoc,
 });
 export type SavePlanDocRequest = z.input<typeof SavePlanDocRequest>;
+
+const SummaryText = AdvisoryPlanSection.shape.text;
+/**
+ * PUT .../plans/{id}/document/summary (BP-12): writes the executive summary. 409 SAVE_CONFLICT when
+ * it is no longer `before`, the words it was opened with; 400 on a Regular plan, which has none.
+ */
+export const SavePlanDocSummaryRequest = z.strictObject({ before: SummaryText, text: SummaryText });
+export type SavePlanDocSummaryRequest = z.input<typeof SavePlanDocSummaryRequest>;
 
 export const PLAN_DOC_PICTURE_TYPES = ['image/png', 'image/jpeg'] as const;
 /** POST .../plans/{id}/document/pictures/upload: step 1 of adding a picture (a PUT ticket). */

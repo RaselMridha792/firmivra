@@ -118,6 +118,7 @@ import {
   UpdateMilestoneBody,
   UpdatePlanBody,
   SaveDocumentBody,
+  SaveDocumentSummaryBody,
   DocPictureUploadBody,
   ConfirmDocPictureBody,
   UpdateRecommendationBody,
@@ -515,6 +516,18 @@ export class AdvisoryController {
   ): Promise<PlanDocView> {
     const w = who(auth, tenant);
     return this.documents.save(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** BP-12: the executive summary's words. */
+  @Put('plans/:id/document/summary')
+  savePlanDocSummary(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(SaveDocumentSummaryBody)) body: Out<typeof SaveDocumentSummaryBody>,
+  ): Promise<PlanDocView> {
+    const w = who(auth, tenant);
+    return this.documents.saveSummary(w.businessId, w.tenant, w.userId, id, body);
   }
 
   /** The working copy as a PDF, as it is saved now. */

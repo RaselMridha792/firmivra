@@ -1227,6 +1227,20 @@ export function ReviewStep({ plan }: { plan: Plan }) {
         }}
       />
       <ChangeRequests plan={plan} />
+      <section className={card} aria-label="Plan document" data-testid="plan-document-link">
+        <h2 className="font-display text-lg font-bold text-heading">Plan Document</h2>
+        <p className="mt-1 text-sm text-text">
+          Lay the plan out on pages, with tables, charts, pictures and your logo. Once something is
+          written there, the PDF is made from those pages instead of the sections here; the
+          Executive Summary still comes first.
+        </p>
+        <Link
+          href={`/business-advisory/plans/${plan.id}/document`}
+          className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline"
+        >
+          Open the document editor
+        </Link>
+      </section>
       <SectionsCard drafts={drafts} step={5} />
       <SectionOrder
         plan={plan}
