@@ -4,7 +4,11 @@
 // firm's calendar days. Synthetic data only.
 import { HttpException } from '@nestjs/common';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { EsignReportQuery, type EsignRequestStatus } from '@firmivra/types';
+import {
+  ESIGN_EXPIRING_SOON_DAYS,
+  EsignReportQuery,
+  type EsignRequestStatus,
+} from '@firmivra/types';
 import { dayStart, EsignReportsService } from '../../src/esign/extras/reports.service.js';
 import { EsignRolesService } from '../../src/esign/extras/roles.service.js';
 import type { EsignActor } from '../../src/esign/requests/requests.service.js';
@@ -98,6 +102,7 @@ describe('Firm Sign roles', () => {
 
 describe('Firm Sign reports', () => {
   const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
   /** A request sent at `sentAt` by `sender`, for `clientId`, in `status` now. */
   async function sent(
     sender: string,
@@ -167,6 +172,7 @@ describe('Firm Sign reports', () => {
       averageCompletionHours: 15.5,
       pendingSigners: 0,
       deliveryFailures: 0,
+      expiringSoon: 0,
     });
     expect(report.bySender.map((s) => [s.sender.name, s.sent, s.completed])).toEqual([
       ['staff-a', 4, 0],
@@ -199,6 +205,38 @@ describe('Firm Sign reports', () => {
     expect((await reports.report(w.a, as(ownerA, 'OWNER'), voided)).totals.pendingSigners).toBe(0);
   });
 
+  it('counts open requests expiring soon, the same window as the list filter (FS-N14)', async () => {
+    const { ownerA, staffA } = w.users;
+    const now = Date.now();
+    // September: outside the other cases' range. Only an open request whose expiry is still
+    // ahead and inside ESIGN_EXPIRING_SOON_DAYS counts.
+    const cases = [
+      [ownerA, 'SENT', now + 1 * DAY],
+      [staffA, 'VIEWED', now + 2 * DAY],
+      [ownerA, 'SENT', now + (ESIGN_EXPIRING_SOON_DAYS + 1) * DAY],
+      [ownerA, 'VIEWED', now - HOUR],
+      [ownerA, 'VOIDED', now + DAY],
+      [staffA, 'COMPLETED', now + DAY],
+    ] as const;
+    for (const [sender, status, expires] of cases) {
+      const id = await sent(sender, '2026-09-10T15:00:00Z', status);
+      w.repo.seed(w.a, id, (row) => {
+        row.record.expiresAt = new Date(expires);
+      });
+    }
+    const sept = { from: '2026-09-01', to: '2026-09-30' };
+    const report = await reports.report(w.a, as(ownerA, 'OWNER'), query(sept));
+    expect(report.totals.expiringSoon).toBe(2);
+    expect(report.bySender.map((s) => [s.sender.userId, s.expiringSoon]).sort()).toEqual(
+      [
+        [ownerA, 1],
+        [staffA, 1],
+      ].sort(),
+    );
+    const sentOnly = query({ ...sept, status: 'SENT' });
+    expect((await reports.report(w.a, as(ownerA, 'OWNER'), sentOnly)).totals.expiringSoon).toBe(1);
+  });
+
   it('narrows by status and sender; an empty range has null rates', async () => {
     const owner = as(w.users.ownerA, 'OWNER');
     const done = await reports.report(w.a, owner, query({ status: 'COMPLETED' }));
@@ -219,6 +257,7 @@ describe('Firm Sign reports', () => {
           voided: 0,
           pendingSigners: 0,
           deliveryFailures: 0,
+          expiringSoon: 0,
         },
         completionRate: null,
         averageCompletionHours: null,

@@ -4,6 +4,7 @@
 // invitations queued and emailed (none for IN_PERSON, the Signature center for PORTAL), a failed
 // email that leaves the request sent with no secret in the log, the audit, the double-click and
 // the access rules. Synthetic data only.
+import { PngSignatureCheck } from '../../src/esign/engine/signer-security.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,7 +48,15 @@ beforeEach(() => {
   w = esignWorld();
   notify = new FakeNotify();
   requests = new EsignRequestsService(w.repo, w.directory, w.modules, w.store, w.audit, fakeHasher);
-  const prepare = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+  const prepare = new EsignPrepareService(
+    requests,
+    w.repo,
+    w.directory,
+    esignRules,
+    w.audit,
+    w.store,
+    new PngSignatureCheck(),
+  );
   svc = new EsignSendService(
     requests,
     prepare,
@@ -286,6 +295,47 @@ describe('sending a request', () => {
       entity: { type: 'esign_request', id },
       metadata: { clientId: w.ids.c1, recipientIds: [first.id], emailIds },
     });
+  });
+});
+
+describe('merge values', () => {
+  const sender = (extra: Partial<EsignField>): EsignField => ({
+    ...sign(''),
+    ...{ recipientId: null, type: 'TEXT', required: false },
+    ...extra,
+  });
+  const seedFields = (id: string, ...fields: EsignField[]) =>
+    w.repo.seed(w.a, id, (row) => row.parts.fields.push(...fields));
+  const sentValue = async (id: string, fieldId: string) =>
+    (await w.repo.parts(w.a, id)).fields.find((f) => f.id === fieldId)?.value;
+
+  it('writes each one into its field when the request is sent, never before', async () => {
+    const { id } = await readyDraft();
+    const [firm, typed] = [sender({ mergeKey: 'FIRM_NAME' }), sender({ value: 'Fake note' })];
+    seedFields(id, firm, typed);
+    expect(await sentValue(id, firm.id)).toBeNull();
+    const detail = await svc.send(w.a, owner, id);
+    const name = (await w.directory.firm(w.a)).name;
+    expect(await sentValue(id, firm.id)).toBe(name);
+    expect(await sentValue(id, typed.id)).toBe('Fake note');
+    expect(detail.fields.find((f) => f.id === firm.id)?.value).toBe(name);
+  });
+
+  it('refuses a merge value or a typed value that is blank, and writes nothing', async () => {
+    for (const [extra, problem] of [
+      [{ mergeKey: 'SPOUSE_NAME' as const }, 'MERGE_MISSING'],
+      [{ value: null }, 'VALUE_MISSING'],
+      [{ value: '  ' }, 'VALUE_MISSING'],
+    ] as const) {
+      const { id } = await readyDraft();
+      const field = sender(extra);
+      seedFields(id, field);
+      const [status, code, details] = await refused(svc.send(w.a, owner, id));
+      expect([status, code]).toEqual([409, 'NOT_READY']);
+      expect((details as { code: string }[]).map((p) => p.code)).toEqual([problem]);
+      expect((await w.repo.findRequest(w.a, id))?.status).toBe('DRAFT');
+    }
+    expect(notify.sent).toEqual([]);
   });
 });
 

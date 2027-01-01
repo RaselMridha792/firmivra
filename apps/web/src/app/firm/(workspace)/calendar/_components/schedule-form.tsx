@@ -53,6 +53,7 @@ import { type ReactNode, createElement, useEffect, useRef, useState } from 'reac
 import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useMe } from '../../../../../components/signed-in';
+import { type PickedTemplate, TemplatePicker } from '../../../../../components/template-picker';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
@@ -961,6 +962,7 @@ function FormBody({
   // Review 2 (TX-F06; F06 R56): Link to Tax Return, any of the client's returns, with or without
   // its service (the appointment names the exact return).
   const linkClientId = form.contact?.kind === 'CLIENT' ? form.contact.id : null;
+  const [confirmationTemplate, setConfirmationTemplate] = useState<PickedTemplate | null>(null);
   // A-X07 (Business Advisory Review Two, B21): a client whose texts are stopped gets no text
   // reminder; the SMS row says why. Texts need the firm's SMS too.
   const textsStopped = form.contact?.kind === 'CLIENT' ? (form.contact.textsStopped ?? null) : null;
@@ -1554,6 +1556,31 @@ function FormBody({
     );
   };
 
+  // "Use a Template" fills the appointment's fields from the form as it is now, never from the
+  // saved appointment: an edit may have moved it. What is not known yet stays as [Field].
+  const templateValues: Record<string, string> = {
+    'Appointment Date': form.date
+      ? new Date(`${form.date}T12:00:00Z`).toLocaleDateString('en-US', {
+          timeZone: 'UTC',
+          weekday: 'long',
+          month: 'long',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      : '',
+    'Appointment Time': form.allDay || !form.start ? '' : clockLabel(form.start),
+    'Appointment Type': type?.name ?? '',
+    'Service Name': o.services.find((s) => s.id === form.serviceId)?.name ?? '',
+    'Appointment Location/Link':
+      form.method === 'VIDEO'
+        ? generating
+          ? ''
+          : form.videoUrl.trim()
+        : form.details.trim() ||
+          (form.method === 'IN_PERSON'
+            ? (o.offices?.find((x) => x.id === form.officeId)?.name ?? '')
+            : ''),
+  };
   const typeName = type?.name ?? '—';
   const staffNames = o.staff.filter((s) => form.staffUserIds.includes(s.userId)).map((s) => s.name);
   const office = o.offices?.find((x) => x.id === form.officeId)?.name;
@@ -2177,8 +2204,31 @@ function FormBody({
             rows={2}
             maxLength={2000}
             value={form.confirmationMessage}
-            onChange={(e) => set('confirmationMessage', e.target.value)}
+            onChange={(e) => {
+              set('confirmationMessage', e.target.value);
+              setConfirmationTemplate(null);
+            }}
           />
+          {/* R3-R01: the firm's Appointment templates, filled from this client and appointment. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <TemplatePicker
+              kind="APPOINTMENT"
+              target="Confirmation message"
+              channel="Confirmation message, in the appointment confirmation the client receives"
+              maxLength={2000}
+              context={linkClientId ? { clientId: linkClientId } : {}}
+              values={templateValues}
+              onPick={(t) => {
+                set('confirmationMessage', t.text.slice(0, 2000));
+                setConfirmationTemplate(t);
+              }}
+            />
+            {confirmationTemplate && (
+              <span className="text-xs text-muted" data-testid="confirmation-template-note">
+                From “{confirmationTemplate.name}”. Edit it here; the template is not changed.
+              </span>
+            )}
+          </div>
         </Section>
 
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.1fr_1.3fr_0.75fr]">

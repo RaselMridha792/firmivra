@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
+import { EsignFolderFilter, EsignFolderSort, EsignSortDirection } from './folders.js';
 import {
   EsignChosenAuthMethod,
   EsignDelivery,
@@ -43,8 +44,8 @@ export const EsignDefaults = z.object({
 export type EsignDefaults = z.infer<typeof EsignDefaults>;
 
 /**
- * The consent text a firm that has published none gets as version 1, when it sends its first
- * request (published by no one; the audit log says so). The firm can publish its own any time.
+ * The text Signing Settings starts from for a firm that has published none (FS-008): nothing is
+ * sent until an Owner or Admin publishes it, as it is or changed.
  */
 export const ESIGN_DEFAULT_CONSENT_MARKDOWN = [
   '## Consent to sign electronically',
@@ -70,8 +71,7 @@ export type EsignConsentVersion = z.infer<typeof EsignConsentVersion>;
 /**
  * GET /esign/settings: the defaults (the platform's while the firm has saved none; reading never
  * writes), the consent text signers accept now, and whether the caller may change them (Owner and
- * Admin). `consent` is null until the firm publishes one or sends its first request: that send
- * publishes ESIGN_DEFAULT_CONSENT_MARKDOWN as version 1 for a firm with none.
+ * Admin). `consent` is null until the firm publishes one: nothing can be sent before that.
  */
 export const EsignSettings = z.object({
   defaults: EsignDefaults,
@@ -139,12 +139,20 @@ export const EsignTemplateRow = z.object({
   archivedAt: DateTime.nullable(),
   /** The caller may rename, change or archive it (its owner, Owner, Admin, or a Manager for FIRM). */
   canEdit: z.boolean(),
+  /** FS-R35: the TEMPLATE folder it is in, or null. */
+  folderId: z.uuid().nullable().optional(),
 });
 export type EsignTemplateRow = z.infer<typeof EsignTemplateRow>;
 
-/** GET /esign/templates?q=&archived=: newest first. */
+/**
+ * GET /esign/templates?q=&archived=&folderId=&sort=&direction=: newest first unless sorted by
+ * name (FS-R35: A–Z or Z–A) or by last change the other way.
+ */
 export const ListEsignTemplatesQuery = z.strictObject({
   q: SearchText.optional(),
+  folderId: EsignFolderFilter.optional(),
+  sort: EsignFolderSort.optional(),
+  direction: EsignSortDirection.optional(),
   archived: z
     .preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean())
     .optional()

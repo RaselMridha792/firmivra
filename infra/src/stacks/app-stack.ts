@@ -28,6 +28,7 @@ import type { Construct } from 'constructs';
 import { type EnvConfig, resourceName } from '../config';
 import { firmKeyStatements } from '../firm-key-policy';
 import type { AuthStack } from './auth-stack';
+import { AppAlarms } from './app-alarms';
 import type { DataStack } from './data-stack';
 import { EmailEvents } from './email-events';
 import type { EmailStack } from './email-stack';
@@ -54,6 +55,13 @@ export interface AppStackProps extends StackProps {
 /** Value of the image tag parameters before the first image exists: services run 0 tasks. */
 export const NO_IMAGE = 'none';
 
+/** The secrets the API writes itself: a firm's connections, and Firmivra's own integrations. */
+export const integrationSecrets = (config: EnvConfig): string[] =>
+  ['tenant/*/integrations/*', 'platform/integrations/*'].map(
+    (path) =>
+      `arn:aws:secretsmanager:${config.region}:${config.account}:secret:firmivra/${config.envName}/${path}`,
+  );
+
 /**
  * The running app: ECR repositories, an ECS cluster on Fargate (Spot in dev), the API and web
  * services behind one internal load balancer, a one-off migration task, and one CloudFront
@@ -62,6 +70,8 @@ export const NO_IMAGE = 'none';
  * certificate needed on it. Without config.customDomain the sites use their *.cloudfront.net
  * domains; with it they get the certificate, aliases and DNS records.
  * Also the alarm topic, and GuardDuty's malware scan of uploads with its result queue (malware-scan.ts).
+ * On prod, the app's own alarms: 5xx, audit write failures, target health, database storage and
+ * CPU (app-alarms.ts).
  */
 export class AppStack extends Stack {
   readonly repositories: Record<'api' | 'web' | 'migrate', ecr.Repository>;
@@ -419,6 +429,8 @@ export class AppStack extends Stack {
             }
           : { EMAIL_MODE: 'log' }),
         SMS_MODE: config.smsMode ?? 'sns',
+        // Campaigns reach real clients only where the firm's clients are real (firmivra-mail.ts).
+        ...(config.campaignMail === 'live' ? { COMMUNICATIONS_MAIL: 'live' } : {}),
         SCAN_RESULTS_QUEUE_URL: this.malwareScan.queue.queueUrl,
         ...(this.emailEvents ? { EMAIL_EVENTS_QUEUE_URL: this.emailEvents.queue.queueUrl } : {}),
       },
@@ -481,6 +493,22 @@ export class AppStack extends Stack {
         }),
       );
     }
+    // Integration secrets: one per connection (secret-store.ts) and per platform integration
+    // (platform-secrets.ts), under this environment's own prefix. No other secret, and no listing.
+    apiRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        sid: 'IntegrationSecrets',
+        actions: [
+          'secretsmanager:CreateSecret',
+          'secretsmanager:PutSecretValue',
+          'secretsmanager:GetSecretValue',
+          'secretsmanager:DeleteSecret',
+          // A connection made again within 7 days of its removal takes its secret's name back.
+          'secretsmanager:RestoreSecret',
+        ],
+        resources: integrationSecrets(config),
+      }),
+    );
     email?.identity.grantSendEmail(apiRole);
     // The identity's default configuration set (email-stack.ts) is applied even when the API
     // never names it: SES still checks the caller's permission on that configuration set
@@ -526,6 +554,7 @@ export class AppStack extends Stack {
         'cognito-idp:AdminGetUser',
         'cognito-idp:AdminUpdateUserAttributes',
         'cognito-idp:AdminSetUserPassword',
+        'cognito-idp:AdminSetUserMFAPreference',
         'cognito-idp:AdminUserGlobalSignOut',
         'cognito-idp:AdminDisableUser',
         'cognito-idp:AdminEnableUser',
@@ -678,6 +707,18 @@ export class AppStack extends Stack {
       conditions: [fromCloudFront],
       action: elbv2.ListenerAction.forward([webTargets]),
     });
+
+    // Prod only: dev's tasks run on Spot (interruptions fail health checks), its 5xx are part of
+    // development, and its topic emails a person, who would get every one of them.
+    if (config.envName === 'prod') {
+      new AppAlarms(this, 'AppAlarms', {
+        config,
+        alarmTopic: this.alarmTopic,
+        alb,
+        apiLogs,
+        targets: { api: apiTargets, web: webTargets },
+      });
+    }
 
     // ---------- Outputs for people and the deploy pipeline ----------
     new CfnOutput(this, 'AdminUrl', { value: sites.ADMIN_BASE_URL });

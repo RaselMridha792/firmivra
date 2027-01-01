@@ -31,6 +31,9 @@ import {
   OkResponse,
   RenderedTemplate,
   StarterTemplatesStatus,
+  TEMPLATE_BODY_MAX_CHARS,
+  TEMPLATE_IMPORT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_CHARS,
   TemplateAttachment,
   TemplateBranding,
   TemplateCategory,
@@ -49,6 +52,7 @@ import { DOCUMENTS_CONFIG, type DocumentsConfig } from '../../src/storage/config
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../../src/storage/document-storage.js';
 import { BUILT_IN_FIELDS } from '../../src/templates/merge-fields.js';
 import { STARTERS } from '../../src/templates/template-starters.js';
+import { AUTOMATION_KINDS } from '../../src/templates/templates.common.js';
 
 // Strict, so a leaked field (businessId, an internal id) fails.
 const Detail = z.strictObject(DetailShape.shape);
@@ -1022,9 +1026,28 @@ describe('preview and test send', () => {
     expect(live.body).toContain('&lt;b&gt;2025&lt;/b&gt;');
     expect(live.body).not.toContain('<b>2025');
     expect(live.unresolved).toEqual(['Appointment Date']);
+    // R3-R03: a live preview names who a real send goes to; sample data names nobody.
+    expect(live.recipient?.name).toBe('Jamie Sample (fake)');
+    expect(sample.recipient).toBeNull();
     const audit = await auditActions(t.id);
     expect(audit.some((a) => a.action === 'message_template.previewed')).toBe(true);
     expect(JSON.stringify(audit)).not.toMatch(/Jamie/);
+
+    // Words for a real person, with nobody chosen yet: no made-up values, the fields stay listed;
+    // what the screen knows (an unsaved time) is filled.
+    const nobody = RenderedTemplate.parse(
+      ok(
+        await call('post', `/templates/${t.id}/preview`, people.ownerA, {
+          live: true,
+          sample: { 'Appointment Date': 'Thursday, March 11, 2027' },
+        }),
+      ),
+    );
+    expect(nobody.sample).toBe(false);
+    expect(nobody.recipient).toBeNull();
+    expect(nobody.body).not.toContain('Jamie');
+    expect(nobody.body).toContain('Dear [Client Full Name], Thursday, March 11, 2027, ABC123');
+    expect(nobody.unresolved).toEqual(['Client First Name', 'Client Full Name', 'Tax Year']);
 
     const sms = await make({ kind: 'SMS', body: 'Hi [Client First Name]' });
     expect(
@@ -1032,6 +1055,37 @@ describe('preview and test send', () => {
         ok(await call('post', `/templates/${sms.id}/preview`, people.ownerA, {})),
       ).sms,
     ).toEqual({ characters: 8, parts: 1 });
+
+    // R3-R03: a text never carries a sensitive field; an email does.
+    const text = 'Due [Balance Due] for [Filing Status], [Client First Name]';
+    const smsDue = RenderedTemplate.parse(
+      ok(
+        await call(
+          'post',
+          `/templates/${(await make({ kind: 'SMS', body: text })).id}/preview`,
+          people.ownerA,
+          {
+            clientId: clients.c1,
+          },
+        ),
+      ),
+    );
+    expect(smsDue.body).toContain('[Balance Due]');
+    expect(smsDue.body).not.toContain('$450.00');
+    expect(smsDue.withheld).toEqual(['Balance Due', 'Filing Status']);
+    expect(smsDue.unresolved).toEqual([]);
+    const emailDue = RenderedTemplate.parse(
+      ok(
+        await call(
+          'post',
+          `/templates/${(await make({ body: `<p>${text}</p>` })).id}/preview`,
+          people.ownerA,
+          {},
+        ),
+      ),
+    );
+    expect(emailDue.withheld).toEqual([]);
+    expect(emailDue.body).toContain('$450.00');
   });
 
   // Client Portal Review 3 R10: the link opened a page the portal does not have.
@@ -1061,6 +1115,8 @@ describe('preview and test send', () => {
       ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
     );
     expect(shown.unresolved).toEqual([]);
+    // Only the invoice was named: its own client is who it goes to.
+    expect(shown.recipient?.name).toBe('Jamie Sample (fake)');
     expect(shown.body).toMatch(new RegExp(`/invoices/${invoiceId}(?![/\\w-])`));
     await inFirm('a', (tx) =>
       tx.invoice.update({
@@ -1436,6 +1492,48 @@ describe('starter templates', () => {
       ).installed,
     ).toBe(0);
   });
+
+  it('R3-R07: each installed starter is Active in its kind, renders every field, and Automations get theirs', async () => {
+    const installed = new Map<string, { id: string; kind: string; status: string }>();
+    for (let page = 1; page <= 5; page++) {
+      const list = MessageTemplatePage.parse(
+        ok(await call('get', `/templates?pageSize=100&page=${page}`, people.staffA)),
+      );
+      for (const i of list.items) if (i.starter) installed.set(i.name, i);
+      if (list.items.length < 100) break;
+    }
+    for (const s of STARTERS) {
+      const t = installed.get(s.name);
+      expect(t, s.name).toBeDefined();
+      expect([s.name, t!.kind, t!.status]).toEqual([s.name, s.kind, 'ACTIVE']);
+      // Sample data fills every built-in field: nothing left as [Field], nothing unresolved.
+      const shown = RenderedTemplate.parse(
+        ok(await call('post', `/templates/${t!.id}/preview`, people.staffA, {})),
+      );
+      expect([s.name, shown.unresolved]).toEqual([s.name, []]);
+      expect(`${shown.subject ?? ''} ${shown.body}`, s.name).not.toMatch(/\[[A-Z][^\]]*\]/);
+    }
+    // Downstream: Automations offer a template once the firm turns Include in Automations on
+    // (TP-F11). An installed starter waits for that choice; turned on, it is offered.
+    const offered = async () =>
+      MessageTemplatePage.parse(
+        ok(await call('get', '/templates?automations=true&pageSize=100', people.staffA)),
+      ).items.filter((i) => i.starter);
+    expect(await offered()).toEqual([]);
+    const email = STARTERS.find((s) => AUTOMATION_KINDS.has(s.kind) && s.kind === 'EMAIL')!;
+    const id = installed.get(email.name)!.id;
+    const on = await patchT(id, { etag: (await getT(id)).etag, includeInAutomations: true });
+    expect(on.status).toBe(200);
+    expect((await offered()).map((i) => i.name)).toEqual([email.name]);
+    // A starter of a kind Automations never send cannot be offered.
+    const notice = STARTERS.find((s) => s.kind === 'LETTER_NOTICE')!;
+    const noticeId = installed.get(notice.name)!.id;
+    const refused = await patchT(noticeId, {
+      etag: (await getT(noticeId)).etag,
+      includeInAutomations: true,
+    });
+    expect(refused.status).toBe(409);
+  });
 });
 
 describe('structures (TP-F08)', () => {
@@ -1544,6 +1642,43 @@ describe('structures (TP-F08)', () => {
     expect(cleared.linkedTemplateId).toBeNull();
     expect(detail(await link(other.id, ids.task, other.etag)).linkedTemplate?.id).toBe(ids.task);
     expect((await auditActions(t.id)).map((a) => a.action)).toContain('message_template.linked');
+  });
+
+  it('R3-R06: a request list set up from Templates is offered; a member’s own saved list never is', async () => {
+    // The setup route the editor uses: a firm request list (owner FIRM), made by an Owner.
+    const made = await call('post', '/document-request-templates', people.ownerA, {
+      name: mark('Rental documents'),
+      owner: 'FIRM',
+      items: [{ title: 'Lease agreements' }, { title: 'Repair receipts', required: false }],
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const firmList = (made.body as { id: string }).id;
+    // Staff's own saved list (owner MINE) is private to them.
+    const mine = await call('post', '/document-request-templates', people.staffA, {
+      name: mark('My own checklist'),
+      owner: 'MINE',
+      items: [{ title: 'Private item' }],
+    });
+    expect(mine.status, JSON.stringify(mine.body)).toBe(201);
+    const privateList = (mine.body as { id: string }).id;
+
+    for (const who of [people.ownerA, people.staffA]) {
+      const options = TemplateStructureOptions.parse(
+        ok(await call('get', '/templates/structure-options?kind=DOCUMENT_REQUEST', who)),
+      );
+      const listed = options.items.map((o) => o.id);
+      expect(listed).toContain(firmList);
+      expect(listed).not.toContain(privateList);
+      expect(JSON.stringify(options)).not.toContain('Private item');
+    }
+    const docs = await make({ kind: 'DOCUMENT_REQUEST', body: 'Please upload these' });
+    expect(detail(await link(docs.id, firmList, docs.etag)).linkedTemplate?.steps).toEqual([
+      'Lease agreements',
+      'Repair receipts (optional)',
+    ]);
+    // A private saved list cannot be linked: the same 404 as one that does not exist.
+    const other = await make({ kind: 'DOCUMENT_REQUEST', body: 'Another' });
+    expectError(await link(other.id, privateList, other.etag), 404, 'NOT_FOUND');
   });
 
   it('Tax Workflow and Bookkeeping keep a structure of their shape; each change is a version that keeps it', async () => {
@@ -1779,6 +1914,128 @@ describe('categories', () => {
     ).items.map((i) => i.id);
     expect(found).toContain(kept.id);
     expect(found).not.toContain(sms.id);
+  });
+});
+
+describe('R3-R08: populated categories and bulk actions', () => {
+  it('rename, reorder and merge keep every template, its link, version and the counts; bulk touches only the rows chosen', async () => {
+    const checklist = await inFirm('a', (tx) =>
+      tx.taskTemplate.create({ data: { businessId: firms.a, name: mark('R08 checklist') } }),
+    );
+    const category = async (name: string) =>
+      TemplateCategory.parse(
+        ok(
+          await call('post', '/template-categories', people.ownerA, {
+            kind: 'TASK',
+            name: mark(name),
+          }),
+          201,
+        ),
+      );
+    const [from, into, other] = [
+      await category('R08 From'),
+      await category('R08 Into'),
+      await category('R08 Other'),
+    ];
+    const task = (categoryId: string, n: number) =>
+      make({ kind: 'TASK', name: mark(`R08 task ${n}`), body: `Step ${n}`, categoryId });
+    const inFrom = [await task(from.id, 1), await task(from.id, 2), await task(from.id, 3)];
+    const inInto = [await task(into.id, 4), await task(into.id, 5)];
+    const linked = detail(
+      await call('put', `/templates/${inFrom[0]!.id}/linked-template`, people.ownerA, {
+        moduleTemplateId: checklist.id,
+        etag: inFrom[0]!.etag,
+      }),
+    );
+    const counts = async () => {
+      const list = TemplateCategoryList.parse(
+        ok(await call('get', '/template-categories?kind=TASK&includeArchived=true', people.ownerA)),
+      ).items;
+      const of = (id: string) => list.find((c) => c.id === id)!;
+      return [of(from.id).templateCount, of(into.id).templateCount, of(other.id).templateCount];
+    };
+    /** Each template's category, version and link, to compare before and after. */
+    const state = async (ts: { id: string }[]) =>
+      Promise.all(
+        ts.map(async (t) => {
+          const d = await getT(t.id);
+          return [d.category?.id ?? null, d.version, d.linkedTemplateId, d.status];
+        }),
+      );
+    expect(await counts()).toEqual([3, 2, 0]);
+    const before = await state(inFrom);
+
+    // Rename and reorder: nothing moves, nothing is re-versioned, the link stays.
+    ok(
+      await call('put', `/template-categories/${from.id}`, people.ownerA, {
+        name: mark('R08 New'),
+      }),
+    );
+    const order = TemplateCategoryList.parse(
+      ok(
+        await call('put', '/template-categories/order', people.ownerA, {
+          kind: 'TASK',
+          ids: [other.id, into.id, from.id],
+        }),
+      ),
+    ).items.map((c) => c.id);
+    expect(order.filter((id) => [from.id, into.id, other.id].includes(id))).toEqual([
+      other.id,
+      into.id,
+      from.id,
+    ]);
+    expect(await counts()).toEqual([3, 2, 0]);
+    expect(await state(inFrom)).toEqual(before);
+
+    // Merge: all three move with their versions and link; the emptied category is archived.
+    ok(
+      await call('post', `/template-categories/${from.id}/merge`, people.ownerA, {
+        intoId: into.id,
+      }),
+    );
+    expect(await counts()).toEqual([0, 5, 0]);
+    expect(await state(inFrom)).toEqual(before.map(([, ...rest]) => [into.id, ...rest]));
+    expect((await getT(linked.id)).linkedTemplate).toMatchObject({ id: checklist.id });
+
+    // Bulk archive two of the five: only those two.
+    const archived = BulkTemplatesResult.parse(
+      ok(
+        await call('post', '/templates/bulk', people.ownerA, {
+          action: 'ARCHIVE',
+          ids: [inFrom[1]!.id, inInto[0]!.id],
+          confirm: true,
+        }),
+      ),
+    );
+    expect(archived.updated).toBe(2);
+    expect((await state([...inFrom, ...inInto])).map((s) => s[3])).toEqual([
+      'DRAFT',
+      'ARCHIVED',
+      'DRAFT',
+      'ARCHIVED',
+      'DRAFT',
+    ]);
+    expect(await counts()).toEqual([0, 3, 0]);
+
+    // Bulk assign one to another category: only that one moves.
+    ok(
+      await call('post', '/templates/bulk', people.ownerA, {
+        action: 'SET_CATEGORY',
+        ids: [inInto[1]!.id],
+        categoryId: other.id,
+      }),
+    );
+    expect((await state([inFrom[0]!, inFrom[2]!, inInto[1]!])).map((s) => s[0])).toEqual([
+      into.id,
+      into.id,
+      other.id,
+    ]);
+    expect(await counts()).toEqual([0, 2, 1]);
+    // Firm B sees none of these categories.
+    const theirs = TemplateCategoryList.parse(
+      ok(await call('get', '/template-categories?kind=TASK', people.ownerB, undefined, 'b')),
+    ).items.map((c) => c.id);
+    expect(theirs).not.toContain(into.id);
   });
 });
 
@@ -2166,5 +2423,619 @@ describe('attachments', () => {
 
     await call('post', `/templates/${t.id}/archive`, people.ownerA, {});
     expectError(await start(t.id, pdf), 409, 'TEMPLATE_ARCHIVED');
+  });
+});
+
+describe('R3-R09: permissions and private data', () => {
+  const active = (body: object = {}) =>
+    make({ status: 'ACTIVE', subject: 'Hello (fake)', ...body }, people.ownerA);
+  const draftMessage = (templateId: string, who: Who) =>
+    call('post', '/outbound-messages', who, {
+      channel: 'EMAIL',
+      subject: 'From a template (fake)',
+      body: 'Hello',
+      // Staff reach only their own clients: c1 is the first one's, c2 the second's.
+      clientIds: [who === people.staffA2 ? clients.c2 : clients.c1],
+      templateId,
+    });
+  const campaign = (templateId: string, who: Who) =>
+    call('post', '/communications', who, { channel: 'EMAIL', name: mark('Campaign'), templateId });
+
+  it('a template is used only by who may see it, and only while active', async () => {
+    const team = await active({ access: 'TEAM' });
+    const sel = await active({ access: 'SELECTED', sharedWithUserIds: [people.staffA2.id] });
+    const priv = await active({ access: 'PRIVATE' });
+    const draft = await make({ access: 'TEAM' }, people.ownerA);
+    const archived = await active({ access: 'TEAM' });
+    ok(await call('post', `/templates/${archived.id}/archive`, people.ownerA, {}));
+
+    // Messages: Staff use the team's and one shared with them; never another's private or selected.
+    expect((await draftMessage(team.id, people.staffA)).status).toBe(201);
+    expect((await draftMessage(sel.id, people.staffA2)).status).toBe(201);
+    expectError(await draftMessage(sel.id, people.staffA), 404, 'NOT_FOUND');
+    expectError(await draftMessage(priv.id, people.staffA), 404, 'NOT_FOUND');
+    expect((await draftMessage(priv.id, people.ownerA)).status).toBe(201);
+    // A draft or archived template is not used, by anyone.
+    expectError(await draftMessage(draft.id, people.ownerA), 404, 'NOT_FOUND');
+    expectError(await draftMessage(archived.id, people.ownerA), 404, 'NOT_FOUND');
+
+    // Communications: the same people, the same states.
+    expect((await campaign(team.id, people.staffA)).status).toBe(201);
+    expect((await campaign(sel.id, people.staffA2)).status).toBe(201);
+    expectError(await campaign(sel.id, people.staffA), 409, 'TEMPLATE_NOT_ALLOWED');
+    expectError(await campaign(priv.id, people.staffA), 409, 'TEMPLATE_NOT_ALLOWED');
+    expect((await campaign(sel.id, people.adminA)).status).toBe(201);
+    expectError(await campaign(draft.id, people.ownerA), 409, 'TEMPLATE_NOT_ALLOWED');
+    expectError(await campaign(archived.id, people.ownerA), 409, 'TEMPLATE_NOT_ALLOWED');
+
+    // The Communications overview offers each person only what they may use.
+    const offered = async (who: Who) =>
+      (
+        ok(await call('get', '/communications/overview', who)) as {
+          templates: { id: string }[];
+        }
+      ).templates.map((t) => t.id);
+    const touch = async (id: string) => {
+      const t = await getT(id);
+      ok(await patchT(id, { etag: t.etag, description: mark('Touched') }));
+    };
+    // Most recently changed first, so these three are in the overview's five.
+    for (const t of [team, sel, priv]) await touch(t.id);
+    const staff = await offered(people.staffA);
+    expect(staff).toContain(team.id);
+    expect(staff).not.toContain(sel.id);
+    expect(staff).not.toContain(priv.id);
+    const staff2 = await offered(people.staffA2);
+    expect(staff2).toEqual(expect.arrayContaining([team.id, sel.id]));
+    expect(staff2).not.toContain(priv.id);
+
+    // Firm B uses none of firm A's.
+    expectError(
+      await call(
+        'post',
+        '/communications',
+        people.ownerB,
+        { channel: 'EMAIL', name: mark('B'), templateId: team.id },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('Staff are not offered a sensitive field and may not add one; one already there may stay', async () => {
+    const sensitive = BUILT_IN_FIELDS.filter((f) => f.sensitive).map((f) => f.key);
+    expect(sensitive.length).toBeGreaterThan(0);
+    const keys = async (who: Who) =>
+      MergeFieldList.parse(ok(await call('get', '/template-merge-fields', who))).items.map(
+        (f) => f.key,
+      );
+    expect(await keys(people.staffA)).not.toEqual(expect.arrayContaining([sensitive[0]]));
+    expect(await keys(people.adminA)).toEqual(expect.arrayContaining(sensitive));
+
+    for (const field of sensitive) {
+      expectError(
+        await call('post', '/templates', people.staffA, {
+          kind: 'EMAIL',
+          name: mark('Sensitive'),
+          body: `<p>Amount: [${field}]</p>`,
+        }),
+        403,
+        'SENSITIVE_FIELD_NOT_ALLOWED',
+      );
+    }
+    // In the subject, in any case, and by import.
+    expectError(
+      await call('post', '/templates', people.staffA, {
+        kind: 'EMAIL',
+        name: mark('Sensitive'),
+        subject: `Due: [${sensitive[0]!.toUpperCase()}]`,
+        body: '<p>Hello</p>',
+      }),
+      403,
+      'SENSITIVE_FIELD_NOT_ALLOWED',
+    );
+    expectError(
+      await call('post', '/templates/import', people.staffA, {
+        kind: 'EMAIL',
+        name: mark('Imported'),
+        format: 'TEXT',
+        content: `Pay here: [${sensitive[0]}]`,
+      }),
+      403,
+      'SENSITIVE_FIELD_NOT_ALLOWED',
+    );
+
+    // An Admin adds one to a team template; Staff keep editing it, but add no other.
+    const t = await make(
+      { access: 'TEAM', body: `<p>Amount: [${sensitive[0]}]</p>` },
+      people.adminA,
+    );
+    const kept = detail(
+      await patchT(
+        t.id,
+        { etag: t.etag, body: `<p>Your amount: [${sensitive[0]}]</p>` },
+        people.staffA,
+      ),
+    );
+    expect(kept.body).toContain(`[${sensitive[0]}]`);
+    expectError(
+      await patchT(
+        t.id,
+        { etag: kept.etag, body: `<p>[${sensitive[0]}] [${sensitive[1]}]</p>` },
+        people.staffA,
+      ),
+      403,
+      'SENSITIVE_FIELD_NOT_ALLOWED',
+    );
+    // An Owner may.
+    expect(
+      (
+        await patchT(
+          t.id,
+          { etag: kept.etag, body: `<p>[${sensitive[0]}] [${sensitive[1]}]</p>` },
+          people.ownerA,
+        )
+      ).status,
+    ).toBe(200);
+    // Refusals change nothing and are not versions.
+    expect((await getT(t.id)).version).toBe(3);
+  });
+
+  it('custom fields: only Owner and Admin change them, and a missing value falls back safely', async () => {
+    const withFallback = MergeField.parse(
+      ok(
+        await call('post', '/template-merge-fields', people.adminA, {
+          key: `Office${run.replace(/[^a-z]/gi, 'x')}`,
+          label: 'Office',
+          fallback: '<b>Main office</b>',
+        }),
+        201,
+      ),
+    );
+    const without = MergeField.parse(
+      ok(
+        await call('post', '/template-merge-fields', people.ownerA, {
+          key: `Desk${run.replace(/[^a-z]/gi, 'x')}`,
+          label: 'Desk',
+        }),
+        201,
+      ),
+    );
+    // The fallback is kept as text, never markup.
+    expect(withFallback.fallback).toBe('Main office');
+    for (const res of [
+      await call('put', `/template-merge-fields/${withFallback.customId}`, people.staffA, {
+        label: 'Changed',
+      }),
+      await call('delete', `/template-merge-fields/${withFallback.customId}`, people.staffA),
+    ]) {
+      expectError(res, 403, 'FORBIDDEN');
+    }
+    // Firm B neither sees nor changes them.
+    const inB = MergeFieldList.parse(
+      ok(await call('get', '/template-merge-fields', people.ownerB, undefined, 'b')),
+    );
+    expect(inB.items.map((f) => f.key)).not.toContain(withFallback.key);
+    expectError(
+      await call(
+        'delete',
+        `/template-merge-fields/${withFallback.customId}`,
+        people.ownerB,
+        undefined,
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+
+    // Staff use them: a live preview fills the fallback, and one with none is listed unresolved.
+    const t = await make(
+      { body: `<p>Visit [${withFallback.key}] at [${without.key}]</p>` },
+      people.staffA,
+    );
+    const live = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c1 })),
+    );
+    expect(live.body).toContain('Visit Main office at');
+    expect(live.unresolved).toEqual([without.key]);
+    // Staff preview only their own clients.
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c2 }),
+      404,
+      'NOT_FOUND',
+    );
+  });
+});
+
+describe('R3-R10: sent history and dependencies', () => {
+  const sendFrom = async (templateId: string, text: string) => {
+    const d = ok(
+      await call('post', '/outbound-messages', people.staffA, {
+        channel: 'PORTAL',
+        subject: 'From a template (fake)',
+        body: text,
+        clientIds: [clients.c1],
+        templateId,
+      }),
+      201,
+    ) as { id: string; updatedAt: string };
+    ok(
+      await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+        version: d.updatedAt,
+      }),
+    );
+    return d.id;
+  };
+  const sent = (id: string) =>
+    inFirm('a', (tx) =>
+      tx.outboundMessage.findUniqueOrThrow({
+        where: { id },
+        select: { body: true, templateId: true, status: true },
+      }),
+    );
+
+  it('what went out, and the version it came from, stay after an edit, a rollback and an archive', async () => {
+    const t = await make({
+      status: 'ACTIVE',
+      subject: 'Hello (fake)',
+      access: 'TEAM',
+      body: '<p>Version one</p>',
+    });
+    const first = await sendFrom(t.id, `Sent from version one ${run}`);
+    const v2 = detail(await patchT(t.id, { etag: t.etag, body: '<p>Version two</p>' }));
+    expect(v2.version).toBe(2);
+    const second = await sendFrom(t.id, `Sent from version two ${run}`);
+
+    // Roll back to version 1 (a new version 3), then archive.
+    const v3 = detail(
+      await call('post', `/templates/${t.id}/versions/1/restore`, people.ownerA, {}),
+    );
+    expect([v3.version, v3.body]).toEqual([3, '<p>Version one</p>']);
+    ok(await call('post', `/templates/${t.id}/archive`, people.ownerA, {}));
+
+    // What went out is unchanged, and still names its template.
+    expect(await sent(first)).toMatchObject({
+      body: `Sent from version one ${run}`,
+      templateId: t.id,
+    });
+    expect(await sent(second)).toMatchObject({
+      body: `Sent from version two ${run}`,
+      templateId: t.id,
+    });
+
+    // Each use keeps its version, who sent it and when; the count is the sends.
+    const after = await getT(t.id);
+    expect(after.status).toBe('ARCHIVED');
+    expect(after.useCount).toBe(2);
+    expect(after.recentUses.map((u) => u.version).sort()).toEqual([1, 2]);
+    for (const u of after.recentUses) {
+      expect(u).toMatchObject({
+        purpose: 'MESSAGE',
+        usedBy: { userId: people.staffA.id },
+        usedIn: { module: 'outbound_message' },
+      });
+      expect(Number.isNaN(Date.parse(u.usedAt))).toBe(false);
+    }
+    expect(after.recentUses.map((u) => u.usedIn?.id).sort()).toEqual([first, second].sort());
+    expect(after.lastUsedAt).toBe(
+      after.recentUses
+        .map((u) => u.usedAt)
+        .sort()
+        .at(-1),
+    );
+
+    // The history keeps every version as saved, with who and when.
+    const versions = TemplateVersionList.parse(
+      ok(await call('get', `/templates/${t.id}/versions`, people.ownerA)),
+    ).items;
+    expect(versions.map((v) => v.version).sort()).toEqual([1, 2, 3]);
+    const one = TemplateVersion.parse(
+      ok(await call('get', `/templates/${t.id}/versions/1`, people.ownerA)),
+    );
+    expect(one.body).toBe('<p>Version one</p>');
+    // The library counts the uses too.
+    const page = MessageTemplatePage.parse(
+      ok(await call('get', '/templates?tab=all&status=ARCHIVED&pageSize=100', people.ownerA)),
+    );
+    expect(page.items.find((i) => i.id === t.id)?.useCount).toBe(2);
+
+    // Firm B reads none of it.
+    for (const path of [`/templates/${t.id}`, `/templates/${t.id}/versions`]) {
+      expectError(await call('get', path, people.ownerB, undefined, 'b'), 404, 'NOT_FOUND');
+    }
+  });
+
+  it('a rollback that changes what an active automation sends asks to confirm first', async () => {
+    const t = await make({
+      subject: 'S',
+      status: 'ACTIVE',
+      includeInAutomations: true,
+      body: '<p>First text</p>',
+    });
+    const v2 = detail(await patchT(t.id, { etag: t.etag, body: '<p>Second text</p>' }));
+    await inFirm('a', async (tx) => {
+      const rule = await tx.automationRule.create({
+        data: { businessId: firms.a, name: mark('Rule'), category: 'CLIENTS' },
+      });
+      const v = await tx.automationRuleVersion.create({
+        data: {
+          businessId: firms.a,
+          ruleId: rule.id,
+          version: 1,
+          triggerModule: 'CLIENTS',
+          triggerEvent: 'client.created',
+          actions: [{ id: 'a1', type: 'SEND_EMAIL', templateId: t.id }],
+        },
+      });
+      await tx.automationRule.update({
+        where: { id: rule.id },
+        data: { status: 'ACTIVE', currentVersionId: v.id },
+      });
+    });
+    const restore = (body: object) =>
+      call('post', `/templates/${t.id}/versions/1/restore`, people.ownerA, body);
+    expectError(await restore({}), 409, 'AUTOMATION_IN_USE');
+    // Refused, nothing changed.
+    expect((await getT(t.id)).version).toBe(v2.version);
+    // Restoring the version it already has changes no text, so it needs no yes.
+    expect(
+      (await call('post', `/templates/${t.id}/versions/2/restore`, people.ownerA, {})).status,
+    ).toBe(200);
+    const done = detail(await restore({ confirmAutomationImpact: true }));
+    expect(done.body).toBe('<p>First text</p>');
+    expectError(await restore({ unknown: true }), 400, 'VALIDATION_FAILED');
+  });
+});
+
+describe('R3-R11: import and file limits', () => {
+  const ticket = (sizeBytes: number, more: object = {}) =>
+    call('post', '/templates/import/uploads', people.staffA, {
+      fileName: 'limits.docx',
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      sizeBytes,
+      sha256: 'a'.repeat(64),
+      ...more,
+    });
+  const importText = (content: string, format: 'TEXT' | 'HTML' = 'TEXT', kind = 'EMAIL') =>
+    call('post', '/templates/import', people.staffA, {
+      kind,
+      name: mark('Limits'),
+      format,
+      content,
+    });
+
+  it("a Word document's own limit: exactly 10 MB is taken, a byte more, empty or another type is not", async () => {
+    expect(TEMPLATE_IMPORT_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect((await ticket(TEMPLATE_IMPORT_MAX_BYTES)).status).toBe(201);
+    for (const res of [
+      await ticket(TEMPLATE_IMPORT_MAX_BYTES + 1),
+      await ticket(0),
+      await ticket(1024, { contentType: 'application/pdf' }),
+      await ticket(1024, { fileName: 'limits.doc' }),
+    ]) {
+      expectError(res, 400, 'VALIDATION_FAILED');
+    }
+  });
+
+  it('pasted content up to 200,000 characters; what it makes holds at most 50,000', async () => {
+    // Under the template's limit: taken.
+    const fits = ImportTemplateResult.parse(ok(await importText('a'.repeat(49_000)), 201));
+    expect(fits.template.body.length).toBeLessThanOrEqual(TEMPLATE_BODY_MAX_CHARS);
+    // Within the paste limit, but longer than a template holds once converted: a clear 400.
+    const long = await importText('a'.repeat(TEMPLATE_IMPORT_MAX_CHARS));
+    expectError(long, 400, 'VALIDATION_FAILED');
+    expect(JSON.stringify(long.body)).toContain('50,000 characters');
+    // Over the paste limit.
+    expectError(
+      await importText('a'.repeat(TEMPLATE_IMPORT_MAX_CHARS + 1)),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Escaping counts: 12,500 "<" are 50,000 characters once escaped, plus the paragraph.
+    expectError(await importText('<'.repeat(12_500)), 400, 'VALIDATION_FAILED');
+  });
+
+  it('what is stored and what is shown carry no script, handler, frame or unsafe link', async () => {
+    const html = ImportTemplateResult.parse(
+      ok(
+        await importText(
+          [
+            '<p>Hello [Client First Name]</p>',
+            '<img src="x" onerror="alert(1)">',
+            '<iframe src="https://evil.example.test"></iframe>',
+            '<svg onload="alert(1)"><circle /></svg>',
+            '<form action="https://evil.example.test"><input name="p" /></form>',
+            '<a href="data:text/html;base64,PHNjcmlwdD4=">data</a>',
+            '<a href="https://portal.example.test/ok">ok</a>',
+            '<style>body{display:none}</style>',
+          ].join(''),
+          'HTML',
+        ),
+        201,
+      ),
+    );
+    const unsafe = /<script|onerror|onload|<iframe|<svg|<form|<input|data:text|<style|javascript:/i;
+    expect(html.template.body).not.toMatch(unsafe);
+    expect(html.template.body).toContain('href="https://portal.example.test/ok"');
+    expect(html.removed).toBeGreaterThanOrEqual(5);
+    const shown = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${html.template.id}/preview`, people.staffA, {})),
+    );
+    expect(shown.body).not.toMatch(unsafe);
+
+    // Plain text is never read as markup: it is stored and shown escaped.
+    const text = ImportTemplateResult.parse(
+      ok(await importText('<img src=x onerror=alert(1)> and <b>bold</b>'), 201),
+    );
+    expect(text.template.body).not.toContain('<img');
+    expect(text.template.body).toContain('&lt;img');
+    const plain = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${text.template.id}/preview`, people.staffA, {})),
+    );
+    expect(plain.body).not.toContain('<img');
+    // An SMS takes HTML as its plain text only.
+    const sms = ImportTemplateResult.parse(
+      ok(await importText('<p>Hi <script>alert(1)</script><b>there</b></p>', 'HTML', 'SMS'), 201),
+    );
+    expect(sms.template.body).not.toMatch(/<|script|alert/);
+  });
+});
+
+describe('R3-R12: branding against the firm details, and what was sent', () => {
+  const brandingOf = async (id: string) =>
+    RenderedTemplate.parse(ok(await call('post', `/templates/${id}/preview`, people.ownerA, {})))
+      .branding;
+  const details = {
+    addressLine1: '100 Fake Street',
+    addressLine2: null,
+    city: 'Springfield',
+    state: 'IL',
+    postalCode: '62701',
+    contactPhone: '(555) 010-0000',
+    contactEmail: 'office@firm.example.test',
+    website: 'https://firm.example.test',
+  };
+
+  it("a letter's letterhead is the firm's approved name and details, as they are now", async () => {
+    const before = await inFirm('a', (tx) =>
+      tx.businessSettings.findUnique({ where: { businessId: firms.a } }),
+    );
+    const firm = await asOwner({ kind: 'platform' }, (tx) =>
+      tx.business.findUniqueOrThrow({
+        where: { id: firms.a },
+        select: { name: true, legalName: true },
+      }),
+    );
+    const letter = await make({
+      kind: 'LETTER_NOTICE',
+      subject: 'Letter',
+      body: '<p>Dear client</p>',
+    });
+    try {
+      await inFirm('a', (tx) =>
+        tx.businessSettings.upsert({
+          where: { businessId: firms.a },
+          update: details,
+          create: { businessId: firms.a, ...details },
+        }),
+      );
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: `Fake Legal ${run}` } }),
+      );
+      expect((await brandingOf(letter.id))?.letterhead).toMatchObject({
+        name: `Fake Legal ${run}`,
+        lines: [
+          '100 Fake Street',
+          'Springfield, IL 62701',
+          '(555) 010-0000',
+          'office@firm.example.test',
+          'https://firm.example.test',
+        ],
+      });
+      // Without a legal name, the firm's name; a changed detail shows at once.
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: null } }),
+      );
+      await inFirm('a', (tx) =>
+        tx.businessSettings.update({
+          where: { businessId: firms.a },
+          data: { contactPhone: '(555) 010-9999' },
+        }),
+      );
+      const now = (await brandingOf(letter.id))?.letterhead;
+      expect(now?.name).toBe(firm.name);
+      expect(now?.lines).toContain('(555) 010-9999');
+      // Firm B's letter carries firm B's details, never firm A's.
+      const theirs = await make(
+        { kind: 'LETTER_NOTICE', subject: 'L', body: '<p>x</p>' },
+        people.ownerB,
+        'b',
+      );
+      const b = RenderedTemplate.parse(
+        ok(await call('post', `/templates/${theirs.id}/preview`, people.ownerB, {}, 'b')),
+      ).branding?.letterhead;
+      expect(b?.lines ?? []).not.toContain('100 Fake Street');
+    } finally {
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.business.update({ where: { id: firms.a }, data: { legalName: firm.legalName } }),
+      );
+      if (before) {
+        const { businessId: _b, ...rest } = before;
+        await inFirm('a', (tx) =>
+          tx.businessSettings.update({
+            where: { businessId: firms.a },
+            data: Object.fromEntries(
+              Object.keys(details).map((k) => [k, rest[k as keyof typeof rest]]),
+            ),
+          }),
+        );
+      }
+    }
+  });
+
+  it('each kind carries only its own branding: an email the footer, a letter the letterhead, a text or a portal message none', async () => {
+    ok(await call('put', '/template-branding', people.ownerA, { footerText: `Footer ${run}` }));
+    try {
+      const of = async (body: object) => brandingOf((await make(body)).id);
+      for (const kind of ['EMAIL', 'CAMPAIGN']) {
+        expect(await of({ kind, subject: 'S' })).toMatchObject({
+          letterhead: null,
+          signature: null,
+          footer: `Footer ${run}`,
+        });
+      }
+      expect((await of({ kind: 'LETTER_NOTICE', subject: 'S' }))?.footer).toBe(`Footer ${run}`);
+      // Emailed from an invoice (Message Client), it carries the footer too, so Preview shows it.
+      expect(await of({ kind: 'INVOICE_PAYMENT', body: '<p>Hello</p>' })).toMatchObject({
+        letterhead: null,
+        signature: null,
+        footer: `Footer ${run}`,
+      });
+      // An appointment's and a lead's own emails carry no firm footer: Preview shows none.
+      for (const kind of ['SMS', 'PORTAL_MESSAGE', 'APPOINTMENT', 'LEAD_FOLLOW_UP']) {
+        expect(await of({ kind, body: 'Hello' })).toBeNull();
+      }
+    } finally {
+      ok(await call('put', '/template-branding', people.ownerA, { footerText: null }));
+    }
+  });
+
+  it('changing the branding changes neither a sent message nor the template', async () => {
+    const t = await make({ status: 'ACTIVE', access: 'TEAM', subject: 'Hello (fake)' });
+    ok(await call('put', '/template-branding', people.ownerA, { footerText: `Old footer ${run}` }));
+    try {
+      const d = ok(
+        await call('post', '/outbound-messages', people.staffA, {
+          channel: 'PORTAL',
+          subject: 'From a template (fake)',
+          body: `Sent before the change (${run})`,
+          clientIds: [clients.c1],
+          templateId: t.id,
+        }),
+        201,
+      ) as { id: string; updatedAt: string };
+      ok(
+        await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+          version: d.updatedAt,
+        }),
+      );
+      const sent = () =>
+        inFirm('a', (tx) =>
+          tx.outboundMessage.findUniqueOrThrow({
+            where: { id: d.id },
+            select: { body: true, subject: true },
+          }),
+        );
+      const was = await sent();
+      ok(
+        await call('put', '/template-branding', people.ownerA, { footerText: `New footer ${run}` }),
+      );
+      expect(await sent()).toEqual(was);
+      const after = await getT(t.id);
+      expect([after.version, after.body]).toEqual([t.version, t.body]);
+    } finally {
+      ok(await call('put', '/template-branding', people.ownerA, { footerText: null }));
+    }
   });
 });

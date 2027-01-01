@@ -319,6 +319,16 @@ describe('requests', () => {
     });
     await expect(update({ voidReason: 'Another reason' })).rejects.toThrow(/set once/);
     await expect(update({ title: 'Renamed' })).rejects.toThrow(/VOIDED request cannot change/);
+    // Only its folder (FS-R35): filed in one, and out of it again so the folder can go.
+    const folder = await as(A).esignFolder.create({
+      data: { businessId: A.id, name: `Fake shelf ${randomUUID()}`, kind: 'SIGNED' },
+    });
+    await expect(update({ folderId: folder.id })).resolves.toMatchObject({ folderId: folder.id });
+    await expect(update({ folderId: null, title: 'Renamed' })).rejects.toThrow(
+      /VOIDED request cannot change/,
+    );
+    await expect(update({ folderId: null })).resolves.toMatchObject({ folderId: null });
+    await as(A).esignFolder.delete({ where: { id: folder.id } });
   });
 });
 
@@ -842,6 +852,26 @@ describe('the module switch', () => {
         data: { portalName: 'A portal' },
       }),
     ).resolves.toMatchObject({ enabledModules: ['esign'] });
+  });
+
+  it('lets the platform switch a module for a firm, and nobody else', async () => {
+    const C = { id: randomUUID() };
+    await db.withScope({ kind: 'platform' }, (tx) =>
+      tx.business.create({ data: { id: C.id, slug: `mod-${C.id.slice(0, 8)}`, name: 'Modules' } }),
+    );
+    const call = (tx: Prisma.TransactionClient) =>
+      tx.$queryRaw<
+        { m: string[] }[]
+      >`SELECT app_platform_set_business_module(${C.id}::uuid, 'esign', true, 'New firm') AS m`;
+    await expect(
+      db.withScope({ kind: 'business', businessId: C.id }, (tx) => call(tx)),
+    ).rejects.toThrow(/platform scope only/);
+    const rows = await db.withScope({ kind: 'platform' }, (tx) => call(tx));
+    expect(rows[0]!.m).toEqual(['esign']);
+    const audit = await db.withScope({ kind: 'business', businessId: C.id }, (tx) =>
+      tx.auditLog.findMany({ where: { businessId: C.id, action: 'module.enabled' } }),
+    );
+    expect(audit).toHaveLength(1);
   });
 
   it('switches through app_set_business_module, with a firm audit row per change', async () => {

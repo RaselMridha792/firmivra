@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  INTEGRATION_REQUEST_NOTICE_STATUSES,
   AnnouncementPlace,
   NOTIFICATION_EVENTS,
   type NotificationEvent,
@@ -117,6 +118,8 @@ export const DIRECTIONAL_EVENTS: ReadonlySet<NotificationEvent> = new Set<Notifi
 /** Events whose caller may name the members to reach (`toUserIds`): a rule's Notify staff. */
 export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<NotificationEvent>([
   'automation.notice',
+  // Integrations Review 3 (O13): the requester and the firm's Owners and Admins.
+  'integration-request.decided',
   // Tax Planning Review 2: a project deadline's owner and the coworkers it is shared with.
   'project-deadline.reminder',
   // Reports Review 3 row 02: the recipient the Reports job just checked.
@@ -542,12 +545,12 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
     });
     return p && { clientId: p.advisoryClient.clientId, values: { title: short(p.name) } };
   },
-  // Integrations Review 3 (R07): a request Firmivra marked Available or Declined. It reaches only
-  // its requester (while an ACTIVE member) and names the tool and the status, never the Super
-  // Admin's internal note. Any other status has no notice.
+  // Integrations Review 3 (R07, O13): a request Firmivra moved to Under Review, Available or
+  // Declined. It names the tool and the status, never the Super Admin's internal note. Any other
+  // status has no notice.
   integration_request: async (tx, businessId, id) => {
     const r = await tx.integrationRequest.findFirst({
-      where: { businessId, id, status: { in: ['AVAILABLE', 'DECLINED'] } },
+      where: { businessId, id, status: { in: [...INTEGRATION_REQUEST_NOTICE_STATUSES] } },
       select: { providerName: true, status: true, requestedByUserId: true },
     });
     return (

@@ -13,7 +13,6 @@ import {
   addEvents,
   addLinks,
   documentColumns,
-  ensureDefaultConsent,
   EsignFieldValues,
   fresh,
   inFirm,
@@ -34,8 +33,10 @@ import {
   toRecipient,
   toRequest,
 } from './esign-prisma.js';
+import type { CorrectionScope } from '../lifecycle/correction-scope.js';
 import type {
   EsignApprovalNote,
+  EsignCorrectionRecord,
   EsignDocumentRecord,
   EsignDraftPatch,
   EsignEventRecord,
@@ -128,6 +129,7 @@ export function requestWhere(f: EsignRequestFilter): Prisma.EsignRequestWhereInp
     AND: and,
     ...(f.statuses && { status: { in: [...f.statuses] } }),
     ...(f.clientId && { clientId: f.clientId }),
+    ...(f.folderId !== undefined && { folderId: f.folderId }),
     ...(f.senderUserId && { senderUserId: f.senderUserId }),
     ...(range(f.lastActivityFrom, f.lastActivityBefore) && {
       lastActivityAt: range(f.lastActivityFrom, f.lastActivityBefore),
@@ -225,6 +227,17 @@ export class PrismaEsignRepository implements EsignRepository {
     return row && toRequest(row);
   }
 
+  async correction(businessId: string, id: string): Promise<EsignCorrectionRecord | null> {
+    const row = await this.db(businessId).esignCorrection.findFirst({ where: { requestId: id } });
+    if (!row) return null;
+    return {
+      ...{ originalRequestId: row.originalRequestId, version: row.version, reason: row.reason },
+      scope: row.scope as unknown as CorrectionScope,
+      ...{ beforeSha256: row.beforeSha256, afterSha256: row.afterSha256 },
+      ...{ actorUserId: row.actorUserId, createdAt: row.createdAt },
+    };
+  }
+
   async documentBytes(businessId: string, id: string): Promise<number> {
     const sum = await this.db(businessId).esignDocument.aggregate({
       where: { requestId: id },
@@ -271,9 +284,13 @@ export class PrismaEsignRepository implements EsignRepository {
     return member.esignRole?.role ?? 'STAFF';
   }
 
-  /** Always true: a firm with no consent version gets the default text at its first send. */
-  consentPublished(_businessId: string): Promise<boolean> {
-    return Promise.resolve(true);
+  /** FS-008: nothing is sent before the firm has published its consent text. */
+  async consentPublished(businessId: string): Promise<boolean> {
+    const found = await this.db(businessId).esignConsentVersion.findFirst({
+      where: { businessId },
+      select: { id: true },
+    });
+    return found !== null;
   }
 
   async approvalNotes(businessId: string, id: string): Promise<EsignApprovalNote[]> {
@@ -396,9 +413,17 @@ export class PrismaEsignRepository implements EsignRepository {
   }
 
   async sendDraft(businessId: string, id: string, write: EsignSendWrite, readAt: Date) {
+    const sealed = await this.values.seal(businessId, write.mergeValues);
     return inFirm(this.database, businessId, async (tx) => {
       const locked = await lockRequest(tx, id);
       if (locked?.status !== 'DRAFT' || !fresh(locked, readAt)) return null;
+      // Before SENT: the database then freezes the sender's values.
+      for (const [fieldId, valueEnc] of sealed) {
+        await tx.esignField.update({
+          where: { id: fieldId, requestId: id, recipientId: null },
+          data: { valueEnc },
+        });
+      }
       for (const t of write.turn) {
         await tx.esignRecipient.update({
           where: { id: t.recipientId },
@@ -409,6 +434,8 @@ export class PrismaEsignRepository implements EsignRepository {
         where: { id },
         data: {
           status: 'SENT',
+          // FS-R35: a Drafts folder holds drafts only.
+          folderId: null,
           sentAt: write.sentAt,
           expiresAt: write.expiresAt,
           originalSha256: write.originalSha256,
@@ -420,9 +447,19 @@ export class PrismaEsignRepository implements EsignRepository {
       );
       await addLinks(tx, businessId, id, links, 'SIGN');
       await addEvents(tx, businessId, id, [write.event]);
+      if (write.correction) {
+        const { scope, ...c } = write.correction;
+        await tx.esignCorrection.create({
+          data: {
+            ...c,
+            businessId,
+            requestId: id,
+            scope: scope as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
       const emailIds = await queueEmails(tx, businessId, id, write.emails);
-      const defaultConsentId = await ensureDefaultConsent(tx, businessId);
-      return { request: toRequest(row), emailIds, ...(defaultConsentId && { defaultConsentId }) };
+      return { request: toRequest(row), emailIds };
     });
   }
 

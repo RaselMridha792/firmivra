@@ -27,7 +27,7 @@ import { FieldPanel, SENDER, senderCanFill, senderText } from './field-panel';
 import { NextStepLink } from './next-step-link';
 import { requestKey, stepHref } from './steps';
 
-/** The palette: what a signer fills in (all 12 supported signing field types). */
+/** The palette: all 15 supported field types (FS-007/FS-N07 adds Title, Timestamp, Preparer image). */
 const PALETTE: EsignFieldType[] = [
   'SIGNATURE',
   'INITIALS',
@@ -41,6 +41,9 @@ const PALETTE: EsignFieldType[] = [
   'RADIO',
   'DROPDOWN',
   'ATTACHMENT',
+  'TITLE',
+  'TIMESTAMP',
+  'PREPARER_IMAGE',
 ];
 /** The widest a page is drawn, in CSS pixels (a letter page at 96 dpi). */
 const MAX_PAGE_WIDTH = 816;
@@ -111,6 +114,13 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
   });
 
   useEffect(() => closeThumbFiles, []);
+  // Unsaved field changes are not lost to a reload or a closed tab without a warning.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -140,12 +150,23 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
   }
   const patch = (key: string, p: Partial<FieldDraft>) =>
     edit(fields.map((f) => (f.key === key ? { ...f, ...p } : f)));
+  // FS-N07: Remove saves at once, so a removed field stays removed after a reload. If another
+  // unsaved change can't be saved yet, the removal waits for Save fields like any other edit.
   const remove = (key: string) => {
+    if (save.isPending) return;
     const f = fields.find((x) => x.key === key);
-    edit(fields.filter((x) => x.key !== key));
+    const next = fields.filter((x) => x.key !== key);
     setActiveKey(null);
     // The keyboard stays on the field's page.
     if (f) framesRef.current.get(f.pageIndex)?.focus();
+    const result = toBody(next);
+    if (!result.ok) {
+      edit(next);
+      return;
+    }
+    setFields(next);
+    setProblem(null);
+    persist(next, result.body);
   };
   const copy = (f: FieldDraft) => {
     const c = duplicate(f);
@@ -153,20 +174,21 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
     setActiveKey(c.key);
     setFocusKey(c.key);
   };
-  // FS-007: dedicated tools for a signer's title and a timestamp. Both are TEXT fields with a
-  // preset label, so no new field type (or database enum change) is needed.
+  // FS-007 / FS-N07: Title and Timestamp belong to the signer (Timestamp is server-filled);
+  // Preparer image is always staff-placed and can never be assigned to a signer.
   function add(type: EsignFieldType, label = '') {
     const size = DEFAULT_SIZE[type];
     const onPage = fields.filter((f) => f.pageIndex === page).length;
+    const recipientId = type === 'PREPARER_IMAGE' ? null : owner === SENDER ? null : owner;
     const f: FieldDraft = {
       key: newKey(),
-      recipientId: owner === SENDER ? null : owner,
+      recipientId,
       type,
       pageIndex: page,
       x: 0.1,
       y: Math.min(0.1 + (onPage % 12) * 0.07, 1 - size.h),
       ...size,
-      required: owner !== SENDER && type !== 'CHECKBOX',
+      required: recipientId !== null && type !== 'CHECKBOX' && type !== 'TIMESTAMP',
       label,
       mergeKey: null,
       value: '',
@@ -185,16 +207,21 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
       if (result.key) setActiveKey(result.key);
       return;
     }
-    save.mutate(result.body, {
+    persist(fields, result.body);
+  }
+  function persist(sent: FieldDraft[], body: EsignPutFieldsBody) {
+    save.mutate(body, {
       onSuccess: (detail) => {
         queryClient.setQueryData(requestKey(r.id), detail);
         // The list comes back in the order sent: keep each field's key so focus and selection stay.
-        const same = detail.fields.length === fields.length;
+        const same = detail.fields.length === sent.length;
         setFields(
-          detail.fields.map((f, i) => ({ ...fromField(f), key: (same && fields[i]?.key) || f.id })),
+          detail.fields.map((f, i) => ({ ...fromField(f), key: (same && sent[i]?.key) || f.id })),
         );
         setDirty(false);
       },
+      // Not saved: the change stays on screen, marked unsaved, and Save fields tries again.
+      onError: () => setDirty(true),
     });
   }
   const colourOf = (f: FieldDraft) => {
@@ -267,6 +294,7 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
           </p>
           {active && (
             <FieldPanel
+              requestId={r.id}
               f={active}
               signers={signers}
               values={values}
@@ -313,7 +341,8 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
                   >
                     <PageThumb
                       url={api.esign.documentContentUrl(r.id, doc.id)}
-                      isPdf={doc.contentType === 'application/pdf'}
+                      // FS-C04: a Word file's content comes as the PDF it is sent as.
+                      isPdf={!doc.contentType.startsWith('image/')}
                       page={p.page}
                       rotation={p.rotation}
                       size={doc.pageSizes[p.page] ?? { width: 612, height: 792 }}
@@ -331,6 +360,11 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
                             colour={colour}
                             owner={name}
                             text={f.recipientId === null ? senderText(f, values) : undefined}
+                            image={
+                              f.type === 'PREPARER_IMAGE'
+                                ? (api.esign.fieldImageUrl(r.id, f.value) ?? undefined)
+                                : undefined
+                            }
                             active={f.key === activeKey}
                             focus={f.key === focusKey}
                             frame={() => framesRef.current.get(i)?.getBoundingClientRect()}

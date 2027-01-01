@@ -22,6 +22,16 @@ export interface Person {
   phone: string | null;
 }
 export type Reason = 'UNSUBSCRIBED' | 'INVALID' | 'MISSING_CHANNEL' | 'NO_CONSENT' | 'DUPLICATE';
+/** The code a recipient left out for this reason is saved with. */
+export const FAILURE_CODE: Record<Reason, string> = {
+  UNSUBSCRIBED: 'unsubscribed',
+  INVALID: 'invalid_address',
+  MISSING_CHANNEL: 'missing_address',
+  NO_CONSENT: 'no_consent',
+  DUPLICATE: 'duplicate',
+};
+/** R3-R05: how an announcement reaches a client: in the portal, or by email (no portal login). */
+export type AnnouncementRoute = 'PORTAL' | 'EMAIL';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const E164 = /^\+[1-9]\d{6,14}$/;
@@ -58,21 +68,7 @@ export class CommunicationAudienceService {
     people: Person[],
   ): Promise<Map<string, Exclude<Reason, 'DUPLICATE'>>> {
     const out = new Map<string, Exclude<Reason, 'DUPLICATE'>>();
-    if (channel === 'ANNOUNCEMENT') {
-      // CM-F05: the portal shows an announcement to its recipients only, so only clients with an
-      // active portal login can get one (New Message's rule); leads have no portal.
-      const ids = people.filter((p) => p.kind === 'CLIENT').map((p) => p.id);
-      const accounts = ids.length
-        ? await ctx.tx.clientAccount.findMany({
-            where: { businessId: ctx.businessId, clientId: { in: ids }, status: 'ACTIVE' },
-            select: { clientId: true },
-          })
-        : [];
-      const portal = new Set(accounts.map((a) => a.clientId));
-      for (const p of people)
-        if (p.kind === 'LEAD' || !portal.has(p.id)) out.set(keyOf(p), 'MISSING_CHANNEL');
-      return out;
-    }
+    if (channel === 'ANNOUNCEMENT') return (await this.announcementReach(ctx, people)).reasons;
     const clientIds = people.filter((p) => p.kind === 'CLIENT').map((p) => p.id);
     const leadIds = people.filter((p) => p.kind === 'LEAD').map((p) => p.id);
     const rows = await ctx.tx.communicationConsent.findMany({
@@ -106,6 +102,69 @@ export class CommunicationAudienceService {
       else if (channel === 'SMS' && standing !== 'OPTED_IN') out.set(keyOf(p), 'NO_CONSENT');
     }
     return out;
+  }
+
+  /**
+   * How each person can get an announcement, or why not. CM-F05: a client with an active portal
+   * login sees it in the portal, as before (unless they turned portal announcements off).
+   * R3-R05: a client without a portal login gets it by email instead, with a no-login unsubscribe
+   * link, unless they opted out of announcement emails or of all email, or the address is
+   * missing, invalid or bouncing. Leads have no portal and are never sent announcements.
+   */
+  async announcementReach(
+    ctx: Pick<SegCtx, 'tx' | 'businessId'>,
+    people: Person[],
+  ): Promise<{
+    reasons: Map<string, Exclude<Reason, 'DUPLICATE'>>;
+    routes: Map<string, AnnouncementRoute>;
+  }> {
+    const reasons = new Map<string, Exclude<Reason, 'DUPLICATE'>>();
+    const routes = new Map<string, AnnouncementRoute>();
+    const ids = people.filter((p) => p.kind === 'CLIENT').map((p) => p.id);
+    const [accounts, optOuts, consents] = ids.length
+      ? await Promise.all([
+          ctx.tx.clientAccount.findMany({
+            where: { businessId: ctx.businessId, clientId: { in: ids }, status: 'ACTIVE' },
+            select: { clientId: true },
+          }),
+          ctx.tx.communicationOptOut.findMany({
+            where: { businessId: ctx.businessId, clientId: { in: ids }, category: 'ANNOUNCEMENT' },
+            select: { clientId: true, channel: true },
+          }),
+          ctx.tx.communicationConsent.findMany({
+            where: { businessId: ctx.businessId, channel: 'EMAIL', clientId: { in: ids } },
+            select: { clientId: true, status: true, source: true },
+          }),
+        ])
+      : [[], [], []];
+    const portal = new Set(accounts.map((a) => a.clientId));
+    const off = new Set(optOuts.map((o) => `${o.channel}:${o.clientId}`));
+    // Communications Review 3 R09: a bounce on an address that has changed since no longer counts.
+    const standing = new Map(
+      consents.map((r) => [
+        r.clientId,
+        (r.status === 'BOUNCED' || r.status === 'INVALID') && r.source === ADDRESS_CHANGED
+          ? null
+          : r.status,
+      ]),
+    );
+    for (const p of people) {
+      const key = keyOf(p);
+      if (p.kind === 'LEAD') reasons.set(key, 'MISSING_CHANNEL');
+      else if (portal.has(p.id)) {
+        if (off.has(`PORTAL:${p.id}`)) reasons.set(key, 'UNSUBSCRIBED');
+        else routes.set(key, 'PORTAL');
+      } else {
+        const said = standing.get(p.id);
+        if (!p.email) reasons.set(key, 'MISSING_CHANNEL');
+        else if (!EMAIL.test(p.email)) reasons.set(key, 'INVALID');
+        else if (off.has(`EMAIL:${p.id}`) || said === 'OPTED_OUT' || said === 'COMPLAINED')
+          reasons.set(key, 'UNSUBSCRIBED');
+        else if (said === 'BOUNCED' || said === 'INVALID') reasons.set(key, 'INVALID');
+        else routes.set(key, 'EMAIL');
+      }
+    }
+    return { reasons, routes };
   }
 
   private async loadPeople(ctx: SegCtx, clientIds: string[], leadIds: string[]): Promise<Person[]> {
@@ -149,6 +208,8 @@ export class CommunicationAudienceService {
     summary: AudienceSummary;
     eligible: Person[];
     excluded: { person: Person; reason: Reason }[];
+    /** R3-R05: an announcement's route for each eligible person (empty for other channels). */
+    routes: Map<string, AnnouncementRoute>;
   }> {
     const entries = await ctx.tx.communicationAudienceEntry.findMany({
       where: { businessId: ctx.businessId, communicationId: comm.id },
@@ -189,7 +250,8 @@ export class CommunicationAudienceService {
     const people = await this.loadPeople(ctx, [...clientIds], [...leadIds]);
     const manual = people.filter((p) => (p.kind === 'CLIENT' ? outC : outL).has(p.id));
     const rest = people.filter((p) => !(p.kind === 'CLIENT' ? outC : outL).has(p.id));
-    const why = await this.reasons(ctx, comm.channel, rest);
+    const reach = comm.channel === 'ANNOUNCEMENT' ? await this.announcementReach(ctx, rest) : null;
+    const why = reach ? reach.reasons : await this.reasons(ctx, comm.channel, rest);
     const excluded: { person: Person; reason: Reason }[] = [];
     const eligible: Person[] = [];
     const seen = new Set<string>();
@@ -229,9 +291,17 @@ export class CommunicationAudienceService {
         finalCount: eligible.length,
         chips,
         calculatedAt: new Date().toISOString(),
+        // R3-R05: how many see it in the portal and how many get it by email.
+        reach: reach
+          ? {
+              portal: eligible.filter((p) => reach.routes.get(keyOf(p)) === 'PORTAL').length,
+              email: eligible.filter((p) => reach.routes.get(keyOf(p)) === 'EMAIL').length,
+            }
+          : null,
       },
       eligible,
       excluded,
+      routes: reach?.routes ?? new Map<string, AnnouncementRoute>(),
     };
   }
 

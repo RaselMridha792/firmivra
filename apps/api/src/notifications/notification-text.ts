@@ -381,19 +381,18 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Recurring task not created',
     body: `${text(p, 'title') ?? 'A recurring task'}: a task could not be created after several tries. Open the series to see why.`,
   }),
-  // Integrations Review 3 (R07): the tool the member asked for and its new status, in plain words.
+  // Integrations Review 3 (R07, O13): the tool the firm asked for and its new status, in plain
+  // words; the requester, Owners and Admins read the same.
   'integration-request.decided': (p) => {
     const tool = text(p, 'title') ?? 'the tool you asked for';
-    // Octavia (Dec 24): the requester's final words are Available or Unavailable.
-    return text(p, 'status') === 'DECLINED'
-      ? {
-          title: 'Integration unavailable',
-          body: `Your integration request for ${tool} is Unavailable.`,
-        }
-      : {
-          title: 'Integration available',
-          body: `Your integration request for ${tool} is now Available.`,
-        };
+    // Octavia (Dec 24): the final words are Available or Unavailable.
+    const [title, status] =
+      text(p, 'status') === 'DECLINED'
+        ? ['Integration unavailable', 'is Unavailable']
+        : text(p, 'status') === 'REVIEWING'
+          ? ['Integration request under review', 'is now Under Review']
+          : ['Integration available', 'is now Available'];
+    return { title, body: `Your firm's integration request for ${tool} ${status}.` };
   },
   // Compliance Review 3 (Send Reminder Now): the deadline's name, its official due date and, for
   // the member, the client.

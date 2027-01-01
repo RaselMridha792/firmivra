@@ -10,10 +10,18 @@ import { AnnouncementPlace } from '@firmivra/types';
 import { inJobSlot } from '../common/job-slots.js';
 import { AuditService } from '../audit/audit.service.js';
 import { announcementSettingsIn } from '../client-portal/announcement-policy.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { liveAnnouncement, Notifier } from '../notifications/notifier.js';
 import { fill } from '../templates/merge-fields.js';
-import { e164, type Person } from './communications-audience.service.js';
+import {
+  CommunicationAudienceService,
+  e164,
+  FAILURE_CODE,
+  keyOf,
+  type Person,
+} from './communications-audience.service.js';
 import {
   CommunicationProviders,
   type DeliveryMessage,
@@ -21,7 +29,13 @@ import {
 } from './communications-provider.js';
 import { BOUNCED_SOFT, bounceCode } from './communications.common.js';
 import { CommunicationsService } from './communications.service.js';
-import { HELD_ON_DEV } from './firmivra-mail.js';
+import { FIRMIVRA_MAIL, HELD_ON_DEV } from './firmivra-mail.js';
+import { announcementEmailHtml, announcementUnsubscribeUrl } from './announcement-email.js';
+import {
+  hashUnsubscribeToken,
+  makeUnsubscribeToken,
+  UNSUBSCRIBE_TOKEN_DAYS,
+} from '../templates/template-links.service.js';
 
 /** The job's advisory lock key: fixed, in a range no other module uses ("R5" = 0x5235). */
 export const COMMUNICATION_LOCK_KEY = 0x5235_0100;
@@ -64,6 +78,8 @@ export type DeliveryRunResult =
       failed: number;
       /** CP-3d: announcement notices sent (one per client and announcement). */
       notices: number;
+      /** R3-R05: announcement emails sent to clients without a portal login. */
+      announcementEmails: number;
     };
 
 /** A normalized provider event (the webhook routes of a provider adapter produce these). */
@@ -95,9 +111,11 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly campaigns: CommunicationsService,
+    private readonly audiences: CommunicationAudienceService,
     private readonly providers: CommunicationProviders,
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -136,7 +154,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
 
   /** One run under the lock; `{ skipped: true }` when another task holds it. */
   async run(options: DeliveryRunOptions = {}): Promise<DeliveryRunResult> {
-    const total = { started: 0, sent: 0, failed: 0, notices: 0 };
+    const total = { started: 0, sent: 0, failed: 0, notices: 0, announcementEmails: 0 };
     try {
       return await this.database.withScope(
         { kind: 'platform' },
@@ -160,12 +178,13 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
               this.logger.warn(
                 `firm ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
               );
-              return { started: 0, sent: 0, failed: 0, notices: 0 };
+              return { started: 0, sent: 0, failed: 0, notices: 0, announcementEmails: 0 };
             });
             total.started += r.started;
             total.sent += r.sent;
             total.failed += r.failed;
             total.notices += r.notices;
+            total.announcementEmails += r.announcementEmails;
           }
           return { skipped: false, ...total } as const;
         },
@@ -241,7 +260,15 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
       this.logger.warn(`notices failed (${error instanceof Error ? error.name : 'Error'})`);
       return 0;
     });
-    return { started, sent, failed, notices };
+    const announcementEmails = await this.announcementEmails(businessId, now).catch(
+      (error: unknown) => {
+        this.logger.warn(
+          `announcement emails failed (${error instanceof Error ? error.name : 'Error'})`,
+        );
+        return 0;
+      },
+    );
+    return { started, sent, failed, notices, announcementEmails };
   }
 
   /**
@@ -334,6 +361,169 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
       notices += result.written;
     }
     return notices;
+  }
+
+  /**
+   * R3-R05: a live announcement's clients without a portal login get it by email, through
+   * Firmivra Mail (held on a test site like any campaign email). Each email carries a new no-login
+   * unsubscribe link (only its hash is stored, 30 days); it stops announcement emails only. None
+   * while the firm's announcements are off; they wait, queued, until it turns them on again. As
+   * they can wait, each client's opt-outs and address are checked again right before the send.
+   */
+  private async announcementEmails(businessId: string, now: Date): Promise<number> {
+    const adapter = this.providers.get(FIRMIVRA_MAIL);
+    const prepared = await this.inFirm(businessId, async (tx) => {
+      const policy = await announcementSettingsIn(tx, businessId);
+      if (!policy.enabled) return null;
+      const waiting = await tx.communicationRecipient.findMany({
+        where: {
+          businessId,
+          status: 'QUEUED',
+          clientId: { not: null },
+          communication: liveAnnouncement(now),
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: BATCH,
+        include: {
+          client: { select: { displayName: true, email: true, phone: true } },
+          communication: {
+            select: { subject: true, body: true, fromName: true, replyTo: true },
+          },
+        },
+      });
+      const personOf = (r: (typeof waiting)[number]): Person => ({
+        kind: 'CLIENT',
+        id: r.clientId as string,
+        name: r.client?.displayName ?? '',
+        email: r.client?.email ?? null,
+        phone: r.client?.phone ?? null,
+      });
+      const { reasons } = await this.audiences.announcementReach(
+        { tx, businessId },
+        waiting.map(personOf),
+      );
+      const queued: ((typeof waiting)[number] & { person: Person })[] = [];
+      for (const r of waiting) {
+        const person = personOf(r);
+        const reason = reasons.get(keyOf(person));
+        if (!reason) queued.push({ ...r, person });
+        else
+          await tx.communicationRecipient.updateMany({
+            where: { businessId, id: r.id, status: 'QUEUED' },
+            data: { status: 'NOT_SENT', failureCode: FAILURE_CODE[reason] },
+          });
+      }
+      if (!queued.length) return null;
+      const [business, custom] = await Promise.all([
+        tx.business.findUnique({ where: { id: businessId }, select: { name: true, slug: true } }),
+        tx.customMergeField.findMany({
+          where: { businessId },
+          select: { key: true, label: true, fallback: true },
+        }),
+      ]);
+      const expiresAt = new Date(now.getTime() + UNSUBSCRIBE_TOKEN_DAYS * 24 * 3_600_000);
+      const tokens = new Map<string, string>();
+      for (const r of queued) {
+        const token = makeUnsubscribeToken(businessId);
+        await tx.announcementUnsubscribeToken.create({
+          data: {
+            businessId,
+            tokenHash: hashUnsubscribeToken(token),
+            recipientId: r.clientId as string,
+            expiresAt,
+          },
+        });
+        tokens.set(r.id, token);
+      }
+      return {
+        queued,
+        firmName: business?.name ?? '',
+        slug: business?.slug ?? '',
+        custom,
+        tokens,
+      };
+    });
+    if (!prepared) return 0;
+    const { queued, firmName, slug, custom, tokens } = prepared;
+    const outcomes: {
+      id: string;
+      communicationId: string;
+      ok: boolean;
+      messageId?: string;
+      code?: string;
+      held?: boolean;
+    }[] = [];
+    for (const r of queued) {
+      const base = { id: r.id, communicationId: r.communicationId };
+      const to = r.person.email;
+      if (!adapter) {
+        outcomes.push({ ...base, ok: false, code: 'provider_error' });
+        continue;
+      }
+      if (!to) {
+        outcomes.push({ ...base, ok: false, code: 'missing_address' });
+        continue;
+      }
+      const values = this.campaigns.valuesFor(r.person, firmName, custom);
+      const c = r.communication;
+      const link = announcementUnsubscribeUrl(
+        this.env.PORTAL_BASE_URL,
+        slug,
+        tokens.get(r.id) as string,
+      );
+      const message: DeliveryMessage = {
+        channel: 'EMAIL',
+        connectionId: FIRMIVRA_MAIL,
+        businessId,
+        to,
+        fromName: c.fromName ?? firmName,
+        replyTo: c.replyTo,
+        subject: c.subject ? fill(c.subject, values, 'text').text : firmName,
+        body: announcementEmailHtml(fill(c.body, values, 'html').text, firmName, link),
+        reference: r.id,
+      };
+      try {
+        const out = await adapter.send(message);
+        outcomes.push({ ...base, ok: true, messageId: out.messageId.slice(0, 200) });
+      } catch (error) {
+        const age = now.getTime() - r.createdAt.getTime();
+        if (error instanceof DeliveryError && error.retry && age <= GIVE_UP_MS) continue;
+        if (error instanceof DeliveryError && error.code === HELD_ON_DEV) {
+          outcomes.push({ ...base, ok: false, held: true, code: HELD_ON_DEV });
+          continue;
+        }
+        outcomes.push({
+          ...base,
+          ok: false,
+          code: error instanceof DeliveryError ? safeCode(error.code) : 'provider_error',
+        });
+      }
+    }
+    if (!outcomes.length) return 0;
+    await this.inFirm(businessId, async (tx) => {
+      for (const o of outcomes) {
+        const changed = await tx.communicationRecipient.updateMany({
+          where: { businessId, id: o.id, status: 'QUEUED' },
+          data: o.ok
+            ? { status: 'SENT', sentAt: now, providerMessageId: o.messageId ?? null }
+            : o.held
+              ? { status: 'NOT_SENT', failureCode: HELD_ON_DEV }
+              : { status: 'FAILED', failureCode: o.code ?? 'provider_error' },
+        });
+        if (changed.count === 0 || o.held) continue;
+        await tx.communicationEvent.create({
+          data: {
+            businessId,
+            communicationId: o.communicationId,
+            recipientId: o.id,
+            type: o.ok ? 'SENT' : 'FAILED',
+            occurredAt: now,
+            detailCode: o.ok ? null : (o.code ?? 'provider_error'),
+          },
+        });
+      }
+    });
+    return outcomes.filter((o) => o.ok).length;
   }
 
   /** The values a person gives to the merge fields. */

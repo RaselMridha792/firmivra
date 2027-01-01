@@ -39,9 +39,10 @@ describe('integration requests contract', () => {
       expect(INTEGRATION_REQUEST_STATUS_LABELS[status]).toBeTruthy();
   });
 
-  it('tells the requester only on Available or Declined (R07)', () => {
+  it('tells the firm only on Under Review, Available or Declined (R07, O13)', () => {
     const told = IntegrationRequestStatus.options.filter(isIntegrationRequestNoticeStatus);
-    expect(told).toEqual(['AVAILABLE', 'DECLINED']);
+    expect(told).toHaveLength(3);
+    expect(told).toEqual(expect.arrayContaining(['REVIEWING', 'AVAILABLE', 'DECLINED']));
   });
 
   it('checks the list filters', () => {

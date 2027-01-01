@@ -190,7 +190,7 @@ function buildFixtures() {
       hours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, opensAt: '09:00', closesAt: '18:00' })),
     },
     // Prelaunch-N1: the platform's support contact (the API's prelaunch placeholders).
-    platformContact: { phone: '(404) 555-0100', email: 'admin@firmivra.com' },
+    platformContact: { phone: '(404) 555-0100' },
   });
   /** GET /api/v1/portal/lvp/legal/terms */
   const termsDocument = LegalDocument.parse({

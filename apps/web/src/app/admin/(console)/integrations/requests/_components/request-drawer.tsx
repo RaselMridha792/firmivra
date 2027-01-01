@@ -24,7 +24,7 @@ import { historyLine, REQUEST_STATUSES, RequestStatusBadge, statusLabel } from '
  * One integration request in a side panel (Integrations Review 3, B02): everything the firm sent,
  * its firm and requester, and its history (status changes, note changes, and each notice with its
  * recipient, or why none went out). The review: a status and the internal note, which the firm
- * never sees. Available and Declined tell the requester once (R07, O13); the other statuses only
+ * never sees. Under Review, Available and Declined tell the firm once (R07, O13); the other statuses only
  * show on the firm's My requests.
  */
 
@@ -85,7 +85,7 @@ function ReviewForm({
       onSuccess: (saved) => {
         // Octavia (Dec 24): every status change also reaches the Super Admins' notifications.
         const told = tells
-          ? ` ${saved.requestedBy.name} gets one in-app notice shortly. Super Admins are notified.`
+          ? ` ${saved.requestedBy.name} and the firm's Owners and Admins get one in-app notice each shortly. Super Admins are notified.`
           : body.status !== undefined
             ? ` The firm sees "${INTEGRATION_REQUEST_REQUESTER_LABELS[saved.status]}" on its My requests; no notice is sent to it. Super Admins are notified.`
             : '';
@@ -106,7 +106,7 @@ function ReviewForm({
       <Select
         label="Status"
         value={status}
-        hint="Available and Declined send the requester one in-app notice. The other statuses only show on the firm's My requests."
+        hint="Under Review, Available and Unavailable send one in-app notice each to the requester and the firm's Owners and Admins. The other statuses only show on the firm's My requests."
         onChange={(event) =>
           setStatus(REQUEST_STATUSES.find((s) => s === event.target.value) ?? detail.status)
         }

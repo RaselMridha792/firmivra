@@ -104,7 +104,10 @@ async function moduleTemplateExists(
   }
   if (field === 'documentRequestTemplateId') {
     return (
-      (await tx.documentRequestTemplate.count({ where: { businessId, id, archivedAt: null } })) > 0
+      // R3-R06: only a firm-wide request list; a member's own saved list stays private to them.
+      (await tx.documentRequestTemplate.count({
+        where: { businessId, id, archivedAt: null, ownerUserId: null },
+      })) > 0
     );
   }
   return (await tx.intakeTemplate.count({ where: { businessId, id, archivedAt: null } })) > 0;
@@ -168,7 +171,8 @@ export async function linkedTemplates(
   }
   if (kind === 'DOCUMENT_REQUEST') {
     const rows = await tx.documentRequestTemplate.findMany({
-      where: { businessId, ...(ids ? byId : { archivedAt: null }) },
+      // R3-R06: the firm's request lists only, never a member's private saved list.
+      where: { businessId, ownerUserId: null, ...(ids ? byId : { archivedAt: null }) },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       take: 200,
       select: {

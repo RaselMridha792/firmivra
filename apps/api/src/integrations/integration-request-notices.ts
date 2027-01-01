@@ -8,9 +8,9 @@ import { z } from 'zod';
 
 // Integrations Review 3 (R07, B02, O13): the trail of a firm's integration request after it is
 // sent. The Super Admin's changes are platform audit rows (admin scope, AdminIntegrationRequests
-// Service); a change to Available or Declined is a decision whose notice is due. The platform's
-// notice job (IntegrationRequestNoticeJob) answers each due decision once, with the notice it sent
-// (its recipient and event) or the reason it sent none. Every row names the request (entity), its
+// Service); a change to Under Review, Available or Declined is a decision whose notice is due. The platform's
+// notice job (IntegrationRequestNoticeJob) answers each due decision once: a row for each person it
+// told (the recipient and event), or the reason it told nobody. Every row names the request (entity), its
 // firm and its requester (subject), so the request's history and the Audit & Security trail show
 // them. Never the note's text, only whether there is one.
 
@@ -28,7 +28,7 @@ export const INTEGRATION_REQUEST_ACTIONS = {
   noticeSkipped: 'integrations.request.notice_skipped',
 } as const;
 
-/** The bell event of a decision (R07): only the requester, one per decision. */
+/** The bell event of a decision: the requester, Owners and Admins, one each per decision. */
 export const INTEGRATION_REQUEST_NOTICE_EVENT =
   'integration-request.decided' satisfies NotificationEvent;
 

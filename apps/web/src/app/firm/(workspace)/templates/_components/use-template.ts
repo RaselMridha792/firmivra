@@ -1,7 +1,7 @@
 import type { MessageTemplateRow, MessageTemplateStatus } from '@firmivra/types';
 
 /** What a template's Use does: opens `href`, or is switched off for `reason`. */
-export type TemplateUse = { href: string } | { reason: string };
+export type TemplateUse = { href: string; label?: string } | { reason: string };
 
 /** The Communications channel a message template starts a draft on (P03, P04). */
 const CHANNEL: Partial<Record<MessageTemplateRow['kind'], 'EMAIL' | 'SMS' | 'ANNOUNCEMENT'>> = {
@@ -21,10 +21,6 @@ const LINKED: Partial<
     href: (id) => `/documents/requests/new?template=${id}`,
   },
   INTAKE_ORGANIZER: { noun: 'intake template', href: (id) => `/intake-forms/send?formId=${id}` },
-  ENGAGEMENT_AGREEMENT: {
-    noun: 'firm sign request',
-    href: (id) => `/firm-sign/new?templateId=${id}`,
-  },
 };
 
 /**

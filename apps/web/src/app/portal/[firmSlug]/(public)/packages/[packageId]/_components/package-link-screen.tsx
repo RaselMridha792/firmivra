@@ -11,6 +11,7 @@ import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import { ButtonLink } from '../../../_components/button-link';
 import { FirmContactLinks, PlatformContactLinks } from '../../../_components/firm-contact';
+import { SupportForm } from './support-form';
 import { type Benefit, SignUpFrame, StepHeading } from '../../../sign-up/_components/sign-up-frame';
 
 const BENEFITS: Benefit[] = [
@@ -198,14 +199,15 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
 
 /**
  * Prelaunch-N1: Firmivra's own support contact under the firm's, on the published and the
- * unavailable package page alike. The phone and email come from the API; a Super Admin edits
- * them in System Settings > General.
+ * unavailable package page alike: the phone (a Super Admin edits it in System Settings > General)
+ * and a support form. Never the support email.
  */
 function PlatformSupport() {
   return (
     <>
       <p className="mt-4 mb-2 font-semibold text-heading">Firmivra support</p>
       <PlatformContactLinks />
+      <SupportForm />
     </>
   );
 }

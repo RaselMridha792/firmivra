@@ -14,6 +14,7 @@ import type {
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { conflict, memberRef } from '../workspaces/common.js';
+import { BUILT_IN_FIELDS, fieldsIn } from './merge-fields.js';
 
 /** The errors of the Templates routes beyond NOT_FOUND (codes in packages/types/src/templates). */
 const code = (c: TemplateErrorCode, message: string) => conflict(c, message);
@@ -57,6 +58,11 @@ export const templateErrors = {
     new ForbiddenException({
       code: 'ACTIVATE_NOT_ALLOWED',
       message: 'Only an Owner or an Admin can make a template active',
+    }),
+  sensitiveFieldNotAllowed: (field: string) =>
+    new ForbiddenException({
+      code: 'SENSITIVE_FIELD_NOT_ALLOWED',
+      message: `Only an Owner or an Admin can add [${field}] to a template`,
     }),
   deactivateNotAllowed: () =>
     new ForbiddenException({
@@ -126,6 +132,29 @@ export function visibleTo(actor: ClientsActor): Prisma.MessageTemplateWhereInput
       { access: 'SELECTED', shares: { some: { userId: actor.userId } } },
     ],
   };
+}
+
+const SENSITIVE_FIELDS = new Map(
+  BUILT_IN_FIELDS.filter((f) => f.sensitive).map((f) => [f.key.toLowerCase(), f.key]),
+);
+
+/**
+ * R3-R09: Staff are not offered the sensitive fields (Balance Due, Payment Link, Payment Status,
+ * Filing Status), so they may not add one either. A field already in the template (an Owner or
+ * Admin put it there) may stay while Staff edit the rest. Throws for the first one added.
+ */
+export function checkSensitiveFields(
+  actor: ClientsActor,
+  after: (string | null | undefined)[],
+  before: (string | null | undefined)[] = [],
+): void {
+  if (isAdmin(actor)) return;
+  const had = new Set(fieldsIn(...before).map((f) => f.toLowerCase()));
+  for (const f of fieldsIn(...after)) {
+    const key = f.toLowerCase();
+    const name = SENSITIVE_FIELDS.get(key);
+    if (name && !had.has(key)) throw templateErrors.sensitiveFieldNotAllowed(name);
+  }
 }
 
 /** Who may change a template: its owner, an Owner or Admin, or anyone for a team template. */

@@ -106,7 +106,15 @@ beforeEach(() => {
     w.audit,
     fakeHasher,
   );
-  const prepare = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+  const prepare = new EsignPrepareService(
+    requests,
+    w.repo,
+    w.directory,
+    esignRules,
+    w.audit,
+    w.store,
+    new PngSignatureCheck(),
+  );
   const sender = new EsignSendService(
     requests,
     prepare,
@@ -975,6 +983,19 @@ describe('finish', () => {
     expect(await refused(svc.finish(call, []))).toBe('409 REQUEST_CLOSED');
     expect(await refused(svc.adopt(call, TYPED))).toBe('409 REQUEST_CLOSED');
   });
+
+  it('a signer corrected between the read and the write signs nothing', async () => {
+    const me = linkSigner();
+    const id = await sent(w.a, [me]);
+    const b = await atSign(id, me);
+    await api(b).adopt();
+    const call = await svc.call(SLUG_A, b.req, 'SIGN');
+    signers.versions.of(w.a).set(me.id, 1);
+    expect(await refused(svc.finish(call, []))).toBe('404 LINK_INVALID');
+    expect(await refused(svc.adopt(call, TYPED))).toBe('409 REQUEST_CLOSED');
+    expect(await refused(svc.decline(call, null))).toBe('409 REQUEST_CLOSED');
+    expect((await w.repo.parts(w.a, id)).recipients[0]!.status).not.toBe('SIGNED');
+  });
 });
 
 describe('decline', () => {
@@ -1192,6 +1213,21 @@ describe('in person (the kiosk link)', () => {
     const id2 = await sent(w.a, [other]);
     const odd = link(w.a, id2, other.id, { purpose: 'IN_PERSON' });
     expect(await refused(api(new Browser()).open(odd))).toBe('404 LINK_INVALID');
+  });
+
+  it('a completed-copy link opens for them, also after the kiosk ended; no signing link does', async () => {
+    const { id, me, token } = await kiosk();
+    w.repo.seed(w.a, id, (row) => (row.record.status = 'COMPLETED'));
+    signers.copyExpiry.of(w.a).set(me.id, new Date(Date.now() + 86_400_000));
+    const copy = link(w.a, id, me.id, { purpose: 'COPY' });
+    const b = new Browser();
+    expect((await api(b).open(copy)).step).toBe('VERIFY_EMAIL');
+    signers.versions.of(w.a).set(me.id, 2);
+    expect((await api(b).state()).step).toBe('VERIFY_EMAIL');
+    expect((await api(new Browser()).open(copy)).step).toBe('VERIFY_EMAIL');
+    for (const other of [token, link(w.a, id, me.id)]) {
+      expect(await refused(api(new Browser()).open(other))).toBe('404 LINK_INVALID');
+    }
   });
 
   it('an older token_version, another slug or no kiosk is LINK_INVALID', async () => {

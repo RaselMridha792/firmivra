@@ -6,10 +6,9 @@ import {
   ESIGN_KIOSK_IDLE_MINUTES,
   ESIGN_KIOSK_PASSWORD_TRIES,
   type EsignInPersonSession,
-  type EsignRecipient,
   type EsignRequestDetail,
 } from '@firmivra/types';
-import { Button, Card, Input } from '@firmivra/ui';
+import { Button, Card, Checkbox, Input } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -18,10 +17,15 @@ import { api } from '../../lib/api';
 import { errorCode, errorMessage } from '../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../lib/query';
 import { PageState } from '../page-state';
+import { blocked, inPersonWhy } from './in-person-why';
 
 const STATE_KEY = ['esign', 'in-person'];
-/** How often an open kiosk asks whether it is still open (the server ends a kiosk left alone). */
-const CHECK_MS = 60_000;
+/**
+ * How often an open kiosk asks whether it is still open (the server ends a kiosk left alone) and
+ * whether the signer has finished. Only the signer's own pages count as activity, so these checks
+ * never keep an idle kiosk open.
+ */
+const CHECK_MS = 15_000;
 const message = (e: unknown) => (e ? errorMessage(e, ESIGN_ERRORS) : undefined);
 /** Start errors in staff words: ESIGN_ERRORS speaks to the signer. */
 const STAFF_START_ERRORS = {
@@ -38,14 +42,6 @@ const hasToken = (url: string) => new URL(url).hash.includes('t=');
 
 /** The caller's open in-person session. Answers while the staff session is locked. */
 const useInPersonState = () => useApiQuery(STATE_KEY, () => api.esign.inPerson.state());
-
-/** Why an in-person signer can't start now, or null when they can. */
-function blocked(x: EsignRecipient): string | null {
-  if (['SENT', 'DELIVERED', 'VIEWED'].includes(x.status)) return null;
-  if (x.status === 'SIGNED') return 'signed';
-  if (x.status === 'DECLINED') return 'declined';
-  return 'not their turn';
-}
 
 /**
  * /firm-sign/in-person: where a locked staff session lands (firm pages answer 403
@@ -110,6 +106,8 @@ function Start({ requestId }: { requestId: string }) {
   const start = useApiMutation((recipientId: string) =>
     api.esign.inPerson.start(requestId, { recipientId }),
   );
+  // FS-C06: the staff member confirms who is signing before the device is handed over.
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
 
   function startWith(recipientId: string) {
     start.mutate(recipientId, {
@@ -140,7 +138,7 @@ function Start({ requestId }: { requestId: string }) {
     <PageState query={request} isEmpty={() => false}>
       {(r: EsignRequestDetail) => {
         const signers = r.recipients.filter((x) => x.delivery === 'IN_PERSON');
-        const allowed = r.allowedActions.includes('START_IN_PERSON');
+        const why = inPersonWhy(r);
         return (
           <Card title={r.title}>
             <div className="flex flex-col gap-4">
@@ -150,27 +148,52 @@ function Start({ requestId }: { requestId: string }) {
               </p>
               {signers.length === 0 ? (
                 <p className="text-sm text-muted">No one on this request signs in person.</p>
-              ) : !allowed ? (
-                <p className="text-sm text-muted">
-                  This request can&apos;t be signed in person now.
+              ) : why ? (
+                <p data-testid="in-person-why" className="text-sm text-muted">
+                  {why}
                 </p>
               ) : (
-                <ul className="flex flex-col gap-3">
-                  {signers.map((x) => {
-                    const why = blocked(x);
-                    return (
-                      <li key={x.id} className="flex flex-wrap items-center justify-between gap-3">
-                        <span className="text-sm text-text">
-                          {x.name}
-                          {why && <span className="text-muted"> ({why})</span>}
-                        </span>
-                        <Button disabled={!!why || start.isPending} onClick={() => startWith(x.id)}>
-                          Start signing with {x.name}
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <>
+                  <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-text">
+                    <li>Check the signer&apos;s photo ID against the name on this request.</li>
+                    <li>Start the signing, then hand them the device.</li>
+                    <li>
+                      They agree to sign electronically, review the document and sign. They see only
+                      their own signing pages.
+                    </li>
+                    <li>When they are done, take the device back and type your password.</li>
+                  </ol>
+                  <ul className="flex flex-col gap-4">
+                    {signers.map((x) => {
+                      const reason = blocked(x);
+                      return (
+                        <li key={x.id} className="flex flex-col gap-2">
+                          <span className="text-sm font-semibold text-heading">
+                            {x.name}
+                            {reason && <span className="font-normal text-muted"> ({reason})</span>}
+                          </span>
+                          {!reason && (
+                            <Checkbox
+                              label={`I checked ${x.name}'s photo ID, and they are the person signing.`}
+                              checked={checked[x.id] ?? false}
+                              onChange={(e) =>
+                                setChecked((c) => ({ ...c, [x.id]: e.target.checked }))
+                              }
+                            />
+                          )}
+                          <div>
+                            <Button
+                              disabled={!!reason || !checked[x.id] || start.isPending}
+                              onClick={() => startWith(x.id)}
+                            >
+                              Start signing with {x.name}
+                            </Button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
               )}
               {start.error && (
                 <p role="alert" className="text-sm text-danger">
@@ -233,16 +256,29 @@ function Locked({ session }: { session: EsignInPersonSession }) {
 
   const link =
     startLinks.get(session.requestId) ?? (hasToken(session.signingUrl) ? session.signingUrl : null);
+  // FS-C06: the signer finished in their tab: the device comes back to the staff member.
+  const finished =
+    session.signerStatus === 'SIGNED'
+      ? `${session.signerName} has signed. Take the device back and type your password to return.`
+      : session.signerStatus === 'DECLINED'
+        ? `${session.signerName} declined to sign. Take the device back and type your password to return.`
+        : null;
   return (
     <>
       <Card title={`Hand this device to ${session.signerName}`}>
         <div className="flex flex-col gap-4">
-          <p className="text-sm text-text">
-            {session.signerName} signs in a new tab. When they are done, they close that tab and
-            hand the device back. If the signing pages sit unused for {ESIGN_KIOSK_IDLE_MINUTES}{' '}
-            minutes, you are signed out.
-          </p>
-          {link ? (
+          {finished ? (
+            <p role="status" data-testid="in-person-finished" className="text-sm text-success">
+              {finished}
+            </p>
+          ) : (
+            <p className="text-sm text-text">
+              {session.signerName} signs in a new tab. When they are done, they close that tab and
+              hand the device back. If the signing pages sit unused for {ESIGN_KIOSK_IDLE_MINUTES}{' '}
+              minutes, you are signed out.
+            </p>
+          )}
+          {finished ? null : link ? (
             <div>
               <Button onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}>
                 Open the signing pages

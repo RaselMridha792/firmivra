@@ -219,6 +219,8 @@ function Editor({
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [preview, setPreview] = useState(false);
   const [impact, setImpact] = useState<string>();
+  // R3-R10: restoring an older text changes what automations send; confirm first, as a save does.
+  const [restoreImpact, setRestoreImpact] = useState<{ version: number; text: string }>();
   const [archiving, setArchiving] = useState(false);
   // TP-F07: images, alignment and a call-to-action button in the rich content.
   const images = useContentImages();
@@ -343,9 +345,33 @@ function Editor({
     options,
   );
   const restoreVersion = useApiMutation(
-    (v: number) => api.templates.restoreVersion((saved as MessageTemplateDetail).id, v),
+    ({ version, confirm }: { version: number; confirm: boolean }) =>
+      api.templates.restoreVersion(
+        (saved as MessageTemplateDetail).id,
+        version,
+        confirm ? { confirmAutomationImpact: true } : {},
+      ),
     options,
   );
+  const doRestore = (version: number, confirm = false) =>
+    restoreVersion.mutate(
+      { version, confirm },
+      {
+        onSuccess: (d) => {
+          setRestoreImpact(undefined);
+          setSaved(d);
+          const f = fromDetail(d);
+          setForm(f);
+          setBaseline(JSON.stringify(f));
+          setMessage({ text: `Version ${version} restored as a new version.`, tone: 'success' });
+        },
+        onError: (e) => {
+          if (e instanceof ApiRequestError && e.code === 'AUTOMATION_IN_USE')
+            setRestoreImpact({ version, text: e.message });
+          else fail(e);
+        },
+      },
+    );
 
   /** Insert a merge field where the cursor is: the subject line or the content. */
   const insert = (token: string) => {
@@ -884,21 +910,7 @@ function Editor({
                   <button
                     type="button"
                     className="text-sm font-medium text-link"
-                    onClick={() =>
-                      restoreVersion.mutate(v.version, {
-                        onSuccess: (d) => {
-                          setSaved(d);
-                          const f = fromDetail(d);
-                          setForm(f);
-                          setBaseline(JSON.stringify(f));
-                          setMessage({
-                            text: `Version ${v.version} restored as a new version.`,
-                            tone: 'success',
-                          });
-                        },
-                        onError: fail,
-                      })
-                    }
+                    onClick={() => doRestore(v.version)}
                   >
                     Restore<span className="sr-only"> version {v.version}</span>
                   </button>
@@ -1050,6 +1062,31 @@ function Editor({
         >
           <p role="alert" className="text-sm text-warning" data-testid="automation-warning">
             {impact} Changing it affects what those automations send.
+          </p>
+        </Modal>
+      ) : null}
+      {restoreImpact ? (
+        <Modal
+          open
+          title={`Restore version ${restoreImpact.version}?`}
+          subtitle={saved?.name}
+          onClose={() => setRestoreImpact(undefined)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setRestoreImpact(undefined)}>
+                Keep Current Version
+              </Button>
+              <Button
+                disabled={restoreVersion.isPending}
+                onClick={() => doRestore(restoreImpact.version, true)}
+              >
+                Restore Anyway
+              </Button>
+            </>
+          }
+        >
+          <p role="alert" className="text-sm text-warning" data-testid="restore-automation-warning">
+            {restoreImpact.text} Restoring an older version changes what those automations send.
           </p>
         </Modal>
       ) : null}

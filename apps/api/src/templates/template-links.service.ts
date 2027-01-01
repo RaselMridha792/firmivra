@@ -55,6 +55,12 @@ export function makeUnsubscribeToken(businessId: string): string {
   return `${businessId}.${randomUUID()}${randomUUID()}`;
 }
 
+/** R3-R05 (#75 approval): an unsubscribe link works for 30 days. */
+export const UNSUBSCRIBE_TOKEN_DAYS = 30;
+/** R3-R05: the channels an announcement reaches a client on. */
+const ANNOUNCED = ['PORTAL', 'EMAIL'] as const;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Templates Review 3 DB items: tenant-scoped links for agreement -> Firm Sign, announcement
  * audiences and opt-outs, structure -> workflow, service/package -> template and bookkeeping
@@ -128,6 +134,9 @@ export class TemplateLinksService {
         const b = body as z.output<typeof CreateEsignLinkBody>;
         await this.exists(tx, businessId, 'messageTemplate', b.templateId);
         await this.exists(tx, businessId, 'esignTemplate', b.esignTemplateId);
+        // R3-R02: an agreement opens one Firm Sign template, so saving replaces its link: a new
+        // choice or mapping takes effect, and removing it brings no older one back.
+        await tx.esignTemplateLink.deleteMany({ where: { businessId, templateId: b.templateId } });
         return tx.esignTemplateLink.create({
           data: { businessId, ...b },
           select: { id: true },
@@ -230,8 +239,35 @@ export class TemplateLinksService {
     await this.audit.log(`${ACTION[kind]}.deleted`, { type: ACTION[kind], id }, {});
   }
 
-  /** No-login check of an unsubscribe token: never names a client, never changes a row. */
-  unsubscribeInfo(token: string): Promise<{ expiresAt: string }> {
+  /**
+   * R3-R05: a new no-login unsubscribe token for one client of the firm, for an announcement
+   * email's link. Only its SHA-256 hash is stored; the raw token is returned once.
+   */
+  async issueUnsubscribeToken(
+    businessId: string,
+    clientId: string,
+  ): Promise<{ token: string; expiresAt: string }> {
+    const token = makeUnsubscribeToken(businessId);
+    const expiresAt = new Date(Date.now() + UNSUBSCRIBE_TOKEN_DAYS * 24 * 60 * 60 * 1000);
+    await this.inFirm(businessId, async (tx) => {
+      await this.exists(tx, businessId, 'client', clientId);
+      await tx.announcementUnsubscribeToken.create({
+        data: {
+          businessId,
+          tokenHash: hashUnsubscribeToken(token),
+          recipientId: clientId,
+          expiresAt,
+        },
+      });
+    });
+    return { token, expiresAt: expiresAt.toISOString() };
+  }
+
+  /**
+   * No-login check of an unsubscribe token: never names a client, never changes a row. The
+   * firm's slug lets the page refuse a link opened on another firm's portal address.
+   */
+  unsubscribeInfo(token: string): Promise<{ expiresAt: string; firmSlug: string }> {
     const { businessId, hash } = this.parseToken(token);
     return this.inFirm(businessId, async (tx) => {
       const row = await tx.announcementUnsubscribeToken.findFirst({
@@ -239,7 +275,11 @@ export class TemplateLinksService {
         select: { expiresAt: true },
       });
       if (!row) throw notFound();
-      return { expiresAt: row.expiresAt.toISOString() };
+      const firm = await tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { slug: true },
+      });
+      return { expiresAt: row.expiresAt.toISOString(), firmSlug: firm.slug };
     });
   }
 
@@ -283,9 +323,87 @@ export class TemplateLinksService {
     return { ok: true };
   }
 
+  /** The client record of the caller's own portal login, or 404 while it has none. */
+  private async myClient(tx: TxClient, businessId: string, accountId: string): Promise<string> {
+    const account = await tx.clientAccount.findFirst({
+      where: { businessId, id: accountId, status: 'ACTIVE' },
+      select: { clientId: true },
+    });
+    if (!account?.clientId) throw notFound();
+    return account.clientId;
+  }
+
+  /**
+   * R3-R05 (My Profile): whether the portal client gets the firm's announcements. They are off
+   * when the client opted out of them in the portal or by email (here, at sign-up or by a link).
+   */
+  async myAnnouncementPreferences(
+    businessId: string,
+    accountId: string,
+  ): Promise<{ announcements: boolean }> {
+    return this.inFirm(businessId, async (tx) => {
+      const clientId = await this.myClient(tx, businessId, accountId);
+      const off = await tx.communicationOptOut.count({
+        where: { businessId, clientId, category: 'ANNOUNCEMENT', channel: { in: [...ANNOUNCED] } },
+      });
+      return { announcements: off === 0 };
+    });
+  }
+
+  /**
+   * Off: opt-outs from announcements in the portal and by email (source SETTINGS). On: those
+   * opt-outs are removed, whatever recorded them. Essential notices are never affected.
+   */
+  async setMyAnnouncementPreferences(
+    businessId: string,
+    accountId: string,
+    announcements: boolean,
+  ): Promise<{ announcements: boolean }> {
+    const clientId = await this.inFirm(businessId, async (tx) => {
+      const id = await this.myClient(tx, businessId, accountId);
+      if (announcements)
+        await tx.communicationOptOut.deleteMany({
+          where: {
+            businessId,
+            clientId: id,
+            category: 'ANNOUNCEMENT',
+            channel: { in: [...ANNOUNCED] },
+          },
+        });
+      else
+        for (const channel of ANNOUNCED)
+          await tx.communicationOptOut.upsert({
+            where: {
+              businessId_clientId_channel_category: {
+                businessId,
+                clientId: id,
+                channel,
+                category: 'ANNOUNCEMENT',
+              },
+            },
+            create: {
+              businessId,
+              clientId: id,
+              channel,
+              category: 'ANNOUNCEMENT',
+              source: 'SETTINGS',
+            },
+            update: { source: 'SETTINGS' },
+          });
+      return id;
+    });
+    await this.audit.log(
+      'client.announcement_preferences_updated',
+      { type: 'client', id: clientId },
+      { announcements },
+    );
+    return { announcements };
+  }
+
   private parseToken(token: string): { businessId: string; hash: string } {
     const dot = token.indexOf('.');
-    if (dot <= 0 || dot === token.length - 1) throw notFound();
+    // A malformed firm id is the same 404 as an unknown token, never a database error.
+    if (dot <= 0 || dot === token.length - 1 || !UUID.test(token.slice(0, dot))) throw notFound();
     return { businessId: token.slice(0, dot), hash: hashUnsubscribeToken(token) };
   }
 }

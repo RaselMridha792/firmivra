@@ -17,6 +17,7 @@ import {
   type EsignDocument,
   type EsignField,
   type EsignRequestDetail,
+  type EsignWordCheck,
   type UploadTicket,
 } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
@@ -44,6 +45,7 @@ import {
   savedOrRefused,
   toDocument,
 } from './requests.service.js';
+import { docxLeavesOut, docxToPdf } from '../engine/docx-pdf.js';
 
 type Store = Pick<
   EsignStore,
@@ -77,6 +79,8 @@ const budgetFor = (file: { sizeBytes: number; contentType: string }) =>
   file.sizeBytes * (file.contentType === 'application/pdf' ? PDF_PARSE_FACTOR : 1);
 
 /** A CLEAN file's bytes for the page viewer. */
+const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
 export interface EsignContent {
   bytes: Uint8Array;
   contentType: EsignContentType;
@@ -360,12 +364,41 @@ export class EsignDocumentsService {
         throw esignRefusal('FILE_BLOCKED');
       }
       await this.audit.log('esign.document_read', entity(id), { documentId });
+      // FS-C04: the page viewer shows a Word file as the PDF pages it is sent as.
+      if (doc.contentType === WORD) {
+        const pages = await docxToPdf(bytes).catch((error: unknown) => {
+          throw error instanceof EsignEngineError ? esignRefusal(error.code) : error;
+        });
+        return { bytes: pages, contentType: 'application/pdf' };
+      }
       return { bytes, contentType: doc.contentType };
     };
     return readBudget.hold(doc.sizeBytes, filesBusy, read, keep);
   }
 
-  /** Reads pages and sizes (409 PDF_ENCRYPTED, PDF_UNREADABLE) and adds the file to the draft. */
+  /**
+   * Whether a Word file has an image, header, footer or notes its PDF pages do not show, for the
+   * note on the Documents step. It answers while the file is still being checked: nothing of it is
+   * given out.
+   */
+  async wordCheck(
+    businessId: string,
+    actor: EsignActor,
+    id: string,
+    documentId: string,
+  ): Promise<EsignWordCheck> {
+    const reached = await this.requests.reach(businessId, actor, id, 'read');
+    const { documents } = reached.parts ?? (await this.repo.parts(businessId, id));
+    const doc = documents.find((d) => d.id === documentId);
+    if (!doc) throw notFound();
+    if (doc.contentType !== WORD) return { leavesOut: false };
+    return readBudget.hold(doc.sizeBytes, filesBusy, async () => {
+      const bytes = await this.store.read(businessId, doc.s3Key);
+      return { leavesOut: !!bytes && (await docxLeavesOut(bytes)) };
+    });
+  }
+
+  /** Reads pages and sizes (409 PDF_ENCRYPTED, PDF_UNREADABLE, WORD_UNREADABLE) and adds the file to the draft. */
   private async add(
     businessId: string,
     actor: EsignActor,

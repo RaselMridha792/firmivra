@@ -8,9 +8,10 @@ import { IntegrationRequestStatus } from '../db-enums.js';
 // - The list across firms, newest first, by status, firm and provider or reference (IR-01A1E79C).
 // - One request: every field the firm sent, its firm and requester, the Super Admin's internal
 //   note (never shown to the firm: the firm's own answers have no such field) and its history.
-// - A change of status and/or internal note. Only Available and Declined tell the requester: one
-//   in-app notice, sent by the platform shortly after the save, recorded in the audit trail with
-//   its recipient and event. Every other status shows only on the firm's My requests.
+// - A change of status and/or internal note. Under Review, Available and Declined tell the firm: one
+//   in-app notice each for the requester and the firm's active Owners and Admins, sent by the
+//   platform shortly after the save, recorded in the audit trail with each recipient and the
+//   event. Every other status shows only on the firm's My requests.
 // Responses are plain objects (a field the API adds later is dropped); requests are strict.
 
 const DateTime = z.iso.datetime({ offset: true });
@@ -19,10 +20,11 @@ const count = z.number().int().min(0);
 export const AdminIntegrationRequestId = z.uuid();
 
 /**
- * The statuses that tell the requester when a request moves to them (R07, O13): one in-app notice
- * each. New, In review, Planned and In development never send one.
+ * The statuses that tell the firm when a request moves to them (R07, O13; Octavia, Dec 31): one
+ * in-app notice each. New, Planned and In development never send one.
  */
 export const INTEGRATION_REQUEST_NOTICE_STATUSES = [
+  'REVIEWING',
   'AVAILABLE',
   'DECLINED',
 ] as const satisfies readonly IntegrationRequestStatus[];
@@ -118,7 +120,7 @@ export const AdminIntegrationRequestDetail = AdminIntegrationRequestRow.extend({
   businessReason: z.string().nullable(),
   /** The Super Admin's own note: never shown to the firm. */
   internalNote: z.string().nullable(),
-  /** An Available or Declined notice is due and goes out within a minute or so. */
+  /** A notice is due and goes out within a minute or so. */
   noticePending: z.boolean(),
   history: z.array(AdminIntegrationRequestEvent),
 });

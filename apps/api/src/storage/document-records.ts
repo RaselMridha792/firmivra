@@ -259,6 +259,8 @@ export const documentSelect = {
   request: { select: { id: true, title: true } },
   // R09: the return the client uploaded it for.
   taxReturn: { select: { id: true, taxYear: true, formType: true, quarter: true } },
+  // FS-R32: the Firm Sign request that filed it.
+  esignRequestId: true,
 } satisfies Prisma.DocumentSelect;
 export type DocumentRow = Prisma.DocumentGetPayload<{ select: typeof documentSelect }>;
 
@@ -315,6 +317,7 @@ export function toFirmDocument(row: DocumentRow, people: People): FirmDocument {
     uploadedBy: by ? { name: by.name, byClient: by.byClient } : null,
     createdAt: row.createdAt.toISOString(),
     taxReturn: docReturn(row),
+    esignRequestId: row.esignRequestId,
   };
 }
 

@@ -335,9 +335,10 @@ export const NOTIFICATION_EVENTS = {
   'esign.completed': { category: 'SERVICES', kind: 'esign_request', to: 'staff' },
   // ----- Integrations -----
   /**
-   * Integrations Review 3 (R07, O13): Firmivra marked the member's own integration request
-   * Available or Declined. Only its requester, while an ACTIVE member; one bell item per decision,
-   * no email. New, In review, Planned and In development send nothing (My requests shows them).
+   * Integrations Review 3 (R07, O13; Octavia, Dec 31): Firmivra moved the firm's integration
+   * request to Under Review, Available or Declined. Its requester while an ACTIVE member, and the
+   * firm's active Owners and Admins (the caller names them); one bell item each per change, no
+   * email. New, Planned and In development send nothing (My requests shows them).
    */
   'integration-request.decided': {
     category: 'SERVICES',

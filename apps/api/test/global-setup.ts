@@ -32,6 +32,11 @@ export default async function setup(project: TestProject) {
   const urls = await prepareTestDatabase('test_api');
   const owner = createPrismaClient(urls.owner);
 
+  // As on RDS, where it is off. With it on (the Postgres image's default), a query that the planner
+  // prices high compiles first, about half a second each time: once the suite had made enough
+  // users, every invoice read did, and the invoice tests ran into their time limit.
+  await owner.$executeRaw`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET jit = off', current_database()); END $$`;
+
   const people = {
     ownerA: ['STAFF', 'owner-a@a.test'],
     staffA: ['STAFF', 'staff-a@a.test'],

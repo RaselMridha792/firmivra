@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import type {
   EsignCorrectRecipientBody,
@@ -10,6 +10,7 @@ import type {
 import { AuditService } from '../../audit/audit.service.js';
 import { readBudget } from '../../storage/read-budget.js';
 import { ENV } from '../../config/config.module.js';
+import { EsignOpenPixels } from '../opens/open-pixels.service.js';
 import type { Env } from '../../config/env.js';
 import {
   NOTIFY_SERVICE,
@@ -25,6 +26,7 @@ import {
 import { isOpen, TURN } from '../requests/actions.js';
 import { ESIGN_DIRECTORY, type EsignDirectory } from '../requests/esign-directory.js';
 import { filesBusy } from '../requests/esign-uploads.js';
+import { copyImages, imageKey, imagesOf } from '../requests/field-images.js';
 import {
   ESIGN_REPOSITORY,
   type EsignEventRecord,
@@ -82,6 +84,7 @@ export class EsignLifecycleService {
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(ENV) private readonly env: Pick<Env, 'PORTAL_BASE_URL' | 'APP_BASE_URL'>,
+    @Optional() @Inject(EsignOpenPixels) private readonly opens?: Pick<EsignOpenPixels, 'forEmail'>,
   ) {}
 
   /** Every signer whose turn it is (but IN_PERSON ones), or one; at most once an hour each. */
@@ -204,7 +207,8 @@ export class EsignLifecycleService {
 
   /**
    * An EXTERNAL recipient who has not finished: their earlier links stop working, and when it is
-   * their turn by email a new invitation goes to the (corrected) address.
+   * their turn by email a new invitation goes to the (corrected) address. Another name or email
+   * is another person: what the former one did is removed and they start from the beginning.
    */
   async correct(
     businessId: string,
@@ -221,6 +225,7 @@ export class EsignLifecycleService {
     if (old.link.type !== 'EXTERNAL') throw esignRefusal('INVALID_STATE');
     const patch = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined));
     const r: EsignRecipientRecord = { ...old, ...patch };
+    const newPerson = r.name !== old.name || r.email !== old.email;
     const now = new Date();
     let link: IssuedLink | null = null;
     const outgoing: Outgoing[] = [];
@@ -234,6 +239,8 @@ export class EsignLifecycleService {
         link: `${await this.portal(businessId)}/sign#t=${token}`,
         senderName: sender?.name ?? '',
         message: record.emailMessage,
+        // Another person never signed the version before the correction.
+        ...(r.reSignRequired && !newPerson && { signAgain: true }),
       };
       const message = { template: 'esign.request' as const, to: r.email, businessId, data };
       outgoing.push({ email: { recipientId: r.id, template: 'esign.request' }, message });
@@ -242,6 +249,7 @@ export class EsignLifecycleService {
       at: now,
       recipientId,
       patch,
+      newPerson,
       link,
       events: [event('CORRECTED', now, await this.staff(businessId, actor), r)],
       emails: outgoing.map((o) => o.email),
@@ -252,8 +260,15 @@ export class EsignLifecycleService {
       clientId: record.clientId,
       recipientId,
       changed: Object.keys(patch),
+      startedOver: newPerson,
+      filesRemoved: written.removedKeys.length,
       emailIds: written.emailIds,
     });
+    for (const key of written.removedKeys) {
+      await this.store.remove(businessId, key).catch((error: unknown) => {
+        this.logger.warn(`Could not remove a signer file of ${id}: ${errorName(error)}`);
+      });
+    }
     await this.deliver(businessId, written.emailIds, outgoing);
     return this.requests.answer(businessId, written.request);
   }
@@ -268,8 +283,10 @@ export class EsignLifecycleService {
     actor: EsignActor,
     id: string,
     reason: string,
+    /** FS-N12: a correction (open requests only); signers who signed the original sign again. */
+    { correction = false }: { correction?: boolean } = {},
   ): Promise<EsignRequestDetail> {
-    const old = await this.sent(businessId, actor, id, true);
+    const old = await this.sent(businessId, actor, id, !correction);
     const parts = await this.repo.parts(businessId, id);
     const newId = randomUUID();
     const now = new Date();
@@ -291,6 +308,11 @@ export class EsignLifecycleService {
         copied.push(s3Key);
         documents.push({ ...d, id: docId, s3Key, createdAt: now });
       }
+      const pictures = imagesOf(parts.fields).map((x) =>
+        imageKey(this.store, businessId, newId, x),
+      );
+      copied.push(...pictures);
+      const oldFields = await copyImages(this.store, businessId, id, newId, parts.fields);
       const replacement = {
         record: {
           ...old,
@@ -313,6 +335,7 @@ export class EsignLifecycleService {
           replacesRequestId: old.id,
           replacedByRequestId: null,
           expiryWarnedAt: null,
+          correctionVersion: correction ? (old.correctionVersion ?? 0) + 1 : 0,
         },
         parts: {
           documents,
@@ -329,11 +352,14 @@ export class EsignLifecycleService {
             declineReason: null,
             lastRemindedAt: null,
             reminderCount: 0,
+            reSignRequired: correction && r.status === 'SIGNED',
           })),
-          fields: parts.fields.map((f) => ({
+          fields: oldFields.map((f) => ({
             ...f,
             id: randomUUID(),
             recipientId: f.recipientId && recipientIds.get(f.recipientId)!,
+            // A merge field's value is read again when the new draft is sent.
+            value: f.mergeKey ? null : f.value,
             filled: false,
           })),
         },
@@ -351,11 +377,15 @@ export class EsignLifecycleService {
       const written = await this.lifecycle.replace(businessId, id, write, old.lastActivityAt);
       if (!written) throw esignRefusal('INVALID_STATE');
       copied.length = 0; // the new draft owns them now
-      await this.audit.log('esign.request_replaced', entity(id), {
-        clientId: old.clientId,
-        replacedByRequestId: newId,
-        emailIds: written.emailIds,
-      });
+      await this.audit.log(
+        correction ? 'esign.request_corrected' : 'esign.request_replaced',
+        entity(id),
+        {
+          clientId: old.clientId,
+          replacedByRequestId: newId,
+          emailIds: written.emailIds,
+        },
+      );
       await this.deliver(businessId, written.emailIds, outgoing);
       return this.requests.answer(businessId, written.created);
     } finally {
@@ -400,13 +430,24 @@ export class EsignLifecycleService {
    * Sends each queued email and records its outcome. A failure leaves the write standing and the
    * email FAILED; the log gets the email's id and the error's class name only.
    */
+  /** FS-014: an invitation or a reminder carries its open pixel while Read receipts is On. */
+  private async withPixel(businessId: string, emailId: string, message: NotifyMessage) {
+    if (message.template !== 'esign.request' && message.template !== 'esign.reminder') {
+      return message;
+    }
+    const openPixel = await this.opens?.forEmail(businessId, emailId);
+    return openPixel
+      ? ({ ...message, data: { ...message.data, openPixel } } as NotifyMessage)
+      : message;
+  }
+
   async deliver(businessId: string, emailIds: string[], outgoing: Outgoing[]) {
     for (const [i, o] of outgoing.entries()) {
       const emailId = emailIds[i];
       if (!emailId) continue;
       let outcome: { sent: true } | { sent: false; error: string } = { sent: true };
       try {
-        await this.notify.send(o.message);
+        await this.notify.send(await this.withPixel(businessId, emailId, o.message));
       } catch (error) {
         outcome = { sent: false, error: errorName(error) };
         this.logger.warn(`${o.email.template} email ${emailId} not sent (${outcome.error})`);

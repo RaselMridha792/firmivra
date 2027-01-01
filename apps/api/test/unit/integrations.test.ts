@@ -1,6 +1,12 @@
 // R55: the Integrations module's logic that needs no database: the catalog is consistent with the
 // contract, the webhook address checks refuse private and unsafe addresses, a connection's
 // status becomes the words and action the card shows, and the secret store keeps names, not values.
+import {
+  InvalidRequestException,
+  ResourceExistsException,
+  ResourceNotFoundException,
+  type SecretsManagerClient,
+} from '@aws-sdk/client-secrets-manager';
 import { describe, expect, it } from 'vitest';
 import { IntegrationProvider, IntegrationProviderKey } from '@firmivra/types';
 import {
@@ -24,8 +30,10 @@ import {
   SafeOutboundHttp,
 } from '../../src/integrations/safe-http.js';
 import {
+  AwsSecretsManagerStore,
   MemorySecretStore,
   createSecretStore,
+  awsSecretName,
   secretRefOf,
 } from '../../src/integrations/secret-store.js';
 
@@ -270,6 +278,55 @@ describe('the secret store', () => {
     expect(await store.get(ref)).toBe('value');
     await store.remove(ref);
     expect(await store.get(ref)).toBeNull();
+  });
+
+  it("is kept in AWS under the environment's own prefix, and not without one", () => {
+    const ref = 'firmivra/tenant/f/integrations/c';
+    expect(awsSecretName({ APP_ENV: 'dev' }, ref)).toBe('firmivra/dev/tenant/f/integrations/c');
+    expect(awsSecretName({ APP_ENV: 'prod' }, ref)).toBe('firmivra/prod/tenant/f/integrations/c');
+    expect(() => awsSecretName({}, ref)).toThrow(/APP_ENV/);
+  });
+
+  it('takes the name of a removed secret back when the connection is made again', async () => {
+    // Secrets Manager as documented: a removed secret keeps its name until its 7 days are over.
+    const meta = { $metadata: {}, message: 'fake' };
+    const held = new Map<string, { value: string; removed: boolean }>();
+    const sent: string[] = [];
+    const client = {
+      send: (command: { constructor: { name: string }; input: Record<string, string> }) => {
+        const { name } = command.constructor;
+        const key = command.input.Name ?? command.input.SecretId!;
+        const secret = held.get(key);
+        sent.push(name);
+        if (name === 'CreateSecretCommand') {
+          if (secret?.removed) return Promise.reject(new InvalidRequestException(meta));
+          if (secret) return Promise.reject(new ResourceExistsException(meta));
+          held.set(key, { value: command.input.SecretString!, removed: false });
+          return Promise.resolve({});
+        }
+        if (!secret) return Promise.reject(new ResourceNotFoundException(meta));
+        if (name === 'RestoreSecretCommand') secret.removed = false;
+        else if (secret.removed) return Promise.reject(new InvalidRequestException(meta));
+        else if (name === 'DeleteSecretCommand') secret.removed = true;
+        else if (name === 'PutSecretValueCommand') secret.value = command.input.SecretString!;
+        return Promise.resolve({ SecretString: secret.value });
+      },
+    };
+    const store = new AwsSecretsManagerStore(
+      client as unknown as SecretsManagerClient,
+      (ref) => ref,
+    );
+    expect(await store.get('c')).toBeNull();
+    await store.put('c', 'one');
+    await store.put('c', 'two');
+    expect(await store.get('c')).toBe('two');
+    await store.remove('c');
+    await store.remove('c');
+    expect(await store.get('c')).toBeNull();
+    sent.length = 0;
+    await store.put('c', 'three');
+    expect(sent).toEqual(['CreateSecretCommand', 'RestoreSecretCommand', 'PutSecretValueCommand']);
+    expect(await store.get('c')).toBe('three');
   });
 
   it('local mode is refused in production', () => {

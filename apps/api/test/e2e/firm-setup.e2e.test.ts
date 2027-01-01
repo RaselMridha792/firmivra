@@ -50,6 +50,7 @@ const ids = {
   // Tax Planning Review 3 (R13): the starter strategies (added last, so the others keep their n).
   starter: randomUUID(),
   starterLater: randomUUID(),
+  modulesLater: randomUUID(),
 };
 /** The first Owner of the `starter` firm, once it is in use. */
 const starterOwner = { id: randomUUID(), email: `starter-owner-${tag}@firmivra.test` };
@@ -434,9 +435,13 @@ describe('After approve', () => {
     copy.mockRestore();
     const settingsOf = () =>
       asFirm(firm.id, (tx) => tx.businessSettings.findUnique({ where: { businessId: firm.id } }));
-    expect(await settingsOf()).toBeNull();
+    // Only the modules are there; the details come with the next invite, beside them.
+    const enabledModules = ['calculators', 'esign'];
+    expect(await settingsOf()).toMatchObject({ entityType: null, teamSize: null, services: [] });
     await resend(ids.resettle).expect(200);
-    expect(await settingsOf()).toMatchObject({ entityType: 'S_CORP', teamSize: 7, einEnc: null });
+    const copied = await settingsOf();
+    expect(copied).toMatchObject({ entityType: 'S_CORP', teamSize: 7, einEnc: null });
+    expect([...copied!.enabledModules].sort()).toEqual(enabledModules);
     // Again: the copy is kept, not repeated.
     await resend(ids.resettle).expect(200);
     const audit = await asFirm(firm.id, (tx) =>
@@ -661,6 +666,39 @@ describe('After approve', () => {
         [second!.name, true],
       ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     );
+  });
+
+  it('turns on modules an approval could not turn on when the owner invite is sent again, and keeps one turned off', async () => {
+    const service = FirmApplicationsService.prototype as unknown as {
+      turnOnModules: () => Promise<void>;
+    };
+    const turnOn = vi
+      .spyOn(service, 'turnOnModules')
+      .mockRejectedValueOnce(new Error('connection lost'));
+    // The approval stands without them.
+    const firm = (await approve(ids.modulesLater)).firm!;
+    turnOn.mockRestore();
+    const modulesOf = async () => {
+      const row = await asFirm(firm.id, (tx) =>
+        tx.businessSettings.findUniqueOrThrow({ where: { businessId: firm.id } }),
+      );
+      return [...row.enabledModules].sort();
+    };
+    expect(await modulesOf()).toEqual([]);
+    await resend(ids.modulesLater).expect(200);
+    expect(await modulesOf()).toEqual(['calculators', 'esign']);
+    // One turned off since stays off.
+    await asPlatform(
+      (tx) => tx.$queryRaw`
+        SELECT app_platform_set_business_module(${firm.id}::uuid, 'esign', false, 'Fake reason')`,
+    );
+    await resend(ids.modulesLater).expect(200);
+    expect(await modulesOf()).toEqual(['calculators']);
+    expect(
+      await asFirm(firm.id, (tx) =>
+        tx.auditLog.count({ where: { businessId: firm.id, action: 'module.enabled' } }),
+      ),
+    ).toBe(2);
   });
 
   it('adds starter strategies an approval could not add when the owner invite is sent again, once', async () => {

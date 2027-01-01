@@ -35,6 +35,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
+import { type PickedTemplate, TemplatePicker } from '../../../../../components/template-picker';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
@@ -313,6 +314,7 @@ function EditorForm({
       saved: savedNotes,
     });
   const notes = note ?? '';
+  const [notesTemplate, setNotesTemplate] = useState<PickedTemplate | null>(null);
   const [internalNote, setInternalNote] = useState(editing?.internalNote ?? '');
   const [previewing, setPreviewing] = useState(false);
   // IP-F04: the tip appears while Settings > Payments has it on (a draft keeps its own). Invoices
@@ -1088,14 +1090,53 @@ function EditorForm({
               Notes
             </h2>
             <div className="grid gap-3 md:grid-cols-2">
-              <Textarea
-                label="Notes to Client"
-                rows={3}
-                maxLength={1000}
-                value={notes}
-                error={errors['notesToClient']}
-                onChange={(e) => setNotesToClient(e.target.value)}
-              />
+              <div className="flex flex-col gap-2">
+                <Textarea
+                  label="Notes to Client"
+                  rows={3}
+                  maxLength={1000}
+                  value={notes}
+                  error={errors['notesToClient']}
+                  onChange={(e) => {
+                    setNotesToClient(e.target.value);
+                    setNotesTemplate(null);
+                  }}
+                />
+                {/* R3-R01: the firm's Invoice & Payment templates, filled from this invoice. */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <TemplatePicker
+                    kind="INVOICE_PAYMENT"
+                    target="Notes to Client"
+                    channel="Notes to Client, on the invoice the client receives"
+                    maxLength={1000}
+                    context={{
+                      ...(clientId ? { clientId } : {}),
+                      ...(invoiceId ? { invoiceId } : {}),
+                    }}
+                    // The due date as the form shows it now, not the saved invoice's.
+                    values={{
+                      'Due Date': shownDue
+                        ? new Date(`${shownDue}T12:00:00Z`).toLocaleDateString('en-US', {
+                            timeZone: 'UTC',
+                            month: 'long',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })
+                        : '',
+                    }}
+                    onPick={(t) => {
+                      setNotesToClient(t.text.slice(0, 1000));
+                      setNotesTemplate(t);
+                    }}
+                  />
+                  {notesTemplate && (
+                    <span className="text-xs text-muted" data-testid="notes-template-note">
+                      From “{notesTemplate.name}”. Edit it here; the template is not changed.
+                      {notesTemplate.text.length > 1000 && ' Cut to 1,000 characters.'}
+                    </span>
+                  )}
+                </div>
+              </div>
               <div>
                 <Textarea
                   label="Internal Note"

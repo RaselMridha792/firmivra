@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import {
   type EsignReport,
   type EsignReportQuery,
+  ESIGN_EXPIRING_SOON_DAYS,
   type EsignReportTotals,
   EsignRequestStatus,
 } from '@firmivra/types';
@@ -57,6 +58,7 @@ function totals(rows: EsignReportRow[]): EsignReportTotals {
     averageCompletionHours: completed ? Math.round((ms / completed / HOUR_MS) * 10) / 10 : null,
     pendingSigners: rows.reduce((n, r) => n + r.pendingSigners, 0),
     deliveryFailures: rows.reduce((n, r) => n + r.deliveryFailures, 0),
+    expiringSoon: rows.reduce((n, r) => n + r.expiringSoon, 0),
   };
 }
 
@@ -79,11 +81,15 @@ export class EsignReportsService {
     query: z.output<typeof EsignReportQuery>,
   ): Promise<EsignReport> {
     const { timeZone } = await this.directory.firm(businessId);
+    const now = Date.now();
     const next = new Date(Date.parse(`${query.to}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
     const rows = await this.extras.report(businessId, {
       visibleTo: seesAll(actor) ? null : actor.userId,
       sentFrom: dayStart(query.from, timeZone),
       sentBefore: dayStart(next, timeZone),
+      // FS-N14: the same window as the list's Expiring soon filter, from now.
+      expiringFrom: new Date(now),
+      expiringBefore: new Date(now + ESIGN_EXPIRING_SOON_DAYS * DAY_MS),
       ...(query.status && { status: query.status }),
       ...(query.senderId && { senderUserId: query.senderId }),
     });

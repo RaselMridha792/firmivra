@@ -171,7 +171,7 @@ describe('bootstrapProd', () => {
       pool: 'ADMIN',
       email: 'first.admin@prod-bootstrap.test',
       name: 'First Admin (fake)',
-      platformAdmin: { role: 'SUPER_ADMIN' },
+      platformAdmin: { role: 'SUPER_ADMIN', isPlatformOwner: true },
     });
     expect(rows.owner).toMatchObject({ pool: 'STAFF', email: 'owner@prod-bootstrap.test' });
     expect(rows.firm).toMatchObject({
@@ -224,6 +224,32 @@ describe('bootstrapProd', () => {
     ).rejects.toThrow(/A Super Admin already exists/);
     expect(await counts()).toEqual(before);
 
+    // The Super Admin's own plan and price stay as they are.
+    const plans = () =>
+      runInScope(owner, { kind: 'platform' }, (tx) =>
+        tx.platformPlan.findMany({
+          orderBy: { code: 'asc' },
+          select: { code: true, basePriceCents: true, isActive: true },
+        }),
+      );
+    await runInScope(owner, { kind: 'platform' }, async (tx) => {
+      await tx.platformPlan.update({
+        where: { code: 'GROWFIRM' },
+        data: { basePriceCents: 12_345 },
+      });
+      await tx.platformPlan.create({
+        data: {
+          code: 'OWN',
+          name: 'Own plan (fake)',
+          basePriceCents: 100,
+          includedSeats: 1,
+          displayOrder: 99,
+        },
+      });
+    });
+    const own = await plans();
+    expect(own).toContainEqual({ code: 'OWN', basePriceCents: 100, isActive: true });
+
     const added = await bootstrapProd(
       owner,
       parseProdBootstrapEnv({
@@ -235,6 +261,12 @@ describe('bootstrapProd', () => {
       lookup,
     );
     expect(added).toEqual({ superAdmin: { userId: expect.any(String), created: true } });
+    expect(await plans()).toEqual(own);
+    expect(
+      await runInScope(owner, { kind: 'platform' }, (tx) =>
+        tx.platformAdmin.count({ where: { isPlatformOwner: true } }),
+      ),
+    ).toBe(1);
     const after = await counts();
     expect(after).toEqual({
       ...before,

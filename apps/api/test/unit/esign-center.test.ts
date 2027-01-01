@@ -274,7 +274,7 @@ describe('signing from the Signature center', () => {
     const events = await w.repo.events(w.a, requestId);
     expect(events.map((e) => [e.type, e.authMethod])).toEqual([
       ['AUTH_PASSED', 'PORTAL_SESSION'],
-      ['CONSENTED', 'ACCESS_CODE'],
+      ['CONSENTED', 'PORTAL_SESSION'],
     ]);
     const opened = w.audit.entries.find((e) => e.action === 'esign.signer_portal_opened');
     expect(opened).toEqual({

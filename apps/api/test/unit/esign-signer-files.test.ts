@@ -130,7 +130,15 @@ beforeEach(() => {
   const requests = new EsignRequestsService(
     ...([w.repo, w.directory, w.modules, w.store, w.audit, fakeHasher] as const),
   );
-  const prepare = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+  const prepare = new EsignPrepareService(
+    requests,
+    w.repo,
+    w.directory,
+    esignRules,
+    w.audit,
+    w.store,
+    new PngSignatureCheck(),
+  );
   const sender = new EsignSendService(
     ...([requests, prepare, w.repo, w.directory, esignRules, fakePdf, w.store] as const),
     ...([tokens, notify, w.audit, env] as const),

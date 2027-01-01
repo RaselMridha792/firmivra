@@ -1,6 +1,6 @@
 // Pins the decided prod settings (Rasel, Oct 23; docs/work/R1-cicd.md, "Prod go-live checklist"):
 // the same account as dev, plain Fargate with auto scaling from 2 to 6 tasks on CPU, a maximum
-// that stays inside the database's connections, RDS t3.small with 14 days of backups, single-AZ,
+// that stays inside the database's connections, RDS t3.small with 35 days of backups, single-AZ,
 // and a CI stack that reuses dev's account-wide GitHub OIDC provider and image cache. Nothing
 // here talks to AWS: the stacks are synthesized in memory, as `cdk synth` does.
 import { App, type Stack, Validations } from 'aws-cdk-lib';
@@ -39,6 +39,11 @@ describe('prod API environment', () => {
   it('sends texts through SNS (only dev logs them)', () => {
     const defs = JSON.stringify(t(stacks.app).findResources('AWS::ECS::TaskDefinition'));
     expect(defs).toContain('{"Name":"SMS_MODE","Value":"sns"}');
+  });
+
+  it("sends a firm's campaigns to its clients (only dev holds them)", () => {
+    const defs = JSON.stringify(t(stacks.app).findResources('AWS::ECS::TaskDefinition'));
+    expect(defs).toContain('{"Name":"COMMUNICATIONS_MAIL","Value":"live"}');
   });
 });
 
@@ -86,11 +91,11 @@ describe('prod stacks', () => {
     ]);
   });
 
-  it('run PostgreSQL on db.t3.small, single-AZ, with 14 days of backups and 20 to 100 GiB', () => {
+  it('run PostgreSQL on db.t3.small, single-AZ, with 35 days of backups and 20 to 100 GiB', () => {
     t(stacks.data).hasResourceProperties('AWS::RDS::DBInstance', {
       DBInstanceClass: 'db.t3.small',
       MultiAZ: false,
-      BackupRetentionPeriod: 14,
+      BackupRetentionPeriod: 35,
       AllocatedStorage: '20',
       MaxAllocatedStorage: 100,
       DeletionProtection: true,
@@ -266,9 +271,68 @@ describe('prod stacks', () => {
   });
 });
 
+describe('prod app alarms (launch readiness, Nov 17)', () => {
+  const APP_ALARMS = [
+    'api-5xx',
+    'alb-5xx',
+    'audit-write-failed',
+    'api-unhealthy-targets',
+    'web-unhealthy-targets',
+    'api-no-healthy-targets',
+    'web-no-healthy-targets',
+    'db-free-storage',
+    'db-cpu',
+  ].map((n) => `firmivra-prod-${n}`);
+  const alarms = () =>
+    Object.values(t(stacks.app).findResources('AWS::CloudWatch::Alarm'))
+      .map((r) => r['Properties'] as Record<string, unknown>)
+      .filter((p) => APP_ALARMS.includes(String(p['AlarmName'])));
+
+  it('cover 5xx, audit write failures, target health, and the database, each emailing the alarm topic on ALARM and OK', () => {
+    const found = alarms();
+    expect(found.map((p) => p['AlarmName']).sort()).toEqual([...APP_ALARMS].sort());
+    for (const p of found) {
+      for (const key of ['AlarmActions', 'OKActions']) {
+        expect(JSON.stringify(p[key])).toMatch(/AlarmTopic/);
+      }
+      // With no task left the load balancer counts no target at all: that is down, not quiet.
+      expect(p['TreatMissingData'], String(p['AlarmName'])).toBe(
+        String(p['AlarmName']).endsWith('-no-healthy-targets') ? 'breaching' : 'notBreaching',
+      );
+    }
+  });
+
+  it('name the database by its identifier, so the app stack imports nothing new from the data stack', () => {
+    const db = alarms().filter((p) => String(p['AlarmName']).includes('-db-'));
+    expect(db).toHaveLength(2);
+    for (const p of db) {
+      expect(p['Dimensions']).toEqual([
+        { Name: 'DBInstanceIdentifier', Value: 'firmivra-prod-postgres' },
+      ]);
+    }
+    expect(JSON.stringify(t(stacks.app).toJSON())).not.toMatch(/Fn::ImportValue[^}]*Postgres/);
+  });
+
+  it('wait out a rollout: unhealthy for 3 minutes, no healthy task for 2', () => {
+    const by = Object.fromEntries(alarms().map((p) => [String(p['AlarmName']), p]));
+    expect(by['firmivra-prod-api-unhealthy-targets']).toMatchObject({
+      Period: 60,
+      EvaluationPeriods: 3,
+      DatapointsToAlarm: 3,
+      Threshold: 1,
+    });
+    expect(by['firmivra-prod-web-no-healthy-targets']).toMatchObject({
+      Period: 60,
+      EvaluationPeriods: 2,
+      ComparisonOperator: 'LessThanThreshold',
+      Threshold: 1,
+    });
+  });
+});
+
 describe('prod email', () => {
-  it('has no email event feed yet: dev only', () => {
-    t(stacks.app).resourceCountIs('AWS::SES::ConfigurationSetEventDestination', 0);
+  it('has the email event feed: delivered, bounced and complaint results', () => {
+    t(stacks.app).resourceCountIs('AWS::SES::ConfigurationSetEventDestination', 1);
   });
 
   it("writes no DMARC record: firmivra.com keeps its own (the company mail's)", () => {
@@ -322,6 +386,14 @@ describe('dev keeps its settings', () => {
       CapacityProviderStrategy: [{ CapacityProvider: 'FARGATE_SPOT', Weight: 1 }],
     });
     app.resourceCountIs('AWS::ApplicationAutoScaling::ScalableTarget', 0);
+  });
+
+  it('has no app alarms (Spot, and its topic emails a person): only the malware scan and email event ones', () => {
+    const names = Object.values(
+      Template.fromStack(dev.app).findResources('AWS::CloudWatch::Alarm'),
+    ).map((r) => String((r['Properties'] as { AlarmName?: unknown }).AlarmName));
+    expect(names.length).toBeGreaterThan(0);
+    for (const n of names) expect(n).toMatch(/^firmivra-dev-(malware-scan|email-events)-/);
   });
 
   it('keeps the dev API and web checks on the ALB', () => {
