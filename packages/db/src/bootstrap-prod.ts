@@ -1,6 +1,6 @@
 import { runInScope, type createPrismaClient } from './client.js';
 import type { IdentityPool } from './generated/prisma/client.js';
-import { bootstrapPlatformOrg } from './platform-org.js';
+import { bootstrapPlatformOrg, mapSuperAdminsToCeo } from './platform-org.js';
 
 /**
  * The prod bootstrap (Rasel, Oct 24; docs/work/R1-prod-morning.md, section 4): a fresh prod
@@ -178,7 +178,14 @@ export async function bootstrapProd(
       throw new Error(`User ${superAdmin.userId} is a platform admin, but not SUPER_ADMIN`);
     }
     if (!existingAdmin) {
-      await tx.platformAdmin.create({ data: { userId: superAdmin.userId, role: 'SUPER_ADMIN' } });
+      // The first one owns the platform: only the owner may give executive roles.
+      await tx.platformAdmin.create({
+        data: {
+          userId: superAdmin.userId,
+          role: 'SUPER_ADMIN',
+          isPlatformOwner: !input.addSuperAdmin,
+        },
+      });
       await tx.auditLog.create({
         data: {
           businessId: null,
@@ -219,8 +226,12 @@ export async function bootstrapProd(
     };
   });
 
-  // The plan ladder, the team catalog and every Super Admin's CEO mapping (admin scope).
-  await bootstrapPlatformOrg(owner, 'prod-bootstrap');
+  // The plan ladder, the team catalog and every Super Admin's CEO mapping (admin scope). The
+  // mapping is the last of them: once anyone has it, the plans are the Super Admin's own, and a
+  // later run only maps the new Super Admin.
+  const members = await runInScope(owner, { kind: 'platform' }, (tx) => tx.platformMember.count());
+  if (members === 0) await bootstrapPlatformOrg(owner, 'prod-bootstrap');
+  else await mapSuperAdminsToCeo(owner, 'prod-bootstrap');
 
   if (!platform.firm) return { superAdmin: platform.superAdmin };
 
