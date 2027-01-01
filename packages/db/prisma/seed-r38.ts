@@ -295,6 +295,8 @@ export async function seedWorkModules(tx: TxClient, c: WorkSeedContext): Promise
     createTask: true,
     taskTemplateId: SEED_R38_IDS.template,
     clientNotes: 'Your fourth-quarter estimated payment is due January 15.',
+    // It has a reminder of its own below, so it does not follow the firm's default.
+    remindersInherited: false,
   });
   await deadline('deadline2', {
     name: 'Georgia annual registration',

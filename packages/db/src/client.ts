@@ -153,9 +153,13 @@ export function createPrismaClient(
   connectionString: string,
   options: ClientOptions = {},
 ): PrismaClient {
-  const pool = options.maxConnections
-    ? { connectionString, max: options.maxConnections }
-    : { connectionString };
+  const pool = {
+    connectionString,
+    // Our queries are short. Row-level security makes PostgreSQL overestimate some of them enough to
+    // compile them (JIT) on every run, which costs far more than it saves.
+    options: '-c jit=off',
+    ...(options.maxConnections ? { max: options.maxConnections } : {}),
+  };
   return new PrismaClient({
     adapter: new PrismaPg(pool),
     ...(options.transactionOptions ? { transactionOptions: options.transactionOptions } : {}),
