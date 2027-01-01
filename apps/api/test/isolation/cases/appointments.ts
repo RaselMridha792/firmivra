@@ -248,8 +248,10 @@ export const cases: CaseModule['cases'] = {
   // Found with the right records, but a made-up version is stale (409 SAVE_CONFLICT).
   'PATCH /api/v1/business/appointments/:id/details': {
     params: { id: 'appointment' },
-    bodyIds: bookingIds,
+    // Templates M03: another firm's template gives no words.
+    bodyIds: { ...bookingIds, changeTemplateId: 'tplAppointmentActive' },
     body: {
+      changeMessage: 'Fake words about the change',
       version: '2020-01-01T00:00:00.000Z',
       contact: { kind: 'CLIENT', id: '' },
       method: 'IN_PERSON',
@@ -306,10 +308,19 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'appointment' },
     body: { locationKind: 'PHONE', locationDetails: 'Fake phone details' },
   },
-  'POST /api/v1/business/appointments/:id/cancel': { params: { id: 'appointment' } },
+  'POST /api/v1/business/appointments/:id/cancel': {
+    params: { id: 'appointment' },
+    bodyIds: { templateId: 'tplAppointmentActive' },
+    body: { reason: 'Fake reason' },
+  },
   // Found, but next week's meeting hasn't started.
   'POST /api/v1/business/appointments/:id/complete': { params: { id: 'appointment' }, expect: 409 },
-  'POST /api/v1/business/appointments/:id/no-show': { params: { id: 'appointment' }, expect: 409 },
+  'POST /api/v1/business/appointments/:id/no-show': {
+    params: { id: 'appointment' },
+    bodyIds: { templateId: 'tplAppointmentActive' },
+    body: { message: 'Fake words about the missed meeting' },
+    expect: 409,
+  },
   'POST /api/v1/business/appointments': {
     params: {},
     bodyIds: {
