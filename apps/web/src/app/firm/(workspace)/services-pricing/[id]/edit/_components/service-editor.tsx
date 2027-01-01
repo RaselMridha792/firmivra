@@ -376,6 +376,7 @@ export function ServiceEditor({
                     onChange={(next) => put('requireClientApproval', next)}
                   />
                   Require Client Approval
+                  <span className="text-xs text-muted">Not active yet</span>
                 </label>
               </div>
             </Panel>

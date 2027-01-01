@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { OutgoingAttachment } from '../notify/transports.js';
 
 // The seam between the campaign and the company that carries it. A connected provider (Gmail,
 // Outlook for email; Textmagic for text messages) is sent through an adapter registered under its
@@ -17,9 +18,15 @@ export interface DeliveryMessage {
   replyTo: string | null;
   /** Email only. */
   subject: string | null;
+  /** Email only: what the inbox shows beside the subject. */
+  previewText?: string | null;
   /** HTML for an email, plain text for a text message. */
   body: string;
-  /** Echoed back on the provider's events. */
+  /** Email only: the person's own unsubscribe page, also in the body. */
+  unsubscribeUrl?: string;
+  /** Email only: the files that go with it. */
+  attachments?: readonly OutgoingAttachment[];
+  /** The recipient's row, echoed back on the provider's events; a test has none. */
   reference: string;
 }
 

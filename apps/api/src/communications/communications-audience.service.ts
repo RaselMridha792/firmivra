@@ -63,7 +63,7 @@ export class CommunicationAudienceService {
 
   /** Why each person cannot get the channel (absent = eligible). Consent and address checks. */
   async reasons(
-    ctx: SegCtx,
+    ctx: Pick<SegCtx, 'tx' | 'businessId'>,
     channel: CommunicationChannel,
     people: Person[],
   ): Promise<Map<string, Exclude<Reason, 'DUPLICATE'>>> {

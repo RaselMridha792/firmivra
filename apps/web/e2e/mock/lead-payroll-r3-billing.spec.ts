@@ -26,10 +26,17 @@ test('F13: the billing pause of a Payroll service shows on its recurring invoice
   await page.getByRole('button', { name: /^Actions for Green Leaf/ }).click();
   await page.getByRole('menuitem', { name: 'Pause or Resume Billing' }).click();
   await expect(dialog.getByTestId('service-billing-state')).toContainText('Paused from');
+  await page.evaluate(() =>
+    window.sessionStorage.setItem('firmivra-mock:recurring-stop-passed', 'on'),
+  );
   await dialog.getByTestId('service-billing-schedule').getByRole('link').click();
   await page.waitForURL(/\/invoices\/recurring\/[0-9a-f-]{36}$/);
   const note = page.getByTestId('recurring-billing-stop');
   await expect(note).toContainText(/^Billing for .+ is paused from /);
   await expect(note).toContainText('Invoices already made are not changed.');
+  // A period passed by since says why in the history.
+  await expect(page.getByTestId('recurring-history')).toContainText(
+    'Skipped: billing for the service is stopped',
+  );
   await page.screenshot({ path: test.info().outputPath('recurring-billing-stop.png') });
 });

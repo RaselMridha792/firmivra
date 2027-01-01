@@ -4,6 +4,7 @@ import type { Task, TaskList, TaskStatus } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
+import { legacyFirmRole, type TenantRole } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { LIVE_TASK, liveClient, liveStatus } from '../tasks/task-common.js';
 import {
@@ -109,9 +110,10 @@ const UPDATE_FIELDS = ['title', 'details', 'dueOn', 'assignedUserId', 'status'] 
  * R12's reassignment rule (Decisions, Oct 8), for R10's reassign path to call inside its own
  * transaction once a client's assignee changed from `fromUserId` to `toUserId` (null: nobody):
  * the client's OPEN tasks held by `fromUserId` move to `toUserId`, or become unassigned, when
- * `fromUserId` is a Staff member, since Staff reach only their assigned clients' tasks. Tasks
- * held by an Owner or Admin stay with them, and done or cancelled tasks never move. Returns how
- * many moved; the caller's audit row for the reassignment carries that count (ids only).
+ * `fromUserId` is any role but Owner and Admin, since those reach only their assigned clients'
+ * tasks. Tasks held by an Owner or Admin stay with them, and done or cancelled tasks never move.
+ * Returns how many moved; the caller's audit row for the reassignment carries that count (ids
+ * only).
  */
 export async function reassignClientTasks(
   tx: TxClient,
@@ -124,7 +126,7 @@ export async function reassignClientTasks(
   const [from] = await tx.$queryRaw<{ role: string }[]>`
     SELECT role::text AS role FROM memberships
     WHERE business_id = ${businessId}::uuid AND user_id = ${fromUserId}::uuid`;
-  if (from?.role !== 'STAFF') return 0;
+  if (!from || legacyFirmRole(from.role as TenantRole) !== 'STAFF') return 0;
   const moved = await tx.task.updateMany({
     where: { businessId, clientId, status: 'OPEN', assignedUserId: fromUserId },
     data: { assignedUserId: toUserId },

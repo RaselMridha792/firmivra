@@ -167,10 +167,13 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
       [end],
     ),
   });
-  const [now] = useState(() => new Date());
   const first = me.user.name.trim().split(/\s+/)[0] ?? '';
+  // The firm's today, worked out again with every refresh, so it follows the day past midnight.
   const dateText =
-    timeZone && new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'full' }).format(now);
+    today &&
+    new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'full' }).format(
+      new Date(`${today}T12:00:00Z`),
+    );
 
   return (
     <DashboardAddressContext value={address}>

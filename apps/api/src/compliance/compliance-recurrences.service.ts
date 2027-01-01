@@ -19,10 +19,12 @@ import { isUniqueViolation, notAMember } from '../workspaces/common.js';
 import {
   type ComplianceActor,
   effectiveReminders,
+  firmToday,
   iso,
   loadSettings,
   reachWhere,
   remindersOf,
+  txOf,
 } from './compliance.mappers.js';
 import {
   day,
@@ -32,7 +34,6 @@ import {
   mapComplianceDbError,
   occurrences,
   parseDay,
-  todayOf,
   toDay,
 } from './compliance.shared.js';
 import { auditChanges } from '../audit/audit-changes.js';
@@ -126,6 +127,10 @@ export class ComplianceRecurrencesService {
     private readonly audit: AuditService,
   ) {}
 
+  private today(businessId: string): Promise<Date> {
+    return firmToday(txOf(this.tenantPrisma.db), businessId);
+  }
+
   async list(
     businessId: string,
     q: z.output<typeof ComplianceRecurrencesQuery>,
@@ -138,7 +143,7 @@ export class ComplianceRecurrencesService {
       ...(q.type ? { type: q.type } : {}),
       ...(q.search ? { name: { contains: q.search, mode: 'insensitive' } } : {}),
     };
-    const today = todayOf();
+    const today = await this.today(businessId);
     if (q.sort === 'nextDueOn') {
       const all = (await db.complianceRecurrence.findMany({ where, include, take: 1000 })).map(
         (r) => toRecurrence(r, today),
@@ -180,7 +185,7 @@ export class ComplianceRecurrencesService {
       include,
     });
     if (!row) throw errors.notFound();
-    return toRecurrence(row, todayOf());
+    return toRecurrence(row, await this.today(businessId));
   }
 
   /** The records a definition names must be this firm's. */
@@ -269,7 +274,7 @@ export class ComplianceRecurrencesService {
         );
         return created;
       });
-      return toRecurrence(row, todayOf());
+      return toRecurrence(row, await this.today(businessId));
     } catch (error) {
       return this.rethrow(error);
     }
@@ -339,7 +344,7 @@ export class ComplianceRecurrencesService {
         );
         return updated;
       });
-      return toRecurrence(row, todayOf());
+      return toRecurrence(row, await this.today(businessId));
     } catch (error) {
       return this.rethrow(error);
     }
@@ -376,7 +381,7 @@ export class ComplianceRecurrencesService {
       );
       return tx.complianceRecurrence.findFirstOrThrow({ where: { businessId, id }, include });
     });
-    return toRecurrence(row, todayOf());
+    return toRecurrence(row, await this.today(businessId));
   }
 
   pause(businessId: string, id: string) {
@@ -457,7 +462,7 @@ export class ComplianceRecurrencesService {
       );
       return tx.complianceRecurrence.findFirstOrThrow({ where: { businessId, id }, include });
     });
-    return toRecurrence(row, todayOf());
+    return toRecurrence(row, await this.today(businessId));
   }
 
   /** The next calculated dates before saving. */
@@ -489,7 +494,7 @@ export class ComplianceRecurrencesService {
             message: "The dates come from the authority's published calendar.",
           };
     }
-    const startOn = body.startOn ? parseDay(body.startOn) : todayOf();
+    const startOn = body.startOn ? parseDay(body.startOn) : await this.today(businessId);
     const dates = occurrences(
       {
         frequency: body.frequency,
@@ -555,7 +560,7 @@ export class ComplianceRecurrencesService {
         );
         return created;
       });
-      return toRecurrence(row, todayOf());
+      return toRecurrence(row, await this.today(businessId));
     } catch (error) {
       return this.rethrow(error);
     }

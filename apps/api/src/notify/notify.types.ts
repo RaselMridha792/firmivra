@@ -374,6 +374,15 @@ export interface NotifyTemplates {
     /** The client portal. */
     link: string;
   };
+  /** To the assigned member, or the Owners and Admins: the deadline is past due and still open. */
+  'compliance-deadline.past-due': IgnoredFirmName & {
+    name: string;
+    title: string;
+    /** The official due date (YYYY-MM-DD). */
+    dueOn: string;
+    /** The deadline on the firm's app site. */
+    link: string;
+  };
 
   // ----- Invoices (R7; no amounts in messages) -----
   /** R10: `secureLink` is the email's own View or Pay link (one invoice, no sign-in). */
@@ -579,6 +588,7 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'task.reminder': 'email',
   'compliance-deadline.reminder': 'email',
   'compliance-deadline.client-reminder': 'email',
+  'compliance-deadline.past-due': 'email',
   'invoice.sent': 'email',
   'invoice.reminder': 'email',
   'invoice.overdue': 'email',
@@ -664,6 +674,7 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'task.reminder': 'firm',
   'compliance-deadline.reminder': 'firm',
   'compliance-deadline.client-reminder': 'firm',
+  'compliance-deadline.past-due': 'firm',
   'invoice.sent': 'firm',
   'invoice.reminder': 'firm',
   'invoice.overdue': 'firm',
@@ -696,6 +707,27 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'platform.message-email': 'platform',
   'platform.message-sms': 'platform',
 };
+
+/**
+ * A firm's messages to its own team: they don't carry the sender, header, footer and disclaimer of
+ * Settings > Communications, which are for clients (and leads).
+ */
+export const TEAM_TEMPLATES: ReadonlySet<NotifyTemplate> = new Set<NotifyTemplate>([
+  'template.test-email',
+  'staff.invite',
+  'staff.mfa-reset',
+  'project-deadline.reminder',
+  'report.scheduled',
+  'task.reminder',
+  'compliance-deadline.reminder',
+  'compliance-deadline.past-due',
+  'package-order.placed',
+  'esign.declined',
+  'esign.approval-requested',
+  'esign.staff-update',
+  'lead.received',
+  'intake.submitted-notice',
+]);
 
 /**
  * Codes, invites and approvals reach the person whatever their notification preferences say
@@ -794,6 +826,7 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'task.reminder': 'SERVICES',
   'compliance-deadline.reminder': 'SERVICES',
   'compliance-deadline.client-reminder': 'SERVICES',
+  'compliance-deadline.past-due': 'SERVICES',
   'invoice.sent': 'BILLING',
   'invoice.reminder': 'BILLING',
   'invoice.overdue': 'BILLING',
@@ -873,8 +906,8 @@ export interface SendResult {
   providerMessageId: string | null;
   /**
    * Clients Review 3 R01: nothing went out, and why: the recipient turned this category off on
-   * this channel (PREFERENCE_OFF), or the email was only written to the log (LOG_ONLY,
-   * EMAIL_MODE=log). Absent when the provider took the message.
+   * this channel (PREFERENCE_OFF), or the message was only written to the log (LOG_ONLY:
+   * EMAIL_MODE=log, or no registered SMS number). Absent when the provider took the message.
    */
   skipped?: SendSkip;
 }

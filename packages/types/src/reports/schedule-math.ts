@@ -41,9 +41,10 @@ export function zonedInstant(day: string, time: string, timezone: string): Date 
     return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - ms;
   };
   // Two passes settle the offset around a daylight-saving change.
-  let ms = guess - offsetAt(guess);
-  ms = guess - offsetAt(ms);
-  return new Date(ms);
+  const first = guess - offsetAt(guess);
+  const settled = guess - offsetAt(first);
+  // A time the clocks skip in spring does not exist that day: it moves forward, never back.
+  return new Date(offsetAt(settled) === offsetAt(first) ? settled : Math.max(first, settled));
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');

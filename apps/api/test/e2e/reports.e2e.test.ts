@@ -471,6 +471,8 @@ describe('the dashboard', () => {
     );
     const staff = ReportCatalog.parse(ok(await call('get', '/reports/catalog', people.staffA)));
     expect(staff.categories.map((c) => c.category)).not.toContain('FINANCIAL');
+    expect([owner.canCreate, owner.canExport]).toEqual([true, true]);
+    expect([staff.canCreate, staff.canExport]).toEqual([false, false]);
     const sources = ReportDataSourceList.parse(
       ok(await call('get', '/reports/sources', people.ownerA)),
     );
@@ -4094,5 +4096,150 @@ describe('Client Reports coverage (Reports Review 3 R04, Item 11)', () => {
       ['kept', services.books, 'ACTIVE'],
       ['kept', services.tax, 'ACTIVE'],
     ]);
+  });
+});
+
+describe('a Reports permission given to one member', () => {
+  it('lets that member export, and only that', async () => {
+    const exp = (who: Who) =>
+      call('post', '/reports/exports', who, {
+        run: { target: { kind: 'SYSTEM', key: 'new_clients' } },
+        format: 'CSV',
+      });
+    expectError(await exp(people.staffA), 403, 'EXPORT_NOT_ALLOWED');
+    const cell = { businessId: firms.a, module: 'REPORTS', capability: 'EXPORT' } as const;
+    const member = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({ where: { businessId: firms.a, userId: people.staffA.id } }),
+    );
+    const grants = app.get(PermissionGrantsService);
+    await inFirm('a', (tx) =>
+      tx.memberPermission.create({ data: { ...cell, membershipId: member.id, granted: true } }),
+    );
+    grants.invalidateMember(firms.a);
+    try {
+      ok(await exp(people.staffA));
+      expect(
+        ReportsDashboard.parse(ok(await call('get', '/reports', people.staffA))),
+      ).toMatchObject({ canExport: true });
+      expect(
+        ReportCatalog.parse(ok(await call('get', '/reports/catalog', people.staffA))),
+      ).toMatchObject({ canCreate: false, canExport: true });
+      // Money stays with Manage.
+      expectError(
+        await runReport({ target: { kind: 'SYSTEM', key: 'revenue_summary' } }, people.staffA),
+        403,
+        'FIELD_NOT_ALLOWED',
+      );
+    } finally {
+      await inFirm('a', (tx) => tx.memberPermission.deleteMany({ where: cell }));
+      grants.invalidateMember(firms.a);
+    }
+    expectError(await exp(people.staffA), 403, 'EXPORT_NOT_ALLOWED');
+  });
+});
+
+describe("a schedule after the firm's time zone changes", () => {
+  it('keeps its local run time in the new zone', async () => {
+    const made = ReportScheduleDetail.parse(
+      ok(
+        await call('post', '/reports/schedules', people.ownerA, {
+          target: { kind: 'SYSTEM', key: 'new_clients' },
+          name: mark('Zone'),
+          frequency: 'MONTHLY',
+          dayOfMonth: 15,
+          runTime: '08:00',
+          datePreset: 'last_month',
+          formats: ['CSV'],
+          recipientUserIds: [people.adminA.id],
+        }),
+        201,
+      ),
+    );
+    const localTime = (at: string, timeZone: string) =>
+      new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit' }).format(
+        new Date(at),
+      );
+    const read = async () =>
+      ReportScheduleDetail.parse(
+        ok(await call('get', `/reports/schedules/${made.id}`, people.ownerA)),
+      );
+    expect(localTime(made.nextRunAt!, 'America/New_York')).toBe('08:00');
+    ok(await call('patch', '/settings', people.ownerA, { timezone: 'America/Chicago' }));
+    try {
+      const moved = await read();
+      expect(moved.timezone).toBe('America/Chicago');
+      expect(localTime(moved.nextRunAt!, 'America/Chicago')).toBe('08:00');
+      expect(Date.parse(moved.nextRunAt!) - Date.parse(made.nextRunAt!)).toBe(3_600_000);
+    } finally {
+      ok(await call('patch', '/settings', people.ownerA, { timezone: 'America/New_York' }));
+    }
+    expect((await read()).nextRunAt).toBe(made.nextRunAt);
+  });
+});
+
+// Last: these refunds stay on the paid invoice's payment.
+describe('refunds in Reports', () => {
+  it('come off on the day of the refund, as the Dashboard counts them, in part or in full', async () => {
+    const year = { date: { rule: 'ROLLING', preset: 'this_year' } };
+    const reported = async () => {
+      const r = await quick('revenue_summary', year);
+      return { total: Number(r.kpis.find((k) => k.key === 'amount')?.value), rows: r.table.rows };
+    };
+    const onDashboard = async () =>
+      (
+        ok(await call('get', '/dashboard/summary', people.ownerA)) as {
+          revenue: { totalCents: number };
+        }
+      ).revenue.totalCents;
+    const before = (await reported()).total;
+    expect(before).toBe(await onDashboard());
+
+    const payment = await inFirm('a', (tx) =>
+      tx.payment.findFirstOrThrow({
+        where: { businessId: firms.a, status: 'SUCCEEDED', amountCents: 5_000 },
+      }),
+    );
+    const refund = (amountCents: number, full: boolean) =>
+      inFirm('a', async (tx) => {
+        const event = await tx.paymentEvent.create({
+          data: {
+            businessId: firms.a,
+            accountId: payment.accountId,
+            type: 'charge.refunded',
+            paymentId: payment.id,
+            processorEventId: `evt_${randomUUID().replace(/-/g, '')}`,
+          },
+        });
+        await tx.paymentRefund.create({
+          data: {
+            businessId: firms.a,
+            paymentId: payment.id,
+            accountId: payment.accountId,
+            amountCents,
+            currency: 'usd',
+            processorRefundId: `re_${randomUUID().replace(/-/g, '')}`,
+            status: 'SUCCEEDED',
+            eventId: event.id,
+            refundedAt: new Date(),
+          },
+        });
+        if (full)
+          await tx.payment.update({ where: { id: payment.id }, data: { status: 'REFUNDED' } });
+      });
+
+    await refund(2_000, false);
+    const part = await reported();
+    expect(part.total).toBe(before - 2_000);
+    expect(part.total).toBe(await onDashboard());
+    expect(part.rows.map((x) => x.cells.amount)).toEqual(expect.arrayContaining([5_000, -2_000]));
+
+    // In full: the payment keeps its day and each refund has its own.
+    await refund(3_000, true);
+    const full = await reported();
+    expect(full.total).toBe(before - 5_000);
+    expect(full.total).toBe(await onDashboard());
+    expect(full.rows.map((x) => x.cells.amount)).toEqual(
+      expect.arrayContaining([5_000, -2_000, -3_000]),
+    );
   });
 });

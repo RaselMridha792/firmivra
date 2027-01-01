@@ -7,7 +7,14 @@ import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { NOTIFY_SERVICE, type NotifyMessage, type NotifyService } from '../notify/notify.types.js';
 import { firmTimeZone } from './calendar-data.js';
-import { leadNotice, type LeadNoticeTemplate, noticeWords } from './notice-words.js';
+import {
+  leadNotice,
+  type LeadNoticeTemplate,
+  noticeWords,
+  outcomeFor,
+  outcomeOf,
+  type ReminderOutcome,
+} from './notice-words.js';
 
 export type AppointmentNotice =
   | 'appointment.booked'
@@ -115,29 +122,29 @@ export class AppointmentNotices {
   }
 
   /**
-   * A reminder (or any notice) now, for Send Reminder: whether it went out. False when there is
-   * nothing to send (over, closed, no address) or it failed; the failure is logged by id only.
+   * A reminder (or any notice) now, for Send Reminder: whether the client's or an attendee's copy
+   * went out, or why not. Null when there is nothing to send (over, closed, no address); a failure
+   * is logged by id only.
    */
   async sendNow(
     template: AppointmentNotice,
     businessId: string,
     appointmentId: string,
-  ): Promise<boolean> {
-    let sent = false;
+  ): Promise<ReminderOutcome | null> {
+    const all: ReminderOutcome[] = [];
     try {
       for (const message of await this.messages(template, businessId, appointmentId, {})) {
         try {
-          await this.notify.send(message);
-          sent = true;
+          all.push(outcomeOf(await this.notify.send(message)));
         } catch {
           this.logger.warn(`Could not send ${template} for appointment ${appointmentId}`);
+          all.push('NOT_ACCEPTED');
         }
       }
     } catch {
       this.logger.warn(`Could not send ${template} for appointment ${appointmentId}`);
     }
-    // The client's or an attendee's copy went out.
-    return sent;
+    return outcomeFor(all) ?? null;
   }
 
   /**

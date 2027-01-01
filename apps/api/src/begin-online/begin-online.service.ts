@@ -42,6 +42,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
+import { intakeConsentRequired } from '../intake/intake-completion.js';
 import { intakeFileSizeMb } from '../intake/intake-file-size.js';
 import { storedColors } from '../intake/intake-forms.js';
 import { maskStoredNumbers, sealIntakeNumbers } from '../intake/intake-numbers.js';
@@ -124,6 +125,8 @@ export interface Draft {
   intakeId: string;
   submission: { id: string; answers: Values; savedSteps: string[] };
   uploads: LeadFile[];
+  /** Started in a frame on the firm's website: its cookie is set again the same way. */
+  framed?: true;
 }
 
 /** How a draft is looked up: by the cookie's lead, or by a resume link's token hash. */
@@ -404,7 +407,15 @@ export class BeginOnlineService {
       );
       return { draftExpiresAt: row.draftExpiresAt, updatedAt: row.updatedAt };
     });
-    await this.cookies.write(res, firm, form, ids.lead, lead.draftExpiresAt, this.secure);
+    await this.cookies.write(
+      res,
+      firm,
+      form,
+      ids.lead,
+      lead.draftExpiresAt,
+      this.secure,
+      body.framed,
+    );
     return this.view({
       firm,
       form,
@@ -506,6 +517,7 @@ export class BeginOnlineService {
       draft.leadId,
       saved.draftExpiresAt,
       this.secure,
+      draft.framed,
     );
     return { step: stepKey, savedAt: saved.updatedAt.toISOString() };
   }
@@ -575,7 +587,8 @@ export class BeginOnlineService {
     const firm = await this.firm(slug);
     const claim = await this.cookies.read(req, firm, form);
     if (!claim) throw draftErrors.notFound();
-    return this.loadDraft(firm, { leadId: claim.leadId }, form);
+    const draft = await this.loadDraft(firm, { leadId: claim.leadId }, form);
+    return claim.framed ? { ...draft, framed: true } : draft;
   }
 
   /**
@@ -651,6 +664,13 @@ export class BeginOnlineService {
     };
   }
 
+  /** Whether the firm asks for consent before a form is sent (Intake Form Settings). */
+  consentRequired(businessId: string): Promise<boolean> {
+    return this.database.withScope({ kind: 'business', businessId }, (tx) =>
+      intakeConsentRequired(tx, businessId),
+    );
+  }
+
   /** The draft as the visitor sees it (contract B's BeginDraft: numbers as `{ last4 }`). */
   async view(draft: Draft): Promise<BeginDraft> {
     const saved = new Set(draft.submission.savedSteps);
@@ -665,6 +685,7 @@ export class BeginOnlineService {
       answers: await maskStoredNumbers(draft.definition, draft.submission.answers),
       uploads: draft.uploads.map(intakeUpload),
       savedSteps: draft.definition.steps.map((s) => s.key).filter((k) => saved.has(k)),
+      consentRequired: await this.consentRequired(draft.firm.id),
       expiresAt: draft.draftExpiresAt.toISOString(),
       updatedAt: draft.updatedAt.toISOString(),
     });

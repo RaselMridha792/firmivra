@@ -471,7 +471,7 @@ export async function keyedSave<T>(
 const memberSelect = { userId: true, user: { select: { name: true } } } as const;
 
 export const rowInclude = {
-  client: { select: { id: true, displayName: true } },
+  client: { select: { id: true, displayName: true, assignedUserId: true } },
   assignedMember: { select: memberSelect },
   type: { select: { id: true, name: true } },
   service: { select: { id: true, name: true } },
@@ -602,6 +602,26 @@ export function toRow(t: RowShape, ctx: RowContext): TaskRow {
     updatedAt: t.updatedAt.toISOString(),
   };
 }
+
+/** A task of a client its assignee does not reach: the task alone, without the client's records. */
+export const readOnlyRow = <T extends TaskRow>(t: T): T => ({
+  ...t,
+  engagement: null,
+  deadline: null,
+  taxPlan: null,
+  taxReturn: null,
+  invoice: null,
+  readOnly: true,
+});
+
+/** The same for the whole task (readOnlyRow). */
+export const readOnlyDetail = (t: TaskDetail): TaskDetail => ({
+  ...readOnlyRow(t),
+  engagementId: null,
+  attachments: [],
+  dependsOn: null,
+  series: null,
+});
 
 /** A task's checklist, reminders and attachments, as a TaskDetail or a TaskDraft has them. */
 function checklistOut(t: DetailShape, names: Map<string, string>): ChecklistItem[] {

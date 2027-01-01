@@ -528,7 +528,8 @@ describe('Payment Schedule', () => {
         if (issue)
           await tx.invoice.update({
             where: { id: invoice.id },
-            data: { status: 'OPEN', issuedAt: new Date() },
+            // December 31 in the evening at the firm, already January in UTC.
+            data: { status: 'OPEN', issuedAt: new Date('2027-01-01T01:00:00Z') },
           });
       };
       await mk('INV-DRAFT', false);
@@ -540,10 +541,7 @@ describe('Payment Schedule', () => {
     expect(schedule.items.map((r) => r.number)).toEqual([`INV-OPEN-${run}`]);
     const row = schedule.items[0]!;
     expect(row).toMatchObject({ dueOn: '2027-01-08', status: 'OPEN', amountCents: 29_000 });
-    const issued = new Date(`${row.issuedOn}T12:00:00Z`);
-    expect(row.period).toBe(
-      issued.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
-    );
+    expect(row).toMatchObject({ issuedOn: '2026-12-31', period: 'December 2026' });
     const drafts = BookkeepingPaymentSchedule.parse(
       ok(
         await call('get', `/clients/${bk.assigned.id}/terms/payment-schedule?status=DRAFT`, ownerA),

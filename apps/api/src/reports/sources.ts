@@ -179,7 +179,7 @@ export const MONEY_BASIS: Readonly<Record<string, string>> = {
   'payroll_runs.totalCost':
     'Confirmed gross pay plus employer taxes and benefits, of the submitted runs paid in the range.',
   'payments_received.amount':
-    'Collected: payments received in the range, by paid date, including any tax they paid; tips are apart.',
+    'Collected: payments received in the range, by paid date, less refunds on the day of the refund, including any tax they paid; tips are apart.',
   'payments_received.tip': 'Collected: tips paid with payments received in the range.',
 };
 
@@ -490,12 +490,13 @@ const paymentInvoiceSelect = {
 } as const;
 
 // IP-F22 (Octavia, Oct 27): payments received are Stripe's (confirmed by its webhook) and the
-// ones the firm recorded by hand (Record Payment: check, cash, ACH, card, other), not voided.
+// ones the firm recorded by hand (Record Payment: check, cash, ACH, card, other), not voided. A
+// refund is a row of its own, taken off on the day of the refund, as the dashboard counts it.
 const payments: SourceDef = {
   key: 'payments_received',
   category: 'FINANCIAL',
   label: 'Payments',
-  description: 'Payments received, by day, method and client.',
+  description: 'Payments received and refunds, by day, method and client.',
   dateField: 'paidOn',
   defaultColumns: ['invoice', 'client', 'amount', 'method', 'paidOn'],
   supportsComparison: true,
@@ -529,6 +530,29 @@ const payments: SourceDef = {
         paidAt: true,
         invoiceId: true,
         invoice: { select: paymentInvoiceSelect },
+      },
+    });
+    const refunds = await c.tx.paymentRefund.findMany({
+      where: {
+        businessId: c.businessId,
+        status: 'SUCCEEDED',
+        refundedAt: windowOf(c.from, c.to),
+        payment: reach,
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        amountCents: true,
+        refundedAt: true,
+        payment: {
+          select: {
+            id: true,
+            methodType: true,
+            processor: true,
+            invoiceId: true,
+            invoice: { select: paymentInvoiceSelect },
+          },
+        },
       },
     });
     const recorded = await c.tx.offlinePayment.findMany({
@@ -567,6 +591,27 @@ const payments: SourceDef = {
         link('CLIENT', r.invoice.clientId),
       ],
     }));
+    for (const { payment: p, ...r } of refunds) {
+      rows.push({
+        id: r.id,
+        cells: {
+          invoice: p.invoice.number,
+          client: p.invoice.client.displayName,
+          service: serviceOf(p.invoice.lines),
+          status: 'REFUNDED',
+          amount: -r.amountCents,
+          tip: 0,
+          method: paymentMethodLabel(p.methodType),
+          processor: p.processor,
+          paidOn: localDay(r.refundedAt, c.timezone),
+        },
+        links: [
+          link('PAYMENT', p.id),
+          link('INVOICE', p.invoiceId),
+          link('CLIENT', p.invoice.clientId),
+        ],
+      });
+    }
     for (const r of recorded) {
       rows.push({
         id: r.id,

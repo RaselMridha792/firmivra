@@ -70,10 +70,11 @@ function toBlockedTime(row: BlockRow, names: ReadonlyMap<string, string>): Block
 export const BLOCK_LIMITS = { perCalendar: 200 };
 
 /** Owner and Admin change anyone's; Staff only their own (a whole-firm block is a manager's). */
+const canChange = (actor: FirmActor, userId: string | null): boolean =>
+  actor.role !== 'STAFF' || userId?.toLowerCase() === actor.userId.toLowerCase();
+
 function mayChange(actor: FirmActor, userId: string | null): void {
-  if (actor.role === 'STAFF' && userId?.toLowerCase() !== actor.userId.toLowerCase()) {
-    throw errors.forbidden();
-  }
+  if (!canChange(actor, userId)) throw errors.forbidden();
 }
 
 /** Staff blocking their own time say why (Octavia's Availability guide, items 6 and 9). */
@@ -156,7 +157,8 @@ export class AvailabilityService {
     return retryWhenBusy(() => this.database.withScope({ kind: 'business', businessId }, fn));
   }
 
-  async get(businessId: string): Promise<Availability> {
+  /** Every active member's week; a member's link only for who may change it. */
+  async get(businessId: string, actor: FirmActor): Promise<Availability> {
     return this.inFirm(businessId, async (tx) => {
       const members = await activeMembers(tx, businessId);
       const userIds = members.map((m) => m.userId);
@@ -164,11 +166,16 @@ export class AvailabilityService {
       const links = await this.links.get(tx, businessId, userIds);
       return {
         timezone: await firmTimeZone(tx, businessId),
-        members: members.map((member) => ({
-          member,
-          hours: hours.get(member.userId) ?? [],
-          meetingUrl: links.get(member.userId) ?? null,
-        })),
+        members: members.map((member) => {
+          const link = links.get(member.userId) ?? null;
+          const hidden = link !== null && !canChange(actor, member.userId);
+          return {
+            member,
+            hours: hours.get(member.userId) ?? [],
+            meetingUrl: hidden ? null : link,
+            ...(hidden ? { meetingUrlHidden: true } : {}),
+          };
+        }),
       };
     });
   }
@@ -245,8 +252,15 @@ export class AvailabilityService {
     };
   }
 
-  /** Blocks touching [from, to); with `userId`, that member's and the whole firm's. */
-  async blockedTimes(businessId: string, q: BlocksQuery): Promise<BlockedTime[]> {
+  /**
+   * Blocks touching [from, to); with `userId`, that member's and the whole firm's. With
+   * `ownReasonsOf`, another member's block comes without its reason.
+   */
+  async blockedTimes(
+    businessId: string,
+    q: BlocksQuery,
+    ownReasonsOf: string | null,
+  ): Promise<BlockedTime[]> {
     return this.inFirm(businessId, async (tx) => {
       const rows = await tx.blockedTime.findMany({
         where: {
@@ -263,7 +277,9 @@ export class AvailabilityService {
         businessId,
         rows.flatMap((r) => [r.userId, r.createdByUserId]).filter((id): id is string => !!id),
       );
-      return rows.map((r) => toBlockedTime(r, names));
+      const shown = (r: BlockRow) =>
+        !ownReasonsOf || !r.userId || r.userId === ownReasonsOf.toLowerCase();
+      return rows.map((r) => toBlockedTime(shown(r) ? r : { ...r, reason: null }, names));
     });
   }
 

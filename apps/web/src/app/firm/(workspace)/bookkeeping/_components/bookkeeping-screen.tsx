@@ -54,7 +54,9 @@ import {
 import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { pageOf, readListQuery, writeListQuery } from '../../../../../lib/list-query';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { BOOKKEEPING_VIEW, type BookkeepingView, dueRange } from './list-view';
+import { dayIn } from './report-due';
 import { syncAllNotice } from './sync-notice';
 import {
   ServiceDocumentsProvider,
@@ -106,6 +108,7 @@ export function BookkeepingScreen({
   initial?: BookkeepingView;
 }) {
   const at = useFirmDateTime(); // C05: the firm's time zone
+  const timeZone = useFirmTimeZone();
   // Review 2 (as Payroll F10): Browser Back restores this page with its first load's props, while
   // the address holds the newest view; reading the address keeps the newest filters.
   const params = useSearchParams();
@@ -123,7 +126,7 @@ export function BookkeepingScreen({
   const [due, setDue] = useState(initial.due);
   const [dueFrom, setDueFrom] = useState(initial.dueFrom);
   const [dueTo, setDueTo] = useState(initial.dueTo);
-  const custom = dueRange(due, dueFrom, dueTo);
+  const custom = dueRange(due, dayIn(timeZone), dueFrom, dueTo);
   const [search, setSearch] = useState(initial.q);
   const [filters, setFilters] = useState(true);
   // Review 3 (L02): Owner and Admin can list the archived clients and restore one.

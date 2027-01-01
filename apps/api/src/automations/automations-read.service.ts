@@ -241,6 +241,14 @@ export class AutomationsReadService {
 
     // The firm's records an action names: its template, the person it assigns to, its tags.
     for (const [i, a] of def.actions.entries()) {
+      // Messages texts leads only so far: a text to a client could never go out.
+      if (a.type === 'SEND_CLIENT_SMS')
+        out.push({
+          code: 'INVALID_ACTION_CONFIG',
+          severity: 'BLOCK',
+          message: 'Texts to clients are not active yet. Choose another action',
+          path: `actions.${i}.type`,
+        });
       const templateId = a.config.templateId;
       if (typeof templateId === 'string') {
         const t = await tx.messageTemplate.findFirst({

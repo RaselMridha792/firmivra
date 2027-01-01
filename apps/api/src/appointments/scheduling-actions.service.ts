@@ -156,9 +156,10 @@ export class SchedulingActionsService {
     let skipped = 0;
     for (const target of targets) {
       // Only email has a sender for this notice: other channels are skipped.
-      const delivered = channels.includes('EMAIL')
+      const outcome = channels.includes('EMAIL')
         ? await this.notices.sendNow('appointment.reminder', businessId, target.id)
-        : false;
+        : null;
+      const delivered = outcome === 'SENT';
       if (delivered) sent += 1;
       else skipped += 1;
       await this.audit.log(
@@ -169,6 +170,7 @@ export class SchedulingActionsService {
           ...(target.clientId ? {} : { leadId: target.leadId }),
           channels: [...channels].sort(),
           delivered,
+          ...(outcome && !delivered ? { reason: outcome } : {}),
         },
       );
     }

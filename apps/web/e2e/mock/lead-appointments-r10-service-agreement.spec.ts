@@ -187,6 +187,13 @@ test.describe('Begin Online with the service agreement off', () => {
       page.getByText('Please accept the Terms of Service and Privacy Policy to continue.'),
     ).toBeVisible();
     await legal.getByLabel('I accept the Terms of Service and Privacy Policy. *').check();
+    // The firm's consent box, when its settings ask for one.
+    await page.getByRole('button', { name: 'Submit Intake Form' }).click();
+    const consent = page.getByTestId('intake-consent');
+    await expect(consent.getByRole('alert')).toHaveText(
+      'Tick the box to confirm your information before you submit.',
+    );
+    await consent.getByRole('checkbox').check();
     await page.getByRole('button', { name: 'Submit Intake Form' }).click();
     await expect(page).toHaveURL(/\/lvp\/begin\/done\?form=payroll$/, { timeout: 30_000 });
   });

@@ -3034,6 +3034,22 @@ describe('the approved workflow (Review 2)', () => {
       recordedBy: { userId: ownerA.id },
     });
 
+    // Each step's audit row names the status it moved (Automations: Plan status changed).
+    const moves = (await auditRows(p.id)).flatMap((a) => {
+      const m = a.metadata as { from?: string; to?: string } | null;
+      return m?.to ? [[a.action, m.from, m.to]] : [];
+    });
+    expect(moves).toEqual([
+      ['tax_plan.review_requested', 'IN_PROGRESS', 'UNDER_REVIEW'],
+      ['tax_plan.finalized', 'UNDER_REVIEW', 'FINALIZED'],
+      ['tax_plan.sent', 'FINALIZED', 'AWAITING_CLIENT'],
+      ['tax_plan.client_request_recorded', 'AWAITING_CLIENT', 'READY_FOR_REVIEW'],
+      ['tax_plan.status_changed', 'READY_FOR_REVIEW', 'IN_PROGRESS'],
+      ['tax_plan.finalized', 'IN_PROGRESS', 'FINALIZED'],
+      ['tax_plan.sent', 'FINALIZED', 'AWAITING_CLIENT'],
+      ['tax_plan.approval_recorded', 'AWAITING_CLIENT', 'CLIENT_APPROVED'],
+    ]);
+
     // C27: the approved content is frozen, while its implementation is tracked.
     expect(approved).toMatchObject({ canEdit: false, canTrack: true });
     const frozen = await changePlan(p.id, { goals: ['PURCHASE_HOME'] });
@@ -3348,7 +3364,9 @@ describe("the client's plans in the portal (P4-8)", () => {
       kind: 'REVISION',
       status: 'OPEN',
     });
-    expect((await auditRows(p.id)).map((a) => a.action)).toContain('tax_plan.client_request');
+    expect(
+      (await auditRows(p.id)).find((a) => a.action === 'tax_plan.client_request')?.metadata,
+    ).toMatchObject({ from: 'AWAITING_CLIENT', to: 'READY_FOR_REVIEW' });
     expect(await bells(p.id, 'tax-plan.client-request')).toEqual([{ recipientUserId: adminA.id }]);
 
     const meeting = MyTaxPlan.parse(
@@ -3397,7 +3415,9 @@ describe("the client's plans in the portal (P4-8)", () => {
     expect(staff.workflow.approvals).toEqual([
       expect.objectContaining({ version: p.version, method: 'PORTAL' }),
     ]);
-    expect((await auditRows(p.id)).map((a) => a.action)).toContain('tax_plan.approval_recorded');
+    expect(
+      (await auditRows(p.id)).find((a) => a.action === 'tax_plan.approval_recorded')?.metadata,
+    ).toMatchObject({ from: 'AWAITING_CLIENT', to: 'CLIENT_APPROVED', by: 'CLIENT' });
     expect(await bells(p.id, 'tax-plan.client-approved')).toEqual([{ recipientUserId: adminA.id }]);
     expectError(
       await portal('post', `/${p.id}/approve`, login, { version: p.version }),

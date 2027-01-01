@@ -1995,6 +1995,42 @@ describe('a portal upload to a Bookkeeping service (Bookkeeping Review 2, A01)',
   });
 });
 
+describe('a document request of a Bookkeeping service and its automatic status', () => {
+  it('follows the upload, a file that fails its scan, and the cancel', async () => {
+    const businessId = firms.a.id;
+    const books = await asOwner(businessId, async (tx) => {
+      const { serviceId } = await tx.engagement.findUniqueOrThrow({ where: { id: ids.e1b } });
+      const data = { businessId, clientId: ids.c1, serviceId, title: 'Status books (fake)' };
+      const e = await tx.engagement.create({ data: { ...data, status: 'ACTIVE' } });
+      await tx.bookkeepingProfile.create({ data: { businessId, engagementId: e.id } });
+      return e.id;
+    });
+    const status = async () =>
+      (
+        await asOwner(businessId, (tx) =>
+          tx.bookkeepingProfile.findFirstOrThrow({ where: { businessId, engagementId: books } }),
+        )
+      ).status;
+    try {
+      const r = await newRequest({ serviceId: books });
+      expect(await status()).toBe('MISSING_DOCUMENTS');
+      const doc = await scanned(() => mine(people.primary, { serviceId: books, requestId: r.id }));
+      expect(await status()).toBe('NOT_STARTED');
+      expect(await scan(doc.id, 'THREATS_FOUND')).toBe('INFECTED');
+      expect(await status()).toBe('MISSING_DOCUMENTS');
+      exact(FirmDocumentRequest, await decide(r.id, 'cancel'));
+      expect(await status()).toBe('NOT_STARTED');
+    } finally {
+      await asOwner(businessId, (tx) =>
+        tx.engagement.update({
+          where: { id: books },
+          data: { status: 'COMPLETED', completedAt: new Date() },
+        }),
+      );
+    }
+  });
+});
+
 describe('CP-5d: a custom document tab (Client Portal Review One)', () => {
   it('keeps the tab on a file uploaded through it, lists only its files, and keeps them once archived', async () => {
     const businessId = firms.a.id;

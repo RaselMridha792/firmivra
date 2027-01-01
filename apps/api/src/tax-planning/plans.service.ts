@@ -1435,7 +1435,11 @@ export class TaxPlansService {
         ctx.tx,
         'tax_plan.finalized',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, version: v.version },
+        {
+          clientId: plan.clientId,
+          version: v.version,
+          ...(toFinal ? { from: plan.status, to: 'FINALIZED' } : {}),
+        },
       );
       return this.read.detailById(ctx, id);
     });
@@ -1767,7 +1771,12 @@ export class TaxPlansService {
         ctx.tx,
         'tax_plan.review_requested',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, from: plan.status, reviewerUserId: body.reviewerUserId },
+        {
+          clientId: plan.clientId,
+          from: plan.status,
+          to: 'UNDER_REVIEW',
+          reviewerUserId: body.reviewerUserId,
+        },
       );
       return this.read.detailById(ctx, id);
     });
@@ -1904,6 +1913,8 @@ export class TaxPlansService {
         { type: 'tax_plan', id },
         {
           clientId: plan.clientId,
+          from: plan.status,
+          to: 'CLIENT_APPROVED',
           version: sent.version,
           method: 'MANUAL',
           manualMethod: body.manualMethod,
@@ -1944,9 +1955,10 @@ export class TaxPlansService {
         },
         select: { id: true },
       });
+      const moves = !firm && clientRequestMoves(plan.status, body.kind);
       if (firm) {
         await this.planEvent(ctx, id, 'INFO_REQUESTED');
-      } else if (clientRequestMoves(plan.status, body.kind)) {
+      } else if (moves) {
         await this.moveTo(ctx, plan, 'READY_FOR_REVIEW', 'CLIENT_REQUEST');
       } else {
         await this.planEvent(ctx, id, 'CLIENT_REQUEST');
@@ -1955,7 +1967,12 @@ export class TaxPlansService {
         tx,
         firm ? 'tax_plan.information_requested' : 'tax_plan.client_request_recorded',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, requestId: row.id, kind: body.kind },
+        {
+          clientId: plan.clientId,
+          requestId: row.id,
+          kind: body.kind,
+          ...(moves ? { from: plan.status, to: 'READY_FOR_REVIEW' } : {}),
+        },
       );
       // R12: where the client answers it, in their portal's Tax Plans.
       const link = firm ? (await this.portalPlanLink(ctx, id)).replace(/\/[^/]+$/, '') : '';

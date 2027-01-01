@@ -51,11 +51,11 @@ function linkOf(card: CardFields, range: DashboardRange): DashboardCardLink {
   const key = card.statusKey;
   if (key?.startsWith('tax:')) {
     const query: Record<string, string> =
-      key === 'tax:IN_PROGRESS'
-        ? { workflowGroup: 'IN_PROGRESS' }
-        : { workflowStatus: key.slice('tax:'.length) };
-    if (card.metric === 'COMPLETED_IN_PERIOD')
-      Object.assign(query, { acceptedFrom: range.from, acceptedTo: range.to });
+      card.metric === 'COMPLETED_IN_PERIOD'
+        ? { acceptedFrom: range.from, acceptedTo: range.to }
+        : key === 'tax:IN_PROGRESS'
+          ? { workflowGroup: 'IN_PROGRESS' }
+          : { workflowStatus: key.slice('tax:'.length) };
     if (card.serviceId) query['serviceId'] = card.serviceId;
     return { list: 'tax-returns', query };
   }

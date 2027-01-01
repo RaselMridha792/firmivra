@@ -17,7 +17,7 @@ test('R13: promotion usage limits save, show real use, and explain exhaustion', 
   const limit = editor.getByLabel('Usage limit (optional)');
   await expect(limit).toHaveValue('6');
   await expect(editor).toContainText(
-    'Completed real redemptions count; test orders stay separate.',
+    'Every real order that uses it counts, also one canceled later; test orders stay separate.',
   );
   await limit.fill('0');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();

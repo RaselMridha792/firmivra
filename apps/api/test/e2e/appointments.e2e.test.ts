@@ -779,6 +779,61 @@ describe('blocked time', () => {
     );
   });
 
+  it("a colleague's reason is for an Owner, Admin or Manager; the time is for everyone", async () => {
+    const block = exact(
+      BlockedTime,
+      await call('post', '/blocked-times', people.staffA, {
+        userId: people.staffA.id,
+        startsAt: at(6, '09:00'),
+        endsAt: at(6, '09:30'),
+        reason: 'Fake: a private visit',
+      }),
+      201,
+    );
+    const firmWide = exact(
+      BlockedTime,
+      await call('post', '/blocked-times', people.ownerA, {
+        userId: null,
+        startsAt: at(6, '11:00'),
+        endsAt: at(6, '11:30'),
+        reason: 'Fake: office closed',
+      }),
+      201,
+    );
+    const seenBy = async (who: Who) => {
+      const { items } = exact(
+        BlockedTimeList,
+        await call('get', `/blocked-times?${range(6, 7)}`, who),
+      );
+      const of = (id: string) => items.find((b) => b.id === id)!;
+      expect(of(block.id)).toMatchObject({ startsAt: block.startsAt, endsAt: block.endsAt });
+      expect(of(firmWide.id).reason).toBe('Fake: office closed');
+      return of(block.id).reason;
+    };
+    for (const who of [people.ownerA, people.adminA, people.staffA]) {
+      expect(await seenBy(who)).toBe('Fake: a private visit');
+    }
+    expect(await seenBy(people.staffA2)).toBeNull();
+    const role = (value: 'STAFF' | 'MANAGER' | 'READ_ONLY') =>
+      asOwner(ids.firmA, (tx) =>
+        tx.membership.updateMany({
+          where: { businessId: ids.firmA, userId: people.staffA2.id },
+          data: { role: value },
+        }),
+      );
+    try {
+      await role('READ_ONLY');
+      expect(await seenBy(people.staffA2)).toBeNull();
+      await role('MANAGER');
+      expect(await seenBy(people.staffA2)).toBe('Fake: a private visit');
+    } finally {
+      await role('STAFF');
+      for (const b of [block, firmWide]) {
+        await call('delete', `/blocked-times/${b.id}`, people.ownerA);
+      }
+    }
+  });
+
   it("lists blocks touching the range; one member's include the firm's", async () => {
     const forA2 = exact(
       BlockedTime,

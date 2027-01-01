@@ -19,7 +19,7 @@ import { type Notice, useAct } from './use-act';
 import { ReportFiguresDialog } from './report-figures-dialog';
 import { ReportDraftDialog, canOpenDraft } from './report-draft-dialog';
 import { CustomReportDialog, canEditCustom } from './custom-report-dialog';
-import { BK_KEY, dayText, quiet } from './bookkeeping-shared';
+import { BK_KEY, quiet, useFirmDayText } from './bookkeeping-shared';
 import { ReviewerDialog, reviewText } from './review-routing-dialog';
 
 /**
@@ -248,6 +248,7 @@ export function ReportMenu({
   canManage?: boolean;
 }) {
   const act = useAct(onNotice);
+  const firmDay = useFirmDayText();
   const [dialog, setDialog] = useState<
     'back' | 'deliver' | 'figures' | 'draft' | 'reviewer' | 'custom'
   >();
@@ -312,9 +313,7 @@ export function ReportMenu({
         </span>
       ) : null}
       {row.status === 'DELIVERED' && row.deliveredAt ? (
-        <span className="mr-2 text-xs text-muted">
-          Delivered {dayText(row.deliveredAt.slice(0, 10))}
-        </span>
+        <span className="mr-2 text-xs text-muted">Delivered {firmDay(row.deliveredAt)}</span>
       ) : null}
       {draft ? (
         <button

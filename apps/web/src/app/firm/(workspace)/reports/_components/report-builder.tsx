@@ -210,7 +210,7 @@ export const FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> 
   payments_received: {
     amount: {
       definition:
-        'Collected: each payment received (online or recorded), by paid date, before processing fees. Status shows a failed or refunded payment.',
+        'Collected: each payment received (online or recorded), by paid date, before processing fees. A refund is its own row, taken off on the day of the refund.',
     },
     tip: {
       definition: 'Tips paid with an online payment, kept apart from Amount Collected.',

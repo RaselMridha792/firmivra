@@ -1,5 +1,6 @@
 // Review 3 (RP02): a report version as a PDF statement and as the Excel table. Long text wraps
 // instead of being cut, and only the columns a report fills are drawn. Synthetic data only.
+import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import type { BookkeepingReportFigures } from '@firmivra/types';
@@ -53,7 +54,26 @@ const info = {
   context,
   version: 2,
   generatedAt: new Date('2026-12-21T09:00:00Z'),
+  timezone: 'America/New_York',
 };
+
+/** Every string the PDF draws (the standard fonts write text as hex strings). */
+function pdfText(bytes: Uint8Array): string {
+  const raw = Buffer.from(bytes);
+  const out: string[] = [];
+  for (let at = raw.indexOf('stream\n'); at !== -1;) {
+    const end = raw.indexOf('endstream', at);
+    try {
+      const body = inflateSync(raw.subarray(at + 7, end)).toString('latin1');
+      for (const m of body.matchAll(/<([0-9A-Fa-f]+)>\s*Tj/g))
+        out.push(Buffer.from(m[1]!, 'hex').toString('latin1'));
+    } catch {
+      // A font stream.
+    }
+    at = raw.indexOf('stream\n', end + 9);
+  }
+  return out.join('\n');
+}
 
 describe('wrap', () => {
   it('keeps every word, splitting long text into lines that fit', async () => {
@@ -105,6 +125,12 @@ describe('reportPdf', () => {
     expect(doc.getTitle()).toBe('Fake Holdings LLC - Profit & Loss');
     expect(doc.getPageCount()).toBe(1);
     expect(doc.getPage(0).getSize()).toEqual({ width: 612, height: 792 });
+  });
+
+  it("prints the day it was generated in the firm's time zone", async () => {
+    // 8 PM on December 21 in New York.
+    const evening = { ...info, generatedAt: new Date('2026-12-22T01:00:00Z') };
+    expect(pdfText(await reportPdf(profitLoss, evening))).toContain('generated 2026-12-21');
   });
 
   it('runs over as many pages as the lines need', async () => {

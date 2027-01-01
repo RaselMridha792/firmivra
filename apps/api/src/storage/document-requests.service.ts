@@ -9,6 +9,7 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { BookkeepingStatusService } from '../bookkeeping/bookkeeping-status.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import {
@@ -73,6 +74,7 @@ export class DocumentRequestsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
+    private readonly status: BookkeepingStatusService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -169,6 +171,7 @@ export class DocumentRequestsService {
       );
       return (await this.shaped(tx, [row]))[0]!;
     });
+    await this.status.documentsChanged(businessId, request.service.id);
     await this.tell(businessId, 'document.requested', request.id, actor.userId);
     return request;
   }
@@ -274,6 +277,7 @@ export class DocumentRequestsService {
       );
       return (await this.shaped(tx, [row]))[0]!;
     });
+    await this.status.documentsChanged(businessId, request.service.id);
     const event = DECISION_EVENTS[decision];
     if (event) await this.tell(businessId, event, id, actor.userId);
     return request;
@@ -411,6 +415,7 @@ export class DocumentRequestsService {
       );
       return toMyRequest(row);
     });
+    await this.status.documentsChanged(caller.businessId, answered.service.id);
     await this.tell(caller.businessId, 'document-request.not-available', id, caller.userId);
     return answered;
   }

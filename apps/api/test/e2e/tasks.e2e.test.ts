@@ -351,7 +351,41 @@ describe('who reaches which task', () => {
   });
 });
 
+/** A new active member of firm A with this role. */
+async function addMember(key: string, role: 'BOOKKEEPER' | 'MANAGER'): Promise<Person> {
+  const p = person(key);
+  await asOwner({ kind: 'platform' }, (tx) =>
+    tx.user.create({
+      data: { id: p.id, cognitoSub: p.id, pool: 'STAFF', email: p.email, name: `Fake R12t ${key}` },
+    }),
+  );
+  await inA((tx) =>
+    tx.membership.create({
+      data: { businessId: firms.a.id, userId: p.id, role, status: 'ACTIVE' },
+    }),
+  );
+  return p;
+}
+
 describe('assignees', () => {
+  it('every role but Owner and Admin takes only the tasks of their own clients (409)', async () => {
+    for (const role of ['BOOKKEEPER', 'MANAGER'] as const) {
+      const member = await addMember(`assignee-${role.toLowerCase()}`, role);
+      const body = { clientId: clients.c3, title: 'For a member', assignedUserId: member.id };
+      const res = await call('post', '', people.ownerA, 'a', body);
+      expect([res.status, codeOf(res)], role).toEqual([409, 'CLIENT_NOT_ASSIGNED']);
+      // Once the client is theirs they can take it, and open it.
+      await inA((tx) =>
+        tx.client.update({ where: { id: clients.c3 }, data: { assignedUserId: member.id } }),
+      );
+      const t = await create(body);
+      expect(await ids('', member)).toContain(t.id);
+      await inA((tx) =>
+        tx.client.update({ where: { id: clients.c3 }, data: { assignedUserId: null } }),
+      );
+    }
+  });
+
   it("a client's task goes to a Staff member only when that client is theirs (409)", async () => {
     for (const [clientId, userId, who] of [
       [clients.c1, people.staffA2.id, people.ownerA],
@@ -753,6 +787,16 @@ describe("a client's new assignee (R12's rule, for R10's reassign path)", () => 
     // A client left with nobody: the open task is nobody's too.
     expect(await reassign(people.staffA2.id, null)).toBe(1);
     expect(await holder(open)).toBeNull();
+
+    // A Bookkeeper reaches only their clients too, so their open tasks move as Staff's do.
+    const keeper = await addMember('bookkeeper', 'BOOKKEEPER');
+    const kept = await insertTask({
+      clientId: clients.c4,
+      title: 'Bookkeeper (fake)',
+      assignedUserId: keeper.id,
+    });
+    expect(await reassign(keeper.id, people.staffA2.id)).toBe(1);
+    expect(await holder(kept)).toBe(people.staffA2.id);
 
     // From an Owner: their tasks stay with them.
     await inA((tx) =>

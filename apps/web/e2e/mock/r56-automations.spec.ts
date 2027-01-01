@@ -96,7 +96,10 @@ test('Builder: validation, a full rule, the live review and activation', async (
   await page.getByRole('button', { name: 'Add Condition' }).click();
   await page.getByLabel('Condition 1 value').selectOption({ label: 'Business Client' });
   await page.getByRole('button', { name: 'Add Action' }).click();
-  await page.getByLabel('Action 1', { exact: true }).selectOption('SEND_EMAIL');
+  const action = page.getByLabel('Action 1', { exact: true });
+  await action.selectOption('SEND_EMAIL');
+  // Texts to clients can't be sent yet, so the builder does not offer them.
+  await expect(action.locator('option[value="SEND_CLIENT_SMS"]')).toHaveCount(0);
   await expect(page.getByTestId('preview-panel')).toContainText('choose email template');
   await page.getByLabel('Action 1: Email Template *').selectOption({ index: 1 });
   await expect(page.getByTestId('preview-panel')).toContainText('All checks passed');

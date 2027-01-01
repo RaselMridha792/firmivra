@@ -14,15 +14,9 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.js';
-import {
-  canWrite,
-  isAdmin,
-  reportErrors,
-  requireCustom,
-  requireWrite,
-  systemReport,
-} from './reports.common.js';
+import { isAdmin, reportErrors, requireCustom, systemReport } from './reports.common.js';
 import type {
   CancelRunBody,
   CreateScheduleBody,
@@ -184,7 +178,7 @@ export class ReportsSchedulesService {
       intervalUnit: r.intervalUnit,
       startsOn: r.startsOn?.toISOString().slice(0, 10) ?? null,
       runTime: hhmm(r.runTime),
-      timezone: r.timezone,
+      timezone: await firmTimeZone(tx, businessId),
       datePreset: r.datePreset as ReportScheduleDetail['datePreset'],
       recipientUsers: r.recipients.flatMap((x) =>
         x.userId && names.get(x.userId) ? [{ userId: x.userId, name: names.get(x.userId)! }] : [],
@@ -205,7 +199,7 @@ export class ReportsSchedulesService {
     userId: string,
     body: Create,
   ): Promise<ReportScheduleDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     requireCustom(tenant, body.frequency);
     this.formats(body.formats);
     // The target is checked and, for Save & Schedule, the report saved first: nothing is scheduled if that fails.
@@ -306,7 +300,7 @@ export class ReportsSchedulesService {
     id: string,
     body: Update,
   ): Promise<ReportScheduleDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     if (body.formats) this.formats(body.formats);
     await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
@@ -396,7 +390,7 @@ export class ReportsSchedulesService {
     id: string,
     active: boolean,
   ): Promise<ReportScheduleDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
       requireCustom(tenant, cur.frequency);
@@ -426,7 +420,7 @@ export class ReportsSchedulesService {
     userId: string,
     id: string,
   ): Promise<ReportScheduleDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     const newId = await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
       requireCustom(tenant, cur.frequency);
@@ -444,7 +438,7 @@ export class ReportsSchedulesService {
           intervalUnit: cur.intervalUnit,
           startsOn: cur.startsOn,
           runTime: cur.runTime,
-          timezone: cur.timezone,
+          timezone: await firmTimeZone(tx, businessId),
           datePreset: cur.datePreset,
           formats: cur.formats,
           deliverEmail: cur.deliverEmail,
@@ -481,7 +475,7 @@ export class ReportsSchedulesService {
     userId: string,
     id: string,
   ): Promise<OkResponse> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
       requireCustom(tenant, cur.frequency);
@@ -570,7 +564,7 @@ export class ReportsSchedulesService {
           canceledBy: null,
           formats: [],
           deliveries: [],
-          canCancel: canWrite(tenant),
+          canCancel: (await this.reports.perms(tenant, userId)).write,
         });
       return { items, total, page: q.page, pageSize: q.pageSize };
     });
@@ -588,7 +582,7 @@ export class ReportsSchedulesService {
     id: string,
     body: Cancel,
   ): Promise<ReportScheduleDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     await this.inFirm(businessId, async (tx) => {
       const s = await this.load(tx, businessId, tenant, userId, id);
       const at = new Date(body.scheduledFor);
@@ -637,7 +631,7 @@ export class ReportsSchedulesService {
     userId: string,
     id: string,
   ): Promise<ReportRunStatusView> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     const cur = await this.inFirm(businessId, (tx) =>
       this.load(tx, businessId, tenant, userId, id),
     );
@@ -693,9 +687,10 @@ export class ReportsSchedulesService {
   async recipients(
     businessId: string,
     tenant: TenantContext,
+    userId: string,
     dataSource: string,
   ): Promise<ReportRecipientList> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     const source = sourceOf(dataSource);
     if (!source) throw notFound();
     const restricted = source.restricted ?? false;

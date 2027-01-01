@@ -320,8 +320,9 @@ function seed(empty: boolean): Store {
       overdue: offset < 0,
       assignedTo: staff,
       assignedUserId: staff.userId,
-      additionalAssigneeCount: i === 0 ? 1 : 0,
-      additionalAssignees: i === 0 ? [KEVIN] : [],
+      additionalAssigneeCount: i === 0 || i === 6 ? 1 : 0,
+      // The Staff member also works on one task of a client that is not theirs.
+      additionalAssignees: i === 0 ? [KEVIN] : i === 6 ? [mockStaff] : [],
       checklistItems,
       checklist: {
         done: checklistItems.filter((x) => x.completedAt).length,
@@ -632,7 +633,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       rows = [t.assignedTo, ...t.additionalAssignees]
         .filter((m): m is MemberRef => !!m)
         .map((assignee) => {
-          const required = t.id === firstMine()?.id && assignee.userId === me.userId;
+          const required = (t.id === firstMine()?.id || !sees(t)) && assignee.userId === me.userId;
           return {
             assignee,
             required,
@@ -691,6 +692,30 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     if (!t || !sees(t)) throw fail(404, 'NOT_FOUND', 'Not found');
     return t;
   };
+  // As the API: a task assigned to them on another client is read and acknowledged, no more.
+  const isMine = (t: TaskDetail) =>
+    t.assignedTo?.userId === me.userId || t.additionalAssignees.some((a) => a.userId === me.userId);
+  const open = (id: string) => {
+    const t = s.tasks.find((x) => x.id === id);
+    if (!t || !(sees(t) || isMine(t))) throw fail(404, 'NOT_FOUND', 'Not found');
+    return t;
+  };
+  const shown = (t: TaskDetail): TaskDetail =>
+    sees(t)
+      ? t
+      : {
+          ...t,
+          engagement: null,
+          engagementId: null,
+          deadline: null,
+          taxPlan: null,
+          taxReturn: null,
+          invoice: null,
+          attachments: [],
+          dependsOn: null,
+          series: null,
+          readOnly: true,
+        };
   const manage = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
   };
@@ -1069,22 +1094,18 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
             t.completedAt !== null &&
             firmDay(t.completedAt).startsWith(firmDay(new Date().toISOString()).slice(0, 7)),
         ).length,
-        mine: open.filter((t) => t.assignedTo?.userId === me.userId).length,
+        mine: s.tasks.filter((t) => t.status === 'OPEN' && t.archivedAt === null && isMine(t))
+          .length,
       };
     },
     overview: async (query = {}) => {
       await mockDelay();
       const q = parseInput(TaskOverviewQuery, query);
       const search = q.search?.toLowerCase() ?? '';
-      let rows = visible().filter((t) => {
+      let rows = (q.view === 'mine' ? s.tasks.filter(isMine) : visible()).filter((t) => {
         if (q.view === 'archived') return t.archivedAt !== null;
         if (t.archivedAt !== null || t.status === 'CANCELLED') return false;
         if (q.view === 'completed') return t.status === 'DONE';
-        if (q.view === 'mine')
-          return (
-            t.assignedTo?.userId === me.userId ||
-            t.additionalAssignees.some((a) => a.userId === me.userId)
-          );
         return true;
       });
       rows = rows
@@ -1148,7 +1169,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       });
       const start = (q.page - 1) * q.pageSize;
       return {
-        items: copy(rows.slice(start, start + q.pageSize)),
+        items: copy(rows.slice(start, start + q.pageSize).map(shown)),
         total: rows.length,
         page: q.page,
         pageSize: q.pageSize,
@@ -1180,7 +1201,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     task: async (id) => {
       await mockDelay();
-      return copy(touchless(find(id)));
+      return copy(touchless(shown(open(id))));
     },
     // Dashboard Review Two §9, as the API: who reminders reach, when each goes next (a days rule at
     // its time or 9:00 AM, firm time), and what went out (task 1 has one, read, emailed).
@@ -1188,11 +1209,11 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     // their acknowledgment (a coworker of the same role assigned it); it has one comment by Kevin.
     acknowledgements: async (id) => {
       await mockDelay();
-      return ackView(find(id));
+      return ackView(open(id));
     },
     acknowledge: async (id) => {
       await mockDelay();
-      const t = find(id);
+      const t = open(id);
       const row = ackRows(t).find((r) => r.assignee.userId === me.userId && r.required);
       if (!row || row.acknowledgedAt)
         throw fail(
@@ -1208,7 +1229,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       await mockDelay();
       return {
         items: s.tasks
-          .filter((t) => sees(t) && t.status === 'OPEN' && t.archivedAt === null)
+          .filter((t) => t.status === 'OPEN' && t.archivedAt === null)
           .flatMap((t) =>
             ackRows(t)
               .filter((r) => r.assignee.userId === me.userId && r.required && !r.acknowledgedAt)
@@ -1218,7 +1239,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     comments: async (id) => {
       await mockDelay();
-      return { items: commentsOf(find(id)).map(commentView) };
+      return { items: commentsOf(open(id)).map(commentView) };
     },
     addComment: async (id, body) => {
       await mockDelay();

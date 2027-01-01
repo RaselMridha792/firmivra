@@ -552,7 +552,10 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
               }}
               options={[
                 { value: '', label: 'Select calendar' },
-                ...(calendars.data?.items ?? []).map((c) => ({ value: c.id, label: c.name })),
+                ...(calendars.data?.items ?? []).map((c) => ({
+                  value: c.id,
+                  label: `${c.name} (v${c.version}, ${c.status.charAt(0)}${c.status.slice(1).toLowerCase()})`,
+                })),
               ]}
             />
             <Selectbox

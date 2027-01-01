@@ -220,6 +220,8 @@ export const StartBeginDraftRequest = z.strictObject({
   lastName: text(100, 'one', 'Enter your last name'),
   email: Email,
   phone: clearable(Phone),
+  /** The form is open in a frame on the firm's website: its draft cookie must work there. */
+  framed: z.literal(true).optional(),
 });
 export type StartBeginDraftRequest = z.input<typeof StartBeginDraftRequest>;
 
@@ -302,6 +304,11 @@ export const BeginDraft = BeginOnlineForm.extend({
    */
   savedSteps: z.array(z.string()).max(10),
   /**
+   * The firm asks for consent before the form is sent (Intake Form Settings > Consent checkbox
+   * required): a submit without `consent` is 400 CONSENT_REQUIRED.
+   */
+  consentRequired: z.boolean(),
+  /**
    * After this the draft is gone (410 DRAFT_EXPIRED). A start, a save or an upload renews it (30
    * days, at most 90 days after the start); a resume link does not.
    */
@@ -370,12 +377,14 @@ export type BeginSubmitRequest = z.input<typeof BeginSubmitRequest>;
  * the signature). The answers are locked, the files of slots that are not shown upload fields are
  * deleted, the lead goes to the firm's review queue and the visitor gets a confirmation email
  * that names the form, never the answers. Then this draft's calls answer 409 DRAFT_SUBMITTED.
- * Open `/{firmSlug}/begin/done?form={path}`.
+ * Open `/{firmSlug}/begin/done?form={path}` (`&email=off` without a confirmation email).
  */
 export const BeginSubmitted = z.object({
   received: z.literal(true),
   form: IntakeFormKey,
   submittedAt: DateTime,
+  /** The firm sends the visitor a confirmation (Intake Form Settings): the done page says so. */
+  confirmationEmail: z.boolean(),
 });
 export type BeginSubmitted = z.infer<typeof BeginSubmitted>;
 
@@ -401,6 +410,8 @@ export const BeginOnlineErrorCode = z.enum([
   'ENCRYPTION_UNAVAILABLE',
   /** 400 on a save or submit with more than 120 new SSNs and EINs; nothing is saved. */
   'TOO_MANY_NUMBERS',
+  /** 400 on a submit without `consent` while the firm asks for it (`consentRequired`). */
+  'CONSENT_REQUIRED',
   /**
    * The submit's signing codes (R14's IntakeSigningErrorCode), TERMS_OUTDATED included: the
    * Terms or Privacy versions in `signature.acceptLegal` are not the firm's current ones.
@@ -425,5 +436,6 @@ export const BEGIN_ONLINE_ERRORS = {
   TOO_MANY_FILES: 'There is no room for more files here. Remove a file to add another.',
   ENCRYPTION_UNAVAILABLE: INTAKE_NUMBERS_UNAVAILABLE,
   TOO_MANY_NUMBERS: INTAKE_TOO_MANY_NUMBERS,
+  CONSENT_REQUIRED: 'Tick the box to confirm your information before you submit.',
   ...INTAKE_SIGNING_ERRORS,
 } as const satisfies Record<BeginOnlineErrorCode, string>;

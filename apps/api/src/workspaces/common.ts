@@ -2,7 +2,12 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { databaseErrorCode, type TxClient } from '@firmivra/db';
 import type { MemberRef } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
-import { type AuthContext, legacyFirmRole, type TenantContext } from '../common/request-context.js';
+import {
+  type AuthContext,
+  legacyFirmRole,
+  type TenantContext,
+  type TenantRole,
+} from '../common/request-context.js';
 
 // Shared by the R12 tasks, workspaces and reports services.
 
@@ -104,9 +109,9 @@ export async function checkMember(
 }
 
 /**
- * A task's assignee (Rasel, Oct 8, q5): an active member of this firm (checkMember), and a Staff
- * member only when the task's client is assigned to them (409 CLIENT_NOT_ASSIGNED; Owner and
- * Admin always may be).
+ * A task's assignee (Rasel, Oct 8, q5): an active member of this firm (checkMember), and any
+ * role but Owner and Admin only when the task's client is assigned to them (409
+ * CLIENT_NOT_ASSIGNED), since that is the only way they reach it.
  */
 export async function checkAssignee(
   tx: TxClient,
@@ -115,7 +120,10 @@ export async function checkAssignee(
   client: { assignedUserId: string | null },
 ): Promise<void> {
   const role = await checkMember(tx, businessId, userId);
-  if (role === 'STAFF' && client.assignedUserId !== userId.toLowerCase()) {
+  if (
+    legacyFirmRole(role as TenantRole) === 'STAFF' &&
+    client.assignedUserId !== userId.toLowerCase()
+  ) {
     throw clientNotAssigned();
   }
 }

@@ -534,13 +534,28 @@ describe('GET /business/dashboard/summary', () => {
           await totalOf(who, `/business/leads/pipeline?stage=SUBMITTED&${span}`),
           await totalOf(who, '/business/intakes?tab=open'),
           await totalOf(who, '/business/tax-returns?workflowGroup=IN_PROGRESS'),
-          await totalOf(
-            who,
-            `/business/tax-returns?workflowStatus=ACCEPTED&acceptedFrom=${p.from}&acceptedTo=${p.to}`,
-          ),
+          await totalOf(who, `/business/tax-returns?acceptedFrom=${p.from}&acceptedTo=${p.to}`),
         ]).toEqual([query, p.leads, p.intake, p.inProgress, p.completed]);
       }
     }
+  });
+
+  it('still counts a return accepted in the period after it is closed', async () => {
+    const before = await read(people.ownerA, 'a');
+    await inFirm('a', people.ownerA, (tx) =>
+      tx.taxReturn.updateMany({
+        where: { businessId: firms.a.id, workflowStatus: 'ACCEPTED' },
+        data: { workflowStatus: 'CLOSED' },
+      }),
+    );
+    const after = await read(people.ownerA, 'a');
+    expect(after.kpis.acceptedReturns).toEqual(before.kpis.acceptedReturns);
+    expect(after.kpis.acceptedReturns.value).toBe(1);
+    expect(after.pipeline.completed).toBe(1);
+    const { from, to } = after.pipeline;
+    expect(
+      await totalOf(people.ownerA, `/business/tax-returns?acceptedFrom=${from}&acceptedTo=${to}`),
+    ).toBe(1);
   });
 
   // Dashboard Review 2 (C2, C4, V3): a bar and a service open the payments they add up.

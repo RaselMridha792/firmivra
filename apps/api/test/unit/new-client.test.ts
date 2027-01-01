@@ -41,8 +41,14 @@ describe('isNewClient', () => {
     expect(await isNewClient(tx, businessId, clientId)).toBe(true);
     expect(asked).toEqual({
       paidInvoices: { businessId, clientId, status: 'PAID' },
-      // A test order is only a record: it never makes a client an existing one.
-      packageOrders: { businessId, clientId, isTest: false },
+      // A test order is only a record: it never makes a client an existing one. Nor does an order
+      // whose invoice was cancelled.
+      packageOrders: {
+        businessId,
+        clientId,
+        isTest: false,
+        OR: [{ invoiceId: null }, { invoice: { status: { not: 'CANCELED' } } }],
+      },
       // A Pending (Begin Online, not yet accepted) or Cancelled engagement does not count.
       engagements: { businessId, clientId, status: { in: ['ACTIVE', 'COMPLETED'] } },
     });

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import { inJobSlot } from '../common/job-slots.js';
+import { legacyFirmRole } from '../common/request-context.js';
 import { AuditService } from '../audit/audit.service.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { DATABASE } from '../database/database.module.js';
@@ -306,7 +307,9 @@ export class TaskSeriesJob implements OnApplicationBootstrap, OnModuleDestroy {
           })
         : null;
       const assignedUserId =
-        wanted && member && (member.role !== 'STAFF' || client.assignedUserId === wanted)
+        wanted &&
+        member &&
+        (legacyFirmRole(member.role) !== 'STAFF' || client.assignedUserId === wanted)
           ? wanted
           : null;
       const type = s.typeId

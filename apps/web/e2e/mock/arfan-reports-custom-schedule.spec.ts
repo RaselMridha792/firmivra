@@ -70,7 +70,10 @@ test('Staff are not offered a custom interval; the form fits a phone', async ({ 
   );
   await page.screenshot({ path: test.info().outputPath('custom-schedule-phone.png') });
 
-  await page.evaluate(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  await page.evaluate(() => {
+    window.sessionStorage.setItem('fv-mock-role', 'STAFF');
+    window.sessionStorage.setItem('firmivra-mock:reports-rights', 'on');
+  });
   await page.reload();
   await open.click();
   await expect(often.locator('option')).toHaveText([

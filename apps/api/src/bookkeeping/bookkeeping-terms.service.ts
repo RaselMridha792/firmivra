@@ -25,6 +25,8 @@ import type {
   TerminateBookkeepingTermsRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { todayIn } from '../advisory/advisory.common.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
@@ -32,6 +34,7 @@ import {
   addActivity,
   type BookkeepingActor,
   findProfile,
+  firmToday,
   isManager,
   reachEngagement,
 } from './bookkeeping.mappers.js';
@@ -596,7 +599,7 @@ export class BookkeepingTermsService {
       const current = await tx.bookkeepingTerms.findFirst({
         where: { businessId, engagementId, status: 'ACTIVE' },
       });
-      const today = new Date().toISOString().slice(0, 10);
+      const today = await firmToday(tx, businessId);
       const base: Prisma.BookkeepingTermsUncheckedCreateInput = current
         ? {
             businessId,
@@ -1057,6 +1060,7 @@ export class BookkeepingTermsService {
         engagementId: p.engagementId,
         status: q.status ?? { not: 'DRAFT' },
       };
+      const timeZone = await firmTimeZone(tx, businessId);
       const [total, rows] = await Promise.all([
         tx.invoice.count({ where }),
         tx.invoice.findMany({
@@ -1078,16 +1082,19 @@ export class BookkeepingTermsService {
         }),
       ]);
       return {
-        items: rows.map((r) => ({
-          invoiceId: r.id,
-          number: r.number,
-          period: monthName(r.issuedAt ?? r.scheduledFor ?? r.createdAt),
-          issuedOn: r.issuedAt ? r.issuedAt.toISOString().slice(0, 10) : day(r.scheduledFor),
-          dueOn: day(r.dueOn),
-          amountCents: r.totalCents,
-          status: r.status,
-          paidAt: iso(r.paidAt),
-        })),
+        items: rows.map((r) => {
+          const issuedOn = r.issuedAt ? todayIn(timeZone, r.issuedAt) : day(r.scheduledFor);
+          return {
+            invoiceId: r.id,
+            number: r.number,
+            period: monthName(toDay(issuedOn ?? todayIn(timeZone, r.createdAt))),
+            issuedOn,
+            dueOn: day(r.dueOn),
+            amountCents: r.totalCents,
+            status: r.status,
+            paidAt: iso(r.paidAt),
+          };
+        }),
         total,
         page: q.page,
         pageSize: q.pageSize,

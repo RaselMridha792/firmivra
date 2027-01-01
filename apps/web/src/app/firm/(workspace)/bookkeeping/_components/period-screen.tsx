@@ -21,6 +21,7 @@ import {
   primary,
   quiet,
   subtle,
+  useFirmDayText,
 } from './bookkeeping-shared';
 import { ReasonDialog, ReconDialog, cents, dollars } from './recon-parts';
 import { ReportMenu } from './report-actions';
@@ -101,6 +102,7 @@ function FiguresDialog({
 
 /** /bookkeeping/periods/[id]: one period's close: checklist, figures, reconciliations and reports. */
 export function PeriodScreen({ id }: { id: string }) {
+  const firmDay = useFirmDayText();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [dialog, setDialog] = useState<
     'figures' | 'recon' | 'reopen' | 'back' | { reopenRecon: BookkeepingReconciliation }
@@ -325,7 +327,7 @@ export function PeriodScreen({ id }: { id: string }) {
                   </span>
                   {i.completedAt ? (
                     <span className="block text-xs text-muted">
-                      Done {dayText(i.completedAt.slice(0, 10))}
+                      Done {firmDay(i.completedAt)}
                       {i.completedBy ? ` by ${i.completedBy.name}` : ''}
                     </span>
                   ) : null}

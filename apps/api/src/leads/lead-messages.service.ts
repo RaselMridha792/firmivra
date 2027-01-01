@@ -8,6 +8,7 @@ import type { NotifyConfig } from '../notify/config.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
 import { NotifyDeliveryError } from '../notify/notify.service.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { ADDRESS_CHANGED } from '../communications/communications.common.js';
 import { LeadEmailService } from './lead-email.service.js';
 import { invalid, type PipelineActor, reach, toE164, visibleLead } from './pipeline.shared.js';
 
@@ -51,13 +52,20 @@ export class LeadMessagesService {
       },
       select: { id: true, firstName: true, email: true, phone: true },
     });
-    const targets = leads.map((l) => ({ ...l, to: sms ? toE164(l.phone) : l.email }));
+    const stopped = await this.stopped(
+      businessId,
+      body.channel,
+      leads.map((l) => l.id),
+    );
+    const targets = leads
+      .filter((l) => !stopped.has(l.id))
+      .map((l) => ({ ...l, to: sms ? toE164(l.phone) : l.email }));
     // A formatted email, cleaned to the composer's rules with this firm's images only (L4).
     const html =
       !sms && body.html !== undefined
         ? await this.email.cleanForSending(businessId, body.html)
         : null;
-    if (sms && leads.length > 0 && targets.every((t) => t.to === null)) {
+    if (sms && targets.length > 0 && targets.every((t) => t.to === null)) {
       throw invalid('These leads have no phone number', 'SMS_UNAVAILABLE');
     }
     const sent: string[] = [];
@@ -106,6 +114,35 @@ export class LeadMessagesService {
     for (const id of sent) {
       await this.audit.log('lead.message_sent', { type: 'lead', id }, { channel: body.channel });
     }
-    return { changed: sent.length, skipped: ids.length - sent.length };
+    return {
+      changed: sent.length,
+      skipped: ids.length - sent.length,
+      ...(stopped.size ? { optedOut: stopped.size } : {}),
+    };
+  }
+
+  /**
+   * The leads who asked not to get this channel, marked it as spam, or whose address does not
+   * work (unless it has changed since): as a campaign's audience leaves them out.
+   */
+  private async stopped(
+    businessId: string,
+    channel: Body['channel'],
+    leadIds: string[],
+  ): Promise<Set<string>> {
+    if (!leadIds.length) return new Set();
+    const rows = await this.database.forBusiness(businessId).communicationConsent.findMany({
+      where: {
+        businessId,
+        channel,
+        leadId: { in: leadIds },
+        OR: [
+          { status: { in: ['OPTED_OUT', 'COMPLAINED'] } },
+          { status: { in: ['BOUNCED', 'INVALID'] }, source: { not: ADDRESS_CHANGED } },
+        ],
+      },
+      select: { leadId: true },
+    });
+    return new Set(rows.flatMap((r) => (r.leadId ? [r.leadId] : [])));
   }
 }

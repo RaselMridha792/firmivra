@@ -23,10 +23,12 @@ import {
   addActivity,
   type BookkeepingActor,
   findProfile,
+  firmToday,
   iso,
   lockProfile,
   lockProfileOf,
   memberRefOf,
+  openReconciliations,
   periodSelect,
   isManager,
   reachEngagement,
@@ -90,6 +92,8 @@ type PeriodRow = Prisma.BookkeepingPeriodGetPayload<{ select: typeof detailSelec
  * locks a closed period and everything in it; the services check the same rules first so the
  * answer is a clear 409 and never a database error.
  */
+/** The close step that approving the period completes. */
+const REVIEWER_APPROVAL = 'reviewer_approval';
 /** At most this many lines in a reconciliation's list. */
 const ITEMS_LIMIT = 500;
 
@@ -155,7 +159,7 @@ export class BookkeepingPeriodsService {
   }
 
   private async detail(tx: TxClient, businessId: string, p: PeriodRow): Promise<BookkeepingPeriod> {
-    const today = isoDay(new Date());
+    const today = await firmToday(tx, businessId);
     const [items, recons, accounts, found] = await Promise.all([
       tx.bookkeepingCloseItem.findMany({
         where: { businessId, periodId: p.id },
@@ -231,8 +235,8 @@ export class BookkeepingPeriodsService {
     id: string,
     q: z.output<typeof BookkeepingPeriodsQuery>,
   ): Promise<BookkeepingPeriodList> {
-    const today = isoDay(new Date());
-    const { rows, total } = await inFirm(this.database, businessId, async (tx) => {
+    const { rows, total, today } = await inFirm(this.database, businessId, async (tx) => {
+      const today = await firmToday(tx, businessId);
       const p = await findProfile(tx, businessId, actor, id);
       const where: Prisma.BookkeepingPeriodWhereInput = {
         businessId,
@@ -251,7 +255,7 @@ export class BookkeepingPeriodsService {
         }),
         tx.bookkeepingPeriod.count({ where }),
       ]);
-      return { rows, total };
+      return { rows, total, today };
     });
     await this.audit.log(
       'bookkeeping.periods.listed',
@@ -436,6 +440,26 @@ export class BookkeepingPeriodsService {
     });
   }
 
+  /** 409 RECON_OPEN until each of the period's reconciled accounts has an approved reconciliation. */
+  private async requireReconciled(
+    tx: TxClient,
+    businessId: string,
+    engagementId: string,
+    periodId: string,
+  ): Promise<void> {
+    const open = await openReconciliations(tx, businessId, periodId);
+    const missing = await tx.bookkeepingAccount.count({
+      where: {
+        businessId,
+        engagementId,
+        reconcile: true,
+        archivedAt: null,
+        bookkeepingReconciliations: { none: { periodId } },
+      },
+    });
+    if (open + missing > 0) throw errors.reconOpen(open + missing);
+  }
+
   private transition(
     id: string,
     from: readonly string[],
@@ -453,10 +477,23 @@ export class BookkeepingPeriodsService {
                 `A ${p.status.toLowerCase().replace(/_/g, ' ')} period cannot do this`,
               );
         }
+        if (to === 'APPROVED' || to === 'CLOSED')
+          await this.requireReconciled(tx, businessId, profile.engagementId, p.id);
         await tx.bookkeepingPeriod.update({
           where: { businessId_id: { businessId, id: p.id } },
           data: { status: to, ...extra(actor) },
         });
+        // Approving completes the Reviewer approval step; back in progress, it is open again.
+        if (to === 'APPROVED' || to === 'IN_PROGRESS') {
+          const done = to === 'APPROVED';
+          await tx.bookkeepingCloseItem.updateMany({
+            where: { businessId, periodId: p.id, itemKey: REVIEWER_APPROVAL },
+            data: {
+              completedAt: done ? new Date() : null,
+              completedByUserId: done ? actor.userId : null,
+            },
+          });
+        }
         await addActivity(
           tx,
           businessId,
@@ -548,6 +585,8 @@ export class BookkeepingPeriodsService {
         where: { businessId, periodId, id: itemId },
       });
       if (!item) throw errors.notFound();
+      if (body.completed !== undefined && item.itemKey === REVIEWER_APPROVAL)
+        throw errors.periodState('Approving the period completes this step');
       const data: Prisma.BookkeepingCloseItemUncheckedUpdateInput = {};
       if (body.completed !== undefined) {
         data.completedAt = body.completed ? (item.completedAt ?? new Date()) : null;

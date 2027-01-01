@@ -528,7 +528,7 @@ function sources(): Record<string, SourceDef> {
       'payments_received',
       'FINANCIAL',
       'Payments',
-      'Payments received, by day, method and client.',
+      'Payments received and refunds, by day, method and client.',
       [
         fld('invoice', 'Invoice', 'TEXT', { locked: true, groupable: false }),
         fld('client', 'Client', 'TEXT'),
@@ -1094,7 +1094,7 @@ const SYSTEM: {
   {
     key: 'revenue-summary',
     name: 'Revenue Summary',
-    description: 'Payments received in the period, with totals.',
+    description: 'Payments received in the period, less refunds, with totals.',
     category: 'FINANCIAL',
     source: 'payments_received',
     groupBy: null,
@@ -1404,8 +1404,13 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     await mockDelay();
     return copy(work());
   };
+  // Staff with the Reports permissions, for a spec: sessionStorage 'firmivra-mock:reports-rights' = 'on'.
+  const mayWrite = () =>
+    role !== 'STAFF' ||
+    (typeof window !== 'undefined' &&
+      sessionStorage.getItem('firmivra-mock:reports-rights') === 'on');
   const manage = () => {
-    if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+    if (!mayWrite()) throw fail(403, 'FORBIDDEN', 'This action is not permitted');
   };
   const rows = buildRows(empty);
   const srcs = sources();
@@ -1637,7 +1642,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       t = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 1))
     )
       out.push(`${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}`);
-    return out.slice(-12);
+    return out;
   };
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const monthly = (src: SourceDef, rs: Row[], labels: string[], shiftYear = 0): (number | null)[] =>
@@ -1798,7 +1803,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         ? null
         : {
             type: d.chartType === 'AUTO' ? 'BAR' : d.chartType,
-            labels: labels.map((l) => MON[Number(l.slice(5)) - 1]!),
+            labels: labels.map((l) => `${MON[Number(l.slice(5)) - 1]!} ${l.slice(0, 4)}`),
             series: [
               {
                 key: 'this',
@@ -2446,8 +2451,8 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           insights: insights.slice(0, 5),
           generatedAt: nowIso(),
           stale: false,
-          canCreate: role !== 'STAFF',
-          canExport: role !== 'STAFF',
+          canCreate: mayWrite(),
+          canExport: mayWrite(),
         };
       }),
     catalog: () =>
@@ -2463,6 +2468,8 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
             dataSource: s.source,
           })),
         })),
+        canCreate: mayWrite(),
+        canExport: mayWrite(),
       })),
     sources: () =>
       run(() =>
@@ -2707,8 +2714,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
 
     exportReport: (body) =>
       run(() => {
-        if (role === 'STAFF')
-          throw fail(403, 'EXPORT_NOT_ALLOWED', 'Your role cannot export reports.');
+        if (!mayWrite()) throw fail(403, 'EXPORT_NOT_ALLOWED', 'Your role cannot export reports.');
         const input = parseInput(ExportReportRequest, body);
         const t = resolveTarget(input.run.target as never);
         const rid = id('c600');
@@ -2936,7 +2942,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
               createdAt: null,
               finishedAt: null,
               formats: [],
-              canCancel: role !== 'STAFF',
+              canCancel: mayWrite(),
             }),
             ...rows.items,
           ];

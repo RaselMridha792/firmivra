@@ -540,6 +540,9 @@ function PreferencesForm({
             onChange={(on) => set('reminders', { autoApplyPayments: on })}
           />
           <div className="flex flex-wrap gap-4 border-t border-divider pt-3">
+            <p className="w-full text-xs text-muted" data-testid="autopay-not-active">
+              Not active yet: these start once AutoPay exists.
+            </p>
             <NumberField
               label="AutoPay retries"
               hint="Where the provider supports them; 0 for none."

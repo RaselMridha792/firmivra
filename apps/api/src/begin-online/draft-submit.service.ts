@@ -20,10 +20,12 @@ import {
   signatureInvalid,
   signatureMissing,
 } from '../intake/intake-agreement.js';
+import { consentEvidence, consentRequiredError } from '../intake/intake-completion.js';
 import { lockVersion, prepareSubmit, type SlotFile } from '../intake/intake-submit.js';
 import type { IntakeSigner } from '../intake/intake-signing.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
-import { sendCounts } from '../intake-workspace/submitted-notice.js';
+import { IntakeAutomations } from '../intake-workspace/intake-automations.js';
+import { sendSubmittedNotice } from '../intake-workspace/submitted-notice.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
 import { routeNewLead } from '../leads/lead-routing.service.js';
 import { BeginOnlineService, type Draft } from './begin-online.service.js';
@@ -51,7 +53,8 @@ const sameFiles = (a: SlotFile[], b: SlotFile[]) =>
  * draft expiry stays: R0 freezes it); its cookie and resume link stay, so they answer 409
  * DRAFT_SUBMITTED from then on (contract B). After commit: the removed files' objects (and those
  * of tickets never confirmed) are deleted, and the visitor and the firm's owners and admins get an
- * email (service name and a link only).
+ * email (service name and a link only). The firm's Intake Form Settings apply as to a form it sent:
+ * consent, the visitor's confirmation, the additional notice emails and the automation rules.
  */
 @Injectable()
 export class DraftSubmitService {
@@ -65,6 +68,7 @@ export class DraftSubmitService {
     private readonly drafts: BeginOnlineService,
     private readonly fe: FieldEncryption,
     private readonly audit: AuditService,
+    private readonly automations: IntakeAutomations,
   ) {}
 
   async submit(
@@ -75,6 +79,7 @@ export class DraftSubmitService {
       answers?: IntakeAnswersInput;
       signature?: z.output<typeof IntakeSignatureInput>;
       acceptLegal?: LegalAcceptanceInput | null;
+      consent?: true;
     },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
@@ -94,6 +99,10 @@ export class DraftSubmitService {
     const draft = await this.drafts.draftOf(slug, path, req);
     const { firm, leadId, intakeId } = draft;
     const businessId = firm.id;
+    // The firm's consent checkbox, when it asks for one (the answers stay saved).
+    if (!body.consent && (await this.drafts.consentRequired(businessId))) {
+      throw consentRequiredError();
+    }
     const before = filesOf(draft);
     const { answers, hidden } = await prepareSubmit(
       this.fe,
@@ -212,6 +221,7 @@ export class DraftSubmitService {
             intakeId,
             version: current.version,
             removed: hidden.length,
+            ...consentEvidence(body.consent),
           },
           { businessId },
         );
@@ -227,15 +237,27 @@ export class DraftSubmitService {
         });
         const tickets = await ticketKeys(tx, businessId, leadId, createdAt);
         const keys = [...new Set([...removed.map((r) => r.s3Key), ...tickets])];
+        const settings = await tx.intakeSettings.findUnique({
+          where: { businessId },
+          select: { sendClientConfirmation: true },
+        });
+        const confirm = settings?.sendClientConfirmation ?? true;
         const clientName =
           [owner.firstName, owner.lastName].filter(Boolean).join(' ').trim() || null;
-        return { submittedAt, email: lead.email, keys, staff, clientName };
+        return { submittedAt, email: lead.email, keys, staff, clientName, confirm };
       })
       .catch(rethrowExpired);
 
     await this.removeObjects(businessId, done.keys);
-    await this.emails(draft, done.email, done.staff, done.clientName);
-    return { received: true, form: draft.form, submittedAt: done.submittedAt.toISOString() };
+    await this.emails(draft, done);
+    // The firm's Automation Rules (the lead becomes a client, a follow-up task), once per form.
+    await this.automations.afterSubmit(businessId, intakeId);
+    return {
+      received: true,
+      form: draft.form,
+      submittedAt: done.submittedAt.toISOString(),
+      confirmationEmail: done.confirm,
+    };
   }
 
   /** Appointments Review 4 (R10): the draft's service has its client agreement turned off. */
@@ -262,24 +284,36 @@ export class DraftSubmitService {
    * A failed email never fails the submit: the lead is in the firm's list either way.
    * Intake guide A SH-05.1 / SH-06.2: the office email names the client (their only detail in it)
    * and replies go to the client; SH-06.3: the intake's History shows how many were sent (the link path's row).
+   * Intake Form Settings: the visitor's confirmation only while it is on, and the notice to the
+   * firm's additional emails, as for a form the firm sent.
    */
   private async emails(
     draft: Draft,
-    email: string,
-    staff: { userId: string; user: { email: string } }[],
-    clientName: string | null,
+    {
+      email,
+      staff,
+      clientName,
+      confirm,
+    }: {
+      email: string;
+      staff: { userId: string; user: { email: string } }[];
+      clientName: string | null;
+      confirm: boolean;
+    },
   ): Promise<void> {
     const businessId = draft.firm.id;
     const serviceName = draft.service.name;
     const link = `${this.env.APP_BASE_URL.replace(/\/+$/, '')}/leads/${draft.leadId}`;
     const replyTo = Email.safeParse(email).success ? email : null;
-    const sends = [
-      this.notify.send({
-        template: 'lead.confirmation',
-        to: email,
-        businessId,
-        data: { serviceName },
-      }),
+    const results = await Promise.allSettled([
+      confirm
+        ? this.notify.send({
+            template: 'lead.confirmation',
+            to: email,
+            businessId,
+            data: { serviceName },
+          })
+        : null,
       ...staff.map((m) =>
         this.notify.send({
           template: 'lead.received',
@@ -290,26 +324,20 @@ export class DraftSubmitService {
           ...(replyTo ? { replyTo } : {}),
         }),
       ),
-    ];
-    const results = await Promise.allSettled(sends);
+    ]);
     for (const r of results) {
       if (r.status === 'rejected') {
         this.logger.warn(`Lead ${draft.leadId}: an email was not sent: ${nameOf(r.reason)}`);
       }
     }
-    // Counts only: never the addresses or the client's details.
-    const office = results.slice(1);
-    await this.audit
-      .log(
-        'intake.office_notified',
-        { type: 'intake', id: draft.intakeId },
-        office.length === 0
-          ? { sent: 0, failed: 0, reason: 'NO_RECIPIENT' }
-          : { ...sendCounts(office), replyToClient: replyTo !== null },
-        { businessId },
-      )
-      .catch((error: unknown) => {
-        this.logger.warn(`Lead ${draft.leadId}: the email audit row failed: ${nameOf(error)}`);
-      });
+    const deps = {
+      database: this.database,
+      notify: this.notify,
+      env: this.env,
+      logger: this.logger,
+      audit: this.audit,
+    };
+    const office = staff.map((m, i) => ({ to: m.user.email, result: results[i + 1]! }));
+    await sendSubmittedNotice(deps, businessId, draft.intakeId, email, office);
   }
 }

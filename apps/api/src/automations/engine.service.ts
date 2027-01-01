@@ -85,6 +85,8 @@ const addDays = (d: string, n: number) =>
 const RULE_PAUSED = 'RULE_PAUSED';
 /** Automations Review 3 R11: due longer ago than three 5-minute scans is a missed run. */
 const MISSED_AFTER_MS = 15 * 60_000;
+/** An action still running after this was cut off by a restart. */
+const INTERRUPTED_AFTER_MS = 15 * 60_000;
 type MissedPolicy = 'RUN_ONCE' | 'SKIP' | 'REPLAY_WINDOW';
 type EngineSkipReason = { kind: 'DUPLICATE_WINDOW' } | { kind: 'MISSED_RUN'; due: number };
 
@@ -2357,7 +2359,40 @@ export class AutomationEngine {
     return this.within(businessId, null, () => this.doRunDue(businessId, now));
   }
 
+  /**
+   * Actions a restart cut off: marked failed with the reason, never run again by themselves (an
+   * email may have gone). A member checks, then re-runs the action.
+   */
+  private async failInterrupted(businessId: string, now: Date): Promise<void> {
+    const runIds = await this.inFirm(businessId, async (tx) => {
+      const where = {
+        businessId,
+        status: 'RUNNING' as const,
+        updatedAt: { lt: new Date(now.getTime() - INTERRUPTED_AFTER_MS) },
+      };
+      const rows = await tx.automationActionExecution.findMany({
+        where,
+        select: { id: true, runId: true },
+      });
+      if (rows.length === 0) return [];
+      await tx.automationActionExecution.updateMany({
+        where: { ...where, id: { in: rows.map((r) => r.id) } },
+        data: {
+          status: 'FAILED',
+          finishedAt: now,
+          errorCode: 'INTERRUPTED',
+          retryable: true,
+          detail:
+            'The action was interrupted before it finished. Check whether it was done before you run it again',
+        },
+      });
+      return [...new Set(rows.map((r) => r.runId))];
+    });
+    for (const id of runIds) await this.rollup(businessId, id, now);
+  }
+
   private async doRunDue(businessId: string, now: Date): Promise<number> {
+    await this.failInterrupted(businessId, now);
     const ids = await this.inFirm(businessId, async (tx) => {
       const settings = await tx.automationSettings.findUnique({
         where: { businessId },

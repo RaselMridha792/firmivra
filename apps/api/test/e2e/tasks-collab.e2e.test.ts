@@ -18,6 +18,8 @@ import {
   TaskAcknowledgements,
   TaskComment,
   TaskComments,
+  TaskDetail,
+  TaskOverviewPage,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -361,6 +363,88 @@ describe('T-C01 acknowledgment', () => {
       'NOT_FOUND',
     );
   });
+
+  it('an assignee on another client reads and acknowledges that one task, and nothing else of the client', async () => {
+    const id = await task(people.staff1, people.staff1.id, [people.staff2.id], clients.staff1);
+    const sibling = await task(people.staff1, people.staff1.id, [], clients.staff1);
+    await inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: {
+          businessId: firms.a,
+          kind: 'ANNUAL_TAX',
+          name: `Fake tax ${run}`,
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.staff1,
+          serviceId: service.id,
+          title: 'Fake Q36 engagement',
+        },
+        select: { id: true },
+      });
+      await tx.task.update({
+        where: { id },
+        data: { engagementId: engagement.id, dependsOnTaskId: sibling },
+      });
+    });
+    const read = async (who: Who) =>
+      TaskDetail.parse(ok(await call('get', `/tasks/${id}`, who))) as TaskDetail;
+    // The member whose client it is sees all of it.
+    const whole = await read(people.staff1);
+    expect(whole.readOnly).toBeUndefined();
+    expect(whole.engagement?.title).toBe('Fake Q36 engagement');
+    expect(whole.dependsOn?.id).toBe(sibling);
+    // The assignee from outside sees the task, without the client's other records.
+    expect(await read(people.staff2)).toMatchObject({
+      id,
+      title: whole.title,
+      readOnly: true,
+      engagement: null,
+      engagementId: null,
+      dependsOn: null,
+      attachments: [],
+    });
+    const mine = TaskOverviewPage.parse(
+      ok(await call('get', '/tasks/overview?view=mine&pageSize=100', people.staff2)),
+    );
+    expect(mine.items.find((t) => t.id === id)).toMatchObject({ readOnly: true, engagement: null });
+    expect(mine.items.map((t) => t.id)).not.toContain(sibling);
+
+    const pending = async () =>
+      PendingTaskAcknowledgements.parse(
+        ok(await call('get', '/tasks/acknowledgements/pending', people.staff2)),
+      ).items.map((p) => p.taskId);
+    expect(await pending()).toContain(id);
+    ok(await call('get', `/tasks/${id}/comments`, people.staff2));
+    expect(
+      TaskAcknowledgements.parse(ok(await call('post', `/tasks/${id}/acknowledge`, people.staff2)))
+        .mine,
+    ).toBe('DONE');
+    expect(await pending()).not.toContain(id);
+
+    for (const [method, path, body] of [
+      ['patch', `/tasks/${id}`, { title: 'Changed' }],
+      ['post', `/tasks/${id}/complete`, {}],
+      ['post', `/tasks/${id}/comments`, { body: 'Hello' }],
+      ['get', `/tasks/${id}/notices`, undefined],
+      ['get', `/tasks/${sibling}`, undefined],
+      ['get', `/clients/${clients.staff1}`, undefined],
+    ] as const) {
+      const res = await call(method, path, people.staff2, body);
+      expect(res.status, `${method} ${path}`).toBe(404);
+    }
+    const all = TaskOverviewPage.parse(
+      ok(await call('get', '/tasks/overview?view=all&pageSize=100', people.staff2)),
+    );
+    expect(all.items.map((t) => t.id)).not.toContain(id);
+    // No longer assigned: the task is not theirs to open any more.
+    ok(await call('patch', `/tasks/${id}`, people.staff1, { additionalAssigneeIds: [] }));
+    expectError(await call('get', `/tasks/${id}`, people.staff2), 404, 'NOT_FOUND');
+  });
 });
 
 describe('T-C02 discussion', () => {
@@ -407,6 +491,43 @@ describe('T-C02 discussion', () => {
         })
       ).status,
     ).toBe(400);
+  });
+
+  it('a comment reaches everyone it names, also past 20 people', async () => {
+    const id = await task(people.admin1, people.admin2.id);
+    const team = Array.from({ length: 23 }, () => randomUUID());
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.createMany({
+        data: team.map((userId, i) => ({
+          id: userId,
+          cognitoSub: userId,
+          pool: 'STAFF' as const,
+          email: `q36-team${i}-${run}@q36.test`,
+          name: `Fake Q36 team ${i}`,
+        })),
+      }),
+    );
+    await inFirm('a', (tx) =>
+      tx.membership.createMany({
+        data: team.map((userId) => ({
+          businessId: firms.a,
+          userId,
+          role: 'ADMIN' as const,
+          status: 'ACTIVE' as const,
+        })),
+      }),
+    );
+    ok(
+      await call('post', `/tasks/${id}/comments`, people.admin1, {
+        body: 'Please all read this.',
+        mentionUserIds: team.slice(0, 20),
+      }),
+      201,
+    );
+    // The assignee and the 20 people mentioned: 21, each told once.
+    expect((await bells(id, 'task.comment')).map((b) => b.recipientUserId).sort()).toEqual(
+      [people.admin2.id, ...team.slice(0, 20)].sort(),
+    );
   });
 
   it('the author edits within 15 minutes and deletes their own; others cannot', async () => {

@@ -17,7 +17,15 @@ import type { ClientsActor } from '../clients/clients.service.js';
 import { likeEscape } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { TASK_REMINDER_LATE_MS, taskReminderAt } from '../notifications/reminder-jobs.js';
-import { day, memberNames, memberRef, notFound, sentFields, toDay } from '../workspaces/common.js';
+import {
+  day,
+  memberNames,
+  memberRef,
+  notFound,
+  reachesClient,
+  sentFields,
+  toDay,
+} from '../workspaces/common.js';
 import {
   detailInclude,
   type DetailShape,
@@ -25,6 +33,8 @@ import {
   liveClient,
   liveStatus,
   LIVE_TASK,
+  readOnlyDetail,
+  readOnlyRow,
   type RowContext,
   rowInclude,
   toDetail,
@@ -60,6 +70,10 @@ export const reach = (actor: ClientsActor): Prisma.TaskWhereInput =>
 export const mineOf = (userId: string): Prisma.TaskWhereInput => ({
   OR: [{ assignedUserId: userId }, { assignees: { some: { userId } } }],
 });
+
+/** The tasks the actor may open: those they reach, and, read only, those assigned to them. */
+export const opens = (actor: ClientsActor): Prisma.TaskWhereInput =>
+  actor.role === 'STAFF' ? { OR: [reach(actor), mineOf(actor.userId)] } : {};
 
 /** The firm's "now": its date and the minutes since its midnight, in its own time zone. */
 export async function firmClock(tx: TxClient, businessId: string, at = Date.now()) {
@@ -120,9 +134,9 @@ const SORT: Record<
 
 /**
  * The Tasks overview, summary, calendar and one task's detail (contract in
- * packages/types/src/tasks/work.ts). Staff reach only the tasks of their assigned clients; any
- * other task is 404. Reads are audited like the older list (`tasks.listed`): a count and filter
- * names only.
+ * packages/types/src/tasks/work.ts). Staff reach only the tasks of their assigned clients, and
+ * may open (read only) a task assigned to them on another client; any other task is 404. Reads are
+ * audited like the older list (`tasks.listed`): a count and filter names only.
  */
 @Injectable()
 export class TaskReadService {
@@ -161,13 +175,14 @@ export class TaskReadService {
         ...LIVE_TASK,
       };
       const open: Prisma.TaskWhereInput = { ...base, status: 'OPEN' };
+      const myOpen = { businessId, archivedAt: null, ...LIVE_TASK, status: 'OPEN' as const };
       const [total, pending, inProgress, overdue, completedThisMonth, mine] = await Promise.all([
         tx.task.count({ where: { AND: [base, { status: { not: 'CANCELLED' } }] } }),
         tx.task.count({ where: { ...open, progress: 'PENDING' } }),
         tx.task.count({ where: { ...open, progress: 'IN_PROGRESS' } }),
         tx.task.count({ where: { AND: [open, this.overdueWhere(clock)] } }),
         tx.task.count({ where: { ...base, status: 'DONE', completedAt: { gte: monthStart } } }),
-        tx.task.count({ where: { AND: [open, mineOf(actor.userId)] } }),
+        tx.task.count({ where: { ...myOpen, ...mineOf(actor.userId) } }),
       ]);
       return { total, pending, inProgress, overdue, completedThisMonth, mine };
     });
@@ -196,7 +211,11 @@ export class TaskReadService {
   ): Promise<TaskOverviewPage> {
     const page = await this.inFirm(businessId, async (tx) => {
       const clock = await firmClock(tx, businessId);
-      const and: Prisma.TaskWhereInput[] = [{ businessId }, reach(actor), LIVE_TASK];
+      const and: Prisma.TaskWhereInput[] = [
+        { businessId },
+        q.view === 'mine' ? opens(actor) : reach(actor),
+        LIVE_TASK,
+      ];
       if (q.view === 'archived') and.push({ archivedAt: { not: null } });
       else and.push({ archivedAt: null });
       if (q.view === 'all') and.push({ status: { not: 'CANCELLED' } });
@@ -257,7 +276,9 @@ export class TaskReadService {
       );
       const ctx: RowContext = { ...clock, ...counts };
       return {
-        items: rows.map((r) => toRow(r, ctx)),
+        items: rows.map((r) =>
+          reachesClient(actor, liveClient(r.client)) ? toRow(r, ctx) : readOnlyRow(toRow(r, ctx)),
+        ),
         total,
         page: q.page,
         pageSize: q.pageSize,
@@ -318,7 +339,15 @@ export class TaskReadService {
   }
 
   async detail(businessId: string, actor: ClientsActor, id: string): Promise<TaskDetail> {
-    const task = await this.inFirm(businessId, (tx) => this.read(tx, businessId, actor, id));
+    const task = await this.inFirm(businessId, async (tx) => {
+      const row = await tx.task.findFirst({
+        where: { businessId, id, ...LIVE_TASK, ...opens(actor) },
+        include: detailInclude,
+      });
+      if (!row) throw notFound();
+      const out = await this.toDetail(tx, businessId, row);
+      return reachesClient(actor, liveClient(row.client)) ? out : readOnlyDetail(out);
+    });
     await this.audit.log(
       'task.viewed',
       { type: 'task', id: task.id },

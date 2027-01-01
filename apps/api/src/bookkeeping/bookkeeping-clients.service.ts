@@ -26,6 +26,7 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { SENT_ITEMS } from '../storage/document-records.js';
 import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { DATABASE } from '../database/database.module.js';
 import { checkAssignee, isUniqueViolation, memberNames, sentFields } from '../workspaces/common.js';
@@ -34,6 +35,7 @@ import {
   type BookkeepingActor,
   clientRefSelect,
   findProfile,
+  firmToday,
   iso,
   isManager,
   lockProfile,
@@ -124,8 +126,6 @@ type ListRow = Prisma.BookkeepingProfileGetPayload<{ select: typeof listSelect }
 const shownConnection = <T extends { status: string }>(rows: readonly T[]): T | null =>
   rows.find((c) => c.status === 'CONNECTED') ?? rows[0] ?? null;
 
-const todayOf = (now: Date) => isoDay(now);
-
 /**
  * The firm's bookkeeping clients: the overview, the list, the client workspace, its service
  * actions and the firm's settings. Every change writes an activity row and an audit row in the
@@ -203,13 +203,12 @@ export class BookkeepingClientsService {
     actor: BookkeepingActor,
     q: z.output<typeof BookkeepingOverviewQuery>,
   ): Promise<BookkeepingOverview> {
-    const now = new Date();
-    const today = todayOf(now);
-    const range = periodRange(q.period, now);
-    const year = Number(range.to.slice(0, 4));
-    const earliest = [range.previousFrom, `${year}-01-01`].sort()[0] as string;
-    const latest = [range.to, `${year}-12-31`].sort().at(-1) as string;
     const result = await inFirm(this.database, businessId, async (tx) => {
+      const today = await firmToday(tx, businessId);
+      const range = periodRange(q.period, toDay(today));
+      const year = Number(range.to.slice(0, 4));
+      const earliest = [range.previousFrom, `${year}-01-01`].sort()[0] as string;
+      const latest = [range.to, `${year}-12-31`].sort().at(-1) as string;
       const settings = await readSettings(tx, businessId);
       const profiles = await tx.bookkeepingProfile.findMany({
         where: { businessId, archivedAt: null, engagement: reachEngagement(actor) },
@@ -239,7 +238,7 @@ export class BookkeepingClientsService {
                 businessId,
                 actor,
                 { ...q, tab: q.tab },
-                now,
+                today,
                 settings.upcomingReportDays,
                 true,
               ),
@@ -277,8 +276,20 @@ export class BookkeepingClientsService {
         take: 5,
       });
       const names = await memberNames(tx, businessId, reportMemberIds(upcoming));
-      return { settings, profiles, active, counted: new Set(counted), periods, upcoming, names };
+      return {
+        today,
+        range,
+        year,
+        settings,
+        profiles,
+        active,
+        counted: new Set(counted),
+        periods,
+        upcoming,
+        names,
+      };
     });
+    const { today, range, year } = result;
 
     const figures = result.periods.map((p) => ({
       engagementId: p.engagementId,
@@ -404,7 +415,7 @@ export class BookkeepingClientsService {
     businessId: string,
     actor: BookkeepingActor,
     q: ListFilters,
-    now: Date,
+    firmDay: string,
     upcomingDays: number,
     withTab: boolean,
   ): Prisma.BookkeepingProfileWhereInput {
@@ -413,7 +424,7 @@ export class BookkeepingClientsService {
       { businessId, archivedAt: q.archived === 'true' ? { not: null } : null },
       { engagement: reachEngagement(actor) },
     ];
-    const today = toDay(todayOf(now));
+    const today = toDay(firmDay);
     if (withTab) {
       if (q.status) and.push({ status: q.status });
       if (q.tab === 'UPCOMING') {
@@ -501,9 +512,10 @@ export class BookkeepingClientsService {
       businessId,
       async (tx) => {
         const settings = await readSettings(tx, businessId);
-        const where = this.where(businessId, actor, q, now, settings.upcomingReportDays, true);
-        const base = this.where(businessId, actor, q, now, settings.upcomingReportDays, false);
-        const today = toDay(todayOf(now));
+        const firmDay = await firmToday(tx, businessId);
+        const where = this.where(businessId, actor, q, firmDay, settings.upcomingReportDays, true);
+        const base = this.where(businessId, actor, q, firmDay, settings.upcomingReportDays, false);
+        const today = toDay(firmDay);
         const upcomingWhere = {
           nextReportDueOn: { gte: today, lte: addDays(today, settings.upcomingReportDays) },
           pausedAt: null,
@@ -567,8 +579,9 @@ export class BookkeepingClientsService {
     const now = new Date();
     const { rows, settings, names } = await inFirm(this.database, businessId, async (tx) => {
       const settings = await readSettings(tx, businessId);
+      const firmDay = await firmToday(tx, businessId);
       const rows = await tx.bookkeepingProfile.findMany({
-        where: this.where(businessId, actor, q, now, settings.upcomingReportDays, true),
+        where: this.where(businessId, actor, q, firmDay, settings.upcomingReportDays, true),
         select: listSelect,
         orderBy: [SORTS[q.sort](q.direction), { id: 'asc' }],
         take: EXPORT_LIMIT,
@@ -695,7 +708,7 @@ export class BookkeepingClientsService {
         cadenceMonths: months,
         closeTargetDay: settings.closeTargetDay,
         lastCompletedEnd: null,
-        today: new Date(),
+        today: toDay(await firmToday(tx, businessId)),
       });
       let created;
       try {
@@ -760,8 +773,8 @@ export class BookkeepingClientsService {
     log = true,
   ): Promise<BookkeepingClientWorkspace> {
     const now = new Date();
-    const today = todayOf(now);
     const data = await inFirm(this.database, businessId, async (tx) => {
+      const today = await firmToday(tx, businessId);
       const p = await findProfile(tx, businessId, actor, id);
       const e = p.engagementId;
       const settings = await readSettings(tx, businessId);
@@ -808,7 +821,12 @@ export class BookkeepingClientsService {
         }),
         tx.document.count({ where: { businessId, engagementId: e, archivedAt: null } }),
         tx.documentRequest.count({
-          where: { businessId, engagementId: e, status: { in: ['REQUESTED', 'REJECTED'] } },
+          where: {
+            businessId,
+            engagementId: e,
+            status: { in: ['REQUESTED', 'REJECTED'] },
+            ...SENT_ITEMS,
+          },
         }),
         tx.note.count({ where: { businessId, engagementId: e } }),
       ]);
@@ -820,6 +838,7 @@ export class BookkeepingClientsService {
       ];
       const names = await memberNames(tx, businessId, members);
       return {
+        today,
         p,
         settings,
         connections,
@@ -840,10 +859,10 @@ export class BookkeepingClientsService {
     if (log) {
       await this.audit.log('bookkeeping.client.viewed', { type: 'bookkeeping_client', id });
     }
-    const { p, settings, periods } = data;
+    const { p, settings, periods, today } = data;
     const summaries = periods.map((x) => toPeriodSummary(x, today));
     const current = summaries.find((s) => s.status !== 'CLOSED') ?? summaries[0] ?? null;
-    const year = now.getUTCFullYear();
+    const year = Number(today.slice(0, 4));
     const figures = periods.map((x) => ({
       engagementId: p.engagementId,
       periodStart: day(x.periodStart) as string,
@@ -880,6 +899,7 @@ export class BookkeepingClientsService {
       cadence: p.cadence,
       cadenceMonths: p.cadenceMonths,
       closeTargetDay: p.closeTargetDay ?? settings.closeTargetDay,
+      closeTargetDayOwn: p.closeTargetDay !== null,
       nextReportDueOn: day(p.nextReportDueOn),
       pnlSource: p.pnlSource,
       paused: p.pausedAt !== null,
@@ -1029,7 +1049,7 @@ export class BookkeepingClientsService {
               ? ((data.closeTargetDay as number | null) ?? settings.closeTargetDay)
               : (p.closeTargetDay ?? settings.closeTargetDay),
           lastCompletedEnd: await this.status.lastCompletedEnd(tx, businessId, p.engagementId),
-          today: new Date(),
+          today: toDay(await firmToday(tx, businessId)),
         });
         data.nextReportDueOn = toDay(due.dueOn);
       }

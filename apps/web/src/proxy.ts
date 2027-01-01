@@ -1,6 +1,11 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { buildCsp, CSP_HEADER, newNonce } from './lib/csp';
-import { bookingFrameAncestors, publicEmbedFrameAncestors } from './lib/embed';
+import {
+  bookingFrameAncestors,
+  isEmbedPage,
+  publicEmbedFrameAncestors,
+  savedEmbedOrigins,
+} from './lib/embed';
 import { type Area, areaForHost, INTERNAL_PREFIXES } from './lib/hosts';
 
 /**
@@ -12,6 +17,7 @@ function withCsp(
   area: Area | null,
   make: (init: { headers: Headers }) => NextResponse,
   pathname = '',
+  saved: readonly string[] = [],
 ) {
   const nonce = newNonce();
   const policy = buildCsp({ nonce, area, dev: process.env.NODE_ENV === 'development' });
@@ -22,8 +28,8 @@ function withCsp(
   response.headers.set(CSP_HEADER, policy);
   // The booking page alone may be framed, by the allowed websites (lib/embed.ts): an ENFORCED
   // frame-ancestors, which browsers prefer over CloudFront's X-Frame-Options. No other route has one.
-  const frame = bookingFrameAncestors(area, pathname);
-  const publicFrame = publicEmbedFrameAncestors(area, pathname);
+  const frame = bookingFrameAncestors(area, pathname, process.env, saved);
+  const publicFrame = publicEmbedFrameAncestors(area, pathname, process.env, saved);
   if (frame || publicFrame) response.headers.set('Content-Security-Policy', frame ?? publicFrame!);
   return response;
 }
@@ -39,7 +45,7 @@ const PORTAL_SLUG = /^\/[A-Za-z0-9-]{1,63}(\/|$)/;
  * Locally admin.localhost etc.; in AWS the CloudFront domains, later *.dev.firmivra.com.
  * The internal folders are never reachable by their own path.
  */
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const area = areaForHost(request.headers.get('host'));
 
@@ -58,7 +64,14 @@ export function proxy(request: NextRequest) {
 
   const url = request.nextUrl.clone();
   url.pathname = `/${area}${pathname === '/' ? '' : pathname}`;
-  return withCsp(request, area, (init) => NextResponse.rewrite(url, { request: init }), pathname);
+  const saved = isEmbedPage(area, pathname) ? await savedEmbedOrigins() : [];
+  return withCsp(
+    request,
+    area,
+    (init) => NextResponse.rewrite(url, { request: init }),
+    pathname,
+    saved,
+  );
 }
 
 export const config = {

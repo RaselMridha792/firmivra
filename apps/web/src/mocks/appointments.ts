@@ -612,7 +612,15 @@ export function createAvailabilityMock(options: { role?: MockFirmRole } = {}): A
     get: async () => {
       await mockDelay();
       const s = db();
-      return copy({ timezone: TIMEZONE, members: members().map((m) => memberAvailability(s, m)) });
+      // As the API: Staff see that a colleague's link is set, not the link.
+      const shown = (m: ReturnType<typeof memberAvailability>) =>
+        options.role === 'STAFF' && m.meetingUrl && m.member.userId !== me.userId
+          ? { ...m, meetingUrl: null, meetingUrlHidden: true }
+          : m;
+      return copy({
+        timezone: TIMEZONE,
+        members: members().map((m) => shown(memberAvailability(s, m))),
+      });
     },
     setWorkingHours: async (userId, body) => {
       await mockDelay();
@@ -651,7 +659,13 @@ export function createAvailabilityMock(options: { role?: MockFirmRole } = {}): A
               (!q.userId || b.member?.userId === q.userId || b.member === null),
           )
           // As the API: in time order.
-          .sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt)),
+          .sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt))
+          // As the API: Staff see a colleague's block without its reason.
+          .map((b) =>
+            options.role === 'STAFF' && b.member && b.member.userId !== me.userId
+              ? { ...b, reason: null }
+              : b,
+          ),
       );
     },
     block: async (body) => {

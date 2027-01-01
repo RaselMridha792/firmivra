@@ -23,14 +23,23 @@ import {
   type Person,
 } from './communications-audience.service.js';
 import {
+  type CommunicationProvider,
   CommunicationProviders,
   type DeliveryMessage,
   DeliveryError,
 } from './communications-provider.js';
-import { BOUNCED_SOFT, bounceCode } from './communications.common.js';
+import { BOUNCED_SOFT, bounceCode, INTERRUPTED, MISSING_VALUE } from './communications.common.js';
 import { CommunicationsService } from './communications.service.js';
 import { FIRMIVRA_MAIL, HELD_ON_DEV } from './firmivra-mail.js';
 import { announcementEmailHtml, announcementUnsubscribeUrl } from './announcement-email.js';
+import { campaignEmailHtml, campaignFirm, withFirmText } from './campaign-email.js';
+import { scanOf, type StoredAttachment, storedAttachments } from './communication-attachments.js';
+import type { EmailEvent } from '../notifications/email-events/email-event.js';
+import type { EmailEventOutcome } from '../notifications/email-events/email-events.service.js';
+import type { OutgoingAttachment } from '../notify/transports.js';
+import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
+import { readBudget } from '../storage/read-budget.js';
+import { campaignUnsubscribeToken } from '../templates/campaign-unsubscribe.js';
 import {
   hashUnsubscribeToken,
   makeUnsubscribeToken,
@@ -52,6 +61,8 @@ export const announcementNoticeKey = (communicationId: string, clientId: string)
   `announcement.published:${communicationId}:${clientId}`;
 /** A message that keeps being refused for a retryable reason is given up on after this long. */
 const GIVE_UP_MS = 2 * 3_600_000;
+/** A send taken this long ago with no result stopped half way (a restart). */
+const STALE_MS = 10 * 60_000;
 
 /**
  * COMMUNICATION_JOBS=on|off: run the job in this API task. Default on, off under NODE_ENV=test
@@ -94,6 +105,48 @@ export interface ProviderEvent {
   detailCode?: string;
 }
 
+/** A campaign event's type for each SES event we act on. */
+const EVENT_TYPE = {
+  DELIVERY: 'DELIVERED',
+  BOUNCE: 'BOUNCED',
+  COMPLAINT: 'COMPLAINED',
+} as const;
+
+/** The client or lead behind one recipient row, as they are now. */
+const personOf = (r: {
+  clientId: string | null;
+  leadId: string | null;
+  client: { displayName: string; email: string | null; phone: string | null } | null;
+  lead?: {
+    firstName: string;
+    lastName: string;
+    email: string | null;
+    phone: string | null;
+  } | null;
+}): Person =>
+  r.clientId
+    ? {
+        kind: 'CLIENT',
+        id: r.clientId,
+        name: r.client?.displayName ?? '',
+        email: r.client?.email ?? null,
+        phone: r.client?.phone ?? null,
+      }
+    : {
+        kind: 'LEAD',
+        id: r.leadId as string,
+        name: `${r.lead?.firstName ?? ''} ${r.lead?.lastName ?? ''}`.trim(),
+        email: r.lead?.email ?? null,
+        phone: r.lead?.phone ?? null,
+      };
+
+/** What became of one message: accepted, held on a test site, refused for good, or try later. */
+type Outcome =
+  | { kind: 'sent'; messageId: string }
+  | { kind: 'held' }
+  | { kind: 'later' }
+  | { kind: 'failed'; code: string };
+
 const CODE = /^[a-z][a-z0-9_]{0,59}$/;
 const safeCode = (c: string, fallback = 'provider_error') => (CODE.test(c) ? c : fallback);
 
@@ -116,6 +169,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
     @Inject(ENV) private readonly env: Env,
+    @Inject(DOCUMENT_STORAGE) private readonly storage: DocumentStorage,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -174,7 +228,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
           });
           for (const { id } of firms) {
             if (Date.now() > deadline) break;
-            const r = await this.firm(id, now).catch((error: unknown) => {
+            const r = await this.firm(id, now, deadline).catch((error: unknown) => {
               this.logger.warn(
                 `firm ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
               );
@@ -200,7 +254,18 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
     return this.database.withScope({ kind: 'business', businessId }, fn);
   }
 
-  private async firm(businessId: string, now: Date) {
+  private async firm(businessId: string, now: Date, deadline: number) {
+    // A send that stopped half way may have gone out: it is never sent again on its own.
+    await this.inFirm(businessId, (tx) =>
+      tx.communicationRecipient.updateMany({
+        where: {
+          businessId,
+          status: 'QUEUED',
+          sentAt: { lt: new Date(now.getTime() - STALE_MS) },
+        },
+        data: { status: 'FAILED', failureCode: INTERRUPTED },
+      }),
+    );
     const due = await this.inFirm(businessId, (tx) =>
       tx.communication.findMany({
         where: { businessId, status: 'SCHEDULED', scheduledFor: { lte: now } },
@@ -225,7 +290,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
           businessId,
           status: 'SENDING',
           channel: { in: ['EMAIL', 'SMS'] },
-          recipients: { some: { status: 'QUEUED' } },
+          recipients: { some: { status: 'QUEUED', sentAt: null } },
         },
         select: { id: true },
         orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
@@ -235,7 +300,8 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
     let sent = 0;
     let failed = 0;
     for (const { id } of going) {
-      const r = await this.deliver(businessId, id, now).catch((error: unknown) => {
+      if (Date.now() > deadline) break;
+      const r = await this.deliver(businessId, id, now, deadline).catch((error: unknown) => {
         this.logger.warn(`deliver ${id} failed (${error instanceof Error ? error.name : 'Error'})`);
         return { sent: 0, failed: 0 };
       });
@@ -260,7 +326,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
       this.logger.warn(`notices failed (${error instanceof Error ? error.name : 'Error'})`);
       return 0;
     });
-    const announcementEmails = await this.announcementEmails(businessId, now).catch(
+    const announcementEmails = await this.announcementEmails(businessId, now, deadline).catch(
       (error: unknown) => {
         this.logger.warn(
           `announcement emails failed (${error instanceof Error ? error.name : 'Error'})`,
@@ -370,7 +436,12 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
    * while the firm's announcements are off; they wait, queued, until it turns them on again. As
    * they can wait, each client's opt-outs and address are checked again right before the send.
    */
-  private async announcementEmails(businessId: string, now: Date): Promise<number> {
+  private async announcementEmails(
+    businessId: string,
+    now: Date,
+    deadline: number,
+  ): Promise<number> {
+    if (Date.now() > deadline) return 0;
     const adapter = this.providers.get(FIRMIVRA_MAIL);
     const prepared = await this.inFirm(businessId, async (tx) => {
       const policy = await announcementSettingsIn(tx, businessId);
@@ -379,6 +450,7 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
         where: {
           businessId,
           status: 'QUEUED',
+          sentAt: null,
           clientId: { not: null },
           communication: liveAnnouncement(now),
         },
@@ -390,13 +462,6 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
             select: { subject: true, body: true, fromName: true, replyTo: true },
           },
         },
-      });
-      const personOf = (r: (typeof waiting)[number]): Person => ({
-        kind: 'CLIENT',
-        id: r.clientId as string,
-        name: r.client?.displayName ?? '',
-        email: r.client?.email ?? null,
-        phone: r.client?.phone ?? null,
       });
       const { reasons } = await this.audiences.announcementReach(
         { tx, businessId },
@@ -414,8 +479,8 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
           });
       }
       if (!queued.length) return null;
-      const [business, custom] = await Promise.all([
-        tx.business.findUnique({ where: { id: businessId }, select: { name: true, slug: true } }),
+      const [firm, custom] = await Promise.all([
+        campaignFirm(tx, businessId, this.env.PORTAL_BASE_URL),
         tx.customMergeField.findMany({
           where: { businessId },
           select: { key: true, label: true, fallback: true },
@@ -435,40 +500,26 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
         });
         tokens.set(r.id, token);
       }
-      return {
-        queued,
-        firmName: business?.name ?? '',
-        slug: business?.slug ?? '',
-        custom,
-        tokens,
-      };
+      return { queued, firm, custom, tokens };
     });
     if (!prepared) return 0;
-    const { queued, firmName, slug, custom, tokens } = prepared;
-    const outcomes: {
-      id: string;
-      communicationId: string;
-      ok: boolean;
-      messageId?: string;
-      code?: string;
-      held?: boolean;
-    }[] = [];
+    const { queued, firm, custom, tokens } = prepared;
+    let sent = 0;
     for (const r of queued) {
-      const base = { id: r.id, communicationId: r.communicationId };
+      if (Date.now() > deadline) break;
       const to = r.person.email;
-      if (!adapter) {
-        outcomes.push({ ...base, ok: false, code: 'provider_error' });
+      if (!adapter || !to) {
+        await this.settle(businessId, r, now, {
+          kind: 'failed',
+          code: adapter ? 'missing_address' : 'provider_error',
+        });
         continue;
       }
-      if (!to) {
-        outcomes.push({ ...base, ok: false, code: 'missing_address' });
-        continue;
-      }
-      const values = this.campaigns.valuesFor(r.person, firmName, custom);
+      const values = this.campaigns.valuesFor(r.person, firm, custom);
       const c = r.communication;
       const link = announcementUnsubscribeUrl(
         this.env.PORTAL_BASE_URL,
-        slug,
+        firm.slug,
         tokens.get(r.id) as string,
       );
       const message: DeliveryMessage = {
@@ -476,185 +527,235 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
         connectionId: FIRMIVRA_MAIL,
         businessId,
         to,
-        fromName: c.fromName ?? firmName,
-        replyTo: c.replyTo,
-        subject: c.subject ? fill(c.subject, values, 'text').text : firmName,
-        body: announcementEmailHtml(fill(c.body, values, 'html').text, firmName, link),
+        fromName: c.fromName ?? firm.fromName,
+        replyTo: c.replyTo ?? firm.replyTo,
+        subject: c.subject ? fill(c.subject, values, 'text').text : firm.name,
+        body: announcementEmailHtml(
+          withFirmText(fill(c.body, values, 'html').text, firm),
+          firm.name,
+          link,
+          firm.postalAddress ?? '',
+        ),
+        unsubscribeUrl: link,
         reference: r.id,
       };
-      try {
-        const out = await adapter.send(message);
-        outcomes.push({ ...base, ok: true, messageId: out.messageId.slice(0, 200) });
-      } catch (error) {
-        const age = now.getTime() - r.createdAt.getTime();
-        if (error instanceof DeliveryError && error.retry && age <= GIVE_UP_MS) continue;
-        if (error instanceof DeliveryError && error.code === HELD_ON_DEV) {
-          outcomes.push({ ...base, ok: false, held: true, code: HELD_ON_DEV });
-          continue;
-        }
-        outcomes.push({
-          ...base,
-          ok: false,
-          code: error instanceof DeliveryError ? safeCode(error.code) : 'provider_error',
-        });
-      }
+      if (!(await this.claim(businessId, r.id, now, liveAnnouncement(now)))) continue;
+      const age = now.getTime() - r.createdAt.getTime();
+      const outcome = await this.handOver(adapter, message, age);
+      await this.settle(businessId, r, now, outcome);
+      if (outcome.kind === 'sent') sent++;
     }
-    if (!outcomes.length) return 0;
-    await this.inFirm(businessId, async (tx) => {
-      for (const o of outcomes) {
-        const changed = await tx.communicationRecipient.updateMany({
-          where: { businessId, id: o.id, status: 'QUEUED' },
-          data: o.ok
-            ? { status: 'SENT', sentAt: now, providerMessageId: o.messageId ?? null }
-            : o.held
-              ? { status: 'NOT_SENT', failureCode: HELD_ON_DEV }
-              : { status: 'FAILED', failureCode: o.code ?? 'provider_error' },
-        });
-        if (changed.count === 0 || o.held) continue;
-        await tx.communicationEvent.create({
-          data: {
-            businessId,
-            communicationId: o.communicationId,
-            recipientId: o.id,
-            type: o.ok ? 'SENT' : 'FAILED',
-            occurredAt: now,
-            detailCode: o.ok ? null : (o.code ?? 'provider_error'),
-          },
-        });
-      }
-    });
-    return outcomes.filter((o) => o.ok).length;
+    return sent;
   }
 
-  /** The values a person gives to the merge fields. */
-  private async deliver(businessId: string, id: string, now: Date) {
+  /** Takes one waiting recipient right before its send, so no other pass can send it as well. */
+  private async claim(
+    businessId: string,
+    id: string,
+    now: Date,
+    communication: Prisma.CommunicationWhereInput,
+  ): Promise<boolean> {
+    const taken = await this.inFirm(businessId, (tx) =>
+      tx.communicationRecipient.updateMany({
+        where: { businessId, id, status: 'QUEUED', sentAt: null, communication },
+        data: { sentAt: now },
+      }),
+    );
+    return taken.count === 1;
+  }
+
+  private async handOver(
+    adapter: CommunicationProvider,
+    message: DeliveryMessage,
+    age: number,
+  ): Promise<Outcome> {
+    try {
+      const out = await adapter.send(message);
+      return { kind: 'sent', messageId: out.messageId.slice(0, 200) };
+    } catch (error) {
+      if (!(error instanceof DeliveryError)) return { kind: 'failed', code: 'provider_error' };
+      if (error.retry && age <= GIVE_UP_MS) return { kind: 'later' };
+      if (error.code === HELD_ON_DEV) return { kind: 'held' };
+      return { kind: 'failed', code: safeCode(error.code) };
+    }
+  }
+
+  /** Saves what became of one recipient, at once, in its own short write. */
+  private async settle(
+    businessId: string,
+    r: { id: string; communicationId: string },
+    now: Date,
+    outcome: Outcome,
+  ): Promise<void> {
+    await this.inFirm(businessId, async (tx) => {
+      const changed = await tx.communicationRecipient.updateMany({
+        where: { businessId, id: r.id, status: 'QUEUED' },
+        data:
+          outcome.kind === 'sent'
+            ? { status: 'SENT', sentAt: now, providerMessageId: outcome.messageId }
+            : outcome.kind === 'later'
+              ? { sentAt: null }
+              : outcome.kind === 'held'
+                ? { status: 'NOT_SENT', sentAt: null, failureCode: HELD_ON_DEV }
+                : { status: 'FAILED', sentAt: null, failureCode: outcome.code },
+      });
+      // A held message is not an event: nothing was tried.
+      if (changed.count === 0 || outcome.kind === 'later' || outcome.kind === 'held') return;
+      // A campaign cancelled meanwhile takes no more events.
+      const c = await tx.communication.findFirst({
+        where: { businessId, id: r.communicationId },
+        select: { status: true },
+      });
+      if (!c || c.status === 'CANCELLED') return;
+      await tx.communicationEvent.create({
+        data: {
+          businessId,
+          communicationId: r.communicationId,
+          recipientId: r.id,
+          type: outcome.kind === 'sent' ? 'SENT' : 'FAILED',
+          occurredAt: now,
+          detailCode: outcome.kind === 'sent' ? null : outcome.code,
+        },
+      });
+    });
+  }
+
+  /** A campaign's files, read once for a batch; null when one cannot be read now. */
+  private async filesOf(files: StoredAttachment[]): Promise<OutgoingAttachment[] | null> {
+    const out: OutgoingAttachment[] = [];
+    for (const f of files) {
+      if (scanOf(f) !== 'CLEAN') return null;
+      const content = await this.storage.read(f.s3Key).catch(() => null);
+      if (!content) return null;
+      out.push({ fileName: f.fileName, contentType: f.contentType, content });
+    }
+    return out;
+  }
+
+  /**
+   * One batch of a campaign. Each recipient is taken, sent and saved on its own, so a restart
+   * never sends the batch twice; consent and the address are checked again for each batch.
+   */
+  private async deliver(businessId: string, id: string, now: Date, deadline: number) {
+    const total = { sent: 0, failed: 0 };
     const prepared = await this.inFirm(businessId, async (tx) => {
       const c = await tx.communication.findFirst({ where: { businessId, id, status: 'SENDING' } });
       if (!c || (c.channel !== 'EMAIL' && c.channel !== 'SMS')) return null;
       const conn = c.connectionId
         ? await tx.integrationConnection.findFirst({ where: { businessId, id: c.connectionId } })
         : null;
-      const queued = await tx.communicationRecipient.findMany({
-        where: { businessId, communicationId: id, status: 'QUEUED' },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        take: BATCH,
-        include: {
-          client: { select: { displayName: true, email: true, phone: true } },
-          lead: { select: { firstName: true, lastName: true, email: true, phone: true } },
-        },
-      });
-      const [business, custom] = await Promise.all([
-        tx.business.findUnique({ where: { id: businessId }, select: { name: true } }),
+      const waiting = (
+        await tx.communicationRecipient.findMany({
+          where: { businessId, communicationId: id, status: 'QUEUED', sentAt: null },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          take: BATCH,
+          include: {
+            client: { select: { displayName: true, email: true, phone: true } },
+            lead: { select: { firstName: true, lastName: true, email: true, phone: true } },
+          },
+        })
+      ).map((r) => ({
+        id: r.id,
+        communicationId: id,
+        person: personOf(r),
+      }));
+      const reasons = await this.audiences.reasons(
+        { tx, businessId },
+        c.channel,
+        waiting.map((r) => r.person),
+      );
+      for (const r of waiting) {
+        const reason = reasons.get(keyOf(r.person));
+        if (reason)
+          await tx.communicationRecipient.updateMany({
+            where: { businessId, id: r.id, status: 'QUEUED', sentAt: null },
+            data: { status: 'NOT_SENT', failureCode: FAILURE_CODE[reason] },
+          });
+      }
+      const [firm, custom] = await Promise.all([
+        this.campaigns.firmFor({ tx, businessId }, c),
         tx.customMergeField.findMany({
           where: { businessId },
           select: { key: true, label: true, fallback: true },
         }),
       ]);
-      return { c, conn, queued, firmName: business?.name ?? '', custom };
+      const queued = waiting.filter((r) => !reasons.has(keyOf(r.person)));
+      return { c, conn, queued, firm, custom };
     });
-    if (!prepared) return { sent: 0, failed: 0 };
-    const { c, conn, queued, firmName, custom } = prepared;
+    if (!prepared || !prepared.queued.length) return total;
+    const { c, conn, queued, firm, custom } = prepared;
     const adapter = conn ? this.providers.get(conn.provider) : undefined;
-    const healthy = !!conn && (conn.status === 'CONNECTED' || conn.status === 'SYNCING');
     const channel = c.channel as 'EMAIL' | 'SMS';
+    const healthy =
+      !!conn &&
+      (conn.status === 'CONNECTED' || conn.status === 'SYNCING') &&
+      // No email leaves without the firm's postal address.
+      (channel === 'SMS' || !!firm.postalAddress);
     const age = now.getTime() - (c.startedAt ?? c.createdAt).getTime();
-
-    const outcomes: {
-      id: string;
-      ok: boolean;
-      messageId?: string;
-      code?: string;
-      /** Leads row 14: Firmivra Mail held it on a test site (not sent, never a failure). */
-      held?: boolean;
-    }[] = [];
-    for (const r of queued) {
-      const p: Person = r.client
-        ? {
-            kind: 'CLIENT',
-            id: r.clientId as string,
-            name: r.client.displayName,
-            email: r.client.email,
-            phone: r.client.phone,
-          }
-        : {
-            kind: 'LEAD',
-            id: r.leadId as string,
-            name: `${r.lead?.firstName ?? ''} ${r.lead?.lastName ?? ''}`.trim(),
-            email: r.lead?.email ?? null,
-            phone: r.lead?.phone ?? null,
-          };
-      if (!adapter) {
-        outcomes.push({ id: r.id, ok: false, code: 'provider_error' });
-        continue;
-      }
-      if (!healthy) {
-        // The connection needs attention: wait for it, and give up if it takes too long.
-        if (age > GIVE_UP_MS) outcomes.push({ id: r.id, ok: false, code: 'timed_out' });
-        continue;
-      }
-      const to = channel === 'EMAIL' ? p.email : e164(p.phone);
-      if (!to) {
-        outcomes.push({ id: r.id, ok: false, code: 'missing_address' });
-        continue;
-      }
-      const values = this.campaigns.valuesFor(p, firmName, custom);
-      const mode = channel === 'SMS' ? 'text' : 'html';
-      const message: DeliveryMessage = {
-        channel,
-        connectionId: conn!.id,
-        businessId,
-        to,
-        fromName: c.fromName,
-        replyTo: c.replyTo,
-        subject: c.subject ? fill(c.subject, values, 'text').text : null,
-        body: fill(c.body, values, mode).text,
-        reference: r.id,
-      };
-      try {
-        const out = await adapter.send(message);
-        outcomes.push({ id: r.id, ok: true, messageId: out.messageId.slice(0, 200) });
-      } catch (error) {
-        if (error instanceof DeliveryError && error.retry && age <= GIVE_UP_MS) continue;
-        if (error instanceof DeliveryError && error.code === HELD_ON_DEV) {
-          outcomes.push({ id: r.id, ok: false, held: true, code: HELD_ON_DEV });
+    const stored = channel === 'EMAIL' ? storedAttachments(c.attachments) : [];
+    // Each send holds the files and their encoded copy.
+    const release = readBudget.tryTake(stored.reduce((n, f) => n + f.sizeBytes, 0) * 3);
+    try {
+      const files = release && healthy && adapter ? await this.filesOf(stored) : null;
+      for (const r of queued) {
+        if (Date.now() > deadline) break;
+        const fail = async (code: string) => {
+          await this.settle(businessId, r, now, { kind: 'failed', code });
+          total.failed++;
+        };
+        if (!adapter) {
+          await fail('provider_error');
           continue;
         }
-        outcomes.push({
-          id: r.id,
-          ok: false,
-          code: error instanceof DeliveryError ? safeCode(error.code) : 'provider_error',
-        });
+        if (!healthy || !files) {
+          // The connection, the firm's address or a file needs attention: wait for it, and give up
+          // if it takes too long.
+          if (age > GIVE_UP_MS) await fail('timed_out');
+          continue;
+        }
+        const to = channel === 'EMAIL' ? r.person.email : e164(r.person.phone);
+        if (!to) {
+          await fail('missing_address');
+          continue;
+        }
+        const values = this.campaigns.valuesFor(r.person, firm, custom);
+        const subject = fill(c.subject ?? '', values, 'text');
+        const preview = fill(c.previewText ?? '', values, 'text');
+        const body = fill(c.body, values, channel === 'SMS' ? 'text' : 'html');
+        // Nobody gets a raw [Field Name].
+        if ([subject, preview, body].some((t) => t.unresolved.length)) {
+          await fail(MISSING_VALUE);
+          continue;
+        }
+        const link = announcementUnsubscribeUrl(
+          this.env.PORTAL_BASE_URL,
+          firm.slug,
+          campaignUnsubscribeToken(this.env, businessId, r.id),
+        );
+        const message: DeliveryMessage = {
+          channel,
+          connectionId: conn.id,
+          businessId,
+          to,
+          fromName: conn.provider === FIRMIVRA_MAIL ? firm.fromName : c.fromName,
+          replyTo: c.replyTo ?? (channel === 'EMAIL' ? firm.replyTo : null),
+          subject: c.subject ? subject.text : null,
+          body: channel === 'EMAIL' ? campaignEmailHtml(body.text, firm, link) : body.text,
+          ...(channel === 'EMAIL'
+            ? { previewText: preview.text, unsubscribeUrl: link, attachments: files }
+            : {}),
+          reference: r.id,
+        };
+        if (!(await this.claim(businessId, r.id, now, { status: 'SENDING' }))) continue;
+        const outcome = await this.handOver(adapter, message, age);
+        await this.settle(businessId, r, now, outcome);
+        if (outcome.kind === 'sent') total.sent++;
+        else if (outcome.kind === 'failed') total.failed++;
       }
+    } finally {
+      release?.();
     }
-    if (!outcomes.length) return { sent: 0, failed: 0 };
-    await this.inFirm(businessId, async (tx) => {
-      for (const o of outcomes) {
-        const changed = await tx.communicationRecipient.updateMany({
-          where: { businessId, id: o.id, status: 'QUEUED' },
-          data: o.ok
-            ? { status: 'SENT', sentAt: now, providerMessageId: o.messageId ?? null }
-            : o.held
-              ? { status: 'NOT_SENT', failureCode: HELD_ON_DEV }
-              : { status: 'FAILED', failureCode: o.code ?? 'provider_error' },
-        });
-        // A held message is not an event: nothing was tried.
-        if (changed.count === 0 || o.held) continue;
-        await tx.communicationEvent.create({
-          data: {
-            businessId,
-            communicationId: id,
-            recipientId: o.id,
-            type: o.ok ? 'SENT' : 'FAILED',
-            occurredAt: now,
-            detailCode: o.ok ? null : (o.code ?? 'provider_error'),
-          },
-        });
-      }
-    });
-    return {
-      sent: outcomes.filter((o) => o.ok).length,
-      failed: outcomes.filter((o) => !o.ok && !o.held).length,
-    };
+    return total;
   }
 
   /** Nothing is queued any more: the campaign is SENT, or FAILED when not one message went out. */
@@ -689,6 +790,41 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
   }
 
   // ---------- Provider events ----------
+
+  /**
+   * SES's delivered, bounced or spam event of one campaign email, matched by the recipient's row and the
+   * provider's message id. A send whose result was never saved takes the event's id as its own.
+   */
+  async applyEmailEvent(e: EmailEvent): Promise<EmailEventOutcome> {
+    const { businessId, deliveryId: id, messageId } = e;
+    const row = await this.inFirm(businessId, async (tx) => {
+      await tx.communicationRecipient.updateMany({
+        where: {
+          businessId,
+          id,
+          providerMessageId: null,
+          sentAt: { not: null },
+          OR: [{ status: 'QUEUED' }, { status: 'FAILED', failureCode: INTERRUPTED }],
+        },
+        data: { status: 'SENT', failureCode: null, providerMessageId: messageId },
+      });
+      return tx.communicationRecipient.findFirst({
+        where: { businessId, id, providerMessageId: messageId },
+        select: { communicationId: true },
+      });
+    });
+    if (!row) return 'IGNORED';
+    const type = EVENT_TYPE[e.kind];
+    const done = await this.applyEvent(businessId, {
+      communicationId: row.communicationId,
+      recipientId: id,
+      type,
+      providerEventId: `${messageId}:${type}`,
+      occurredAt: e.at,
+      ...(e.code ? { detailCode: e.code.toLowerCase() } : {}),
+    });
+    return done === 'applied' ? type : 'IGNORED';
+  }
 
   /**
    * Folds one normalized provider event into the recipient and the campaign's events. The same
@@ -784,19 +920,23 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
       }
       if (Object.keys(data).length)
         await tx.communicationRecipient.update({ where: { id: recipient.id }, data });
-      if (consent && (c.channel === 'EMAIL' || c.channel === 'SMS')) {
+      const channel = c.channel === 'SMS' ? 'SMS' : 'EMAIL';
+      if (consent) {
         const who = recipient.clientId
           ? { clientId: recipient.clientId }
           : { leadId: recipient.leadId as string };
         const existing = await tx.communicationConsent.findFirst({
-          where: { businessId, channel: c.channel, ...who },
+          where: { businessId, channel, ...who },
         });
         const row = { status: consent, source, sourceCommunicationId: c.id, changedByUserId: null };
-        if (existing)
-          await tx.communicationConsent.update({ where: { id: existing.id }, data: row });
-        else
+        // A bounce never replaces an opt-out or a complaint.
+        const stopped = existing?.status === 'OPTED_OUT' || existing?.status === 'COMPLAINED';
+        if (existing) {
+          if (!stopped || consent !== 'BOUNCED')
+            await tx.communicationConsent.update({ where: { id: existing.id }, data: row });
+        } else
           await tx.communicationConsent.create({
-            data: { businessId, channel: c.channel, ...who, ...row },
+            data: { businessId, channel, ...who, ...row },
           });
       }
       return 'applied';

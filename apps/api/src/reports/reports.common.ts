@@ -7,8 +7,9 @@ import type {
   ReportDefinitionView,
   ReportErrorCode,
 } from '@firmivra/types';
-import { isGridFirmRole, roleCan } from '@firmivra/types';
+import { memberCan } from '../automations/automations.common.js';
 import type { TenantContext } from '../common/request-context.js';
+import type { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import type { Filters } from './engine.js';
 
 const refusal = (code: ReportErrorCode, message: string) =>
@@ -55,28 +56,44 @@ export const reportErrors = {
 };
 
 export type Role = 'OWNER' | 'ADMIN' | 'STAFF';
-const isAdminTenant = (t: TenantContext | undefined) =>
+export const isAdmin = (t: TenantContext | undefined) =>
   t?.kind === 'staff' && (t.role === 'OWNER' || t.role === 'ADMIN');
-const grid = (t: TenantContext | undefined, cap: 'MANAGE' | 'CREATE' | 'EDIT' | 'EXPORT') =>
-  t?.kind === 'staff' && isGridFirmRole(t.role) && roleCan(t.role, 'REPORTS', cap);
 
-/** Owner and Admin, or a grid role with Manage on Reports: money and team data, sensitive fields. */
-export const canSeeRestricted = (t: TenantContext | undefined) =>
-  isAdminTenant(t) || grid(t, 'MANAGE');
-/** Saving, scheduling and changing reports. */
-export const canWrite = (t: TenantContext | undefined) =>
-  isAdminTenant(t) || grid(t, 'CREATE') || grid(t, 'EDIT') || grid(t, 'MANAGE');
-export const canExport = (t: TenantContext | undefined) =>
-  isAdminTenant(t) || grid(t, 'EXPORT') || grid(t, 'MANAGE');
-export const isAdmin = isAdminTenant;
+/** What a member may do in Reports beyond viewing. */
+export interface ReportPerms {
+  /** Saving, scheduling and changing reports: Create, Edit or Manage. */
+  write: boolean;
+  export: boolean;
+  /** Money and team data, and sensitive fields: Manage. */
+  restricted: boolean;
+}
 
-export function requireWrite(t: TenantContext | undefined): void {
-  if (!canWrite(t)) throw reportErrors.forbidden();
+/**
+ * Owner and Admin may always; the other roles follow the REPORTS row as the role guard resolves
+ * it: the member's own change, then their custom role, then their role with the firm's changes.
+ */
+export async function permsOf(
+  grants: PermissionGrantsService,
+  tenant: TenantContext,
+  userId: string,
+): Promise<ReportPerms> {
+  if (tenant.kind !== 'staff') return { write: false, export: false, restricted: false };
+  if (isAdmin(tenant)) return { write: true, export: true, restricted: true };
+  const [manage, create, edit, exporting] = await Promise.all(
+    (['MANAGE', 'CREATE', 'EDIT', 'EXPORT'] as const).map((cap) =>
+      memberCan(grants, tenant, userId, 'REPORTS', cap),
+    ),
+  );
+  return {
+    write: !!(create || edit || manage),
+    export: !!(exporting || manage),
+    restricted: !!manage,
+  };
 }
 
 /**
  * Reports Review 3 row 17: only an Owner or an Admin makes, copies or changes a custom schedule,
- * whatever else a role may do. Standard schedules follow `requireWrite` alone.
+ * whatever else a role may do. Standard schedules follow the write right alone.
  */
 export function requireCustom(t: TenantContext | undefined, ...frequencies: string[]): void {
   if (frequencies.includes('CUSTOM') && !isAdmin(t)) throw reportErrors.forbidden();
@@ -122,7 +139,7 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
   {
     key: 'revenue_summary',
     name: 'Revenue Summary',
-    description: 'Payments received in the period, with totals.',
+    description: 'Payments received in the period, less refunds, with totals.',
     category: 'FINANCIAL',
     dataSource: 'payments_received',
     definition: {
@@ -130,7 +147,8 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
       columns: ['invoice', 'client', 'amount', 'method', 'paidOn'],
       filters: {
         logic: 'AND',
-        conditions: [{ field: 'status', op: 'IS', value: 'SUCCEEDED' }],
+        // A refund is a row of its own on its day, so a refunded payment stays on its own day.
+        conditions: [{ field: 'status', op: 'IS_ANY_OF', value: ['SUCCEEDED', 'REFUNDED'] }],
         groups: [],
       },
       sortBy: 'paidOn',

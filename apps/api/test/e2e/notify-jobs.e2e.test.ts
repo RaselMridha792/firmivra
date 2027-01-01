@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import type { TaskNotices } from '@firmivra/types';
+import type { AppointmentRecord, TaskNotices } from '@firmivra/types';
 import request from 'supertest';
 import type { Server } from 'node:http';
 import { TokenService } from '../../src/auth/token.service.js';
@@ -26,7 +26,11 @@ import {
 } from '../../src/notifications/reminder-jobs.js';
 import type { NotifyConfig } from '../../src/notify/config.js';
 import { NOTIFY_CONFIG } from '../../src/notify/notify.module.js';
-import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import {
+  NOTIFY_SERVICE,
+  type NotifyMessage,
+  type SendSkip,
+} from '../../src/notify/notify.types.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -65,8 +69,13 @@ let app: INestApplication;
 let jobs: ReminderJobs;
 let notifier: Notifier;
 const outbox: NotifyMessage[] = [];
-/** Set `failing` to make the fake sender refuse every message; `during` runs inside a send. */
-const delivery: { failing: boolean; during?: () => Promise<void> } = { failing: false };
+/**
+ * Set `failing` to make the fake sender refuse every message, `skip` to make it send nothing for
+ * that reason; `during` runs inside a send.
+ */
+const delivery: { failing: boolean; skip?: SendSkip; during?: () => Promise<void> } = {
+  failing: false,
+};
 const owner = () => createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
 
 async function inFirm<T>(businessId: string, work: (tx: TxClient) => Promise<T>, actor?: string) {
@@ -236,7 +245,9 @@ beforeAll(async () => {
           error.name = 'NotifyDeliveryError';
           throw error;
         }
+        if (delivery.skip) return { providerMessageId: null, skipped: delivery.skip };
         outbox.push(message);
+        return undefined;
       },
     })
     .compile();
@@ -1114,6 +1125,56 @@ describe('task reminders (Tasks T-D12)', () => {
     });
     expect(await fired(late)).toBeNull();
   });
+
+  it('a firm with more reminders than one read holds still gets the one that is due', async () => {
+    const base = { businessId: ids.firm, clientId: ids.client, assignedUserId: people.staff.id };
+    const due = await inFirm(ids.firm, async (tx) => {
+      const tasks = await tx.task.createManyAndReturn({
+        data: Array.from({ length: 6 }, (_, i) => ({
+          ...base,
+          title: `Fake later task ${i} ${run}`,
+          dueOn: new Date('2027-10-01T00:00:00Z'),
+          allDay: true,
+        })),
+        select: { id: true },
+      });
+      // 2,100 reminders not due at this hour, with ids before every other reminder's.
+      await tx.taskReminder.createMany({
+        data: Array.from({ length: 2_100 }, (_, i) => ({
+          id: `00000000-${run.slice(0, 4)}-7${run.slice(4, 7)}-8000-${String(i).padStart(12, '0')}`,
+          businessId: ids.firm,
+          taskId: tasks[Math.floor(i / 350)]!.id,
+          daysBefore: i % 350,
+        })),
+      });
+      const task = await tx.task.create({
+        data: {
+          ...base,
+          title: `Fake due task ${run}`,
+          dueOn: new Date('2026-12-28T00:00:00Z'),
+          dueTime: TIME('16:00'),
+          allDay: false,
+        },
+        select: { id: true },
+      });
+      return tx.taskReminder.create({
+        data: {
+          businessId: ids.firm,
+          taskId: task.id,
+          daysBefore: 0,
+          minutesBefore: 60,
+          unit: 'MINUTES',
+        },
+        select: { id: true },
+      });
+    });
+    // 15:01 in Chicago.
+    expect(await jobs.run('task-reminders', at('2026-12-28T21:01:00Z'))).toEqual({
+      skipped: false,
+      sent: 1,
+    });
+    expect(await fired(due.id)).toBe('2026-12-28');
+  });
 });
 
 describe('A7: every configured appointment reminder is sent', () => {
@@ -1141,6 +1202,9 @@ describe('A7: every configured appointment reminder is sent', () => {
     reminded?: boolean;
     cancelled?: boolean;
     firm?: 'C' | 'B';
+    /** Another client of firm C, and those who attend with them. */
+    clientId?: string;
+    attendees?: string[];
   }) => {
     const inB = opts.firm === 'B';
     const businessId = inB ? ids.firmB : firmC.id;
@@ -1152,7 +1216,7 @@ describe('A7: every configured appointment reminder is sent', () => {
             ? { clientId: ids.clientB }
             : opts.lead
               ? { leadId: firmC.leadId }
-              : { clientId: firmC.clientId }),
+              : { clientId: opts.clientId ?? firmC.clientId }),
           staffUserId: inB ? people.ownerB.id : peopleC.ownerC.id,
           startsAt: new Date(t0 + opts.startsIn),
           endsAt: new Date(t0 + opts.startsIn + HOUR / 2),
@@ -1162,6 +1226,11 @@ describe('A7: every configured appointment reminder is sent', () => {
         },
         select: { id: true },
       });
+      for (const clientId of opts.attendees ?? []) {
+        await tx.appointmentAttendee.create({
+          data: { businessId, appointmentId: a.id, clientId },
+        });
+      }
       for (const r of opts.reminders) {
         await tx.appointmentReminder.create({
           data: {
@@ -1456,5 +1525,154 @@ describe('A7: every configured appointment reminder is sent', () => {
         tx.notification.count({ where: { businessId: firmC.id, entityId: b } }),
       ),
     ).toBe(0);
+  });
+
+  /** The reminders in the appointment's notice history, as the firm's page reads it. */
+  const shown = async (appointmentId: string) => {
+    const server = app.getHttpServer() as Server;
+    if (!server.listening) await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { token } = await app.get(TokenService).signLocal(peopleC.ownerC.id, 'STAFF');
+    const res = await request(server)
+      .get(`/api/v1/business/appointments/${appointmentId}/record`)
+      .set('x-business-id', firmC.id)
+      .set('authorization', `Bearer ${token}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return (res.body as AppointmentRecord).notices
+      .filter((n) => n.kind === 'REMINDER')
+      .map((n) => [n.channel, n.status, ...(n.reason ? [n.reason] : [])].join(' '))
+      .sort();
+  };
+  const clientC = (displayName: string, email: string | null) =>
+    inFirm(firmC.id, (tx) =>
+      tx.client.create({
+        data: { businessId: firmC.id, displayName, email },
+        select: { id: true },
+      }),
+    ).then((c) => c.id);
+
+  it('a client with no portal login gets each reminder at their own email, once; with no email it is not shown as sent', async () => {
+    const email = `r6j-nologin-${run}@r6.test`;
+    const noLogin = await clientC('Robin Sample (fake)', email);
+    const noEmail = await clientC('Noel Sample (fake)', null);
+    // The client has no login; the other client who attends has one.
+    const a = await book({
+      startsIn: 20 * HOUR,
+      clientId: noLogin,
+      attendees: [firmC.clientId],
+      reminders: [{ channel: 'EMAIL', offsetMinutes: 1_200, note: 'Fake: bring your ID.' }],
+    });
+    const b = await book({
+      startsIn: 21 * HOUR,
+      clientId: noEmail,
+      reminders: [
+        { channel: 'EMAIL', offsetMinutes: 1_260 },
+        { channel: 'PORTAL', offsetMinutes: 1_260 },
+        { channel: 'SMS', offsetMinutes: 1_260 },
+      ],
+    });
+    // No configured reminders: the automatic one reaches them too.
+    const c = await book({
+      startsIn: 22 * HOUR,
+      clientId: noLogin,
+      reminded: false,
+      reminders: [],
+    });
+    outbox.length = 0;
+    await runAt(0);
+    expect(templates().sort()).toEqual(
+      [
+        ['appointment.reminder', email],
+        ['appointment.reminder', email],
+        ['appointment.reminder', peopleC.primaryC.email],
+      ].sort(),
+    );
+    const own = outbox.filter((m) => m.to === email);
+    for (const m of own) {
+      expect(m.recipient).toBeUndefined();
+      expect(m.data).toMatchObject({ name: 'Robin Sample (fake)' });
+    }
+    expect(own.map((m) => (m.data as { message?: string | null }).message)).toContain(
+      'Fake: bring your ID.',
+    );
+    expect(await shown(a)).toEqual(['EMAIL SENT']);
+    expect(await shown(b)).toEqual([
+      'EMAIL FAILED NO_EMAIL',
+      'PORTAL FAILED NO_LOGIN',
+      'SMS FAILED NO_LOGIN',
+    ]);
+    expect((await appointment(c, firmC.id)).reminderSentAt).not.toBeNull();
+    // Once: none of them goes again.
+    outbox.length = 0;
+    expect(await runAt(60_000)).toEqual({ skipped: false, sent: 0 });
+    expect(outbox).toEqual([]);
+  });
+
+  it('a text reminder that did not go is shown as not sent, with the reason, and is not tried again', async () => {
+    const settings = (smsEnabled: boolean) =>
+      inFirm(firmC.id, (tx) =>
+        tx.messageSettings.update({ where: { businessId: firmC.id }, data: { smsEnabled } }),
+      );
+    const phone = async (value: string | null) => {
+      const db = owner();
+      try {
+        await runInScope(db, { kind: 'platform' }, (tx) =>
+          tx.user.update({ where: { id: peopleC.primaryC.id }, data: { phone: value } }),
+        );
+      } finally {
+        await db.$disconnect();
+      }
+    };
+    const cases: [string, () => unknown, () => unknown][] = [
+      ['TEXTS_OFF', () => settings(false), () => settings(true)],
+      ['NO_PHONE', () => phone(null), () => phone(PHONE)],
+      ['TURNED_OFF', () => (delivery.skip = 'PREFERENCE_OFF'), () => (delivery.skip = undefined)],
+      ['NOT_ACTIVE', () => (delivery.skip = 'LOG_ONLY'), () => (delivery.skip = undefined)],
+      ['NOT_ACCEPTED', () => (delivery.failing = true), () => (delivery.failing = false)],
+    ];
+    for (const [i, [reason, before, after]] of cases.entries()) {
+      const hours = 13 + i;
+      const id = await book({
+        startsIn: hours * HOUR,
+        reminders: [{ channel: 'SMS', offsetMinutes: hours * 60 }],
+      });
+      outbox.length = 0;
+      await before();
+      try {
+        expect(await runAt(0), reason).toEqual({ skipped: false, sent: 1 });
+      } finally {
+        await after();
+      }
+      expect(await shown(id)).toEqual([`SMS FAILED ${reason}`]);
+      expect(await runAt(60_000), reason).toEqual({ skipped: false, sent: 0 });
+      expect(outbox).toEqual([]);
+    }
+    const went = await book({
+      startsIn: 18 * HOUR,
+      reminders: [{ channel: 'SMS', offsetMinutes: 1_080 }],
+    });
+    await runAt(0);
+    expect(templates()).toEqual([['appointment.reminder-sms', PHONE]]);
+    expect(await shown(went)).toEqual(['SMS SENT']);
+  });
+
+  it('an email reminder the provider refused is not sent until a later try goes', async () => {
+    const id = await book({
+      startsIn: 19 * HOUR,
+      reminders: [{ channel: 'EMAIL', offsetMinutes: 1_140 }],
+    });
+    delivery.failing = true;
+    try {
+      await runAt(0);
+    } finally {
+      delivery.failing = false;
+    }
+    expect(await shown(id)).toEqual(['EMAIL FAILED NOT_ACCEPTED']);
+    outbox.length = 0;
+    await jobs.run('email-retries', {
+      businessIds: [firmC.id],
+      now: new Date(Date.now() + EMAIL_RETRY_AFTER_MS + 1_000),
+    });
+    expect(templates()).toEqual([['appointment.reminder', peopleC.primaryC.email]]);
+    expect(await shown(id)).toEqual(['EMAIL SENT']);
   });
 });

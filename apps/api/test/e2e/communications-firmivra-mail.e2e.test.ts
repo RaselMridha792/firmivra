@@ -124,6 +124,15 @@ beforeAll(async () => {
     );
   }
   await inFirm('a', async (tx) => {
+    await tx.businessSettings.create({
+      data: {
+        businessId: firms.a,
+        addressLine1: '1 Test Street',
+        city: 'Testville',
+        state: 'GA',
+        postalCode: '30000',
+      },
+    });
     const client = async (key: keyof typeof clients, email: string) => {
       clients[key] = (
         await tx.client.create({
@@ -228,7 +237,14 @@ describe('Firmivra Mail (Leads row 14)', () => {
       await call('patch', `/${d.id}`, people.ownerA, {
         etag,
         subject: 'Spring check-in',
+        previewText: 'A short hello',
         body: '<p>Hello from the firm.</p>',
+      }),
+    );
+    // Settings > Communications names the sender.
+    await inFirm('a', (tx) =>
+      tx.businessBrandProfile.create({
+        data: { businessId: firms.a, emailFromName: `Team A ${run}` },
       }),
     );
     etag = (await detail(d.id)).etag;
@@ -255,25 +271,44 @@ describe('Firmivra Mail (Leads row 14)', () => {
       }),
     );
     sent.length = 0;
-    const result = await app
-      .get(CommunicationDelivery, { strict: false })
-      .run({ businessIds: [firms.a] });
+    const deliver = () =>
+      app.get(CommunicationDelivery, { strict: false }).run({ businessIds: [firms.a] });
+    let result = await deliver();
+    // Another test file may hold the job's lock for a moment.
+    for (let attempt = 0; result.skipped && attempt < 40; attempt++) {
+      await new Promise((done) => setTimeout(done, 250));
+      result = await deliver();
+    }
     expect(result).toMatchObject({ skipped: false, sent: 2, failed: 0 });
     // Only the firm's own Owner and the listed address were handed to the mailer.
     expect(sent.map((m) => m.to.toLowerCase()).sort()).toEqual(
       [people.ownerA.email, LISTED].sort(),
     );
     expect(sent[0]).toMatchObject({
-      from: { name: `Firm A ${run}`, address: `campaigns-${run}@firmivra.test` },
+      from: { name: `Team A ${run}`, address: `campaigns-${run}@firmivra.test` },
       subject: 'Spring check-in',
     });
-    expect(sent[0]!.text).toBe('Hello from the firm.');
     const rows = await inFirm('a', (tx) =>
       tx.communicationRecipient.findMany({
         where: { communicationId: d.id },
-        select: { clientId: true, status: true, failureCode: true },
+        select: { id: true, clientId: true, status: true, failureCode: true },
       }),
     );
+    // Each email: the preview line, the firm's address, and the person's own unsubscribe link in
+    // the text, the HTML and the List-Unsubscribe header.
+    for (const mail of sent) {
+      const link = mail.headers?.find((h) => h.name === 'List-Unsubscribe')?.value.slice(1, -1);
+      expect(link).toContain(`/r55fm-a-${run}/unsubscribe#token=${firms.a}.`);
+      expect(mail.text.startsWith('Hello from the firm.')).toBe(true);
+      for (const part of [`Firm A ${run}, 1 Test Street, Testville, GA 30000`, link!]) {
+        expect(mail.text).toContain(part);
+        expect(mail.html).toContain(part);
+      }
+      expect(mail.html).toMatch(/^<div style="display:none[^>]*>A short hello<\/div>/);
+      expect(mail.tags?.map((t) => t.value)).toEqual([firms.a, expect.any(String)]);
+      expect(rows.map((r) => r.id)).toContain(mail.tags![1]!.value);
+    }
+    expect(new Set(sent.map((m) => m.tags![1]!.value)).size).toBe(2);
     const by = new Map(rows.map((r) => [r.clientId, r]));
     expect(by.get(clients.team)).toMatchObject({ status: 'SENT', failureCode: null });
     expect(by.get(clients.listed)).toMatchObject({ status: 'SENT' });

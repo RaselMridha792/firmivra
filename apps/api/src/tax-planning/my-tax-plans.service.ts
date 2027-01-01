@@ -592,7 +592,13 @@ export class MyTaxPlansService {
         tx,
         'tax_plan.client_request',
         { type: 'tax_plan', id },
-        { clientId, requestId: row.id, kind: body.kind, by: 'CLIENT' },
+        {
+          clientId,
+          requestId: row.id,
+          kind: body.kind,
+          by: 'CLIENT',
+          ...(moves ? { from: plan.status, to: 'READY_FOR_REVIEW' } : {}),
+        },
       );
       return { plan, requestId: row.id };
     });
@@ -658,7 +664,14 @@ export class MyTaxPlansService {
         tx,
         'tax_plan.approval_recorded',
         { type: 'tax_plan', id },
-        { clientId, version: awaiting, method: 'PORTAL', by: 'CLIENT' },
+        {
+          clientId,
+          from: plan.status,
+          to: 'CLIENT_APPROVED',
+          version: awaiting,
+          method: 'PORTAL',
+          by: 'CLIENT',
+        },
       );
       return plan;
     });

@@ -19,13 +19,14 @@ type State =
   | { kind: 'error'; token: string | null; message: string };
 
 /**
- * /{firm}/unsubscribe#token=… (Templates R3-R05): the no-login link in an announcement email.
- * Opening it only checks the link; the button is the one action that stops announcement
+ * /{firm}/unsubscribe#token=… (Templates R3-R05): the no-login link in an announcement or a
+ * campaign email. Opening it only checks the link; the button is the one action that stops those
  * emails. The page never names the client, and essential account emails are not affected.
  */
 export function UnsubscribeScreen() {
   const { business } = usePortal();
   const [state, setState] = useState<State>({ kind: 'loading' });
+  const [campaign, setCampaign] = useState(false);
 
   useEffect(() => {
     const token = unsubscribeToken(window.location.hash);
@@ -37,6 +38,7 @@ export function UnsubscribeScreen() {
     )
       .then((info) => {
         if (!live) return;
+        setCampaign(info.kind === 'CAMPAIGN');
         setState(
           token && linkFits(info, business.slug) ? { kind: 'open', token } : { kind: 'ended' },
         );
@@ -71,16 +73,19 @@ export function UnsubscribeScreen() {
       <Card className="mx-auto grid max-w-xl gap-4" data-testid="announcement-unsubscribe">
         {state.kind === 'loading' ? (
           <>
-            <h1 className="text-2xl font-bold text-heading">Announcement Emails</h1>
+            <h1 className="text-2xl font-bold text-heading">Unsubscribe</h1>
             <p className="text-text">Checking your link…</p>
             <Skeleton className="h-11 w-full" />
           </>
         ) : linkToken ? (
           <>
-            <h1 className="text-2xl font-bold text-heading">Stop Announcement Emails?</h1>
+            <h1 className="text-2xl font-bold text-heading">
+              {campaign ? 'Stop These Emails?' : 'Stop Announcement Emails?'}
+            </h1>
             <p className="text-text">
-              {business.name} sends announcements such as office news and service updates. Confirm
-              below to stop getting them by email.
+              {campaign
+                ? `${business.name} sends emails such as news, offers and reminders. Confirm below to stop getting them.`
+                : `${business.name} sends announcements such as office news and service updates. Confirm below to stop getting them by email.`}
             </p>
             <p className="text-text" data-testid="essential-notices">
               You will still get emails about your own account, such as documents to sign, invoices
@@ -99,8 +104,8 @@ export function UnsubscribeScreen() {
           <>
             <h1 className="text-2xl font-bold text-heading">You Are Unsubscribed</h1>
             <p role="status" className="text-text">
-              {business.name} will no longer send you announcement emails. Emails about your own
-              account still arrive.
+              {business.name} will no longer send you {campaign ? 'these' : 'announcement'} emails.
+              Emails about your own account still arrive.
             </p>
             <ButtonLink variant="outline" href={`/${business.slug}`}>
               Go to {business.name}

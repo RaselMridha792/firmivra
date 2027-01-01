@@ -185,6 +185,12 @@ test('the success pages: tax preparation and every other service', async ({ page
   ).toHaveAttribute('href', '/lvp/appointments');
   await page.goto(`${origin}/lvp/begin/done?form=payroll`);
   await expect(page.getByText('Your Assigned Specialist Will Reach Out')).toBeVisible();
+  const email = page.getByText("You'll receive a confirmation email.");
+  await expect(email).toBeVisible();
+  // The firm sends no confirmation email: none is promised.
+  await page.goto(`${origin}/lvp/begin/done?form=payroll&email=off`);
+  await expect(page.getByText('Your Assigned Specialist Will Reach Out')).toBeVisible();
+  await expect(email).toHaveCount(0);
   await page.setViewportSize({ width: 375, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });

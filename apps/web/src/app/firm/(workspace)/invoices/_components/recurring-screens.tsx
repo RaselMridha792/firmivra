@@ -334,6 +334,7 @@ const ACTION_WORD: Record<string, string> = {
   ended: 'Ended',
   invoice_made: 'Invoice made',
   period_skipped: 'Period already made; moved on',
+  period_skipped_billing_stopped: 'Skipped: billing for the service is stopped',
 };
 
 /** /invoices/recurring/[id]: one recurring invoice. */

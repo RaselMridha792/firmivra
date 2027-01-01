@@ -52,6 +52,8 @@ import {
   DEFAULT_CLOSE_CHECKLIST,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { BookkeepingStatusJob } from '../../src/bookkeeping/bookkeeping-status.job.js';
+import { BookkeepingStatusService } from '../../src/bookkeeping/bookkeeping-status.service.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import {
@@ -338,6 +340,8 @@ beforeAll(async () => {
     );
   }
   await runInScope(owner, { kind: 'business', businessId: ids.firmA }, async (tx) => {
+    // The firm's day is the UTC day that `day()` gives.
+    await tx.businessSettings.create({ data: { businessId: ids.firmA, timezone: 'UTC' } });
     await tx.clientAccount.create({
       data: {
         businessId: ids.firmA,
@@ -832,6 +836,8 @@ describe('the client workspace and its service actions', () => {
     );
     expect(ws.client.displayName).toContain('Fake rules client');
     expect(ws.closeTargetDay).toBe(10);
+    // The firm's default, not a day of the client's own.
+    expect(ws.closeTargetDayOwn).toBe(false);
     expect(await auditActions(bk)).toContain('bookkeeping.client.viewed');
   });
 
@@ -894,6 +900,7 @@ describe('the client workspace and its service actions', () => {
       cadence: 'QUARTERLY',
       cadenceMonths: null,
       closeTargetDay: 20,
+      closeTargetDayOwn: true,
       reviewer: { userId: people.adminA.id },
       reportSchedule: [
         { report: 'PROFIT_LOSS', cadence: 'MONTHLY', dueDay: 15, delivery: 'PORTAL' },
@@ -910,6 +917,7 @@ describe('the client workspace and its service actions', () => {
     );
     expect(cleared.reportSchedule).toBeNull();
     expect(cleared.closeTargetDay).toBe(10);
+    expect(cleared.closeTargetDayOwn).toBe(false);
     expectError(
       await call('patch', `/clients/${bk}`, people.ownerA, { cadence: 'CUSTOM' }),
       400,
@@ -1996,6 +2004,22 @@ describe('periods and the close workflow', () => {
       status: 'APPROVED',
       approvedBy: { userId: people.ownerA.id },
     });
+    // Approving completes the Reviewer approval step; no one ticks it by hand.
+    const approval = (p: BookkeepingPeriod) =>
+      p.closeItems.find((i) => i.itemKey === 'reviewer_approval')!;
+    expect(approval(approved)).toMatchObject({
+      required: true,
+      completed: true,
+      completedBy: { userId: people.ownerA.id },
+    });
+    for (const completed of [true, false])
+      expectError(
+        await call('patch', `/periods/${id}/close-items/${approval(approved).id}`, people.staffA, {
+          completed,
+        }),
+        409,
+        'PERIOD_STATE',
+      );
     // Approved: the figures are reviewed and cannot change quietly.
     expectError(
       await call('patch', `/periods/${id}`, people.staffA, { incomeCents: 1, expensesCents: 1 }),
@@ -2009,7 +2033,7 @@ describe('periods and the close workflow', () => {
       'CLOSE_ITEMS_OPEN',
     );
     let detail = approved;
-    for (const item of approved.closeItems.filter((i) => i.required)) {
+    for (const item of approved.closeItems.filter((i) => i.required && !i.completed)) {
       detail = exact(
         BookkeepingPeriod,
         await call('patch', `/periods/${id}/close-items/${item.id}`, people.staffA, {
@@ -2109,6 +2133,7 @@ describe('periods and the close workflow', () => {
       approvedAt: null,
       closedAt: null,
     });
+    expect(approval(reopened)).toMatchObject({ completed: false, completedBy: null });
     const actions = await auditActions(id);
     expect(actions).toEqual(
       expect.arrayContaining([
@@ -2606,13 +2631,54 @@ describe('reconciliations', () => {
     await call('put', '/settings', people.ownerA, {});
   });
 
-  it('a closed period locks its reconciliations', async () => {
+  it('a period is approved and closed only when every reconciled account is approved', async () => {
     await call('post', `/periods/${period}/ready`, people.staffA, {});
+    expectError(
+      await call('post', `/periods/${period}/approve`, people.ownerA, {}),
+      409,
+      'RECON_OPEN',
+    );
+    await asOwner(ids.firmA, (tx) =>
+      tx.bookkeepingReconciliation.updateMany({
+        where: { businessId: ids.firmA, periodId: period, status: { not: 'APPROVED' } },
+        data: {
+          clearedBalanceCents: 5_000_000,
+          differenceCents: 0,
+          exceptionsCount: 0,
+          status: 'APPROVED',
+          readyForReviewAt: new Date(),
+          approvedAt: new Date(),
+        },
+      }),
+    );
+    // Every reconciliation is approved, but an account has none in this period.
+    const left = exact(BookkeepingPeriod, await call('get', `/periods/${period}`, people.ownerA));
+    expect(left.accountsWithoutReconciliation).toHaveLength(1);
+    expectError(
+      await call('post', `/periods/${period}/approve`, people.ownerA, {}),
+      409,
+      'RECON_OPEN',
+    );
+    const noReconciling = (accountId: string) =>
+      call('patch', `/accounts/${accountId}`, people.staffA, { reconcile: false });
+    exact(BookkeepingAccount, await noReconciling(left.accountsWithoutReconciliation[0]!.id));
+    exact(BookkeepingPeriod, await call('post', `/periods/${period}/approve`, people.ownerA, {}));
+    // An account added after the approval holds the close too.
+    const added = (await mkAccount(bk, { name: 'Fake late account' })).id;
+    expectError(
+      await call('post', `/periods/${period}/close`, people.ownerA, {}),
+      409,
+      'RECON_OPEN',
+    );
+    exact(BookkeepingAccount, await noReconciling(added));
+  });
+
+  it('a closed period locks its reconciliations', async () => {
     const approved = exact(
       BookkeepingPeriod,
-      await call('post', `/periods/${period}/approve`, people.ownerA, {}),
+      await call('get', `/periods/${period}`, people.ownerA),
     );
-    for (const item of approved.closeItems.filter((i) => i.required)) {
+    for (const item of approved.closeItems.filter((i) => i.required && !i.completed)) {
       await call('patch', `/periods/${period}/close-items/${item.id}`, people.staffA, {
         completed: true,
       });
@@ -5836,5 +5902,135 @@ describe('report setup with its reviewer (Review 3 Flow-N3)', () => {
     const plain = exact(BookkeepingReportRow, await add(people.staffA, {}), 201);
     expect(plain.reviewer?.userId ?? null).toBe(before.reviewer?.userId ?? null);
     expect(await auditActions(assigned.id)).toContain('bookkeeping.report.added');
+  });
+});
+
+describe("the automatic status and the firm's own day", () => {
+  /** A client of its own on bookkeeping, with an automatic status. */
+  const fresh = async (key: string) => {
+    const clientId = await asOwner(
+      ids.firmA,
+      async (tx) =>
+        (
+          await tx.client.create({
+            data: {
+              businessId: ids.firmA,
+              displayName: `Fake ${key} ${run}`,
+              assignedUserId: people.staffA.id,
+            },
+          })
+        ).id,
+    );
+    const ws = await addClient(clientId);
+    return { clientId, bk: ws.id, engagementId: ws.engagementId };
+  };
+  const workspace = async (bk: string) =>
+    exact(BookkeepingClientWorkspace, await call('get', `/clients/${bk}`, people.ownerA));
+  const setZone = (timezone: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.businessSettings.update({ where: { businessId: ids.firmA }, data: { timezone } }),
+    );
+
+  it('the job turns a client Overdue when its date passes, and only once', async () => {
+    const { bk } = await fresh('status job');
+    exact(
+      BookkeepingClientWorkspace,
+      await call('patch', `/clients/${bk}`, people.ownerA, { nextReportDueOn: day(3) }),
+    );
+    const job = app.get(BookkeepingStatusJob);
+    const runAt = async (now: Date) => {
+      const out = await job.run({ now, businessIds: [ids.firmA] });
+      if (out.skipped) throw new Error('another run holds the lock');
+      return out;
+    };
+    await runAt(new Date());
+    expect((await workspace(bk)).status).toBe('NOT_STARTED');
+    const later = new Date(Date.now() + 5 * 86_400_000);
+    const first = await runAt(later);
+    expect(first.checked).toBeGreaterThan(0);
+    expect(first.changed).toBeGreaterThan(0);
+    expect(await workspace(bk)).toMatchObject({
+      status: 'OVERDUE',
+      statusSource: 'AUTOMATIC',
+      statusReason: `Report past due ${day(3)}`,
+    });
+    expect((await runAt(later)).changed).toBe(0);
+    await runAt(new Date());
+  });
+
+  it('a document request sent and cancelled moves the status at once', async () => {
+    const { clientId, bk, engagementId } = await fresh('request status');
+    const documents = async (path: string, body: object) => {
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/business${path}`)
+        .set('x-business-id', ids.firmA)
+        .set('x-forwarded-for', viewer())
+        .set('authorization', `Bearer ${await tokenFor(people.ownerA.email)}`)
+        .send(body);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return (res.body as { id: string }).id;
+    };
+    const asked = await documents(`/clients/${clientId}/document-requests`, {
+      serviceId: engagementId,
+      title: 'Fake bank statement',
+    });
+    expect(await workspace(bk)).toMatchObject({
+      status: 'MISSING_DOCUMENTS',
+      statusReason: '1 document outstanding',
+      shared: { outstandingDocumentRequests: 1 },
+    });
+    await documents(`/document-requests/${asked}/cancel`, {});
+    expect(await workspace(bk)).toMatchObject({
+      status: 'NOT_STARTED',
+      shared: { outstandingDocumentRequests: 0 },
+    });
+  });
+
+  it('is not Overdue on the evening of the due date in the firm’s time zone', async () => {
+    const { bk, engagementId } = await fresh('firm day');
+    const status = app.get(BookkeepingStatusService);
+    await setZone('America/New_York');
+    try {
+      await call('patch', `/clients/${bk}`, people.ownerA, { nextReportDueOn: '2026-11-12' });
+      // 7 PM on November 12 in New York, already November 13 in UTC.
+      await status.refreshOne(ids.firmA, engagementId, new Date('2026-11-13T00:00:00Z'));
+      expect((await workspace(bk)).status).toBe('NOT_STARTED');
+      await status.refreshOne(ids.firmA, engagementId, new Date('2026-11-13T05:30:00Z'));
+      expect((await workspace(bk)).status).toBe('OVERDUE');
+    } finally {
+      await setZone('UTC');
+    }
+  });
+
+  it('periods and reports are overdue by the firm’s day', async () => {
+    const { bk } = await fresh('firm day lists');
+    try {
+      // Whatever the hour, one of these has another day than UTC.
+      for (const zone of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+        await setZone(zone);
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date());
+        const yesterday = day(-1, new Date(`${today}T12:00:00Z`));
+        for (const [on, overdue] of [
+          [today, false],
+          [yesterday, true],
+        ] as const) {
+          const p = await mkPeriod(bk);
+          const moved = exact(
+            BookkeepingPeriod,
+            await call('patch', `/periods/${p.id}`, people.staffA, { closeByOn: on }),
+          );
+          expect([zone, on, moved.overdue]).toEqual([zone, on, overdue]);
+          const listed = exact(
+            BookkeepingPeriodList,
+            await call('get', `/clients/${bk}/periods?pageSize=100`, people.staffA),
+          ).items.find((x) => x.id === p.id)!;
+          expect([zone, on, listed.overdue]).toEqual([zone, on, overdue]);
+          const r = await mkReport(bk, { dueOn: on });
+          expect([zone, on, r.overdue]).toEqual([zone, on, overdue]);
+        }
+      }
+    } finally {
+      await setZone('UTC');
+    }
   });
 });
