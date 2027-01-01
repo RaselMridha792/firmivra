@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Address, CalendarDate, MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { HttpsUrl } from '../content/schemas.js';
-import { AdvisoryPlanDocument } from './plan-outline.js';
+import { AdvisoryPlanDocument, AdvisoryPlanDocumentView } from './plan-outline.js';
 import { UploadContentType } from '../documents/schemas.js';
 import {
   EinStatus,
