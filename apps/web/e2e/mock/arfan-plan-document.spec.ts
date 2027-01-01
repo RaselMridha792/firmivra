@@ -21,7 +21,7 @@ const addSection = async (page: Page, title: string) => {
   await field.fill(title);
 };
 const save = async (page: Page) => {
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Save now', exact: true }).click();
   await expect(page.getByTestId('save-state')).toHaveText(/^Saved /);
 };
 

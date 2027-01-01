@@ -8,11 +8,10 @@ import {
   type PlanDocChart,
   type PlanDocParagraph,
   type PlanDocView,
-  SavePlanDocRequest,
 } from '@firmivra/types';
 import { Badge, Button, EmptyState, PageHeader, Skeleton, Toast } from '@firmivra/ui';
 import { ArrowLeft, FilePdf, FileText, FloppyDisk } from '@phosphor-icons/react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import {
   type KeyboardEvent,
@@ -24,13 +23,13 @@ import {
   useState,
 } from 'react';
 import { LeaveGuard } from '../../../../../../components/leave-guard';
+import { useMe } from '../../../../../../components/signed-in';
 import { api } from '../../../../../../lib/api';
 import { errorCode } from '../../../../../../lib/errors';
-import { useFirmZone, zonedWhen } from '../../../../../../lib/firm-zone';
+import { useFirmZone } from '../../../../../../lib/firm-zone';
 import { openLinkInNewTab } from '../../../../../../lib/open-link';
 import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { uploadImage } from '../../../../../../lib/upload';
-import { ErrorLine } from '../ba-dialogs';
 import { BA_KEY, BASE, card, errorText } from '../ba-shared';
 import { ChartDialog } from './chart-dialog';
 import {
@@ -60,7 +59,9 @@ import { DocPages } from './pages';
 import { selectedParagraphs, setParagraphs } from './rich-dom';
 import { type ActiveText, paragraphOf } from './rich-text';
 import { ObjectPanel, SectionsPanel } from './side-panels';
+import { SaveNotices, SaveState } from './save-notices';
 import { DocToolbar, type InsertKind, type TextFormat } from './toolbar';
+import { savesDone, useDocSaving } from './use-doc-saving';
 
 // Business Advisory Review 3 BP-05: the plan's document on its pages. The staff write straight on
 // them; what they place moves and resizes on the page, by mouse or from the panel beside it.
@@ -70,7 +71,11 @@ const documentKey = (planId: string) => [...BA_KEY, 'plan-document', planId] as 
 export function PlanDocumentScreen({ planId }: { planId: string }) {
   const q = useQuery({
     queryKey: documentKey(planId),
-    queryFn: () => api.advisory.planDocument(planId),
+    queryFn: async () => {
+      // Left a moment ago: its last save goes first.
+      await savesDone(planId);
+      return api.advisory.planDocument(planId);
+    },
     // Read anew each time it is opened, and never under the writer's hands.
     gcTime: 0,
     staleTime: Infinity,
@@ -93,14 +98,10 @@ export function PlanDocumentScreen({ planId }: { planId: string }) {
 }
 
 function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
-  const client = useQueryClient();
   const zone = useFirmZone();
-  const [saved, setSaved] = useState(initial);
+  const { me } = useMe();
   const [history, dispatch] = useReducer(docHistory, initial.document, startHistory);
   const { doc } = history;
-  const editable = saved.canEdit;
-  const dirty = doc !== saved.document;
-  useUnsavedChanges(dirty);
 
   const [selected, setSelected] = useState<string | null>(null);
   const [cell, setCell] = useState({ row: 0, column: 0 });
@@ -119,6 +120,12 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
       dispatch({ type: 'change', change: fn, key, at: Date.now() }),
     [],
   );
+  const replace = useCallback((next: PlanDoc) => change(() => next), [change]);
+  const saving = useDocSaving({ planId, userId: me.user.id, initial, doc, replace });
+  const { saved } = saving;
+  const editable = saved.canEdit;
+  // A page left with changes saves them, or keeps a copy; it only asks when it can do neither.
+  useUnsavedChanges(saving.dirty && saving.problem !== null && !saving.kept);
 
   // ---------- Text ----------
 
@@ -244,38 +251,16 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
   };
   const chosen = findBlock(doc, selected)?.block;
 
-  // ---------- Save and PDF ----------
+  // ---------- PDF ----------
 
-  const save = useMutation({
-    mutationFn: async () => {
-      const body = { revision: saved.revision, document: doc };
-      // The limits in words, before anything is sent.
-      const checked = SavePlanDocRequest.safeParse(body);
-      if (!checked.success)
-        throw new Error(checked.error.issues[0]?.message ?? 'Check the document.');
-      return { view: await api.advisory.savePlanDocument(planId, body), document: doc };
-    },
-    onSuccess: ({ view, document: sent }) => {
-      // What was written since it was sent stays unsaved.
-      setSaved({ ...view, document: sent });
-      void client.invalidateQueries({ queryKey: [...BA_KEY, 'plan'] });
-    },
-  });
   const pdf = useMutation({
     mutationFn: () =>
       openLinkInNewTab(async () => {
-        if (dirty) await save.mutateAsync();
+        await saving.save();
         return api.advisory.planDocumentPdf(planId);
       }),
-    onError: (e) => {
-      if (!save.isError) setToast({ message: errorText(e), tone: 'error' });
-    },
+    onError: (e) => setToast({ message: `The PDF was not made. ${errorText(e)}`, tone: 'error' }),
   });
-  const saveError = save.error
-    ? save.error.constructor === Error
-      ? save.error.message
-      : errorText(save.error)
-    : undefined;
 
   const onKeyDown = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement;
@@ -287,7 +272,7 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
         dispatch({ type: key === 'y' || e.shiftKey ? 'redo' : 'undo' });
       } else if (key === 's') {
         e.preventDefault();
-        if (dirty && !save.isPending) save.mutate();
+        void saving.save().catch(() => undefined);
       }
       return;
     }
@@ -321,22 +306,17 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
         }
         actions={
           <>
-            <span role="status" className="text-sm text-muted" data-testid="save-state">
-              {save.isPending
-                ? 'Saving…'
-                : dirty
-                  ? 'Unsaved changes'
-                  : saved.savedAt
-                    ? `Saved ${zonedWhen(saved.savedAt, zone)}`
-                    : 'Nothing saved yet'}
-            </span>
+            <SaveState saving={saving} zone={zone} />
             <Button variant="secondary" disabled={pdf.isPending} onClick={() => pdf.mutate()}>
               <FilePdf aria-hidden weight="fill" className="size-5" />
               {pdf.isPending ? 'Preparing…' : 'PDF'}
             </Button>
             {editable ? (
-              <Button disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
-                <FloppyDisk aria-hidden weight="fill" className="size-5" /> Save
+              <Button
+                disabled={!saving.dirty || saving.saving}
+                onClick={() => void saving.save().catch(() => undefined)}
+              >
+                <FloppyDisk aria-hidden weight="fill" className="size-5" /> Save now
               </Button>
             ) : null}
           </>
@@ -348,7 +328,7 @@ function Editor({ planId, initial }: { planId: string; initial: PlanDocView }) {
           {saved.lockedReason ?? 'Your role can read this document but not change it.'}
         </p>
       ) : null}
-      <ErrorLine text={saveError} />
+      <SaveNotices saving={saving} zone={zone} />
       {toast ? (
         <Toast message={toast.message} tone={toast.tone} onDismiss={() => setToast(null)} />
       ) : null}

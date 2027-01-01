@@ -136,6 +136,17 @@ const notReady = (missing: string[]) =>
     undefined,
     missing.map((message) => ({ path: 'plan', message })),
   );
+/** A browser test's switch: sessionStorage 'firmivra-mock:<name>' = 'on' (`once`: then off). */
+const mockSwitch = (name: string, once = false): boolean => {
+  const key = `firmivra-mock:${name}`;
+  try {
+    const on = window.sessionStorage.getItem(key) === 'on';
+    if (on && once) window.sessionStorage.removeItem(key);
+    return on;
+  } catch {
+    return false;
+  }
+};
 const notFound = () => fail(404, 'NOT_FOUND', 'Not found');
 const forbidden = () => fail(403, 'FORBIDDEN', 'This action is not permitted');
 const copy = <T>(v: T): T => structuredClone(v);
@@ -2409,6 +2420,27 @@ export function createAdvisoryMock({
             'The document is too large to save. Shorten the text or remove some tables.',
           );
         const p = changeableDoc(planId);
+        // BP-13, for the browser tests: a save that does not go through, and someone else's save.
+        if (mockSwitch('plan-document-save-fail'))
+          throw fail(503, 'SERVICE_UNAVAILABLE', 'The service is not available');
+        if (mockSwitch('plan-document-other-save', true)) {
+          const now = planDocOf(p.id);
+          planDocs.set(p.id, {
+            document: {
+              sections: [
+                {
+                  id: crypto.randomUUID(),
+                  title: 'Written by someone else (fake)',
+                  newPage: false,
+                  blocks: [],
+                },
+              ],
+            },
+            revision: now.revision + 1,
+            savedAt: nowIso(),
+            savedBy: SAM,
+          });
+        }
         const was = planDocOf(p.id);
         if (was.revision !== req.revision)
           throw fail(409, 'SAVE_CONFLICT', 'Someone else saved this first');
