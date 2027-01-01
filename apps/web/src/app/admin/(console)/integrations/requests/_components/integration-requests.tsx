@@ -17,7 +17,7 @@ import { WebsiteInquiriesTable } from '../../../crm/_components/website-inquirie
  * connect (Request an integration, in the firm's marketplace and My requests), across every firm,
  * newest first. Search by the tool's name or the reference the firm quotes (IR-01A1E79C), and
  * narrow by status or firm; a request opens in a side panel to review it (status and internal
- * note) and see its history. Only Available and Declined tell the requester.
+ * note) and see its history. Under Review, Available and Declined tell the firm.
  * Below them, the requests visitors sent from the public website (FIR-70 H08), which have no firm.
  */
 
@@ -141,7 +141,7 @@ export function IntegrationRequests({ initialRequest }: { initialRequest: string
     <div className="flex min-w-0 flex-col gap-5">
       <IntegrationsHeader
         title="Integration Requests"
-        subtitle="The tools firms asked Firmivra to connect. Available and Declined tell the requester; the other statuses show only on the firm's My requests."
+        subtitle="The tools firms asked Firmivra to connect. Under Review, Available and Unavailable tell the requester and the firm's Owners and Admins; the other statuses show only on the firm's My requests."
         crumbs={[
           { label: 'Integrations', href: '/integrations' },
           { label: 'Integration Requests' },

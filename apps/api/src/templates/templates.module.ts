@@ -19,6 +19,7 @@ import { TemplateFieldsService } from './template-fields.service.js';
 import { TemplateImportFilesService, TemplateImportTokens } from './template-import-files.js';
 import {
   AnnouncementUnsubscribeController,
+  MyAnnouncementPreferencesController,
   TemplateLinksController,
 } from './template-links.controller.js';
 import { TemplateLinksService } from './template-links.service.js';
@@ -48,6 +49,7 @@ import { TemplatesService } from './templates.service.js';
     TemplateBrandingController,
     TemplateLinksController,
     AnnouncementUnsubscribeController,
+    MyAnnouncementPreferencesController,
   ],
   providers: [
     TemplateLinksService,

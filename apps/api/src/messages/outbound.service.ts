@@ -41,6 +41,7 @@ import { NOTIFY_CONFIG } from '../notify/notify.module.js';
 import { NotifyDeliveryError } from '../notify/notify.service.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { fill } from '../templates/merge-fields.js';
+import { visibleTo } from '../templates/templates.common.js';
 import { TemplateRenderService } from '../templates/template-render.service.js';
 import { MessagesService } from './messages.service.js';
 import { bodyRequired, NO_TEXT, OutboundFilesService } from './outbound-files.service.js';
@@ -651,7 +652,7 @@ export class OutboundMessagesService {
         status: 'DRAFT',
         subject: body.subject ?? null,
         body: body.body ?? NO_TEXT,
-        templateId: await this.template(tx, businessId, body.templateId),
+        templateId: await this.template(tx, businessId, actor, body.templateId),
         ...extras,
         createdByUserId: actor.userId,
       },
@@ -702,7 +703,7 @@ export class OutboundMessagesService {
       // The people and the template first: another firm's or out of reach is 404 whatever the
       // version.
       await this.people(tx, businessId, actor, save.clientIds, save.leadIds);
-      await this.template(tx, businessId, save.templateId);
+      await this.template(tx, businessId, actor, save.templateId);
       await this.extras(tx, businessId, save);
       if (row.status !== 'DRAFT' && row.status !== 'SCHEDULED')
         throw conflict('NOT_EDITABLE', 'This message was already sent or canceled.');
@@ -735,7 +736,7 @@ export class OutboundMessagesService {
           data: {
             subject: save.subject ?? null,
             body: save.body ?? NO_TEXT,
-            templateId: await this.template(tx, businessId, save.templateId),
+            templateId: await this.template(tx, businessId, actor, save.templateId),
             ...(await this.extras(tx, businessId, save)),
           },
         });
@@ -792,11 +793,19 @@ export class OutboundMessagesService {
     });
   }
 
-  /** An active template of the firm (MSG-F11), or null; another firm's or unknown is 404. */
-  private async template(tx: TxClient, businessId: string, id: string | null | undefined) {
+  /**
+   * An active template of the firm (MSG-F11), or null; another firm's or unknown is 404. R3-R09:
+   * only one the author may see (their own, the team's, or one shared with them), as Templates says.
+   */
+  private async template(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    id: string | null | undefined,
+  ) {
     if (!id) return null;
     const t = await tx.messageTemplate.findFirst({
-      where: { businessId, id, status: 'ACTIVE' },
+      where: { AND: [{ businessId, id, status: 'ACTIVE' }, visibleTo(actor)] },
       select: { id: true },
     });
     if (!t) throw notFound();

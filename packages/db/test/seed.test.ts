@@ -33,6 +33,11 @@ describe('seed', () => {
       `SELECT id FROM businesses WHERE slug = 'lvp'`,
     );
     expect(lvp).toHaveLength(1);
+    // A deadline seeded with reminders of its own does not follow the firm's default (#91).
+    const { rows: follows } = await client.query(`
+      SELECT d.name FROM compliance_deadlines d
+      JOIN compliance_deadline_reminders r ON r.deadline_id = d.id WHERE d.reminders_inherited`);
+    expect(follows).toEqual([]);
     const lvpId = lvp[0]!.id;
 
     const { rows: tables } = await client.query<{ name: string; tenant: boolean }>(`

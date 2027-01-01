@@ -7,6 +7,7 @@ import {
   CreateEmailImageUploadRequest,
   CreateMessageTemplateRequest,
   CreateTemplateCategoryRequest,
+  FOOTER_EMAIL_KINDS,
   ImportTemplateRequest,
   StartTemplateImportRequest,
   MergeTemplateCategoryRequest,
@@ -30,8 +31,12 @@ import {
   type TemplateBranding,
   type TemplateCategory,
   type TemplatesClient,
+  type TemplateLinksClient,
+  type EsignTemplateLinkList,
+  CreateEsignTemplateLinkRequest,
   type TemplateVersion,
   STARTER_TEMPLATES,
+  TEMPLATE_BODY_MAX_CHARS,
   type StarterTemplate,
   BookkeepingStructure,
   type LinkedModuleTemplate,
@@ -44,6 +49,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { clientFixtures } from './clients';
 import { requestTemplateFixtures } from './document-library';
 import { teamFixtures } from './team';
 
@@ -67,6 +73,8 @@ const fail = (status: number, code: string, message: string) =>
   new ApiRequestError(status, code, message);
 const copy = <T>(value: T): T => structuredClone(value);
 const nowIso = () => new Date().toISOString();
+/** The id of the seeded ENGAGEMENT_AGREEMENT mock template, shared with the links mock. */
+let agreementTemplateId: string | undefined;
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
 const OTHER: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Team Member' };
@@ -82,6 +90,13 @@ const NEEDS_SUBJECT: MessageTemplateKind[] = ['EMAIL', 'CAMPAIGN', 'LETTER_NOTIC
 /** The kinds Automations may use, as the API (packages/types, P03, P04). */
 const AUTOMATION_KINDS: readonly MessageTemplateKind[] = AUTOMATION_TEMPLATE_KINDS;
 
+/** R3-R03: the fields marked sensitive (as the API's merge-fields.ts), never filled in an SMS. */
+const SENSITIVE: readonly string[] = [
+  'balance due',
+  'payment link',
+  'payment status',
+  'filing status',
+];
 const FIELD_DEFS: [MergeField['group'], string, string, string][] = [
   ['CLIENT', 'Client First Name', 'First name of client', 'Jamie'],
   ['CLIENT', 'Client Last Name', 'Last name of client', 'Sample'],
@@ -154,6 +169,12 @@ const noneInAutomations = () =>
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('mockState') === 'no-automation-templates';
 
+/** R3-R06: request lists made in mock mode from Templates, offered beside the fixed ones. */
+const madeRequestLists: LinkedModuleTemplate[] = [];
+export function addMockRequestList(list: { id: string; name: string; steps: string[] }) {
+  madeRequestLists.push({ kind: 'DOCUMENT_REQUEST', ...list });
+}
+
 export function createTemplatesMock({
   role = 'OWNER',
   empty = false,
@@ -184,7 +205,7 @@ export function createTemplatesMock({
   // on) and the firm signature; other kinds none.
   const brandingView = (kind: MessageTemplateKind) => {
     const letter = kind === 'LETTER_NOTICE';
-    if (!letter && kind !== 'EMAIL' && kind !== 'CAMPAIGN') return null;
+    if (!letter && !FOOTER_EMAIL_KINDS.includes(kind)) return null;
     const footer = branding.footerText?.trim() || null;
     const disclaimer = branding.disclaimer?.trim() || null;
     if (!letter) return { letterhead: null, signature: null, footer, disclaimer };
@@ -235,6 +256,29 @@ export function createTemplatesMock({
       (keys.has(k.toLowerCase()) ? used : unknown).push(k);
     }
     return { used: [...new Set(used)], unknown: [...new Set(unknown)] };
+  };
+  // R3-R09, as the API: Staff may not add a sensitive field; one already in the template may stay.
+  const checkSensitive = (
+    after: (string | null | undefined)[],
+    before: (string | null | undefined)[] = [],
+  ) => {
+    if (role !== 'STAFF') return;
+    const had = new Set(
+      before.flatMap((x) => [...(x ?? '').matchAll(TOKEN)].map((m) => m[1]!.trim().toLowerCase())),
+    );
+    for (const x of after)
+      for (const m of (x ?? '').matchAll(TOKEN)) {
+        const k = m[1]!.trim();
+        if (SENSITIVE.includes(k.toLowerCase()) && !had.has(k.toLowerCase())) {
+          const name =
+            FIELD_DEFS.find(([, key]) => key.toLowerCase() === k.toLowerCase())?.[1] ?? k;
+          throw fail(
+            403,
+            'SENSITIVE_FIELD_NOT_ALLOWED',
+            `Only an Owner or an Admin can add [${name}] to a template`,
+          );
+        }
+      }
   };
   const html = (p: string) =>
     `<p>Hi [Client First Name],</p><p>${p}</p><p>Best regards,<br>[Staff Name]<br>[Business Name]</p>`;
@@ -418,6 +462,20 @@ export function createTemplatesMock({
         uses: 9,
         days: 12,
       }),
+      // R3-R02: an approved agreement with a persisted handoff to a Firm Sign template.
+      (() => {
+        const a = build({
+          kind: 'ENGAGEMENT_AGREEMENT',
+          name: 'Sample Engagement Agreement',
+          subject: null,
+          body: html('This engagement agreement is ready for signature.'),
+          tags: ['Agreement'],
+          uses: 3,
+          days: 4,
+        });
+        agreementTemplateId = a.d.id;
+        return a;
+      })(),
     );
     categories.forEach((c) => {
       c.templateCount = 0;
@@ -525,7 +583,9 @@ export function createTemplatesMock({
       r.d.linkedTemplateId = null;
       return;
     }
-    const m = MODULE_TEMPLATES.find((x) => x.id === moduleTemplateId && x.kind === r.d.kind);
+    const m = [...MODULE_TEMPLATES, ...madeRequestLists].find(
+      (x) => x.id === moduleTemplateId && x.kind === r.d.kind,
+    );
     if (!m) throw fail(404, 'NOT_FOUND', 'That template was not found');
     if (recs.some((o) => o.d.id !== r.d.id && o.d.linkedTemplate?.id === moduleTemplateId))
       throw fail(409, 'STRUCTURE_IN_USE', 'Another template already stands for this one');
@@ -611,12 +671,22 @@ export function createTemplatesMock({
       });
     }
   };
-  const render = (text: string, sample: Record<string, string> = {}) => {
+  const render = (
+    text: string,
+    sample: Record<string, string> = {},
+    omit?: readonly string[],
+    unknown?: ReadonlySet<string>,
+  ) => {
     const unresolved: string[] = [];
     const byKey = new Map<string, string>();
-    for (const [, key, , example] of FIELD_DEFS) byKey.set(key.toLowerCase(), example);
+    for (const [, key, , example] of FIELD_DEFS) {
+      if (!omit?.includes(key.toLowerCase()) && !unknown?.has(key))
+        byKey.set(key.toLowerCase(), example);
+    }
     for (const c of customs) byKey.set(c.key.toLowerCase(), c.fallback ?? c.example);
-    for (const [k, v] of Object.entries(sample)) byKey.set(k.toLowerCase(), v);
+    for (const [k, v] of Object.entries(sample)) {
+      if (!omit?.includes(k.toLowerCase())) byKey.set(k.toLowerCase(), v);
+    }
     const out = text.replace(TOKEN, (whole, key: string) => {
       const v = byKey.get(key.trim().toLowerCase());
       if (v === undefined) {
@@ -727,6 +797,7 @@ export function createTemplatesMock({
           );
         const subject = input.subject ?? null;
         checkRules(input.kind, status, subject, input.includeInAutomations ?? false);
+        checkSensitive([subject, input.previewText, input.body]);
         const shares = (input.sharedWithUserIds ?? []).map((u) => {
           const m = memberOf(u);
           if (!m) throw fail(409, 'NOT_A_MEMBER', 'That person is not on your team.');
@@ -793,6 +864,10 @@ export function createTemplatesMock({
           );
         const auto = input.includeInAutomations ?? r.d.includeInAutomations;
         checkRules(kind, status, subject, auto);
+        checkSensitive(
+          [subject, input.previewText ?? r.d.previewText, input.body ?? r.d.body],
+          [r.d.subject, r.d.previewText, r.d.body],
+        );
         if (input.sharedWithUserIds) {
           r.d.sharedWith = input.sharedWithUserIds.map((u) => {
             const m = memberOf(u);
@@ -946,12 +1021,21 @@ export function createTemplatesMock({
         if (!v) throw fail(404, 'NOT_FOUND', 'That version was not found.');
         return v;
       }),
-    restoreVersion: (templateId, version) =>
+    restoreVersion: (templateId, version, body = {}) =>
       run(() => {
         const r = find(templateId);
         needEdit(r);
         const v = r.versions.find((x) => x.version === version);
         if (!v) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+        // R3-R10, as the API: an older text changes what automations send; confirm first.
+        const changed = v.name !== r.d.name || v.subject !== r.d.subject || v.body !== r.d.body;
+        if (changed && r.d.automationCount > 0 && !body.confirmAutomationImpact) {
+          throw fail(
+            409,
+            'AUTOMATION_IN_USE',
+            `${r.d.automationCount} active automation${r.d.automationCount === 1 ? ' uses' : 's use'} this template. Confirm to change or archive it.`,
+          );
+        }
         r.d.name = v.name;
         r.d.subject = v.subject;
         r.d.body = v.body;
@@ -962,19 +1046,61 @@ export function createTemplatesMock({
       run(() => {
         const input = parseInput(PreviewTemplateRequest, body);
         const r = find(templateId);
+        // As the API: words for a real person never carry made-up values, so a field whose client or
+        // record is not chosen yet has none.
+        const anyRecord = input.appointmentId ?? input.invoiceId ?? input.taskId;
+        const noRecord: Partial<Record<MergeField['group'], boolean>> = {
+          CLIENT: !input.clientId && !anyRecord,
+          APPOINTMENT: !input.appointmentId,
+          INVOICE: !input.invoiceId,
+          TAX: true,
+          WORKFLOW: !input.taskId,
+        };
+        const unknown = new Set(
+          input.live
+            ? FIELD_DEFS.filter(
+                ([group, key]) =>
+                  noRecord[group] &&
+                  !['Client Portal Link', 'Reschedule Link', 'Document Upload Link'].includes(
+                    key,
+                  ) &&
+                  key !== 'Portal Message Link',
+              ).map(([, key]) => key)
+            : [],
+        );
         // TP-F04: the editor's unsaved words, as the API previews them (nothing saved).
         const shownSubject = input.draft ? (input.draft.subject ?? null) : r.d.subject;
-        const subject = render(shownSubject ?? '', input.sample);
-        const text = render(input.draft?.body ?? r.d.body, input.sample);
-        const pv = r.d.previewText ? render(r.d.previewText, input.sample) : null;
+        const subject = render(shownSubject ?? '', input.sample, undefined, unknown);
+        const text = render(
+          input.draft?.body ?? r.d.body,
+          input.sample,
+          r.d.kind === 'SMS' ? SENSITIVE : undefined,
+          unknown,
+        );
+        const pv = r.d.previewText
+          ? render(r.d.previewText, input.sample, undefined, unknown)
+          : null;
         const plainText = text.out.replace(/<[^>]+>/g, '');
+        // R3-R03, as the API: an SMS never carries a sensitive field's value; the selected client
+        // is who a real send goes to.
+        const sms = r.d.kind === 'SMS';
+        const withheld = sms
+          ? text.unresolved.filter((k) => SENSITIVE.includes(k.toLowerCase()))
+          : [];
+        const client = input.clientId
+          ? clientFixtures().find((c) => c.id === input.clientId)
+          : null;
         return {
           subject: shownSubject === null ? null : subject.out,
           previewText: pv?.out ?? null,
           body: text.out,
           unresolved: [
             ...new Set([...subject.unresolved, ...text.unresolved, ...(pv?.unresolved ?? [])]),
-          ],
+          ].filter((k) => !withheld.includes(k)),
+          withheld,
+          recipient: client
+            ? { name: client.displayName, email: client.email ?? null, phone: client.phone ?? null }
+            : null,
           sample: true,
           sms:
             r.d.kind === 'SMS'
@@ -1131,9 +1257,22 @@ export function createTemplatesMock({
           input.format !== 'TEXT'
             ? sanitize(content)
             : {
-                clean: `<p>${content.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>')}</p>`,
+                // R3-R11, as the API: plain text is escaped, never read as markup.
+                clean: `<p>${content
+                  .replace(/&/g, '&amp;')
+                  .replace(/</g, '&lt;')
+                  .replace(/>/g, '&gt;')
+                  .replace(/\n{2,}/g, '</p><p>')
+                  .replace(/\n/g, '<br>')}</p>`,
                 removed: 0,
               };
+        // R3-R11, as the API: what it becomes is a template's content, held to its limit.
+        if (clean.length > TEMPLATE_BODY_MAX_CHARS)
+          throw fail(
+            400,
+            'VALIDATION_FAILED',
+            `Once converted, this is longer than a template holds (${TEMPLATE_BODY_MAX_CHARS.toLocaleString('en-US')} characters). Import a shorter part.`,
+          );
         const r = build({
           kind: input.kind,
           name: input.name,
@@ -1161,10 +1300,12 @@ export function createTemplatesMock({
       run(() => {
         const { kind } = parseInput(TemplateStructureOptionsQuery, q);
         return {
-          items: MODULE_TEMPLATES.filter((m) => m.kind === kind).map((m) => ({
-            ...m,
-            usedByTemplateId: recs.find((r) => r.d.linkedTemplate?.id === m.id)?.d.id ?? null,
-          })),
+          items: [...MODULE_TEMPLATES, ...madeRequestLists]
+            .filter((m) => m.kind === kind)
+            .map((m) => ({
+              ...m,
+              usedByTemplateId: recs.find((r) => r.d.linkedTemplate?.id === m.id)?.d.id ?? null,
+            })),
         };
       }),
     // Y05, as the API: every tag on the templates the caller can see (not archived), sorted.
@@ -1305,12 +1446,15 @@ export function createTemplatesMock({
       }),
     mergeFields: () =>
       run(() => [
-        ...FIELD_DEFS.map(([group, key, label, example]): MergeField => ({
+        // As the API: Staff are not offered the sensitive fields.
+        ...FIELD_DEFS.filter(
+          ([, key]) => role !== 'STAFF' || !SENSITIVE.includes(key.toLowerCase()),
+        ).map(([group, key, label, example]): MergeField => ({
           key,
           token: `[${key}]`,
           label,
           group,
-          sensitive: false,
+          sensitive: SENSITIVE.includes(key.toLowerCase()),
           example,
           customId: null,
           fallback: null,
@@ -1370,5 +1514,49 @@ export function createTemplatesMock({
         branding = { ...branding, ...input, updatedAt: nowIso() } as TemplateBranding;
         return branding;
       }),
+  };
+}
+
+/** R3-R02 mock: the persisted agreement-to-Firm-Sign handoff. */
+export function createTemplateLinksMock({
+  role = 'OWNER',
+}: { role?: MockRole } = {}): TemplateLinksClient {
+  const now = nowIso();
+  let links: EsignTemplateLinkList = agreementTemplateId
+    ? [
+        {
+          id: '0199c0f0-8100-7000-8000-000000000001',
+          templateId: agreementTemplateId,
+          esignTemplateId: '0199c0f0-e100-7000-8000-000000000001',
+          fieldMapping: [{ source: 'Client Name', target: 'Signer Name' }],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]
+    : [];
+  return {
+    esign: async () => {
+      await mockDelay();
+      return copy(links);
+    },
+    createEsign: async (body) => {
+      await mockDelay();
+      if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+      const input = parseInput(CreateEsignTemplateLinkRequest, body);
+      const row = {
+        id: uuid('8100', links.length + 2),
+        ...input,
+        fieldMapping: input.fieldMapping ?? [],
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      links = [...links.filter((l) => l.templateId !== row.templateId), row];
+      return { id: row.id };
+    },
+    removeEsign: async (id) => {
+      await mockDelay();
+      if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+      links = links.filter((l) => l.id !== id);
+    },
   };
 }

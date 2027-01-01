@@ -31,6 +31,7 @@ import { NameChangeDialog, PROFILE_ERRORS } from './name-change-dialog';
 import { FiscalYearCard } from './fiscal-year-card';
 import { ServiceScheduleCard } from './service-schedule-card';
 import { NotificationPreferencesCard } from './notification-preferences';
+import { AnnouncementPreferencesCard } from './announcement-preferences';
 import {
   type AccountValues,
   type AdditionalValues,
@@ -116,6 +117,7 @@ function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile
             slug={slug}
             textNumber={p.portalRole === 'PRIMARY' && p.phone ? maskPhone(p.phone) : null}
           />
+          <AnnouncementPreferencesCard slug={slug} />
           <LoginSecurityCard slug={slug} profile={p} onChangeEmail={() => setChangingEmail(true)} />
           <CancelAccountCard onCancel={() => setCancelling(true)} />
         </div>

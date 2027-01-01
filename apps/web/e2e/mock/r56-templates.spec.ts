@@ -164,6 +164,9 @@ test('Edit: an automation warning, then the version history', async ({ page }) =
   await expect(page.getByText('Template saved.')).toBeVisible();
   await expect(page.getByTestId('versions')).toContainText('Version 2');
   await page.getByRole('button', { name: /Restore version 1/ }).click();
+  // R3-R10: the older text changes what the automation sends, so it asks first.
+  await expect(page.getByTestId('restore-automation-warning')).toBeVisible();
+  await page.getByRole('button', { name: 'Restore Anyway' }).click();
   await expect(page.getByText(/Version 1 restored/)).toBeVisible();
   await expect(page.getByLabel('Subject Line')).toHaveValue(
     'It’s almost tax season – let’s get prepared!',

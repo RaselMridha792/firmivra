@@ -844,6 +844,26 @@ describe('the module switch', () => {
     ).resolves.toMatchObject({ enabledModules: ['esign'] });
   });
 
+  it('lets the platform switch a module for a firm, and nobody else', async () => {
+    const C = { id: randomUUID() };
+    await db.withScope({ kind: 'platform' }, (tx) =>
+      tx.business.create({ data: { id: C.id, slug: `mod-${C.id.slice(0, 8)}`, name: 'Modules' } }),
+    );
+    const call = (tx: Prisma.TransactionClient) =>
+      tx.$queryRaw<
+        { m: string[] }[]
+      >`SELECT app_platform_set_business_module(${C.id}::uuid, 'esign', true, 'New firm') AS m`;
+    await expect(
+      db.withScope({ kind: 'business', businessId: C.id }, (tx) => call(tx)),
+    ).rejects.toThrow(/platform scope only/);
+    const rows = await db.withScope({ kind: 'platform' }, (tx) => call(tx));
+    expect(rows[0]!.m).toEqual(['esign']);
+    const audit = await db.withScope({ kind: 'business', businessId: C.id }, (tx) =>
+      tx.auditLog.findMany({ where: { businessId: C.id, action: 'module.enabled' } }),
+    );
+    expect(audit).toHaveLength(1);
+  });
+
   it('switches through app_set_business_module, with a firm audit row per change', async () => {
     expect(await setModule(B, 'calculators', true, 'Beta request')).toEqual(['calculators']);
     expect(await setModule(B, 'esign', true)).toEqual(['calculators', 'esign']);

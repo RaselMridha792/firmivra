@@ -223,26 +223,23 @@ function matchesReference(id: string, search: string): boolean {
 }
 
 /** The decision's notice, answered at once: sent, or why not (the API's job, without the wait). */
-function noticeFor(r: StoredRequest, at: string): AdminIntegrationRequestEvent {
+/** As the platform's job: the requester while active, and the firm's Owner; nobody twice. */
+const FIRM_OWNER = { userId: '0199b6e0-0000-7000-8000-0000000000f1', name: 'Olivia Owner' };
+function noticesFor(r: StoredRequest, at: string): AdminIntegrationRequestEvent[] {
   const recipient = { userId: r.requester.userId, name: r.requester.name };
   const lastTold = r.history.findLast((h) => h.kind === 'NOTICE_SENT')?.to ?? null;
-  if (!r.requester.active)
-    return event('NOTICE_SKIPPED', at, 'Firmivra platform', {
+  const skipped = (reason: 'ALREADY_TOLD' | 'REQUESTER_INACTIVE') =>
+    event('NOTICE_SKIPPED', at, 'Firmivra platform', { to: r.status, recipient, reason });
+  const told = (who: typeof recipient) =>
+    event('NOTICE_SENT', at, 'Firmivra platform', {
       to: r.status,
-      recipient,
-      reason: 'REQUESTER_INACTIVE',
+      recipient: who,
+      channel: 'IN_APP',
     });
-  if (lastTold === r.status)
-    return event('NOTICE_SKIPPED', at, 'Firmivra platform', {
-      to: r.status,
-      recipient,
-      reason: 'ALREADY_TOLD',
-    });
-  return event('NOTICE_SENT', at, 'Firmivra platform', {
-    to: r.status,
-    recipient,
-    channel: 'IN_APP',
-  });
+  if (lastTold === r.status) return [skipped('ALREADY_TOLD')];
+  return r.requester.active
+    ? [told(recipient), told(FIRM_OWNER)]
+    : [told(FIRM_OWNER), skipped('REQUESTER_INACTIVE')];
 }
 
 export const adminIntegrationRequestsMock = {
@@ -288,7 +285,7 @@ export const adminIntegrationRequestsMock = {
       r.status = status;
       r.statusChangedAt = at;
       r.history.push(event('STATUS_CHANGED', at, INTEGRATIONS_ADMIN.name, { from, to: status }));
-      if (isIntegrationRequestNoticeStatus(status)) r.history.push(noticeFor(r, at));
+      if (isIntegrationRequestNoticeStatus(status)) r.history.push(...noticesFor(r, at));
     }
     if (internalNote !== undefined && internalNote !== r.internalNote) {
       r.internalNote = internalNote;

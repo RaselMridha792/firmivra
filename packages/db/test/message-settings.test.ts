@@ -48,12 +48,12 @@ afterAll(async () => {
 });
 
 describe('message settings', () => {
-  it('are one row per firm, with the defaults: portal and email on, SMS off, 10 MB, bulk confirm at 100', async () => {
+  it('are one row per firm, with the defaults: portal, email and read receipts on, SMS off, 10 MB, bulk confirm at 100', async () => {
     expect(await settings()).toMatchObject({
       portalEnabled: true,
       emailEnabled: true,
       smsEnabled: false,
-      readReceiptsEnabled: false,
+      readReceiptsEnabled: true,
       retentionMonths: null,
       attachmentMaxMb: 10,
       allowedAttachmentTypes: ['pdf', 'doc', 'docx', 'jpg', 'png'],

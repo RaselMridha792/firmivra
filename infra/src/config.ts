@@ -67,6 +67,11 @@ export interface EnvConfig {
    */
   smsMode?: 'log' | 'sns';
   /**
+   * `live`: a firm's email campaigns reach its clients. Unset: they stay on hold and reach only the
+   * firm's own team, as on dev, whose firms and clients are made up.
+   */
+  campaignMail?: 'live';
+  /**
    * The three distributions' *.cloudfront.net domains, filled in after the first app deploy.
    * Used for the documents bucket CORS while there is no custom domain. Unset: CORS allows
    * https://*.cloudfront.net until the domains are known.
@@ -195,6 +200,9 @@ const prod: EnvConfig = {
   },
   // Made by hand with the live keys before the first app deploy (checklist step 12).
   stripeSecretName: 'firmivra/prod/stripe',
+  // Delivered and bounced results, and no more email to an address that bounced or complained.
+  emailEvents: true,
+  campaignMail: 'live',
   // Prod sends only from its own identity; SES production access comes first (step 1).
   sesSandboxSendFromAnyIdentity: false,
   github: dev.github,
@@ -205,7 +213,8 @@ const prod: EnvConfig = {
     allocatedStorageGiB: 20,
     maxAllocatedStorageGiB: 100,
     // Single-AZ: the data stack fixes multiAz false (Multi-AZ doubles the database cost).
-    backupDays: 14,
+    // What Settings > Data & Backups tells every firm.
+    backupDays: 35,
   },
   // 0.5 vCPU / 1 GB on plain Fargate (no Spot): 2 tasks per service always, up to 6 when the
   // average CPU stays over 55%.

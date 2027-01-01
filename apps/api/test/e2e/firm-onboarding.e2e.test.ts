@@ -247,6 +247,9 @@ describe('Firm onboarding, from application to an active firm', () => {
     );
     expect(firmRows.map((a) => a.action)).toEqual([
       'settings.copied_from_application',
+      // Firm Sign and Calculators are on for a new firm.
+      'module.enabled',
+      'module.enabled',
       // Tax Planning Review 3 (R13): the new firm's own starter strategies.
       'tax_strategy.starter_set_added',
       'membership.invited',

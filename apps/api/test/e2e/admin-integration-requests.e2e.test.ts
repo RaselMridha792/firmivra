@@ -350,15 +350,26 @@ describe('a change and its notice (R07, O13)', () => {
     expect(missing.status).toBe(404);
   });
 
-  it('an interim status tells nobody, and shows on the firm’s My requests', async () => {
-    for (const status of ['REVIEWING', 'PLANNED', 'IN_DEVELOPMENT'] as const) {
+  it('Under Review tells the requester and the firm’s Owners and Admins; the other interim statuses tell nobody', async () => {
+    const reviewing = await change(ids.owner, { status: 'REVIEWING' });
+    expect([reviewing.noticePending, reviewing.statusChangedAt === null]).toEqual([true, false]);
+    expect(await notices(ids.owner)).toEqual({ skipped: false, sent: 1, notSent: 0 });
+    // The Owner asked, so they are told once, as the requester; the Admin as the firm's staff.
+    const items = await bellItems('a', ids.owner);
+    expect(items.map((i) => i.recipientUserId).sort()).toEqual(
+      [people.ownerA.id, people.adminA.id].sort(),
+    );
+    const bell = NotificationList.parse(ok(await firm('get', '/me/notifications', people.adminA)));
+    expect(bell.items.find((i) => i.target.id === ids.owner)).toMatchObject({
+      title: 'Integration request under review',
+      body: `Your firm's integration request for ${TAG} Gusto is now Under Review.`,
+    });
+    for (const status of ['PLANNED', 'IN_DEVELOPMENT'] as const) {
       const detail = await change(ids.owner, { status });
-      expect(detail.status).toBe(status);
-      expect(detail.noticePending).toBe(false);
-      expect(detail.statusChangedAt).not.toBeNull();
+      expect([detail.status, detail.noticePending]).toEqual([status, false]);
     }
     expect(await notices(ids.owner)).toEqual({ skipped: false, sent: 0, notSent: 0 });
-    expect(await bellItems('a', ids.owner)).toEqual([]);
+    expect(await bellItems('a', ids.owner)).toHaveLength(2);
     // Octavia (Dec 24): the Super Admins hear of every change, the interim ones included.
     const label = `IR-${ids.owner.replace(/-/g, '').slice(0, 8).toUpperCase()} · ${TAG} Gusto`;
     expect(await adminBell(ids.owner)).toEqual(
@@ -378,6 +389,8 @@ describe('a change and its notice (R07, O13)', () => {
     const trail = await trailOf(ids.owner);
     expect(trail.map((t) => [t.action, (t.metadata as { to?: string }).to])).toEqual([
       ['integrations.request.status_changed', 'REVIEWING'],
+      ['integrations.request.notice_sent', undefined],
+      ['integrations.request.notice_sent', undefined],
       ['integrations.request.status_changed', 'PLANNED'],
       ['integrations.request.status_changed', 'IN_DEVELOPMENT'],
     ]);
@@ -387,7 +400,7 @@ describe('a change and its notice (R07, O13)', () => {
       category: 'INTEGRATION',
       subjectBusinessId: firms.a,
       subjectUserId: people.ownerA.id,
-      metadata: { from: 'NEW', to: 'REVIEWING', noticeDue: false },
+      metadata: { from: 'NEW', to: 'REVIEWING', noticeDue: true },
     });
 
     const mine = IntegrationRequestList.parse(
@@ -424,20 +437,17 @@ describe('a change and its notice (R07, O13)', () => {
   it('Available tells the requester once, and the trail names the recipient and the event', async () => {
     const saved = await change(ids.owner, { status: 'AVAILABLE' });
     expect(saved.noticePending).toBe(true);
-    expect(await bellItems('a', ids.owner)).toEqual([]);
-
     expect(await notices(ids.owner)).toEqual({ skipped: false, sent: 1, notSent: 0 });
-    const items = await bellItems('a', ids.owner);
-    expect(items).toEqual([
-      {
-        recipientUserId: people.ownerA.id,
-        type: 'integration_request.decided',
-        category: 'SERVICES',
-        payload: { title: `${TAG} Gusto`, status: 'AVAILABLE', client: null },
-      },
-    ]);
-    // Another member of the firm is not told.
-    expect(await bellItems('a', ids.owner, people.adminA.id)).toEqual([]);
+    const available = (await bellItems('a', ids.owner)).filter(
+      (i) => (i.payload as { status: string }).status === 'AVAILABLE',
+    );
+    expect(available).toHaveLength(2);
+    expect(available).toContainEqual({
+      recipientUserId: people.ownerA.id,
+      type: 'integration_request.decided',
+      category: 'SERVICES',
+      payload: { title: `${TAG} Gusto`, status: 'AVAILABLE', client: null },
+    });
 
     const trail = await trailOf(ids.owner);
     const decision = trail.findLast((t) => t.action === 'integrations.request.status_changed')!;
@@ -446,7 +456,12 @@ describe('a change and its notice (R07, O13)', () => {
       to: 'AVAILABLE',
       noticeDue: true,
     });
-    expect(trail.at(-1)).toMatchObject({
+    // One row for each person told, all answering the decision.
+    const told = trail.filter((t) => t.parentEventId === decision.id);
+    expect(told.map((t) => t.subjectUserId).sort()).toEqual(
+      [people.ownerA.id, people.adminA.id].sort(),
+    );
+    expect(told.find((t) => t.subjectUserId === people.ownerA.id)).toMatchObject({
       action: 'integrations.request.notice_sent',
       actorUserId: null,
       actorType: 'SYSTEM',
@@ -458,7 +473,11 @@ describe('a change and its notice (R07, O13)', () => {
 
     const detail = await detailOf(ids.owner);
     expect(detail.noticePending).toBe(false);
-    expect(detail.history.at(-1)).toMatchObject({
+    expect(detail.history).toContainEqual({
+      id: expect.any(String),
+      at: expect.any(String),
+      from: null,
+      reason: null,
       kind: 'NOTICE_SENT',
       actor: 'Firmivra platform',
       to: 'AVAILABLE',
@@ -468,10 +487,12 @@ describe('a change and its notice (R07, O13)', () => {
 
     // The requester's bell, in plain words; it opens My requests.
     const bell = NotificationList.parse(ok(await firm('get', '/me/notifications', people.ownerA)));
-    const item = bell.items.find((i) => i.target.id === ids.owner);
+    const item = bell.items.find(
+      (i) => i.target.id === ids.owner && i.title === 'Integration available',
+    );
     expect(item).toMatchObject({
       title: 'Integration available',
-      body: `Your integration request for ${TAG} Gusto is now Available.`,
+      body: `Your firm's integration request for ${TAG} Gusto is now Available.`,
       target: { kind: 'integration_request', id: ids.owner, clientId: null },
     });
 
@@ -481,29 +502,32 @@ describe('a change and its notice (R07, O13)', () => {
     expect((await change(ids.owner, { status: 'AVAILABLE' })).noticePending).toBe(false);
     expect(await trailOf(ids.owner)).toHaveLength(before);
     expect(await notices(ids.owner)).toEqual({ skipped: false, sent: 0, notSent: 0 });
-    expect(await bellItems('a', ids.owner)).toHaveLength(1);
+    expect(await bellItems('a', ids.owner)).toHaveLength(4);
   });
 
   it('moving away and back to the status already told tells nobody again', async () => {
     await change(ids.owner, { status: 'REVIEWING' });
     await change(ids.owner, { status: 'AVAILABLE' });
-    expect(await notices(ids.owner)).toEqual({ skipped: false, sent: 0, notSent: 1 });
-    expect(await bellItems('a', ids.owner)).toHaveLength(1);
+    // The review was over before its notice went out; Available was already told.
+    expect(await notices(ids.owner)).toEqual({ skipped: false, sent: 0, notSent: 2 });
+    expect(await bellItems('a', ids.owner)).toHaveLength(4);
     expect((await trailOf(ids.owner)).at(-1)).toMatchObject({
       action: 'integrations.request.notice_skipped',
       metadata: { status: 'AVAILABLE', reason: 'ALREADY_TOLD' },
     });
   });
 
-  it('Declined tells its own requester once', async () => {
+  it('Declined tells the requester and the Owner once each', async () => {
     await change(ids.admin, { status: 'DECLINED' });
     expect(await notices(ids.admin)).toEqual({ skipped: false, sent: 1, notSent: 0 });
     const items = await bellItems('a', ids.admin);
-    expect(items.map((i) => i.recipientUserId)).toEqual([people.adminA.id]);
+    expect(items.map((i) => i.recipientUserId).sort()).toEqual(
+      [people.adminA.id, people.ownerA.id].sort(),
+    );
     const bell = NotificationList.parse(ok(await firm('get', '/me/notifications', people.adminA)));
     expect(bell.items.find((i) => i.target.id === ids.admin)).toMatchObject({
       title: 'Integration unavailable',
-      body: `Your integration request for ${TAG} Karbon is Unavailable.`,
+      body: `Your firm's integration request for ${TAG} Karbon is Unavailable.`,
     });
   });
 
@@ -524,14 +548,15 @@ describe('a change and its notice (R07, O13)', () => {
     ]);
   });
 
-  it('a requester who left the firm is not told, and the trail says why', async () => {
+  it('a requester who left the firm is not told, and the trail says why; the Owner and Admin still are', async () => {
     await change(ids.leaver, { status: 'AVAILABLE' });
-    expect(await notices(ids.leaver)).toEqual({ skipped: false, sent: 0, notSent: 1 });
-    expect(await bellItems('a', ids.leaver)).toEqual([]);
+    expect(await notices(ids.leaver)).toEqual({ skipped: false, sent: 1, notSent: 0 });
+    expect((await bellItems('a', ids.leaver)).map((i) => i.recipientUserId).sort()).toEqual(
+      [people.adminA.id, people.ownerA.id].sort(),
+    );
     const detail = await detailOf(ids.leaver);
     expect(detail.noticePending).toBe(false);
-    expect(detail.history.at(-1)).toMatchObject({
-      kind: 'NOTICE_SKIPPED',
+    expect(detail.history.find((h) => h.kind === 'NOTICE_SKIPPED')).toMatchObject({
       to: 'AVAILABLE',
       recipient: { userId: people.leaverA.id },
       reason: 'REQUESTER_INACTIVE',
