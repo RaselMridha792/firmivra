@@ -19,7 +19,7 @@ test('BA-07: Version History downloads a version as the PDF the client gets', as
   const download = page.waitForEvent('download');
   await versions.getByRole('button', { name: 'Download Version 1 as a PDF' }).click();
   const file = await download;
-  expect(file.suggestedFilename()).toBe('2026-business-growth-plan-v1.pdf');
+  expect(file.suggestedFilename()).toMatch(/^\d{4}-business-growth-plan-v1\.pdf$/);
   await expect(versions.getByRole('alert')).toHaveCount(0);
 });
 

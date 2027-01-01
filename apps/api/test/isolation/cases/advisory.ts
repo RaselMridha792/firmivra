@@ -343,6 +343,11 @@ export const records: CaseModule['records'] = {
 export const cases: CaseModule['cases'] = {
   // ---------- BA-CP: the portal's Business Advisory, client X's own delivered plan ----------
   'GET /api/v1/portal/:firmSlug/me/advisory/plans/:id': { params: { id: 'advisoryPlanDelivered' } },
+  // BA-07: the same plan as its PDF. No file store in tests: found, then 503.
+  'GET /api/v1/portal/:firmSlug/me/advisory/plans/:id/pdf': {
+    params: { id: 'advisoryPlanDelivered' },
+    expect: 503,
+  },
   // B10: client X approves the version awaiting their approval.
   'POST /api/v1/portal/:firmSlug/me/advisory/plans/:id/approve': {
     params: { id: 'advisoryPlanAwaiting' },
@@ -444,6 +449,11 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/plans/:id/restore`]: { params: { id: 'advisoryPlan' } },
   [`GET ${BASE}/plans/:id/versions`]: { params: { id: 'advisoryPlan' } },
   [`GET ${BASE}/plans/:id/versions/:version`]: { params: { id: 'advisoryPlan' } },
+  // BA-07: a version as its PDF. No file store in tests: found, then 503.
+  [`GET ${BASE}/plans/:id/versions/:version/pdf`]: {
+    params: { id: 'advisoryPlan' },
+    expect: 503,
+  },
 
   [`POST ${BASE}/goals`]: {
     params: {},
