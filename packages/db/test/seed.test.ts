@@ -51,6 +51,9 @@ describe('seed', () => {
       // Appointments Review 4 (R10): written only by a lead's unsigned submit for a service whose
       // client agreement is off; the seed has none.
       'intake_legal_acceptances',
+      // Bookkeeping Review 3 (N6): written only when a client acknowledges an agreement version from an
+      // announcement that links it; the seed has none.
+      'agreement_acknowledgments',
       // Business entities are optional: an existing firm keeps its firm-level invoice identity
       // until a manager creates a separate one.
       'business_entities',

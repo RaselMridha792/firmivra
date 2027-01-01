@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { type Database, Prisma } from '@firmivra/db';
 import { INTAKE_REMINDER_MIN_GAP_MINUTES, intakeReminderPlan } from '@firmivra/types';
+import { inJobSlot } from '../common/job-slots.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
@@ -98,7 +99,7 @@ export class IntakeScheduleJobs implements OnApplicationBootstrap, OnModuleDestr
     this.running = true;
     try {
       for (const job of Object.keys(INTAKE_JOB_LOCK_KEYS) as IntakeJob[]) {
-        await this.run(job, options);
+        await inJobSlot(() => this.run(job, options));
       }
     } finally {
       this.running = false;

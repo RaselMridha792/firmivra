@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { notificationLink, type ReportRunReasonCode } from '@firmivra/types';
+import { inJobSlot } from '../common/job-slots.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
@@ -117,7 +118,7 @@ export class ReportScheduleJob implements OnApplicationBootstrap, OnModuleDestro
     if (this.running) return;
     this.running = true;
     try {
-      await this.run();
+      await inJobSlot(() => this.run());
     } catch (error) {
       this.logger.error(`tick failed (${errorName(error)})`);
     } finally {
