@@ -127,7 +127,8 @@ test.describe('in a time zone far from UTC', () => {
     await page.goto(admin('/firms'));
     await page.getByRole('tab', { name: /^All Firms \(/ }).click();
     const dates = page.locator('table time');
-    await expect(dates.first()).toBeVisible();
+    // The Active tab's one date can still show just after the click: wait for the All list.
+    await expect(dates).toHaveCount(3);
     const shown = await dates.evaluateAll((times) =>
       times.map((time) => {
         const at = new Date(time.getAttribute('datetime') ?? '');

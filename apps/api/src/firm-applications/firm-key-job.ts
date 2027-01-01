@@ -6,6 +6,7 @@ import {
   type OnModuleInit,
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { inJobSlot } from '../common/job-slots.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { awsErrorName, FIRM_KEYS, FirmKeyError, type FirmKeys } from './firm-keys.js';
@@ -50,7 +51,7 @@ export class FirmKeyJob implements OnModuleInit, OnApplicationShutdown {
   onModuleInit(): void {
     if (this.keys.mode !== 'kms') return;
     this.timer = setInterval(() => {
-      this.sweep().catch((e: unknown) => {
+      inJobSlot(() => this.sweep()).catch((e: unknown) => {
         this.logger.warn(`The firm key sweep failed (${awsErrorName(e)}); it runs again later`);
       });
     }, FIRM_KEY_SWEEP_MS);

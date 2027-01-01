@@ -136,6 +136,7 @@ export class AppModule {
                 'req.headers.authorization',
                 'req.headers["x-download-link"]',
                 'req.headers.cookie',
+                'req.headers["x-origin-verify"]',
                 'res.headers["set-cookie"]',
               ],
               remove: true,
