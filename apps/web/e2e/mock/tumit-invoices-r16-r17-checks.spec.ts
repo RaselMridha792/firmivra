@@ -27,6 +27,10 @@ async function newInvoice(page: Page) {
   await page.getByLabel('Rate 1 *').fill('100');
 }
 
+// A fixed day: the mock's records are dated back from today, so early in a year or a month "This
+// Year" and "This Month" would leave them out.
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date('2026-12-15T12:00:00-05:00')));
+
 test('a discount that is not an amount is refused, never saved as no discount', async ({
   page,
 }) => {

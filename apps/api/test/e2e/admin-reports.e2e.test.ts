@@ -268,7 +268,10 @@ describe('firms', () => {
     });
     expect(a.kpis.totalUsers.value).toBe(7);
     expect(a.kpis.leads.value).toBe(4);
-    expect(a.documentActivity.at(-1)).toMatchObject({ created: 5, completed: 2 });
+    // Yesterday's rollup is last month's on the first day of a month.
+    const documents = a.documentActivity.slice(-2);
+    expect(documents.reduce((n, m) => n + (m.created ?? 0), 0)).toBe(5);
+    expect(documents.reduce((n, m) => n + (m.completed ?? 0), 0)).toBe(2);
     const b = AdminFirmReport.parse(ok(await call('get', `/firms/${firms.b}`)));
     expect(b).toMatchObject({
       hasActivityData: false,
