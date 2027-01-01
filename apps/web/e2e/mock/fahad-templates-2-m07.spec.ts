@@ -30,6 +30,10 @@ test('M07: an overdue invoice is messaged from a suggested Invoice & Payment tem
   await expect(rows.first()).toContainText('Suggested');
   await expect(rows.filter({ hasText: 'Invoice Issued' })).not.toContainText('Suggested');
   await picker.getByRole('button', { name: 'Use Payment Overdue — First Notice' }).click();
+  // R3-R12: it goes by email, so the review shows the firm's footer the client gets under it.
+  await expect(page.getByTestId('review-footer')).toContainText(
+    'footer is added under these words',
+  );
   await page.getByRole('button', { name: 'Use these words' }).click();
   await expect(page.getByTestId('template-review')).toBeHidden();
 

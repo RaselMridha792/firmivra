@@ -114,6 +114,7 @@ export function InvoiceMessageDialog({
             target="invoice-message"
             channel={channel === 'EMAIL' ? 'Email to the client' : 'Client portal message'}
             maxLength={BODY_MAX}
+            emailed={channel === 'EMAIL'}
             suggest={(name) => fits.test(name)}
             onPick={(p) => {
               setBody(p.text);

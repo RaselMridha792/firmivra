@@ -47,6 +47,8 @@ interface TemplatePickerProps {
   maxLength: number;
   /** M07: templates that fit what this is about come first, marked Suggested (by name). */
   suggest?: (name: string) => boolean;
+  /** R3-R12: it goes out by email with the firm's footer, so the review shows the footer too. */
+  emailed?: boolean;
 }
 
 /**
@@ -64,6 +66,7 @@ export function TemplatePicker({
   channel,
   maxLength,
   suggest,
+  emailed,
 }: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -83,6 +86,7 @@ export function TemplatePicker({
           channel={channel}
           maxLength={maxLength}
           suggest={suggest}
+          emailed={emailed}
           onClose={() => setOpen(false)}
           onPick={(p) => {
             onPick(p);
@@ -100,6 +104,7 @@ function PickerDialog({
   channel,
   maxLength,
   suggest,
+  emailed,
   onClose,
   onPick,
 }: {
@@ -108,6 +113,7 @@ function PickerDialog({
   channel: string;
   maxLength: number;
   suggest?: TemplatePickerProps['suggest'];
+  emailed?: boolean;
   onClose: () => void;
   onPick: (picked: PickedTemplate) => void;
 }) {
@@ -149,6 +155,7 @@ function PickerDialog({
         {...review}
         channel={channel}
         maxLength={maxLength}
+        emailed={emailed}
         onBack={() => setReview(undefined)}
         onClose={onClose}
         onUse={(text) =>
@@ -253,6 +260,7 @@ function ReviewStep({
   rendered,
   channel,
   maxLength,
+  emailed,
   onBack,
   onClose,
   onUse,
@@ -261,12 +269,17 @@ function ReviewStep({
   rendered: RenderedTemplate;
   channel: string;
   maxLength: number;
+  emailed?: boolean;
   onBack: () => void;
   onClose: () => void;
   onUse: (text: string) => void;
 }) {
   const [text, setText] = useState(() => toPlainText(rendered.body).slice(0, maxLength));
   const to = rendered.recipient;
+  const footer =
+    emailed && (rendered.branding?.footer || rendered.branding?.disclaimer)
+      ? rendered.branding
+      : null;
   return (
     <Modal
       open
@@ -312,6 +325,15 @@ function ReviewStep({
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
+        {footer && (
+          <div className="flex flex-col gap-1 text-sm" data-testid="review-footer">
+            <p className="text-muted">Your firm’s footer is added under these words:</p>
+            {footer.footer && <p className="whitespace-pre-line text-heading">{footer.footer}</p>}
+            {footer.disclaimer && (
+              <p className="text-xs whitespace-pre-line text-muted">{footer.disclaimer}</p>
+            )}
+          </div>
+        )}
       </div>
     </Modal>
   );
