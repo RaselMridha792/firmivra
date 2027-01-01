@@ -362,7 +362,8 @@ function seed(empty: boolean): Store {
     type: ty(Number(t)),
     service: null,
     priority: 'MEDIUM',
-    assignmentRule: 'UNASSIGNED',
+    // Templates Review 3 M15: one follows the client's team.
+    assignmentRule: name === 'EIN Application Assistance' ? 'CLIENT_TEAM' : 'UNASSIGNED',
     assignedTo: null,
     dueOffsetDays: 7,
     clientVisibleDefault: false,

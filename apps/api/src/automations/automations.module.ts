@@ -16,6 +16,7 @@ import { TaxReturnsModule } from '../tax-returns/tax-returns.controller.js';
 import { ComplianceModule } from '../compliance/compliance.module.js';
 import { EngagementsModule } from '../engagements/engagements.controller.js';
 import { TasksModule } from '../tasks/tasks.module.js';
+import { TemplatesModule } from '../templates/templates.module.js';
 import { AUTOMATION_FILES, S3AutomationFiles } from './automation-files.js';
 import { AutomationJob } from './automation.job.js';
 import { AutomationsController } from './automations.controller.js';
@@ -46,6 +47,7 @@ import { TemplatesService } from './templates.service.js';
     TaxReturnsModule,
     ComplianceModule,
     EngagementsModule,
+    TemplatesModule,
   ],
   controllers: [AutomationsController],
   providers: [

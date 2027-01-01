@@ -9,6 +9,8 @@ import {
   businessDaysLater,
 } from './business-days.js';
 import { AuditService } from '../audit/audit.service.js';
+import { toPlainText } from '../templates/html.js';
+import { TemplateRenderService } from '../templates/template-render.service.js';
 import { recordTemplateUse } from '../templates/template-use.js';
 import { legacyFirmRole, requestContext, type TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
@@ -42,6 +44,7 @@ import {
 import { mayAct } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { fill, matches, ON_DATE, viewOf } from './logic.js';
+import { templateWords } from './template-words.js';
 import {
   type Candidate,
   type Timing,
@@ -224,6 +227,7 @@ export class AutomationEngine {
     private readonly taxReview: TaxReturnReviewService,
     private readonly deadlines: ComplianceDeadlineActionsService,
     private readonly engagements: EngagementsService,
+    private readonly renderer: TemplateRenderService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -245,6 +249,63 @@ export class AutomationEngine {
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
+  }
+
+  /**
+   * Templates Review 3 M15: what Create task takes from the firm's templates. A checklist template
+   * (a Task template of the library, active and offered to Automations) stands for a task template,
+   * or gives its own lines as steps. `assigns`: that task template's rule names who gets the task,
+   * so the client's own assignee is not put in its place. Null: the checklist template is not
+   * available any more.
+   */
+  private async taskTemplates(tx: TxClient, businessId: string, cfg: Record<string, unknown>) {
+    let taskTemplateId = typeof cfg.taskTemplateId === 'string' ? cfg.taskTemplateId : null;
+    let steps: { label: string; required: boolean }[] | undefined;
+    let used: { id: string; version: number } | undefined;
+    if (typeof cfg.checklistTemplateId === 'string') {
+      const t = await tx.messageTemplate.findFirst({
+        where: {
+          businessId,
+          id: cfg.checklistTemplateId,
+          kind: 'TASK',
+          status: 'ACTIVE',
+          includeInAutomations: true,
+        },
+        select: { id: true, version: true, body: true, taskTemplateId: true },
+      });
+      if (!t) return null;
+      used = { id: t.id, version: t.version };
+      if (t.taskTemplateId && !taskTemplateId) taskTemplateId = t.taskTemplateId;
+      else {
+        const linked = t.taskTemplateId
+          ? await tx.taskTemplate.findFirst({
+              where: { businessId, id: t.taskTemplateId },
+              select: { checklist: true },
+            })
+          : null;
+        const lines = Array.isArray(linked?.checklist)
+          ? (linked.checklist as { label: string; required?: boolean }[])
+          : toPlainText(t.body)
+              .split('\n')
+              .map((label) => ({ label, required: false }));
+        steps = lines
+          .map((l) => ({ label: l.label.trim().slice(0, 300), required: l.required ?? false }))
+          .filter((l) => l.label !== '')
+          .slice(0, 50);
+      }
+    }
+    const rule = taskTemplateId
+      ? await tx.taskTemplate.findFirst({
+          where: { businessId, id: taskTemplateId },
+          select: { assignmentRule: true },
+        })
+      : null;
+    return {
+      taskTemplateId,
+      steps,
+      used,
+      assigns: !!rule && rule.assignmentRule !== 'UNASSIGNED',
+    };
   }
 
   private system(tx: TxClient, businessId: string) {
@@ -1310,10 +1371,64 @@ export class AutomationEngine {
       const cfg = action.config;
       const text = (k: string) =>
         typeof cfg[k] === 'string' ? fill(cfg[k] as string, values) : undefined;
+      // Templates Review 3 M15: the approved template's words for this client, or null with none.
+      const words = (
+        max: number,
+        kind: 'PORTAL_MESSAGE' | 'EMAIL' | 'SMS' | 'DOCUMENT_REQUEST' | undefined,
+        own: { subject?: string | undefined; body?: string | undefined } = {},
+      ) => {
+        const templateId = cfg.templateId;
+        if (typeof templateId !== 'string') return Promise.resolve(null);
+        return this.inFirm(businessId, (tx) =>
+          templateWords(tx, this.renderer, {
+            businessId,
+            actor,
+            clientId: run.clientId as string,
+            record: { kind: run.recordKind ?? '', id: run.recordId },
+            templateId,
+            ...(kind ? { kind } : {}),
+            values,
+            own,
+            max,
+          }),
+        );
+      };
+      const recordUse = (
+        used: { id: string; version: number } | undefined,
+        entityType: string,
+        entityId: string,
+      ) =>
+        used
+          ? this.inFirm(businessId, (tx) =>
+              recordTemplateUse(
+                tx,
+                {
+                  businessId,
+                  templateId: used.id,
+                  version: used.version,
+                  purpose: 'AUTOMATION',
+                  entityType,
+                  entityId,
+                  usedByUserId: actor.userId,
+                },
+                this.audit,
+              ),
+            )
+          : Promise.resolve();
       return await this.within(businessId, member.userId, async (): Promise<Outcome> => {
         switch (action.type) {
           case 'CREATE_TASK': {
             const dueIn = typeof cfg.dueInDays === 'number' ? cfg.dueInDays : null;
+            const checklist = await this.inFirm(businessId, (tx) =>
+              this.taskTemplates(tx, businessId, cfg),
+            );
+            if (!checklist)
+              return {
+                ok: false,
+                code: 'TEMPLATE_UNAVAILABLE',
+                retryable: false,
+                detail: 'The checklist template is not active or no longer included in automations',
+              };
             const created = await this.tasks.create(businessId, actor, {
               clientId: run.clientId as string,
               title: (text('title') ?? 'Task').slice(0, 200),
@@ -1324,15 +1439,17 @@ export class AutomationEngine {
               ...(dueIn !== null ? { dueOn: addDays(today, dueIn) } : {}),
               ...(typeof cfg.assigneeUserId === 'string'
                 ? { assignedUserId: cfg.assigneeUserId }
-                : client?.assignedUserId
+                : client?.assignedUserId && !checklist.assigns
                   ? { assignedUserId: client.assignedUserId }
                   : {}),
               // AU-F26: a template of the firm fills what the rule leaves out; visibility as set.
-              ...(typeof cfg.taskTemplateId === 'string' ? { templateId: cfg.taskTemplateId } : {}),
+              ...(checklist.taskTemplateId ? { templateId: checklist.taskTemplateId } : {}),
+              ...(checklist.steps ? { checklist: checklist.steps } : {}),
               ...(typeof cfg.clientVisible === 'boolean'
                 ? { clientVisible: cfg.clientVisible }
                 : {}),
             });
+            await recordUse(checklist.used, 'task', created.id);
             return { ok: true, kind: 'task', id: created.id, detail: 'Task created' };
           }
           case 'SEND_CLIENT_MESSAGE': {
@@ -1350,58 +1467,18 @@ export class AutomationEngine {
                 retryable: false,
                 detail: 'The client has no email address',
               };
-            let subject = text('subject');
-            let body = text('body');
-            let used: { id: string; version: number } | null = null;
-            if (typeof cfg.templateId === 'string') {
-              const t = await this.inFirm(businessId, (tx) =>
-                tx.messageTemplate.findFirst({
-                  where: {
-                    businessId,
-                    id: cfg.templateId as string,
-                    // Templates M15: a portal message from a Portal Message template only.
-                    kind: 'PORTAL_MESSAGE',
-                    status: 'ACTIVE',
-                    includeInAutomations: true,
-                  },
-                  select: { id: true, version: true, subject: true, body: true },
-                }),
-              );
-              if (!t)
-                return {
-                  ok: false,
-                  code: 'TEMPLATE_UNAVAILABLE',
-                  retryable: false,
-                  detail: 'The template is not active',
-                };
-              subject ??= t.subject ? fill(t.subject, values) : undefined;
-              body ??= fill(t.body, values);
-              used = { id: t.id, version: t.version };
-            }
+            const own = { subject: text('subject'), body: text('body') };
+            const from = await words(10_000, 'PORTAL_MESSAGE', own);
+            if (from && !from.ok) return from;
+            const subject = from ? from.subject : own.subject;
+            const body = from ? from.body : own.body;
             const thread = await this.messages.create(businessId, actor, run.clientId as string, {
-              subject: (subject ?? `A message from ${values['firm.name']}`).slice(0, 200),
+              subject: (subject || `A message from ${values['firm.name']}`).slice(0, 200),
               body: (body ?? '').slice(0, 10_000) || 'Hello',
               repliesEnabled: true,
             });
             // Templates Review Two Y04/Y09: the template's use, by the automation.
-            if (used) {
-              const template = used;
-              await this.inFirm(businessId, (tx) =>
-                recordTemplateUse(
-                  tx,
-                  {
-                    businessId,
-                    templateId: template.id,
-                    version: template.version,
-                    purpose: 'AUTOMATION',
-                    entityType: 'message_thread',
-                    entityId: thread.id,
-                    usedByUserId: actor.userId,
-                  },
-                  this.audit,
-                ),
-              );
-            }
+            await recordUse(from?.used, 'message_thread', thread.id);
             return { ok: true, kind: 'message_thread', id: thread.id, detail: 'Message sent' };
           }
           // AU-F25 Send client email: Messages' own outbound email (OutboundMessagesService), so
@@ -1416,37 +1493,16 @@ export class AutomationEngine {
                 retryable: false,
                 detail: 'The client is archived',
               };
-            let subject = text('subject');
-            let body = text('body');
-            const templateId = typeof cfg.templateId === 'string' ? cfg.templateId : null;
-            if (templateId) {
-              const t = await this.inFirm(businessId, (tx) =>
-                tx.messageTemplate.findFirst({
-                  where: {
-                    businessId,
-                    id: templateId,
-                    kind: 'EMAIL',
-                    status: 'ACTIVE',
-                    includeInAutomations: true,
-                  },
-                  select: { subject: true, body: true },
-                }),
-              );
-              if (!t)
-                return {
-                  ok: false,
-                  code: 'TEMPLATE_UNAVAILABLE',
-                  retryable: false,
-                  detail: 'The email template is not active',
-                };
-              subject ??= t.subject ? fill(t.subject, values) : undefined;
-              body ??= fill(t.body, values);
-            }
+            const own = { subject: text('subject'), body: text('body') };
+            const from = await words(10_000, 'EMAIL', own);
+            if (from && !from.ok) return from;
+            const subject = from ? from.subject : own.subject;
+            const body = from ? from.body : own.body;
             const draft = await this.outbound.create(businessId, actor, {
               channel: 'EMAIL',
               subject: (subject || `A message from ${values['firm.name']}`).slice(0, 200),
               body: (body ?? '').slice(0, 10_000) || 'Hello',
-              templateId,
+              templateId: from?.used.id ?? null,
               clientIds: [run.clientId as string],
               leadIds: [],
             });
@@ -1628,11 +1684,13 @@ export class AutomationEngine {
                 retryable: false,
                 detail: 'The client is archived',
               };
+            const from = await words(1_600, 'SMS', { body: text('body') });
+            if (from && !from.ok) return from;
             const draft = await this.outbound.create(businessId, actor, {
               channel: 'SMS',
               subject: null,
-              body: (text('body') ?? '').slice(0, 1_600) || 'Hello',
-              templateId: null,
+              body: (from?.body ?? text('body') ?? '').slice(0, 1_600) || 'Hello',
+              templateId: from?.used.id ?? null,
               clientIds: [run.clientId as string],
               leadIds: [],
             });
@@ -1646,7 +1704,14 @@ export class AutomationEngine {
                 detail: `Messages can't text this client (${reason.toLowerCase().replace(/_/g, ' ')})`,
               };
             }
-            const sent = await this.outbound.send(businessId, actor, draft.id, draft.updatedAt);
+            const sent = await this.outbound.send(
+              businessId,
+              actor,
+              draft.id,
+              draft.updatedAt,
+              false,
+              'AUTOMATION',
+            );
             if (sent.status === 'FAILED')
               return {
                 ok: false,
@@ -1757,6 +1822,11 @@ export class AutomationEngine {
                 detail: 'Choose an intake form',
               };
             const days = typeof cfg.dueInDays === 'number' ? cfg.dueInDays : null;
+            const from = await words(500, 'EMAIL', {
+              subject: text('subject'),
+              body: text('message'),
+            });
+            if (from && !from.ok) return from;
             const hex = createHash('sha1').update(`intake:${run.id}:${action.id}`).digest('hex');
             const idempotencyKey = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
             const sent = await this.intakeSend.send(
@@ -1768,12 +1838,15 @@ export class AutomationEngine {
                 formId,
                 channel: cfg.channel === 'EMAIL' ? 'EMAIL' : 'PORTAL',
                 subject: (text('subject') || 'A form from your firm').slice(0, 200),
-                message: (text('message') ?? '').slice(0, 500) || 'Please fill in this form.',
+                message:
+                  (from?.body ?? text('message') ?? '').slice(0, 500) ||
+                  'Please fill in this form.',
                 dueOn: days === null ? null : addDays(today, days),
                 allowSaveAndContinue: true,
                 sendMeCopy: false,
               },
             );
+            await recordUse(from?.used, 'intake', sent.form.id);
             if (sent.delivery.status === 'FAILED')
               return {
                 ok: false,
@@ -1811,13 +1884,19 @@ export class AutomationEngine {
                 detail: 'The client has no open service of that kind',
               };
             const days = typeof cfg.dueInDays === 'number' ? cfg.dueInDays : null;
+            const from = await words(1_000, 'DOCUMENT_REQUEST', {
+              subject: text('title'),
+              body: text('instructions'),
+            });
+            if (from && !from.ok) return from;
             const request = await this.documentRequests.create(businessId, actor, clientId, {
               serviceId: engagement.id,
               title: (text('title') ?? 'A document').slice(0, 200),
-              instructions: text('instructions')?.slice(0, 1000) || null,
+              instructions: (from?.body ?? text('instructions'))?.slice(0, 1000) || null,
               categoryId: typeof cfg.categoryId === 'string' ? cfg.categoryId : null,
               dueOn: days === null ? null : addDays(today, days),
             });
+            await recordUse(from?.used, 'document_request', request.id);
             return {
               ok: true,
               kind: 'document_request',
@@ -2035,12 +2114,18 @@ export class AutomationEngine {
                 detail: 'Portal resources are for business clients',
               };
             const link = `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${found.firm?.slug ?? ''}/resources/${page}`;
-            const intro = (text('message') ?? '').slice(0, 2_000);
+            const from = await words(2_000, 'PORTAL_MESSAGE', {
+              subject: found.item.title,
+              body: text('message'),
+            });
+            if (from && !from.ok) return from;
+            const intro = (from?.body ?? text('message') ?? '').slice(0, 2_000);
             const thread = await this.messages.create(businessId, actor, run.clientId as string, {
               subject: found.item.title.slice(0, 200),
               body: `${intro ? `${intro}\n\n` : ''}${found.item.title}: ${link}`,
               repliesEnabled: true,
             });
+            await recordUse(from?.used, 'message_thread', thread.id);
             return { ok: true, kind: 'message_thread', id: thread.id, detail: 'Resource sent' };
           }
           // AU-F27 appointment request: an invitation through Messages, as Send client message
@@ -2065,12 +2150,18 @@ export class AutomationEngine {
               tx.business.findFirst({ where: { id: businessId }, select: { slug: true } }),
             );
             const link = `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm?.slug ?? ''}/appointments`;
-            const intro = (text('message') ?? '').slice(0, 2_000);
+            const from = await words(2_000, 'PORTAL_MESSAGE', {
+              subject: text('subject') || 'Book a time with us',
+              body: text('message'),
+            });
+            if (from && !from.ok) return from;
+            const intro = (from?.body ?? text('message') ?? '').slice(0, 2_000);
             const thread = await this.messages.create(businessId, actor, run.clientId as string, {
               subject: (text('subject') || 'Book a time with us').slice(0, 200),
               body: `${intro ? `${intro}\n\n` : ''}Choose a time that suits you: ${link}`,
               repliesEnabled: true,
             });
+            await recordUse(from?.used, 'message_thread', thread.id);
             return {
               ok: true,
               kind: 'message_thread',

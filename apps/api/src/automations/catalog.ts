@@ -1405,6 +1405,22 @@ export const VARIABLE_KEYS = new Set(VARIABLES.map((v) => v.key));
 /** The record kind a merge field belongs to (absent: it works on every trigger). */
 export const variableRecordKind = (key: string) => VARIABLES.find((v) => v.key === key)?.recordKind;
 
+/** Templates Review 3 M15: an optional choice of one of the firm's approved templates of a kind. */
+const templateField = (
+  key: string,
+  label: string,
+  templateKind: string,
+  help: string,
+): AutomationActionTypeInfo['fields'][number] => ({
+  key,
+  label,
+  type: 'TEMPLATE',
+  required: false,
+  choices: [],
+  templateKind,
+  help,
+});
+
 export const ACTIONS: AutomationActionTypeInfo[] = [
   {
     type: 'CREATE_TASK',
@@ -1458,7 +1474,7 @@ export const ACTIONS: AutomationActionTypeInfo[] = [
         required: false,
         choices: [],
         templateKind: null,
-        help: 'A member of the firm; left empty, the client’s own assignee.',
+        help: 'A member of the firm; left empty, the task template’s assignee rule, else the client’s own assignee.',
       },
       {
         key: 'taskTemplateId',
@@ -1469,6 +1485,12 @@ export const ACTIONS: AutomationActionTypeInfo[] = [
         templateKind: null,
         help: 'One of your task templates: it fills in what you leave out here.',
       },
+      templateField(
+        'checklistTemplateId',
+        'Checklist template',
+        'TASK',
+        'An active Task template offered to Automations: its steps become the task’s checklist, with the assignee and due date of the task template it stands for.',
+      ),
       {
         key: 'clientVisible',
         label: 'Visible to client',
@@ -1568,11 +1590,17 @@ export const ACTIONS: AutomationActionTypeInfo[] = [
     contactsClient: true,
     needsClient: true,
     fields: [
+      templateField(
+        'templateId',
+        'Text template',
+        'SMS',
+        'An active text template offered to Automations; or write the text below.',
+      ),
       {
         key: 'body',
         label: 'Text message',
         type: 'LONG_TEXT',
-        required: true,
+        required: false,
         choices: [],
         templateKind: null,
         help: 'Up to 1,600 characters. Merge fields like {{client.firstName}} are filled in.',
@@ -1615,6 +1643,12 @@ export const ACTIONS: AutomationActionTypeInfo[] = [
         templateKind: null,
         help: 'What the client sees, for example “Your W-2 for {{date.today}}”.',
       },
+      templateField(
+        'templateId',
+        'Instructions template',
+        'DOCUMENT_REQUEST',
+        'An active Document Request template offered to Automations: its words are the instructions when you leave them empty.',
+      ),
       {
         key: 'instructions',
         label: 'Instructions',
@@ -1681,6 +1715,12 @@ export const ACTIONS: AutomationActionTypeInfo[] = [
         templateKind: null,
         help: null,
       },
+      templateField(
+        'templateId',
+        'Message template',
+        'EMAIL',
+        'An active email template offered to Automations: its words are the message when you leave it empty.',
+      ),
       {
         key: 'message',
         label: 'Message',
@@ -1921,6 +1961,12 @@ export const ACTIONS: AutomationActionTypeInfo[] = [
         templateKind: null,
         help: 'Portal resources are for business clients: an individual client gets nothing, and the step says so.',
       },
+      templateField(
+        'templateId',
+        'Message template',
+        'PORTAL_MESSAGE',
+        'An active template offered to Automations: its words are the message when you leave it empty.',
+      ),
       {
         key: 'message',
         label: 'Message',
@@ -1952,6 +1998,12 @@ export const ACTIONS: AutomationActionTypeInfo[] = [
         templateKind: null,
         help: null,
       },
+      templateField(
+        'templateId',
+        'Message template',
+        'PORTAL_MESSAGE',
+        'An active template offered to Automations: its words are the message when you leave it empty.',
+      ),
       {
         key: 'message',
         label: 'Message',

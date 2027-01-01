@@ -26,6 +26,7 @@ import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { ORIGIN_PARAM, safeOrigin, withSavedSeries } from '../../../../../lib/origin';
 import { useClients, useMembers } from './task-data';
 import { ChecklistItems, type Item, takeRecurringHandoff } from './task-form-parts';
+import { TaskTemplateList } from './task-template-list';
 import { TaskTypeSelect, useTypeChoice } from './task-type-field';
 import { UnsavedDialog, useUnsavedGuard } from './unsaved-guard';
 import { PRIORITY_LABEL, TASKS_KEY, TASK_ERRORS, dayText } from './task-shared';
@@ -1065,37 +1066,23 @@ function RecurringForm({
           subtitle="Add the checklist of a template."
           onClose={() => setPicking(false)}
         >
-          {(templates.data ?? []).length === 0 ? (
-            <p className="rounded-lg bg-canvas p-4 text-center text-sm text-muted">
-              {templates.isPending ? 'Loading…' : 'No templates yet.'}
-            </p>
-          ) : (
-            <ul className="divide-y divide-divider">
-              {(templates.data ?? []).map((t) => (
-                <li key={t.id}>
-                  <button
-                    type="button"
-                    className="flex w-full flex-col py-2 text-left hover:bg-canvas"
-                    onClick={() => {
-                      setItems([
-                        ...items,
-                        ...t.checklist.map((c, i) => ({
-                          key: `${t.id}-${i}-${items.length}`,
-                          label: c.label,
-                          required: c.required,
-                          done: false,
-                        })),
-                      ]);
-                      setPicking(false);
-                    }}
-                  >
-                    <span className="text-sm font-semibold text-heading">{t.name}</span>
-                    <span className="text-xs text-muted">{t.checklist.length} items</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <TaskTemplateList
+            templates={templates.data ?? []}
+            loading={templates.isPending}
+            failed={templates.isError}
+            onChoose={(t) => {
+              setItems([
+                ...items,
+                ...t.checklist.map((c, i) => ({
+                  key: `${t.id}-${i}-${items.length}`,
+                  label: c.label,
+                  required: c.required,
+                  done: false,
+                })),
+              ]);
+              setPicking(false);
+            }}
+          />
         </Modal>
       ) : null}
       {tpl ? (
