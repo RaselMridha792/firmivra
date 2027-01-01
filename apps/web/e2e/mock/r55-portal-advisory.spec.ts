@@ -149,20 +149,19 @@ test('B10 (firm): with a portal login, the plan goes for the client’s approval
   await expect(page).toHaveURL(/\/business-advisory\/plans\/[0-9a-f-]{36}\/edit$/, {
     timeout: 60_000,
   });
-  await page.getByRole('button', { name: /Step 5: Review & Save/ }).click();
+  await page.getByRole('button', { name: 'Go to step 5 of 5: Review & Save' }).click();
   await expect(page.getByTestId('step-readiness')).toBeVisible({ timeout: 60_000 });
   // Finalize waits for the client's approval: the hint says so, Finalize is off.
   await expect(page.getByTestId('finalize-needs-approval')).toContainText(
     'Alicia Park has a portal login, so they approve this plan before it is finalized.',
   );
-  await expect(page.getByTestId('wizard-next')).toBeDisabled();
-  await page.getByRole('button', { name: 'Submit for Review' }).click();
+  // BP-09: the one next step, in turn: staff review, then the client's approval.
+  await page.getByRole('button', { name: 'Submit for Staff Review' }).click();
   await expect(page.getByText('Plan submitted for review.')).toBeVisible();
   await expect(page.getByTestId('finalize-needs-approval')).toContainText(
     'Send it for their approval; their approval finalizes it.',
   );
-  await expect(page.getByTestId('wizard-next')).toBeDisabled();
-  await page.getByRole('button', { name: /Send for Client\s+Approval/ }).click();
+  await page.getByRole('button', { name: 'Send for Client Approval' }).click();
   const dialog = page.getByTestId('request-approval');
   await expect(dialog).toContainText('Their approval finalizes the plan.');
   await dialog.getByLabel('Message to the client (optional)').fill('Please read it (fake).');
@@ -173,7 +172,8 @@ test('B10 (firm): with a portal login, the plan goes for the client’s approval
   await expect(page.getByTestId('plan-awaiting-approval')).toContainText(
     'Awaiting client approval',
   );
-  await expect(page.getByTestId('wizard-next')).toBeDisabled();
+  await expect(page.getByTestId('plan-next-step')).toContainText('Waiting for the client');
+  await expect(page.getByTestId('wizard-next')).toHaveCount(0);
 });
 
 test('B10 (firm): without a portal login, Finalize works as before and no approval is asked', async ({

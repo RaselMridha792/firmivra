@@ -1,3 +1,4 @@
+import { AdvisoryPlanApprovalPreview } from './portal.js';
 import {
   type ApiBinaryDownload,
   type ApiBinaryFile,
@@ -271,6 +272,9 @@ export function createAdvisoryClient(request: ApiRequest, binary: ApiBinaryDownl
         `${plan(id)}/request-approval`,
         post(parseInput(RequestAdvisoryPlanApprovalRequest, body)),
       ),
+    /** BP-14: what the client would read if it were sent for approval now; nothing is kept. */
+    approvalPreview: async (id: string): Promise<AdvisoryPlanApprovalPreview> =>
+      request(AdvisoryPlanApprovalPreview, `${plan(id)}/approval-preview`),
     archivePlan: async (id: string): Promise<AdvisoryPlanDetail> =>
       request(AdvisoryPlanDetail, `${plan(id)}/archive`, post()),
     restorePlan: async (id: string): Promise<AdvisoryPlanDetail> =>

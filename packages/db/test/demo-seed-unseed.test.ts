@@ -131,6 +131,13 @@ describe('demo seed and unseed', () => {
     async () => {
       const seeded = await seedDemo(owner);
       const first = await demoRows();
+      // A deadline seeded with reminders of its own does not follow the firm's default (#91).
+      const follows = await owner.$queryRaw<{ own: bigint; following: bigint }[]>`
+        SELECT count(*) AS own, count(*) FILTER (WHERE d.reminders_inherited) AS following
+        FROM compliance_deadlines d
+        WHERE EXISTS (SELECT 1 FROM compliance_deadline_reminders r WHERE r.deadline_id = d.id)`;
+      expect(Number(follows[0]!.own)).toBeGreaterThan(0);
+      expect(Number(follows[0]!.following)).toBe(0);
       expect(first).toMatchObject({
         businesses: SLUGS.length,
         memberships: 7 + 7, // the demo firm's 7, and one owner in each firm past setup

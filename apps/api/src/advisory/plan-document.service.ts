@@ -7,6 +7,7 @@ import {
   PLAN_DOC_PICTURE_TYPES,
   type PlanDoc,
   type PlanDocPictureFile,
+  planDocIsEmpty,
   planDocPictures,
   type PlanDocView,
   type UploadPutTicket,
@@ -93,6 +94,8 @@ const LOCKED_REASON: Record<string, string> = {
   SENT: 'This plan was sent to the client. Modify Plan starts a new draft revision.',
   AWAITING_CLIENT_APPROVAL:
     "This plan is waiting for the client's approval. Modify Plan withdraws the request.",
+  CHANGES_REQUESTED:
+    'The client asked for changes to this plan. Modify Plan starts a new draft revision.',
 };
 const lockedReason = (p: Plan): string | null =>
   p.archivedAt
@@ -357,7 +360,8 @@ export class PlanDocumentService {
     kept: { document?: unknown; planName?: string },
     status: { version: number; deliveredOn: string | null; approvedOn: string | null },
   ): Promise<Uint8Array | null> {
-    if (!kept.document) return null;
+    const document = planDocOf(kept.document);
+    if (planDocIsEmpty(document)) return null;
     const line = status.approvedOn
       ? `Approved by the client on ${status.approvedOn}.`
       : status.deliveredOn
@@ -366,7 +370,7 @@ export class PlanDocumentService {
     return this.render(
       businessId,
       planId,
-      planDocOf(kept.document),
+      document,
       kept.planName ?? 'Business plan',
       `Version ${status.version} \u2022 ${line}`,
     );

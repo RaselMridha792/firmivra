@@ -375,6 +375,21 @@ describe('tax rates', () => {
     );
   });
 
+  it("a removed rate's name can be used again, once among the live ones (#89)", async () => {
+    const name = `Again ${run}`;
+    const first = await newRate(100, { name });
+    const removed = { archivedAt: new Date() };
+    await firmA().invoiceTaxRate.update({ where: { id: first.id }, data: removed });
+    const second = await newRate(200, { name });
+    await expect(newRate(300, { name })).rejects.toThrow(/unique/i);
+    // The removed one cannot come back while its name is taken; two removed ones may share it.
+    await expect(
+      firmA().invoiceTaxRate.update({ where: { id: first.id }, data: { archivedAt: null } }),
+    ).rejects.toThrow(/unique/i);
+    await firmA().invoiceTaxRate.update({ where: { id: second.id }, data: removed });
+    await expect(newRate(400, { name })).resolves.toBeTruthy();
+  });
+
   it('are invisible to another firm, and a firm cannot write into another', async () => {
     const rateA = await newRate(100);
     await firmB().invoiceTaxRate.create({

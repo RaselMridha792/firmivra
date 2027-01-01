@@ -353,6 +353,11 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'advisoryPlanAwaiting' },
     body: { version: 1 },
   },
+  // BA-13: or asks for changes to it.
+  'POST /api/v1/portal/:firmSlug/me/advisory/plans/:id/request-changes': {
+    params: { id: 'advisoryPlanAwaiting' },
+    body: { version: 1, comment: 'Fake change' },
+  },
 
   [`POST ${BASE}/clients`]: {
     params: {},
@@ -440,6 +445,7 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'advisoryPlan' },
     body: { channel: 'PORTAL' },
   },
+  [`GET ${BASE}/plans/:id/approval-preview`]: { params: { id: 'advisoryPlanInReview' } },
   // B10: a plan in staff review goes to the client for approval.
   [`POST ${BASE}/plans/:id/request-approval`]: {
     params: { id: 'advisoryPlanInReview' },

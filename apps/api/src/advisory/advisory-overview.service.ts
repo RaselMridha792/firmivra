@@ -64,6 +64,7 @@ const ACTIVE_PLAN_STATUSES = [
   'IN_REVIEW',
   'FINALIZED',
   'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
   'SENT',
   'IN_PROGRESS',
 ] as const;
@@ -149,7 +150,9 @@ export class AdvisoryOverviewService {
         select: { id: true, name: true, archivedAt: true },
       }),
       tx.service.findMany({
-        where: { businessId, kind: 'BUSINESS_DEVELOPMENT' },
+        // Every kind: a firm's service names are unique across kinds, so an offering it already has
+        // under another kind is there, and adding it again would fail.
+        where: { businessId },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
         select: { id: true, name: true, status: true, archivedAt: true, categoryId: true },
       }),
@@ -337,7 +340,10 @@ export class AdvisoryOverviewService {
       const where: Prisma.AppointmentWhereInput = {
         ...base,
         ...(q.when === 'upcoming'
-          ? { status: { in: ['SCHEDULED', 'CANCELLED'] }, startsAt: { gte: now } }
+          ? {
+              status: q.scheduledOnly ? 'SCHEDULED' : { in: ['SCHEDULED', 'CANCELLED'] },
+              startsAt: { gte: now },
+            }
           : q.when === 'past'
             ? { startsAt: { lt: now } }
             : {}),

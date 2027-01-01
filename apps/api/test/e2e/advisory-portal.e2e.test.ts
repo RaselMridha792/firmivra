@@ -16,11 +16,13 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, type Prisma, runInScope, type TxClient } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
+  AdvisoryPlanApprovalPreview,
   AdvisoryPlanDetail,
   AdvisoryResourceList,
   AdvisoryResourcePreview,
   AdvisoryVersionList,
   MyAdvisory,
+  missingSections,
   MyAdvisoryPlan,
   MyAdvisoryResourcePdf,
   OkResponse,
@@ -694,10 +696,16 @@ describe("B10: the client's approval of the business plan, before it is finalize
     });
   const detail = async (id: string) =>
     AdvisoryPlanDetail.parse(ok(await firm('get', `/plans/${id}`, staff.ownerA)));
-  const ask = async (id: string, who: Who = staff.ownerA, message?: string) =>
+  const ask = async (
+    id: string,
+    who: Who = staff.ownerA,
+    message?: string,
+    revisionSummary?: string,
+  ) =>
     firm('post', `/plans/${id}/request-approval`, who, {
       etag: (await detail(id)).etag,
       ...(message ? { message } : {}),
+      ...(revisionSummary ? { revisionSummary } : {}),
     });
   const setStatus = async (id: string, status: string) =>
     firm('post', `/plans/${id}/status`, staff.ownerA, { status, etag: (await detail(id)).etag });
@@ -929,7 +937,22 @@ describe("B10: the client's approval of the business plan, before it is finalize
       MyAdvisory.parse(ok(await portal('get', '', logins.x))).plans.find((p) => p.id === id),
     ).toMatchObject({ state: 'IN_PREPARATION', approval: null });
     ok(await setStatus(id, 'IN_REVIEW'));
-    ok(await ask(id));
+    // BP-14: a revision says what changed since the version the client has.
+    const silent = await ask(id);
+    expectError(silent, 409, 'PLAN_NOT_READY');
+    expect(JSON.stringify(silent.body)).toContain('Say what changed since version 1');
+    // BP-10: the approved version stays known, apart from the one that waits.
+    expect(await detail(id)).toMatchObject({ approvedVersion: 1, pendingVersion: null });
+    ok(await ask(id, staff.ownerA, undefined, 'A smaller first step (fake)'));
+    expect(await detail(id)).toMatchObject({
+      currentVersion: 1,
+      approvedVersion: 1,
+      pendingVersion: 2,
+    });
+    expect(MyAdvisoryPlan.parse(ok(await portal('get', `/plans/${id}`, logins.x)))).toMatchObject({
+      version: 2,
+      revisionSummary: 'A smaller first step (fake)',
+    });
     expectError(
       await portal('post', `/plans/${id}/approve`, logins.x, { version: 1 }),
       409,
@@ -953,6 +976,175 @@ describe("B10: the client's approval of the business plan, before it is finalize
     expect(
       MyAdvisoryPlan.parse(ok(await portal('get', `/plans/${other}`, logins.x))),
     ).toMatchObject({ state: 'IN_PREPARATION', can: { approve: false } });
+  });
+
+  it('BA-13: the client asks for changes to the exact version; staff see it; a revision answers it', async () => {
+    const id = await readyPlan('Change me');
+    ok(await ask(id));
+    const change = (who: Who, body: object, f: 'a' | 'b' = 'a') =>
+      portal('post', `/plans/${id}/request-changes`, who, body, f);
+    const body = { version: 1, comment: '  Start with one shop, please (fake).  ' };
+    // Never another client, an AUTHORIZED login or another firm; never without words, or for
+    // another version.
+    expectError(await change(logins.y, body), 404, 'NOT_FOUND');
+    expectError(await change(logins.xAuthorized, body), 404, 'NOT_FOUND');
+    expectError(await change(logins.b, body, 'b'), 404, 'NOT_FOUND');
+    expectError(await change(logins.x, { version: 1, comment: ' ' }), 400, 'VALIDATION_FAILED');
+    expectError(await change(logins.x, { ...body, version: 2 }), 409, 'INVALID_STATUS');
+
+    const asked = MyAdvisoryPlan.parse(ok(await change(logins.x, body)));
+    expect(asked).toMatchObject({
+      state: 'CHANGES_REQUESTED',
+      changeRequest: { comment: 'Start with one shop, please (fake).' },
+      can: { approve: false, requestChanges: false },
+    });
+    // Once: neither a second request nor an approval of a version they sent back.
+    expectError(await change(logins.x, body), 409, 'INVALID_STATUS');
+    expectError(
+      await portal('post', `/plans/${id}/approve`, logins.x, { version: 1 }),
+      409,
+      'INVALID_STATUS',
+    );
+
+    const seen = await detail(id);
+    expect(seen).toMatchObject({
+      status: 'CHANGES_REQUESTED',
+      pendingVersion: 1,
+      openChangeRequests: 1,
+      changeRequests: [
+        {
+          versionNo: 1,
+          comment: 'Start with one shop, please (fake).',
+          requestedBy: 'Fake x',
+          status: 'OPEN',
+          resolvedAt: null,
+        },
+      ],
+    });
+    expectError(
+      await firm('patch', `/plans/${id}`, staff.ownerA, { etag: seen.etag, name: 'No (fake)' }),
+      409,
+      'PLAN_LOCKED',
+    );
+    // The advisor and the sender are told, and the audit keeps the version: never the words.
+    const audit = await auditOf('advisory_plan.changes_requested', id);
+    expect(audit).toEqual([
+      {
+        actorUserId: logins.x.id,
+        metadata: {
+          advisoryClientId: advisory.a1,
+          version: 1,
+          from: 'AWAITING_CLIENT_APPROVAL',
+          to: 'CHANGES_REQUESTED',
+          by: 'CLIENT',
+        },
+      },
+    ]);
+    const bells = await inFirm('a', (tx) =>
+      tx.notification.findMany({
+        where: { entityId: id, type: storedType('advisory-plan.changes-requested') },
+      }),
+    );
+    expect(bells.map((b) => b.recipientUserId).sort()).toEqual(
+      [staff.adminA.id, staff.ownerA.id].sort(),
+    );
+    expect(JSON.stringify(bells)).not.toContain('one shop');
+
+    // The revision answers it, with who and when; the client no longer sees it as open.
+    ok(await setStatus(id, 'DRAFT'));
+    ok(await setStatus(id, 'IN_REVIEW'));
+    ok(await ask(id, staff.ownerA, undefined, 'One shop first (fake)'));
+    const answered = await detail(id);
+    expect(answered).toMatchObject({ openChangeRequests: 0, pendingVersion: 2 });
+    expect(answered.changeRequests[0]).toMatchObject({
+      status: 'RESOLVED',
+      resolvedBy: { userId: staff.ownerA.id },
+    });
+    expect(MyAdvisoryPlan.parse(ok(await portal('get', `/plans/${id}`, logins.x)))).toMatchObject({
+      version: 2,
+      changeRequest: null,
+      can: { requestChanges: true },
+    });
+  });
+
+  it('BP-14: the preview is the client’s own view, and says what stops the send; nothing is kept', async () => {
+    const id = await readyPlan('Preview me');
+    const preview = async (who: Who = staff.ownerA, f: 'a' | 'b' = 'a') =>
+      firm('get', `/plans/${id}/approval-preview`, who, undefined, f);
+    const before = AdvisoryPlanApprovalPreview.parse(ok(await preview()));
+    expect(before).toMatchObject({ version: 1, previousVersion: null, problems: [] });
+    expectError(await preview(staff.ownerB, 'b'), 404, 'NOT_FOUND');
+    expect(await inFirm('a', (tx) => tx.advisoryPlanVersion.count({ where: { planId: id } }))).toBe(
+      0,
+    );
+    ok(await ask(id));
+    // Exactly what the client then reads.
+    const { sections, goals, summary, planType, services, recommendations } = MyAdvisoryPlan.parse(
+      ok(await portal('get', `/plans/${id}`, logins.x)),
+    );
+    expect(before.plan).toMatchObject({
+      sections,
+      goals,
+      summary,
+      planType,
+      services,
+      recommendations,
+    });
+    const draft = await readyPlan('Preview a draft', 'DRAFT', false);
+    const early = AdvisoryPlanApprovalPreview.parse(
+      ok(await firm('get', `/plans/${draft}/approval-preview`, staff.ownerA)),
+    );
+    expect(early.problems).toEqual([
+      'Add at least one goal to the plan',
+      'Submit the plan for staff review first',
+    ]);
+  });
+
+  it('BP-03, BP-06, BP-07: a Comprehensive plan needs its sections, keeps their order, and the client reads them', async () => {
+    const id = await readyPlan('Whole plan', 'DRAFT');
+    const save = async (body: object) =>
+      firm('patch', `/plans/${id}`, staff.ownerA, { etag: (await detail(id)).etag, ...body });
+    ok(
+      await save({
+        planType: 'COMPREHENSIVE',
+        profile: {
+          registration: {
+            status: 'IN_PROGRESS',
+            jurisdiction: 'Georgia',
+            steps: [{ title: 'File the articles (fake)', done: false }],
+          },
+        },
+        strategy: { website: { status: 'PLANNED', objectives: 'Online orders (fake)' } },
+      }),
+    );
+    // The editor's own top keys are not this contract's: only known ones are taken.
+    expectError(await save({ document: { layout: {} } }), 400, 'VALIDATION_FAILED');
+    ok(await setStatus(id, 'IN_REVIEW'));
+    const refused = await ask(id);
+    expectError(refused, 409, 'PLAN_NOT_READY');
+    expect(JSON.stringify(refused.body)).toContain('Write “Executive Summary” (stage 5)');
+    ok(await setStatus(id, 'DRAFT'));
+
+    const written = missingSections('COMPREHENSIVE', {}).map((x) => ({
+      key: x.key,
+      included: true,
+      text: `Fake words for ${x.title}`,
+    }));
+    // Risks moved to the front.
+    const risks = written.pop()!;
+    ok(await save({ document: { sections: [risks, ...written] } }));
+    ok(await setStatus(id, 'IN_REVIEW'));
+    ok(await ask(id));
+    const plan = MyAdvisoryPlan.parse(ok(await portal('get', `/plans/${id}`, logins.x)));
+    expect(plan).toMatchObject({
+      planType: 'Comprehensive',
+      registration: { status: 'IN_PROGRESS', jurisdiction: 'Georgia' },
+      website: { status: 'PLANNED', objectives: 'Online orders (fake)' },
+    });
+    expect(plan.sections.map((x) => x.key).slice(0, 2)).toEqual(['RISKS', 'EXECUTIVE_SUMMARY']);
+    // Milestones stands without words (it lists the goals); Funding stays out until included.
+    expect(plan.sections.map((x) => x.key)).toContain('MILESTONES');
+    expect(plan.sections.map((x) => x.key)).not.toContain('FUNDING');
   });
 
   it('Finalize waits for the client’s approval when the client has a portal login; without one it finalizes as before', async () => {

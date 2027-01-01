@@ -57,9 +57,10 @@ describe('BP-05: the plan document as stored', () => {
     const stored = toStore(builder, { document, ...facts });
     expect(stored).toMatchObject(builder);
     expect(planDocOf(stored)).toEqual(document);
-    // With only theirs in it, the editor's document is empty and a version keeps none.
+    // With only theirs in it, the editor's pages are empty and a version keeps the sections alone.
     expect(planDocOf(builder)).toEqual(EMPTY_PLAN_DOC);
-    expect(keptPlanDoc(builder)).toBeUndefined();
+    expect(keptPlanDoc(builder)).toEqual(builder);
+    expect(keptPlanDoc(stored)).toEqual({ ...builder, layout: { format: 1, document } });
   });
 
   it('reads an empty column, or a format it does not know, as an empty document', () => {
@@ -74,7 +75,10 @@ describe('BP-05: the plan document as stored', () => {
       toStore({}, { document, revision: 3, savedAt: 'x', savedByUserId: id() }),
     );
     expect(kept).toEqual({ layout: { format: 1, document } });
-    expect(keptPlanDoc({})).toBeUndefined();
+    // A kept value reads back as itself, so a version compares with its plan.
+    expect(keptPlanDoc(kept)).toEqual(kept);
+    expect(keptPlanDoc({})).toEqual({});
+    expect(keptPlanDoc(undefined)).toEqual({});
   });
 
   it('refuses a document over the limit', () => {

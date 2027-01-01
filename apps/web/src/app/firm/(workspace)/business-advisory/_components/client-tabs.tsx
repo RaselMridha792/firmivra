@@ -1,6 +1,11 @@
 'use client';
 
-import type { AdvisoryPlanRow, AdvisoryVersionRow, InternalNote } from '@firmivra/types';
+import {
+  type AdvisoryPlanRow,
+  type AdvisoryVersionRow,
+  type InternalNote,
+  planTypeLabel,
+} from '@firmivra/types';
 import {
   Badge,
   Button,
@@ -106,7 +111,7 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
       ),
     },
     { id: 'year', label: 'Year', cell: (r) => r.targetYear },
-    { id: 'type', label: 'Type', cell: (r) => r.planType ?? '—' },
+    { id: 'type', label: 'Type', cell: (r) => planTypeLabel(r.planType) ?? '—' },
     {
       id: 'status',
       label: 'Status',
@@ -196,7 +201,7 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
                 <dt className="text-muted">Target year / type</dt>
                 <dd className="text-heading">
                   {p.targetYear}
-                  {p.planType ? ` · ${p.planType}` : ''}
+                  {p.planType ? ` · ${planTypeLabel(p.planType)}` : ''}
                 </dd>
                 <dt className="text-muted">Where it stands</dt>
                 <dd className="text-heading">

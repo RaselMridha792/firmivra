@@ -13,7 +13,7 @@ export interface CoverageCategory {
   archived: boolean;
 }
 
-/** One of the firm's Business Development services. */
+/** One of the firm's services, of any kind (their names are unique in a firm). */
 export interface CoverageService {
   id: string;
   name: string;

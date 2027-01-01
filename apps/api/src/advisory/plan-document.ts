@@ -52,10 +52,15 @@ export const toStore = (before: unknown, s: StoredPlanDoc): Record<string, unkno
   layout: { format: FORMAT, ...s },
 });
 
-/** What a version keeps: the document, or nothing while nothing is written in it. */
-export function keptPlanDoc(stored: unknown): Record<string, unknown> | undefined {
+/**
+ * What a version keeps of the column: every other key as it is (the written sections), and the pages
+ * without the save's facts, or no `layout` while nothing is on them. Of a kept value it is the same
+ * value, so a plan and its version compare by what was written.
+ */
+export function keptPlanDoc(stored: unknown): Record<string, unknown> {
+  const { layout: _layout, ...rest } = objectOf(stored);
   const document = planDocOf(stored);
-  return planDocIsEmpty(document) ? undefined : { layout: { format: FORMAT, document } };
+  return planDocIsEmpty(document) ? rest : { ...rest, layout: { format: FORMAT, document } };
 }
 
 /** 413 DOCUMENT_TOO_LARGE: more than the plan can keep. */

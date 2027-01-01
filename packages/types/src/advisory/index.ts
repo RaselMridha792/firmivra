@@ -1,3 +1,4 @@
+export * from './plan-outline.js';
 export * from './schemas.js';
 export * from './portal.js';
 export * from './coverage.js';

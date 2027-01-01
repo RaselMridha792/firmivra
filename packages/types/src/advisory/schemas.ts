@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Address, CalendarDate, MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { HttpsUrl } from '../content/schemas.js';
+import { AdvisoryPlanDocument, AdvisoryPlanDocumentView } from './plan-outline.js';
 import { UploadContentType } from '../documents/schemas.js';
 import {
   EinStatus,
@@ -645,6 +646,24 @@ export const AdvisoryPlanProfile = z.strictObject({
     .array(z.strictObject({ name: text(200), role: clearable(text(100)) }))
     .max(30)
     .optional(),
+  /** BP-02: what the plan is for ("Growth Plan", "Funding Plan"), apart from its type. */
+  focus: clearable(text(60)),
+  /** BP-07: the business's registration (its entity type is above). Never an EIN. */
+  registration: z
+    .strictObject({
+      status: z
+        .enum(['REGISTERED', 'IN_PROGRESS', 'NOT_REGISTERED', 'NOT_APPLICABLE'])
+        .nullable()
+        .optional(),
+      /** The state or place it is registered in. */
+      jurisdiction: clearable(text(100)),
+      /** What is still to do, where it applies. */
+      steps: z
+        .array(z.strictObject({ title: text(200), done: z.boolean() }))
+        .max(20, 'List at most 20 steps')
+        .optional(),
+    })
+    .optional(),
   /** Additional Information: how the client found the firm ("Existing Client", "Referral"). */
   referralSource: clearable(text(100)),
   /** Additional Information: anything else about the business the plan should keep. */
@@ -713,6 +732,16 @@ export const AdvisoryPlanStrategy = z
       )
       .max(20)
       .refine((a) => new Set(a.map((x) => x.area)).size === a.length, 'Use each area once')
+      .optional(),
+    /** BP-06: the Website & Branding tab of Goals & Strategy. */
+    website: z
+      .strictObject({
+        /** Name, tagline, colors, tone: what the brand is. */
+        brandIdentity: clearable(text(2_000, 'many')),
+        status: z.enum(['NONE', 'PLANNED', 'LIVE', 'REDESIGN']).nullable().optional(),
+        objectives: clearable(text(2_000, 'many')),
+        plannedWork: clearable(text(2_000, 'many')),
+      })
       .optional(),
   })
   .refine((s) => !(s.noFocusArea && s.areas?.length), {
@@ -786,6 +815,15 @@ export const AdvisoryPlanRow = z.object({
    * Approval instead). Without a login, Finalize works as before.
    */
   clientApprovalRequired: z.boolean(),
+  /**
+   * BP-10: the newest version the client approved in the portal; it stays while a revision is
+   * written or waits (`clientApproval` starts again with each revision).
+   */
+  approvedVersion: z.number().int().min(1).nullable(),
+  /** BP-10: the version that is with the client: awaiting their approval, or sent back by them. */
+  pendingVersion: z.number().int().min(1).nullable(),
+  /** BA-13: the client's requests for changes that no revision has answered yet. */
+  openChangeRequests: z.number().int().min(0),
   archived: z.boolean(),
   updatedAt: DateTime,
 });
@@ -845,7 +883,26 @@ export const AdvisoryMilestone = z.object({
 });
 export type AdvisoryMilestone = z.infer<typeof AdvisoryMilestone>;
 
+/** BA-13: a change the client asked for, on exactly one version of the plan. */
+export const AdvisoryPlanChangeRequest = z.object({
+  id: z.uuid(),
+  versionNo: z.number().int().min(1),
+  comment: z.string(),
+  /** The client login's name. */
+  requestedBy: z.string().nullable(),
+  requestedAt: DateTime,
+  /** RESOLVED once a revision went back to the client. */
+  status: z.enum(['OPEN', 'RESOLVED']),
+  resolvedBy: MemberRef.nullable(),
+  resolvedAt: DateTime.nullable(),
+});
+export type AdvisoryPlanChangeRequest = z.infer<typeof AdvisoryPlanChangeRequest>;
+
 export const AdvisoryPlanDetail = AdvisoryPlanRow.extend({
+  /** BP-03: the plan's sections and, later, its page layout. */
+  document: AdvisoryPlanDocumentView,
+  /** BA-13: newest first. */
+  changeRequests: z.array(AdvisoryPlanChangeRequest),
   profile: AdvisoryPlanProfile,
   assessment: AdvisoryPlanAssessment,
   strategy: AdvisoryPlanStrategy,
@@ -894,8 +951,8 @@ export const CreateAdvisoryPlanRequest = z.strictObject({
 export type CreateAdvisoryPlanRequest = z.input<typeof CreateAdvisoryPlanRequest>;
 
 /**
- * PATCH .../plans/{id}: the fields of any stage; only what is sent changes. The three documents
- * (`profile`, `assessment`, `strategy`) are merged at their top-level keys: a key sent replaces
+ * PATCH .../plans/{id}: the fields of any stage; only what is sent changes. The four documents
+ * (`profile`, `assessment`, `strategy`, `document`) are merged at their top-level keys: a key sent replaces
  * that part, a key not sent stays. `step` records the wizard step. `etag` guards a concurrent
  * save. A change of status follows POST .../status.
  */
@@ -908,6 +965,7 @@ export const UpdateAdvisoryPlanRequest = z
     profile: AdvisoryPlanProfile.optional(),
     assessment: AdvisoryPlanAssessment.optional(),
     strategy: AdvisoryPlanStrategy.optional(),
+    document: AdvisoryPlanDocument.optional(),
     etag: Etag,
   })
   .refine(
@@ -984,6 +1042,11 @@ export type AdvisoryPlanSendPreview = z.infer<typeof AdvisoryPlanSendPreview>;
  */
 export const RequestAdvisoryPlanApprovalRequest = z.strictObject({
   etag: Etag,
+  /**
+   * BP-14: what changed since the version the client last got; needed for a revision (409
+   * PLAN_NOT_READY). The client reads it above the plan.
+   */
+  revisionSummary: clearable(text(1_000, 'many')),
   message: clearable(text(2_000, 'many')),
 });
 export type RequestAdvisoryPlanApprovalRequest = z.input<typeof RequestAdvisoryPlanApprovalRequest>;
@@ -1029,6 +1092,11 @@ export const AdvisoryVersionDetail = AdvisoryVersionRow.extend({
   ),
   /** The figures and assumptions used; null without "View financial analysis". */
   financials: z.array(AdvisoryFinancialRow).nullable(),
+  /** BP-03: its type and written sections (both missing on a version kept before them). */
+  planType: z.string().nullable(),
+  document: AdvisoryPlanDocumentView,
+  /** BP-14: what the firm told the client changed in this version. */
+  revisionSummary: z.string().nullable(),
   disclaimer: z.string(),
 });
 export type AdvisoryVersionDetail = z.infer<typeof AdvisoryVersionDetail>;
@@ -1355,6 +1423,8 @@ export type AddAdvisoryActionNoteRequest = z.input<typeof AddAdvisoryActionNoteR
 export const AdvisoryMeetingsQuery = z.strictObject({
   advisoryClientId: AdvisoryClientId.optional(),
   when: z.enum(['upcoming', 'past', 'all']).optional().default('upcoming'),
+  /** With `upcoming`: leaves the canceled ones out (a client's next meeting). */
+  scheduledOnly: z.union([z.boolean(), z.stringbool()]).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(100).optional().default(25),
 });

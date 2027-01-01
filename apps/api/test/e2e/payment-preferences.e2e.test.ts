@@ -355,6 +355,12 @@ describe('payment preferences (IP-F13)', () => {
       (await call('post', `/tax-rates/${b.id}/archive`, fx.users.ownerA)).body,
     ).items;
     expect(after.map((t) => t.id)).not.toContain(b.id);
+    // A removed rate's name is free again (#89): a mistyped one is replaced under its own name.
+    const again = await call('post', '/tax-rates', fx.users.ownerA, {
+      name: `County ${run}`,
+      rateBps: 150,
+    });
+    expect([again.status, (again.body as { rateBps: number }).rateBps]).toEqual([201, 150]);
   });
 
   it('manages invoice templates the same way', async () => {

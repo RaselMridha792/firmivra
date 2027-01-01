@@ -378,6 +378,10 @@ export class AdvisoryGoalsService {
    */
   private async rollup(ctx: AdvisoryCtx, goalId: string): Promise<void> {
     const { tx, businessId } = ctx;
+    // Two milestones saved together: the second waits, then reads the first's change too.
+    await tx.$queryRaw`
+      SELECT 1 FROM advisory_goals WHERE business_id = ${businessId}::uuid AND id = ${goalId}::uuid
+      FOR UPDATE`;
     const g = await tx.advisoryGoal.findFirstOrThrow({
       where: { businessId, id: goalId },
       select: {

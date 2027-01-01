@@ -81,8 +81,13 @@ export const advErrors = {
     }),
 };
 
-/** Locked for edits: finalized, sent, or waiting for the client's approval (B9, B10). */
-export const LOCKED_PLAN: readonly string[] = ['FINALIZED', 'SENT', 'AWAITING_CLIENT_APPROVAL'];
+/** Locked for edits: finalized, sent, or with the client (B9, B10, BA-13). */
+export const LOCKED_PLAN: readonly string[] = [
+  'FINALIZED',
+  'SENT',
+  'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
+];
 
 // ---------- What the caller may do ----------
 
