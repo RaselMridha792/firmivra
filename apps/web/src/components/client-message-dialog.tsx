@@ -83,6 +83,7 @@ export function ClientMessageDialog({
         subject,
         body,
         addToTimeline: true,
+        ...template.sent,
         ...(engagementId ? { engagementId } : {}),
         ...(related ? { related } : {}),
         ...(choices.delivery ? { delivery: choices.delivery } : {}),

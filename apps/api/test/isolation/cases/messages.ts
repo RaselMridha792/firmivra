@@ -165,7 +165,7 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'client' },
     // Not swept: `related.id`. It is stored as the thread's link and echoed, never looked up, so
     // it can't reach another firm's record (NOT_RECORDS in body-ids.ts). Check it if that changes.
-    bodyIds: { engagementId: 'engagement' },
+    bodyIds: { engagementId: 'engagement', messageTemplateId: 'tplActive' },
     // N8-05: with the client's timeline entry, written in the same firm-scoped transaction.
     body: { subject: 'Fake subject', body: 'Fake message', addToTimeline: true },
   },
@@ -258,7 +258,7 @@ export const cases: CaseModule['cases'] = {
   // MSG-F12: the reply's files are the thread client's own documents.
   'POST /api/v1/business/message-threads/:id/messages': {
     ...thread,
-    bodyIds: { documentIds: 'document' },
+    bodyIds: { documentIds: 'document', messageTemplateId: 'tplActive' },
     body: { body: 'Fake', documentIds: [PH] },
   },
   'POST /api/v1/business/message-threads/:id/read': { ...thread, body: {} },

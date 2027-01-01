@@ -165,6 +165,7 @@ export const cases: CaseModule['cases'] = {
       clientId: 'client',
       serviceId: 'engagement',
       templateId: 'requestTemplate',
+      messageTemplateId: 'tplActive',
       assignedUserId: 'adminUser',
       'items.categoryId': 'documentCategory',
     },

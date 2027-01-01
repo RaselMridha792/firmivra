@@ -65,7 +65,13 @@ export function useClientWords({
   label: string;
   rows: number;
   limit: number;
-}): { field: ReactNode; blocked: boolean; used: boolean; reset: () => void } {
+}): {
+  field: ReactNode;
+  blocked: boolean;
+  used: boolean;
+  sent: { messageTemplateId?: string };
+  reset: () => void;
+} {
   const template = useMessageTemplate({
     clientId,
     text: value,
@@ -77,6 +83,7 @@ export function useClientWords({
   return {
     blocked: template.unfilled || over,
     used: template.used,
+    sent: template.sent,
     reset: template.reset,
     field: (
       <div className="flex flex-col gap-3">

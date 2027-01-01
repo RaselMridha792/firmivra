@@ -2907,6 +2907,170 @@ describe('M07: invoice and payment messages from a template', () => {
   });
 });
 
+describe('R3-M08, M13, M16: the template behind a message, a checklist or a document request', () => {
+  let plan = '';
+  let thread = '';
+  beforeAll(async () => {
+    await inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.a, kind: 'ANNUAL_TAX', name: mark('Tax'), status: 'ACTIVE' },
+      });
+      await tx.engagement.create({
+        data: { businessId: firms.a, clientId: clients.c1, serviceId: service.id, title: 'Tax' },
+      });
+    });
+    plan = (
+      ok(
+        await call('post', '/tax-planning/plans', people.ownerA, {
+          clientId: clients.c1,
+          planYear: 2026,
+          name: mark('Plan'),
+          filingStatus: 'SINGLE',
+        }),
+        201,
+      ) as { id: string }
+    ).id;
+    thread = (
+      ok(
+        await call('post', `/clients/${clients.c1}/message-threads`, people.ownerA, {
+          subject: 'Fake first conversation',
+          body: 'Fake first message',
+        }),
+        201,
+      ) as { id: string }
+    ).id;
+  });
+
+  /** Each place that takes a template's words: its request, its module and the template's kind. */
+  const places = [
+    {
+      what: 'a new conversation',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [
+        `/clients/${clients.c1}/message-threads`,
+        { subject: mark('Words'), body: 'Fake words' },
+      ],
+    },
+    {
+      what: 'a reply',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [`/message-threads/${thread}/messages`, { body: 'Fake words' }],
+    },
+    {
+      what: 'a checklist task',
+      kind: 'TASK',
+      module: 'task',
+      send: () => [
+        '/tasks',
+        { clientId: clients.c1, title: mark('Words'), checklist: [{ label: 'Fake step' }] },
+      ],
+    },
+    {
+      what: 'a document request',
+      kind: 'PORTAL_MESSAGE',
+      module: 'document_request_packet',
+      send: () => [
+        '/document-request-packets',
+        {
+          idempotencyKey: randomUUID(),
+          clientId: clients.c1,
+          title: mark('Words'),
+          messageBody: 'Fake words',
+          items: [{ title: 'Fake W-2' }],
+        },
+      ],
+    },
+    {
+      what: 'a tax plan’s information request',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [
+        `/tax-planning/plans/${plan}/requests`,
+        { direction: 'FIRM_TO_CLIENT', kind: 'INFORMATION', body: 'Fake words' },
+      ],
+    },
+  ] satisfies { what: string; kind: string; module: string; send: () => [string, object] }[];
+
+  /** What the firm holds of each record these places make. */
+  const made = () =>
+    inFirm('a', async (tx) => ({
+      threads: await tx.messageThread.count(),
+      messages: await tx.message.count(),
+      tasks: await tx.task.count(),
+      packets: await tx.documentRequestPacket.count(),
+      planRequests: await tx.taxPlanRequest.count(),
+      uses: await tx.auditLog.count({ where: { action: 'message_template.used' } }),
+    }));
+
+  it.each(places)('$what records its template once, on its own record', async (place) => {
+    const t = await make({ kind: place.kind, status: 'ACTIVE', access: 'TEAM' });
+    const [path, body] = place.send();
+    const res = await call('post', path, people.ownerA, { ...body, messageTemplateId: t.id });
+    expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(1);
+    expect(after.recentUses).toHaveLength(1);
+    expect(after.recentUses[0]).toMatchObject({
+      usedBy: { userId: people.ownerA.id },
+      usedIn: { module: place.module },
+    });
+    const used = (await auditActions(t.id)).concat(
+      await auditActions(after.recentUses[0]!.usedIn!.id!),
+    );
+    expect(used.filter((a) => a.action === 'message_template.used')).toHaveLength(1);
+    expect(JSON.stringify(used)).not.toContain('Fake words');
+  });
+
+  it.each(places)(
+    '$what refuses a template the sender cannot use, and makes nothing',
+    async (place) => {
+      const kind = place.kind;
+      const refused = [
+        await make({ kind, status: 'ACTIVE', access: 'PRIVATE' }),
+        await make({ kind, status: 'DRAFT', access: 'TEAM' }),
+        await make({ kind, status: 'ACTIVE', access: 'TEAM' }, people.ownerB, 'b'),
+      ];
+      const before = await made();
+      for (const t of refused) {
+        const [path, body] = place.send();
+        expectError(
+          await call('post', path, people.staffA, { ...body, messageTemplateId: t.id }),
+          404,
+          'NOT_FOUND',
+        );
+      }
+      expect(await made()).toEqual(before);
+    },
+  );
+
+  it('a retried document request and a checklist of another kind record nothing more', async () => {
+    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    const body = {
+      idempotencyKey: randomUUID(),
+      clientId: clients.c1,
+      title: mark('Retried'),
+      messageBody: 'Fake words',
+      messageTemplateId: t.id,
+    };
+    const first = ok(await call('post', '/document-request-packets', people.ownerA, body), 201);
+    const again = ok(await call('post', '/document-request-packets', people.ownerA, body), 201);
+    expect((again as { id: string }).id).toBe((first as { id: string }).id);
+    // A task's checklist comes from a Task template only.
+    expectError(
+      await call('post', '/tasks', people.ownerA, {
+        clientId: clients.c1,
+        title: mark('Wrong kind'),
+        messageTemplateId: t.id,
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await getT(t.id)).useCount).toBe(1);
+  });
+});
+
 describe('M01: Used in, for the record a template was used on', () => {
   /** A message sent from the template on the outbound path: its own record. */
   const sent = async (who: Who, templateId: string, clientId: string, firm: 'a' | 'b') => {

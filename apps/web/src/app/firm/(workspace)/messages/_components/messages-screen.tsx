@@ -623,10 +623,12 @@ function Conversation({
     try {
       await api.messages.send(thread.id, {
         ...(body.trim() ? { body: body.trim() } : {}),
+        ...template.sent,
         ...(files.length ? { documentIds: files.map((f) => f.documentId) } : {}),
         ...(choices.delivery ? { delivery: choices.delivery } : {}),
       });
       setBody('');
+      template.reset();
       setFiles([]);
       choices.reset();
       await detail.refetch();
@@ -1302,6 +1304,7 @@ export function NewMessageDialog({
                   const t = await api.messages.create(clientId, {
                     subject: subject.trim(),
                     body: body.trim(),
+                    ...template.sent,
                     ...(choices.delivery ? { delivery: choices.delivery } : {}),
                   });
                   onSent(t);

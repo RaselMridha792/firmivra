@@ -109,6 +109,7 @@ function ChecklistDialog({
         checklist: steps.map((label) => ({ label })),
         // A deadline takes one task for each template, and that one is its Create Task's own.
         ...(linkedId && !deadlineId ? { templateId: linkedId } : {}),
+        messageTemplateId: template.id,
         idempotencyKey,
       }),
     { onSuccess: () => qc.invalidateQueries({ queryKey: ['tasks'] }) },

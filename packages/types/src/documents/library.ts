@@ -642,6 +642,11 @@ export const CreateRequestPacketRequest = z.strictObject({
   copyTemplateItems: z.boolean().optional().default(true),
   items: z.array(ItemInput).max(100).optional(),
   send: z.boolean().optional().default(false),
+  /**
+   * Templates M06: the library's template the message came from (active, one the member may use,
+   * else 404 and nothing is made). Its use is recorded on the request.
+   */
+  messageTemplateId: z.uuid().optional(),
   ...PacketSetup,
 });
 export type CreateRequestPacketRequest = z.input<typeof CreateRequestPacketRequest>;

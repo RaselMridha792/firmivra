@@ -295,7 +295,7 @@ export const cases: CaseModule['cases'] = {
   'GET /api/v1/portal/:firmSlug/me/tasks/:id': { params: { id: 'taskClientVisible' } },
   [`POST ${BASE}/tasks`]: {
     params: {},
-    bodyIds: NEW_TASK_IDS,
+    bodyIds: { ...NEW_TASK_IDS, messageTemplateId: 'tplTaskActive' },
     body: {
       title: 'Fake task',
       checklist: [{ label: 'Fake step', assignedUserId: PLACEHOLDER }],

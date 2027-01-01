@@ -1,7 +1,9 @@
 import type { TxClient } from '@firmivra/db';
 import type { MessageTemplateKind, TemplateUsePurpose } from '@firmivra/types';
 import type { AuditService } from '../audit/audit.service.js';
+import type { ClientsActor } from '../clients/clients.service.js';
 import { notFound } from '../workspaces/common.js';
+import { visibleTo } from './templates.common.js';
 
 /**
  * Templates Review 3 M02: the firm's active Email template an action's words came from. Another
@@ -19,6 +21,26 @@ export async function requireTemplate(
 ): Promise<void> {
   const found = await tx.messageTemplate.findFirst({
     where: { businessId, id, status: 'ACTIVE', kind: { in: kinds } },
+    select: { id: true },
+  });
+  if (!found) throw notFound();
+}
+
+/**
+ * The firm's active template the words of a message, a request or a checklist came from, one the
+ * member may use (theirs, a team one, or one shared with them). Any other is 404.
+ */
+export async function requireUsableTemplate(
+  tx: TxClient,
+  businessId: string,
+  actor: ClientsActor,
+  id: string,
+  kind?: MessageTemplateKind,
+): Promise<void> {
+  const found = await tx.messageTemplate.findFirst({
+    where: {
+      AND: [{ businessId, id, status: 'ACTIVE', ...(kind ? { kind } : {}) }, visibleTo(actor)],
+    },
     select: { id: true },
   });
   if (!found) throw notFound();

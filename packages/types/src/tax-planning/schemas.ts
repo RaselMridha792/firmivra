@@ -895,6 +895,8 @@ export const CreatePlanRequestRequest = z.discriminatedUnion('direction', [
     direction: z.literal('FIRM_TO_CLIENT'),
     kind: z.enum(['INFORMATION', 'DOCUMENT']),
     body: text(4_000, 'many'),
+    /** Templates M13: the template the words came from (active, usable, else 404); use recorded. */
+    messageTemplateId: z.uuid().optional(),
   }),
   z.strictObject({
     direction: z.literal('CLIENT_TO_FIRM'),
@@ -1765,6 +1767,8 @@ export const SendPlanningResourceRequest = z.strictObject({
   clientId: z.uuid(),
   channel: z.enum(['PORTAL_MESSAGE', 'EMAIL']),
   message: clearable(text(2_000, 'many')),
+  /** Templates M13: the template the message came from (active, usable, else 404); use recorded. */
+  messageTemplateId: z.uuid().optional(),
 });
 export type SendPlanningResourceRequest = z.input<typeof SendPlanningResourceRequest>;
 

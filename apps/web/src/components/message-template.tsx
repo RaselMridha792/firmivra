@@ -29,7 +29,14 @@ export function useMessageTemplate({
   /** The longest text this message takes, when shorter than a conversation's. */
   maxLength?: number;
   onUse: (picked: PickedTemplate) => void;
-}): { picker: ReactNode; unfilled: boolean; used: boolean; reset: () => void } {
+}): {
+  picker: ReactNode;
+  unfilled: boolean;
+  used: boolean;
+  /** Sent with the message, so the template's use is recorded. */
+  sent: { messageTemplateId?: string };
+  reset: () => void;
+} {
   const [picked, setPicked] = useState<PickedTemplate>();
   const open = (picked?.unresolved ?? []).filter((f) => text.includes(`[${f}]`));
   const picker = (
@@ -71,6 +78,7 @@ export function useMessageTemplate({
     picker,
     unfilled: open.length > 0,
     used: picked !== undefined,
+    sent: picked && text.trim() ? { messageTemplateId: picked.templateId } : {},
     reset: () => setPicked(undefined),
   };
 }

@@ -107,6 +107,7 @@ describe('usedInHref (M01)', () => {
     ['bookkeeping_period', 'Bookkeeping', `/bookkeeping/periods/${id}`],
     ['client', 'Clients', `/clients/${id}`],
     ['client_account', 'Client Sign-Ups', `/sign-ups?request=${id}`],
+    ['document_request_packet', 'Documents', `/documents/requests/${id}`],
     ['intake', 'Intake Forms', `/intake-forms/${id}`],
     ['lead', 'Leads', `/leads/${id}`],
     ['report_schedule', 'Reports', '/reports/library?tab=scheduled'],

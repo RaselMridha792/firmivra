@@ -790,6 +790,7 @@ export class TaxOverviewService {
           ...(body.message ? ['', body.message] : []),
         ].join('\n'),
         repliesEnabled: true,
+        ...(body.messageTemplateId ? { messageTemplateId: body.messageTemplateId } : {}),
       });
       await this.audit.logIn(
         ctx.tx,

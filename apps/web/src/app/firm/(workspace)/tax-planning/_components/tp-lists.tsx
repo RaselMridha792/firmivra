@@ -1729,7 +1729,7 @@ export function PlanningResources() {
                     await api.taxPlanning.sendResource(sending, {
                       clientId,
                       channel,
-                      ...(note.trim() ? { message: note.trim() } : {}),
+                      ...(note.trim() ? { message: note.trim(), ...words.sent } : {}),
                     });
                     setMsg({ text: 'Resource sent.', tone: 'success' });
                   } catch (e) {

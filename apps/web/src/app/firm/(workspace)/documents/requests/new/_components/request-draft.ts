@@ -41,7 +41,7 @@ export interface RequestDraft {
   subjectEdited: boolean;
   messageEdited: boolean;
   /** M06: the message template the words came from, and its fields that had no value. */
-  messageTemplate: { name: string; unresolved: string[] } | null;
+  messageTemplate: { templateId: string; name: string; unresolved: string[] } | null;
   notifyEmail: boolean;
   notifyPortal: boolean;
   notifySms: boolean;
@@ -119,6 +119,7 @@ export function withTemplate(items: DraftItem[], template: RequestTemplate): Dra
 
 /** M06: a message template's words in the request; its subject too, when it has one. */
 export function withMessage(picked: {
+  templateId: string;
   name: string;
   subject: string | null;
   text: string;
@@ -128,7 +129,11 @@ export function withMessage(picked: {
   return {
     message: picked.text.slice(0, MESSAGE_MAX),
     messageEdited: true,
-    messageTemplate: { name: picked.name, unresolved: picked.unresolved },
+    messageTemplate: {
+      templateId: picked.templateId,
+      name: picked.name,
+      unresolved: picked.unresolved,
+    },
     ...(subject ? { subject, subjectEdited: true } : {}),
   };
 }
@@ -245,6 +250,9 @@ export function packetBody(
     expiresAt: draft.expires && draft.expiresOn ? endOfDay(draft.expiresOn) : null,
     messageSubject: text(draft.subject),
     messageBody: text(draft.message),
+    ...(draft.messageTemplate && draft.message.trim()
+      ? { messageTemplateId: draft.messageTemplate.templateId }
+      : {}),
     notifyEmail: draft.notifyEmail,
     notifyPortal: draft.notifyPortal,
     notifySms: draft.notifySms,

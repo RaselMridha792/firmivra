@@ -42,6 +42,7 @@ const USED_IN_MODULE: Record<string, string> = {
   client: 'Clients',
   client_account: 'Client Sign-Ups',
   document_request: 'Documents',
+  document_request_packet: 'Documents',
   intake: 'Intake Forms',
   lead: 'Leads',
   report_schedule: 'Reports',
@@ -76,6 +77,8 @@ export function usedInHref(usedIn: { module: string; id: string | null } | null 
       return `/clients/${usedIn.id}`;
     case 'client_account':
       return `/sign-ups?request=${usedIn.id}`;
+    case 'document_request_packet':
+      return `/documents/requests/${usedIn.id}`;
     case 'intake':
       return `/intake-forms/${usedIn.id}`;
     case 'lead':

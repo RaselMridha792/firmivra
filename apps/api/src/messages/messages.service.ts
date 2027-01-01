@@ -47,6 +47,7 @@ import {
   likeEscape,
 } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { recordTemplateUse, requireUsableTemplate } from '../templates/template-use.js';
 import { MessageNotices } from './message-notices.js';
 
 type FirmListQuery = z.output<typeof ListMessageThreadsQuery>;
@@ -557,6 +558,9 @@ export class MessagesService {
         });
         if (!engagement) throw notFound();
       }
+      // Templates Review 3: checked before anything is made.
+      if (body.messageTemplateId)
+        await requireUsableTemplate(tx, businessId, actor, body.messageTemplateId);
       // New Message's Email channel sends its own email: no notice.
       choices = await this.emailChoices(
         tx,
@@ -600,6 +604,20 @@ export class MessagesService {
           messageId: message.id,
         },
       );
+      if (body.messageTemplateId) {
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.messageTemplateId,
+            purpose: 'MESSAGE',
+            entityType: 'message_thread',
+            entityId: thread.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
+      }
       const made = await this.firmDetail(
         tx,
         businessId,
@@ -644,9 +662,11 @@ export class MessagesService {
     body: string | undefined,
     documentIds: readonly string[] = [],
     delivery?: z.output<typeof MessageDelivery>,
+    messageTemplateId?: string,
   ): Promise<Message> {
     const sent = await this.inFirm(businessId, async (tx) => {
       const t = await this.thread(tx, businessId, actor, id);
+      if (messageTemplateId) await requireUsableTemplate(tx, businessId, actor, messageTemplateId);
       // M22: files with no text: the message says what was sent (the schema needs one of them).
       const text = body ?? (await this.filesLine(tx, businessId, t.clientId, documentIds));
       // A client's thread always has its client (a lead's is another route).
@@ -698,6 +718,20 @@ export class MessagesService {
           ...(attached.length ? { documentIds: attached } : {}),
         },
       );
+      if (messageTemplateId) {
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: messageTemplateId,
+            purpose: 'MESSAGE',
+            entityType: 'message_thread',
+            entityId: t.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
+      }
       const sent = await tx.message.findUniqueOrThrow({
         where: { id: row.id },
         select: messageSelect,

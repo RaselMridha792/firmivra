@@ -64,14 +64,6 @@ export function ThreadDialog({ threadId, onClose }: { threadId: string; onClose:
   const thread = useApiQuery(['messages', 'thread', threadId], () => api.messages.get(threadId));
   const { mutate: markRead } = useApiMutation((tid: string) => api.messages.markRead(tid), refresh);
   const choices = useEmailChoices(thread.data?.client.id);
-  const send = useApiMutation(
-    (body: string) =>
-      api.messages.send(threadId, {
-        body,
-        ...(choices.delivery ? { delivery: choices.delivery } : {}),
-      }),
-    refresh,
-  );
   const [reply, setReply] = useState('');
   // Templates Review 3 M08: the firm's Portal Message templates, filled from this client.
   const template = useMessageTemplate({
@@ -80,6 +72,15 @@ export function ThreadDialog({ threadId, onClose }: { threadId: string; onClose:
     target: 'Reply',
     onUse: (t) => setReply(reply.trim() ? `${reply.trimEnd()}\n\n${t.text}` : t.text),
   });
+  const send = useApiMutation(
+    (body: string) =>
+      api.messages.send(threadId, {
+        body,
+        ...template.sent,
+        ...(choices.delivery ? { delivery: choices.delivery } : {}),
+      }),
+    refresh,
+  );
   useEffect(() => markRead(threadId), [threadId, markRead]);
 
   return (
@@ -187,6 +188,7 @@ export function NewThreadDialog({
         subject,
         body,
         addToTimeline,
+        ...template.sent,
         ...(engagementId ? { engagementId } : {}),
         ...(related ? { related } : {}),
         ...(choices.delivery ? { delivery: choices.delivery } : {}),

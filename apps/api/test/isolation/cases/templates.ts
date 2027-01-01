@@ -87,6 +87,8 @@ export const records: CaseModule['records'] = {
   tplPatch: template(),
   /** TP-F08: a Task template, which stands for one of the firm's task templates. */
   tplTask: template({ kind: 'TASK', subject: null, body: 'Fake step' }),
+  /** An active Task template, whose steps a new task's checklist takes. */
+  tplTaskActive: template({ kind: 'TASK', subject: null, status: 'ACTIVE' }),
   /** R3-M10: an active Tax Workflow template, whose steps a return's checklist takes. */
   tplTaxWorkflow: template({ kind: 'TAX_WORKFLOW', subject: null, status: 'ACTIVE' }),
   /** R3-M18: active ones, which a service or package may be mapped to. */

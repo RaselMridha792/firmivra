@@ -220,7 +220,7 @@ export function CreateRequestScreen() {
         api.templates.get(id),
         api.templates.preview(id, { clientId: presetId ?? '' }),
       ]);
-      return { name: template.name, words };
+      return { id, name: template.name, words };
     },
     enabled: Boolean(messageParam && presetId && !draftId),
     retry: false,
@@ -230,6 +230,7 @@ export function CreateRequestScreen() {
     if (view.client?.id === preset.data.id)
       patch(
         withMessage({
+          templateId: written.data.id,
           name: written.data.name,
           subject: written.data.words.subject,
           text: toPlainText(written.data.words.body),

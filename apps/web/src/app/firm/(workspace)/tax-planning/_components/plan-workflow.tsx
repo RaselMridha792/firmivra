@@ -321,13 +321,13 @@ export function PlanWorkflow({
           clientId={plan.client.id}
           firm={dialog === 'REQUEST_INFORMATION'}
           onClose={close}
-          onSubmit={async (kind, body) => {
+          onSubmit={async (kind, body, sent) => {
             const ok = await run(
               () =>
                 api.taxPlanning.createPlanRequest(
                   plan.id,
                   dialog === 'REQUEST_INFORMATION'
-                    ? { direction: 'FIRM_TO_CLIENT', kind: kind as never, body }
+                    ? { direction: 'FIRM_TO_CLIENT', kind: kind as never, body, ...sent }
                     : { direction: 'CLIENT_TO_FIRM', kind: kind as never, body },
                 ),
               dialog === 'REQUEST_INFORMATION'
@@ -658,7 +658,7 @@ function RequestDialog({
   clientId: string;
   firm: boolean;
   onClose: () => void;
-  onSubmit: (kind: string, body: string) => Promise<void>;
+  onSubmit: (kind: string, body: string, sent: { messageTemplateId?: string }) => Promise<void>;
 }) {
   const kinds = firm
     ? (['INFORMATION', 'DOCUMENT'] as const)
@@ -686,7 +686,7 @@ function RequestDialog({
       submit={firm ? 'Send Request' : 'Record Request'}
       disabled={!body.trim() || (firm && words.blocked)}
       onClose={onClose}
-      onSubmit={() => onSubmit(kind, body.trim())}
+      onSubmit={() => onSubmit(kind, body.trim(), words.sent)}
     >
       <Select
         label={firm ? 'The client answers with' : 'The client asked for'}

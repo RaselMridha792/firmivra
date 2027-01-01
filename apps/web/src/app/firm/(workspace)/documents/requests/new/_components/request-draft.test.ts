@@ -196,6 +196,7 @@ describe('Edit Draft', () => {
 
 describe('a delivery message from a template (Templates Review 3 M06)', () => {
   const picked = {
+    templateId: uuid(900),
     name: 'Fake upload request',
     subject: 'Fake subject',
     text: 'Hello Fake Client, please upload by [Due Date].',
@@ -214,6 +215,14 @@ describe('a delivery message from a template (Templates Review 3 M06)', () => {
     const next = withMessage({ ...picked, subject: null, text: 'x'.repeat(MESSAGE_MAX + 50) });
     expect(next).not.toHaveProperty('subject');
     expect(next.message).toHaveLength(MESSAGE_MAX);
+  });
+
+  it('names the template with the message, so its use is recorded, and not once it is cleared', () => {
+    const options = { idempotencyKey: uuid(901), send: false };
+    const draft = { ...ready(), ...withMessage(picked) };
+    expect(packetBody(draft, options).messageTemplateId).toBe(uuid(900));
+    expect(packetBody({ ...draft, message: ' ' }, options)).not.toHaveProperty('messageTemplateId');
+    expect(packetBody(ready(), options)).not.toHaveProperty('messageTemplateId');
   });
 
   it('is not sent with an unfilled field, and is once it is replaced', () => {

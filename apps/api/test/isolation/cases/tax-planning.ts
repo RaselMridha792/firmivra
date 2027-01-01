@@ -454,7 +454,8 @@ export const cases: CaseModule['cases'] = {
   },
   [`POST ${BASE}/plans/:id/requests`]: {
     params: { id: 'taxPlan' },
-    body: { direction: 'CLIENT_TO_FIRM', kind: 'QUESTION', body: 'Fake question' },
+    bodyIds: { messageTemplateId: 'tplActive' },
+    body: { direction: 'FIRM_TO_CLIENT', kind: 'INFORMATION', body: 'Fake question' },
   },
   [`PATCH ${BASE}/plans/:id/requests/:requestId`]: {
     params: { id: 'taxPlan', requestId: 'taxPlanRequest' },
@@ -554,7 +555,7 @@ export const cases: CaseModule['cases'] = {
 
   [`POST ${BASE}/resources/:key/send`]: {
     params: {},
-    bodyIds: { clientId: 'client' },
+    bodyIds: { clientId: 'client', messageTemplateId: 'tplActive' },
     body: { clientId: PLACEHOLDER, channel: 'EMAIL' },
   },
 };
