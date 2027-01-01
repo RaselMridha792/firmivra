@@ -1,4 +1,5 @@
 import type { MessageTemplateRow, MessageTemplateStatus } from '@firmivra/types';
+import { TEMPLATE_HOME } from './template-homes';
 
 /** What a template's Use does: opens `href`, or is switched off for `reason`. */
 export type TemplateUse = { href: string; label?: string } | { reason: string };
@@ -42,6 +43,8 @@ const MODULE: Partial<Record<MessageTemplateRow['kind'], { href: string; label: 
  * - Payroll (Review 3 M12): the Payroll clients; a run's own actions use its words.
  * - Tax Workflow (Review 3 M10): Tax Returns; Use a Template on a return's Preparation or Reviewer
  *   checklist adds its steps there.
+ * - Appointment, Invoice & Payment and Portal Message (Templates M01): Open in the module where
+ *   staff choose it with Use a Template.
  * Only an active template can be used (TP-F13, TP-F14); the API refuses the others too.
  */
 export function templateUse(
@@ -50,11 +53,13 @@ export function templateUse(
 ): TemplateUse | null {
   const linked = LINKED[row.kind];
   const message = row.kind in CHANNEL;
-  if (!message && !linked && !MODULE[row.kind]) return null;
+  const inModule = MODULE[row.kind];
+  const home = TEMPLATE_HOME[row.kind];
+  if (!message && !linked && !inModule && !home) return null;
   const blocked = blockedUseReason(row.status, canActivate);
   if (blocked) return { reason: blocked };
-  const inModule = MODULE[row.kind];
   if (inModule) return inModule;
+  if (home) return { href: home.href, label: `Open in ${home.module}` };
   if (linked) {
     return row.linkedTemplateId
       ? { href: linked.href(row.linkedTemplateId) }

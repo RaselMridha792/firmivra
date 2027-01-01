@@ -35,6 +35,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type MouseEvent, useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
+import { OriginLink } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { markReturn, ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
@@ -54,6 +55,7 @@ import { ArchiveDialog } from './template-actions';
 import { IMAGE_SIZING, useButtonDialog, useContentImages } from './content-tools';
 import { PreviewDialog } from './template-dialogs';
 import { TemplateHelp } from './template-help';
+import { TEMPLATE_HOME, usedInHref, usedInName } from './template-homes';
 import {
   AUTOMATION_KINDS,
   HAS_SUBJECT,
@@ -150,17 +152,6 @@ const USE_PURPOSE = {
   WORKFLOW: 'Workflow',
 } as const;
 
-/** Recent Uses: a readable module name, never a raw entity type or record id. */
-const USED_IN_MODULE: Record<string, string> = {
-  communication: 'Communications',
-  outbound_message: 'Messages',
-  message_thread: 'Messages',
-  bookkeeping_period: 'Bookkeeping',
-  task: 'Tasks',
-};
-const usedInName = (module: string) =>
-  USED_IN_MODULE[module] ?? module.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-
 /** /templates/new and /templates/[id]/edit. */
 export function TemplateEditorScreen({ id, kindSlug }: { id?: string; kindSlug?: string }) {
   // A new template has nothing to load: null, since a query may not answer undefined (the
@@ -222,6 +213,8 @@ function Editor({
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [preview, setPreview] = useState(false);
   const [impact, setImpact] = useState<string>();
+  // R3-R10: restoring an older text changes what automations send; confirm first, as a save does.
+  const [restoreImpact, setRestoreImpact] = useState<{ version: number; text: string }>();
   const [archiving, setArchiving] = useState(false);
   // TP-F07: images, alignment and a call-to-action button in the rich content.
   const images = useContentImages();
@@ -346,9 +339,33 @@ function Editor({
     options,
   );
   const restoreVersion = useApiMutation(
-    (v: number) => api.templates.restoreVersion((saved as MessageTemplateDetail).id, v),
+    ({ version, confirm }: { version: number; confirm: boolean }) =>
+      api.templates.restoreVersion(
+        (saved as MessageTemplateDetail).id,
+        version,
+        confirm ? { confirmAutomationImpact: true } : {},
+      ),
     options,
   );
+  const doRestore = (version: number, confirm = false) =>
+    restoreVersion.mutate(
+      { version, confirm },
+      {
+        onSuccess: (d) => {
+          setRestoreImpact(undefined);
+          setSaved(d);
+          const f = fromDetail(d);
+          setForm(f);
+          setBaseline(JSON.stringify(f));
+          setMessage({ text: `Version ${version} restored as a new version.`, tone: 'success' });
+        },
+        onError: (e) => {
+          if (e instanceof ApiRequestError && e.code === 'AUTOMATION_IN_USE')
+            setRestoreImpact({ version, text: e.message });
+          else fail(e);
+        },
+      },
+    );
 
   /** Insert a merge field where the cursor is: the subject line or the content. */
   const insert = (token: string) => {
@@ -887,21 +904,7 @@ function Editor({
                   <button
                     type="button"
                     className="text-sm font-medium text-link"
-                    onClick={() =>
-                      restoreVersion.mutate(v.version, {
-                        onSuccess: (d) => {
-                          setSaved(d);
-                          const f = fromDetail(d);
-                          setForm(f);
-                          setBaseline(JSON.stringify(f));
-                          setMessage({
-                            text: `Version ${v.version} restored as a new version.`,
-                            tone: 'success',
-                          });
-                        },
-                        onError: fail,
-                      })
-                    }
+                    onClick={() => doRestore(v.version)}
                   >
                     Restore<span className="sr-only"> version {v.version}</span>
                   </button>
@@ -911,6 +914,21 @@ function Editor({
               </li>
             ))}
           </ul>
+        </section>
+      ) : null}
+
+      {saved && TEMPLATE_HOME[kind] ? (
+        // Templates M01: where staff choose this kind of template, with a way there.
+        <section className={card} aria-label="Where it is used" data-testid="template-home">
+          <h2 className="mb-1 font-display text-lg font-bold text-heading">Where It Is Used</h2>
+          <p className="mb-2 text-sm text-muted">{TEMPLATE_HOME[kind].where}</p>
+          <OriginLink
+            href={TEMPLATE_HOME[kind].href}
+            className="text-sm font-medium text-link"
+            onClick={guard(TEMPLATE_HOME[kind].href)}
+          >
+            Open in {TEMPLATE_HOME[kind].module}
+          </OriginLink>
         </section>
       ) : null}
 
@@ -935,6 +953,16 @@ function Editor({
                   {u.usedIn ? `Used in ${usedInName(u.usedIn.module)} · ` : ''}
                   {dayText(u.usedAt)} · {u.usedBy?.name ?? 'Automation'}
                 </span>
+                {/* Templates M01: open the record it was used on, where it has a page. */}
+                {usedInHref(u.usedIn) ? (
+                  <OriginLink
+                    href={usedInHref(u.usedIn)!}
+                    className="text-sm font-medium text-link"
+                    onClick={guard(usedInHref(u.usedIn)!)}
+                  >
+                    Open<span className="sr-only"> where version {u.version} was used</span>
+                  </OriginLink>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -1053,6 +1081,31 @@ function Editor({
         >
           <p role="alert" className="text-sm text-warning" data-testid="automation-warning">
             {impact} Changing it affects what those automations send.
+          </p>
+        </Modal>
+      ) : null}
+      {restoreImpact ? (
+        <Modal
+          open
+          title={`Restore version ${restoreImpact.version}?`}
+          subtitle={saved?.name}
+          onClose={() => setRestoreImpact(undefined)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setRestoreImpact(undefined)}>
+                Keep Current Version
+              </Button>
+              <Button
+                disabled={restoreVersion.isPending}
+                onClick={() => doRestore(restoreImpact.version, true)}
+              >
+                Restore Anyway
+              </Button>
+            </>
+          }
+        >
+          <p role="alert" className="text-sm text-warning" data-testid="restore-automation-warning">
+            {restoreImpact.text} Restoring an older version changes what those automations send.
           </p>
         </Modal>
       ) : null}

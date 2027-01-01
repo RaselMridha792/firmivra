@@ -22,6 +22,14 @@ export interface Person {
   phone: string | null;
 }
 export type Reason = 'UNSUBSCRIBED' | 'INVALID' | 'MISSING_CHANNEL' | 'NO_CONSENT' | 'DUPLICATE';
+/** The code a recipient left out for this reason is saved with. */
+export const FAILURE_CODE: Record<Reason, string> = {
+  UNSUBSCRIBED: 'unsubscribed',
+  INVALID: 'invalid_address',
+  MISSING_CHANNEL: 'missing_address',
+  NO_CONSENT: 'no_consent',
+  DUPLICATE: 'duplicate',
+};
 /** R3-R05: how an announcement reaches a client: in the portal, or by email (no portal login). */
 export type AnnouncementRoute = 'PORTAL' | 'EMAIL';
 
@@ -104,7 +112,7 @@ export class CommunicationAudienceService {
    * missing, invalid or bouncing. Leads have no portal and are never sent announcements.
    */
   async announcementReach(
-    ctx: SegCtx,
+    ctx: Pick<SegCtx, 'tx' | 'businessId'>,
     people: Person[],
   ): Promise<{
     reasons: Map<string, Exclude<Reason, 'DUPLICATE'>>;

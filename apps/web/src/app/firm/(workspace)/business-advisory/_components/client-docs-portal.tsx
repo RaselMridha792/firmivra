@@ -40,6 +40,7 @@ import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { advisoryEngagements, type FileChoice } from './advisory-engagements';
 import { PortalAccessCard } from './portal-invitation';
+import { TemplatePicker } from '../../../../../components/template-picker';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import { useFirmDocumentMaxBytes } from '../../../../../lib/document-limit';
@@ -628,6 +629,8 @@ function RequestDocumentDialog({
   const [serviceId, setServiceId] = useState(services[0]?.serviceId ?? '');
   const [title, setTitle] = useState('');
   const [instructions, setInstructions] = useState('');
+  // Templates M14: the Document Request template the instructions came from, until edited.
+  const [fromTemplate, setFromTemplate] = useState<string | null>(null);
   const [due, setDue] = useState('');
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -695,8 +698,30 @@ function RequestDocumentDialog({
           rows={3}
           maxLength={1000}
           value={instructions}
-          onChange={(e) => setInstructions(e.target.value)}
+          onChange={(e) => {
+            setInstructions(e.target.value);
+            setFromTemplate(null);
+          }}
         />
+        {/* Templates M14: the firm's Document Request templates, filled for this client. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <TemplatePicker
+            kind="DOCUMENT_REQUEST"
+            target="Instructions for the client"
+            channel="Instructions, on the request in the client's portal"
+            maxLength={1000}
+            context={{ clientId: firmClientId }}
+            onPick={(t) => {
+              setInstructions(t.text.slice(0, 1000));
+              setFromTemplate(t.name);
+            }}
+          />
+          {fromTemplate ? (
+            <span className="text-xs text-muted" data-testid="request-template-note">
+              From “{fromTemplate}”. Edit it here; the template is not changed.
+            </span>
+          ) : null}
+        </div>
         <Input label="Due date" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
       </div>
     </Modal>

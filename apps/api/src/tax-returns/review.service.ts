@@ -855,14 +855,18 @@ export class TaxReturnReviewService {
             updatedByUserId: userId,
           })),
         });
-        await recordTemplateUse(tx, {
-          businessId,
-          templateId: body.templateId,
-          purpose: 'WORKFLOW',
-          entityType: 'tax_return',
-          entityId: id,
-          usedByUserId: userId,
-        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.templateId,
+            purpose: 'WORKFLOW',
+            entityType: 'tax_return',
+            entityId: id,
+            usedByUserId: userId,
+          },
+          this.audit,
+        );
         await this.log(tx, tenant, id, 'checklist_changed', {
           section: body.section,
           action: 'added',

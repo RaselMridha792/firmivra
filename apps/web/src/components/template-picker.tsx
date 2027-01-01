@@ -5,13 +5,13 @@ import {
   type PreviewTemplateRequest,
   type RenderedTemplate,
 } from '@firmivra/types';
-import { Button, Modal, Textarea } from '@firmivra/ui';
+import { Badge, Button, Modal, Textarea } from '@firmivra/ui';
 import Link from 'next/link';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { errorCode, errorMessage } from '../lib/errors';
 import { useApiMutation, useApiQuery } from '../lib/query';
-import { fitWords } from './template-text';
+import { fitWords, toPlainText } from './template-text';
 
 /** The Templates library page of a kind, where a missing template is set up. */
 const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string }>> = {
@@ -69,6 +69,10 @@ interface TemplatePickerProps {
    * the member's own fields are then filled, never a made-up client.
    */
   team?: string;
+  /** M07: templates that fit what this is about come first, marked Suggested (by name). */
+  suggest?: (name: string) => boolean;
+  /** R3-R12: it goes out by email with the firm's footer, so the review shows the footer too. */
+  emailed?: boolean;
 }
 
 /**
@@ -88,6 +92,8 @@ export function TemplatePicker({
   onChoose,
   subtitle,
   team,
+  suggest,
+  emailed,
 }: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -106,6 +112,8 @@ export function TemplatePicker({
           context={context}
           channel={channel}
           maxLength={maxLength}
+          suggest={suggest}
+          emailed={emailed}
           onClose={() => setOpen(false)}
           subtitle={subtitle}
           team={team}
@@ -131,6 +139,8 @@ function PickerDialog({
   context,
   channel,
   maxLength,
+  suggest,
+  emailed,
   onClose,
   onPick,
   onChoose,
@@ -141,6 +151,8 @@ function PickerDialog({
   context: TemplatePickerProps['context'];
   channel: string;
   maxLength: number;
+  suggest?: TemplatePickerProps['suggest'];
+  emailed?: boolean;
   onClose: () => void;
   onPick: (picked: PickedTemplate) => void;
   onChoose: TemplatePickerProps['onChoose'];
@@ -167,7 +179,10 @@ function PickerDialog({
     );
     return pages.flatMap((p) => p.items);
   });
-  const items = list.data ?? [];
+  const all = list.data ?? [];
+  const suggested = (name: string) => suggest?.(name) ?? false;
+  // Suggested first, each group in name order (the list's own order).
+  const items = [...all.filter((t) => suggested(t.name)), ...all.filter((t) => !suggested(t.name))];
   const forbidden = list.isError && errorCode(list.error) === 'FORBIDDEN';
   const setUp = library ? `/templates/library/${library.slug}` : '/templates';
 
@@ -193,14 +208,15 @@ function PickerDialog({
         team={team}
         channel={channel}
         maxLength={maxLength}
+        emailed={emailed}
         onBack={() => setReview(undefined)}
         onClose={onClose}
         onUse={(text) =>
           onPick({
             templateId: review.id,
             name: review.name,
-            subject: review.rendered.subject,
             text,
+            subject: review.rendered.subject ? toPlainText(review.rendered.subject) : null,
             unresolved: review.rendered.unresolved,
           })
         }
@@ -252,7 +268,14 @@ function PickerDialog({
                 className="flex items-center justify-between gap-3 border-t border-divider py-2 first:border-t-0"
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium text-heading">{t.name}</span>
+                  <span className="block truncate text-sm font-medium text-heading">
+                    {t.name}
+                    {suggested(t.name) && (
+                      <span className="ml-2 inline-block align-middle">
+                        <Badge tone="info">Suggested</Badge>
+                      </span>
+                    )}
+                  </span>
                   {t.description && (
                     <span className="block truncate text-xs text-muted">{t.description}</span>
                   )}
@@ -297,6 +320,7 @@ function ReviewStep({
   channel,
   team,
   maxLength,
+  emailed,
   onBack,
   onClose,
   onUse,
@@ -306,6 +330,7 @@ function ReviewStep({
   channel: string;
   team: string | undefined;
   maxLength: number;
+  emailed?: boolean;
   onBack: () => void;
   onClose: () => void;
   onUse: (text: string) => void;
@@ -313,6 +338,10 @@ function ReviewStep({
   const fitted = fitWords(rendered.body, maxLength);
   const [text, setText] = useState(fitted.text);
   const to = rendered.recipient;
+  const footer =
+    emailed && (rendered.branding?.footer || rendered.branding?.disclaimer)
+      ? rendered.branding
+      : null;
   return (
     <Modal
       open
@@ -369,6 +398,15 @@ function ReviewStep({
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
+        {footer && (
+          <div className="flex flex-col gap-1 text-sm" data-testid="review-footer">
+            <p className="text-muted">Your firm’s footer is added under these words:</p>
+            {footer.footer && <p className="whitespace-pre-line text-heading">{footer.footer}</p>}
+            {footer.disclaimer && (
+              <p className="text-xs whitespace-pre-line text-muted">{footer.disclaimer}</p>
+            )}
+          </div>
+        )}
       </div>
     </Modal>
   );

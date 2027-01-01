@@ -7,6 +7,7 @@ import {
   workflowPeriodEnd,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
@@ -37,6 +38,7 @@ export class BookkeepingWorkflowsService {
     private readonly periods: BookkeepingPeriodsService,
     private readonly tasks: TaskWriteService,
     private readonly grants: PermissionGrantsService,
+    private readonly audit: AuditService,
   ) {}
 
   async start(
@@ -139,14 +141,18 @@ export class BookkeepingWorkflowsService {
     if (t.kind !== 'BOOKKEEPING' || t.status !== 'ACTIVE' || t.archivedAt) {
       throw errors.templateNotAllowed();
     }
-    await recordTemplateUse(tx, {
-      businessId,
-      templateId,
-      version: t.version,
-      purpose: 'WORKFLOW',
-      entityType,
-      entityId,
-      usedByUserId: actor.userId,
-    });
+    await recordTemplateUse(
+      tx,
+      {
+        businessId,
+        templateId,
+        version: t.version,
+        purpose: 'WORKFLOW',
+        entityType,
+        entityId,
+        usedByUserId: actor.userId,
+      },
+      this.audit,
+    );
   }
 }

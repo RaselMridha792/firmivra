@@ -598,14 +598,18 @@ export class IntakeRecordService {
         },
       });
       if (message) {
-        await recordTemplateUse(tx, {
-          businessId,
-          templateId: message.templateId,
-          purpose: 'MESSAGE',
-          entityType: 'intake',
-          entityId: id,
-          usedByUserId: userId,
-        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'intake',
+            entityId: id,
+            usedByUserId: userId,
+          },
+          this.audit,
+        );
       }
       // 19b: a form that went by email is resent or reminded by email too.
       return { token: link?.token ?? null, channel: row.deliveryChannel };

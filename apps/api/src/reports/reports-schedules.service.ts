@@ -127,14 +127,18 @@ export class ReportsSchedulesService {
     templateId: string | undefined,
   ): Promise<void> | undefined {
     if (!templateId) return undefined;
-    return recordTemplateUse(tx, {
-      businessId,
-      templateId,
-      purpose: 'MESSAGE',
-      entityType: ENTITY,
-      entityId: id,
-      usedByUserId: userId,
-    });
+    return recordTemplateUse(
+      tx,
+      {
+        businessId,
+        templateId,
+        purpose: 'MESSAGE',
+        entityType: ENTITY,
+        entityId: id,
+        usedByUserId: userId,
+      },
+      this.audit,
+    );
   }
 
   // ---------- Reads ----------

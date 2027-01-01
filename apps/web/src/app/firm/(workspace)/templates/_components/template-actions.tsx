@@ -23,6 +23,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { DialogLead, PreviewDialog } from './template-dialogs';
 import { TEMPLATES_KEY, TEMPLATE_ERRORS, dayText, quiet } from './templates-shared';
+import { useTemplateGrants } from './template-grants';
 import { blockedUseReason, templateUse, type TemplateUse } from './use-template';
 
 type Dialog = 'preview' | 'share' | 'archive' | 'deactivate';
@@ -72,8 +73,10 @@ export function TemplateMenu({
     onSelect,
     ...(danger ? { danger } : {}),
   });
-  const items: ActionMenuItem[] = [
-    item('Edit', PencilSimple, () => open(`/templates/${row.id}/edit`)),
+  // M19: what the grid's Templates cells give (view only: preview and favorites).
+  const { canCreate, canEdit } = useTemplateGrants();
+  const all: (ActionMenuItem & { needs?: 'CREATE' | 'EDIT' })[] = [
+    { ...item('Edit', PencilSimple, () => open(`/templates/${row.id}/edit`)), needs: 'EDIT' },
     item('Preview', Eye, () => setDialog('preview')),
     ...(row.status === 'DRAFT'
       ? [
@@ -105,25 +108,34 @@ export function TemplateMenu({
               },
         ]
       : []),
-    item('Duplicate', Copy, () =>
-      duplicate.mutate(undefined, {
-        onSuccess: (d) => open(`/templates/${d.id}/edit`),
-        onError: fail,
-      }),
-    ),
-    item('Share', ShareNetwork, () => setDialog('share')),
+    {
+      ...item('Duplicate', Copy, () =>
+        duplicate.mutate(undefined, {
+          onSuccess: (d) => open(`/templates/${d.id}/edit`),
+          onError: fail,
+        }),
+      ),
+      needs: 'CREATE',
+    },
+    { ...item('Share', ShareNetwork, () => setDialog('share')), needs: 'EDIT' },
     item(row.favorite ? 'Remove Favorite' : 'Add to Favorites', Star, () =>
       favorite.mutate(undefined, { onError: fail }),
     ),
-    row.status === 'ARCHIVED'
-      ? item('Restore', ArrowCounterClockwise, () =>
-          restore.mutate(undefined, {
-            onSuccess: () => onNotice(`${row.name} restored as a draft.`, 'success'),
-            onError: fail,
-          }),
-        )
-      : item('Archive', Archive, () => setDialog('archive'), true),
+    {
+      ...(row.status === 'ARCHIVED'
+        ? item('Restore', ArrowCounterClockwise, () =>
+            restore.mutate(undefined, {
+              onSuccess: () => onNotice(`${row.name} restored as a draft.`, 'success'),
+              onError: fail,
+            }),
+          )
+        : item('Archive', Archive, () => setDialog('archive'), true)),
+      needs: 'CREATE',
+    },
   ];
+  const items: ActionMenuItem[] = all
+    .filter(({ needs }) => (needs === 'CREATE' ? canCreate : needs === 'EDIT' ? canEdit : true))
+    .map(({ needs: _needs, ...rest }) => rest);
   return (
     <>
       <ActionMenu
@@ -310,7 +322,8 @@ export function UseTemplate({
             const link = links.data?.find((l) => l.templateId === row.id);
             return link
               ? {
-                  href: `/firm-sign/new?templateId=${link.esignTemplateId}`,
+                  // Templates M09: the agreement too, so its words become the request's email.
+                  href: `/firm-sign/new?templateId=${link.esignTemplateId}&agreement=${row.id}`,
                   label: 'Use in Firm Sign',
                 }
               : {

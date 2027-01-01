@@ -1359,6 +1359,8 @@ export class AutomationEngine {
                   where: {
                     businessId,
                     id: cfg.templateId as string,
+                    // Templates M15: a portal message from a Portal Message template only.
+                    kind: 'PORTAL_MESSAGE',
                     status: 'ACTIVE',
                     includeInAutomations: true,
                   },
@@ -1385,15 +1387,19 @@ export class AutomationEngine {
             if (used) {
               const template = used;
               await this.inFirm(businessId, (tx) =>
-                recordTemplateUse(tx, {
-                  businessId,
-                  templateId: template.id,
-                  version: template.version,
-                  purpose: 'AUTOMATION',
-                  entityType: 'message_thread',
-                  entityId: thread.id,
-                  usedByUserId: actor.userId,
-                }),
+                recordTemplateUse(
+                  tx,
+                  {
+                    businessId,
+                    templateId: template.id,
+                    version: template.version,
+                    purpose: 'AUTOMATION',
+                    entityType: 'message_thread',
+                    entityId: thread.id,
+                    usedByUserId: actor.userId,
+                  },
+                  this.audit,
+                ),
               );
             }
             return { ok: true, kind: 'message_thread', id: thread.id, detail: 'Message sent' };

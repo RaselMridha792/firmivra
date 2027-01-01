@@ -9,6 +9,7 @@ import type {
   RenderedTemplate,
   TemplateStructureOptions,
 } from '@firmivra/types';
+import { TEMPLATE_BODY_MAX_CHARS } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
@@ -17,6 +18,7 @@ import { isUniqueViolation, notFound } from '../workspaces/common.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { escapeHtml } from './merge-fields.js';
 import { sanitize, stripTags, toPlainText } from './html.js';
+import { recordTemplateUse } from './template-use.js';
 import type {
   ArchiveTemplateBody,
   BulkBody,
@@ -42,6 +44,7 @@ import {
   SUBJECT_KINDS,
   canEdit,
   canShare,
+  checkSensitiveFields,
   etagOf,
   isAdmin,
   templateErrors,
@@ -114,6 +117,70 @@ export class TemplatesService {
     }
   }
 
+  // ---------- Firm Sign agreements (M09) ----------
+
+  /**
+   * Templates M09: an approved (Active) Engagement Agreement's words for a Firm Sign request made
+   * from the Firm Sign template it is linked to, filled for the client when one is chosen. One the
+   * sender may use, and linked to that Firm Sign template, else 404. Plain text, as the request's
+   * email carries it.
+   */
+  async agreementWords(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    esignTemplateId: string,
+    clientId: string | null,
+  ): Promise<{ subject: string | null; message: string; version: number }> {
+    return this.inFirm(businessId, async (tx) => {
+      const t = await tx.messageTemplate.findFirst({
+        where: {
+          AND: [
+            { businessId, id, status: 'ACTIVE', kind: 'ENGAGEMENT_AGREEMENT' },
+            visibleTo(actor),
+          ],
+        },
+      });
+      if (!t) throw notFound();
+      const link = await tx.esignTemplateLink.findFirst({
+        where: { businessId, templateId: id, esignTemplateId },
+        select: { id: true },
+      });
+      if (!link) throw notFound();
+      const values = await this.renderer.liveValues(tx, businessId, actor, {
+        ...(clientId ? { clientId } : {}),
+      });
+      const r = this.renderer.render(t, values, false);
+      return {
+        subject: r.subject ? toPlainText(r.subject) : null,
+        message: toPlainText(r.body),
+        version: t.version,
+      };
+    });
+  }
+
+  /** Templates M09: the agreement's use, on the Firm Sign request it was written into. */
+  async recordAgreementUse(
+    businessId: string,
+    use: { templateId: string; version: number; requestId: string; userId: string },
+  ): Promise<void> {
+    await this.inFirm(businessId, (tx) =>
+      recordTemplateUse(
+        tx,
+        {
+          businessId,
+          templateId: use.templateId,
+          version: use.version,
+          purpose: 'MESSAGE',
+          entityType: 'esign_request',
+          entityId: use.requestId,
+          usedByUserId: use.userId,
+        },
+        this.audit,
+      ),
+    );
+  }
+
   // ---------- Create ----------
 
   async create(
@@ -121,6 +188,8 @@ export class TemplatesService {
     actor: ClientsActor,
     body: Create,
   ): Promise<MessageTemplateDetail> {
+    // R3-R09: Staff may not add a sensitive field.
+    checkSensitiveFields(actor, [body.subject, body.previewText, body.body]);
     const detail = await this.write(businessId, async (tx) => {
       const id = await this.insert(tx, businessId, actor, body);
       return this.reader.detailIn(tx, businessId, actor, id);
@@ -279,6 +348,12 @@ export class TemplatesService {
         categoryId: body.categoryId === undefined ? cur.categoryId : body.categoryId,
       };
       if (next.body === '') throw templateErrors.invalid('body', 'Write the template');
+      // R3-R09: Staff may not add a sensitive field; one already there may stay.
+      checkSensitiveFields(
+        actor,
+        [next.subject, next.previewText, next.body],
+        [cur.subject, cur.previewText, cur.body],
+      );
       if (body.access !== undefined || body.sharedWithUserIds !== undefined) {
         if (!canShare(cur, actor)) throw templateErrors.notTheOwner();
       }
@@ -545,6 +620,7 @@ export class TemplatesService {
     actor: ClientsActor,
     id: string,
     version: number,
+    body: { confirmAutomationImpact?: boolean | undefined } = {},
   ): Promise<MessageTemplateDetail> {
     const { detail, saved } = await this.write(businessId, async (tx) => {
       const cur = await this.lock(tx, businessId, actor, id);
@@ -554,6 +630,16 @@ export class TemplatesService {
         where: { businessId, templateId: id, version },
       });
       if (!old) throw notFound();
+      // R3-R10: an older text changes what an automation sends; confirm first, as an edit does.
+      const textChanged =
+        old.name !== cur.name ||
+        old.subject !== cur.subject ||
+        old.body !== cur.body ||
+        JSON.stringify(old.structure ?? null) !== JSON.stringify(cur.structure ?? null);
+      if (textChanged && !body.confirmAutomationImpact) {
+        const used = await automationCount(tx, businessId, id);
+        if (used > 0) throw templateErrors.automationInUse(used);
+      }
       if (old.name !== cur.name) await this.uniqueName(tx, businessId, cur.kind, old.name, id);
       const next = cur.version + 1;
       // TP-F08: the structure the version had (a TAX_WORKFLOW or BOOKKEEPING one).
@@ -849,6 +935,15 @@ export class TemplatesService {
             .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`)
             .join('');
     }
+    // R3-R11: the converted, cleaned content is a template's own, held to its limit (a clear 400,
+    // never the database's refusal).
+    if (text.length > TEMPLATE_BODY_MAX_CHARS) {
+      throw templateErrors.invalid(
+        body.format === 'DOCX' ? 'uploadToken' : 'content',
+        `Once converted, this is longer than a template holds (${TEMPLATE_BODY_MAX_CHARS.toLocaleString('en-US')} characters). Import a shorter part.`,
+      );
+    }
+    checkSensitiveFields(actor, [text]);
     const template = await this.write(businessId, async (tx) => {
       const id = await this.insert(tx, businessId, actor, {
         kind: body.kind,

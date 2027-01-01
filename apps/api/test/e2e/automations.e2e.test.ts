@@ -5098,3 +5098,73 @@ describe('Automations Review 3 R14, R15, R18 triggers', () => {
       expect(moduleOf(code)).toBe('TASKS');
   });
 });
+
+describe('Templates M15: each action takes only its own kind of approved template', () => {
+  const validate = async (definition: object) =>
+    AutomationPreview.parse(ok(await call('post', '/rules/validate', ownerA, { definition })));
+  const template = (firm: 'a' | 'b', kind: 'EMAIL' | 'PORTAL_MESSAGE') =>
+    inFirm(firm, async (tx) => {
+      const t = await tx.messageTemplate.create({
+        data: {
+          businessId: firms[firm],
+          kind,
+          name: `Fake M15 ${kind} ${randomUUID().slice(0, 8)}`,
+          subject: 'Fake subject',
+          body: 'Fake words for {{client.firstName}}.',
+          status: 'ACTIVE',
+          includeInAutomations: true,
+          ownerUserId: firm === 'a' ? ownerA.id : ownerB.id,
+        },
+        select: { id: true },
+      });
+      return t.id;
+    });
+  const blockOf = (preview: { checks: { code: string; severity: string; message: string }[] }) =>
+    preview.checks.find((c) => c.code === 'MISSING_TEMPLATE');
+
+  it('a portal message takes a Portal Message template, an email an Email one', async () => {
+    const email = await template('a', 'EMAIL');
+    const portal = await template('a', 'PORTAL_MESSAGE');
+    const wrongMessage = await validate(
+      clientCreated([{ id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: email } }]),
+    );
+    expect(wrongMessage.canActivate).toBe(false);
+    expect(blockOf(wrongMessage)).toMatchObject({
+      severity: 'BLOCK',
+      message: 'This action takes a Portal Message template',
+    });
+    const wrongEmail = await validate(
+      clientCreated([{ id: 'mail', type: 'SEND_CLIENT_EMAIL', config: { templateId: portal } }]),
+    );
+    expect(blockOf(wrongEmail)).toMatchObject({
+      severity: 'BLOCK',
+      message: 'This action takes an Email template',
+    });
+    // The right kind passes.
+    const right = await validate(
+      clientCreated([
+        { id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: portal } },
+        { id: 'mail', type: 'SEND_CLIENT_EMAIL', config: { templateId: email } },
+      ]),
+    );
+    expect(blockOf(right)).toBeUndefined();
+    // A saved rule with the wrong kind cannot be activated.
+    const saved = await createRule(
+      clientCreated([{ id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: email } }]),
+      { name: mark('Wrong template kind') },
+    );
+    expectError(await activate(saved.id), 409, 'NOT_READY');
+  });
+
+  it("another firm's template is not found, whatever its kind", async () => {
+    const theirs = await template('b', 'PORTAL_MESSAGE');
+    const preview = await validate(
+      clientCreated([{ id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: theirs } }]),
+    );
+    expect(preview.canActivate).toBe(false);
+    expect(blockOf(preview)).toMatchObject({
+      severity: 'BLOCK',
+      message: 'The message template was not found',
+    });
+  });
+});

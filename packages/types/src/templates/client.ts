@@ -9,6 +9,7 @@ import {
 import { OkResponse } from '../schemas.js';
 import {
   ArchiveMessageTemplateRequest,
+  RestoreTemplateVersionRequest,
   BulkTemplatesRequest,
   BulkTemplatesResult,
   CreateMessageTemplateRequest,
@@ -143,12 +144,16 @@ export function createTemplatesClient(request: ApiRequest) {
         TemplateVersion,
         `${template(id)}/versions/${parseInput(TemplateVersionNumber, version)}`,
       ),
-    /** Makes a new version from an old one; nothing is lost. */
-    restoreVersion: async (id: string, version: number): Promise<MessageTemplateDetail> =>
+    /** Makes a new version from an old one; nothing is lost. 409 AUTOMATION_IN_USE until confirmed. */
+    restoreVersion: async (
+      id: string,
+      version: number,
+      body: RestoreTemplateVersionRequest = {},
+    ): Promise<MessageTemplateDetail> =>
       request(
         MessageTemplateDetail,
         `${template(id)}/versions/${parseInput(TemplateVersionNumber, version)}/restore`,
-        post(),
+        post(parseInput(RestoreTemplateVersionRequest, body)),
       ),
 
     // ----- Preview and test send -----

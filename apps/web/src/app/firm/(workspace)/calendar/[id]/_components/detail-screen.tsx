@@ -34,6 +34,7 @@ import {
 import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { OriginLink, useOriginNavigate } from '../../../../../../components/origin-link';
+import { type PickedTemplate, TemplatePicker } from '../../../../../../components/template-picker';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useMyGrants } from '../../../../../../lib/my-grants';
@@ -47,6 +48,7 @@ import {
   dateAndTime,
 } from '../../_components/appointments-parts';
 import { todayIn } from '../../_components/time';
+import { isCancelWords, isNoShowWords } from '../../_components/appointment-template-fit';
 import { WaitlistRequests } from '../../_components/waitlist-requests';
 import { CALENDAR_ERRORS } from '../../_components/shared';
 
@@ -694,6 +696,11 @@ export function CloseModal({
 }) {
   const look = ASKS[ask];
   const [reason, setReason] = useState('');
+  // Templates M03: the Appointment template the client's words came from, until they are edited.
+  const [picked, setPicked] = useState<PickedTemplate | null>(null);
+  const [noShowMessage, setNoShowMessage] = useState('');
+  // A lead's own appointment has no client notice for a no-show.
+  const noShowWords = ask === 'noShow' && !leadId;
   const [scope, setScope] = useState<SeriesScope>('THIS');
   const withOutcome = ask === 'complete' && !!leadId;
   const [outcome, setOutcome] = useState<LeadAppointmentOutcome | null>(null);
@@ -715,6 +722,7 @@ export function CloseModal({
         ? api.appointments.cancel(id, {
             reason: reason.trim() || null,
             ...(series ? { scope } : {}),
+            ...(picked && reason.trim() ? { templateId: picked.templateId } : {}),
           })
         : ask === 'complete'
           ? api.appointments.complete(
@@ -727,7 +735,15 @@ export function CloseModal({
                   }
                 : {},
             )
-          : api.appointments.noShow(id),
+          : api.appointments.noShow(
+              id,
+              noShowWords && noShowMessage.trim()
+                ? {
+                    message: noShowMessage.trim(),
+                    ...(picked ? { templateId: picked.templateId } : {}),
+                  }
+                : {},
+            ),
     { invalidate: SCHEDULING },
   );
   const submit = () => {
@@ -826,8 +842,54 @@ export function CloseModal({
             rows={2}
             maxLength={500}
             value={reason}
-            onChange={(e) => setReason(e.target.value)}
+            onChange={(e) => {
+              setReason(e.target.value);
+              setPicked(null);
+            }}
           />
+        ) : null}
+        {noShowWords ? (
+          <Textarea
+            label="Message to client (optional)"
+            hint="Added to the missed-appointment email the client gets. Blank sends the standard wording."
+            rows={2}
+            maxLength={500}
+            value={noShowMessage}
+            onChange={(e) => {
+              setNoShowMessage(e.target.value);
+              setPicked(null);
+            }}
+          />
+        ) : null}
+        {ask === 'cancel' || noShowWords ? (
+          // Templates M03: the firm's Appointment templates, those about this action first.
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <TemplatePicker
+                kind="APPOINTMENT"
+                target={ask === 'cancel' ? 'Reason' : 'Message to client'}
+                channel={
+                  ask === 'cancel'
+                    ? 'Reason, in the cancellation email the client receives'
+                    : 'Message to client, in the missed-appointment email'
+                }
+                maxLength={500}
+                context={{ appointmentId: id }}
+                suggest={ask === 'cancel' ? isCancelWords : isNoShowWords}
+                onPick={(t) => {
+                  const words = t.text.slice(0, 500);
+                  if (ask === 'cancel') setReason(words);
+                  else setNoShowMessage(words);
+                  setPicked(t);
+                }}
+              />
+            </div>
+            {picked ? (
+              <p className="text-xs text-muted" data-testid="close-template-note">
+                From “{picked.name}”. Edit it here; the template is not changed.
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {run.error ? (
           <Callout icon={Info} tone="amber" surface="warning" size="compact">

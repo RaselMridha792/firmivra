@@ -643,14 +643,18 @@ export class IntakeSendService {
         },
       );
       if (body.templateId) {
-        await recordTemplateUse(tx, {
-          businessId,
-          templateId: body.templateId,
-          purpose: 'MESSAGE',
-          entityType: 'intake',
-          entityId: intake.id,
-          usedByUserId: userId,
-        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'intake',
+            entityId: intake.id,
+            usedByUserId: userId,
+          },
+          this.audit,
+        );
       }
       // Review Two 10c: a reminder the order rules skip is in History from the start, as the
       // send screen said (the schedule job never sends it).

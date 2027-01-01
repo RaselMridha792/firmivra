@@ -36,6 +36,7 @@ import {
   addressOf,
   CommunicationAudienceService,
   e164,
+  FAILURE_CODE,
   keyOf,
   type Person,
 } from './communications-audience.service.js';
@@ -609,7 +610,14 @@ export class CommunicationsService {
             status: 'ACTIVE',
             archivedAt: null,
             kind: { in: ['EMAIL', 'SMS', 'ANNOUNCEMENT'] },
-            OR: [{ access: { not: 'PRIVATE' } }, { ownerUserId: ctx.userId }],
+            // R3-R09: a selected template only for the people it is shared with, as Templates says.
+            OR: [
+              { access: 'TEAM' },
+              ctx.perms.admin
+                ? { access: 'SELECTED' }
+                : { access: 'SELECTED', shares: { some: { userId: ctx.userId } } },
+              { ownerUserId: ctx.userId },
+            ],
           },
           select: { id: true, name: true, kind: true, category: { select: { name: true } } },
           orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
@@ -948,10 +956,16 @@ export class CommunicationsService {
   }> {
     const t = await ctx.tx.messageTemplate.findFirst({
       where: { businessId: ctx.businessId, id: templateId },
+      include: { shares: { where: { userId: ctx.userId }, select: { userId: true } } },
     });
     if (!t)
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'This template was not found' });
-    const mine = t.access !== 'PRIVATE' || t.ownerUserId === ctx.userId || ctx.perms.admin;
+    // R3-R09: a selected template only for the people it is shared with, as Templates says.
+    const mine =
+      ctx.perms.admin ||
+      t.ownerUserId === ctx.userId ||
+      t.access === 'TEAM' ||
+      (t.access === 'SELECTED' && t.shares.length > 0);
     // Templates Review Two P03: an email takes an Email or a Campaign template (a campaign is an
     // email to many), as the composer offers; SMS and Announcement take their own kind.
     const fits = t.kind === channel || (channel === 'EMAIL' && t.kind === 'CAMPAIGN');
@@ -1713,13 +1727,6 @@ export class CommunicationsService {
     c: Row,
     audience: Awaited<ReturnType<CommunicationAudienceService['compute']>>,
   ) {
-    const failure: Record<string, string> = {
-      UNSUBSCRIBED: 'unsubscribed',
-      INVALID: 'invalid_address',
-      MISSING_CHANNEL: 'missing_address',
-      NO_CONSENT: 'no_consent',
-      DUPLICATE: 'duplicate',
-    };
     const channel = c.channel;
     const pick = (p: Person) => ({
       businessId: ctx.businessId,
@@ -1745,7 +1752,7 @@ export class CommunicationsService {
           ...pick(x.person),
           status: 'NOT_SENT' as const,
           addressMask: mask(addressOf(x.person, channel)) || '***',
-          failureCode: failure[x.reason],
+          failureCode: FAILURE_CODE[x.reason],
         })),
       ],
       skipDuplicates: true,
@@ -1845,15 +1852,19 @@ export class CommunicationsService {
     await this.record(ctx, c, audience);
     // Templates Review Two Y04/Y09: the template's use, with the version the content came from.
     if (c.templateId)
-      await recordTemplateUse(ctx.tx, {
-        businessId: ctx.businessId,
-        templateId: c.templateId,
-        version: c.templateVersion,
-        purpose: 'COMMUNICATION',
-        entityType: 'communication',
-        entityId: c.id,
-        usedByUserId: ctx.userId,
-      });
+      await recordTemplateUse(
+        ctx.tx,
+        {
+          businessId: ctx.businessId,
+          templateId: c.templateId,
+          version: c.templateVersion,
+          purpose: 'COMMUNICATION',
+          entityType: 'communication',
+          entityId: c.id,
+          usedByUserId: ctx.userId,
+        },
+        this.audit,
+      );
     // An announcement is published at once: there is no provider to wait for.
     if (announce)
       saved = await ctx.tx.communication.update({

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { usedInHref, usedInName } from './template-homes';
 import { blockedUseReason, templateUse } from './use-template';
 
 const id = '0199d2b0-6c00-7000-8000-000000000001';
@@ -66,8 +67,42 @@ describe('templateUse', () => {
     expect(templateUse(row('TASK', { status: 'DRAFT', linkedTemplateId: linked }), false)).toEqual({
       reason: 'A draft cannot be used yet. Ask an Owner or Admin to activate it.',
     });
-    expect(templateUse(row('APPOINTMENT'), true)).toBeNull();
-    expect(templateUse(row('PORTAL_MESSAGE'), true)).toBeNull();
+    expect(templateUse(row('LEAD_FOLLOW_UP'), true)).toBeNull();
+  });
+
+  it('opens the module where an Appointment, Invoice & Payment or Portal Message one is chosen (M01)', () => {
+    expect(templateUse(row('APPOINTMENT'), true)).toEqual({
+      href: '/calendar/new',
+      label: 'Open in Appointments',
+    });
+    expect(templateUse(row('INVOICE_PAYMENT'), true)).toEqual({
+      href: '/invoices',
+      label: 'Open in Invoices',
+    });
+    expect(templateUse(row('PORTAL_MESSAGE'), true)).toEqual({
+      href: '/messages/new',
+      label: 'Open in Messages',
+    });
+    // A draft or an archived one still says why it cannot be used.
+    expect(templateUse(row('APPOINTMENT', { status: 'ARCHIVED' }), true)).toEqual({
+      reason: expect.stringMatching(/archived template cannot be used/) as string,
+    });
+  });
+});
+
+describe('usedInHref (M01)', () => {
+  it('opens the record a template was used on, where it has a page', () => {
+    expect(usedInHref({ module: 'message_thread', id })).toBe(`/messages?thread=${id}`);
+    expect(usedInHref({ module: 'esign_request', id })).toBe(`/firm-sign/requests/${id}`);
+    expect(usedInHref({ module: 'communication', id })).toBe(`/communications/${id}`);
+    expect(usedInName('esign_request')).toBe('Firm Sign');
+  });
+
+  it('gives no link without a page, an id, or with an id that is not one', () => {
+    expect(usedInHref({ module: 'outbound_message', id })).toBeNull();
+    expect(usedInHref({ module: 'message_thread', id: null })).toBeNull();
+    expect(usedInHref({ module: 'message_thread', id: '../admin' })).toBeNull();
+    expect(usedInHref(null)).toBeNull();
   });
 });
 

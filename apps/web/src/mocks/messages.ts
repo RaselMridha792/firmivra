@@ -593,6 +593,14 @@ function relatedFor(clientId: string): OutboundRelated[] {
     { type: 'engagement', id: BOOKKEEPING_ENGAGEMENT, label: '2025 Bookkeeping' },
   ];
 }
+function clientInvoice(
+  clientId: string,
+  want: { type: OutboundRelated['type']; id: string },
+): OutboundRelated | null {
+  if (want.type !== 'invoice') return null;
+  const i = invoiceFixtures().find((x) => x.id === want.id && x.client.id === clientId);
+  return i ? { type: 'invoice', id: i.id, label: `Invoice ${i.number}` } : null;
+}
 /** MSG-F16: the firm's active members. */
 const assigneesOf = () =>
   teamFixtures()
@@ -701,7 +709,10 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
         throw fail(400, 'RELATED_NEEDS_ONE_CLIENT', 'Related To is for a message to one client');
       const want = b.related;
       related =
-        relatedFor(clientIds[0]!).find((x) => x.type === want.type && x.id === want.id) ?? null;
+        relatedFor(clientIds[0]!).find((x) => x.type === want.type && x.id === want.id) ??
+        // Templates M07, as the API: any of the client's own invoices (an invoice's Message Client).
+        clientInvoice(clientIds[0]!, want) ??
+        null;
       if (!related) throw notFound();
     }
     if (b.assignedUserId) {

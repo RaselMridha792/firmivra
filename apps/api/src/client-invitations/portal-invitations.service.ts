@@ -211,14 +211,18 @@ export class PortalInvitationsService {
         },
       );
       if (message) {
-        await recordTemplateUse(tx, {
-          businessId,
-          templateId: message.templateId,
-          purpose: 'MESSAGE',
-          entityType: 'client',
-          entityId: clientId,
-          usedByUserId: actor.userId,
-        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'client',
+            entityId: clientId,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
       }
       return { view, slug: firm.slug };
     });

@@ -632,14 +632,18 @@ export class ClientSignUpsService {
       await keepSignUpOptOut(tx, actor.businessId, linkedTo, account.announcementOptOut);
       if (message) {
         await requireEmailTemplate(tx, actor.businessId, message.templateId);
-        await recordTemplateUse(tx, {
-          businessId: actor.businessId,
-          templateId: message.templateId,
-          purpose: 'MESSAGE',
-          entityType: 'client_account',
-          entityId: account.id,
-          usedByUserId: actor.userId,
-        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId: actor.businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'client_account',
+            entityId: account.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
       }
       const result: ApproveSignUpResponse = {
         clientAccountId: account.id,
@@ -873,14 +877,18 @@ export class ClientSignUpsService {
       if (declined.count !== 1) throw staleVersion();
       if (message) {
         await requireEmailTemplate(tx, actor.businessId, message.templateId);
-        await recordTemplateUse(tx, {
-          businessId: actor.businessId,
-          templateId: message.templateId,
-          purpose: 'MESSAGE',
-          entityType: 'client_account',
-          entityId: account.id,
-          usedByUserId: actor.userId,
-        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId: actor.businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'client_account',
+            entityId: account.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
       }
       const result: DeclineSignUpResponse = {
         clientAccountId: account.id,

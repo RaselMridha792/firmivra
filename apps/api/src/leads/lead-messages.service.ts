@@ -114,14 +114,18 @@ export class LeadMessagesService {
           })),
         });
         for (const entityId of templateId ? sent : []) {
-          await recordTemplateUse(tx, {
-            businessId,
-            templateId: templateId!,
-            purpose: 'MESSAGE',
-            entityType: 'lead',
-            entityId,
-            usedByUserId: actor.userId,
-          });
+          await recordTemplateUse(
+            tx,
+            {
+              businessId,
+              templateId: templateId!,
+              purpose: 'MESSAGE',
+              entityType: 'lead',
+              entityId,
+              usedByUserId: actor.userId,
+            },
+            this.audit,
+          );
         }
       });
     }

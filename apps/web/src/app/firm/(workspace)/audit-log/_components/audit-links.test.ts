@@ -43,4 +43,10 @@ describe('audit record links', () => {
     expect(recordHref(entity('compliance_rule', { linked: false }))).toBeNull();
     expect(recordHref(entity('client', { linked: false }))).toBeNull();
   });
+
+  it('Templates M20: a template entry, its use among them, opens the template', () => {
+    expect(recordHref(entity('message_template'))).toBe(`/templates/${id.toLowerCase()}`);
+    expect(recordHref(entity('message_template', { linked: false }))).toBeNull();
+    expect(recordHref(entity('message_template', { deleted: true }))).toBeNull();
+  });
 });

@@ -28,6 +28,7 @@ import { pageOf, writeListQuery } from '../../../../../lib/list-query';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { OVERVIEW_VIEW, UUID, viewOf } from './list-view';
 import { TemplateMenu, UseTemplate } from './template-actions';
+import { useTemplateGrants } from './template-grants';
 import { TemplateHelp } from './template-help';
 import {
   BrandingDialog,
@@ -94,6 +95,8 @@ export function TemplatesScreen() {
   // a firm with no templates at all (a firm with its own templates could never add them).
   const { role } = useFirm();
   const canInstall = role === 'OWNER' || role === 'ADMIN';
+  // M19: a role whose grid gives Templates view only uses templates but never makes one.
+  const { canCreate } = useTemplateGrants();
   const missing = starters.data ? starters.data.available - starters.data.installed : 0;
   const s = summary.data;
   const filtering = tab !== 'all' || categoryId !== '' || term !== '' || showAll;
@@ -198,7 +201,6 @@ export function TemplatesScreen() {
             <h1 className="flex items-center gap-2 font-display text-4xl font-bold text-heading">
               Templates <TemplateHelp area="overview" />
             </h1>
-            <p className="text-xl font-semibold text-action">Create once. Use everywhere.</p>
             <p className="text-base text-muted">
               Save time, maintain consistency, and deliver a professional client experience.
             </p>
@@ -213,10 +215,12 @@ export function TemplatesScreen() {
           >
             Lead follow-up sequences
           </Link>
-          <OriginLink href="/templates/new" className={gold}>
-            {/* TP-Y01: it opens an email template; a kind's library creates its own kind. */}
-            <Plus aria-hidden weight="bold" className="size-5" /> Create Email Template
-          </OriginLink>
+          {canCreate ? (
+            <OriginLink href="/templates/new" className={gold}>
+              {/* TP-Y01: it opens an email template; a kind's library creates its own kind. */}
+              <Plus aria-hidden weight="bold" className="size-5" /> Create Email Template
+            </OriginLink>
+          ) : null}
         </div>
       </header>
       {message ? (
@@ -474,12 +478,16 @@ export function TemplatesScreen() {
           <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
             Template Tools <TemplateHelp area="tools" />
           </h2>
-          {tool(Plus, 'Create Email Template', 'Build a new email template from scratch.', {
-            href: '/templates/new',
-          })}
-          {tool(UploadSimple, 'Import Template', 'Import from HTML or text.', {
-            onClick: () => setDialog('import'),
-          })}
+          {canCreate
+            ? tool(Plus, 'Create Email Template', 'Build a new email template from scratch.', {
+                href: '/templates/new',
+              })
+            : null}
+          {canCreate
+            ? tool(UploadSimple, 'Import Template', 'Import from HTML or text.', {
+                onClick: () => setDialog('import'),
+              })
+            : null}
           {tool(Code, 'Merge Fields', 'Use dynamic fields like [Client Name].', {
             onClick: () => setDialog('fields'),
           })}

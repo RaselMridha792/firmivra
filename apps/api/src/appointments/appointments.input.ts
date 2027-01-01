@@ -7,6 +7,7 @@ import {
   CancelAppointmentRequest,
   CancelMyAppointmentRequest,
   CompleteAppointmentRequest,
+  NoShowAppointmentRequest,
   CreateAppointmentTypeRequest,
   CreateBlockedTimeRequest,
   MySlotsQuery,
@@ -118,6 +119,8 @@ export const UpdateBody = UpdateAppointmentRequest.superRefine(refine());
 export const CancelBody = CancelAppointmentRequest.superRefine(refine()).transform(lowerIds);
 /** POST /business/appointments/{id}/complete: P4-2, a lead's own appointment's outcome. */
 export const CompleteBody = CompleteAppointmentRequest.superRefine(refine(['followUpOn']));
+/** POST /business/appointments/{id}/no-show: Templates M03, the notice's words and template. */
+export const NoShowBody = NoShowAppointmentRequest.superRefine(refine()).transform(lowerIds);
 
 // ---------- Portal routes ----------
 /** GET /portal/{firmSlug}/me/appointments/slots */

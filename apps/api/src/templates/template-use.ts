@@ -1,5 +1,6 @@
 import type { TxClient } from '@firmivra/db';
 import type { MessageTemplateKind, TemplateUsePurpose } from '@firmivra/types';
+import type { AuditService } from '../audit/audit.service.js';
 import { notFound } from '../workspaces/common.js';
 
 /**
@@ -31,6 +32,10 @@ export async function requireTemplate(
  * it. `version` is the one the content was copied from when it is known (Communications keeps
  * it); otherwise the template's version at the time of sending. The purpose is stored in lower
  * case (the table's check), and read back as the contract's value.
+ *
+ * Templates M20: each use is also an Audit Log entry (`message_template.used`), in the same
+ * transaction: the template, its version, the purpose and the record it went into, never the
+ * words. An automation's use has no person as its actor.
  */
 export async function recordTemplateUse(
   tx: TxClient,
@@ -43,6 +48,7 @@ export async function recordTemplateUse(
     entityId: string;
     usedByUserId: string | null;
   },
+  audit: Pick<AuditService, 'logIn'>,
 ): Promise<void> {
   const version =
     use.version ??
@@ -64,4 +70,17 @@ export async function recordTemplateUse(
       usedByUserId: use.usedByUserId,
     },
   });
+  await audit.logIn(
+    tx,
+    'message_template.used',
+    { type: 'message_template', id: use.templateId },
+    {
+      version,
+      purpose: use.purpose,
+      usedFor: use.entityType,
+      usedForId: use.entityId,
+      ...(use.usedByUserId ? {} : { automated: true }),
+    },
+    { businessId: use.businessId, ...(use.usedByUserId ? { actorUserId: use.usedByUserId } : {}) },
+  );
 }
