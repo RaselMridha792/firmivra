@@ -319,6 +319,16 @@ describe('requests', () => {
     });
     await expect(update({ voidReason: 'Another reason' })).rejects.toThrow(/set once/);
     await expect(update({ title: 'Renamed' })).rejects.toThrow(/VOIDED request cannot change/);
+    // Only its folder (FS-R35): filed in one, and out of it again so the folder can go.
+    const folder = await as(A).esignFolder.create({
+      data: { businessId: A.id, name: `Fake shelf ${randomUUID()}`, kind: 'SIGNED' },
+    });
+    await expect(update({ folderId: folder.id })).resolves.toMatchObject({ folderId: folder.id });
+    await expect(update({ folderId: null, title: 'Renamed' })).rejects.toThrow(
+      /VOIDED request cannot change/,
+    );
+    await expect(update({ folderId: null })).resolves.toMatchObject({ folderId: null });
+    await as(A).esignFolder.delete({ where: { id: folder.id } });
   });
 });
 
