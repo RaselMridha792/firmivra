@@ -46,7 +46,8 @@ import {
   canShare,
   checkSensitiveFields,
   etagOf,
-  isAdmin,
+  mayActivate,
+  type TemplateActor,
   templateErrors,
   visibleTo,
 } from './templates.common.js';
@@ -180,25 +181,27 @@ export class TemplatesService {
     });
   }
 
-  /** Templates M09: the agreement's use, on the Firm Sign request it was written into. */
+  /**
+   * Templates M09: the agreement's use, on the Firm Sign request it was written into, in the
+   * transaction that saves that request.
+   */
   async recordAgreementUse(
+    tx: TxClient,
     businessId: string,
     use: { templateId: string; version: number; requestId: string; userId: string },
   ): Promise<void> {
-    await this.inFirm(businessId, (tx) =>
-      recordTemplateUse(
-        tx,
-        {
-          businessId,
-          templateId: use.templateId,
-          version: use.version,
-          purpose: 'MESSAGE',
-          entityType: 'esign_request',
-          entityId: use.requestId,
-          usedByUserId: use.userId,
-        },
-        this.audit,
-      ),
+    await recordTemplateUse(
+      tx,
+      {
+        businessId,
+        templateId: use.templateId,
+        version: use.version,
+        purpose: 'MESSAGE',
+        entityType: 'esign_request',
+        entityId: use.requestId,
+        usedByUserId: use.userId,
+      },
+      this.audit,
     );
   }
 
@@ -206,7 +209,7 @@ export class TemplatesService {
 
   async create(
     businessId: string,
-    actor: ClientsActor,
+    actor: TemplateActor,
     body: Create,
   ): Promise<MessageTemplateDetail> {
     // R3-R09: Staff may not add a sensitive field.
@@ -230,7 +233,7 @@ export class TemplatesService {
   async insert(
     tx: TxClient,
     businessId: string,
-    actor: ClientsActor,
+    actor: TemplateActor,
     input: NewTemplate,
   ): Promise<string> {
     const status = input.status ?? 'DRAFT';
@@ -239,7 +242,7 @@ export class TemplatesService {
     const body = cleanBody(input.kind, input.body);
     if (body === '') throw templateErrors.invalid('body', 'Write the template');
     // CM-F12: Owner and Admin activate; Staff save drafts (they ask an Owner or Admin).
-    if (status === 'ACTIVE' && !isAdmin(actor)) throw templateErrors.activateNotAllowed();
+    if (status === 'ACTIVE' && !mayActivate(actor)) throw templateErrors.activateNotAllowed();
     if (status === 'ACTIVE' && SUBJECT_KINDS.has(input.kind) && !subject) {
       throw templateErrors.subjectRequired();
     }
@@ -346,7 +349,7 @@ export class TemplatesService {
 
   async update(
     businessId: string,
-    actor: ClientsActor,
+    actor: TemplateActor,
     id: string,
     body: Update,
   ): Promise<MessageTemplateDetail> {
@@ -385,11 +388,11 @@ export class TemplatesService {
         );
       }
       // CM-F12: making it active is an Owner's or Admin's; Staff keep editing an active one.
-      if (next.status === 'ACTIVE' && cur.status !== 'ACTIVE' && !isAdmin(actor)) {
+      if (next.status === 'ACTIVE' && cur.status !== 'ACTIVE' && !mayActivate(actor)) {
         throw templateErrors.activateNotAllowed();
       }
       // C22: taking an active template back to draft (Deactivate) is an Owner's or Admin's too.
-      if (cur.status === 'ACTIVE' && next.status === 'DRAFT' && !isAdmin(actor)) {
+      if (cur.status === 'ACTIVE' && next.status === 'DRAFT' && !mayActivate(actor)) {
         throw templateErrors.deactivateNotAllowed();
       }
       if (next.status === 'ACTIVE' && SUBJECT_KINDS.has(kind) && !next.subject) {

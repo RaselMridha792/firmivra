@@ -644,6 +644,71 @@ describe('changes, versions and the etag', () => {
     expect(deactivated.status).toBe('DRAFT');
   });
 
+  it('M19: Approve on Templates, given in Staff Management, lets that member activate', async () => {
+    const member = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({ where: { userId: people.staffA.id }, select: { id: true } }),
+    );
+    const approve = async (mode: 'ALLOW' | 'INHERIT') =>
+      ok(
+        await call('patch', `/staff/${member.id}/permissions`, people.ownerA, {
+          // Staff Management gives View along with any other right.
+          overrides: (['VIEW', 'APPROVE'] as const).map((capability) => ({
+            module: 'TEMPLATES',
+            capability,
+            mode,
+          })),
+          ...(mode === 'ALLOW' ? { acknowledgeEscalation: true } : {}),
+        }),
+      );
+    const t = await make({ subject: 'S', access: 'TEAM' }, people.staffA);
+    await approve('ALLOW');
+    try {
+      const active = detail(await patchT(t.id, { etag: t.etag, status: 'ACTIVE' }, people.staffA));
+      expect(active.status).toBe('ACTIVE');
+      // Another member without the permission still cannot.
+      expectError(
+        await patchT(t.id, { etag: active.etag, status: 'DRAFT' }, people.staffA2),
+        403,
+        'DEACTIVATE_NOT_ALLOWED',
+      );
+      const draft = detail(
+        await patchT(t.id, { etag: active.etag, status: 'DRAFT' }, people.staffA),
+      );
+      expect(draft.status).toBe('DRAFT');
+      // The grant is this firm's: in another firm the same person is plain Staff.
+      const other = await inFirm('b', (tx) =>
+        tx.membership.create({
+          data: { businessId: firms.b, userId: people.staffA.id, role: 'STAFF', status: 'ACTIVE' },
+          select: { id: true },
+        }),
+      );
+      try {
+        const theirs = await make({ subject: 'S' }, people.staffA, 'b');
+        expectError(
+          await call(
+            'patch',
+            `/templates/${theirs.id}`,
+            people.staffA,
+            { etag: theirs.etag, status: 'ACTIVE' },
+            'b',
+          ),
+          403,
+          'ACTIVATE_NOT_ALLOWED',
+        );
+      } finally {
+        await inFirm('b', (tx) => tx.membership.delete({ where: { id: other.id } }));
+      }
+    } finally {
+      await approve('INHERIT');
+    }
+    const now = detail(await call('get', `/templates/${t.id}`, people.staffA));
+    expectError(
+      await patchT(t.id, { etag: now.etag, status: 'ACTIVE' }, people.staffA),
+      403,
+      'ACTIVATE_NOT_ALLOWED',
+    );
+  });
+
   it('an active email needs a subject; as a draft its automation choice stays, unused (TP-F11)', async () => {
     const t = await make({ subject: 'Hello' });
     const active = detail(
@@ -1128,6 +1193,57 @@ describe('preview and test send', () => {
       ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
     );
     expect(canceled.unresolved).toEqual(['Payment Link']);
+  });
+
+  it('M19: an invoice fills a preview only for someone who may see invoices', async () => {
+    const t = await make({ body: '<p>You owe [Balance Due]</p>', access: 'TEAM' });
+    const invoiceId = await inFirm('a', async (tx) => {
+      const { id } = await tx.invoice.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          number: `INV-T-${randomUUID().slice(0, 8)}`,
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms.a,
+          invoiceId: id,
+          description: 'Fake',
+          unitAmountCents: 10_000,
+        },
+      });
+      await tx.invoice.update({ where: { id }, data: { status: 'OPEN', issuedAt: new Date() } });
+      return id;
+    });
+    const shown = () => call('post', `/templates/${t.id}/preview`, people.staffA, { invoiceId });
+    expect(RenderedTemplate.parse(ok(await shown())).body).toContain('$100.00');
+    const member = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({ where: { userId: people.staffA.id }, select: { id: true } }),
+    );
+    const invoices = async (mode: 'DENY' | 'INHERIT') =>
+      ok(
+        await call('patch', `/staff/${member.id}/permissions`, people.ownerA, {
+          // Without View the other rights go too.
+          overrides: (['VIEW', 'CREATE', 'EDIT'] as const).map((capability) => ({
+            module: 'INVOICES_PAYMENTS',
+            capability,
+            mode,
+          })),
+        }),
+      );
+    await invoices('DENY');
+    try {
+      const refused = await shown();
+      expectError(refused, 403, 'FORBIDDEN');
+      expect(JSON.stringify(refused.body)).not.toContain('100.00');
+      // Without an invoice the preview still works.
+      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c1 }));
+    } finally {
+      await invoices('INHERIT');
+    }
+    ok(await shown());
   });
 
   it('a client or record of another firm, or out of Staff’s reach, is not found', async () => {

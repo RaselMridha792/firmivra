@@ -248,9 +248,10 @@ export const TEMPLATE_ERRORS: Record<string, string> = {
   NOT_AUTOMATION_ELIGIBLE: 'This kind of template cannot be used in automations.',
   NOT_A_MEMBER: 'That person is not on your team.',
   NOT_THE_OWNER: 'Only the owner can change this template.',
-  ACTIVATE_NOT_ALLOWED: 'Only an Owner or Admin can activate a template. Ask one to activate it.',
+  ACTIVATE_NOT_ALLOWED:
+    'Only an Owner, an Admin or someone with the Approve permission can activate a template. Ask one of them to activate it.',
   DEACTIVATE_NOT_ALLOWED:
-    'Only an Owner or Admin can deactivate a template. Ask one to deactivate it.',
+    'Only an Owner, an Admin or someone with the Approve permission can deactivate a template. Ask one of them to deactivate it.',
   // R3-R09: Staff are not offered these fields, and may not type them in.
   SENSITIVE_FIELD_NOT_ALLOWED:
     'Only an Owner or Admin can add Balance Due, Payment Link, Payment Status or Filing Status to a template. Remove it, or ask one to add it.',
