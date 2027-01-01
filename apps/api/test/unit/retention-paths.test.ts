@@ -76,6 +76,8 @@ describe('no path removes a record of the six retention categories (14b)', () =>
       // A-X10 (Q28): only an upload refused at confirm; a recorded resource file is kept forever.
       'advisory/advisory-resources.service.ts':
         'advisory resource files: an upload refused at confirm',
+      // Business Advisory BP-05: a picture taken out of the document keeps its file.
+      'advisory/plan-document.service.ts': 'a plan document picture refused at confirm',
       'agreements/agreement-files.service.ts': 'agreements: an upload never confirmed',
       'begin-online/begin-online.service.ts': 'lead drafts nobody reopened (lead uploads)',
       'begin-online/draft-submit.service.ts': 'lead uploads in hidden slots at submit',
