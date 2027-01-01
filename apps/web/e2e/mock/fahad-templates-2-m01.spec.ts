@@ -19,6 +19,7 @@ test('M01: a library row opens the module where the template is chosen, with the
     ['appointment', 'Appointments', '/calendar/new'],
     ['invoice-payment', 'Invoices', '/invoices'],
     ['portal-message', 'Messages', '/messages/new'],
+    ['lead-follow-up', 'Leads', '/leads'],
   ] as const) {
     await library(page, slug);
     const open = page.getByRole('link', { name: new RegExp(`^Open in ${module} `) }).first();
