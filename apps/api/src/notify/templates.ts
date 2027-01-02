@@ -7,6 +7,7 @@ import {
   type EsignStaffEvent,
   type NotifyTemplate,
   type NotifyTemplates,
+  TEAM_TEMPLATES,
   TEMPLATE_CATEGORY,
   TEMPLATE_SENDER,
 } from './notify.types.js';
@@ -65,7 +66,9 @@ type Block =
   /** `secondary`: drawn as an outline, under the main button (R2-19b/21's portal button). */
   | { kind: 'button'; label: string; url: string; secondary?: true }
   /** Formatted text a member wrote (email-html.ts, cleaned again here), with its plain form. */
-  | { kind: 'html'; html: string; text: string };
+  | { kind: 'html'; html: string; text: string }
+  /** FS-014: a hidden 1x1 image whose load records the email as opened (HTML only). */
+  | { kind: 'pixel'; url: string };
 
 type Content = { channel: 'email'; subject: string; blocks: Block[] } | RenderedSms;
 
@@ -134,6 +137,12 @@ function code(data: { code: string }): string {
  * `options.linkOrigins`, with no user name or password and no space, control or format character
  * anywhere. Returns the parsed, normalised form (the fragment of an activation link stays).
  */
+/** FS-014: the open pixel, when the sender gave one (a Firmivra link, as every link). */
+function openPixel(data: { openPixel?: string }, options: RenderOptions): Block[] {
+  if (data.openPixel === undefined) return [];
+  return [{ kind: 'pixel', url: link(data, 'openPixel', options) }];
+}
+
 function link<D extends object>(data: D, key: keyof D & string, options: RenderOptions): string {
   const value = field(data, key);
   const url =
@@ -943,6 +952,22 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       button('Open the client portal', link(d, 'link', o)),
     ],
   }),
+  'compliance-deadline.past-due': (d, b, o) => ({
+    channel: 'email',
+    subject: `Past due: ${required(d, 'title')}`,
+    blocks: [
+      hello(d),
+      text(`A compliance deadline at ${b.name} is past due and still open.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Deadline', required(d, 'title')],
+          ['Official due date', calendarDate(required(d, 'dueOn'))],
+        ],
+      },
+      button('Open the deadline', link(d, 'link', o)),
+    ],
+  }),
 
   'project-deadline.reminder': (d, b, o) => ({
     channel: 'email',
@@ -1405,9 +1430,17 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       blocks: [
         hello(d),
         text(`${sender} at ${firm} asks you to sign "${title}".`),
+        ...(d.signAgain === true
+          ? [
+              text(
+                'The document was corrected after you signed it. Your earlier signature stays on the earlier version. Review the corrected document and sign it again.',
+              ),
+            ]
+          : []),
         ...(message === null ? [] : [quote(`Message from ${sender}`, message)]),
         button('Review and sign', link(d, 'link', o)),
         small(NO_FORWARD),
+        ...openPixel(d, o),
       ],
     };
   },
@@ -1434,6 +1467,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
         text(`This is a reminder that ${b.name} asked you to sign "${title}".`),
         button('Review and sign', link(d, 'link', o)),
         small(NO_FORWARD),
+        ...openPixel(d, o),
       ],
     };
   },
@@ -1605,25 +1639,19 @@ function logo(url: string | null): string | null {
 }
 
 /**
+ * CC-5: whether this message carries the firm's own words (its sender name, reply address, header
+ * and footer): its emails to clients. Sign-in, security and code emails stay as they are, and so
+ * do the emails to the firm's own team.
+ */
+export const carriesFirmWords = (template: NotifyTemplate): boolean =>
+  !TEAM_TEMPLATES.has(template) &&
+  TEMPLATE_CATEGORY[template] !== 'ACCOUNT' &&
+  !template.endsWith('-code');
+
+/**
  * Who sent it, and on a message the person can switch off (`canOptOut`, never ALWAYS_SENT) where
  * to do that: NotifyService reads the preferences since R6 step 5.
  */
-/**
- * CC-5: the firm's own words for this message: its sender name, reply address, header and footer.
- * None on Firmivra's own messages, nor on sign-in, security and code emails, which stay as they are.
- */
-export function firmWords(template: NotifyTemplate, branding: Branding) {
-  const own =
-    branding.isFirm && TEMPLATE_CATEGORY[template] !== 'ACCOUNT' && !template.endsWith('-code');
-  const w = own ? branding.words : undefined;
-  return {
-    fromName: senderName(w?.fromName ?? '') || null,
-    replyTo: oneLine(w?.replyTo ?? '') || null,
-    header: multiLine(w?.header ?? '') || null,
-    foot: [w?.footer, w?.disclaimer].flatMap((t) => multiLine(t ?? '') || []),
-  };
-}
-
 function footer(branding: Branding, template: NotifyTemplate, canOptOut: boolean): string[] {
   return [
     branding.isFirm ? `Sent by ${branding.name} through Firmivra.` : 'Sent by Firmivra.',
@@ -1649,9 +1677,13 @@ function plainText(blocks: Block[], brand: string, foot: string[]): string {
         return `${block.label}:\n${block.url}`;
       case 'html':
         return block.text;
+      case 'pixel':
+        return '';
     }
   });
-  return [brand, ...parts, `--\n${foot.join('\n')}`].join('\n\n') + '\n';
+  return (
+    [brand, ...parts.filter((part) => part !== ''), `--\n${foot.join('\n')}`].join('\n\n') + '\n'
+  );
 }
 
 function htmlBody(blocks: Block[], b: Branding): string {
@@ -1705,6 +1737,8 @@ function htmlBody(blocks: Block[], b: Branding): string {
         }
         case 'html':
           return `<div style="${p}">${block.html}</div>`;
+        case 'pixel':
+          return `<img src="${escapeHtml(block.url)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0;">`;
       }
     })
     .join('\n');
@@ -1777,14 +1811,22 @@ export function render<T extends NotifyTemplate>(
     return { channel: 'sms', text: oneLine(content.text + optOut) };
   }
   const subject = oneLine(content.subject);
-  const own = firmWords(template, b);
-  const foot = [...own.foot, ...footer(b, template, options.canOptOut === true)];
-  const blocks: Block[] = own.header
-    ? [{ kind: 'text', text: own.header }, ...content.blocks]
-    : content.blocks;
+  // The firm's own header, footer and disclaimer (Settings > Communications) on a client's email.
+  const own = carriesFirmWords(template) ? b.email : undefined;
+  const lines = (value: string | null | undefined) =>
+    (value ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  const blocks = [...lines(own?.header).map(text), ...content.blocks];
+  const foot = [
+    ...lines(own?.footer),
+    ...lines(own?.disclaimer),
+    ...footer(b, template, options.canOptOut === true),
+  ];
   return {
     channel: 'email',
-    fromName: own.fromName ?? b.name,
+    fromName: senderName(own?.fromName ?? '') || b.name,
     subject,
     text: plainText(blocks, b.name, foot),
     html: html(subject, blocks, b, foot),

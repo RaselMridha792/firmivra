@@ -26,6 +26,15 @@ test('loads existing service and saves to the same record', async ({ page }) => 
     );
   }
 });
+test('saving with the category missing moves to it', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto(url);
+  await expect(page.getByTestId('service-name')).toHaveValue('Personal Tax Preparation');
+  await page.getByTestId('service-category').selectOption('');
+  await page.getByTestId('save-changes').click();
+  await expect(page.getByTestId('service-category')).toBeFocused();
+  await expect(page.getByTestId('service-category')).toBeInViewport();
+});
 test('unknown service keeps all form panels but prevents saving', async ({ page }) => {
   await page.goto(url.replace('000000000001', '999999999999'));
   await expect(page.getByTestId('page-not-found')).toBeVisible();

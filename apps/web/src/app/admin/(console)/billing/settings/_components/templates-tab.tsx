@@ -25,7 +25,7 @@ export function TemplatesTab({ form }: { form: SettingsForm | null }) {
     <div className="flex min-w-0 flex-col gap-2">
       <SettingsCard
         title="Document Templates"
-        description="The default email for each billing document. Firms can override one only where it is allowed."
+        description="The default email for each billing document. Not active yet: an invoice is emailed with Firmivra's own short message, and the other documents are not emailed."
         testId="settings-templates"
       >
         {form ? <TemplateEditor form={form} /> : null}

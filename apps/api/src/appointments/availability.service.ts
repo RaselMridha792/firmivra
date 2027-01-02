@@ -73,10 +73,11 @@ function toBlockedTime(row: BlockRow, names: ReadonlyMap<string, string>): Block
 export const BLOCK_LIMITS = { perCalendar: 200 };
 
 /** Owner and Admin change anyone's; Staff only their own (a whole-firm block is a manager's). */
+const canChange = (actor: FirmActor, userId: string | null): boolean =>
+  actor.role !== 'STAFF' || userId?.toLowerCase() === actor.userId.toLowerCase();
+
 function mayChange(actor: FirmActor, userId: string | null): void {
-  if (actor.role === 'STAFF' && userId?.toLowerCase() !== actor.userId.toLowerCase()) {
-    throw errors.forbidden();
-  }
+  if (!canChange(actor, userId)) throw errors.forbidden();
 }
 
 /** Staff blocking their own time say why (Octavia's Availability guide, items 6 and 9). */
@@ -177,7 +178,10 @@ export class AvailabilityService {
     return retryWhenBusy(() => this.database.withScope({ kind: 'business', businessId }, fn));
   }
 
-  /** Every member's week and link, or only the actor's own (`readsAll`). */
+  /**
+   * Every member's week and link, or only the actor's own (`readsAll`). A colleague's link comes
+   * only to who may change it; the others see that one is set.
+   */
   async get(businessId: string, actor: FirmActor, all: boolean): Promise<Availability> {
     return this.inFirm(businessId, async (tx) => {
       const members = (await activeMembers(tx, businessId)).filter(
@@ -188,11 +192,16 @@ export class AvailabilityService {
       const links = await this.links.get(tx, businessId, userIds);
       return {
         timezone: await firmTimeZone(tx, businessId),
-        members: members.map((member) => ({
-          member,
-          hours: hours.get(member.userId) ?? [],
-          meetingUrl: links.get(member.userId) ?? null,
-        })),
+        members: members.map((member) => {
+          const link = links.get(member.userId) ?? null;
+          const hidden = link !== null && !canChange(actor, member.userId);
+          return {
+            member,
+            hours: hours.get(member.userId) ?? [],
+            meetingUrl: hidden ? null : link,
+            ...(hidden ? { meetingUrlHidden: true } : {}),
+          };
+        }),
       };
     });
   }

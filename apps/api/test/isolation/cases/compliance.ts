@@ -29,7 +29,7 @@ const makeDeadline = async (ctx: SeedContext, over: Deadline = {}) => {
   return row.id;
 };
 
-const calendar = (status: 'DRAFT' | 'VERIFIED' | 'SUPERSEDED'): RecordDef => ({
+const calendar = (status: 'DRAFT' | 'VERIFIED' | 'PUBLISHED' | 'SUPERSEDED'): RecordDef => ({
   async create({ tx, businessId }) {
     const stamp = new Date('2030-01-01T00:00:00.000Z');
     const row = await tx.complianceCalendar.create({
@@ -42,7 +42,7 @@ const calendar = (status: 'DRAFT' | 'VERIFIED' | 'SUPERSEDED'): RecordDef => ({
         name: `Fake calendar ${tag()}`,
         sourceUrl: 'https://example.test/calendar',
         ...(status === 'DRAFT' ? {} : { verifiedAt: stamp }),
-        ...(status === 'SUPERSEDED' ? { publishedAt: stamp } : {}),
+        ...(status === 'PUBLISHED' || status === 'SUPERSEDED' ? { publishedAt: stamp } : {}),
       },
     });
     await tx.complianceCalendarEntry.create({
@@ -58,8 +58,10 @@ const calendar = (status: 'DRAFT' | 'VERIFIED' | 'SUPERSEDED'): RecordDef => ({
     if (status !== 'DRAFT') {
       await tx.complianceCalendar.update({ where: { id: row.id }, data: { status: 'VERIFIED' } });
     }
-    if (status === 'SUPERSEDED') {
+    if (status === 'PUBLISHED' || status === 'SUPERSEDED') {
       await tx.complianceCalendar.update({ where: { id: row.id }, data: { status: 'PUBLISHED' } });
+    }
+    if (status === 'SUPERSEDED') {
       await tx.complianceCalendar.update({ where: { id: row.id }, data: { status: 'SUPERSEDED' } });
     }
     return row.id;
@@ -151,6 +153,7 @@ export const records: CaseModule['records'] = {
   complianceCalendarOther: calendar('DRAFT'),
   complianceCalendarVerified: calendar('VERIFIED'),
   complianceCalendarSuperseded: calendar('SUPERSEDED'),
+  complianceCalendarPublished: calendar('PUBLISHED'),
   /** The entry of `complianceCalendar`. */
   complianceCalendarEntry: {
     async create({ tx, businessId, get }) {
@@ -163,14 +166,17 @@ export const records: CaseModule['records'] = {
   complianceRecurrence: recurrence('ACTIVE'),
   complianceRecurrencePaused: recurrence('PAUSED'),
   complianceRecurrenceArchived: recurrence('ARCHIVED'),
-  /** A rule for `complianceCalendarEntry`; it suggests for every client. */
+  /** A rule for a published calendar's entry (only those suggest); it suggests for every client. */
   complianceRule: {
     async create({ tx, businessId, get }) {
+      const entry = await tx.complianceCalendarEntry.findFirstOrThrow({
+        where: { businessId, calendarId: await get('complianceCalendarPublished') },
+      });
       const row = await tx.complianceApplicabilityRule.create({
         data: {
           businessId,
           name: `Fake rule ${tag()}`,
-          calendarEntryId: await get('complianceCalendarEntry'),
+          calendarEntryId: entry.id,
         },
       });
       return row.id;

@@ -160,6 +160,7 @@ test('feature status legend explains default and emergency-off behavior', async 
   await expect(legend).toContainText('Firms may turn this feature on');
   await expect(legend).toContainText('Emergency off');
   await expect(legend).toContainText('All firms, no override');
+  await expect(page.getByText(/Not active yet: what you set here is saved/)).toBeVisible();
 });
 
 test('email branding deep link lands on the signature settings section', async ({ page }) => {
@@ -245,6 +246,7 @@ test('maintenance preview shows ET and UTC and rejects an end before the start',
   await page.goto(`${url}/configuration`);
   await page.getByRole('button', { name: 'Schedule Maintenance' }).click();
   const dialog = page.getByRole('dialog', { name: 'Schedule Maintenance' });
+  await expect(dialog).toContainText('Not active yet');
   const starts = dialog.getByLabel('Starts (America/New_York)');
   const ends = dialog.getByLabel('Ends (America/New_York)');
   await dialog.getByLabel('Title', { exact: true }).fill('Synthetic maintenance');

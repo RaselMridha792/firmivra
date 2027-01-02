@@ -19,7 +19,7 @@ import {
 } from './notify.types.js';
 import { type EmailSendLog, trackedTransport } from './email-sends.js';
 import { PreferenceSource } from './preferences.js';
-import { firmWords, NotifyTemplateError, render } from './templates.js';
+import { carriesFirmWords, NotifyTemplateError, render } from './templates.js';
 import {
   EMAIL_TAG,
   type EmailTransport,
@@ -141,12 +141,12 @@ export class SendingNotifyService implements NotifyService {
       this.logger.log(`${what} not sent: the recipient turned this off`);
       return { providerMessageId: null, skipped: 'PREFERENCE_OFF' };
     }
-    // CC-5: an email with no reply address of its own takes the firm's, when it set one.
-    const firmReply = firmWords(template, branding).replyTo;
-    const answerTo =
-      replyTo ?? (firmReply && EMAIL.safeParse(firmReply).success ? firmReply : null);
+    // Settings > Communications: where a client's reply goes when the message names no address.
+    const firmReplyTo = carriesFirmWords(template) ? (branding.email?.replyTo ?? null) : null;
+    const replies =
+      replyTo ?? (firmReplyTo && EMAIL.safeParse(firmReplyTo).success ? firmReplyTo : null);
     const rendered = render(template, message.data, branding, {
-      canReply: replyTo !== null,
+      canReply: replies !== null,
       canOptOut: canOptOut(message),
       linkOrigins: this.deps.linkOrigins,
     });
@@ -163,7 +163,7 @@ export class SendingNotifyService implements NotifyService {
         const providerMessageId = await email.transport.send({
           from: { name, address: email.from.address },
           to,
-          replyTo: answerTo,
+          replyTo: replies,
           subject: rendered.subject,
           text: rendered.text,
           html: rendered.html,
@@ -183,7 +183,7 @@ export class SendingNotifyService implements NotifyService {
       } else {
         if (!this.deps.sms) {
           this.logger.log(`${what} written to the log only (no registered SMS number)`);
-          return;
+          return { providerMessageId: null, skipped: 'LOG_ONLY' };
         }
         await this.deps.sms.send({ to, text: rendered.text });
       }

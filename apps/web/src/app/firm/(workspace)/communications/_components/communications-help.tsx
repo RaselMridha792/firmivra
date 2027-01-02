@@ -61,7 +61,7 @@ const HELP = {
   },
   attachments: {
     topic: 'Attachments',
-    text: 'Files added to an email or an announcement, kept for your firm only. Texts carry no files.',
+    text: 'Files that go with the email, 20 MB together at most. Announcements and texts carry no files.',
   },
   delivery: {
     topic: 'Delivery',

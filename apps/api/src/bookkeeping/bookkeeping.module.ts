@@ -6,6 +6,7 @@ import { BookkeepingClientsService } from './bookkeeping-clients.service.js';
 import { BookkeepingConnectionsService } from './bookkeeping-connections.service.js';
 import { BookkeepingPeriodsService } from './bookkeeping-periods.service.js';
 import { BookkeepingReportsService } from './bookkeeping-reports.service.js';
+import { BookkeepingStatusJob } from './bookkeeping-status.job.js';
 import { BookkeepingStatusService } from './bookkeeping-status.service.js';
 import { BookkeepingTermsController } from './bookkeeping-terms.controller.js';
 import { BookkeepingTermsService } from './bookkeeping-terms.service.js';
@@ -27,6 +28,7 @@ import { MyBookkeepingTermsService } from './my-bookkeeping-terms.service.js';
   providers: [
     MyBookkeepingTermsService,
     BookkeepingStatusService,
+    BookkeepingStatusJob,
     BookkeepingClientsService,
     BookkeepingConnectionsService,
     BookkeepingPeriodsService,

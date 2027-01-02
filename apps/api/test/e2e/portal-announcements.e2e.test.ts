@@ -167,7 +167,7 @@ beforeAll(async () => {
     // C25: merge fields filled for the signed-in client, as an email would be; a field with no
     // value (no phone on file) stays as written.
     await tx.customMergeField.create({
-      data: { businessId, key: 'Office Code', label: 'Office Code', fallback: 'HQ-1' },
+      data: { businessId, key: 'Office Code', label: 'Where we are', fallback: 'HQ-1' },
     });
     await tx.client.update({
       where: { id: clients.other! },

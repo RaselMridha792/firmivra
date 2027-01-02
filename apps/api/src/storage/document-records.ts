@@ -256,9 +256,12 @@ export const documentSelect = {
   category: { select: { id: true, name: true } },
   // Client Portal Review 3 R06: the portal's file details (its request and version).
   versionNo: true,
+  supersededAt: true,
   request: { select: { id: true, title: true } },
   // R09: the return the client uploaded it for.
   taxReturn: { select: { id: true, taxYear: true, formType: true, quarter: true } },
+  // FS-R32: the Firm Sign request that filed it.
+  esignRequestId: true,
 } satisfies Prisma.DocumentSelect;
 export type DocumentRow = Prisma.DocumentGetPayload<{ select: typeof documentSelect }>;
 
@@ -315,6 +318,8 @@ export function toFirmDocument(row: DocumentRow, people: People): FirmDocument {
     uploadedBy: by ? { name: by.name, byClient: by.byClient } : null,
     createdAt: row.createdAt.toISOString(),
     taxReturn: docReturn(row),
+    ...(row.supersededAt ? { superseded: true } : {}),
+    esignRequestId: row.esignRequestId,
   };
 }
 

@@ -21,6 +21,8 @@ export interface OutgoingEmail {
    * (SES email tags). Ids only: never an address or any text of the email.
    */
   tags?: readonly EmailTag[];
+  /** Extra headers, such as a campaign's List-Unsubscribe; none when absent. */
+  headers?: readonly EmailTag[];
 }
 
 export interface EmailTag {
@@ -29,12 +31,13 @@ export interface EmailTag {
 }
 
 /**
- * Clients Review 3 R01: the tags that tie a firm's email to its outbox row. SES allows letters,
- * digits, "_", "-", "." and "@" in a tag; a UUID fits.
+ * Clients Review 3 R01: the tags that tie a firm's email to its outbox row, or a campaign email
+ * to its recipient. SES allows letters, digits, "_", "-", "." and "@" in a tag; a UUID fits.
  */
 export const EMAIL_TAG = {
   business: 'firmivra-business',
   delivery: 'firmivra-delivery',
+  campaign: 'firmivra-campaign',
 } as const;
 
 export interface OutgoingAttachment {
@@ -125,6 +128,9 @@ export class SesEmailTransport implements EmailTransport {
           Simple: {
             Subject: utf8(mail.subject),
             Body: { Text: utf8(mail.text), Html: utf8(mail.html) },
+            ...(mail.headers?.length
+              ? { Headers: mail.headers.map((h) => ({ Name: h.name, Value: h.value })) }
+              : {}),
             ...(mail.attachments?.length
               ? {
                   Attachments: mail.attachments.map((a) => ({
@@ -156,6 +162,7 @@ export interface MailTransporter {
     subject: string;
     text: string;
     html: string;
+    headers?: { key: string; value: string }[];
     attachments?: { filename: string; contentType: string; content: Buffer }[];
   }): Promise<unknown>;
 }
@@ -172,6 +179,9 @@ export class SmtpEmailTransport implements EmailTransport {
       subject: mail.subject,
       text: mail.text,
       html: mail.html,
+      ...(mail.headers?.length
+        ? { headers: mail.headers.map((h) => ({ key: h.name, value: h.value })) }
+        : {}),
       ...(mail.attachments?.length
         ? {
             attachments: mail.attachments.map((a) => ({

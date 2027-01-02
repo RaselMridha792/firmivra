@@ -10,6 +10,9 @@ export function unsubscribeToken(hash: string): string | null {
 }
 
 /** A link opens only on its own firm's portal address; elsewhere it reads as ended. */
-export function linkFits(info: AnnouncementUnsubscribeInfo, firmSlug: string): boolean {
+export function linkFits(
+  info: Pick<AnnouncementUnsubscribeInfo, 'firmSlug'>,
+  firmSlug: string,
+): boolean {
   return info.firmSlug === firmSlug;
 }

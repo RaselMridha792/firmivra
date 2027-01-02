@@ -11,10 +11,16 @@ export const EsignErrorCode = z.enum([
   'INVALID_STATE',
   /** 409 (send): the readiness check has problems; read `readiness()` for them. */
   'NOT_READY',
+  /** 409 (send, submit for approval): the firm has not published its consent text. */
+  'CONSENT_NOT_PUBLISHED',
   /** 409 (confirm, from-vault): the PDF has a password or is encrypted. */
   'PDF_ENCRYPTED',
   /** 409 (confirm, from-vault): the file could not be read as a PDF or an image. */
   'PDF_UNREADABLE',
+  /** 409 (confirm, from-vault, send): the Word file could not be read, or has no text. */
+  'WORD_UNREADABLE',
+  /** 409 (send, save as template): the Word file's pages differ from when it was added. */
+  'WORD_PAGES_CHANGED',
   /** 409: the packet would have more than 100 pages. */
   'TOO_MANY_PAGES',
   /** 409: the request's files would pass 100 MB in all (ESIGN_MAX_REQUEST_BYTES). */
@@ -41,6 +47,8 @@ export const EsignErrorCode = z.enum([
   'PAGE_HAS_FIELDS',
   /** 409: the request is completed, declined, expired or voided. */
   'REQUEST_CLOSED',
+  /** 409 (discard): this draft replaces or corrects an earlier request, whose record names it. */
+  'REPLACEMENT_KEPT',
   /** 409 (remind): reminded less than an hour ago. */
   'REMIND_TOO_SOON',
   /** 409 (correct): that recipient already signed, declined or approved. */
@@ -76,12 +84,18 @@ export const EsignErrorCode = z.enum([
   'TEMPLATE_ROLES_UNFILLED',
   /** 409 (templates): another active template has that name. */
   'TEMPLATE_NAME_TAKEN',
+  /** 409 (FS-R35 folders): another folder of the same kind has that name. */
+  'FOLDER_NAME_TAKEN',
+  /** 409 (FS-R35): the folder holds another kind (a template, a draft or a signed file). */
+  'FOLDER_KIND_MISMATCH',
+  /** 409 (FS-R35): a folder with something in it is not deleted; move or remove that first. */
+  'FOLDER_NOT_EMPTY',
   /**
    * 409 (save-as-template, save-as-version): a file came from the client's documents; a template
    * never holds a client's files.
    */
   'TEMPLATE_HAS_CLIENT_FILES',
-  /** 400 (signer adopt): the image is not a PNG, or over 200 KB or 1600x600. */
+  /** 400 (signer adopt, field image): the image is not a PNG, or over 200 KB or 1600x600. */
   'IMAGE_INVALID',
   // Contract 3: approvals, roles and in-person signing.
   /** 403 (approval): the caller is not an approver on this request. */
@@ -107,8 +121,12 @@ export const ESIGN_ERRORS = {
   MODULE_OFF: 'Firm Sign is not turned on for this firm.',
   INVALID_STATE: 'This request has changed. Reload and try again.',
   NOT_READY: 'This request is not ready to send. Fix the items in the readiness check.',
+  CONSENT_NOT_PUBLISHED: 'Publish your consent text in Signing Settings.',
   PDF_ENCRYPTED: 'This PDF has a password. Remove the password and upload it again.',
   PDF_UNREADABLE: "This file couldn't be read. Save it as a PDF again and upload it.",
+  WORD_UNREADABLE: "This Word file can't be read. Save it as a PDF and upload that.",
+  WORD_PAGES_CHANGED:
+    'A Word file in this request now has a different number of pages than when it was added. Remove it, add it again and check its fields.',
   TOO_MANY_PAGES: 'A request can have at most 100 pages.',
   REQUEST_TOO_LARGE:
     "A request's files can be at most 100 MB in all. Remove a file, or send the rest in another request.",
@@ -123,6 +141,8 @@ export const ESIGN_ERRORS = {
   NOT_A_MEMBER: 'This person is not an active member of the firm.',
   PAGE_HAS_FIELDS: 'Move or remove the fields on this page before rotating it.',
   REQUEST_CLOSED: 'This request is closed, so it can no longer change.',
+  REPLACEMENT_KEPT:
+    'This draft replaces an earlier request, so it can’t be deleted. Send it, or leave it as a draft.',
   REMIND_TOO_SOON: 'A reminder went out less than an hour ago. Try again later.',
   RECIPIENT_DONE: 'This recipient has already finished.',
   LINK_INVALID: 'This link is not valid any more. Ask the sender for a new one.',
@@ -139,6 +159,10 @@ export const ESIGN_ERRORS = {
   TEMPLATE_ROLES_UNFILLED:
     'Choose who fills each role in this template, and set an access code where one is needed.',
   TEMPLATE_NAME_TAKEN: 'Another template already has this name.',
+  FOLDER_NAME_TAKEN: 'Another folder here already has this name.',
+  FOLDER_KIND_MISMATCH:
+    'That folder is for another kind: templates, drafts and signed files each have their own folders.',
+  FOLDER_NOT_EMPTY: 'Move everything out of this folder before deleting it.',
   TEMPLATE_HAS_CLIENT_FILES:
     "Files from the client's documents can't go into a template. Upload a blank copy instead.",
   IMAGE_INVALID: 'Use a PNG image of at most 200 KB and 1600 by 600 pixels.',

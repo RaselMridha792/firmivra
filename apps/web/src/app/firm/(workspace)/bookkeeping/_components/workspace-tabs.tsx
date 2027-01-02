@@ -5,11 +5,13 @@ import {
   type BookkeepingClientWorkspace,
   type BookkeepingPeriodSummary,
   type BookkeepingReportRow,
+  type UpdateBookkeepingClientRequest,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal, Radio, Select, Table, type Column } from '@firmivra/ui';
 import { Plus, Trash } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useState } from 'react';
+import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
@@ -339,7 +341,7 @@ function AddReportDialog({
       // Bookkeeping Review 3 (Rasel): a Quarterly Review or Year-to-Date Summary goes without a
       // period only when its label gives the API back exactly these dates; any other range
       // takes the period path, so the report never shows other dates than the ones chosen.
-      const label = summaryLabel(type, from, to, new Date().toISOString().slice(0, 10));
+      const label = summaryLabel(type, from, to, today);
       if (label) return await add(null, label);
       setMissing(true);
     } catch (e) {
@@ -613,22 +615,77 @@ export function ReportsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; onN
   );
 }
 
+type Flags = Record<string, boolean | undefined>;
+/** The flags that differ from the saved ones; one never saved counts as `unset`. */
+const changedFlags = (now: Flags, saved: Flags, unset: boolean): Flags =>
+  Object.fromEntries(Object.entries(now).filter(([k, v]) => (v ?? unset) !== (saved[k] ?? unset)));
+
+/** What the person changed on the Settings tab and has not saved yet. */
+interface SettingsEdits {
+  cadence?: BookkeepingClientWorkspace['cadence'];
+  months?: string;
+  /** The client's own close day; null to follow the firm's. */
+  ownDay?: string | null;
+  portal?: Flags;
+  alerts?: Flags;
+  rules?: BookkeepingClientWorkspace['categorizationRules'];
+  pnlSource?: BookkeepingClientWorkspace['pnlSource'];
+}
+
 /** Settings tab: cadence, portal defaults, alerts, categorization rules and the client's accounts. */
 export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; onNotice: Notice }) {
   const act = useAct(onNotice);
-  const [cadence, setCadence] = useState(w.cadence);
-  const [closeDay, setCloseDay] = useState(String(w.closeTargetDay));
-  const [portal, setPortal] = useState(w.portalDefaults);
-  const [alerts, setAlerts] = useState(w.alerts);
-  const [rules, setRules] = useState(w.categorizationRules);
+  const { role } = useFirm();
+  // The cadence and the close day are for the Owner and Admins; Staff change the rest.
+  const manager = role === 'OWNER' || role === 'ADMIN';
+  // Everything else shows what is saved, so a reload after a save never leaves an old value here.
+  const [edits, setEdits] = useState<SettingsEdits>({});
+  const edit = (next: SettingsEdits) => setEdits((e) => ({ ...e, ...next }));
+  const cadence = edits.cadence ?? w.cadence;
+  const months = edits.months ?? String(w.cadenceMonths ?? '');
+  /** The client's own close day; null while it follows the firm's. */
+  const ownDay =
+    edits.ownDay === undefined
+      ? w.closeTargetDayOwn
+        ? String(w.closeTargetDay)
+        : null
+      : edits.ownDay;
+  const portal: Flags = { ...w.portalDefaults, ...edits.portal };
+  const alerts: Flags = { ...w.alerts, ...edits.alerts };
+  const rules = edits.rules ?? w.categorizationRules;
+  const setRules = (next: typeof rules) => edit({ rules: next });
   // Review 2 (RP03): where the P&L comes from, chosen here; never a blend of the two.
-  const [pnlSource, setPnlSource] = useState(w.pnlSource);
+  const pnlSource = edits.pnlSource ?? w.pnlSource;
   const [acct, setAcct] = useState({
     name: '',
     type: 'BANK' as 'BANK' | 'CREDIT_CARD' | 'LOAN' | 'OTHER',
     mask: '',
   });
   const [busy, setBusy] = useState(false);
+  const day = Number(ownDay) || null;
+  // An empty row is left out; one filled in by half is asked for, never dropped.
+  const savedRules = rules.filter((r) => r.match.trim() && r.category.trim());
+  const missing = rules.some((r) => !r.match.trim() !== !r.category.trim())
+    ? 'Fill in both fields of each categorization rule, or remove it.'
+    : cadence === 'CUSTOM' && !Number(months)
+      ? 'Say how many months each report covers.'
+      : null;
+  const portalChanges = changedFlags(portal, w.portalDefaults, false);
+  const alertChanges = changedFlags(alerts, w.alerts, true);
+  // Only what changed is sent, so a save never fixes the firm's defaults on this client.
+  const changes: UpdateBookkeepingClientRequest = {
+    ...(cadence !== w.cadence ? { cadence } : {}),
+    ...(cadence === 'CUSTOM' && (Number(months) || null) !== w.cadenceMonths
+      ? { cadenceMonths: Number(months) || null }
+      : {}),
+    ...(day !== (w.closeTargetDayOwn ? w.closeTargetDay : null) ? { closeTargetDay: day } : {}),
+    ...(Object.keys(portalChanges).length ? { portalDefaults: portalChanges } : {}),
+    ...(Object.keys(alertChanges).length ? { alerts: alertChanges } : {}),
+    ...(JSON.stringify(savedRules) !== JSON.stringify(w.categorizationRules)
+      ? { categorizationRules: savedRules }
+      : {}),
+    ...(pnlSource && pnlSource !== w.pnlSource ? { pnlSource } : {}),
+  };
   return (
     <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2" data-testid="settings-tab">
       <section className={`${card} flex flex-col gap-3`} aria-label="Client bookkeeping settings">
@@ -637,7 +694,8 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
           <Select
             label="Report cadence"
             value={cadence}
-            onChange={(e) => setCadence(e.target.value as typeof cadence)}
+            disabled={!manager}
+            onChange={(e) => edit({ cadence: e.target.value as typeof cadence })}
             options={[
               { value: 'MONTHLY', label: 'Monthly' },
               { value: 'QUARTERLY', label: 'Quarterly' },
@@ -645,26 +703,58 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
               { value: 'CUSTOM', label: 'Custom' },
             ]}
           />
-          <Input
-            label="Close by day of month"
-            type="number"
-            value={closeDay}
-            onChange={(e) => setCloseDay(e.target.value)}
-          />
+          {cadence === 'CUSTOM' ? (
+            <Input
+              label="Months each report covers (1 to 24)"
+              type="number"
+              min={1}
+              max={24}
+              value={months}
+              disabled={!manager}
+              onChange={(e) => edit({ months: e.target.value })}
+            />
+          ) : null}
+          <div className="flex flex-col gap-1">
+            <Input
+              label="Close by day of month"
+              type="number"
+              min={1}
+              max={28}
+              value={ownDay ?? (w.closeTargetDayOwn ? '' : String(w.closeTargetDay))}
+              disabled={!manager}
+              onChange={(e) => edit({ ownDay: e.target.value })}
+            />
+            {ownDay === null ? (
+              <p className="text-xs text-muted">Follows the firm&apos;s default.</p>
+            ) : manager ? (
+              <button
+                type="button"
+                className="w-fit text-sm font-medium text-link"
+                onClick={() => edit({ ownDay: null })}
+              >
+                Use firm default
+              </button>
+            ) : null}
+          </div>
         </div>
+        {manager ? null : (
+          <p className="text-xs text-muted">
+            Only the Owner or an Admin changes the cadence and the close day.
+          </p>
+        )}
         <fieldset className="flex flex-col" data-testid="pnl-source">
           <legend className="mb-1 text-sm font-semibold text-heading">P&amp;L source</legend>
           <Radio
             name="pnl-source"
             label="Connected accounting software (QuickBooks...): the synced ledger"
             checked={pnlSource === 'ACCOUNTING_SOFTWARE'}
-            onChange={() => setPnlSource('ACCOUNTING_SOFTWARE')}
+            onChange={() => edit({ pnlSource: 'ACCOUNTING_SOFTWARE' })}
           />
           <Radio
             name="pnl-source"
             label="Entered in Firmivra: each period's income and expenses from what the client provides"
             checked={pnlSource === 'MANUAL'}
-            onChange={() => setPnlSource('MANUAL')}
+            onChange={() => edit({ pnlSource: 'MANUAL' })}
           />
           <p className="text-xs text-muted">
             {pnlSource
@@ -681,7 +771,7 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
               key={k}
               label={k.charAt(0).toUpperCase() + k.slice(1)}
               checked={!!portal[k]}
-              onChange={(e) => setPortal({ ...portal, [k]: e.target.checked })}
+              onChange={(e) => edit({ portal: { ...edits.portal, [k]: e.target.checked } })}
             />
           ))}
         </fieldset>
@@ -698,8 +788,8 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
             <Checkbox
               key={k}
               label={label}
-              checked={!!alerts[k]}
-              onChange={(e) => setAlerts({ ...alerts, [k]: e.target.checked })}
+              checked={alerts[k] !== false}
+              onChange={(e) => edit({ alerts: { ...edits.alerts, [k]: e.target.checked } })}
             />
           ))}
         </fieldset>
@@ -707,10 +797,7 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
           <h3 className="text-sm font-semibold text-heading">Categorization rules</h3>
           {rules.length === 0 ? <p className={quiet}>No rules yet.</p> : null}
           {rules.map((r, i) => (
-            <div
-              key={`${r.match}-${i}`}
-              className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]"
-            >
+            <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
               <Input
                 label="Description contains"
                 value={r.match}
@@ -743,22 +830,16 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
             <Plus aria-hidden weight="bold" className="size-4" /> Add rule
           </button>
         </div>
+        {missing ? <p className="text-sm text-danger">{missing}</p> : null}
         <Button
-          disabled={busy}
+          disabled={busy || missing !== null || Object.keys(changes).length === 0}
           onClick={async () => {
             setBusy(true);
-            await act(
-              () =>
-                api.bookkeeping.updateClient(w.id, {
-                  cadence,
-                  closeTargetDay: Number(closeDay) || null,
-                  portalDefaults: portal,
-                  alerts,
-                  categorizationRules: rules.filter((r) => r.match.trim() && r.category.trim()),
-                  ...(pnlSource ? { pnlSource } : {}),
-                }),
+            const saved = await act(
+              () => api.bookkeeping.updateClient(w.id, changes),
               'Settings saved.',
             );
+            if (saved) setEdits({});
             setBusy(false);
           }}
         >

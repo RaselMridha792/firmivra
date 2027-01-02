@@ -531,6 +531,8 @@ export const SendCheck = z.object({
     'SENDER_NOT_VERIFIED',
     'NO_RECIPIENTS',
     'MISSING_SUBJECT',
+    /** A campaign email carries the firm's postal address, and the firm has none yet. */
+    'MISSING_ADDRESS',
     'EMPTY_BODY',
     'UNRESOLVED_FIELDS',
     'UNKNOWN_FIELDS',

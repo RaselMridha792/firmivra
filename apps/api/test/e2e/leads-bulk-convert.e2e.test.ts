@@ -229,6 +229,50 @@ describe('Convert to Client from the bulk bar', () => {
     ]);
   });
 
+  it('a lead who opted out of emails is an opted-out client', async () => {
+    const [stopped, other] = [await newLead(), await newLead()];
+    await inFirm((tx) =>
+      tx.communicationConsent.create({
+        data: {
+          businessId: ids.firmA,
+          leadId: stopped.id,
+          channel: 'EMAIL',
+          status: 'OPTED_OUT',
+          source: 'unsubscribe_link',
+        },
+      }),
+    );
+    const res = Result.parse(ok(await convert({ ids: [stopped.id, other.id] })));
+    const clientOf = (leadId: string) =>
+      res.converted.find((c) => c.leadId === leadId)?.clientId as string;
+    const rows = await inFirm((tx) =>
+      tx.communicationConsent.findMany({
+        where: { clientId: { in: [clientOf(stopped.id), clientOf(other.id)] } },
+        select: { clientId: true, channel: true, status: true, source: true },
+      }),
+    );
+    expect(rows).toEqual([
+      {
+        clientId: clientOf(stopped.id),
+        channel: 'EMAIL',
+        status: 'OPTED_OUT',
+        source: 'unsubscribe_link',
+      },
+    ]);
+    const audit = await inFirm((tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: ids.firmA, action: 'communication_consent.carried' },
+        select: { entityId: true, metadata: true },
+      }),
+    );
+    expect(audit).toEqual([
+      {
+        entityId: clientOf(stopped.id),
+        metadata: { channel: 'EMAIL', status: 'OPTED_OUT', leadId: stopped.id },
+      },
+    ]);
+  });
+
   it('sends the portal invitations when asked', async () => {
     const lead = await newLead();
     const before = outbox.length;

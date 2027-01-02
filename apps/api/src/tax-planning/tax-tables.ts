@@ -51,6 +51,10 @@ export const TAX_TABLE_YEARS = Object.keys(TABLES).map(Number);
 
 export const tableFor = (year: number): YearTable | undefined => TABLES[year];
 
+/** The newest year with a table, never one after `year`; undefined when there is none. */
+export const newestTableYear = (year: number): number | undefined =>
+  TAX_TABLE_YEARS.filter((y) => y <= year).sort((a, b) => b - a)[0];
+
 export function groupOf(status: TaxFilingStatus): Group {
   switch (status) {
     case 'SINGLE':

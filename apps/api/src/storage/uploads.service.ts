@@ -4,6 +4,7 @@ import type { Database, TxClient } from '@firmivra/db';
 import type { DownloadLink, UploadTicket } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
 import { addServiceEvent } from '../bookkeeping/bookkeeping-activity.js';
+import { BookkeepingStatusService } from '../bookkeeping/bookkeeping-status.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { DOCUMENTS_CONFIG, type DocumentsConfig } from './config.js';
@@ -130,7 +131,7 @@ async function lockUpload(tx: TxClient, key: string): Promise<void> {
  * Only ids reach the audit log: never a file name, its content or a storage URL.
  */
 /** Client Portal Review 3 R07: types a browser shows safely in a tab (never HTML or SVG). */
-const VIEWABLE_TYPES: ReadonlySet<string> = new Set([
+export const VIEWABLE_TYPES: ReadonlySet<string> = new Set([
   'application/pdf',
   'image/png',
   'image/jpeg',
@@ -149,6 +150,7 @@ export class UploadsService {
     private readonly tokens: UploadTokens,
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
+    private readonly status: BookkeepingStatusService,
   ) {}
 
   /** Step 1, once the caller's checks passed: where and how to send the file, and the token. */
@@ -362,6 +364,7 @@ export class UploadsService {
       }
       throw error;
     }
+    if (claim.requestId) await this.status.documentsChanged(businessId, claim.engagementId);
     if (claim.pool === 'CLIENT') await this.tellFirm(claim, id);
     else if (claim.direction === 'FIRM_TO_CLIENT' && scanMode === 'local') {
       // Shared and CLEAN at once; in guardduty mode the scan result tells the client.

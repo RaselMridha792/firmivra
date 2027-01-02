@@ -1,5 +1,5 @@
 // IP-F23 (Octavia, Oct 27): the Excel and PDF builders of a report export.
-import { inflateRawSync } from 'node:zlib';
+import { inflateRawSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { cellText, crc32, toPdf, toXlsx, zip } from '../../src/reports/report-formats.js';
@@ -15,6 +15,24 @@ const table = {
   ],
   totals: { amount: 12_345 },
 };
+
+/** Every string the PDF draws (the standard fonts write text as hex strings). */
+function pdfText(bytes: Uint8Array): string {
+  const raw = Buffer.from(bytes);
+  const out: string[] = [];
+  for (let at = raw.indexOf('stream\n'); at !== -1;) {
+    const end = raw.indexOf('endstream', at);
+    try {
+      const body = inflateSync(raw.subarray(at + 7, end)).toString('latin1');
+      for (const m of body.matchAll(/<([0-9A-Fa-f]+)>\s*Tj/g))
+        out.push(Buffer.from(m[1]!, 'hex').toString('latin1'));
+    } catch {
+      // A font stream.
+    }
+    at = raw.indexOf('stream\n', end + 9);
+  }
+  return out.join('\n');
+}
 
 function entries(bytes: Buffer): Map<string, string> {
   const out = new Map<string, string>();
@@ -92,6 +110,22 @@ describe('toPdf', () => {
       }),
     );
     expect(empty.getPageCount()).toBe(1);
+  });
+
+  it("prints the day it was generated in the report's time zone", async () => {
+    const bytes = await toPdf(table as never, {
+      title: 'Evening',
+      range: {
+        from: '2026-01-01',
+        to: '2026-01-31',
+        timezone: 'America/New_York',
+        label: 'January',
+      },
+      kpis: [],
+      // 8 PM on January 15 in New York.
+      generatedAt: new Date('2026-01-16T01:00:00Z'),
+    });
+    expect(pdfText(bytes)).toContain('generated 2026-01-15');
   });
 
   it('runs onto more pages when the rows do not fit', async () => {

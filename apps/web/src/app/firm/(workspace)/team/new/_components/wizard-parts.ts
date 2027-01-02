@@ -94,6 +94,9 @@ export const TIME_ZONES: [string, string][] = [
 /** The API's answers for Create Staff in the screen's words. */
 export const STAFF_ERRORS: Record<string, string> = {
   DUPLICATE_EMAIL: 'This email already belongs to a member or an open invitation.',
+  EMPLOYEE_ID_TAKEN: 'Another member at your firm already has this Employee ID.',
+  DOCUMENT_NOT_READY:
+    'A file saved with this draft is still being checked. Try again in a minute, or remove the file.',
   // SM02: also a permission the actor does not have themselves.
   CANNOT_GRANT: 'You cannot give this role, or a permission you do not have yourself.',
   PERMISSION_NEEDS_VIEW: 'Give View first in each module you give anything else in.',

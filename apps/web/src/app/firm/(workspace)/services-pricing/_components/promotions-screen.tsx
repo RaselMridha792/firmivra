@@ -612,8 +612,8 @@ function PromotionDialog({
               }}
             />
             <p id="promo-usageLimit-rule" className="text-xs text-muted">
-              Leave blank for unlimited. Completed real redemptions count; test orders stay
-              separate.
+              Leave blank for unlimited. Every real order that uses it counts, also one canceled
+              later; test orders stay separate.
             </p>
           </div>
         </div>

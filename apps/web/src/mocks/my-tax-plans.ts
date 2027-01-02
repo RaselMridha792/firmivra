@@ -3,13 +3,14 @@ import {
   ApiRequestError,
   ApproveMyTaxPlanRequest,
   CreateMyTaxPlanRequest,
+  DOCUMENT_ERRORS,
   type MyTaxPlan,
   type MyTaxPlanFirmRequest,
   type MyTaxPlansClient,
   parseInput,
   TaxPlanId,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockViewOnly } from '../lib/mock';
 
 // P4-8: the signed-in client's tax plans in mock mode, as the API (my-tax-plans.service.ts) keeps
 // them: listed once sent, read-only at the version sent, Approve for exactly the version awaiting
@@ -163,6 +164,9 @@ function seedFirmRequests(): MyTaxPlanFirmRequest[] {
   ];
 }
 
+/** The types a browser tab shows, by the name (the mock keeps no content type). */
+const VIEWABLE = /\.(pdf|png|jpe?g|gif|webp)$/i;
+
 /** An in-memory `api.myTaxPlans(slug)`. */
 export function createMyTaxPlansMock(): MyTaxPlansClient {
   let plans: Plan[] | undefined;
@@ -179,6 +183,11 @@ export function createMyTaxPlansMock(): MyTaxPlansClient {
     const open = p.state !== 'CLOSED';
     return copy({
       ...rest,
+      documents: p.documents.map((d) => ({
+        ...d,
+        ...(mockViewOnly(d.fileName) && { viewOnly: true }),
+        ...(!VIEWABLE.test(d.fileName) && { downloadOnly: true }),
+      })),
       firmRequests: firmAsked()
         .filter((r) => r.planId === p.id)
         .map((r) => ({ ...r, canAnswer: r.status === 'OPEN' && open })),
@@ -220,10 +229,12 @@ export function createMyTaxPlansMock(): MyTaxPlansClient {
       return view(p);
     },
     // R04: only a file the firm shared with the plan opens; any other id is 404.
-    documentLink: async (id, documentId) => {
+    documentLink: async (id, documentId, view) => {
       await mockDelay();
       const file = find(id).documents.find((d) => d.documentId === documentId);
       if (!file) throw notFound();
+      if (mockViewOnly(file.fileName) && !(view && VIEWABLE.test(file.fileName)))
+        throw new ApiRequestError(403, 'VIEW_ONLY', DOCUMENT_ERRORS.VIEW_ONLY);
       return {
         url: `data:application/pdf,${encodeURIComponent(file.fileName)}`,
         expiresAt: new Date(Date.now() + 300_000).toISOString(),

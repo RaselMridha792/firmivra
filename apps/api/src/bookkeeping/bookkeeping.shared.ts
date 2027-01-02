@@ -107,7 +107,7 @@ export const errors = {
   reconOpen: (count: number) =>
     conflict(
       'RECON_OPEN',
-      `Approve every reconciliation of this period first (${count} open): completing a report never skips the reconciliation`,
+      `Approve every reconciliation of this period first (${count} open): a report or a close never skips the reconciliation`,
     ),
   categoryInactive: () =>
     conflict('CATEGORY_INACTIVE', 'That category is inactive. Choose an active one'),

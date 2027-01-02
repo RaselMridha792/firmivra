@@ -204,3 +204,19 @@ test('R05: a message preview opens that exact thread in one click, with Back to 
   await page.getByTestId('back-to-origin').click();
   await expect(page.getByTestId('firm-dashboard')).toBeVisible({ timeout: 60_000 });
 });
+
+test('the date in the header follows the firm’s day when the page stays open past midnight', async ({
+  page,
+}) => {
+  // 11 PM on Saturday, December 26 in New York, the firm's time zone.
+  await page.clock.setFixedTime(new Date('2026-12-27T04:00:00Z'));
+  await page.goto(app('/'));
+  await expect(page.getByText('Saturday, December 26, 2026')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('kpi-card')).toHaveCount(6, { timeout: 60_000 });
+
+  // The same tab on Monday morning: coming back to it refreshes the numbers and the date.
+  await page.clock.setFixedTime(new Date('2026-12-28T14:00:00Z'));
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('Monday, December 28, 2026')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Saturday, December 26, 2026')).toHaveCount(0);
+});

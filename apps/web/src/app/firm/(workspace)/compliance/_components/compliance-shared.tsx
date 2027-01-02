@@ -140,6 +140,8 @@ export const COMPLIANCE_ERRORS: Record<string, string> = {
   DUPLICATE: 'That already exists. Choose another name or date.',
   TEMPLATE_NOT_FOUND: 'That task template was not found.',
   CALENDAR_STATE: 'This calendar cannot be changed in its current state.',
+  CALENDAR_NOT_PUBLISHED:
+    'This date is from a calendar version that is not published. Publish that version, or generate the suggestions again.',
   ENTRIES_NEED_VERIFICATION: 'Some entries still need a verified date.',
   NO_ENTRIES: 'The calendar has no entries.',
   RECURRENCE_STATE: 'This recurring deadline cannot be changed in its current state.',

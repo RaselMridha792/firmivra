@@ -277,7 +277,7 @@ afterAll(async () => {
 });
 
 describe('a member’s meeting link', () => {
-  it('Staff set and clear their own; GET availability shows it; the audit has no link', async () => {
+  it('Staff set and clear their own; GET availability shows it to them, an Owner or an Admin; the audit has no link', async () => {
     const set = exact(MemberAvailability, await setLink(people.staffA.id, LINK_A, people.staffA));
     expect(set).toMatchObject({ member: { userId: people.staffA.id }, meetingUrl: LINK_A });
     expect(set.hours.length).toBeGreaterThan(0);

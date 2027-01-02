@@ -5,6 +5,7 @@ const SERVER_FILLED = new Set<SignerField['type']>([
   'SIGNATURE',
   'INITIALS',
   'DATE_SIGNED',
+  'TIMESTAMP',
   'ATTACHMENT',
 ]);
 
@@ -44,6 +45,7 @@ export function filledIds(fields: readonly SignerField[], s: Filled): Set<string
         filled = !!s.adopted?.hasInitials;
         break;
       case 'DATE_SIGNED':
+      case 'TIMESTAMP':
         filled = true;
         break;
       case 'ATTACHMENT':
@@ -87,11 +89,11 @@ export function toFill(
   });
 }
 
-/** The required items the progress counts: each radio group once, never the stamped date. */
+/** The required items the progress counts: each radio group once, never a stamped date or time. */
 export function requiredCount(fields: readonly SignerField[]): number {
   const groups = new Set<string>();
   return fields.filter((f) => {
-    if (!f.required || f.type === 'DATE_SIGNED') return false;
+    if (!f.required || f.type === 'DATE_SIGNED' || f.type === 'TIMESTAMP') return false;
     if (f.type !== 'RADIO') return true;
     if (groups.has(groupOf(f))) return false;
     groups.add(groupOf(f));

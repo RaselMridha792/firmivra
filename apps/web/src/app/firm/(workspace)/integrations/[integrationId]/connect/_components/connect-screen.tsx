@@ -171,7 +171,7 @@ function SetupForm({
             : 'Manual (Sync Now)',
         firstRun:
           provider.provider === 'custom_api'
-            ? 'Connecting saves your choices. Nothing is sent until the endpoint and events are set and one of those events happens.'
+            ? 'Connecting saves your choices. Events are not sent yet: only Send Test Event sends anything to your endpoint.'
             : `${builtIn ? 'Connecting saves your choices' : `After you ${provider.authMethod === 'API_KEY' ? 'enter the key' : 'authorize'}, Firmivra saves your choices`}${
                 (draft.testAfterConnect ?? true) ? ' and runs a connection test (no data)' : ''
               }. No data moves yet: you review and start the first sync with Run First Sync${settings.syncMode === 'AUTO' ? ', and the schedule starts after it' : ''}.`,
@@ -784,7 +784,7 @@ function connectCopy(
  */
 function completeCopy(p: { provider: string; authMethod: string } | undefined): string {
   if (p?.provider === 'custom_api')
-    return 'Connecting saves your choices. Nothing is sent until you set the endpoint and events on the API & Webhooks setup and one of those events happens.';
+    return 'Connecting saves your choices. Events are not sent yet: only Send Test Event on the API & Webhooks setup sends anything to your endpoint.';
   const saved =
     p?.authMethod === 'NONE'
       ? 'Connecting saves your choices'
@@ -794,16 +794,16 @@ function completeCopy(p: { provider: string; authMethod: string } | undefined): 
 }
 
 const API_FACTS: readonly (readonly [string, string])[] = [
-  ['Endpoint', 'Your own HTTPS address that receives the events.'],
-  ['Events', 'The Firmivra events you choose, sent out to that address.'],
+  ['Endpoint', 'Your own HTTPS address. For now it receives the test event only.'],
+  [
+    'Events',
+    'The Firmivra events you choose. Not active yet: your choice is saved, but they are not sent.',
+  ],
   [
     'Signing secret',
     'Firmivra signs each event so your system can check it came from Firmivra. It is shown once, when it is made.',
   ],
-  [
-    'First send',
-    'Nothing is sent until the endpoint and events are set and one of those events happens.',
-  ],
+  ['First send', 'Nothing is sent until you choose Send Test Event on the setup.'],
 ];
 
 /** I-R2-07: what API & Webhooks needs, before anything is created. */

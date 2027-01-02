@@ -16,7 +16,7 @@ import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.j
 import { recordVersion, rowOfVersion, sameDefinition } from './definition-versions.js';
 import { stripText } from './text.js';
 import { type Filters, checkDefinition } from './engine.js';
-import { isAdmin, reportErrors, requireWrite, toRow, toView } from './reports.common.js';
+import { isAdmin, reportErrors, toRow, toView } from './reports.common.js';
 import type {
   DuplicateBody,
   RestoreVersionBody,
@@ -209,7 +209,7 @@ export class ReportsSavedService {
     userId: string,
     body: Save,
   ): Promise<SavedReportDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     const id = await this.write(businessId, async (tx) => {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       this.checkDefinition(ctx, body.definition);
@@ -255,7 +255,7 @@ export class ReportsSavedService {
     id: string,
     body: Update,
   ): Promise<SavedReportDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     await this.write(businessId, async (tx) => {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const cur = await this.lock(tx, businessId, tenant, ctx, id);
@@ -325,7 +325,7 @@ export class ReportsSavedService {
     id: string,
     body: Duplicate,
   ): Promise<SavedReportDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     const newId = await this.write(businessId, async (tx) => {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const src = await tx.reportDefinition.findFirst({
@@ -376,7 +376,7 @@ export class ReportsSavedService {
     id: string,
     archive: boolean,
   ): Promise<SavedReportDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     await this.write(businessId, async (tx) => {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const cur = await this.lock(tx, businessId, tenant, ctx, id);
@@ -503,7 +503,7 @@ export class ReportsSavedService {
     version: number,
     body: z.output<typeof RestoreVersionBody>,
   ): Promise<SavedReportDetail> {
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     await this.write(businessId, async (tx) => {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const cur = await this.lock(tx, businessId, tenant, ctx, id);
@@ -542,7 +542,7 @@ export class ReportsSavedService {
       where: { AND: [{ businessId, id }, this.reports.visible(ctx)] },
     });
     if (!cur) throw notFound();
-    requireWrite(tenant);
+    await this.reports.requireWrite(tenant, userId);
     if (cur.ownerUserId !== userId && !isAdmin(tenant)) throw reportErrors.notTheOwner();
     return cur;
   }

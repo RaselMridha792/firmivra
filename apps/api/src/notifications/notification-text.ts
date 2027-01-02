@@ -417,6 +417,14 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Deadline reminder',
     body: withDue(p, 'A deadline'),
   }),
+  'compliance-deadline.past-due': (p) => ({
+    title: 'Past due deadline',
+    body: forClient(p, `${text(p, 'title') ?? 'A compliance deadline'} is past due`),
+  }),
+  'compliance-deadline.created': (p) => ({
+    title: 'New compliance deadline',
+    body: forClient(p, withDue(p, 'A compliance deadline')),
+  }),
   // Tax Planning Review 2 (Project Deadlines): the deadline's name and when it is due.
   'project-deadline.reminder': (p) => {
     const title = text(p, 'title') ?? 'A project deadline';

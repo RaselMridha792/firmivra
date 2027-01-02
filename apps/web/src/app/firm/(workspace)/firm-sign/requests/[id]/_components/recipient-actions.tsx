@@ -126,7 +126,8 @@ function CorrectDialog({
         }}
       >
         <p className="text-sm text-text">
-          Their old link stops working. If it is their turn, a new one goes out at once.
+          Their old link stops working. If it is their turn, a new one goes out at once. With a new
+          name or email, what they filled in so far is cleared.
         </p>
         <Input
           label="Name"

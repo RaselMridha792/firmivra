@@ -19,11 +19,13 @@ import {
   RotateCw,
   Underline,
   Undo2,
+  X,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
 import { uploadFile } from '../../../../../../../../lib/upload';
+import { changed, type Crop, edit, type ScanEdits, START, undo as undoLast } from './scan-edits';
 import { requestKey } from './steps';
 
 /**
@@ -93,13 +95,6 @@ export function AuthoringScanTools({ r }: { r: EsignRequestDetail }) {
 
 // ---------- Scan ----------
 
-interface Crop {
-  top: number;
-  right: number;
-  bottom: number;
-  left: number;
-}
-const NO_CROP: Crop = { top: 0, right: 0, bottom: 0, left: 0 };
 /** The longest side a source photo is kept at: sharp enough for a Letter page, light to edit. */
 const SOURCE_SIDE = 2400;
 
@@ -158,19 +153,21 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
   const [source, setSource] = useState<HTMLCanvasElement | null>(null);
   const [original, setOriginal] = useState<File | null>(null);
   const [keepOriginal, setKeepOriginal] = useState(false);
-  const [turns, setTurns] = useState(0);
-  const [tilt, setTilt] = useState(0);
-  const [crop, setCrop] = useState<Crop>(NO_CROP);
-  const [clean, setClean] = useState(false);
+  // FS-N05 / FS-N06: every change can be undone one step at a time, or all at once.
+  const [history, setHistory] = useState(START);
+  const { turns, tilt, crop, clean } = history.now;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
 
-  const undo = () => {
-    setTurns(0);
-    setTilt(0);
-    setCrop(NO_CROP);
-    setClean(false);
+  const change = (control: string, next: Partial<ScanEdits>, joins = true) =>
+    setHistory((h) => edit(h, control, { ...h.now, ...next }, joins));
+  const undo = () => setHistory(START);
+  /** Rescan: drop this photo without adding anything, so another can be taken. */
+  const discard = () => {
+    setSource(null);
+    setOriginal(null);
+    undo();
   };
 
   useEffect(() => {
@@ -239,7 +236,7 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
   }
 
   const setEdge = (edge: keyof Crop) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setCrop((c) => ({ ...c, [edge]: Number(e.target.value) }));
+    change(`crop-${edge}`, { crop: { ...crop, [edge]: Number(e.target.value) } });
 
   return (
     <div className="mt-3 flex flex-col gap-3 text-sm">
@@ -273,14 +270,36 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
             data-testid="scan-preview"
           />
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={() => setTurns((t) => (t + 3) % 4)}>
+            <Button
+              variant="secondary"
+              onClick={() => change('rotate', { turns: (turns + 3) % 4 }, false)}
+            >
               <RotateCcw aria-hidden className="size-4" /> Rotate left
             </Button>
-            <Button variant="secondary" onClick={() => setTurns((t) => (t + 1) % 4)}>
+            <Button
+              variant="secondary"
+              onClick={() => change('rotate', { turns: (turns + 1) % 4 }, false)}
+            >
               <RotateCw aria-hidden className="size-4" /> Rotate right
             </Button>
-            <Button variant="secondary" onClick={undo} data-testid="scan-undo">
-              <Undo2 aria-hidden className="size-4" /> Undo changes
+            <Button
+              variant="secondary"
+              onClick={() => setHistory(undoLast)}
+              disabled={history.past.length === 0}
+              data-testid="scan-undo"
+            >
+              <Undo2 aria-hidden className="size-4" /> Undo
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={undo}
+              disabled={!changed(history)}
+              data-testid="scan-start-over"
+            >
+              Start over
+            </Button>
+            <Button variant="secondary" onClick={discard} data-testid="scan-discard">
+              <X aria-hidden className="size-4" /> Discard photo
             </Button>
             <label className="flex min-h-11 items-center gap-2" data-testid="scan-keep-original">
               <input
@@ -300,7 +319,8 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
               max={10}
               step={0.5}
               value={tilt}
-              onChange={(e) => setTilt(Number(e.target.value))}
+              onChange={(e) => change('tilt', { tilt: Number(e.target.value) })}
+              data-testid="scan-tilt"
             />
           </label>
           <fieldset className="grid gap-2 sm:grid-cols-2">
@@ -320,7 +340,12 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
             ))}
           </fieldset>
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={clean} onChange={(e) => setClean(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={clean}
+              onChange={(e) => change('clean', { clean: e.target.checked }, false)}
+              data-testid="scan-clean"
+            />
             Clean up (black and white, more contrast)
           </label>
           <Button onClick={() => void add()} disabled={!!busy} data-testid="scan-add">
@@ -691,6 +716,12 @@ function WritePage({ r }: { r: EsignRequestDetail }) {
       >
         Add as a page to this request
       </Button>
+      {/* FS-N03/FS-N04 (owner, Dec 20): collaboration is on the after-launch list. Say so plainly
+          rather than show controls that do nothing. */}
+      <p className="text-xs text-muted" data-testid="write-coming-later">
+        Coming later: assigning sections to other staff members, and a version history of the page.
+        Today the page is written here by one person and added to this request.
+      </p>
       {busy ? (
         <p className="text-muted" role="status">
           {busy}

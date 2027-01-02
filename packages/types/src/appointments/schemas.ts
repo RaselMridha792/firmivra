@@ -302,6 +302,8 @@ export const MemberAvailability = z.object({
   hours: z.array(WorkingHoursRange),
   /** The member's default video meeting link, copied into new VIDEO appointments. */
   meetingUrl: z.string().nullable(),
+  /** A link is set, left out because the caller may not change it (it can carry a passcode). */
+  meetingUrlHidden: z.boolean().optional(),
 });
 export type MemberAvailability = z.infer<typeof MemberAvailability>;
 
@@ -350,7 +352,10 @@ export const BlockedTime = z.object({
   member: MemberRef.nullable(),
   startsAt: DateTime,
   endsAt: DateTime,
-  /** Internal; never shown to clients. */
+  /**
+   * Internal; never shown to clients. Null also when it is a colleague's and the caller is not an
+   * Owner, Admin or Manager: shown as busy.
+   */
   reason: z.string().nullable(),
   createdBy: MemberRef.nullable(),
 });

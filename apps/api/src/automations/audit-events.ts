@@ -536,9 +536,14 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   },
   // Leads (AU-F09)
   'lead.created': { actions: ['lead.created', 'begin_online.submitted'], entity: 'lead' },
-  'lead.stage_changed': { actions: ['lead.updated'], entity: 'lead', when: changed('stage') },
+  // A lead's stage is its status; a bulk change writes one row per lead.
+  'lead.stage_changed': {
+    actions: ['lead.updated', 'lead.bulk_stage'],
+    entity: 'lead',
+    when: changed('status'),
+  },
   'lead.assignment_changed': {
-    actions: ['lead.updated'],
+    actions: ['lead.updated', 'lead.bulk_assign'],
     entity: 'lead',
     when: changed('assignedUserId'),
   },
@@ -557,7 +562,8 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
     when: (m) => typeof m['version'] === 'number' && m['version'] > 1,
   },
   'intake.returned': { actions: ['intake.correction_requested'], entity: 'intake' },
-  'intake.approved': { actions: ['intake.completed'], entity: 'intake' },
+  // Accept completes a lead's form too, and writes its own row.
+  'intake.approved': { actions: ['intake.completed', 'intake.accepted'], entity: 'intake' },
   // Automations Review 3 R16 (onboarding): the agreement on an intake form signed. The row is
   // the signed version's; the event is about its form (and so its client and service).
   'intake.agreement_signed': {
@@ -608,9 +614,22 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   'tax_return.reopened': { actions: ['tax_return.restored'], entity: 'tax_return' },
   // Tax Planning (AU-F13)
   'tax_plan.created': { actions: ['tax_plan.created'], entity: 'tax_plan' },
+  // Each step of a plan's workflow writes its own row; it counts when it moved the status.
   'tax_plan.status_changed': {
-    actions: ['tax_plan.status_changed'],
+    actions: [
+      'tax_plan.status_changed',
+      'tax_plan.review_requested',
+      'tax_plan.finalized',
+      'tax_plan.sent',
+      'tax_plan.approval_recorded',
+      'tax_plan.reopened',
+      'tax_plan.revised',
+      'tax_plan.client_request',
+      'tax_plan.client_request_recorded',
+      'tax_plan.information_provided',
+    ],
     entity: 'tax_plan',
+    when: (m) => typeof m['to'] === 'string' && m['to'] !== m['from'],
     fieldsOf: statusMove,
   },
   'tax_plan.finalized': { actions: ['tax_plan.finalized'], entity: 'tax_plan' },

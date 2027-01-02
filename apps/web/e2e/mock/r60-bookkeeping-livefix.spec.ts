@@ -75,3 +75,106 @@ test('C05: report version times are in the firm’s time zone, not the browser�
   const shown = clock(await versions.innerText());
   expect(firmTimes).toContain(shown);
 });
+
+const GREEN_SETTINGS = `${app}/bookkeeping/clients/0199c0f0-b100-7000-8000-000000000001?tab=settings`;
+
+test('Settings tab: Staff save what shows in the portal; the cadence and the close day are not theirs', async ({
+  page,
+}) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  await page.goto(GREEN_SETTINGS);
+  const tab = page.getByTestId('settings-tab');
+  const save = tab.getByRole('button', { name: 'Save Settings' });
+  await expect(save).toBeDisabled({ timeout: 60_000 });
+  await expect(tab.getByLabel('Report cadence')).toBeDisabled();
+  await expect(tab.getByLabel('Close by day of month')).toBeDisabled();
+  await expect(tab).toContainText('Only the Owner or an Admin changes the cadence');
+  const notes = tab.getByRole('checkbox', { name: 'Notes' });
+  await expect(notes).not.toBeChecked();
+  await notes.check();
+  await save.click();
+  await expect(page.getByText('Settings saved.')).toBeVisible();
+  await expect(notes).toBeChecked();
+  await expect(save).toBeDisabled();
+});
+
+test('Settings tab: a save keeps the firm’s close day unless the client gets its own; Custom asks for the months', async ({
+  page,
+}) => {
+  await page.goto(GREEN_SETTINGS);
+  const tab = page.getByTestId('settings-tab');
+  const save = tab.getByRole('button', { name: 'Save Settings' });
+  const day = tab.getByLabel('Close by day of month');
+  await expect(tab.getByText("Follows the firm's default.")).toBeVisible({ timeout: 60_000 });
+  const firmDay = await day.inputValue();
+
+  // Another setting saved: the close day still follows the firm's.
+  await tab.getByLabel(/^Entered in Firmivra/).check();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.getByRole('tab', { name: 'Reports' }).click();
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await expect(tab.getByText("Follows the firm's default.")).toBeVisible();
+
+  // A day of its own, then back to the firm's.
+  await day.fill('21');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.getByRole('tab', { name: 'Reports' }).click();
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await expect(day).toHaveValue('21');
+  await tab.getByRole('button', { name: 'Use firm default' }).click();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(tab.getByText("Follows the firm's default.")).toBeVisible();
+  await expect(day).toHaveValue(firmDay);
+
+  // Custom needs how many months a report covers.
+  const months = tab.getByLabel('Months each report covers (1 to 24)');
+  await expect(months).toHaveCount(0);
+  await tab.getByLabel('Report cadence').selectOption('CUSTOM');
+  await months.fill('2');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.getByRole('tab', { name: 'Reports' }).click();
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await expect(tab.getByLabel('Report cadence')).toHaveValue('CUSTOM');
+  await expect(months).toHaveValue('2');
+});
+
+test('a period closes from its own screen, and waits while an account is not reconciled', async ({
+  page,
+}) => {
+  const periods = `${app}/bookkeeping/clients/0199c0f0-b100-7000-8000-000000000001?tab=reconciliation`;
+  const actions = page.getByRole('group', { name: 'Period actions' });
+  const checklist = page.getByTestId('checklist');
+  const approval = checklist.getByRole('checkbox', { name: 'Reviewer approval' });
+
+  // Last month is closed with every account reconciled: reopened, it goes through the close again.
+  await page.goto(periods);
+  await page.getByTestId('period-link').nth(1).click({ timeout: 60_000 });
+  await actions.getByRole('button', { name: 'Reopen Period' }).click();
+  await page.getByRole('dialog').getByLabel('Reason').fill('Fake: a late entry');
+  await page.getByRole('dialog').getByRole('button', { name: 'Reopen' }).click();
+  await expect(approval).not.toBeChecked();
+  await expect(approval).toBeDisabled();
+  await actions.getByRole('button', { name: 'Mark Ready for Review' }).click();
+  await actions.getByRole('button', { name: 'Approve' }).click();
+  await expect(approval).toBeChecked();
+  await actions.getByRole('button', { name: 'Close Period' }).click();
+  await expect(page.getByText('Period closed.')).toBeVisible();
+
+  // This month has accounts without a reconciliation: every step ticked, it is still not approved.
+  await page.goto(periods);
+  await page.getByTestId('period-link').first().click({ timeout: 60_000 });
+  await expect(checklist.getByRole('checkbox').first()).toBeVisible();
+  for (const box of await checklist.getByRole('checkbox').all()) {
+    if (!(await box.isEnabled()) || (await box.isChecked())) continue;
+    await box.click();
+    await expect(box).toBeChecked();
+  }
+  await actions.getByRole('button', { name: 'Mark Ready for Review' }).click();
+  await actions.getByRole('button', { name: 'Approve' }).click();
+  await expect(page.getByText(/Approve the period's reconciliation for every/)).toBeVisible();
+  await expect(approval).not.toBeChecked();
+});

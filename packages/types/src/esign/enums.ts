@@ -181,6 +181,8 @@ export const EsignQuickFilter = z.enum([
 export type EsignQuickFilter = z.infer<typeof EsignQuickFilter>;
 export const ESIGN_EXPIRING_SOON_DAYS = 3;
 export const ESIGN_RECENT_DAYS = 30;
+/** FS-R32: the Documents category Firm Sign files the signed PDF and certificate into. */
+export const ESIGN_SIGNED_CATEGORY = 'Signed Documents';
 
 /**
  * The merge fields (spec sections 5 and 6): the request's client, the sender (the staff member

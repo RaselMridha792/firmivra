@@ -1294,6 +1294,25 @@ export function createLibraryMock(ctx: Context) {
         const input = parseInput(GenerateSuggestionsRequest, body);
         const r = rule(input.ruleId);
         if (!r.active) throw fail(409, 'RULE_INACTIVE', 'Turn the rule on before generating.');
+        // As the API: only a published version's dates are used (its own, or the one after it).
+        const own = store.calendars.find((cal) => cal.entries.some((e) => e.id === r.target.id));
+        if (
+          own &&
+          !store.calendars.some(
+            (cal) =>
+              cal.status === 'PUBLISHED' &&
+              (cal.id === own.id ||
+                (own.status !== 'DRAFT' &&
+                  own.status !== 'VERIFIED' &&
+                  cal.family === own.family &&
+                  cal.authority === own.authority &&
+                  cal.state === own.state &&
+                  cal.effectiveYear === own.effectiveYear &&
+                  cal.entries.some((e) => e.name === r.target.name))),
+          )
+        ) {
+          throw fail(409, 'CALENDAR_NOT_PUBLISHED', 'This calendar version is not published.');
+        }
         // Compliance Review 3, R08: a formula entry asked for with no date counts from each
         // client's saved fiscal year-end (fiscalFactsOf), as the API does.
         const formula =

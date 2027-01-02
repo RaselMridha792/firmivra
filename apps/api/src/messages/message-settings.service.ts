@@ -18,7 +18,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
-import type { NotifyConfig } from '../notify/config.js';
+import { type NotifyConfig, smsReady } from '../notify/config.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
 
 type Body = z.output<typeof UpdateMessageSettingsRequest>;
@@ -105,13 +105,12 @@ export class MessageSettingsService {
   }
 
   private shape(row: Row | null, timezone: string): MessageSettings {
-    const sms = this.notify.sms;
     const d = MESSAGE_SETTINGS_DEFAULTS;
     return {
       portalEnabled: row?.portalEnabled ?? d.portalEnabled,
       emailEnabled: row?.emailEnabled ?? d.emailEnabled,
       smsEnabled: row?.smsEnabled ?? d.smsEnabled,
-      smsReady: !(sms.mode === 'log' && sms.unregistered),
+      smsReady: smsReady(this.notify.sms),
       senderName: row?.senderName ?? null,
       signature: row?.signature ?? null,
       notifyUnread: row?.notifyUnread ?? d.notifyUnread,

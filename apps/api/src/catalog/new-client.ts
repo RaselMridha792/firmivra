@@ -3,7 +3,7 @@ import type { TxClient } from '@firmivra/db';
 /** What decides whether a client is new to the firm. */
 export interface ClientHistory {
   paidInvoices: number;
-  /** Real package orders (a test order is only a record). */
+  /** Real package orders that were not cancelled (a test order is only a record). */
   packageOrders: number;
   /** Engagements that are Active or Completed. */
   engagements: number;
@@ -29,7 +29,15 @@ export async function isNewClient(
 ): Promise<boolean> {
   const [paidInvoices, packageOrders, engagements] = await Promise.all([
     tx.invoice.count({ where: { businessId, clientId, status: 'PAID' } }),
-    tx.packageOrder.count({ where: { businessId, clientId, isTest: false } }),
+    tx.packageOrder.count({
+      // An order follows its invoice: cancelled with it, also before anyone opened the order again.
+      where: {
+        businessId,
+        clientId,
+        isTest: false,
+        OR: [{ invoiceId: null }, { invoice: { status: { not: 'CANCELED' } } }],
+      },
+    }),
     tx.engagement.count({
       where: { businessId, clientId, status: { in: ['ACTIVE', 'COMPLETED'] } },
     }),

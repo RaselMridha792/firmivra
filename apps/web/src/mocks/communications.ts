@@ -5,6 +5,7 @@ import {
   type AudienceCandidate,
   AudienceCandidatesQuery,
   type AudienceSummary,
+  campaignFooterHtml,
   CommunicationActivityQuery,
   type CommunicationActivity,
   type CommunicationDetail,
@@ -62,6 +63,12 @@ const bounceOf = (i: number) => (Math.floor(i / 10) % 2 ? 'bounced_soft' : 'boun
 /** R09: what Resend to Failed takes again: a failed send or a temporary bounce. */
 const retryable = (x: Pick<CommunicationRecipient, 'status' | 'failureCode'>) =>
   x.status === 'FAILED' || (x.status === 'BOUNCED' && x.failureCode === 'bounced_soft');
+
+/** The mock firm's name and postal address (mocks/settings.ts), under every campaign email. */
+const MOCK_FIRM = {
+  name: 'LVP Accounting & Taxes',
+  address: '100 Sample Road, Springfield, GA 30000',
+};
 
 /** The signed-in mock user's sign-in address (mocks/me.ts): a test goes only there (R01). */
 const MOCK_OWN_EMAIL = 'owner@lvp.test';
@@ -1057,6 +1064,20 @@ export function createCommunicationsMock({
   };
   if (!empty) seed();
 
+  const whoOf = (x: CommunicationRecipient) => x.client?.id ?? x.leadId;
+  /** Who a resend of this campaign (or of that resend) has reached. */
+  const reachedAgain = (r: Rec): Set<string | null> => {
+    const resends = recs.filter(
+      (x) => x.d.sourceId === r.d.id && x.d.sourceKind === 'RESEND_FAILED',
+    );
+    return new Set(
+      resends.flatMap((x) => [
+        ...x.recipients.filter((p) => !['FAILED', 'BOUNCED'].includes(p.status)).map(whoOf),
+        ...reachedAgain(x),
+      ]),
+    );
+  };
+
   const reviewOf = (r: Rec): CommunicationReview => {
     const d = r.d;
     const audience = summaryOf(r);
@@ -1082,6 +1103,20 @@ export function createCommunicationsMock({
         'WARN',
         `Unknown fields: ${d.mergeFields.unknown.map((u) => `[${u}]`).join(', ')}.`,
       );
+    // As the API: a field a campaign has no value for never goes out raw.
+    const empty = d.mergeFields.used.filter((u) => u.toLowerCase() === 'appointment date');
+    if (empty.length)
+      add(
+        'UNRESOLVED_FIELDS',
+        'BLOCK',
+        `No value for ${empty.map((u) => `[${u}]`).join(', ')}. Replace it with your own words or add the missing details.`,
+      );
+    if (d.channel === 'ANNOUNCEMENT' && d.attachments.length)
+      add(
+        'ATTACHMENT_NOT_READY',
+        'BLOCK',
+        'Files are not sent with an announcement yet. Remove them to publish, or send an email.',
+      );
     if (d.scheduledFor && Date.parse(d.scheduledFor) < Date.now())
       add('SCHEDULE_IN_PAST', 'BLOCK', 'The scheduled time has passed.');
     if (
@@ -1092,6 +1127,7 @@ export function createCommunicationsMock({
     )
       add('ANNOUNCEMENT_WINDOW_INVALID', 'BLOCK', 'The end of the window is before its start.');
     const unresolved = d.mergeFields.unknown;
+    const body = d.body.replace(/\[Client First Name\]|\{\{First Name\}\}/gi, 'Jamie');
     return {
       channel: d.channel,
       audience,
@@ -1099,7 +1135,8 @@ export function createCommunicationsMock({
       subject: d.subject,
       preview: {
         subject: d.subject,
-        body: d.body.replace(/\[Client First Name\]|\{\{First Name\}\}/gi, 'Jamie'),
+        // An email as it goes out: who sent it, their address and the unsubscribe line.
+        body: d.channel === 'EMAIL' ? `${body}${campaignFooterHtml(MOCK_FIRM, '#')}` : body,
         unresolved,
       },
       timing: {
@@ -1803,6 +1840,8 @@ export function createCommunicationsMock({
         );
         const share = [0.45, 0.25, 0.15, 0.1, 0.05];
         const failed = rows.filter((x) => ['BOUNCED', 'FAILED'].includes(x.status));
+        const again = reachedAgain(r);
+        const resendable = failed.filter((x) => retryable(x) && !again.has(whoOf(x))).length;
         return {
           communication: r.d,
           metrics: {
@@ -1838,8 +1877,8 @@ export function createCommunicationsMock({
           // B01: a view-only member (the API's `write`) is offered no write action.
           canWrite: !mockNoEdit().has('COMMUNICATIONS'),
           canResendFailed:
-            role !== 'STAFF' && !mockNoEdit().has('COMMUNICATIONS') && failed.some(retryable),
-          resendableCount: role !== 'STAFF' ? failed.filter(retryable).length : 0,
+            role !== 'STAFF' && !mockNoEdit().has('COMMUNICATIONS') && resendable > 0,
+          resendableCount: role !== 'STAFF' ? resendable : 0,
           hardBouncedCount: failed.filter((x) => x.status === 'BOUNCED' && !retryable(x)).length,
           note: r.d.channel === 'EMAIL' ? heldNote() : null,
         };
@@ -1918,7 +1957,18 @@ export function createCommunicationsMock({
       run(() => {
         manage();
         const r = find(communicationId);
-        const failedOnes = r.recipients.filter(retryable);
+        // As the API: a resend that has not gone out yet is opened again, never made twice.
+        const open = recs.find(
+          (x) =>
+            x.d.sourceId === r.d.id &&
+            x.d.sourceKind === 'RESEND_FAILED' &&
+            ['DRAFT', 'SCHEDULED'].includes(x.d.status) &&
+            !x.d.archived,
+        );
+        if (open) return open.d;
+        const failedOnes = r.recipients.filter(
+          (x) => retryable(x) && !reachedAgain(r).has(whoOf(x)),
+        );
         if (failedOnes.length === 0) throw fail(409, 'NO_ELIGIBLE_RECIPIENTS', 'Nothing failed.');
         const c = make({
           channel: r.d.channel,

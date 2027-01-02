@@ -30,3 +30,31 @@ test('Q07: a custom grant removes dashboard actions during loading and after res
     await expect(menu.getByRole('menuitem', { name: action, exact: true })).toHaveCount(0);
   await menu.screenshot({ path: 'test-results/q07-dashboard-permissions.png' });
 });
+
+test('without the Dashboard, its page says so and the rest of the workspace stays open', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.sessionStorage.setItem('fv-mock-role', 'STAFF');
+    window.sessionStorage.setItem('fv-mock-no-view', 'DASHBOARD');
+  });
+  await page.goto(app('/'));
+  await expect(page.getByTestId('page-forbidden')).toContainText(
+    "You don't have permission to see this.",
+    { timeout: 60_000 },
+  );
+  // One message: no numbers, no widgets and nothing to try again.
+  await expect(page.getByTestId('page-title')).toHaveText('Dashboard');
+  await expect(page.getByTestId('kpi-card')).toHaveCount(0);
+  await expect(page.getByTestId('dashboard-widget')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+
+  // The menu and the New button work as before.
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'New task' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'Tasks', exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(page.getByTestId('page-title')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('page-forbidden')).toHaveCount(0);
+});

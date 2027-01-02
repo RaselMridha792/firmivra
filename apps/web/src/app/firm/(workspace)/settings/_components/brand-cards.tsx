@@ -44,6 +44,7 @@ import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } fro
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
+import { refusedFiles } from '../../../../../lib/refused-files';
 import { firmThemeVars } from '../../../../../lib/theme';
 import { uploadLogo } from '../../../../../lib/upload';
 import { BrandPreview } from '../../../setup/_components/brand-preview';
@@ -393,6 +394,7 @@ export function LoginPageCard({
   branding: BrandingSettings;
 }) {
   const [done, setDone] = useState('');
+  const [refused, setRefused] = useState('');
   const image = useBrandImage(firm, 'LOGIN_BACKGROUND', () => {
     setDone('Background saved.');
     state.refreshBranding();
@@ -442,8 +444,17 @@ export function LoginPageCard({
               disabled={image.busy}
               onFiles={([file]) => {
                 setDone('');
+                setRefused('');
                 if (file) image.upload(file);
               }}
+              onReject={(rejections) =>
+                setRefused(
+                  refusedFiles(rejections, {
+                    types: LOGO_LIMITS.typeNames,
+                    maxBytes: LOGO_LIMITS.maxBytes,
+                  }),
+                )
+              }
             />
           )}
           {image.error ? (
@@ -453,6 +464,11 @@ export function LoginPageCard({
           ) : done ? (
             <p role="status" className="text-xs text-success">
               {done}
+            </p>
+          ) : null}
+          {refused ? (
+            <p role="alert" className="text-xs wrap-anywhere text-danger">
+              {refused}
             </p>
           ) : null}
         </div>

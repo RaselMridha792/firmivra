@@ -474,7 +474,7 @@ test.describe('Integrations Review Two (Owner)', () => {
     await expect(page.getByText('Create the connection here', { exact: true })).toBeVisible();
     const complete = page.getByTestId('setup-complete');
     await expect(complete).toContainText(
-      'Nothing is sent until you set the endpoint and events on the API & Webhooks setup',
+      'Events are not sent yet: only Send Test Event on the API & Webhooks setup',
     );
     await expect(complete).not.toContainText('initial sync');
     await expect(complete).toContainText('Create the connection to complete setup.');
@@ -852,7 +852,7 @@ test.describe('Integrations Review Two (Owner)', () => {
     await expect(facts).toContainText('DirectionExport to provider');
     await expect(facts).toContainText('Schedule');
     await expect(facts).toContainText(
-      'What happens nextConnecting saves your choices. Nothing is sent until the endpoint and events are set',
+      'What happens nextConnecting saves your choices. Events are not sent yet: only Send Test Event',
     );
     await expect(review.getByRole('button', { name: 'Confirm and create' })).toBeVisible();
     await shot(page, TAB, 'I-UA06-connect-review', info);

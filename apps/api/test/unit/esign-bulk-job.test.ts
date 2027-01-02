@@ -3,6 +3,7 @@
 // problems that never fail the batch, a refused client that gets nothing, retries that never make
 // or send twice, the job lock, firm-by-firm runs and the maker's context on the audit rows.
 // Synthetic data only.
+import { PngSignatureCheck } from '../../src/esign/engine/signer-security.js';
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EsignBulkBatch, type EsignBulkSendBody } from '@firmivra/types';
@@ -77,7 +78,15 @@ beforeEach(async () => {
     fakeHasher,
     audit,
   );
-  const prepare = new EsignPrepareService(requests, repo, directory, esignRules, audit);
+  const prepare = new EsignPrepareService(
+    requests,
+    repo,
+    directory,
+    esignRules,
+    audit,
+    store,
+    new PngSignatureCheck(),
+  );
   sender = new EsignSendService(
     requests,
     prepare,

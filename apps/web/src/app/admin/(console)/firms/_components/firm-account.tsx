@@ -51,14 +51,14 @@ const ACTIONS: Record<
 /** What the action does, in the dialog: the firm by name, and what stays. */
 function consequence(action: FirmAccountAction, firm: FirmRecord): string {
   if (action === 'suspend') {
-    return `${firm.name}'s staff and clients can't use the firm workspace or client portal until you reactivate it. Nothing is deleted.`;
+    return `${firm.name}'s staff and clients can't use the firm workspace or client portal until you reactivate it. Its subscription and recurring invoices pause until then. Nothing is deleted.`;
   }
   if (action === 'reactivate') {
     return firm.activatedAt
-      ? `${firm.name}'s staff and clients can use the firm workspace and client portal again.`
-      : `${firm.name} goes back to Pending Setup, so its owner can finish setting up.`;
+      ? `${firm.name}'s staff and clients can use the firm workspace and client portal again. The subscription and recurring invoices paused with it start again. If an invoice came due meanwhile, one is made, dated today.`
+      : `${firm.name} goes back to Pending Setup, so its owner can finish setting up. A subscription paused with it starts again.`;
   }
-  return `Closing is final: ${firm.name} can't be reopened. Its staff and clients lose access, and its records are kept. Firmivra staff gain no access to them.`;
+  return `Closing is final: ${firm.name} can't be reopened. Its staff and clients lose access, its subscription and recurring invoices end, and its records are kept. Firmivra staff gain no access to them.`;
 }
 
 /** Why an action isn't offered now (the API refuses it with 409 FIRM_STATUS_CHANGED). */
@@ -93,7 +93,14 @@ export function FirmAccountActions({
   const run = useApiMutation(
     (input: { action: FirmAccountAction; reason: string }) =>
       api.firmApplications.firmAction(firm.id, input.action, { reason: input.reason }),
-    { invalidate: ['admin-firms'] },
+    {
+      invalidate: ['admin-firms'],
+      // Its subscription and recurring invoices changed with it.
+      onSuccess: () => {
+        void client.invalidateQueries({ queryKey: ['admin-subscriptions'] });
+        void client.invalidateQueries({ queryKey: ['admin-billing'] });
+      },
+    },
   );
   const can = firm.can;
   if (!can) return null;

@@ -202,6 +202,22 @@ describe('Firm Sign requests on PostgreSQL', () => {
     const detail = await w.call('get', `${base}/${d.id}`, w.a.people.owner);
     const plan = (detail.body as { pagePlan: { documentId: string }[] }).pagePlan;
     expect(plan.filter((p) => p.documentId === doc.id)).toHaveLength(1);
+
+    // FS-C04: once checked, the page viewer gets the Word file as its PDF pages.
+    await w.inFirm(w.a.id, (tx) =>
+      tx.esignDocument.update({
+        where: { id: doc.id },
+        data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+      }),
+    );
+    const content = await w.call(
+      'get',
+      `${base}/${d.id}/documents/${doc.id}/content`,
+      w.a.people.owner,
+    );
+    expect(content.status).toBe(200);
+    expect(content.headers['content-type']).toMatch(/^application\/pdf/);
+    expect(Number(content.headers['content-length'])).toBeGreaterThan(0);
   });
 
   it("answers 404 to another firm's staff and lists none of its requests", async () => {

@@ -53,6 +53,8 @@ const people = {
   ownerB: person('owner-b'),
   /** SM4: signs in for real; an Admin in firm A and in firm B. */
   both: person('both'),
+  /** Works at firm B only, where their Access Start Date is still to come. */
+  later: person('later'),
 };
 type Who = (typeof people)[keyof typeof people];
 const firms = {} as Record<'a' | 'b', string>;
@@ -148,6 +150,7 @@ beforeAll(async () => {
     ['a', 'invitedA', 'STAFF', 'INVITED'],
     ['b', 'ownerB', 'OWNER', 'ACTIVE'],
     ['a', 'both', 'ADMIN', 'ACTIVE'],
+    ['b', 'later', 'STAFF', 'ACTIVE'],
   ] as const) {
     member[key] = (
       await inFirm(firm, (tx) =>
@@ -645,6 +648,23 @@ describe('a real sign-in: the session row per firm and the revoke check (SM4)', 
       tx.staffSession.findUniqueOrThrow({ where: { id: row?.id ?? '' } }),
     );
     expect(Date.now() - after.lastActiveAt.getTime()).toBeGreaterThan(90_000);
+    // An open in-person signing's check is outside /business, and counts as any staff request.
+    await inFirm(
+      'a',
+      (tx) =>
+        tx.$queryRaw`SELECT app_set_business_module(${firms.a}::uuid, 'esign', true, 'e2e test')`,
+    );
+    ok(
+      await request(app.getHttpServer())
+        .get('/api/v1/esign/in-person')
+        .set('x-business-id', firms.a)
+        .set('x-forwarded-for', viewer())
+        .set('cookie', web.access),
+    );
+    const checked = await inFirm('a', (tx) =>
+      tx.staffSession.findUniqueOrThrow({ where: { id: row?.id ?? '' } }),
+    );
+    expect(Date.now() - checked.lastActiveAt.getTime()).toBeLessThan(60_000);
     // Past 15 minutes: 401 SESSION_IDLE, and the session stays ended.
     await setIdle(16);
     expectError(await browse(web.access, 'a'), 401, 'SESSION_IDLE');
@@ -665,6 +685,49 @@ describe('a real sign-in: the session row per firm and the revoke check (SM4)', 
       Math.floor(Date.now() / 1000) - 7 * 3600,
     );
     ok(await browse(`fv_access=${recent}`, 'a'));
+  });
+
+  it('the Access Start Date holds back that firm only, and sign-in when no firm has started', async () => {
+    const dayAt = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const startOn = (firm: 'a' | 'b', membershipId: string, day: string) =>
+      inFirm(firm, (tx) =>
+        tx.staffProfile.upsert({
+          where: { businessId_membershipId: { businessId: firms[firm], membershipId } },
+          create: { businessId: firms[firm], membershipId, accessStartsOn: new Date(day) },
+          update: { accessStartsOn: new Date(day) },
+        }),
+      );
+    // Firm A has them start in 3 days; firm B lets them in, so they can sign in.
+    await startOn('a', member.both, dayAt(3));
+    const web = await signIn(people.both.email);
+    const refused = await browse(web.access, 'a');
+    expectError(refused, 403, 'ACCESS_NOT_STARTED');
+    expect((refused.body as { error: { details?: unknown } }).error.details).toEqual({
+      startsOn: dayAt(3),
+    });
+    ok(await browse(web.access, 'b'));
+    // The same session opens firm A once the day has come.
+    await startOn('a', member.both, dayAt(-1));
+    ok(await browse(web.access, 'a'));
+
+    // No firm has started: sign-in itself says so, and only after the right password.
+    await startOn('b', member.later, dayAt(3));
+    const post = (password: string) =>
+      request(app.getHttpServer())
+        .post('/api/v1/auth/sign-in')
+        .set('origin', appOrigin)
+        .set('x-forwarded-for', viewer())
+        .send({ email: people.later.email, password });
+    expectError(await post('not-the-right-password'), 401, 'INVALID_CREDENTIALS');
+    expectError(await post(LOCAL_PASSWORD), 403, 'ACCESS_NOT_STARTED');
+    await startOn('b', member.later, dayAt(-1));
+    ok(await post(LOCAL_PASSWORD));
+
+    // Never for an Owner.
+    await startOn('b', member.ownerB, dayAt(3));
+    const owner = await signIn(ownerB.email);
+    ok(await browse(owner.access, 'b'));
   });
 
   it('a new password signs the person out of every firm (SEC-5)', async () => {

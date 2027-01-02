@@ -6,6 +6,7 @@ import {
   type EsignDbWorld,
   esignDbWorld,
   KIOSK_PASSWORD,
+  linkToken,
   readyDraft,
   sentRequest,
   signerBrowser,
@@ -90,6 +91,9 @@ describe('Firm Sign extras on PostgreSQL', () => {
     expect([again.status, code(again)]).toEqual([403, 'KIOSK_LOCKED']);
     const lock = await w.call('get', `${esign}/in-person`, owner);
     expect(lock.status).toBe(200);
+    // FS-C06: the kiosk reads where the signer is now (not finished yet).
+    const session = (lock.body as { session: { signerStatus?: string } }).session;
+    expect(['SENT', 'DELIVERED', 'VIEWED']).toContain(session.signerStatus);
     const wrong = await w.call('post', `${esign}/in-person/exit`, owner, { password: 'nope' });
     expect(wrong.status).toBeGreaterThanOrEqual(400);
     const held = await w.inFirm(w.a.id, (tx) =>
@@ -196,9 +200,23 @@ describe('Firm Sign extras on PostgreSQL', () => {
     const me = (await request(d.id)).recipients.find((r) => r.id === d.signer)!;
     expect(me.status).toBe('SIGNED');
 
+    // Their copy link opens, and goes on working after the kiosk ends; a signing link never does.
+    await expect
+      .poll(async () => (await request(d.id)).status, { timeout: 20_000 })
+      .toBe('COMPLETED');
+    const copyLink = await linkToken(w, w.a, d.id, d.signer, 'COPY');
+    const before = signerBrowser(w, w.a);
+    expect(step(await before.open(copyLink))).toBe('VERIFY_EMAIL');
     expect(
       (await w.call('post', `${esign}/in-person/exit`, owner, { password: KIOSK_PASSWORD })).status,
     ).toBe(200);
+    expect((await before.call('get', '/state')).status).toBe(200);
+    const copy = signerBrowser(w, w.a);
+    expect(step(await copy.open(copyLink))).toBe('VERIFY_EMAIL');
+    expect((await copy.call('post', '/code/send')).status).toBe(200);
+    expect(step(await copy.call('post', '/code/verify', { code: '000000' }))).toBe('COPY');
+    expect((await copy.call('get', '/copy')).status).toBe(200);
+    expect((await signerBrowser(w, w.a).open(token)).status).toBe(404);
   });
 
   it('in person: an expired link, an idle kiosk or an ended one is LINK_INVALID', async () => {

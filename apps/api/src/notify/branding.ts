@@ -19,17 +19,14 @@ export interface Branding {
   timeZone: string;
   /** False for Firmivra's own messages. */
   isFirm: boolean;
-  /** CC-5: the firm's own words on its emails (Settings > Communications); none on account emails. */
-  words?: FirmWords;
-}
-
-/** The sender's address is always Firmivra's; its name and the reply address may be the firm's. */
-export interface FirmWords {
-  fromName: string | null;
-  replyTo: string | null;
-  header: string | null;
-  footer: string | null;
-  disclaimer: string | null;
+  /** Settings > Communications: what a firm's emails to clients carry; absent when it set none. */
+  email?: {
+    fromName: string | null;
+    replyTo: string | null;
+    header: string | null;
+    footer: string | null;
+    disclaimer: string | null;
+  };
 }
 
 /**
@@ -93,8 +90,23 @@ export class BrandingSource {
       throw new UnknownFirmError();
     }
     const scope = this.db.forBusiness(businessId);
-    const [firm, settings, profile] = await Promise.all([
-      scope.business.findUnique({ where: { id: businessId }, select: { name: true, slug: true } }),
+    const [firm, settings] = await Promise.all([
+      scope.business.findUnique({
+        where: { id: businessId },
+        select: {
+          name: true,
+          slug: true,
+          brandProfile: {
+            select: {
+              emailFromName: true,
+              replyToEmail: true,
+              emailHeader: true,
+              emailFooter: true,
+              emailDisclaimer: true,
+            },
+          },
+        },
+      }),
       scope.businessSettings.findUnique({
         where: { businessId },
         select: {
@@ -105,18 +117,9 @@ export class BrandingSource {
           logoKey: true,
         },
       }),
-      scope.businessBrandProfile.findUnique({
-        where: { businessId },
-        select: {
-          emailFromName: true,
-          replyToEmail: true,
-          emailHeader: true,
-          emailFooter: true,
-          emailDisclaimer: true,
-        },
-      }),
     ]);
     if (!firm) throw new UnknownFirmError();
+    const p = firm.brandProfile;
     return {
       name: firm.name,
       primaryColor: hexColor(settings?.brandColor, DEFAULT_PRIMARY_COLOR),
@@ -131,17 +134,15 @@ export class BrandingSource {
         : null,
       timeZone: timeZone(settings?.timezone),
       isFirm: true,
-      ...(profile
-        ? {
-            words: {
-              fromName: profile.emailFromName,
-              replyTo: profile.replyToEmail,
-              header: profile.emailHeader,
-              footer: profile.emailFooter,
-              disclaimer: profile.emailDisclaimer,
-            },
-          }
-        : {}),
+      ...(p && {
+        email: {
+          fromName: p.emailFromName?.trim() || null,
+          replyTo: p.replyToEmail?.trim() || null,
+          header: p.emailHeader?.trim() || null,
+          footer: p.emailFooter?.trim() || null,
+          disclaimer: p.emailDisclaimer?.trim() || null,
+        },
+      }),
     };
   }
 }

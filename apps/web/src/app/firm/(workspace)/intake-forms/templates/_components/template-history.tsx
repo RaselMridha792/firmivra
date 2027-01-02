@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { zonedWhen } from '../../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../../lib/query';
 import { useFirmTimeZone } from '../../_components/expiry';
 import { useManager } from '../../_components/form-manage';
@@ -93,13 +94,7 @@ export function TemplateHistory() {
     );
   }
 
-  const when = (iso: string) =>
-    new Date(iso).toLocaleString('en-US', {
-      timeZone,
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZoneName: 'short',
-    });
+  const when = (iso: string) => zonedWhen(iso, timeZone);
   const columns: Column<AuditEntry>[] = [
     {
       id: 'id',

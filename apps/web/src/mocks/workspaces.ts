@@ -85,8 +85,10 @@ const base: (WorkspaceListItem & { stages: string[] })[] = [
 ];
 /** The engagements' documents (R5's, until its mock exists): only these may be attached. */
 const documentId = (n: number) => `0199b6d4-0000-7000-8000-${String(n).padStart(12, '0')}`;
+/** A file the firm shared (mocks/documents.ts), so the client can download the report's. */
+const SHARED_DOCUMENT = '0199b6a5-0000-7000-8000-000000000005';
 const DOCUMENTS = [
-  { id: documentId(1), engagementId: BOOKKEEPING_ENGAGEMENT, internal: false },
+  { id: SHARED_DOCUMENT, engagementId: BOOKKEEPING_ENGAGEMENT, internal: false },
   /** Firm-only working papers: never attached to a report. */
   { id: documentId(2), engagementId: BOOKKEEPING_ENGAGEMENT, internal: true },
   { id: documentId(3), engagementId: TAX_PLANNING_ENGAGEMENT, internal: false },
@@ -124,7 +126,7 @@ export function reportFixtures(): readonly Report[] {
       status: 'PUBLISHED',
       publishedAt: at,
       firstPublishedAt: at,
-      documentId: documentId(1),
+      documentId: SHARED_DOCUMENT,
       data: {
         summary: 'All accounts reconciled.',
         lines: [

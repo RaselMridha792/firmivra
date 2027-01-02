@@ -107,8 +107,13 @@ test('Client workspace: software, period, accounts, shared counts and the tabs',
   await page.getByRole('tab', { name: 'Reports' }).click();
   await expect(page.getByTestId('reports-tab')).toContainText('Profit & Loss');
   await page.getByRole('tab', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Save Settings' }).click();
+  // Nothing changed yet, so there is nothing to save.
+  const save = page.getByRole('button', { name: 'Save Settings' });
+  await expect(save).toBeDisabled();
+  await page.getByText('Stale sync', { exact: true }).click();
+  await save.click();
   await expect(page.getByText('Settings saved.')).toBeVisible();
+  await expect(save).toBeDisabled();
 });
 
 test('Client workspace: sync now, next client arrow and an account is added', async ({ page }) => {

@@ -12,11 +12,14 @@ import { EMAIL_TAG } from '../../notify/transports.js';
 export type BounceCode = 'BOUNCE_PERMANENT' | 'BOUNCE_TRANSIENT' | 'SUPPRESSED';
 
 export interface EmailEvent {
-  kind: 'DELIVERY' | 'BOUNCE';
+  /** COMPLAINT: marked as spam (a campaign's results use it, the outbox does not). */
+  kind: 'DELIVERY' | 'BOUNCE' | 'COMPLAINT';
   /** SES's message id: the same value the send stored as `provider_message_id`. */
   messageId: string;
   businessId: string;
+  /** The outbox row, or the campaign recipient's row when `campaign`. */
   deliveryId: string;
+  campaign?: true;
   /** When SES says it was delivered or bounced. */
   at: Date;
   /** BOUNCE only. */
@@ -48,6 +51,7 @@ const Event = z.object({
     tags: z.record(z.string(), Tag).optional(),
   }),
   delivery: z.object({ timestamp: z.string() }).optional(),
+  complaint: z.object({ timestamp: z.string() }).optional(),
   bounce: z
     .object({
       bounceType: z.string(),
@@ -87,7 +91,9 @@ export function parseEmailEvent(body: string, account: string): ParsedEmailEvent
       ? 'DELIVERY'
       : e.eventType === 'Bounce' && e.bounce
         ? 'BOUNCE'
-        : null;
+        : e.eventType === 'Complaint' && e.complaint
+          ? 'COMPLAINT'
+          : null;
   if (!kind) return { ok: false, why: 'OTHER_EVENT_TYPE' };
   if (e.mail.sendingAccountId !== undefined && e.mail.sendingAccountId !== account) {
     return { ok: false, why: 'OTHER_ACCOUNT' };
@@ -97,9 +103,10 @@ export function parseEmailEvent(body: string, account: string): ParsedEmailEvent
     return values?.length === 1 && UUID.test(values[0]!) ? values[0]!.toLowerCase() : null;
   };
   const businessId = one(EMAIL_TAG.business);
-  const deliveryId = one(EMAIL_TAG.delivery);
+  const outbox = one(EMAIL_TAG.delivery);
+  const deliveryId = outbox ?? one(EMAIL_TAG.campaign);
   if (!businessId || !deliveryId) return { ok: false, why: 'NO_OUTBOX_TAGS' };
-  const at = new Date(kind === 'DELIVERY' ? e.delivery!.timestamp : e.bounce!.timestamp);
+  const at = new Date((e.delivery ?? e.bounce ?? e.complaint)!.timestamp);
   if (Number.isNaN(at.getTime())) return { ok: false, why: 'BAD_TIME' };
   return {
     ok: true,
@@ -108,6 +115,7 @@ export function parseEmailEvent(body: string, account: string): ParsedEmailEvent
       messageId: e.mail.messageId,
       businessId,
       deliveryId,
+      ...(outbox ? {} : { campaign: true as const }),
       at,
       code: kind === 'BOUNCE' ? bounceCode(e.bounce!.bounceType, e.bounce!.bounceSubType) : null,
     },

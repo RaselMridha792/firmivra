@@ -577,7 +577,11 @@ describe('website capture (Leads row 24)', () => {
       await inFirmA((tx) => firmWideVersion(tx, firms.a.id)),
       'Robin Repeat',
     );
-    const done = await v.post('/tax-planning/draft/submit', { answers: {}, signature });
+    const done = await v.post('/tax-planning/draft/submit', {
+      answers: {},
+      signature,
+      consent: true,
+    });
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(JSON.stringify(done.body)).not.toMatch(/duplicate/i);
 

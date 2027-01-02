@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { BACKGROUND_HEADER, isBackground, noteCounted } from './activity';
 import { dropEarly, takePageCall } from './early';
 
 /**
@@ -69,12 +70,27 @@ function endRevoked(current: Session): Promise<void> {
   return ending;
 }
 
+/** The firm's own routes: where the API follows the staff session's activity. */
+const FIRM_ROUTES = '/api/v1/business';
+/** An open in-person signing's own check, never a background one: the signer is in another tab. */
+const IN_PERSON_ROUTES = '/api/v1/esign/in-person';
+
+/** SEC-4: a screen's refresh while nobody is there says so; the API does not count it. */
+function asBackground(init: RequestInit | undefined): RequestInit {
+  const headers = new Headers(init?.headers);
+  headers.set(BACKGROUND_HEADER, '1');
+  return { ...init, headers };
+}
+
 /**
  * fetch for the API clients (lib/api.ts): on a 401, refresh the session once and send the request
  * again; if it's still 401, the session is over and the browser opens the site's sign-in page.
  * A 401 SESSION_REVOKED (SM4) is not refreshed: the browser signs out at once.
  */
-export const sessionFetch: typeof fetch = async (input, init) => {
+export const sessionFetch: typeof fetch = async (input, sent) => {
+  const inPerson = typeof input === 'string' && input.startsWith(IN_PERSON_ROUTES);
+  const background = typeof input === 'string' && !inPerson && isBackground();
+  const init = background ? asBackground(sent) : sent;
   // V8: the page's first script may already have sent this GET (lib/early.ts); a failed one is
   // sent again here, and its answer goes through the same checks as any other.
   const early =
@@ -82,6 +98,8 @@ export const sessionFetch: typeof fetch = async (input, init) => {
       ? takePageCall(input)
       : undefined;
   const res = early ? await early.catch(() => fetch(input, init)) : await fetch(input, init);
+  const counts = inPerson || (typeof input === 'string' && input.startsWith(FIRM_ROUTES));
+  if (!background && res.ok && counts) noteCounted();
   if (res.status !== 401 || !session) return res;
   const current = session;
   if (await isSessionRevoked(res)) {

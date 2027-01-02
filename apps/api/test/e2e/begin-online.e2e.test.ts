@@ -327,6 +327,35 @@ describe('Begin Online forms', () => {
 });
 
 describe('Begin Online drafts', () => {
+  it('started in a frame on the firm’s website, keeps a cookie that works there; the Origin check stays', async () => {
+    const cookie = (res: Response) =>
+      (res.headers['set-cookie'] as unknown as string[]).find((c) => c.startsWith('fv_bo_'))!;
+    const v = visitor(firms.a.slug);
+    const started = await v.post(D, contact({ framed: true }));
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    const saved = await v.put(`${D}/steps/personal`, { answers: { city: 'Atlanta' } });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    for (const res of [started, saved]) {
+      expect(cookie(res)).toMatch(/HttpOnly/);
+      expect(cookie(res)).toMatch(/; Secure/);
+      expect(cookie(res)).toMatch(/; Partitioned/);
+      expect(cookie(res)).toMatch(/SameSite=None/);
+    }
+    // The website around the frame can't write with it.
+    const foreign = await request(app.getHttpServer())
+      .put(`/api/v1/portal/${firms.a.slug}/begin${D}/steps/personal`)
+      .set('x-forwarded-for', `${newViewer()}, 10.0.0.5`)
+      .set('cookie', [...v.jar].map(([k, val]) => `${k}=${val}`).join('; '))
+      .set('origin', 'https://site.example.test')
+      .send({ answers: { city: 'Decatur' } });
+    expect(foreign.status).toBe(403);
+
+    // Started on the portal itself: as before.
+    const own = await visitor(firms.a.slug).post(D, contact());
+    expect(cookie(own)).toMatch(/SameSite=Strict/);
+    expect(cookie(own)).not.toMatch(/Partitioned/);
+  });
+
   it('starts a draft: the lead, the form v1, the intake and the prefilled answers; a sealed cookie', async () => {
     const v = visitor(firms.a.slug);
     const body = contact();
@@ -1235,9 +1264,13 @@ describe('Begin Online submit', () => {
     return Object.fromEntries(Object.entries(values).filter(([k]) => keys.has(k)));
   };
   /** Firm A's submit body (R14's sign(): its firm-wide agreement and its Terms and Privacy). */
-  let signature: { signature: ReturnType<typeof signatureFor> & { acceptLegal?: unknown } };
+  let signature: {
+    consent: true;
+    signature: ReturnType<typeof signatureFor> & { acceptLegal?: unknown };
+  };
   /** Firm B has nothing to sign: any well-formed signature. */
   const nothingToSign = {
+    consent: true,
     signature: signatureFor(
       { agreementId: randomUUID(), version: 1, bodySha256: 'a'.repeat(64) },
       'Avery Example',
@@ -1289,6 +1322,7 @@ describe('Begin Online submit', () => {
         });
       }
       signature = {
+        consent: true,
         signature: {
           ...signatureFor(
             await firmWideVersion(tx, firms.a.id),
@@ -1412,7 +1446,11 @@ describe('Begin Online submit', () => {
       // Each from its own IP (5 submits a minute per IP), with this draft's cookie.
       const same = visitor(firms.a.slug);
       for (const [k, val] of v.jar) same.jar.set(k, val);
-      const res = await same.post(`${D}/submit`, { ...body, answers: stepAnswers('review') });
+      const res = await same.post(`${D}/submit`, {
+        ...body,
+        consent: true,
+        answers: stepAnswers('review'),
+      });
       expect([res.status, codeOf(res)], JSON.stringify(body)).toEqual([status, code]);
     }
     const unsigned = await asOwner(firms.a.id, (tx) =>
@@ -1562,7 +1600,10 @@ describe('Begin Online submit', () => {
       const block = await v.get(`${D}/agreements`);
       expect(block.status, JSON.stringify(block.body)).toBe(200);
       expect(IntakeAgreementBlock.parse(block.body)).toMatchObject({ signatureRequired: false });
-      const res = await v.post(`${D}/submit`, { answers: stepAnswers('review') });
+      const res = await v.post(`${D}/submit`, {
+        consent: true,
+        answers: stepAnswers('review'),
+      });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(BeginSubmitted.parse(res.body)).toMatchObject({ received: true, form: 'ANNUAL_TAX' });
       const lead = await asOwner(firms.b.id, (tx) =>
@@ -1627,7 +1668,11 @@ describe('Begin Online submit', () => {
         // Each from its own IP (5 submits a minute per IP), with this draft's cookie.
         const same = visitor(firms.a.slug);
         for (const [k, val] of v.jar) same.jar.set(k, val);
-        const res = await same.post(`${D}/submit`, { ...body, answers: stepAnswers('review') });
+        const res = await same.post(`${D}/submit`, {
+          ...body,
+          consent: true,
+          answers: stepAnswers('review'),
+        });
         expect([res.status, codeOf(res)], JSON.stringify(body)).toEqual([status, code]);
       }
       expect(await acceptances()).toEqual([]);
@@ -1642,6 +1687,7 @@ describe('Begin Online submit', () => {
         .send({
           answers: stepAnswers('review'),
           acceptLegal: { termsVersion: 1, privacyVersion: 1 },
+          consent: true,
         });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(BeginSubmitted.parse(res.body)).toMatchObject({ received: true, form: 'ANNUAL_TAX' });
@@ -1707,6 +1753,74 @@ describe('Begin Online submit', () => {
       expect(notified.metadata).toEqual({ sent: 0, skipped: 1, failed: 0, replyToClient: true });
     } finally {
       skipTo.delete(team.owner.email);
+    }
+  });
+
+  it('follows the firm’s Intake Form Settings: consent, emails, the client and the task', async () => {
+    const where = { businessId: firms.a.id };
+    const office = `office-${run}@example.test`;
+    const set = {
+      consentRequired: true,
+      sendClientConfirmation: false,
+      // The Owner has the office email already: no second one.
+      notifyAdditionalEmails: [office, team.owner.email],
+      autoCreateClient: true,
+      autoCreateFollowUpTask: true,
+    };
+    await asOwner(firms.a.id, (tx) =>
+      tx.intakeSettings.upsert({ where, create: { ...where, ...set }, update: set }),
+    );
+    try {
+      const v = visitor(firms.a.slug);
+      const { draft, leadId, email } = await filled(v);
+      expect(draft.consentRequired).toBe(true);
+      await addFile(leadId, 'governmentId');
+      expect(
+        (await v.put(`${D}/steps/documents`, { answers: stepAnswers('documents') })).status,
+      ).toBe(200);
+      const sentBefore = outbox.length;
+      const body = { signature: signature.signature, answers: stepAnswers('review') };
+      const refused = await v.post(`${D}/submit`, body);
+      expect([refused.status, codeOf(refused)]).toEqual([400, 'CONSENT_REQUIRED']);
+      expect((await v.get(D)).status).toBe(200);
+      expect(outbox.length).toBe(sentBefore);
+
+      const res = await v.post(`${D}/submit`, { ...body, consent: true });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(BeginSubmitted.parse(res.body).confirmationEmail).toBe(false);
+      const mails = outbox.slice(sentBefore);
+      expect(mails.map((m) => [m.template, m.to]).sort()).toEqual(
+        [
+          ['intake.submitted-notice', office],
+          ['lead.received', team.owner.email],
+        ].sort(),
+      );
+      await asOwner(firms.a.id, async (tx) => {
+        const lead = await tx.lead.findUniqueOrThrow({ where: { id: leadId } });
+        expect(
+          (await tx.client.findUniqueOrThrow({ where: { id: lead.clientId ?? '' } })).email,
+        ).toBe(email);
+        const { id: intakeId } = await tx.intake.findFirstOrThrow({ where: { leadId } });
+        expect(await tx.task.count({ where: { idempotencyKey: intakeId } })).toBe(1);
+        const submitted = await tx.auditLog.findFirstOrThrow({
+          where: { entityId: leadId, action: 'begin_online.submitted' },
+        });
+        expect(submitted.metadata).toMatchObject({ consent: true, consentAt: expect.any(String) });
+        const notified = await tx.auditLog.findMany({
+          where: { entityId: intakeId, action: 'intake.office_notified' },
+        });
+        expect(notified.map((n) => n.metadata)).toEqual([
+          { sent: 2, skipped: 0, failed: 0, replyToClient: true },
+        ]);
+      });
+
+      await asOwner(firms.a.id, (tx) =>
+        tx.intakeSettings.update({ where, data: { consentRequired: false } }),
+      );
+      const { draft: without } = await start(visitor(firms.a.slug));
+      expect(without.consentRequired).toBe(false);
+    } finally {
+      await asOwner(firms.a.id, (tx) => tx.intakeSettings.deleteMany({ where }));
     }
   });
 });

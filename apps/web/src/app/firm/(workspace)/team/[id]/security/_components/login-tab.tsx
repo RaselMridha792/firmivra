@@ -117,7 +117,7 @@ const PANELS = {
   },
   recovery: {
     title: 'Recovery & Notifications',
-    subtitle: 'Recovery email and the security notices sent.',
+    subtitle: 'Recovery email and security notices. Not active yet.',
     icon: EnvelopeSimple,
   },
 };
@@ -238,8 +238,12 @@ function LoginForm({
             />
             <fieldset className="flex min-w-0 flex-col">
               <legend className="mb-1 text-sm font-medium text-text">
-                Allowed Authentication Methods
+                Allowed Authentication Methods (not active yet)
               </legend>
+              <p className={hint} data-testid="methods-not-active">
+                Not active yet: sign-in always uses the authenticator app. What you choose is saved
+                for later.
+              </p>
               {METHODS.map(([method, label]) => (
                 <Checkbox
                   key={method}
@@ -372,13 +376,15 @@ function LoginForm({
               className="text-sm"
             />
             <Checkbox
-              label="Allow “Remember This Device”"
+              label="Allow “Remember This Device” (not active yet)"
               disabled={off}
               checked={form.allowTrustedDevices}
               onChange={(e) => set('allowTrustedDevices', e.target.checked)}
               className="text-sm"
             />
-            <p className={hint}>Trusted devices still ask for two-factor sign-in.</p>
+            <p className={hint}>
+              Not active yet: every sign-in asks for two-factor. What you choose is saved for later.
+            </p>
           </Panel>
 
           <Panel {...PANELS.recovery} testId="recovery-notifications">
@@ -393,15 +399,16 @@ function LoginForm({
                 onChange={(e) => set('recoveryEmail', e.target.value)}
               />
               <p className={hint}>
-                {s.recoveryEmail
-                  ? s.recoveryEmailVerified
-                    ? 'Verified.'
-                    : 'Not verified yet: they confirm it from the email they receive.'
-                  : 'Used for password recovery if the work email is unavailable.'}
+                Not active yet: saved only. Password recovery uses the work email.
               </p>
             </div>
             <fieldset className="flex min-w-0 flex-col">
-              <legend className="mb-1 text-sm font-medium text-text">Send Notifications For</legend>
+              <legend className="mb-1 text-sm font-medium text-text">
+                Send Notifications For (not active yet)
+              </legend>
+              <p className={hint} data-testid="notices-not-active">
+                Not active yet: these choices change nothing for now. They are saved for later.
+              </p>
               {NOTICES.map(([field, label]) => (
                 <Checkbox
                   key={field}

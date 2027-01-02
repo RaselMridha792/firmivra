@@ -28,6 +28,7 @@ import {
   assertMayGive,
   assertRoleChange,
   customRoleFor,
+  employeeIdTaken,
   forbidden,
   invalid,
   lockTarget,
@@ -208,6 +209,15 @@ export class StaffWriteService {
               select: { id: true },
             });
             if (!draft) throw notFound();
+            // A file still being checked would be left behind: nothing is created until it is done.
+            const checking = await tx.staffDraftAttachment.count({
+              where: { businessId, staffDraftId: body.draftId, scanStatus: 'PENDING' },
+            });
+            if (checking)
+              throw staffConflict(
+                'DOCUMENT_NOT_READY',
+                'A file saved with this draft is still being checked',
+              );
           }
           const gridInput = {
             businessId,
@@ -318,11 +328,13 @@ export class StaffWriteService {
     } catch (e) {
       throw mapStaffDbError(e);
     }
-    if (made.moving?.files.length)
-      await this.draftFiles.moveToMember(actor, made.id, made.moving.by, made.moving.files);
+    const filesNotAdded = made.moving?.files.length
+      ? await this.draftFiles.moveToMember(actor, made.id, made.moving.by, made.moving.files)
+      : 0;
     return {
       staff: await this.read.get(tenant, actor.userId, made.id),
       invitation: made.invitation,
+      ...(filesNotAdded ? { filesNotAdded } : {}),
     };
   }
 
@@ -440,8 +452,7 @@ export class StaffWriteService {
         },
         select: { membershipId: true },
       });
-      if (taken)
-        throw staffConflict('CONFLICT', 'Another member at this firm has this employee ID');
+      if (taken) throw employeeIdTaken();
     }
   }
 

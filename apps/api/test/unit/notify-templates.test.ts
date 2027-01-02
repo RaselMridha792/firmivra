@@ -3,7 +3,6 @@ import { type Branding, FIRMIVRA_BRANDING } from '../../src/notify/branding.js';
 import {
   ALWAYS_SENT,
   type NotifyTemplate,
-  TEMPLATE_CATEGORY,
   TEMPLATE_CHANNEL,
   TEMPLATE_SENDER,
 } from '../../src/notify/notify.types.js';
@@ -12,7 +11,7 @@ import {
   type RenderOptions,
   type RenderedEmail,
   escapeHtml,
-  firmWords,
+  carriesFirmWords,
   render as renderWithout,
 } from '../../src/notify/templates.js';
 import { FIRM_NAME, LINK_ORIGINS, SAMPLE_DATA } from './notify-fixtures.js';
@@ -520,7 +519,7 @@ describe('message.received', () => {
 describe('the firm’s own words on its emails (CC-5)', () => {
   const branded: Branding = {
     ...firm,
-    words: {
+    email: {
       fromName: 'Fake Office\r\nBcc: someone@example.test',
       replyTo: 'front@example.test\r\nX-Fake: 1',
       header: 'A note from <b>our</b> office',
@@ -539,7 +538,6 @@ describe('the firm’s own words on its emails (CC-5)', () => {
   it('carries the sender name, header and footer, each on safe lines', () => {
     const out = show('invoice.sent', branded);
     expect(out.fromName).toBe('Fake Office Bcc: someone@example.test');
-    expect(firmWords('invoice.sent', branded).replyTo).toBe('front@example.test X-Fake: 1');
     expect(out.html).toContain('A note from &lt;b&gt;our&lt;/b&gt; office');
     expect(out.html).toContain('Fake Office<br>1 Fake Street<br>Fake disclaimer.');
     expect(out.text).toContain('Fake Office\n1 Fake Street\nFake disclaimer.');
@@ -551,7 +549,9 @@ describe('the firm’s own words on its emails (CC-5)', () => {
     const emails = templates.filter(
       (t) => TEMPLATE_CHANNEL[t] === 'email' && TEMPLATE_SENDER[t] === 'firm',
     );
-    const kept = emails.filter((t) => TEMPLATE_CATEGORY[t] === 'ACCOUNT' || t.endsWith('-code'));
+    const kept = emails.filter((t) => !carriesFirmWords(t));
+    for (const t of ['client.signup-email-code', 'client.email-changed', 'task.reminder'] as const)
+      expect(kept).toContain(t);
     expect(kept.length).toBeGreaterThan(3);
     for (const t of kept) expect(show(t, branded)).toEqual(show(t, firm));
   });

@@ -18,7 +18,7 @@ import {
   tierOf,
 } from '@firmivra/types';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
-import { notFound } from '../workspaces/common.js';
+import { notFound, violatedIndex } from '../workspaces/common.js';
 
 // Shared by the Staff Management write services (R55): who may act on whom, the member as read
 // for a change, the save version, and the errors of the contract (StaffErrorCode, TeamErrorCode).
@@ -47,6 +47,8 @@ export const invalid = (path: string, message: string) =>
   });
 export const staffConflict = (code: string, message: string) =>
   new ConflictException({ code, message });
+export const employeeIdTaken = () =>
+  staffConflict('EMPLOYEE_ID_TAKEN', 'Another member at this firm has this employee ID');
 
 /**
  * The actor is still an active Owner or Admin, read in the change's transaction: someone demoted
@@ -207,6 +209,8 @@ export function mapStaffDbError(e: unknown): unknown {
     return staffConflict('LAST_ACTIVE_OWNER', 'The firm needs at least one active owner');
   if (e instanceof HttpException) return e;
   const code = databaseErrorCode(e) ?? (e as { code?: string } | null)?.code;
+  // Two saves at once with the same employee ID: the second one meets the index.
+  if (violatedIndex(e) === 'staff_profiles_business_id_employee_id_key') return employeeIdTaken();
   if (code === 'P2002' || code === '23505')
     return staffConflict(
       'CONFLICT',

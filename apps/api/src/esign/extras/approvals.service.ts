@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { z } from 'zod';
 import {
   type EsignAccessRole,
@@ -33,6 +33,7 @@ import {
   type EsignActor,
   EsignRequestsService,
   esignRefusal,
+  notReady,
   readOnly,
 } from '../requests/requests.service.js';
 import { EsignSendService } from '../requests/send.service.js';
@@ -76,10 +77,7 @@ export class EsignApprovalsService {
     const { problems } = await this.prepare.check(businessId, actor, record, parts);
     // Approvals that still stand (a send that failed) need no new round: it is sent instead.
     const pendingOnly = problems.length > 0 && problems.every((p) => p.code === 'APPROVAL_PENDING');
-    if (!pendingOnly) {
-      const message = ESIGN_ERRORS.NOT_READY;
-      throw new ConflictException({ code: 'NOT_READY', message, details: problems });
-    }
+    if (!pendingOnly) throw notReady(problems);
     const approvers = parts.recipients.filter((r) => r.kind === 'APPROVER');
     for (const r of approvers) {
       if (!(await this.mayApprove(businessId, record, r))) {

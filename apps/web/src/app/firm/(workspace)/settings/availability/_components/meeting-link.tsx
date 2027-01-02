@@ -85,8 +85,8 @@ export function MeetingLink({
         </div>
       ) : (
         <p className="text-sm text-text">
-          {saved ? 'A meeting link is set.' : 'No meeting link yet.'} {member.member.name} or an
-          Owner or Admin sets it.
+          {saved || member.meetingUrlHidden ? 'A meeting link is set.' : 'No meeting link yet.'}{' '}
+          {member.member.name} or an Owner or Admin sets it.
         </p>
       )}
     </Card>

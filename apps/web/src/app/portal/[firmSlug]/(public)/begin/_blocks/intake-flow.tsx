@@ -18,7 +18,7 @@ import {
   StartBeginDraftRequest,
   UPLOAD_LIMITS,
 } from '@firmivra/types';
-import { Button, Input, PageContainer } from '@firmivra/ui';
+import { Button, Checkbox, Input, PageContainer } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CheckCircle, LockKeyhole, Save } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -337,6 +337,8 @@ function inFrame() {
   }
 }
 const noChange = () => () => {};
+/** A draft started inside a firm's embed: its cookie must work in that frame. */
+const framedStart = () => (inFrame() ? { framed: true as const } : {});
 
 /** This browser's client session at the firm, refreshed once as the portal's pages do. */
 async function clientSession(slug: string) {
@@ -467,7 +469,11 @@ function SharedForm({
               found={found}
               honeypot
               onStart={async (body) => {
-                const started = await client.startShare(token, { ...body, ...campaignOf() });
+                const started = await client.startShare(token, {
+                  ...body,
+                  ...framedStart(),
+                  ...campaignOf(),
+                });
                 queryClient.setQueryData(draftKey(firmSlug, found.form), started);
               }}
             />
@@ -602,7 +608,7 @@ function StartCard({
             unavailable={!found || !found.definition || !found.definition.steps?.length}
             found={found}
             onStart={async (body) => {
-              const started = await client.start(form, body);
+              const started = await client.start(form, { ...body, ...framedStart() });
               queryClient.setQueryData(draftKey(firmSlug, form), started);
             }}
           />
@@ -740,6 +746,7 @@ function StartForm({
 
 function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }) {
   const { form } = draft;
+  const { business } = usePortal();
   const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
   // The agreements this draft signs on the review step: its own service's (R14; a shared form's
   // service may not be the kind's Begin Online one, INTAKE-ACCESS-02).
@@ -765,6 +772,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const [notice, setNotice] = useState('');
   const [agreement, setAgreement] = useState<AgreementState>(emptyAgreement);
   const [agreementError, setAgreementError] = useState('');
+  // The firm's consent checkbox, when Intake Form Settings asks for one.
+  const [consent, setConsent] = useState(false);
+  const [consentError, setConsentError] = useState('');
   const topRef = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -834,6 +844,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
         answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
         ...(signature ? { signature } : {}),
         ...(acceptLegal ? { acceptLegal } : {}),
+        ...(draft.consentRequired ? { consent: true as const } : {}),
       }),
   );
   const resumeLink = useApiMutation(() => client.emailResumeLink({ email: draft.contact.email }));
@@ -972,11 +983,16 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
       return;
     }
     setAgreementError('');
+    if (draft.consentRequired && !consent) {
+      setConsentError(BEGIN_ONLINE_ERRORS.CONSENT_REQUIRED);
+      return;
+    }
     try {
       const done = await submit.mutateAsync(signed);
       void queryClient.invalidateQueries({ queryKey: myAppointmentsKey(firmSlug) });
       void queryClient.invalidateQueries({ queryKey: ['appointments'] });
-      router.push(`/${firmSlug}/begin/done?form=${BEGIN_ONLINE_SERVICES[done.form].path}`);
+      const quiet = done.confirmationEmail ? '' : '&email=off';
+      router.push(`/${firmSlug}/begin/done?form=${BEGIN_ONLINE_SERVICES[done.form].path}${quiet}`);
     } catch (error) {
       draftEnded(error);
       // A newer agreement or Terms version: show the current one to read and sign again.
@@ -1231,6 +1247,24 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                   )
                 }
               />
+            )}
+            {step.review && draft.consentRequired && (
+              <div className="mt-3 grid gap-1" data-testid="intake-consent">
+                <Checkbox
+                  label={`I confirm the information and files I've provided are accurate and complete, and I agree to ${business.name} using them to provide the requested services. *`}
+                  className="gap-2! text-sm! sm:min-h-6"
+                  checked={consent}
+                  onChange={(event) => {
+                    setConsent(event.target.checked);
+                    setConsentError('');
+                  }}
+                />
+                {consentError && (
+                  <p role="alert" className="text-sm text-danger">
+                    {consentError}
+                  </p>
+                )}
+              </div>
             )}
           </div>
         </div>

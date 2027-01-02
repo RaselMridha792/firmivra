@@ -221,6 +221,12 @@ export const AuthErrorCode = z.enum([
    * the firm's Deactivate Portal). Only after the password was right; the firm turns it back on.
    */
   'PORTAL_TURNED_OFF',
+  /**
+   * 403: the member's Access Start Date has not come yet, on the firm's calendar;
+   * `details.startsOn` is the day (YYYY-MM-DD). On sign-in only after the password was right, and
+   * only when no other firm lets them in; on a firm's routes while that firm has them start later.
+   */
+  'ACCESS_NOT_STARTED',
 ]);
 export type AuthErrorCode = z.infer<typeof AuthErrorCode>;
 

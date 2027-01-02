@@ -102,11 +102,8 @@ test("the member's security page shows their real 2FA state", async ({ page }) =
   await expect(await open(11)).toContainText('Not checked', { timeout: 60_000 });
 });
 
-// Her password, lockout and session rules, each card saying what applies today until the
-// sign-in service applies them.
-test('states the password, lockout and session rules and what is not in force yet', async ({
-  page,
-}) => {
+// Her password, lockout and session rules, as the sign-in service applies them.
+test('states the password, lockout and session rules', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(url);
 
@@ -133,9 +130,8 @@ test('states the password, lockout and session rules and what is not in force ye
   );
   await expect(fact(sessions, 'Deactivation or password reset')).toHaveText('Ends every session');
   await expect(sessions.locator('dl')).not.toContainText('7 days');
-  const sessionsToday = sessions.getByTestId('sessions-not-in-force');
-  await expect(sessionsToday).toContainText('Not in force yet');
-  await expect(sessionsToday).toContainText('A sign-in still lasts up to 7 days');
+  // SEC-4: both rules are in force, so the card has no "not in force yet" note.
+  await expect(sessions).not.toContainText('Not in force yet');
   await expect(sessions.getByRole('link', { name: 'Open Staff Management' })).toHaveAttribute(
     'href',
     '/team',
@@ -144,6 +140,22 @@ test('states the password, lockout and session rules and what is not in force ye
     'href',
     '/audit-log',
   );
+});
+
+// SEC-4: 15 minutes without activity sign staff out; the workspace warns 2 minutes before.
+test('warns before the idle sign-out, and Stay Signed In keeps the session', async ({ page }) => {
+  await page.clock.install();
+  await page.goto(url);
+  await expect(page.getByTestId('session-rules')).toBeVisible({ timeout: 60_000 });
+  const warning = page.getByRole('dialog', { name: 'You will be signed out soon' });
+  await page.clock.fastForward('12:00');
+  await expect(warning).toHaveCount(0);
+  await page.clock.fastForward('01:30');
+  await expect(warning).toContainText('signed out in about 2 minutes');
+  await warning.getByRole('button', { name: 'Stay Signed In' }).click();
+  await expect(warning).toHaveCount(0);
+  await page.clock.fastForward('05:00');
+  await expect(warning).toHaveCount(0);
 });
 
 test('fits a phone screen without sideways scrolling', async ({ page }) => {

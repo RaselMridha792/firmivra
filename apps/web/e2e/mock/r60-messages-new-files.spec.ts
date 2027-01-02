@@ -79,6 +79,9 @@ test('MSG-F12: a type Messages Settings do not allow is refused before it goes u
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     buffer: Buffer.from('PK synthetic'),
   });
+  await expect(page.getByTestId('compose-files').getByRole('alert')).toContainText(
+    'Not uploaded: Budget.xlsx is not a ',
+  );
   await expect(page.getByTestId('compose-files').getByRole('listitem')).toHaveCount(0);
 });
 

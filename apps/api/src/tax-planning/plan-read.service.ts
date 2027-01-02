@@ -162,6 +162,35 @@ export class TaxPlanReadService {
     });
   }
 
+  /** The newest version in use of each of these documents that has a newer one. */
+  async newerVersions(ctx: TaxCtx, ids: string[]) {
+    const newest = new Map<string, { documentId: string; fileName: string; versionNo: number }>();
+    // The version each document has been followed to, one step of the chain at a time.
+    let tips = new Map(ids.map((id) => [id, id]));
+    while (tips.size > 0) {
+      const next = await ctx.tx.document.findMany({
+        where: { businessId: ctx.businessId, replacesId: { in: [...tips.keys()] } },
+        select: {
+          id: true,
+          fileName: true,
+          versionNo: true,
+          replacesId: true,
+          trashedAt: true,
+          scanStatus: true,
+        },
+      });
+      const on = new Map<string, string>();
+      for (const v of next) {
+        const from = tips.get(v.replacesId!)!;
+        if (!v.trashedAt && v.scanStatus === 'CLEAN')
+          newest.set(from, { documentId: v.id, fileName: v.fileName, versionNo: v.versionNo });
+        on.set(v.id, from);
+      }
+      tips = on;
+    }
+    return newest;
+  }
+
   async detail(ctx: TaxCtx, plan: PlanShape): Promise<TaxPlanDetail> {
     const { tx, businessId } = ctx;
     const [rows, docs, tasks, discussions] = await Promise.all([
@@ -169,7 +198,7 @@ export class TaxPlanReadService {
       tx.taxPlanDocument.findMany({
         where: { businessId, planId: plan.id },
         orderBy: { createdAt: 'asc' },
-        include: { document: { select: { fileName: true, direction: true } } },
+        include: { document: { select: { fileName: true, direction: true, supersededAt: true } } },
       }),
       // C15 (Review 2): the plan's implementation tasks, due first.
       tx.task.findMany({
@@ -199,6 +228,10 @@ export class TaxPlanReadService {
         },
       }),
     ]);
+    const newer = await this.newerVersions(
+      ctx,
+      docs.filter((d) => d.document.supersededAt).map((d) => d.documentId),
+    );
     const names = await memberNames(tx, businessId, [
       ...plan.strategies.map((s) => s.overrideByUserId),
       ...docs.map((d) => d.addedByUserId),
@@ -266,6 +299,7 @@ export class TaxPlanReadService {
         sharedWithClient: d.sharedWithClient,
         // R04: a firm-only document is never shown to a client.
         shareable: d.document.direction !== 'INTERNAL',
+        newerVersion: newer.get(d.documentId) ?? null,
         addedBy: memberRef(names, d.addedByUserId),
         addedAt: d.createdAt.toISOString(),
       })),

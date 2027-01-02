@@ -105,13 +105,21 @@ export class ReportsController {
   }
 
   @Get('catalog')
-  catalog(@CurrentTenant() tenant: TenantContext): ReportCatalog {
-    return this.reports.catalog(tenant);
+  catalog(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<ReportCatalog> {
+    const { userId } = who(auth, tenant);
+    return this.reports.catalog(tenant, userId);
   }
 
   @Get('sources')
-  async sources(@CurrentTenant() tenant: TenantContext): Promise<ReportDataSourceList> {
-    return { items: await this.reports.sources(tenant.businessId, tenant) };
+  async sources(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<ReportDataSourceList> {
+    const { userId } = who(auth, tenant);
+    return { items: await this.reports.sources(tenant.businessId, tenant, userId) };
   }
 
   @Get('lookups')
@@ -278,7 +286,9 @@ export class ReportsController {
     return this.saved.restoreVersion(tenant.businessId, tenant, userId, id, version, body);
   }
 
+  /** A favorite is the member's own mark: who may view the report may set it. */
   @Put('saved/:id/favorite')
+  @Access('REPORTS', 'VIEW')
   favorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -289,6 +299,7 @@ export class ReportsController {
   }
 
   @Delete('saved/:id/favorite')
+  @Access('REPORTS', 'VIEW')
   unfavorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -342,8 +353,8 @@ export class ReportsController {
     @CurrentTenant() tenant: TenantContext,
     @Query(new ZodValidationPipe(RecipientsQuery)) q: Out<typeof RecipientsQuery>,
   ): Promise<ReportRecipientList> {
-    who(auth, tenant);
-    return this.schedules.recipients(tenant.businessId, tenant, q.dataSource);
+    const { userId } = who(auth, tenant);
+    return this.schedules.recipients(tenant.businessId, tenant, userId, q.dataSource);
   }
 
   @Get('schedules')

@@ -13,7 +13,14 @@ import {
   TeamBreadcrumb,
 } from '../../_components/member-form';
 import { adminTeam, type AdminTeamMember, MEMBER_STATUSES } from '../../_components/team-api';
-import { ButtonLink, QuietLine, TEAM_KEY, UNREACHABLE } from '../../_components/team-parts';
+import {
+  ButtonLink,
+  QuietLine,
+  TEAM_ADD_ACTIVE,
+  TEAM_ADD_INACTIVE,
+  TEAM_KEY,
+  UNREACHABLE,
+} from '../../_components/team-parts';
 
 /**
  * Add Team Member (creating-team-firmivra-add-team-member-portal.jpg, docx §4 and §24) as a page:
@@ -46,9 +53,10 @@ export function NewMemberScreen() {
   // The API is unreachable: the form's frame stays, empty and disabled, under the quiet line.
   else if (failed)
     body = <MemberFormFrame mode="create" message={UNREACHABLE} testId="new-member-quiet" />;
-  else if (!viewer.data?.can.add) {
-    const text =
-      "You don't have permission to add team members. Ask your department head or the CEO.";
+  else if (!viewer.data?.can.add || !TEAM_ADD_ACTIVE) {
+    const text = viewer.data?.can.add
+      ? TEAM_ADD_INACTIVE
+      : "You don't have permission to add team members. Ask your department head or the CEO.";
     body = (
       <FormLayout
         form={<QuietLine testId="new-member-quiet">{text}</QuietLine>}

@@ -154,6 +154,24 @@ const NOTICE_LABEL: Record<AppointmentNotice['kind'], string> = {
   CANCELLATION: 'Cancellation',
 };
 
+/** Why a notice did not go, in plain words. */
+const NOT_SENT: Record<NonNullable<AppointmentNotice['reason']>, string> = {
+  NO_EMAIL: 'There is no email address on file.',
+  NO_LOGIN: 'The client has no portal login.',
+  NO_PHONE: "The client's portal login has no phone number.",
+  TEXTS_OFF: 'Texts are off for your firm.',
+  TURNED_OFF: 'The client turned off appointment emails.',
+  NOT_ACTIVE: 'Sending is not active yet.',
+  NOT_ACCEPTED: 'The email or text service did not accept it.',
+  EMAIL_ONLY: 'Send Reminder goes by email only.',
+};
+const notSentText = (n: AppointmentNotice): string =>
+  !n.reason
+    ? ''
+    : n.reason === 'TURNED_OFF' && n.channel === 'SMS'
+      ? 'The client has not agreed to texts.'
+      : NOT_SENT[n.reason];
+
 export type Ask = 'cancel' | 'complete' | 'noShow';
 
 /**
@@ -459,10 +477,14 @@ export function DetailScreen({ id }: { id: string }) {
                             <span className="font-medium text-heading">
                               {NOTICE_LABEL[n.kind]} · {n.channel.toLowerCase()} · {n.recipient}
                             </span>
-                            <span className="text-xs text-muted">Sent: {sentTime}</span>
+                            <span className="text-xs text-muted">
+                              {n.status === 'FAILED'
+                                ? `Tried: ${sentTime}. ${notSentText(n)}`.trim()
+                                : `Sent: ${sentTime}`}
+                            </span>
                           </div>
                           <span className="text-xs text-muted capitalize">
-                            {n.status.toLowerCase()}
+                            {n.status === 'FAILED' ? 'Not sent' : n.status.toLowerCase()}
                           </span>
                         </li>
                       );

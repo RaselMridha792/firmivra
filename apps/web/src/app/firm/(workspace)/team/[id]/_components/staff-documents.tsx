@@ -11,6 +11,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { refusedFiles } from '../../../../../../lib/refused-files';
 import { uploadFile } from '../../../../../../lib/upload';
 import { NOT_LOADED } from '../../_components/quiet-card';
 import { DOCUMENT_TYPES } from '../../new/_components/wizard-parts';
@@ -31,10 +32,6 @@ const SCAN: Record<StaffDocument['scanStatus'], string> = {
 
 const DOCS_KEY = (id: string) => ['staff', 'documents', id];
 
-/** "1 file was not added: …" for files the picker refused. */
-const refusedText = (count: number) =>
-  `${count} file${count === 1 ? ' was' : 's were'} not added: use PDF, JPG, PNG, DOC or DOCX up to ${megabytes(STAFF_DOCUMENT_LIMITS.maxBytes)}.`;
-
 /**
  * Staff Review 3 R03, the Documents section: the member's staff documents (`api.staff.documents`,
  * Owner and Admin only). Each file is uploaded, opened and archived on its own, at once, apart
@@ -46,6 +43,7 @@ export function StaffDocuments({ id, mayChange }: { id: string; mayChange: boole
   const [type, setType] = useState<StaffDocumentType>('OTHER');
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const [refused, setRefused] = useState('');
   const [archiving, setArchiving] = useState<StaffDocument | null>(null);
   const archive = useApiMutation((docId: string) => api.staff.archiveDocument(id, docId), {
     invalidate: DOCS_KEY(id),
@@ -54,6 +52,7 @@ export function StaffDocuments({ id, mayChange }: { id: string; mayChange: boole
 
   const upload = async (files: File[]) => {
     setNote(null);
+    setRefused('');
     let done = 0;
     let lastError = '';
     for (const file of files) {
@@ -118,9 +117,15 @@ export function StaffDocuments({ id, mayChange }: { id: string; mayChange: boole
               `Max size: ${megabytes(STAFF_DOCUMENT_LIMITS.maxBytes)} per file`,
             ]}
             onFiles={(chosen) => void upload(chosen)}
-            onReject={(rejections) =>
-              setNote({ text: refusedText(rejections.length), error: true })
-            }
+            onReject={(rejections) => {
+              setNote(null);
+              setRefused(
+                refusedFiles(rejections, {
+                  types: 'PDF, JPG, PNG, DOC or DOCX',
+                  maxBytes: STAFF_DOCUMENT_LIMITS.maxBytes,
+                }),
+              );
+            }}
           />
         </div>
       ) : null}
@@ -135,6 +140,11 @@ export function StaffDocuments({ id, mayChange }: { id: string; mayChange: boole
           className={`text-sm ${note.error ? 'text-danger' : 'text-success'}`}
         >
           {note.text}
+        </p>
+      ) : null}
+      {refused ? (
+        <p role="alert" className="text-sm wrap-anywhere text-danger">
+          {refused}
         </p>
       ) : null}
       <div className="relative min-w-0 overflow-x-auto rounded-lg border border-divider">

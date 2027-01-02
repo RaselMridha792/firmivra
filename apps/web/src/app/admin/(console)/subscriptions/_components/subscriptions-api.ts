@@ -1475,7 +1475,7 @@ const real = {
     );
   },
 
-  /** Billing's sendInvoice, to the invoice's bill-to address (note 21). */
+  /** Billing's sendInvoice, to the firm's billing contact (note 21). */
   resendInvoice: async (body: {
     id: string;
     invoiceId: string;
@@ -1493,9 +1493,9 @@ const real = {
     return {
       ok: true,
       message:
-        sent.sendStatus === 'SENT'
-          ? `${sent.number} was sent to ${sent.billToEmail}.`
-          : `${sent.number} was not emailed: invoice emails are not set up yet.`,
+        sent.sendStatus === 'SENT' && sent.emailedTo
+          ? `${sent.number} was sent to ${sent.emailedTo}.`
+          : `${sent.number} was not emailed. Try again, or download it in Billing.`,
     };
   },
 

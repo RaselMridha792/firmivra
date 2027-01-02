@@ -154,8 +154,12 @@ function Sections({
           </fieldset>
           <fieldset className="flex min-w-0 flex-col">
             <legend className="mb-1 text-sm font-medium text-text">
-              Allowed Authentication Methods
+              Allowed Authentication Methods (not active yet)
             </legend>
+            <p className={hint} data-testid="methods-not-active">
+              Not active yet: sign-in always uses the authenticator app. What you choose is saved
+              for later.
+            </p>
             {METHODS.map(([method, label]) => (
               <Checkbox
                 key={method}
@@ -300,12 +304,14 @@ function Sections({
           <fieldset className="flex min-w-0 flex-col gap-1">
             <legend className="mb-1 text-sm font-medium text-text">Trusted Devices</legend>
             <Checkbox
-              label="Allow “Remember This Device”"
+              label="Allow “Remember This Device” (not active yet)"
               checked={form.allowTrustedDevices}
               onChange={(e) => set('allowTrustedDevices', e.target.checked)}
               className="text-sm"
             />
-            <p className={hint}>Trusted devices still use two-factor sign-in.</p>
+            <p className={hint}>
+              Not active yet: every sign-in asks for two-factor. What you choose is saved for later.
+            </p>
           </fieldset>
         </div>
       </SectionCard>
@@ -314,11 +320,16 @@ function Sections({
         id="defaults-notifications"
         number={4}
         title="Security Notifications"
-        subtitle="What a new staff member is told about their own account."
+        subtitle="What a new staff member is told about their own account. Not active yet."
         icon={EnvelopeSimple}
       >
         <fieldset className="grid gap-1 md:grid-cols-2">
-          <legend className="mb-1 text-sm font-medium text-text">Send Notifications For</legend>
+          <legend className="mb-1 text-sm font-medium text-text">
+            Send Notifications For (not active yet)
+          </legend>
+          <p className="text-xs text-muted md:col-span-2" data-testid="notices-not-active">
+            Not active yet: these choices change nothing for now. They are saved for later.
+          </p>
           {NOTICES.map(([field, label]) => (
             <Checkbox
               key={field}
@@ -523,7 +534,10 @@ function Frames({ line, loading }: { line: string; loading: boolean }) {
       'Automatic logout for new staff members. Location restrictions are not active yet.',
     ],
     ['Sessions & Devices', 'How many places a new staff member may be signed in at once.'],
-    ['Security Notifications', 'What a new staff member is told about their own account.'],
+    [
+      'Security Notifications',
+      'What a new staff member is told about their own account. Not active yet.',
+    ],
   ];
   const icons = [LockSimple, ShieldCheck, Desktop, EnvelopeSimple];
   const body = loading ? <Skeleton className="h-16" /> : <p className={quiet}>{line}</p>;

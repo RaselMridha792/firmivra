@@ -68,7 +68,8 @@ test('the Statement Check proposes figures and lines, and changes nothing until 
   await expect(lines.getByRole('row', { name: /Fake Office Supplies/ })).toContainText(
     'Not in the ledger',
   );
-  await expect(check.getByRole('link', { name: 'Add them in Transactions' })).toHaveAttribute(
+  await expect(check).toContainText("Enter them in the client's accounting software");
+  await expect(check.getByRole('link', { name: 'Transactions' })).toHaveAttribute(
     'href',
     `/bookkeeping/clients/${GREEN}?tab=transactions`,
   );

@@ -15,6 +15,7 @@ import { useFirm } from '../../../../../../components/firm-context';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
+import { refusedFiles } from '../../../../../../lib/refused-files';
 import { uploadFile } from '../../../../../../lib/upload';
 import { Quiet, SettingsCard } from '../../_components/settings-parts';
 import { dayText, OWNER_ONLY, REQUESTS_KEY, RequestStatus } from './requests-screen';
@@ -166,7 +167,7 @@ function AnswerForm({ thread }: { thread: FirmivraRequestThread }) {
           title="Drag and drop files here, or click to browse"
           accept={ACCEPT}
           maxBytes={SUPPORT_ATTACHMENT_LIMITS.maxBytes}
-          maxFiles={SUPPORT_ATTACHMENT_LIMITS.maxFiles}
+          maxFiles={SUPPORT_ATTACHMENT_LIMITS.maxFiles - files.length}
           hints={[
             `Accepted formats: ${SUPPORT_ATTACHMENT_LIMITS.typeNames}`,
             `Max size: ${megabytes(SUPPORT_ATTACHMENT_LIMITS.maxBytes)} per file, up to ${SUPPORT_ATTACHMENT_LIMITS.maxFiles} files`,
@@ -180,13 +181,11 @@ function AnswerForm({ thread }: { thread: FirmivraRequestThread }) {
           }}
           onReject={(rejections) =>
             setRejected(
-              rejections
-                .map(({ file, reason }) =>
-                  reason === 'size'
-                    ? `${file.name} is larger than ${megabytes(SUPPORT_ATTACHMENT_LIMITS.maxBytes)}.`
-                    : `${file.name} isn't a file type Firmivra takes.`,
-                )
-                .join(' '),
+              refusedFiles(rejections, {
+                types: SUPPORT_ATTACHMENT_LIMITS.typeNames,
+                maxBytes: SUPPORT_ATTACHMENT_LIMITS.maxBytes,
+                maxFiles: SUPPORT_ATTACHMENT_LIMITS.maxFiles,
+              }),
             )
           }
         />

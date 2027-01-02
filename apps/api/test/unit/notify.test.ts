@@ -3,7 +3,7 @@ import type { SNSClient } from '@aws-sdk/client-sns';
 import { createTransport } from 'nodemailer';
 import { describe, expect, it, vi } from 'vitest';
 import { BrandingSource, FIRMIVRA_BRANDING, UnknownFirmError } from '../../src/notify/branding.js';
-import { loadNotifyConfig, parseSender } from '../../src/notify/config.js';
+import { loadNotifyConfig, parseSender, smsReady } from '../../src/notify/config.js';
 import { NotifyDeliveryError, SendingNotifyService } from '../../src/notify/notify.service.js';
 import {
   ALWAYS_SENT,
@@ -87,7 +87,10 @@ describe('SendingNotifyService', () => {
     await sns.notify.send(smsCode);
     expect(sns.texts).toEqual([{ to: PHONE, text: expect.stringContaining('482913') as string }]);
     const unregistered = setup();
-    await expect(unregistered.notify.send(smsCode)).resolves.toBeUndefined();
+    await expect(unregistered.notify.send(smsCode)).resolves.toEqual({
+      providerMessageId: null,
+      skipped: 'LOG_ONLY',
+    });
     expect(unregistered.logged()).toContain('written to the log only');
   });
 
@@ -166,6 +169,47 @@ describe('SendingNotifyService', () => {
     });
     await notify.send(invoice);
     expect(mails[0]!.from).toEqual({ name: 'Sample Tax moc.elpmaxe', address: FROM.address });
+  });
+
+  it('a client’s email carries the Settings sender, reply address, header and footer; a team email does not', async () => {
+    const mails: OutgoingEmail[] = [];
+    const branded = {
+      ...firmBranding,
+      email: {
+        fromName: 'Sample Front Desk',
+        replyTo: 'replies@example.test',
+        header: 'Our <header>',
+        footer: 'Our footer',
+        disclaimer: 'Our disclaimer',
+      },
+    };
+    const notify = new SendingNotifyService({
+      preferences: { allows: () => Promise.resolve(true) },
+      branding: { load: () => Promise.resolve(branded) },
+      email: { from: FROM, transport: { send: (m) => (mails.push(m), Promise.resolve()) } },
+      sms: null,
+      linkOrigins: LINK_ORIGINS,
+      logger: { log: vi.fn(), warn: vi.fn() },
+    });
+    await notify.send(invoice);
+    await notify.send({ ...invoice, replyTo: 'preparer@example.test' });
+    await notify.send({
+      template: 'staff.invite',
+      to: TO,
+      businessId: FIRM_ID,
+      data: SAMPLE_DATA['staff.invite'],
+    });
+    const [toClient, withReply, toTeam] = mails;
+    expect(toClient).toMatchObject({
+      from: { name: 'Sample Front Desk', address: FROM.address },
+      replyTo: 'replies@example.test',
+    });
+    expect(toClient!.text).toMatch(/Our <header>[\s\S]*Our footer[\s\S]*Our disclaimer/);
+    expect(toClient!.html).toContain('Our &lt;header&gt;');
+    // An address the message names itself wins.
+    expect(withReply!.replyTo).toBe('preparer@example.test');
+    expect(toTeam).toMatchObject({ from: { name: FIRM_NAME }, replyTo: null });
+    expect(toTeam!.text).not.toMatch(/Our footer|Our disclaimer/);
   });
 
   it('turns a branding failure into the documented errors, never a raw database error', async () => {
@@ -285,6 +329,33 @@ describe('email and SMS adapters', () => {
     });
   });
 
+  it('SES and SMTP: an email’s own headers go with it', async () => {
+    const headers = [{ name: 'List-Unsubscribe', value: '<https://portal.example.test/u>' }];
+    const send = vi.fn(() => Promise.resolve({}));
+    await new SesEmailTransport({ send } as unknown as Pick<SESv2Client, 'send'>).send({
+      ...mail,
+      headers,
+    });
+    const [[command]] = send.mock.calls as unknown as [[{ input: unknown }]];
+    expect(command.input).toMatchObject({
+      Content: {
+        Simple: {
+          Headers: [{ Name: 'List-Unsubscribe', Value: '<https://portal.example.test/u>' }],
+        },
+      },
+    });
+    const stream = createTransport({ streamTransport: true, buffer: true, newline: 'unix' });
+    const raw: string[] = [];
+    await new SmtpEmailTransport({
+      sendMail: async (m) => {
+        const info = await stream.sendMail(m);
+        raw.push(String(info.message));
+        return info;
+      },
+    }).send({ ...mail, headers });
+    expect(raw[0]).toContain('List-Unsubscribe: <https://portal.example.test/u>');
+  });
+
   it('SNS: a transactional Publish from the registered number', async () => {
     const send = vi.fn(() => Promise.resolve({}));
     const sns = new SnsSmsTransport({ send } as unknown as Pick<SNSClient, 'send'>, '+18885550100');
@@ -394,6 +465,24 @@ describe('email and SMS adapters', () => {
       },
     }).send({ ...mail, from });
     for (const line of raw[0]!.split('\n')) expect(line.length).toBeLessThanOrEqual(998);
+  });
+});
+
+describe('smsReady', () => {
+  it('counts the log mode as ready only in development and tests', () => {
+    const log = { mode: 'log', unregistered: false } as const;
+    expect(smsReady(log, { NODE_ENV: 'development' })).toBe(true);
+    expect(smsReady(log, { NODE_ENV: 'test' })).toBe(true);
+    expect(smsReady(log, { NODE_ENV: 'production' })).toBe(false);
+    expect(smsReady({ mode: 'log', unregistered: true }, { NODE_ENV: 'test' })).toBe(false);
+    expect(
+      smsReady(
+        { mode: 'sns', originationNumber: '+18885550100' },
+        {
+          NODE_ENV: 'production',
+        },
+      ),
+    ).toBe(true);
   });
 });
 
@@ -555,6 +644,29 @@ describe('BrandingSource', () => {
       isFirm: true,
     });
     expect(forBusiness).toHaveBeenCalledWith(FIRM_ID);
+  });
+
+  it('reads the Settings sender, reply address, header, footer and disclaimer', async () => {
+    const { source } = db(
+      {
+        name: FIRM_NAME,
+        brandProfile: {
+          emailFromName: ' Front Desk ',
+          replyToEmail: 'replies@example.test',
+          emailHeader: '  ',
+          emailFooter: 'Footer',
+          emailDisclaimer: null,
+        },
+      },
+      null,
+    );
+    expect((await source.load(FIRM_ID)).email).toEqual({
+      fromName: 'Front Desk',
+      replyTo: 'replies@example.test',
+      header: null,
+      footer: 'Footer',
+      disclaimer: null,
+    });
   });
 
   it('falls back for bad values, uses Firmivra for platform mail, refuses an unknown firm', async () => {

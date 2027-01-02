@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nest
 import { Throttle } from '@nestjs/throttler';
 import type { z } from 'zod';
 import {
+  type AnnouncementUnsubscribeInfo,
   type MyAnnouncementPreferences,
   type OkResponse,
   UpdateMyAnnouncementPreferences,
@@ -241,7 +242,7 @@ export class AnnouncementUnsubscribeController {
 
   @Get(':token')
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
-  info(@Param('token') token: string): Promise<{ expiresAt: string; firmSlug: string }> {
+  info(@Param('token') token: string): Promise<AnnouncementUnsubscribeInfo> {
     return this.links.unsubscribeInfo(token);
   }
 

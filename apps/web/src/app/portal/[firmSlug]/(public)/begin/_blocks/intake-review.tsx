@@ -250,7 +250,8 @@ export function IntakeReview({
   shownFields: ReadonlySet<string>;
   uploads: readonly IntakeUpload[];
   fill: Fill;
-  onEdit: (stepKey: string) => void;
+  /** Without it the answers are only to read (a submitted form): no Edit, no line about changes. */
+  onEdit?: ((stepKey: string) => void) | undefined;
   look: FormLook;
   /** The step's number and subtitle for its "Review Your Information" heading. */
   heading?: { number: number; subtitle: string | undefined } | undefined;
@@ -269,7 +270,7 @@ export function IntakeReview({
           number={titles?.files ? 1 : undefined}
           numberInTitle
           title={titles?.answers ?? 'Review Your Information'}
-          subtitle={titles?.answersNote}
+          subtitle={onEdit && titles?.answersNote}
           badge={<ClipboardList className="size-6" />}
           badgeDark
         >
@@ -287,7 +288,7 @@ export function IntakeReview({
                   note={group.note}
                   icon={group.icon}
                   open={group.open}
-                  onEdit={() => onEdit(step.key)}
+                  onEdit={onEdit && (() => onEdit(step.key))}
                   rows={lineRows(
                     sections.flatMap((s) =>
                       s.fields.filter((f) => f.type !== 'info' && shownFields.has(f.key)),
@@ -310,7 +311,7 @@ export function IntakeReview({
             fill={fill}
             onEdit={onEdit}
             title={titles.files}
-            note={titles.filesNote}
+            note={onEdit && titles.filesNote}
           />
         )}
       </div>
@@ -338,7 +339,7 @@ export function IntakeReview({
               index={i}
               review={review}
               icon={group.icon}
-              onEdit={() => onEdit(step.key)}
+              onEdit={onEdit && (() => onEdit(step.key))}
               rows={lineRows(
                 sections.flatMap((s) =>
                   s.fields.filter((f) => f.type !== 'info' && shownFields.has(f.key)),
@@ -378,7 +379,7 @@ export function IntakeReview({
   const span = fullRows(cards.map((c) => c.wide));
   return (
     <div className="space-y-3" data-testid="intake-review">
-      {heading && first && (
+      {heading && first && onEdit && (
         <SectionPanel
           number={heading.number}
           title="Review Your Information"
@@ -404,7 +405,7 @@ export function IntakeReview({
             key={section.key}
             title={title}
             icon={Icon ? <Icon aria-hidden="true" className="size-8 fill-accent-soft" /> : null}
-            onEdit={() => onEdit(step.key)}
+            onEdit={onEdit && (() => onEdit(step.key))}
             className={span[i] ? 'lg:col-span-2' : ''}
           >
             <ReviewRows rows={sectionRows(fields, values, fill, uploads, title)} />
@@ -499,7 +500,7 @@ function StepCard({
   index: number;
   review: ReviewLook;
   icon: LucideIcon | undefined;
-  onEdit: () => void;
+  onEdit: (() => void) | undefined;
   rows: [string, string, string][];
 }) {
   const band = review.banded ? BANDS[index % BANDS.length] : 'text-heading';
@@ -518,15 +519,17 @@ function StepCard({
             </span>
           ))}
         <h3 className="min-w-0 flex-1 font-display text-xl font-bold">{title}</h3>
-        <Button
-          variant="outline"
-          onClick={onEdit}
-          aria-label={`Edit ${title}`}
-          className="min-h-8 gap-1! border-surface! bg-surface! px-3! py-1! text-sm! text-heading!"
-        >
-          <Pencil aria-hidden="true" className="size-3" />
-          Edit
-        </Button>
+        {onEdit && (
+          <Button
+            variant="outline"
+            onClick={onEdit}
+            aria-label={`Edit ${title}`}
+            className="min-h-8 gap-1! border-surface! bg-surface! px-3! py-1! text-sm! text-heading!"
+          >
+            <Pencil aria-hidden="true" className="size-3" />
+            Edit
+          </Button>
+        )}
       </header>
       <dl className="space-y-1 p-3 text-sm">
         {rows.map(([id, label, text]) =>
@@ -660,7 +663,7 @@ function StepRow({
   icon: LucideIcon | undefined;
   /** Open at first (Quarterly's Filing Summary). */
   open: boolean;
-  onEdit: () => void;
+  onEdit: (() => void) | undefined;
   rows: [string, string, string][];
 }) {
   return (
@@ -681,17 +684,19 @@ function StepRow({
           <span className="block font-display text-base font-bold text-info">{title}</span>
           {note && <span className="block text-sm text-text">{note}</span>}
         </span>
-        <Button
-          variant="outline"
-          onClick={(event) => {
-            event.preventDefault();
-            onEdit();
-          }}
-          aria-label={`Edit ${title}`}
-          className="min-h-8 px-4! py-1! text-sm!"
-        >
-          Edit
-        </Button>
+        {onEdit && (
+          <Button
+            variant="outline"
+            onClick={(event) => {
+              event.preventDefault();
+              onEdit();
+            }}
+            aria-label={`Edit ${title}`}
+            className="min-h-8 px-4! py-1! text-sm!"
+          >
+            Edit
+          </Button>
+        )}
         <ChevronDown
           aria-hidden="true"
           className="size-5 shrink-0 text-info transition-transform group-open:rotate-180"
@@ -725,7 +730,7 @@ function FileRows({
   shownFields: ReadonlySet<string>;
   uploads: readonly IntakeUpload[];
   fill: Fill;
-  onEdit: (stepKey: string) => void;
+  onEdit: ((stepKey: string) => void) | undefined;
   title: string;
   note: string | undefined;
 }) {
@@ -762,7 +767,7 @@ function FileRows({
                   <span className="block break-all">{u.fileName}</span>
                 </span>
                 <span>Uploaded {usDate(u.uploadedAt.slice(0, 10))}</span>
-                {slot && !slot.step.review && (
+                {onEdit && slot && !slot.step.review && (
                   <Button
                     variant="outline"
                     onClick={() => onEdit(slot.step.key)}
@@ -805,7 +810,7 @@ function OutstandingItems({
   values: ScreenValues;
   uploads: readonly IntakeUpload[];
   fill: Fill;
-  onEdit: (stepKey: string) => void;
+  onEdit: ((stepKey: string) => void) | undefined;
 }) {
   const items = slots.flatMap(({ step, f }) => {
     const received = uploads.some((u) => u.slot === f.key);
@@ -828,7 +833,7 @@ function OutstandingItems({
               <span className="block font-semibold text-heading">{fill(f.label)}</span>
               <span className="block break-words">{text}</span>
             </span>
-            {!step.review && (
+            {onEdit && !step.review && (
               <Button
                 variant="outline"
                 onClick={() => onEdit(step.key)}

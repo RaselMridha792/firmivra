@@ -25,13 +25,14 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { useFirm } from '../../../../../../components/firm-context';
 import { api } from '../../../../../../lib/api';
-import { errorMessage } from '../../../../../../lib/errors';
+import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { UnsavedDialog, useUnsavedGuard } from '../../../tasks/_components/unsaved-guard';
 
 import { MultiPick } from './multi-pick';
 import { type OwnDraft, ownDraftAfter } from './own-draft';
 import { SectionCard } from './section-card';
+import { useTakenEmail } from './taken-email';
 import { savedSummary } from './with-draft';
 import { WizardHeader } from './wizard-header';
 import {
@@ -251,7 +252,9 @@ function AccountForm({
     (body: Parameters<typeof api.staff.create>[0]) => api.staff.create(body),
     { invalidate: ['staff'] },
   );
-  const pending = saveDraft.isPending || create.isPending;
+  const takenEmail = useTakenEmail(form.email);
+  const [checking, setChecking] = useState(false);
+  const pending = saveDraft.isPending || create.isPending || checking;
   // SM18: leaving with unsaved changes asks Keep Editing, Discard Changes or Save Draft.
   const guard = useUnsavedGuard(form);
 
@@ -270,10 +273,14 @@ function AccountForm({
       onOwnDraft?.(id);
       router.replace(stepHref('account', id), { scroll: false });
     });
-  const onNext = () => {
+  const onNext = async () => {
     const found = check(form);
     setErrors(found);
     if (Object.keys(found).length) return;
+    setChecking(true);
+    const taken = await takenEmail.check();
+    setChecking(false);
+    if (taken) return;
     draft((id) => router.push(stepHref('permissions', id)));
   };
   const onCreate = () => {
@@ -291,7 +298,15 @@ function AccountForm({
         sendWelcomeEmail: false,
         ...(draftId ? { draftId } : {}),
       },
-      { onSuccess: (res) => router.push(`/team/${res.staff.id}/created`) },
+      {
+        onSuccess: (res) =>
+          router.push(
+            `/team/${res.staff.id}/created${res.filesNotAdded ? `?documentsFailed=${res.filesNotAdded}` : ''}`,
+          ),
+        onError: (e) => {
+          if (errorCode(e) === 'DUPLICATE_EMAIL') takenEmail.mark();
+        },
+      },
     );
   };
 
@@ -375,8 +390,9 @@ function AccountForm({
                 placeholder="name@yourfirm.com"
                 autoComplete="off"
                 value={form.email}
-                error={errors.email}
+                error={errors.email ?? takenEmail.error}
                 onChange={(e) => set('email', e.target.value)}
+                onBlur={() => void takenEmail.check()}
               />
               <Input
                 label="Phone Number (Optional)"
@@ -546,6 +562,7 @@ function AccountForm({
                 <Input
                   label="Access Start Date"
                   type="date"
+                  hint="They cannot sign in before this day. It does not apply to an Owner."
                   value={form.accessStartsOn}
                   onChange={(e) => set('accessStartsOn', e.target.value)}
                 />
@@ -648,7 +665,7 @@ function AccountForm({
               <Button variant="secondary" disabled={pending} onClick={onSaveDraft}>
                 Save as Draft
               </Button>
-              <Button variant="secondary" disabled={pending} onClick={onNext}>
+              <Button variant="secondary" disabled={pending} onClick={() => void onNext()}>
                 Next: Role &amp; Permissions
               </Button>
               <Button type="submit" disabled={pending}>

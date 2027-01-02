@@ -163,6 +163,8 @@ describe('API environment', () => {
     const defs = JSON.stringify(t('app').findResources('AWS::ECS::TaskDefinition'));
     expect(defs).toContain('{"Name":"SMS_MODE","Value":"log"}');
     expect(defs).not.toContain('{"Name":"SMS_MODE","Value":"sns"}');
+    // Client email campaigns stay on hold on dev.
+    expect(defs).not.toContain('COMMUNICATIONS_MAIL');
   });
 });
 
@@ -343,6 +345,40 @@ describe('app', () => {
       )
       .filter((s) => [s.Action].flat().includes('cognito-idp:ListUsers'));
     const resources = JSON.stringify(listUsers.map((s) => s.Resource));
+    for (const pool of ['StaffPool', 'ClientsPool', 'AdminsPool']) expect(resources).toMatch(pool);
+  });
+
+  it('lets the API keep integration secrets under their own names, and read no other secret', () => {
+    type Policy = { Properties: { Roles: unknown; PolicyDocument: { Statement: unknown[] } } };
+    const policies = Object.values(t('app').findResources('AWS::IAM::Policy')) as Policy[];
+    const statements = policies
+      .filter((p) => JSON.stringify(p.Properties.Roles).includes('ApiTaskTaskRole'))
+      .flatMap((p) => p.Properties.PolicyDocument.Statement) as {
+      Action: string | string[];
+      Resource: unknown;
+    }[];
+    const secrets = statements.filter((s) =>
+      [s.Action].flat().some((x) => x.startsWith('secretsmanager:')),
+    );
+    expect(secrets).toHaveLength(1);
+    expect([secrets[0]!.Action].flat().sort()).toEqual([
+      'secretsmanager:CreateSecret',
+      'secretsmanager:DeleteSecret',
+      'secretsmanager:GetSecretValue',
+      'secretsmanager:PutSecretValue',
+      'secretsmanager:RestoreSecret',
+    ]);
+    expect(
+      [secrets[0]!.Resource]
+        .flat()
+        .map((r) => String(r).split(':secret:')[1])
+        .sort(),
+    ).toEqual(['firmivra/dev/platform/integrations/*', 'firmivra/dev/tenant/*/integrations/*']);
+    // Reset MFA takes the lost device off the account.
+    const pools = statements.filter((s) =>
+      [s.Action].flat().includes('cognito-idp:AdminSetUserMFAPreference'),
+    );
+    const resources = JSON.stringify(pools.map((s) => s.Resource));
     for (const pool of ['StaffPool', 'ClientsPool', 'AdminsPool']) expect(resources).toMatch(pool);
   });
 

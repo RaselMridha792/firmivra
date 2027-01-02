@@ -67,6 +67,11 @@ describe('the default permission grid', () => {
     expect(can('SETTINGS', 'VIEW')).toBe(false);
   });
 
+  it('lets Staff look at Integrations and nothing more there', () => {
+    expect(DEFAULT_ROLE_PERMISSIONS.STAFF.INTEGRATIONS).toEqual(['VIEW']);
+    expect(DEFAULT_ROLE_PERMISSIONS.STAFF.SETTINGS).toBeUndefined();
+  });
+
   it('makes Read Only look and never change', () => {
     for (const grid of Object.values(DEFAULT_ROLE_PERMISSIONS.READ_ONLY)) {
       expect(grid).toEqual(['VIEW']);

@@ -37,6 +37,7 @@ import {
   type ComplianceActor,
   clientReach,
   clientRefSelect,
+  firmToday,
   loadSettings,
   memberRefOf,
   remindersOf,
@@ -52,9 +53,9 @@ import {
   isoDay,
   mapComplianceDbError,
   occurrences,
-  todayOf,
   toDay,
 } from './compliance.shared.js';
+import { type LibraryEntry, publishedEntry } from './compliance-published-entry.js';
 import { auditChanges } from '../audit/audit-changes.js';
 import {
   fiscalBasisOf,
@@ -598,13 +599,20 @@ export class ComplianceRulesService {
           if (!rule.active) throw errors.ruleInactive();
           // Compliance Review 3, R08: a formula entry (the 15th day of the 3rd month after the
           // year-end) asked for with no date counts from each client's saved fiscal year-end.
-          const entry = rule.calendarEntry;
+          const live = await this.published(tx, rule.calendarEntry);
+          const entry = live?.entry ?? null;
           const formula =
             entry?.ruleKind === 'FORMULA' && !body.dueOn
               ? ComplianceFormulaRule.safeParse(entry.rule).data
               : undefined;
           const byFiscal = entry && formula ? { entry, formula } : null;
-          const fixed = byFiscal ? null : await this.target(rule, body.dueOn);
+          const fixed = byFiscal
+            ? null
+            : await this.target(tx, { ...rule, calendarEntry: entry }, body.dueOn);
+          // The rule names an earlier version of its calendar: what that version's date suggested
+          // is decided again on the published one's.
+          const moved = entry !== null && entry.id !== rule.calendarEntryId;
+          const onLibraryDate = moved && entry.dueOn !== null;
           const settings = await loadSettings(tx, businessId);
           const clients = await this.clientsOf(tx, businessId, actor, GENERATE_CLIENTS);
           // A client that already has this deadline for this date needs no record. For a
@@ -623,10 +631,17 @@ export class ComplianceRulesService {
               await tx.complianceDeadline.findMany({
                 where: {
                   businessId,
-                  ...(rule.calendarEntryId
-                    ? { calendarEntryId: rule.calendarEntryId }
-                    : { recurrenceId: rule.recurrenceId }),
-                  ...sameDate,
+                  ...(entry
+                    ? {
+                        OR: [
+                          { calendarEntryId: entry.id, ...sameDate },
+                          {
+                            calendarEntryId: { in: live?.earlierIds ?? [] },
+                            ...(onLibraryDate ? {} : sameDate),
+                          },
+                        ],
+                      }
+                    : { recurrenceId: rule.recurrenceId, ...sameDate }),
                 },
                 select: { clientId: true },
               })
@@ -637,7 +652,7 @@ export class ComplianceRulesService {
             where: {
               businessId,
               ruleId: rule.id,
-              ...(fixed ? { dueOn: fixed.statutoryOn } : {}),
+              ...(fixed && !onLibraryDate ? { dueOn: fixed.statutoryOn } : {}),
             },
             select: {
               id: true,
@@ -672,7 +687,12 @@ export class ComplianceRulesService {
           for (const c of clients) {
             const d = decide(rule, c);
             const earlier = records.get(c.id) ?? [];
-            const open = earlier.filter((r) => isOpenReview(r, byFiscal !== null));
+            const open = earlier.filter(
+              (r) =>
+                isOpenReview(r, byFiscal !== null) ||
+                (r.decision === 'SUGGESTED' &&
+                  (byFiscal ? moved && fiscalBasisOf(r.reason) !== null : onLibraryDate)),
+            );
             const settled =
               have.has(c.id) || earlier.some((r) => !open.includes(r) && !closedByRule(r));
             if (d.kind !== 'MATCH' && d.kind !== 'REVIEW') {
@@ -706,6 +726,10 @@ export class ComplianceRulesService {
               open.filter((r) => r !== same),
               `Replaced: the due date is now ${dayText(isoDay(at.statutoryOn))}`,
             );
+            if (same?.decision === 'SUGGESTED') {
+              result.alreadyDecided += 1;
+              continue;
+            }
             const reason = decision.reason.slice(0, 500);
             const record = async (
               outcome:
@@ -779,7 +803,7 @@ export class ComplianceRulesService {
               businessId,
               kind: 'GENERATE',
               outcome: 'SUCCESS',
-              calendarId: rule.calendarEntry?.calendarId ?? null,
+              calendarId: entry?.calendarId ?? null,
               recurrenceId: rule.recurrenceId,
               message: 'A rule was run for a due date',
               // CD-F16: the rule's version then, shown beside its name now.
@@ -807,8 +831,17 @@ export class ComplianceRulesService {
     }
   }
 
+  /** The rule's library entry in its calendar's published version, or 409 CALENDAR_NOT_PUBLISHED. */
+  private async published(tx: TxClient, entry: LibraryEntry | null) {
+    if (!entry) return null;
+    const live = await publishedEntry(tx, entry);
+    if (!live) throw errors.calendarNotPublished();
+    return live;
+  }
+
   /** The statutory date and the deadline's fields from the rule's entry or recurrence. */
   private async target(
+    tx: TxClient,
     rule: Prisma.ComplianceApplicabilityRuleGetPayload<{
       include: { calendarEntry: { include: { calendar: true } }; recurrence: true };
     }>,
@@ -825,7 +858,7 @@ export class ComplianceRulesService {
       }
       return this.entryTarget(entry, statutory);
     }
-    return this.recurrenceTarget(rec, asked);
+    return this.recurrenceTarget(rec, asked, await firmToday(tx, rule.businessId));
   }
 
   /** A library entry's deadline on its statutory date. */
@@ -863,6 +896,7 @@ export class ComplianceRulesService {
       include: { recurrence: true };
     }>['recurrence'],
     asked: string | undefined,
+    today: Date,
   ) {
     const r = rec as NonNullable<typeof rec>;
     if (r.isTemplate) throw errors.recurrenceState('A template makes no deadlines');
@@ -880,7 +914,7 @@ export class ComplianceRulesService {
             endOn: r.endOn,
             holidayRule: r.holidayRule,
           },
-          { count: 1, notBefore: todayOf() },
+          { count: 1, notBefore: today },
         )[0]?.statutoryOn ?? null;
     }
     if (!statutory) throw errors.dueDateRequired();
@@ -939,7 +973,12 @@ export class ComplianceRulesService {
       return await inFirm(this.database, businessId, async (tx) => {
         const record = await this.open(tx, businessId, actor, id);
         const settings = await loadSettings(tx, businessId);
-        const target = await this.target(record.rule, day(record.dueOn) as string);
+        const dueOn = day(record.dueOn) as string;
+        const entry = (await this.published(tx, record.rule.calendarEntry))?.entry ?? null;
+        // The published version has another date: the suggestion is from the one it replaced.
+        if (entry?.dueOn && day(entry.dueOn) !== dueOn) throw errors.calendarNotPublished();
+        const rule = { ...record.rule, calendarEntry: entry };
+        const target = await this.target(tx, rule, dueOn);
         const client = await tx.client.findFirstOrThrow({
           where: { businessId, id: record.clientId },
           select: {
@@ -949,7 +988,7 @@ export class ComplianceRulesService {
             complianceFacts: { select: { fiscalYearEndMonth: true, fiscalYearEndDay: true } },
           },
         });
-        if (isOutdated(record, client)) throw errors.suggestionOutdated();
+        if (isOutdated({ ...record, rule }, client)) throw errors.suggestionOutdated();
         // A person named here must be assignable (a rule's own default is only used when it is).
         if (body.assignedUserId) {
           await checkAssignee(tx, businessId, body.assignedUserId, client);

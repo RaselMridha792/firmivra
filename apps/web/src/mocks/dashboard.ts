@@ -51,11 +51,11 @@ function linkOf(card: CardFields, range: DashboardRange): DashboardCardLink {
   const key = card.statusKey;
   if (key?.startsWith('tax:')) {
     const query: Record<string, string> =
-      key === 'tax:IN_PROGRESS'
-        ? { workflowGroup: 'IN_PROGRESS' }
-        : { workflowStatus: key.slice('tax:'.length) };
-    if (card.metric === 'COMPLETED_IN_PERIOD')
-      Object.assign(query, { acceptedFrom: range.from, acceptedTo: range.to });
+      card.metric === 'COMPLETED_IN_PERIOD'
+        ? { acceptedFrom: range.from, acceptedTo: range.to }
+        : key === 'tax:IN_PROGRESS'
+          ? { workflowGroup: 'IN_PROGRESS' }
+          : { workflowStatus: key.slice('tax:'.length) };
     if (card.serviceId) query['serviceId'] = card.serviceId;
     return { list: 'tax-returns', query };
   }
@@ -280,11 +280,14 @@ export function createDashboardMock(): DashboardClient {
         ) as Record<PermissionModule, PermissionCapability[]>,
       };
     },
-    // V5, as the API: a number whose list the member may not view is left out.
+    // V5, as the API: a number whose list the member may not view is left out; without the
+    // Dashboard itself, all of them are refused.
     summary: async (query = {}) => {
       await mockDelay();
-      const d = build(query);
       const no = mockNoView();
+      if (no.has('DASHBOARD'))
+        throw fail(403, 'FORBIDDEN', 'You do not have access to this action');
+      const d = build(query);
       const only = <T>(module: string, value: T): T | undefined =>
         no.has(module) ? undefined : value;
       return {

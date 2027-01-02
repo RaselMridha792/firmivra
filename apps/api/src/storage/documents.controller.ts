@@ -24,6 +24,7 @@ import { type AuthContext, legacyFirmRole, type TenantContext } from '../common/
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
+import { BookkeepingStatusService } from '../bookkeeping/bookkeeping-status.service.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
 import { DOCUMENTS_CONFIG, type DocumentsConfig, loadDocumentsConfig } from './config.js';
 import type { FirmActor } from './document-records.js';
@@ -228,6 +229,8 @@ export class DocumentsController {
     // GuardDuty's results for tenant/{id}/documents/ (storage/scan-queue routes them here).
     ScanResultsService,
     DocumentScanHandler,
+    // A document request that changes moves its client's bookkeeping status.
+    BookkeepingStatusService,
   ],
   // Portal intake uploads (R11) use the same tickets, confirm and bucket.
   // Automations' Request documents (R55, the lead's one-off exception): the request keeps every

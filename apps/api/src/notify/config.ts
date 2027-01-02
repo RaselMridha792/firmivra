@@ -139,6 +139,15 @@ export function parseSender(value: string): Sender | null {
   return { name: name || null, address };
 }
 
+/**
+ * Whether a text leaves for a phone. Writing it to the log counts only in local development and
+ * tests; a deployed site in log mode says texts are not set up.
+ */
+export function smsReady(sms: SmsConfig, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (sms.mode !== 'log') return true;
+  return !sms.unregistered && (env.NODE_ENV === 'development' || env.NODE_ENV === 'test');
+}
+
 export function loadNotifyConfig(
   raw: Record<string, string | undefined> = process.env,
 ): NotifyConfig {

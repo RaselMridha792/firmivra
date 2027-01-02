@@ -1115,6 +1115,16 @@ export function createStaffMock(options: Options = {}): StaffClient {
   const ownerOrAdmin = () => {
     if (g.role !== 'OWNER' && g.role !== 'ADMIN') throw forbidden();
   };
+  /** As the API: an employee ID belongs to one member of the firm. */
+  const freeEmployeeId = (employeeId: string | null | undefined, memberId?: string) => {
+    const taken = s.members.some(
+      (m) =>
+        m.detail.id !== memberId &&
+        m.detail.profile.employeeId?.toLowerCase() === employeeId?.toLowerCase(),
+    );
+    if (employeeId && taken)
+      throw fail(409, 'EMPLOYEE_ID_TAKEN', 'Another member at this firm has this employee ID');
+  };
   const titleKey = (name: string) => name.trim().toLowerCase();
   const jobTitleView = (t: Store['jobTitles'][number]): StaffJobTitle =>
     copy({
@@ -1250,8 +1260,11 @@ export function createStaffMock(options: Options = {}): StaffClient {
       if (!ROLES_MANAGED_BY[g.role].includes(input.account.role))
         throw fail(403, 'CANNOT_GRANT', 'You cannot give this role');
       // SM17: only your own draft.
-      if (input.draftId && !s.drafts.some((d) => d.id === input.draftId && mine(d)))
-        throw notFound();
+      const draft = s.drafts.find((d) => d.id === input.draftId && mine(d));
+      if (input.draftId && !draft) throw notFound();
+      if (draft?.attachments?.some((f) => f.scanStatus === 'PENDING'))
+        throw fail(409, 'DOCUMENT_NOT_READY', 'A file saved with this draft is being checked');
+      freeEmployeeId(input.details?.employeeId);
       if (input.permissions) {
         checkGrants(input.permissions);
         checkGrantable(s, g.role, newlyGiven(cellsFor(s, input.account.role), input.permissions));
@@ -1267,6 +1280,8 @@ export function createStaffMock(options: Options = {}): StaffClient {
       m.detail.phone = input.account.phone ?? null;
       m.detail.serviceAreas = input.account.serviceAreas ?? [];
       m.detail.accessLevel = input.account.accessLevel ?? 'STANDARD_USER';
+      m.detail.accessStartsOn = input.account.accessStartsOn ?? null;
+      m.detail.profile.employeeId = input.details?.employeeId ?? null;
       if (input.details?.employmentType !== undefined)
         m.detail.profile.employmentType = input.details.employmentType;
       if (input.details?.hireDate !== undefined) m.detail.profile.hireDate = input.details.hireDate;
@@ -1323,6 +1338,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
       g.manageable(m);
       if (input.version !== m.detail.version)
         throw fail(409, 'SAVE_CONFLICT', 'Someone saved this member first');
+      freeEmployeeId(input.details?.employeeId, m.detail.id);
       const a = input.account;
       // A custom role brings the role it is based on; a new role alone takes it away (as the API).
       const custom = a?.customRoleId

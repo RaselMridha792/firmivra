@@ -1,6 +1,9 @@
 import type { TxClient } from '@firmivra/db';
 import { databaseErrorCode } from '@firmivra/db';
+import type { AuditService } from '../audit/audit.service.js';
+import { carryConsent } from '../communications/communications.common.js';
 import { conflict } from './leads.service.js';
+import { toE164 } from './pipeline.shared.js';
 
 // P4-1 (Leads Review Two 17 and 26): what a lead's conversion carries to the new client in its own
 // transaction, besides notes, tasks, tags, forms and files: the lead's own appointments, and its
@@ -150,6 +153,41 @@ export async function carryLeadTimeline(
     if (kind) counts[GROUP[kind]] += 1;
   }
   return counts;
+}
+
+/**
+ * What stops messages to the lead (an opt-out, a complaint, a dead address) keeps counting for the
+ * client on the same address or number, as when two leads merge.
+ */
+export async function carryLeadConsents(
+  tx: TxClient,
+  audit: AuditService,
+  businessId: string,
+  leadId: string,
+  clientId: string,
+  userId: string,
+): Promise<void> {
+  const select = { email: true, phone: true } as const;
+  const [lead, client] = await Promise.all([
+    tx.lead.findFirst({ where: { businessId, id: leadId }, select }),
+    tx.client.findFirst({ where: { businessId, id: clientId }, select }),
+  ]);
+  const email = (v: string | null | undefined) => v?.trim().toLowerCase() || null;
+  const phone = (v: string | null | undefined) => toE164(v ?? null);
+  for (const [channel, from, to] of [
+    ['EMAIL', email(lead?.email), email(client?.email)],
+    ['SMS', phone(lead?.phone), phone(client?.phone)],
+  ] as const) {
+    if (!from || from !== to) continue;
+    const status = await carryConsent(tx, businessId, leadId, { clientId }, channel, userId);
+    if (status)
+      await audit.logIn(
+        tx,
+        'communication_consent.carried',
+        { type: 'client', id: clientId },
+        { channel, status, leadId },
+      );
+  }
 }
 
 /** What the lead's campaign gave the client at conversion (Leads Review Two 17). */

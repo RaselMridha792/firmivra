@@ -190,7 +190,7 @@ describe('D5: a firm with no cards saved', () => {
     });
     expect(s.serviceCards[1]).toMatchObject({
       value: s.kpis.acceptedReturns.value,
-      link: { list: 'tax-returns', query: { workflowStatus: 'ACCEPTED' } },
+      link: { list: 'tax-returns', query: { acceptedFrom: s.range.from, acceptedTo: s.range.to } },
     });
     const settings = DashboardCardSettings.parse((await call('get', CARDS, people.ownerA)).body);
     expect(settings).toMatchObject({ items: [], usingDefaults: true });
@@ -733,5 +733,21 @@ describe('Dashboard Review 3 R04: Remove a card and Restore Defaults', () => {
     ]);
     // Firm B keeps its card.
     expect((await list(people.ownerB, 'b')).items.map((c) => c.label)).toEqual(['Firm B returns']);
+  });
+
+  it('Accepted Returns keeps a return that was closed since, as the list it opens does', async () => {
+    const accepted = async () =>
+      (await cards()).serviceCards.find((c) => c.label === 'Accepted Returns')!;
+    const before = await accepted();
+    expect(before.value).toBeGreaterThan(0);
+    await inFirm('a', (tx) =>
+      tx.taxReturn.updateMany({
+        where: { businessId: firms.a.id, workflowStatus: 'ACCEPTED' },
+        data: { workflowStatus: 'CLOSED' },
+      }),
+    );
+    const after = await accepted();
+    expect(after.value).toBe(before.value);
+    expect(await listTotal(people.ownerA, after)).toBe(after.value);
   });
 });

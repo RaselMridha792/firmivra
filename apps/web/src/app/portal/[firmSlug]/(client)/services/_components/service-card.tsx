@@ -21,6 +21,7 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
 import { BookkeepingTermsLink } from './bookkeeping-terms-link';
+import { ServiceReports } from './service-reports';
 
 const SERVICE_ERRORS = {
   TOO_LATE_TO_CANCEL: 'It is too late to cancel before the next billing date. Message the firm.',
@@ -150,6 +151,9 @@ export function ServiceCard({
       {/* BK-CP3: the bookkeeping terms the firm sent, once there are any. */}
       {s.service.kind === 'BOOKKEEPING' ? (
         <BookkeepingTermsLink slug={slug} serviceId={s.id} />
+      ) : null}
+      {s.service.kind === 'BOOKKEEPING' || s.service.kind === 'TAX_PLANNING' ? (
+        <ServiceReports slug={slug} serviceId={s.id} />
       ) : null}
 
       {s.stage && nextStep ? (

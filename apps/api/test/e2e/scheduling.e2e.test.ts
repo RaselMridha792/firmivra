@@ -9,7 +9,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
@@ -34,7 +34,11 @@ import { AppModule } from '../../src/app.module.js';
 import { addDays, minutesOf, zonedDate, zonedInstant } from '../../src/appointments/calendar.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
-import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import {
+  NOTIFY_SERVICE,
+  type NotifyMessage,
+  type NotifyService,
+} from '../../src/notify/notify.types.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -2264,6 +2268,65 @@ describe('send reminder', () => {
         await call('post', `/appointments/${r.id}/send-reminder`, people.ownerA, {}),
       ),
     ).toEqual({ sent: 0, skipped: 1 });
+  });
+
+  it('goes by email only: a text asked for with it is not listed as sent, nor an email only logged', async () => {
+    const had = await asOwner(ids.firmA, async (tx) => {
+      const before = await tx.messageSettings.findUnique({ where: { businessId: ids.firmA } });
+      await tx.messageSettings.upsert({
+        where: { businessId: ids.firmA },
+        create: { businessId: ids.firmA, smsEnabled: true },
+        update: { smsEnabled: true },
+      });
+      return before;
+    });
+    try {
+      const r = await scheduled({
+        startsAt: at(freshDay(), '10:00'),
+        endsAt: at(nextDay, '10:30'),
+      });
+      const reminders = async () =>
+        exact(AppointmentRecord, await call('get', `/appointments/${r.id}/record`, people.ownerA))
+          .notices.filter((n) => n.kind === 'REMINDER')
+          .map((n) => [n.channel, n.status, n.reason]);
+      const before = outbox.length;
+      expect(
+        exact(
+          RemindersSent,
+          await call('post', `/appointments/${r.id}/send-reminder`, people.ownerA, {
+            channels: ['EMAIL', 'SMS'],
+          }),
+        ),
+      ).toEqual({ sent: 1, skipped: 0 });
+      expect(outbox.slice(before).map((m) => m.template)).toEqual(['appointment.reminder']);
+      expect(await reminders()).toEqual([
+        ['EMAIL', 'SENT', undefined],
+        ['SMS', 'FAILED', 'EMAIL_ONLY'],
+      ]);
+      const spy = vi
+        .spyOn(app.get<NotifyService>(NOTIFY_SERVICE), 'send')
+        .mockResolvedValueOnce({ providerMessageId: null, skipped: 'LOG_ONLY' });
+      try {
+        expect(
+          exact(
+            RemindersSent,
+            await call('post', `/appointments/${r.id}/send-reminder`, people.ownerA, {}),
+          ),
+        ).toEqual({ sent: 0, skipped: 1 });
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await reminders())[0]).toEqual(['EMAIL', 'FAILED', 'NOT_ACTIVE']);
+    } finally {
+      await asOwner(ids.firmA, async (tx) => {
+        if (had)
+          await tx.messageSettings.update({
+            where: { businessId: ids.firmA },
+            data: { smsEnabled: had.smsEnabled },
+          });
+        else await tx.messageSettings.deleteMany({ where: { businessId: ids.firmA } });
+      });
+    }
   });
 
   it('is 400 SMS_UNAVAILABLE without an SMS sender or a phone, 404 for Staff on others and other firms', async () => {

@@ -31,7 +31,7 @@ const ADDRESS = 'robin@example.test';
 
 /** An SES event as the queue gets it (raw delivery), with the recipient and subject in it. */
 function sesEvent(
-  type: 'Delivery' | 'Bounce' | 'Open',
+  type: 'Delivery' | 'Bounce' | 'Open' | 'Complaint',
   over: { tags?: Record<string, string[]>; account?: string; bounce?: object } = {},
 ): string {
   return JSON.stringify({
@@ -58,6 +58,7 @@ function sesEvent(
           },
         }
       : {}),
+    ...(type === 'Complaint' ? { complaint: { timestamp: '2026-12-29T10:00:04.000Z' } } : {}),
     ...(type === 'Bounce'
       ? {
           bounce: {
@@ -110,6 +111,23 @@ describe('parseEmailEvent', () => {
     });
     expect(JSON.stringify([delivered, bounced])).not.toContain('robin');
     expect(JSON.stringify([delivered, bounced])).not.toContain('550');
+  });
+
+  it('reads a campaign email’s events by its own tag, a spam report too', () => {
+    const tags = { [EMAIL_TAG.business]: [FIRM], [EMAIL_TAG.campaign]: [ROW] };
+    expect(parseEmailEvent(sesEvent('Delivery', { tags }), ACCOUNT)).toMatchObject({
+      ok: true,
+      event: { kind: 'DELIVERY', businessId: FIRM, deliveryId: ROW, campaign: true },
+    });
+    expect(parseEmailEvent(sesEvent('Complaint', { tags }), ACCOUNT)).toMatchObject({
+      ok: true,
+      event: {
+        kind: 'COMPLAINT',
+        campaign: true,
+        at: new Date('2026-12-29T10:00:04.000Z'),
+        code: null,
+      },
+    });
   });
 
   it('turns SES bounce types into three codes', () => {

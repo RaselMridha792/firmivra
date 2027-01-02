@@ -32,7 +32,7 @@ import {
 } from './intake-send.service.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { checkDue, chosenExpiry } from './intake-expiry.js';
-import { newLeadLink } from './lead-link.js';
+import { newLeadLink, restoreLeadLink } from './lead-link.js';
 import { endClientLink, linkOpensIn } from '../intake-link/client-link.js';
 import {
   bounceWords,
@@ -100,6 +100,7 @@ const STOPPED: Record<string, string> = {
   ENGAGEMENT_CLOSED: 'the service is closed',
   PORTAL_LOCKED: 'the client portal is locked',
   NO_PORTAL_LOGIN: 'the client has no portal sign-in',
+  EMAIL_FAILED: 'the email could not be sent',
 };
 
 /** What a delivery that did not (yet) reach the recipient says in History (19b). */
@@ -579,7 +580,7 @@ export class IntakeRecordService {
     action: 'intake.resent' | 'intake.reminded',
   ): Promise<AssignedFormRecord> {
     const businessId = tenant.businessId;
-    const { token, channel } = await this.inFirm(tenant, async (tx) => {
+    const { token, channel, link, before } = await this.inFirm(tenant, async (tx) => {
       const row = await this.find(tx, tenant, userId, id, true);
       if (!FILLABLE.includes(row.status)) throw invalidStatus();
       if (!row.engagement && !row.leadId) throw invalidStatus();
@@ -589,7 +590,7 @@ export class IntakeRecordService {
         data: { lastActivityAt: new Date(), ...(link?.data ?? {}) },
       });
       // 19b: a form that went by email is resent or reminded by email too.
-      return { token: link?.token ?? null, channel: row.deliveryChannel };
+      return { token: link?.token ?? null, channel: row.deliveryChannel, link, before: row };
     });
     // R01: this send's notices and their email rows, so History can find its delivered or
     // bounced event later (the key, never an address).
@@ -603,6 +604,10 @@ export class IntakeRecordService {
         ? { status: 'SENT', reason: null }
         : { status: 'FAILED', reason: LEAD_EMAIL_FAILED, code: 'LEAD_EMAIL_FAILED' }
       : await this.sender.deliver(businessId, id, userId, eventKey, goesByEmail(channel));
+    // Not sent: the lead keeps the link they have.
+    if (link && outcome.status === 'FAILED') {
+      await this.inFirm(tenant, (tx) => restoreLeadLink(tx, businessId, id, link.data, before));
+    }
     await this.audit.log(
       action,
       { type: 'intake', id },

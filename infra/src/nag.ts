@@ -4,6 +4,7 @@ import { type EnvConfig, resourceName } from './config';
 import { firmKeyArns } from './firm-key-policy';
 import type { createStacks } from './stacks';
 import { ECR_PUBLIC_CACHE_PREFIX } from './stacks/ci-stack';
+import { integrationSecrets } from './stacks/app-stack';
 import { GUARDDUTY_MANAGED_RULE } from './stacks/malware-scan';
 
 /**
@@ -97,6 +98,13 @@ export function addNagSuppressions(
     `IAM5[Resource::${documents}/tenant/*]`,
     'Object keys are per business under tenant/<businessId>/; access is limited to that prefix.',
   );
+  for (const secrets of integrationSecrets(config)) {
+    ack(
+      apiTask,
+      `IAM5[Resource::${secrets}]`,
+      "One secret per connection, named by ids the API makes; access is limited to this environment's integration secrets.",
+    );
+  }
   if (config.sesSandboxSendFromAnyIdentity) {
     ack(
       apiTask,

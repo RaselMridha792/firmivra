@@ -483,6 +483,33 @@ describe('Create Staff', () => {
       );
   });
 
+  it('refuses an employee ID another member has, on create and on edit, and says which', async () => {
+    const employeeId = `ID-${run}`;
+    const body = (key: string) => ({
+      idempotencyKey: randomUUID(),
+      account: account(key),
+      details: { employeeId },
+      sendWelcomeEmail: false,
+    });
+    const has = CreateStaffResponse.parse(
+      ok(await call('post', '/staff', ownerA, body('id-first')), 201),
+    ).staff;
+    const second = body('id-second');
+    expectError(await call('post', '/staff', ownerA, second), 409, 'EMPLOYEE_ID_TAKEN');
+    // Nobody was made or invited by the refused create.
+    expect(await membersWith(second.account.email)).toBe(0);
+    const other = StaffDetail.parse(ok(await call('get', `/staff/${member.staffA}`, ownerA)));
+    const edit = (id: string, version: string, value: string) =>
+      call('patch', `/staff/${id}`, ownerA, { version, details: { employeeId: value } });
+    expectError(
+      await edit(other.id, other.version, employeeId.toLowerCase()),
+      409,
+      'EMPLOYEE_ID_TAKEN',
+    );
+    // Their own ID is no duplicate.
+    ok(await edit(has.id, has.version, employeeId));
+  });
+
   it('refuses a role the actor cannot give, and anyone but an Owner or Admin', async () => {
     expectError(
       await call('post', '/staff', adminA, {
@@ -1085,23 +1112,23 @@ describe("a member's permissions", () => {
   });
 
   it('SM02: an Admin gives no cell they lack themselves; one the member already has is kept', async () => {
-    const integrations = (mode: 'DENY' | 'INHERIT') =>
+    const settings = (mode: 'DENY' | 'INHERIT') =>
       PermissionCapability.options.map((capability) => ({
-        module: 'INTEGRATIONS',
+        module: 'SETTINGS',
         capability,
         mode,
       }));
-    const give = { module: 'INTEGRATIONS', capability: 'VIEW', granted: true };
+    const give = { module: 'SETTINGS', capability: 'VIEW', granted: true };
     const refused = (res: Response) => {
       expectError(res, 403, 'CANNOT_GRANT');
       expect((res.body as { error: { details: object[] } }).error.details).toContainEqual(
-        expect.objectContaining({ module: 'INTEGRATIONS', capability: 'VIEW' }),
+        expect.objectContaining({ module: 'SETTINGS', capability: 'VIEW' }),
       );
     };
-    // The Owner takes Integrations from this Admin alone.
+    // The Owner takes Settings from this Admin alone.
     ok(
       await call('patch', `/staff/${member.adminA}/permissions`, ownerA, {
-        overrides: integrations('DENY'),
+        overrides: settings('DENY'),
       }),
     );
     try {
@@ -1113,7 +1140,7 @@ describe("a member's permissions", () => {
       );
       refused(
         await call('patch', `/staff/${member.staffA}/permissions`, adminA, {
-          overrides: [{ module: 'INTEGRATIONS', capability: 'VIEW', mode: 'ALLOW' }],
+          overrides: [{ module: 'SETTINGS', capability: 'VIEW', mode: 'ALLOW' }],
           acknowledgeEscalation: true,
         }),
       );
@@ -1143,11 +1170,11 @@ describe("a member's permissions", () => {
       );
       const at = (module: string, capability: string) =>
         kept.cells.find((c) => c.module === module && c.capability === capability)?.granted;
-      expect([at('INTEGRATIONS', 'VIEW'), at('TASKS', 'EDIT')]).toEqual([true, false]);
+      expect([at('SETTINGS', 'VIEW'), at('TASKS', 'EDIT')]).toEqual([true, false]);
     } finally {
       ok(
         await call('patch', `/staff/${member.adminA}/permissions`, ownerA, {
-          overrides: integrations('INHERIT'),
+          overrides: settings('INHERIT'),
         }),
       );
       ok(

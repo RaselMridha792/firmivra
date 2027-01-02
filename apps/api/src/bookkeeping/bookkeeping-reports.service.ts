@@ -18,8 +18,10 @@ import {
   addActivity,
   type BookkeepingActor,
   findProfile,
+  firmToday,
   lockProfile,
   lockProfileOf,
+  openReconciliations,
   reachEngagement,
   reportMemberIds,
   reportSelect,
@@ -33,7 +35,6 @@ import {
   csvRow,
   errors,
   inFirm,
-  isoDay,
   mapBookkeepingDbError,
   REPORT_NAMES,
   toDay,
@@ -116,8 +117,8 @@ export class BookkeepingReportsService {
     q: ReportsQuery,
     clientId?: string,
   ): Promise<BookkeepingReportPage> {
-    const today = isoDay(new Date());
-    const { rows, total, names } = await inFirm(this.database, businessId, async (tx) => {
+    const { rows, total, names, today } = await inFirm(this.database, businessId, async (tx) => {
+      const today = await firmToday(tx, businessId);
       const settings = await readSettings(tx, businessId);
       const engagementId = clientId
         ? (await findProfile(tx, businessId, actor, clientId)).engagementId
@@ -141,7 +142,7 @@ export class BookkeepingReportsService {
       ]);
       const rows = await withSentBack(tx, businessId, found);
       const names = await memberNames(tx, businessId, reportMemberIds(rows));
-      return { rows, total, names };
+      return { rows, total, names, today };
     });
     await this.audit.log(
       'bookkeeping.reports.listed',
@@ -169,8 +170,8 @@ export class BookkeepingReportsService {
 
   /** The list's filters as a CSV (needs the grid's EXPORT). */
   async exportCsv(businessId: string, actor: BookkeepingActor, q: ReportsQuery): Promise<string> {
-    const today = isoDay(new Date());
-    const { rows, names } = await inFirm(this.database, businessId, async (tx) => {
+    const { rows, names, today } = await inFirm(this.database, businessId, async (tx) => {
+      const today = await firmToday(tx, businessId);
       const settings = await readSettings(tx, businessId);
       const rows = await tx.bookkeepingReport.findMany({
         where: this.where(businessId, actor, q, today, settings.upcomingReportDays),
@@ -178,7 +179,7 @@ export class BookkeepingReportsService {
         orderBy: [{ dueOn: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
         take: EXPORT_LIMIT,
       });
-      return { rows, names: await memberNames(tx, businessId, reportMemberIds(rows)) };
+      return { rows, names: await memberNames(tx, businessId, reportMemberIds(rows)), today };
     });
     const lines = [
       csvRow(['Client', 'Report', 'Period', 'Basis', 'Due', 'Status', 'Overdue', 'Delivered']),
@@ -224,7 +225,7 @@ export class BookkeepingReportsService {
     return toReport(
       row,
       await memberNames(tx, businessId, reportMemberIds([row])),
-      isoDay(new Date()),
+      await firmToday(tx, businessId),
     );
   }
 
@@ -506,9 +507,7 @@ export class BookkeepingReportsService {
     close: boolean,
   ): Promise<void> {
     if (!periodId) return;
-    const open = await tx.bookkeepingReconciliation.count({
-      where: { businessId, periodId, status: { not: 'APPROVED' } },
-    });
+    const open = await openReconciliations(tx, businessId, periodId);
     if (open > 0) throw errors.reconOpen(open);
     if (!close) return;
     const period = await tx.bookkeepingPeriod.findFirst({

@@ -7938,6 +7938,7 @@ model MessageTemplate {
   versions       MessageTemplateVersion[]
   attachments    MessageTemplateAttachment[]
   shares         MessageTemplateShare[]
+  groupShares    MessageTemplateGroupShare[]
   favorites      MessageTemplateFavorite[]
   uses           MessageTemplateUse[]
   communications Communication[]
@@ -8011,6 +8012,33 @@ model MessageTemplateShare {
   @@id([templateId, userId])
   @@index([businessId, userId])
   @@map("message_template_shares")
+}
+
+/// Templates Review 3 R3-R09 (Jan 1, group sharing): a template shared with a whole group, beside
+/// the shares with named people. Exactly one of officeId (everyone at a location), role (everyone
+/// with that role) or teamId (a team), each group once per template (SQL CHECK and the unique
+/// keys). Who is in the group is read when the template is used, never stored here, so a person
+/// who leaves the location or team, or changes role, loses the template at once.
+model MessageTemplateGroupShare {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  businessId String          @map("business_id") @db.Uuid
+  templateId String          @map("template_id") @db.Uuid
+  officeId   String?         @map("office_id") @db.Uuid
+  role       MembershipRole?
+  teamId     String?         @map("team_id") @db.Uuid
+  createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  template MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Cascade)
+  office   FirmOffice?     @relation(fields: [businessId, officeId], references: [businessId, id], onDelete: Cascade)
+  team     Team?           @relation(fields: [businessId, teamId], references: [businessId, id], onDelete: Cascade)
+
+  @@unique([templateId, officeId])
+  @@unique([templateId, role])
+  @@unique([templateId, teamId])
+  @@index([businessId, officeId])
+  @@index([businessId, teamId])
+  @@index([businessId, role])
+  @@map("message_template_group_shares")
 }
 
 /// A person's own favourite; it never changes anyone else's.
@@ -10174,6 +10202,8 @@ model Team {
   department Department   @relation(fields: [businessId, departmentId], references: [businessId, id], onDelete: Restrict)
   lead       Membership?  @relation("TeamLead", fields: [businessId, leadMembershipId], references: [businessId, id], onDelete: Restrict)
   members    TeamMember[]
+
+  templateGroupShares MessageTemplateGroupShare[]
 
   @@unique([businessId, id])
   @@index([businessId, departmentId])
@@ -13841,6 +13871,8 @@ model FirmOffice {
   scheduledActions FirmOfficeAction[]
 
   members FirmOfficeMember[]
+
+  templateGroupShares MessageTemplateGroupShare[]
 
   clients            Client[]        @relation("ClientOffice")
   selectedByAccounts ClientAccount[] @relation("ClientAccountSelectedOffice")

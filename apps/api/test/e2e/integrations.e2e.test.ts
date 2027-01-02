@@ -34,6 +34,7 @@ import {
   IntegrationSyncPreview,
   IntegrationSyncRunDetail,
   IntegrationTestResult,
+  StaffPermissions,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -924,6 +925,10 @@ describe('sync, pause, test and health', () => {
 
   it('pauses and resumes; repeating either is a clear conflict', async () => {
     const c = await connectionOf('quickbooks');
+    // It was connected again just now: a first sync since then is what starts its schedule.
+    await inFirm('a', (tx) =>
+      tx.integrationConnection.update({ where: { id: c.id }, data: { lastSyncAt: new Date() } }),
+    );
     const paused = IntegrationConnectionSummary.parse(
       ok(await call('post', `/integrations/connections/${c.id}/pause`, people.ownerA)),
     );
@@ -1878,6 +1883,32 @@ describe('Integrations Review 3 (R08): Manage Integrations per staff member', ()
     expect(
       IntegrationsOverview.parse(ok(await call('get', '/integrations', people.ownerA))).canManage,
     ).toBe(true);
+  });
+});
+
+describe('Integrations in the Staff grid', () => {
+  it('shows View on, as Staff can read it; unticked for one employee, it closes', async () => {
+    const { id } = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: people.staffA.id },
+        select: { id: true },
+      }),
+    );
+    const given = async () =>
+      StaffPermissions.parse(ok(await call('get', `/staff/${id}/permissions`, people.ownerA)))
+        .cells.filter((c) => c.module === 'INTEGRATIONS' && c.granted)
+        .map((c) => c.capability);
+    const untick = (granted: boolean) =>
+      call('put', `/staff/${id}/permissions`, people.ownerA, {
+        grants: [{ module: 'INTEGRATIONS', capability: 'VIEW', granted }],
+      });
+    expect(await given()).toEqual(['VIEW']);
+    expect((await call('get', '/integrations', people.staffA)).status).toBe(200);
+    ok(await untick(false));
+    expect(await given()).toEqual([]);
+    expectError(await call('get', '/integrations', people.staffA), 403, 'FORBIDDEN');
+    ok(await untick(true));
+    expect((await call('get', '/integrations', people.staffA)).status).toBe(200);
   });
 });
 

@@ -398,6 +398,10 @@ export class InMemoryEsignRepository implements EsignRepository {
         Math.max(write.sentAt.getTime(), row.record.lastActivityAt.getTime() + 1),
       ),
     });
+    for (const { id: fieldId, value } of write.mergeValues) {
+      const f = row.parts.fields.find((x) => x.id === fieldId);
+      if (f) f.value = value;
+    }
     for (const t of write.turn) {
       const r = row.parts.recipients.find((x) => x.id === t.recipientId);
       if (r) Object.assign(r, { status: 'SENT', sentAt: write.sentAt });
@@ -637,10 +641,11 @@ export class InMemorySignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     fieldId: string,
     attachment: SignerAttachment | null,
   ) {
-    const ok = this.change(businessId, requestId, recipientId, () => {
+    const ok = this.change(businessId, requestId, recipientId, tokenVersion, () => {
       const key = `${recipientId}:${fieldId}`;
       const files = this.files.of(businessId);
       if (attachment) files.set(key, { ...structuredClone(attachment), recipientId, requestId });
@@ -716,9 +721,11 @@ export class InMemorySignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     versionId: string,
     event: EsignEventRecord,
   ) {
+    if ((this.versions.of(businessId).get(recipientId) ?? 0) !== tokenVersion) return false;
     if (this.consents.get(businessId)?.id !== versionId) return false;
     this.pinned.of(businessId).set(recipientId, versionId);
     await this.addEvent(businessId, requestId, event);
@@ -732,17 +739,19 @@ export class InMemorySignerRepository implements EsignSignerRepository {
   readonly completionDue = new Set<string>();
 
   /**
-   * Applies the change while the request is open and the recipient has not finished (and, with
-   * `readAt`, unchanged since), bumping lastActivityAt like the Prisma writes.
+   * Applies the change while the request is open and the recipient, at the session's
+   * `tokenVersion`, has not finished (and, with `readAt`, unchanged since), bumping lastActivityAt like the Prisma writes.
    */
   private change(
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     apply: (row: { record: EsignRequestRecord; parts: EsignRequestParts }) => void,
     readAt?: Date,
   ): boolean {
     let ok = false;
+    if ((this.versions.of(businessId).get(recipientId) ?? 0) !== tokenVersion) return ok;
     this.requests.seed(businessId, requestId, (row) => {
       const me = row.parts.recipients.find((r) => r.id === recipientId);
       const open = ['SENT', 'DELIVERED', 'VIEWED', 'PARTIALLY_SIGNED'];
@@ -761,10 +770,11 @@ export class InMemorySignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     write: { at: Date; status: EsignRequestStatus; event: EsignEventRecord },
   ) {
     if ((await this.signer(businessId, requestId, recipientId))?.recipient.viewedAt) return false;
-    const ok = this.change(businessId, requestId, recipientId, (row) => {
+    const ok = this.change(businessId, requestId, recipientId, tokenVersion, (row) => {
       const me = row.parts.recipients.find((r) => r.id === recipientId)!;
       Object.assign(me, { status: 'VIEWED', viewedAt: write.at });
       row.record.status = write.status;
@@ -773,8 +783,14 @@ export class InMemorySignerRepository implements EsignSignerRepository {
     return ok;
   }
 
-  adopt(businessId: string, requestId: string, recipientId: string, adoption: SignerAdoption) {
-    const ok = this.change(businessId, requestId, recipientId, () =>
+  adopt(
+    businessId: string,
+    requestId: string,
+    recipientId: string,
+    tokenVersion: number,
+    adoption: SignerAdoption,
+  ) {
+    const ok = this.change(businessId, requestId, recipientId, tokenVersion, () =>
       this.adoptions.of(businessId).set(recipientId, adoption),
     );
     return Promise.resolve(ok);
@@ -784,6 +800,7 @@ export class InMemorySignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     write: SignerFinishWrite,
     readAt: Date,
   ) {
@@ -793,6 +810,7 @@ export class InMemorySignerRepository implements EsignSignerRepository {
       businessId,
       requestId,
       recipientId,
+      tokenVersion,
       (row) => {
         const me = row.parts.recipients.find((r) => r.id === recipientId)!;
         Object.assign(me, { status: 'SIGNED', signedAt: write.signedAt });
@@ -829,9 +847,10 @@ export class InMemorySignerRepository implements EsignSignerRepository {
     businessId: string,
     requestId: string,
     recipientId: string,
+    tokenVersion: number,
     write: { at: Date; reason: string | null; event: EsignEventRecord },
   ) {
-    const ok = this.change(businessId, requestId, recipientId, (row) => {
+    const ok = this.change(businessId, requestId, recipientId, tokenVersion, (row) => {
       row.record.status = 'DECLINED';
       const me = row.parts.recipients.find((r) => r.id === recipientId)!;
       Object.assign(me, { status: 'DECLINED', declinedAt: write.at, declineReason: write.reason });
@@ -1175,14 +1194,28 @@ export class InMemoryLifecycleRepository implements EsignLifecycleRepository {
     return this.apply(businessId, id, write, readAt, (row) => voided(row, write));
   }
 
-  correct(businessId: string, id: string, write: CorrectWrite, readAt: Date) {
-    return this.apply(businessId, id, write, readAt, (row) => {
+  /** Store keys of the files a recipient added, by recipient id (only their removal matters). */
+  readonly signerFiles = new PerFirm<string[]>();
+
+  async correct(businessId: string, id: string, write: CorrectWrite, readAt: Date) {
+    let removedKeys: string[] = [];
+    const written = await this.apply(businessId, id, write, readAt, (row) => {
       const r = row.parts.recipients.find((x) => x.id === write.recipientId);
       if (r) Object.assign(r, structuredClone(write.patch));
+      if (r && write.newPerson) {
+        r.viewedAt = null;
+        if (r.status !== 'WAITING') r.status = 'SENT';
+        for (const f of row.parts.fields) {
+          if (f.recipientId === r.id) Object.assign(f, { value: null, filled: false });
+        }
+        removedKeys = this.signerFiles.of(businessId).get(r.id) ?? [];
+        this.signerFiles.of(businessId).delete(r.id);
+      }
       const versions = this.tokenVersions.of(businessId);
       versions.set(write.recipientId, (versions.get(write.recipientId) ?? 0) + 1);
       if (write.link) this.link(businessId, id, write.link);
     });
+    return written && { ...written, removedKeys };
   }
 
   async replace(
@@ -1311,6 +1344,7 @@ export class InMemoryExtrasRepository implements EsignExtrasRepository {
         completionMs: 0,
         pendingSigners: 0,
         deliveryFailures: 0,
+        expiringSoon: 0,
       };
       row.counts[q.status] = (row.counts[q.status] ?? 0) + 1;
       if (q.status === 'COMPLETED' && q.completedAt) row.completionMs += +q.completedAt - +q.sentAt;
@@ -1323,6 +1357,13 @@ export class InMemoryExtrasRepository implements EsignExtrasRepository {
       row.deliveryFailures += [...this.requests.outbox.of(businessId).values()].filter(
         (e) => e.status === 'FAILED',
       ).length;
+      if (
+        ESIGN_OPEN_STATUSES.some((s) => s === q.status) &&
+        q.expiresAt &&
+        q.expiresAt >= f.expiringFrom &&
+        q.expiresAt < f.expiringBefore
+      )
+        row.expiringSoon += 1;
       rows.set(q.senderUserId, row);
     }
     return [...rows.values()];

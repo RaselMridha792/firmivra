@@ -5,6 +5,7 @@ import {
   CREDENTIAL_TYPES,
   createFirmApplicationsClient,
   createRequest,
+  CURRENT_FIRM_PLANS,
   FirmApplicationId,
   FirmApplicationListItem,
   FirmApplicationRecord,
@@ -196,6 +197,13 @@ describe('api.firmApplications: submit', () => {
     const body = { ...application(), ...change } as SubmitFirmApplicationRequest;
     expect((await rejection(client(fn).submit(body))).code).toBe('VALIDATION_FAILED');
     expect(calls).toHaveLength(0);
+  });
+
+  it('takes each current plan, and the earlier ones stored applications name', () => {
+    for (const requestedPlan of [...Object.keys(CURRENT_FIRM_PLANS), 'STARTER', 'ENTERPRISE']) {
+      const body = { ...application(), account: { ...application().account, requestedPlan } };
+      expect(SubmitFirmApplicationRequest.safeParse(body).success, requestedPlan).toBe(true);
+    }
   });
 
   describe('required credentials per practice type', () => {

@@ -251,7 +251,7 @@ export function SystemConfiguration({ appUrl, apiUrl }: { appUrl: string; apiUrl
         <SectionCard
           id="jobs"
           title="Background Jobs"
-          subtitle="Monitor and manage scheduled and background processes."
+          subtitle="Monitor scheduled and background processes. Pausing is not active yet: a paused job keeps running."
           icon={Clock}
         >
           <Body query={jobs} rows={4}>
@@ -325,7 +325,7 @@ export function SystemConfiguration({ appUrl, apiUrl }: { appUrl: string; apiUrl
         <SectionCard
           id="tools"
           title="Maintenance"
-          subtitle="Tools for system maintenance and troubleshooting."
+          subtitle="Maintenance mode is not active yet: firms and clients see no change."
           icon={Wrench}
         >
           <ul className="flex flex-col gap-2">
@@ -394,7 +394,7 @@ export function SystemConfiguration({ appUrl, apiUrl }: { appUrl: string; apiUrl
         <SectionCard
           id="maintenance"
           title="Scheduled Maintenance"
-          subtitle="Manage planned maintenance windows."
+          subtitle="Plan maintenance windows. Not active yet: firms and clients don't see them."
           icon={CalendarBlank}
           action={
             <Button
@@ -508,7 +508,7 @@ function PauseModal({
     <Modal
       open={job !== null}
       title={`Pause ${job?.name ?? ''}?`}
-      subtitle="It stops running until resumed. The reason is recorded."
+      subtitle="Not active yet: this is saved and the reason is recorded, but the job keeps running."
       onClose={close}
       footer={
         <>
@@ -520,7 +520,9 @@ function PauseModal({
             onClick={() =>
               pause.mutate(undefined, {
                 onSuccess: (j) => {
-                  onDone(`${j.name} paused.`);
+                  onDone(
+                    `${j.name}: the pause is saved. It is not active yet, so the job keeps running.`,
+                  );
                   close();
                 },
               })
@@ -633,7 +635,7 @@ function ScheduleModal({
     <Modal
       open={mode !== null}
       title={mode === 'now' ? 'Turn on Maintenance Mode' : 'Schedule Maintenance'}
-      subtitle="Users see the message; Super Admins can still sign in when bypass is on."
+      subtitle="Not active yet: this is saved, but firms and clients don't see the message and can keep working."
       onClose={close}
       footer={
         <>
@@ -655,7 +657,7 @@ function ScheduleModal({
                   if (!w) return;
                   onDone(
                     mode === 'now'
-                      ? `Maintenance mode is on until ${stamp(w.endsAt)}.`
+                      ? `Maintenance mode is saved until ${stamp(w.endsAt)}. Firms and clients see no change yet.`
                       : `“${w.title}” is scheduled.`,
                   );
                   close();

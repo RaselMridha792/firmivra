@@ -52,6 +52,8 @@ const DraftClaim = z.object({
   businessId: z.uuid(),
   leadId: z.uuid(),
   form: IntakeFormKey,
+  /** Started in a frame on the firm's website (see `write`). */
+  framed: z.literal(true).optional(),
 });
 export type DraftClaim = z.infer<typeof DraftClaim>;
 
@@ -73,7 +75,11 @@ export class DraftCookies extends Sealer<DraftClaim> {
     return claim?.businessId === firm.id && claim.form === form ? claim : null;
   }
 
-  /** Sets this browser's cookie for the service to the lead: a few hours, never past the draft. */
+  /**
+   * Sets this browser's cookie for the service to the lead: a few hours, never past the draft.
+   * SameSite=Strict, except for a draft started in a frame on the firm's website: a browser sends
+   * that one only as None, and Partitioned keeps it to frames on that same website.
+   */
   async write(
     res: Response,
     firm: FirmRef,
@@ -81,17 +87,19 @@ export class DraftCookies extends Sealer<DraftClaim> {
     leadId: string,
     draftExpiresAt: Date,
     secure: boolean,
+    framed?: true,
   ): Promise<void> {
     const until = Math.min(Date.now() + DRAFT_COOKIE_SECONDS * 1000, draftExpiresAt.getTime());
     const value = await this.sealUntil(
-      { pool: 'CLIENT', businessId: firm.id, leadId, form },
+      { pool: 'CLIENT', businessId: firm.id, leadId, form, ...(framed ? { framed } : {}) },
       Math.floor(until / 1000),
     );
     const { name, path } = beginOnlineCookie(firm.slug, form);
     res.cookie(name, value, {
       httpOnly: true,
-      secure,
-      sameSite: 'strict',
+      ...(framed
+        ? { secure: true, sameSite: 'none' as const, partitioned: true }
+        : { secure, sameSite: 'strict' as const }),
       path,
       maxAge: Math.max(0, until - Date.now()),
     });

@@ -1305,6 +1305,14 @@ describe('"new clients only" is one rule, checked on the server', () => {
     expect(
       (await orderRows({ packageId: pkg.id, clientId: fresh.clientId, isTest: false })).length,
     ).toBe(1);
+    // The firm cancels that order's unpaid invoice: the client is new again.
+    await asOwner(ids.firmA, (tx) =>
+      tx.invoice.update({
+        where: { businessId_id: { businessId: ids.firmA, id: first.invoiceId! } },
+        data: { status: 'CANCELED', canceledAt: new Date(), cancelReason: 'Fake cancel' },
+      }),
+    );
+    expect((await quote(pkg.id, { promoCode: welcome }, fresh)).promo?.result).toBe('APPLIES');
   });
 
   it('counts an Active or Completed engagement, not a Pending or Cancelled one', async () => {

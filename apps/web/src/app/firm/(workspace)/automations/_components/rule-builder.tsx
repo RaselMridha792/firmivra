@@ -50,6 +50,9 @@ import { listedIn, needsConnection } from './automation-trigger';
 import { businessHoursText, closedDaysText } from './business-days-text';
 import { triggerSentence } from './trigger-sentence';
 
+/** Messages texts leads only so far, so the client text action is not offered yet. */
+const CLIENT_TEXT = 'SEND_CLIENT_SMS';
+
 /** Automations Review 3 R03: the trigger that runs on a day the rule names. */
 const ON_DATE = 'client.on_date';
 import {
@@ -360,6 +363,7 @@ function Builder({
   // AU-F18 to F20: an event about the firm itself (no client) takes only actions that need none.
   const fitting = catalog.actions.filter(
     (x) =>
+      x.type !== CLIENT_TEXT &&
       (ev?.hasClient !== false || !x.needsClient) &&
       (!x.recordKind || x.recordKind === ev?.recordKind),
   );
@@ -1036,9 +1040,11 @@ function Builder({
                         (x) => ({ value: x.type, label: x.label }),
                       )}
                       error={
-                        info && !fitting.includes(info)
-                          ? 'This event has no client: choose an action that needs none'
-                          : undefined
+                        a.type === CLIENT_TEXT
+                          ? 'Texts to clients are not active yet. Choose another action.'
+                          : info && !fitting.includes(info)
+                            ? 'This event has no client: choose an action that needs none'
+                            : undefined
                       }
                     />
                     <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-2">

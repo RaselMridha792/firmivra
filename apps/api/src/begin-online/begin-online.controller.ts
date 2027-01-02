@@ -50,6 +50,7 @@ import type { Env } from '../config/env.js';
 import { FieldEncryptionModule } from '../field-encryption/field-encryption.service.js';
 import { INTAKE_SIGNING, type IntakeSigner } from '../intake/intake-signing.js';
 import { IntakesModule } from '../intake/intakes.controller.js';
+import { IntakeAutomationsModule } from '../intake-workspace/intake-automations.js';
 import { BeginOnlineSweep } from './begin-online-sweep.js';
 import { BeginOnlineService } from './begin-online.service.js';
 import { DraftSubmitService } from './draft-submit.service.js';
@@ -294,6 +295,7 @@ export class BeginOnlineController {
     IntakesModule,
     ScanRouterModule,
     AgreementsModule,
+    IntakeAutomationsModule,
   ],
   controllers: [BeginOnlineController],
   providers: [

@@ -8,9 +8,15 @@ export default async function ThankYouPage({
   searchParams,
 }: {
   params: Promise<{ firmSlug: string }>;
-  searchParams: Promise<{ form?: string | string[] }>;
+  searchParams: Promise<{ form?: string | string[]; email?: string | string[] }>;
 }) {
   const { firmSlug } = await params;
-  const { form } = await searchParams;
-  return <DoneScreen firmSlug={firmSlug} formPath={typeof form === 'string' ? form : ''} />;
+  const { form, email } = await searchParams;
+  return (
+    <DoneScreen
+      firmSlug={firmSlug}
+      formPath={typeof form === 'string' ? form : ''}
+      confirmationEmail={email !== 'off'}
+    />
+  );
 }

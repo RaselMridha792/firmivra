@@ -111,6 +111,40 @@ test('Create Invoice checks the form, previews live and saves a draft', async ({
   await expect(page.getByTestId('invoice-status-card')).toContainText('Draft');
 });
 
+test('Save & Send says the address the invoice was emailed to', async ({ page }) => {
+  await page.goto(admin('/billing/invoices/new'));
+  await page.locator('#invoice-firm').selectOption({ label: 'LVP Accounting & Taxes' });
+  await page.locator('#invoice-client').selectOption({ label: 'Brown Consulting' });
+  await page.getByLabel('Description, line 1').fill('Advisory retainer');
+  await page.getByLabel('Rate, line 1').fill('1200');
+  await page.getByLabel('Send invoice to client now').check();
+  await page.getByRole('button', { name: 'Save & Send' }).click();
+  await expect(page.getByTestId('billing-notice')).toContainText(
+    'Invoice saved and sent to lee@brown-consulting.example.test.',
+  );
+});
+
+test('a recurring invoice whose email did not go out says so after its schedule is saved', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('firmivra-mock:invoice-email', 'failed'),
+  );
+  await page.goto(admin('/billing/invoices/new'));
+  await page.locator('#invoice-firm').selectOption({ label: 'LVP Accounting & Taxes' });
+  await page.locator('#invoice-client').selectOption({ label: 'Brown Consulting' });
+  await page.getByLabel('Description, line 1').fill('Advisory retainer');
+  await page.getByLabel('Rate, line 1').fill('1200');
+  await page.getByLabel('Send invoice to client now').check();
+  await page.getByLabel('Set up as recurring invoice').check();
+  await page.getByRole('button', { name: 'Save & Send' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Recurring Invoice Details' });
+  await drawer.getByRole('button', { name: 'Save Schedule' }).click();
+  await expect(page.getByTestId('billing-notice')).toContainText(
+    'Invoice saved and set up as a recurring invoice, but it was not emailed. Resend it or download it.',
+  );
+});
+
 test('Invoice Details shows the branded invoice and records a payment', async ({ page }) => {
   await page.goto(admin(`/billing/invoices/${TAYLOR}`));
   await expect(page.getByTestId('page-title')).toHaveText('Invoice INV-0019');

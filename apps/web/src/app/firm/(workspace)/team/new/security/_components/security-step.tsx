@@ -17,6 +17,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { SectionCard } from '../../_components/section-card';
+import { useTakenEmail } from '../../_components/taken-email';
 import { StepActions, WithDraft, useDraftSaver } from '../../_components/with-draft';
 import { UnsavedDialog, useUnsavedGuard } from '../../../../tasks/_components/unsaved-guard';
 
@@ -218,11 +219,17 @@ function SecurityForm({
     access: toAccess(form),
     sendWelcomeEmail: form.sendWelcomeEmail,
   });
-  const go = (step: 'permissions' | 'details', validate: boolean) => {
+  const takenEmail = useTakenEmail(form.email);
+  const [checking, setChecking] = useState(false);
+  const go = async (step: 'permissions' | 'details', validate: boolean) => {
     if (validate) {
       const found = check(form);
       setErrors(found);
       if (Object.keys(found).length) return;
+      setChecking(true);
+      const taken = await takenEmail.check();
+      setChecking(false);
+      if (taken) return;
     }
     draft.save(data(), (id) => router.push(stepHref(step, id)));
   };
@@ -259,8 +266,9 @@ function SecurityForm({
                   type="email"
                   placeholder="name@yourfirm.com"
                   value={form.email}
-                  error={errors.email}
+                  error={errors.email ?? takenEmail.error}
                   onChange={(e) => set('email', e.target.value)}
+                  onBlur={() => void takenEmail.check()}
                 />
                 <div className={box}>
                   <Checkbox
@@ -385,8 +393,12 @@ function SecurityForm({
               </fieldset>
               <fieldset className="flex min-w-0 flex-col">
                 <legend className="mb-1 text-sm font-medium text-text">
-                  Allowed Authentication Methods
+                  Allowed Authentication Methods (not active yet)
                 </legend>
+                <p className={hint} data-testid="methods-not-active">
+                  Not active yet: sign-in always uses the authenticator app. What you choose is
+                  saved for later.
+                </p>
                 {METHODS.map(([method, label]) => (
                   <Checkbox
                     key={method}
@@ -488,13 +500,14 @@ function SecurityForm({
               <fieldset className="flex min-w-0 flex-col gap-1">
                 <legend className="mb-1 text-sm font-medium text-text">Trusted Devices</legend>
                 <Checkbox
-                  label="Allow “Remember This Device”"
+                  label="Allow “Remember This Device” (not active yet)"
                   checked={form.allowTrustedDevices}
                   onChange={(e) => set('allowTrustedDevices', e.target.checked)}
                   className="text-sm"
                 />
                 <p className={hint}>
-                  Note: Trusted devices will still require 2FA unless disabled by an administrator.
+                  Not active yet: every sign-in asks for two-factor. What you choose is saved for
+                  later.
                 </p>
               </fieldset>
             </div>
@@ -518,13 +531,16 @@ function SecurityForm({
                   onChange={(e) => set('recoveryEmail', e.target.value)}
                 />
                 <p className={hint}>
-                  Used for password recovery if the primary email is unavailable.
+                  Not active yet: saved only. Password recovery uses the work email.
                 </p>
               </div>
               <fieldset className="flex min-w-0 flex-col">
                 <legend className="mb-1 text-sm font-medium text-text">
-                  Send Notifications For
+                  Send Notifications For (not active yet)
                 </legend>
+                <p className={hint} data-testid="notices-not-active">
+                  Not active yet: these choices change nothing for now. They are saved for later.
+                </p>
                 {NOTICES.map(([field, label]) => (
                   <Checkbox
                     key={field}
@@ -540,18 +556,18 @@ function SecurityForm({
 
           <StepActions
             nextLabel="Next: Additional Details"
-            pending={draft.pending}
+            pending={draft.pending || checking}
             saved={draft.saved}
             holds={draft.holds}
             error={draft.error}
-            onBack={() => go('permissions', false)}
+            onBack={() => void go('permissions', false)}
             onSave={() =>
               draft.save(data(), (id) => {
                 guard.rebase();
                 router.replace(stepHref('security', id), { scroll: false });
               })
             }
-            onNext={() => go('details', true)}
+            onNext={() => void go('details', true)}
           />
           <UnsavedDialog
             guard={guard}

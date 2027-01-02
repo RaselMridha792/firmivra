@@ -2,9 +2,11 @@ import {
   CreateSecretCommand,
   DeleteSecretCommand,
   GetSecretValueCommand,
+  InvalidRequestException,
   PutSecretValueCommand,
   ResourceExistsException,
   ResourceNotFoundException,
+  RestoreSecretCommand,
   SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 import { Injectable } from '@nestjs/common';
@@ -14,7 +16,9 @@ import { Injectable } from '@nestjs/common';
 // looks like a token). Production uses AWS Secrets Manager, named per firm and connection, under
 // the firm's own prefix; development and tests use an in-memory store that is refused in
 // production. A secret is written once per change, read only by the adapter that needs it, and
-// removed on disconnect. Nothing here returns a secret to a caller of the API.
+// removed on disconnect. AWS keeps a removed secret for 7 days under its name: until then it counts
+// as gone here, and a connection made again in that time takes the name back. Nothing here returns
+// a secret to a caller of the API.
 
 export interface SecretStore {
   /** Saves `value` under `ref` (a new secret or a new version) and returns the ref. */
@@ -25,6 +29,15 @@ export interface SecretStore {
 
 /** Nest token for the SecretStore picked by SECRETS_MODE (tests replace it). */
 export const SECRET_STORE = Symbol('SECRET_STORE');
+
+/**
+ * The name in AWS: `firmivra/<env>/...`, as every other secret of an environment. Dev and prod
+ * share one account, and each API may use only its own environment's names.
+ */
+export const awsSecretName = (env: NodeJS.ProcessEnv, ref: string): string => {
+  if (!env.APP_ENV) throw new Error('SECRETS_MODE=aws needs APP_ENV');
+  return ref.replace(/^firmivra\//, `firmivra/${env.APP_ENV}/`);
+};
 
 /** The name of a connection's secret: under the firm, so a name never crosses firms. */
 export const secretRefOf = (businessId: string, connectionId: string) =>
@@ -48,32 +61,49 @@ export class MemorySecretStore implements SecretStore {
 }
 
 export class AwsSecretsManagerStore implements SecretStore {
-  constructor(private readonly client: SecretsManagerClient) {}
+  constructor(
+    private readonly client: SecretsManagerClient,
+    private readonly nameOf: (ref: string) => string,
+  ) {}
 
   async put(ref: string, value: string): Promise<void> {
+    const name = this.nameOf(ref);
     try {
-      await this.client.send(new CreateSecretCommand({ Name: ref, SecretString: value }));
+      await this.client.send(new CreateSecretCommand({ Name: name, SecretString: value }));
     } catch (error) {
-      if (!(error instanceof ResourceExistsException)) throw error;
-      await this.client.send(new PutSecretValueCommand({ SecretId: ref, SecretString: value }));
+      if (error instanceof InvalidRequestException) {
+        // The name belongs to a removed secret for 7 more days: take it back, then write over it.
+        await this.client.send(new RestoreSecretCommand({ SecretId: name }));
+      } else if (!(error instanceof ResourceExistsException)) throw error;
+      await this.client.send(new PutSecretValueCommand({ SecretId: name, SecretString: value }));
     }
   }
 
   async get(ref: string): Promise<string | null> {
     try {
-      const out = await this.client.send(new GetSecretValueCommand({ SecretId: ref }));
+      const out = await this.client.send(new GetSecretValueCommand({ SecretId: this.nameOf(ref) }));
       return out.SecretString ?? null;
     } catch (error) {
-      if (error instanceof ResourceNotFoundException) return null;
+      // InvalidRequest: the secret was removed and waits to be deleted.
+      if (error instanceof ResourceNotFoundException || error instanceof InvalidRequestException) {
+        return null;
+      }
       throw error;
     }
   }
 
   async remove(ref: string): Promise<void> {
     try {
-      await this.client.send(new DeleteSecretCommand({ SecretId: ref, RecoveryWindowInDays: 7 }));
+      await this.client.send(
+        new DeleteSecretCommand({ SecretId: this.nameOf(ref), RecoveryWindowInDays: 7 }),
+      );
     } catch (error) {
-      if (!(error instanceof ResourceNotFoundException)) throw error;
+      // InvalidRequest: it was removed already and waits to be deleted.
+      if (!(
+        error instanceof ResourceNotFoundException || error instanceof InvalidRequestException
+      )) {
+        throw error;
+      }
     }
   }
 }
@@ -84,6 +114,7 @@ export function createSecretStore(env: NodeJS.ProcessEnv = process.env): SecretS
   if (mode === 'aws') {
     return new AwsSecretsManagerStore(
       new SecretsManagerClient({ region: env.AWS_REGION ?? 'us-east-1' }),
+      (ref) => awsSecretName(env, ref),
     );
   }
   if (env.NODE_ENV === 'production') {

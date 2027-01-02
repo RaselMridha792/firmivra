@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CommunicationsModule } from '../../communications/communications.module.js';
 import { type ScanQueue, SqsScanQueue } from '../../storage/scan-queue/sqs-scan-queue.js';
 import { EMAIL_EVENTS_CONFIG, type EmailEventsConfig, loadEmailEventsConfig } from './config.js';
 import { EMAIL_EVENTS_QUEUE, EmailEventsConsumer } from './email-events.consumer.js';
@@ -16,6 +17,7 @@ const NO_QUEUE: ScanQueue = {
  * queue is read with the same client as the scan results queue (receive one, long poll, delete).
  */
 @Module({
+  imports: [CommunicationsModule],
   providers: [
     { provide: EMAIL_EVENTS_CONFIG, useFactory: () => loadEmailEventsConfig() },
     {

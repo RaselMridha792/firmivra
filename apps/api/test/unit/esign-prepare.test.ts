@@ -4,6 +4,7 @@
 // merge values only while the caller still sees the client, every readiness code through R18's
 // rules plus APPROVER_MISSING, and the access rules (cross-firm and unassigned Staff 404, an
 // approver reads). Synthetic data only.
+import { PngSignatureCheck } from '../../src/esign/engine/signer-security.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException } from '@nestjs/common';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -39,7 +40,15 @@ let manager: EsignActor;
 beforeEach(() => {
   w = esignWorld();
   requests = new EsignRequestsService(w.repo, w.directory, w.modules, w.store, w.audit, fakeHasher);
-  svc = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+  svc = new EsignPrepareService(
+    requests,
+    w.repo,
+    w.directory,
+    esignRules,
+    w.audit,
+    w.store,
+    new PngSignatureCheck(),
+  );
   owner = { userId: w.users.ownerA, role: 'OWNER' };
   staff = { userId: w.users.staffA, role: 'STAFF' };
   staff2 = { userId: w.users.staffA2, role: 'STAFF' };
@@ -517,7 +526,15 @@ describe('GET /esign/requests/{id}/readiness', () => {
         w.audit,
         fakeHasher,
       );
-      svc = new EsignPrepareService(requests, w.repo, w.directory, esignRules, w.audit);
+      svc = new EsignPrepareService(
+        requests,
+        w.repo,
+        w.directory,
+        esignRules,
+        w.audit,
+        w.store,
+        new PngSignatureCheck(),
+      );
       owner = { userId: w.users.ownerA, role: 'OWNER' };
       const ctx = await readyDraft();
       change(ctx);

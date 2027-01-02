@@ -62,15 +62,30 @@ describe('a firm with no Signing Settings and no consent text (firm B)', () => {
     expect(rows).toEqual({ settings: 0, consents: 0 });
   });
 
-  it('the first sends publish the default consent once, audited', async () => {
+  it('is not ready to send until an Owner publishes a text, audited; the sends then add none', async () => {
     const owner = w.b.people.owner;
     const drafts = [
       await readyDraft(w, w.b, 'Fake first letter'),
       await readyDraft(w, w.b, 'Fake second letter'),
     ];
-    const ready = await w.call('get', `/api/v1/esign/requests/${drafts[0]!.id}/readiness`, owner);
-    expect((ready.body as { ready: boolean }).ready).toBe(true);
-    // Two sends at once: one version 1, never two.
+    const problems = async () =>
+      (
+        (await w.call('get', `/api/v1/esign/requests/${drafts[0]!.id}/readiness`, owner)).body as {
+          problems: { code: string }[];
+        }
+      ).problems.map((p) => p.code);
+    expect(await problems()).toEqual(['NO_CONSENT']);
+    const body = { bodyMarkdown: ESIGN_DEFAULT_CONSENT_MARKDOWN };
+    const staff = await w.call(
+      'post',
+      `${esign}/settings/consent-versions`,
+      w.b.people.staff,
+      body,
+    );
+    expect(staff.status).toBe(403);
+    const made = await w.call('post', `${esign}/settings/consent-versions`, owner, body);
+    expect(made.status).toBe(201);
+    expect(await problems()).toEqual([]);
     const sent = await Promise.all(
       drafts.map((d) =>
         w.call('post', `/api/v1/esign/requests/${d.id}/send`, owner, { confirm: true }),
@@ -81,21 +96,11 @@ describe('a firm with no Signing Settings and no consent text (firm B)', () => {
       tx.esignConsentVersion.findMany({ where: { businessId: w.b.id } }),
     );
     expect(consents.map((c) => [c.version, c.bodyMarkdown, c.publishedByUserId])).toEqual([
-      [1, ESIGN_DEFAULT_CONSENT_MARKDOWN, null],
+      [1, ESIGN_DEFAULT_CONSENT_MARKDOWN, owner.id],
     ]);
     const audits = await w.inFirm(w.b.id, (tx) =>
       tx.auditLog.findMany({ where: { businessId: w.b.id, action: 'esign.consent_published' } }),
     );
     expect(audits.map((a) => a.entityId)).toEqual([consents[0]!.id]);
-    const got = await w.call('get', `${esign}/settings`, owner);
-    expect((got.body as { consent: { version: number } }).consent.version).toBe(1);
-    // A third send finds it and publishes nothing.
-    const third = await readyDraft(w, w.b, 'Fake third letter');
-    await w.call('post', `/api/v1/esign/requests/${third.id}/send`, owner, { confirm: true });
-    expect(
-      await w.inFirm(w.b.id, (tx) =>
-        tx.esignConsentVersion.count({ where: { businessId: w.b.id } }),
-      ),
-    ).toBe(1);
   });
 });

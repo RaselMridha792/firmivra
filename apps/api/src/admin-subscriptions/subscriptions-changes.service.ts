@@ -92,6 +92,14 @@ interface Ctx {
   plans: ReadonlyMap<string, SubscriptionPlan>;
 }
 
+/** What suspending a firm changed, so reactivating it brings back the same. */
+export interface FirmHold {
+  /** The subscription's history row into Suspended; null when its status did not change. */
+  changeId: string | null;
+  /** The recurring schedules it paused. */
+  scheduleIds: string[];
+}
+
 /** The fields of a history row (`platform_subscription_changes`) a change sets. */
 interface History {
   fromPlanId?: string | null;
@@ -170,21 +178,28 @@ export class SubscriptionsChangeService {
     private readonly billing: BillingService,
   ) {}
 
+  /** The subscription, locked and read. */
+  private async begin(tx: TxClient, id: string): Promise<Ctx> {
+    await lockSubscription(tx, id);
+    const now = new Date();
+    const [cur, plans] = await Promise.all([loadOne(tx, id, now.getTime()), loadPlans(tx)]);
+    return {
+      tx,
+      now,
+      today: utcDay(now.getTime()),
+      cur,
+      plans: new Map(plans.map((p) => [p.id, p])),
+    };
+  }
+
   /** A change on an existing subscription: lock, read, change, answer the row after it. */
-  private change(id: string, work: (c: Ctx) => Promise<Docs>): Promise<SubscriptionResult> {
-    return inTransaction(this.admin, async (tx) => {
-      await lockSubscription(tx, id);
-      const now = new Date();
-      const [cur, plans] = await Promise.all([loadOne(tx, id, now.getTime()), loadPlans(tx)]);
-      const docs = await work({
-        tx,
-        now,
-        today: utcDay(now.getTime()),
-        cur,
-        plans: new Map(plans.map((p) => [p.id, p])),
-      });
+  private async change(id: string, work: (c: Ctx) => Promise<Docs>): Promise<SubscriptionResult> {
+    const result = await inTransaction(this.admin, async (tx) => {
+      const docs = await work(await this.begin(tx, id));
       return { subscription: (await loadOne(tx, id)).row, ...docs };
     });
+    if (result.invoice) await this.billing.emailInvoice(result.invoice.id);
+    return result;
   }
 
   /** A history row as the signed-in admin; its id. */
@@ -257,7 +272,7 @@ export class SubscriptionsChangeService {
 
   /**
    * Money a change moves now, through Billing: a charge is an invoice on the subscription, issued
-   * (its email waits for Billing's templates); a credit an Available credit note. Both at the
+   * (emailed after the commit); a credit an Available credit note. Both at the
    * firm's tax rate and, for the invoice, its terms.
    */
   private async bill(
@@ -392,8 +407,8 @@ export class SubscriptionsChangeService {
 
   // ---------- Start and plan ----------
 
-  create(body: Out<typeof CreateSubscriptionRequest>): Promise<SubscriptionResult> {
-    return inTransaction(this.admin, async (tx) => {
+  async create(body: Out<typeof CreateSubscriptionRequest>): Promise<SubscriptionResult> {
+    const result = await inTransaction(this.admin, async (tx) => {
       const now = new Date();
       const today = utcDay(now.getTime());
       const firm = (await loadFirms(tx, body.firmId)).get(body.firmId);
@@ -458,6 +473,8 @@ export class SubscriptionsChangeService {
       });
       return { subscription: (await loadOne(tx, sub.id)).row, invoice, creditNote: null };
     });
+    if (result.invoice) await this.billing.emailInvoice(result.invoice.id);
+    return result;
   }
 
   changePlan(
@@ -796,31 +813,42 @@ export class SubscriptionsChangeService {
 
   suspend(id: string, body: Out<typeof SuspendSubscriptionRequest>): Promise<SubscriptionResult> {
     return this.change(id, async (c) => {
-      const { row, sub, firm } = c.cur;
+      const { row, firm } = c.cur;
       changeable(row.status);
       if (body.kind === 'NONPAYMENT' && row.status !== 'PAST_DUE')
         throw refuse('NONPAYMENT_NOT_PAST_DUE');
-      await c.tx.platformFirmSubscription.update({
-        where: { id },
-        // SA-SUB-C4: the kind is stored with the suspension (Resume reads it from here).
-        data: {
-          status: 'SUSPENDED',
-          suspendedAt: c.now,
-          suspendedReason: body.reason,
-          suspensionKind: body.kind,
-        },
-      });
-      const changeId = await this.history(c.tx, sub, 'STATUS_CHANGED', {
-        fromStatus: row.status,
-        toStatus: 'SUSPENDED',
-        reason: body.reason,
-        mrrCents: 0,
-      });
+      await this.suspendNow(c, body.kind, body.reason);
       await this.keepSchedule(c.tx, id, firm, c.today);
-      // The audit row keeps the kind too: a suspension from before C4 is still read from it.
-      await this.log(c.tx, sub, ACTIONS.suspended, { changeIds: [changeId], kind: body.kind });
       return NO_DOCS;
     });
+  }
+
+  /** Any changeable status -> Suspended; the id of its history row. */
+  private async suspendNow(
+    c: Ctx,
+    kind: Out<typeof SuspendSubscriptionRequest>['kind'],
+    reason: string,
+  ): Promise<string> {
+    const { row, sub } = c.cur;
+    await c.tx.platformFirmSubscription.update({
+      where: { id: sub.id },
+      // SA-SUB-C4: the kind is stored with the suspension (Resume reads it from here).
+      data: {
+        status: 'SUSPENDED',
+        suspendedAt: c.now,
+        suspendedReason: reason,
+        suspensionKind: kind,
+      },
+    });
+    const changeId = await this.history(c.tx, sub, 'STATUS_CHANGED', {
+      fromStatus: row.status,
+      toStatus: 'SUSPENDED',
+      reason,
+      mrrCents: 0,
+    });
+    // The audit row keeps the kind too: a suspension from before C4 is still read from it.
+    await this.log(c.tx, sub, ACTIONS.suspended, { changeIds: [changeId], kind });
+    return changeId;
   }
 
   reactivate(
@@ -958,31 +986,143 @@ export class SubscriptionsChangeService {
 
   close(id: string, body: Out<typeof CloseSubscriptionRequest>): Promise<SubscriptionResult> {
     return this.change(id, async (c) => {
-      const { row, sub, firm } = c.cur;
+      const { row, firm } = c.cur;
       if (row.status === 'CANCELLED') throw refuse('STATUS_NOT_ALLOWED');
       if (!sameName(body.confirmName, firm.name)) throw refuse('CONFIRM_NAME_MISMATCH');
-      await c.tx.platformFirmSubscription.update({
-        where: { id },
-        data: {
-          status: 'CANCELLED',
-          autoRenew: false,
-          closedAt: c.now,
-          closedReason: body.reason,
-          nextBillingDate: null,
-          suspendedAt: null,
-          suspendedReason: null,
-          suspensionKind: null,
-        },
-      });
-      const changeId = await this.history(c.tx, sub, 'CANCELED', {
-        fromStatus: row.status,
-        toStatus: 'CANCELLED',
-        reason: body.reason,
-        mrrCents: 0,
-      });
-      await this.keepSchedule(c.tx, id, firm, c.today);
-      await this.log(c.tx, sub, ACTIONS.closed, { changeIds: [changeId] });
+      await this.closeNow(c, body.reason);
       return NO_DOCS;
+    });
+  }
+
+  /** Ends the subscription and its recurring schedule today. */
+  private async closeNow(c: Ctx, reason: string): Promise<void> {
+    const { row, sub, firm } = c.cur;
+    await c.tx.platformFirmSubscription.update({
+      where: { id: sub.id },
+      data: {
+        status: 'CANCELLED',
+        autoRenew: false,
+        closedAt: c.now,
+        closedReason: reason,
+        nextBillingDate: null,
+        suspendedAt: null,
+        suspendedReason: null,
+        suspensionKind: null,
+      },
+    });
+    const changeId = await this.history(c.tx, sub, 'CANCELED', {
+      fromStatus: row.status,
+      toStatus: 'CANCELLED',
+      reason,
+      mrrCents: 0,
+    });
+    await this.keepSchedule(c.tx, sub.id, firm, c.today);
+    await this.log(c.tx, sub, ACTIONS.closed, { changeIds: [changeId] });
+  }
+
+  // ---------- With the firm's account ----------
+
+  /** The firm's subscription, locked and read; null when it has none. */
+  private async ofFirm(tx: TxClient, businessId: string): Promise<Ctx | null> {
+    const sub = await tx.platformFirmSubscription.findUnique({
+      where: { businessId },
+      select: { id: true },
+    });
+    return sub ? this.begin(tx, sub.id) : null;
+  }
+
+  /** A closed firm, in the caller's transaction: its subscription and every schedule end. */
+  async closeFirmIn(tx: TxClient, businessId: string, reason: string): Promise<void> {
+    const c = await this.ofFirm(tx, businessId);
+    if (c && c.cur.row.status !== 'CANCELLED' && c.cur.row.status !== 'EXPIRED')
+      await this.closeNow(c, reason);
+    const schedules = await tx.platformRecurringInvoice.findMany({
+      where: { businessId, status: { in: LIVE_SCHEDULE } },
+      select: { id: true },
+    });
+    for (const s of schedules) await this.billing.setRecurringStatusIn(tx, s.id, 'CANCELED');
+  }
+
+  /**
+   * A suspended firm, in the caller's transaction: its subscription is suspended and its active
+   * schedules pause, their dates kept. Answers what changed, for `reactivateFirmIn`.
+   */
+  async suspendFirmIn(tx: TxClient, businessId: string, reason: string): Promise<FirmHold> {
+    const c = await this.ofFirm(tx, businessId);
+    const changeId =
+      c && SUBSCRIPTION_CHANGEABLE_STATUSES.includes(c.cur.row.status)
+        ? await this.suspendNow(c, 'ADMIN', reason)
+        : null;
+    const schedules = await tx.platformRecurringInvoice.findMany({
+      where: { businessId, status: 'ACTIVE' },
+      select: { id: true },
+    });
+    for (const s of schedules) await this.billing.setRecurringStatusIn(tx, s.id, 'PAUSED');
+    return { changeId, scheduleIds: schedules.map((s) => s.id) };
+  }
+
+  /**
+   * A reactivated firm, in the caller's transaction: what its suspension changed goes back (the
+   * subscription to the status it had, the paused schedules on); what was changed by hand since
+   * stays. An invoice day that passed meanwhile becomes today, and a subscription's period starts
+   * again with it.
+   */
+  async reactivateFirmIn(
+    tx: TxClient,
+    businessId: string,
+    reason: string,
+    held: FirmHold,
+  ): Promise<void> {
+    const c = await this.ofFirm(tx, businessId);
+    const into =
+      c?.cur.row.status === 'SUSPENDED'
+        ? await tx.platformSubscriptionChange.findFirst({
+            where: { subscriptionId: c.cur.sub.id, toStatus: 'SUSPENDED' },
+            orderBy: [{ effectiveAt: 'desc' }, { id: 'desc' }],
+            select: { id: true, fromStatus: true },
+          })
+        : null;
+    const from = into?.id === held.changeId ? (into?.fromStatus ?? null) : null;
+    const schedules = await tx.platformRecurringInvoice.findMany({
+      where: { id: { in: held.scheduleIds }, businessId, status: 'PAUSED' },
+      select: { id: true, subscriptionId: true },
+    });
+    let newPeriod = false;
+    for (const s of schedules) {
+      // The subscription's own schedule follows it: still suspended or priced at nothing, it waits.
+      if (s.subscriptionId && (!from || c!.cur.row.priceCents <= 0)) continue;
+      const moved = await this.billing.resumeRecurringIn(tx, s.id, utcDay(Date.now()));
+      if (moved && s.subscriptionId) newPeriod = true;
+    }
+    if (!c || !from) return;
+    const { sub, firm, row } = c.cur;
+    const status =
+      from === 'PAST_DUE' && (await amountDue(tx, firm.id)) === 0
+        ? reactivatedStatus({ paid: true, autoRenew: sub.autoRenew })
+        : from;
+    const end = subscriptionAddMonths(c.today, subscriptionCycleMonths(sub.billingCycle));
+    await tx.platformFirmSubscription.update({
+      where: { id: sub.id },
+      data: {
+        status,
+        suspendedAt: null,
+        suspendedReason: null,
+        suspensionKind: null,
+        ...(newPeriod ? periodColumns(c.today, end) : {}),
+      },
+    });
+    const changeId = await this.history(tx, sub, 'STATUS_CHANGED', {
+      fromStatus: 'SUSPENDED',
+      toStatus: status,
+      reason,
+      mrrCents: isPaying(status) ? row.monthlyCents : 0,
+    });
+    await this.log(tx, sub, ACTIONS.reactivated, {
+      changeIds: [changeId],
+      restart: false,
+      newPeriod,
+      amountCents: null,
+      ...this.docs(null, null),
     });
   }
 

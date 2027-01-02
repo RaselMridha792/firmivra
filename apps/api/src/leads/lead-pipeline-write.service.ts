@@ -401,9 +401,22 @@ export class LeadPipelineWriteService {
           }
         }
       })();
-      // In the same transaction (R2 7): the changes and their audit rows commit together.
+      // In the same transaction (R2 7): the changes and their audit rows commit together. A new
+      // stage or assignee is named on its row, as an edit of one lead names it.
+      const moved =
+        body.action === 'STAGE'
+          ? { status: body.stage }
+          : body.action === 'ASSIGN'
+            ? { assignedUserId: body.assignedUserId }
+            : null;
       for (const id of todo) {
-        await this.audit.logIn(tx, `lead.bulk_${body.action.toLowerCase()}`, { type: 'lead', id });
+        const before = rows.find((r) => r.id === id);
+        await this.audit.logIn(
+          tx,
+          `lead.bulk_${body.action.toLowerCase()}`,
+          { type: 'lead', id },
+          moved && before ? auditChanges(before, moved) : undefined,
+        );
       }
       return todo;
     });

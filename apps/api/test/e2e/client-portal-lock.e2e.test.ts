@@ -340,7 +340,9 @@ describe('the portal activity copy', () => {
       },
     });
     const thread = randomUUID();
-    const firmRows = () => inFirm('a', (tx) => tx.clientPortalActivity.count());
+    // By firm: this client is the database's owner, who counts the other test files' firms too.
+    const firmRows = () =>
+      inFirm('a', (tx) => tx.clientPortalActivity.count({ where: { businessId: firms.a.id } }));
     const before = (await activityOf('a', clients.y)).length;
     const firmBefore = await firmRows();
 

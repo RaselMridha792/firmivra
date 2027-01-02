@@ -413,6 +413,23 @@ export const UpdateAppointmentDetailsRequest = z
   .required({ version: true });
 export type UpdateAppointmentDetailsRequest = z.input<typeof UpdateAppointmentDetailsRequest>;
 
+/**
+ * Why a notice did not go: no email on file, no portal login, no phone on the login, the firm's
+ * texts are off, the client turned it off (or never agreed to texts), sending is not active yet,
+ * the provider did not accept it, or Send Reminder (email only) was asked for another channel.
+ */
+export const AppointmentNoticeReason = z.enum([
+  'NO_EMAIL',
+  'NO_LOGIN',
+  'NO_PHONE',
+  'TEXTS_OFF',
+  'TURNED_OFF',
+  'NOT_ACTIVE',
+  'NOT_ACCEPTED',
+  'EMAIL_ONLY',
+]);
+export type AppointmentNoticeReason = z.infer<typeof AppointmentNoticeReason>;
+
 /** One sent notice (confirmation, reminder, update, cancellation): delivery history. */
 export const AppointmentNotice = z.object({
   at: DateTime,
@@ -429,6 +446,8 @@ export const AppointmentNotice = z.object({
   /** Masked: "j***@example.com", "(***) ***-0187", or "Firm master email". */
   recipient: z.string(),
   status: z.enum(['QUEUED', 'SENT', 'DELIVERED', 'FAILED']),
+  /** With FAILED, when it is known. */
+  reason: AppointmentNoticeReason.optional(),
 });
 export type AppointmentNotice = z.infer<typeof AppointmentNotice>;
 

@@ -194,13 +194,13 @@ export class DashboardService {
               AND t.archived_at IS NULL AND ${reachReturn}
               AND t.created_at < p.pk_end AND ${statusAt('p.pk_end')} IN (${inProgress})) AS returns_before,
             (SELECT count(*)::int FROM tax_returns t ${ofClient('t')} WHERE t.business_id = ${businessId}::uuid
-              AND t.archived_at IS NULL AND t.workflow_status = 'ACCEPTED' AND ${reachReturn}
+              AND t.archived_at IS NULL AND ${reachReturn}
               AND ${acceptedIn('p.k_start', 'p.k_end')}) AS accepted_now,
             (SELECT count(*)::int FROM tax_returns t ${ofClient('t')} WHERE t.business_id = ${businessId}::uuid
               AND t.archived_at IS NULL AND ${reachReturn}
               AND ${acceptedIn('p.pk_start', 'p.pk_end')}) AS accepted_before,
             (SELECT count(*)::int FROM tax_returns t ${ofClient('t')} WHERE t.business_id = ${businessId}::uuid
-              AND t.archived_at IS NULL AND t.workflow_status = 'ACCEPTED' AND ${reachReturn}
+              AND t.archived_at IS NULL AND ${reachReturn}
               AND ${acceptedIn('p.pl_start', 'p.pl_end')}) AS accepted_pipeline,
             -- Octavia's C5 (Review 2): exactly the forms Intake Forms' Not Finished filter lists,
             -- a client's or a lead's, in the same reach (intake-workspace reachOf).

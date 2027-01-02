@@ -454,12 +454,25 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
       }
       return c.id;
     });
-  const mkCalendar = async (entries: object[]) =>
-    exact(
+  const publish = async (id: string) => {
+    for (const action of ['verify', 'publish']) {
+      exact(
+        ComplianceCalendar,
+        await call('post', `/compliance/calendars/${id}/${action}`, people.ownerA),
+      );
+    }
+  };
+  /** A calendar version, published unless said: rules count from the published one only. */
+  const mkCalendar = async (
+    entries: object[],
+    authority = `Fake IRS ${name('authority')}`,
+    published = true,
+  ) => {
+    const made = exact(
       ComplianceCalendar,
       await call('post', '/compliance/calendars', people.ownerA, {
         family: 'IRS_GENERAL',
-        authority: `Fake IRS ${name('authority')}`,
+        authority,
         jurisdiction: 'FEDERAL',
         effectiveYear: 2031,
         name: name('calendar'),
@@ -468,6 +481,9 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
       }),
       201,
     );
+    if (published) await publish(made.id);
+    return made;
+  };
   const mkRule = async (entryId: string, body: object = {}) =>
     exact(
       ComplianceApplicabilityRule,
@@ -480,6 +496,52 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
     );
   const generate = (ruleId: string, body: object = {}) =>
     call('post', '/compliance/suggestions', people.ownerA, { ruleId, ...body });
+
+  it('a rule takes its date from the published version of its calendar, never a draft or a replaced one', async () => {
+    const client = await mkClient('BUSINESS', null);
+    const authority = `Fake IRS ${name('authority')}`;
+    const filing = (dueOn: string) => [
+      { ruleKind: 'FIXED_DATE', name: 'Fake corrected return', type: 'TAX_FILING', dueOn },
+    ];
+    const v1 = await mkCalendar(filing('2031-04-15'), authority, false);
+    const rule = await mkRule(v1.entries[0]!.id);
+    expectError(await generate(rule.id), 409, 'CALENDAR_NOT_PUBLISHED');
+    await publish(v1.id);
+    expect(exact(GenerateSuggestionsResult, await generate(rule.id)).dueOn).toBe('2031-04-15');
+    const open = async () =>
+      exact(
+        ComplianceSuggestionPage,
+        await call(
+          'get',
+          `/compliance/suggestions?ruleId=${rule.id}&clientId=${client}&decision=OPEN`,
+          people.ownerA,
+        ),
+      ).items;
+    const [old] = await open();
+    expect(old).toMatchObject({ dueOn: '2031-04-15' });
+
+    // The next version corrects the date: the rule still names the first version's entry.
+    const v2 = await mkCalendar(filing('2031-04-16'), authority);
+    const confirm = (id: string) =>
+      call('post', `/compliance/suggestions/${id}/confirm`, people.ownerA, {});
+    expectError(await confirm(old!.id), 409, 'CALENDAR_NOT_PUBLISHED');
+    expect(exact(GenerateSuggestionsResult, await generate(rule.id)).dueOn).toBe('2031-04-16');
+    const now = await open();
+    expect(now.map((i) => i.dueOn)).toEqual(['2031-04-16']);
+    const made = exact(ComplianceDeadline, await confirm(now[0]!.id));
+    expect(made).toMatchObject({ dueOn: '2031-04-16', statutoryDueOn: '2031-04-16' });
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.complianceDeadline.findUniqueOrThrow({
+          where: { id: made.id },
+          select: { calendarEntryId: true },
+        }),
+      ),
+    ).toEqual({ calendarEntryId: v2.entries[0]!.id });
+    // Once: running the rule again makes no second suggestion for the client.
+    await generate(rule.id);
+    expect(await open()).toEqual([]);
+  });
 
   it("R08: each client's date comes from their saved fiscal year-end, a fallback is labelled, history stays", async () => {
     const june = await mkClient('BUSINESS', { fiscalYearEndMonth: 6, fiscalYearEndDay: 30 });

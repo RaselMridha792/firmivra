@@ -401,6 +401,8 @@ export const LeadBulkResult = z.object({
   changed: z.number().int(),
   /** Not permitted, converted, or not found. */
   skipped: z.number().int(),
+  /** Of those skipped by a message: opted out of it, or the address does not work. */
+  optedOut: z.number().int().optional(),
 });
 export type LeadBulkResult = z.infer<typeof LeadBulkResult>;
 

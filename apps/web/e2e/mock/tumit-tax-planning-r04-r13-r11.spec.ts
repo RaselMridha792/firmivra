@@ -308,6 +308,8 @@ test('R04: a sent plan says which version the client has, and its files go with 
   await action(page, 'Staff Sign-off').click();
   await expect(page.getByText('Staff sign-off recorded.')).toBeVisible();
   await action(page, 'Send to Client').click();
+  // The mock's planning clients have no portal login: the dialog says so before the send.
+  await expect(dialog(page).getByTestId('no-portal-login')).toBeVisible();
   await dialog(page).getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByTestId('plan-editor')).toContainText('Awaiting Client Review');
 
@@ -357,7 +359,7 @@ test('R04: the portal shows the firm’s note and only the files shared with the
     timeout: 60_000,
   });
   await expect(page.getByTestId('plan-files-empty')).toHaveText(
-    'The firm shared no files with this plan.',
+    'There are no files for you to open with this plan.',
   );
   await expect(page.getByTestId('plan-client-note')).toHaveCount(0);
 
@@ -384,6 +386,28 @@ test('R04: the portal shows the firm’s note and only the files shared with the
   // Download asks for the file's own short-lived link.
   await files.getByRole('button', { name: 'Download Plan_Summary_2026_sample.pdf' }).click();
   await expect(page.getByTestId('plan-files-error')).toHaveCount(0);
+});
+
+test('R04: a file shared to view only opens, with no Download', async ({ page }) => {
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('fv-mock-view-only', 'Plan_Summary_2026_sample.pdf'),
+  );
+  await page.goto(portal('/lvp/tax-plans'));
+  await page
+    .getByTestId('tax-plan-row')
+    .filter({ hasText: '2026 Tax Strategy (sample)' })
+    .getByRole('link')
+    .click();
+  const file = page
+    .getByTestId('plan-files')
+    .getByRole('listitem')
+    .filter({ hasText: 'Plan_Summary_2026_sample.pdf' });
+  await expect(file.getByTestId('view-only')).toHaveText('View only', { timeout: 60_000 });
+  await expect(file.getByRole('button', { name: /^View/ })).toBeVisible();
+  await expect(file.getByRole('button', { name: /^Download/ })).toHaveCount(0);
+  await expect(
+    page.getByTestId('plan-files').getByRole('button', { name: /^Download/ }),
+  ).toHaveCount(1);
 });
 
 test('R04: the portal plan with its files fits a phone', async ({ page }) => {

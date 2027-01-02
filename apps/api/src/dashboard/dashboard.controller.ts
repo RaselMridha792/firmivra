@@ -29,6 +29,7 @@ import {
   Access,
   CurrentAuth,
   CurrentTenant,
+  EveryMember,
   FIRM_MANAGERS,
   FIRM_STAFF,
   Roles,
@@ -64,8 +65,9 @@ export class DashboardController {
     return this.dashboard.summary(tenant, actorOf(auth, tenant), query);
   }
 
-  /** V5: what the signed-in member may do in each module, for the dashboard's actions. */
+  /** V5: what the signed-in member may do in each module, for the actions on every page. */
   @Get('permissions')
+  @EveryMember()
   permissions(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,

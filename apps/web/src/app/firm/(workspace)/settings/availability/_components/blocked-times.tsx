@@ -135,7 +135,11 @@ export function BlockedTimes({
                 <span className="min-w-0">
                   <span className="block font-medium text-text">
                     {block.member?.name ?? 'Whole firm'}
-                    {block.reason ? ` · ${block.reason}` : ''}
+                    {block.reason
+                      ? ` · ${block.reason}`
+                      : block.member && !mine(block)
+                        ? ' · Busy'
+                        : ''}
                   </span>
                   <span className="block text-muted">
                     {when(block.startsAt)} – {when(block.endsAt)}

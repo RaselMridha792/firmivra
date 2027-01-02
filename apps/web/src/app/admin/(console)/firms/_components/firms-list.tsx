@@ -1,6 +1,12 @@
 'use client';
 
-import { FIRM_PLANS, FirmPlan, FirmSort, FirmStatusFilter } from '@firmivra/types';
+import {
+  CURRENT_FIRM_PLANS,
+  FIRM_PLANS,
+  FirmPlan,
+  FirmSort,
+  FirmStatusFilter,
+} from '@firmivra/types';
 import { Button, Card } from '@firmivra/ui';
 import { Building2, Clock3, Search, UsersRound, X } from 'lucide-react';
 import Link from 'next/link';
@@ -267,7 +273,7 @@ export function FirmsList() {
           onChange={(event) => update({ plan: event.target.value || undefined })}
         >
           <option value="">All plans</option>
-          {Object.entries(FIRM_PLANS).map(([code, label]) => (
+          {Object.entries(CURRENT_FIRM_PLANS).map(([code, label]) => (
             <option key={code} value={code}>
               {label}
             </option>

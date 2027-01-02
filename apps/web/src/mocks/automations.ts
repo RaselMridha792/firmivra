@@ -534,7 +534,7 @@ const ACTIONS: Omit<AutomationActionTypeInfo, 'needsClient'>[] = [
     ],
   },
   {
-    type: 'SEND_SMS',
+    type: 'SEND_CLIENT_SMS',
     module: 'COMMUNICATIONS',
     label: 'Send SMS (optional)',
     description: 'Sends an approved text template to the client.',
@@ -869,6 +869,14 @@ export function createAutomationsMock({
         });
         return;
       }
+      // As the API: texts to clients can't be turned on yet.
+      if (a.type === 'SEND_CLIENT_SMS')
+        out.push({
+          code: 'INVALID_ACTION_CONFIG',
+          severity: 'BLOCK',
+          message: 'Texts to clients are not active yet. Choose another action',
+          path: `actions.${i}.type`,
+        });
       for (const f of info.fields.filter((x) => x.required)) {
         const val = a.config[f.key];
         if (val === undefined || val === null || val === '') {
@@ -1084,7 +1092,7 @@ export function createAutomationsMock({
         [],
         [
           { type: 'SEND_EMAIL', config: { templateId: T1 } },
-          { type: 'SEND_SMS', config: { templateId: T1 } },
+          { type: 'SEND_CLIENT_SMS', config: { templateId: T1 } },
         ],
       ),
       'ACTIVE',
@@ -1189,7 +1197,7 @@ export function createAutomationsMock({
         'BEFORE',
         1,
         [],
-        [{ type: 'SEND_SMS', config: { templateId: T1 } }],
+        [{ type: 'SEND_CLIENT_SMS', config: { templateId: T1 } }],
       ),
       'ACTIVE',
       18,
@@ -1686,7 +1694,7 @@ export function createAutomationsMock({
           activeRules: kpi(active.length, null),
           tasksCreated: kpi(acts('CREATE_TASK'), prev.length ? 1 : null),
           clientNotifications: kpi(
-            acts('SEND_EMAIL') + acts('SEND_SMS') + acts('SEND_PORTAL_MESSAGE'),
+            acts('SEND_EMAIL') + acts('SEND_CLIENT_SMS') + acts('SEND_PORTAL_MESSAGE'),
             prev.length ? 1 : null,
           ),
           timeSavedMinutes: kpi(okActions * settings.minutesSavedPerAction, null),

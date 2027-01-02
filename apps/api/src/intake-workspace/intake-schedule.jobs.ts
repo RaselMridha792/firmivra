@@ -14,7 +14,7 @@ import { errorName, Notifier } from '../notifications/notifier.js';
 import type { NotifyConfig } from '../notify/config.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
 import { goesByEmail, IntakeSendService } from './intake-send.service.js';
-import { newLeadLink } from './lead-link.js';
+import { newLeadLink, restoreLeadLink } from './lead-link.js';
 
 /**
  * Intake Forms Review Two, the intake schedule (10c and the reminders that were never sent): each
@@ -53,6 +53,9 @@ const INTERVAL_MS = 60_000;
 const BATCH = 100;
 const BUDGET_MS = 20_000;
 const MIN = 60_000;
+/** A lead's reminder whose email fails is tried again every 15 minutes for a day, then skipped. */
+const LEAD_RETRY_MS = 15 * MIN;
+const LEAD_GIVE_UP_MS = 24 * 60 * MIN;
 const OPEN = ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'] as const;
 const CLOSED_LEAD = ['CONVERTED', 'DECLINED', 'LOST', 'EXPIRED'];
 
@@ -63,6 +66,8 @@ export class IntakeScheduleJobs implements OnApplicationBootstrap, OnModuleDestr
   private readonly logger = new Logger('IntakeScheduleJobs');
   private timer: NodeJS.Timeout | null = null;
   private running = false;
+  /** When a lead's failed reminder is tried again (this task's memory; lost, it is tried sooner). */
+  private readonly leadRetryAt = new Map<string, number>();
 
   constructor(
     @Inject(DATABASE) private readonly database: Database,
@@ -186,6 +191,8 @@ export class IntakeScheduleJobs implements OnApplicationBootstrap, OnModuleDestr
           deliveryChannel: true,
           leadId: true,
           engagementId: true,
+          accessTokenHash: true,
+          accessTokenExpiresAt: true,
         },
         orderBy: [{ sentAt: 'asc' }, { id: 'asc' }],
       });
@@ -209,13 +216,14 @@ export class IntakeScheduleJobs implements OnApplicationBootstrap, OnModuleDestr
           plan.firstAt.getTime() <= at;
         const finalDue = !!plan?.finalAt && !r.finalReminderSentAt && plan.finalAt.getTime() <= at;
         if (!firstDue && !finalDue) continue;
+        if ((this.leadRetryAt.get(r.id) ?? 0) > at) continue;
         const kind: Reminder = finalDue ? 'FINAL' : 'FIRST';
         // Only its own mark: the final never marks the first as sent (10c).
         const marks = finalDue ? { finalReminderSentAt: now } : { firstReminderSentAt: now };
         // A first that was due but never went (the job was behind) is now skipped, in History.
         const firstMissed = finalDue && !r.firstReminderSentAt && !!plan?.firstAt;
         const marker = kind === 'FINAL' ? 'finalReminderSentAt' : 'firstReminderSentAt';
-        const stop = await this.stopReason(businessId, r);
+        let stop = await this.stopReason(businessId, r);
         let delivered = false;
         if (!stop) {
           try {
@@ -227,6 +235,19 @@ export class IntakeScheduleJobs implements OnApplicationBootstrap, OnModuleDestr
                 data: link.data,
               });
               delivered = await this.sender.emailLink(businessId, r.id, link.token);
+              if (!delivered) {
+                // Not sent: the lead keeps the link they have, and the reminder is tried again.
+                await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+                  restoreLeadLink(tx, businessId, r.id, link.data, r),
+                );
+                const dueAt = (finalDue ? plan!.finalAt! : plan!.firstAt!).getTime();
+                if (at - dueAt < LEAD_GIVE_UP_MS) {
+                  this.leadRetryAt.set(r.id, at + LEAD_RETRY_MS);
+                  continue;
+                }
+                stop = 'EMAIL_FAILED';
+              }
+              this.leadRetryAt.delete(r.id);
             } else {
               const outcome = await this.sender.deliver(
                 businessId,

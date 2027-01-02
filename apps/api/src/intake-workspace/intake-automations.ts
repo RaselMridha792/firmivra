@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, Module } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger, Module } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import { ConvertLeadToClientRequest } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
@@ -10,6 +10,13 @@ import { errorName } from '../notifications/notifier.js';
 
 /** Leads that are done: never converted by an automation. */
 const CLOSED_LEADS = ['CONVERTED', 'DECLINED', 'EXPIRED', 'LOST', 'DRAFT'];
+
+/** The refusal's own code (CLIENT_ARCHIVED...), else a general one. */
+function skipReason(error: unknown): string {
+  const body = error instanceof HttpException ? error.getResponse() : null;
+  const code = typeof body === 'object' ? (body as { code?: unknown } | null)?.code : null;
+  return typeof code === 'string' ? code : 'NOT_CREATED';
+}
 
 /** What the automations of one submit did (for tests and the logs; never answers or text). */
 export interface SubmitAutomationResult {
@@ -53,7 +60,13 @@ export class IntakeAutomations {
       const plan = await this.inFirm(businessId, (tx) => this.plan(tx, businessId, intakeId));
       if (!plan) return result;
       if (plan.autoCreateClient && plan.lead) {
-        result.clientId = await this.clientFor(businessId, intakeId, plan);
+        try {
+          result.clientId = await this.clientFor(businessId, intakeId, plan);
+        } catch (error) {
+          // An archived client with this email, for example: audited, and the task is still made.
+          this.logger.warn(`no client made for intake ${intakeId} (${errorName(error)})`);
+          await this.skipped(businessId, intakeId, skipReason(error));
+        }
       }
       if (plan.autoCreateFollowUpTask) {
         result.taskId = await this.followUp(businessId, intakeId, {
@@ -143,15 +156,7 @@ export class IntakeAutomations {
   ): Promise<string | null> {
     const lead = plan.lead!;
     if (lead.clientId) return lead.clientId;
-    const skipped = async (reason: string) => {
-      await this.audit.log(
-        'intake.client_auto_skipped',
-        { type: 'intake', id: intakeId },
-        { reason },
-        { businessId },
-      );
-      return null;
-    };
+    const skipped = (reason: string) => this.skipped(businessId, intakeId, reason);
     if (lead.archivedAt || CLOSED_LEADS.includes(lead.status)) return skipped('LEAD_CLOSED');
     const { owner, existing } = await this.inFirm(businessId, async (tx) => ({
       owner: await tx.membership.findFirst({
@@ -204,6 +209,16 @@ export class IntakeAutomations {
       { businessId },
     );
     return clientId;
+  }
+
+  private async skipped(businessId: string, intakeId: string, reason: string): Promise<null> {
+    await this.audit.log(
+      'intake.client_auto_skipped',
+      { type: 'intake', id: intakeId },
+      { reason },
+      { businessId },
+    );
+    return null;
   }
 
   /**

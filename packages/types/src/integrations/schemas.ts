@@ -793,7 +793,8 @@ export type CustomIntegrationEventList = z.infer<typeof CustomIntegrationEventLi
 /**
  * A custom connection's setup (the `custom_api` provider). The address must be https. A secret
  * (a key, a token, the signing secret) is never returned: only `secretLast4` and
- * `secretRotatedAt`. `inboundUrl` is the address outside systems post to for this firm.
+ * `secretRotatedAt`. `inboundUrl` is kept for the address outside systems will post to: no
+ * route answers it yet, so no screen shows it.
  */
 export const CustomIntegrationConfig = z.object({
   connectionId: z.uuid(),
