@@ -1105,7 +1105,8 @@ describe('documents, status, versions and delivery', () => {
       newerVersion: null,
     });
     expect((await view()).documents).toEqual([]);
-    expect((await auditRows(p.id)).slice(-2)).toEqual(
+    const moves = (await auditRows(p.id)).filter((r) => r.action.startsWith('tax_plan.document_'));
+    expect(moves.slice(-2)).toEqual(
       expect.arrayContaining([
         {
           action: 'tax_plan.document_detached',
