@@ -1415,7 +1415,7 @@ test.describe('Dashboard (Owner)', () => {
     const s = await openDashboard(page);
     await expect(page.getByText('Completed Returns')).toHaveCount(0);
     const c = s.serviceCards.find(
-      (x) => x.link.list === 'tax-returns' && x.link.query['workflowStatus'] === 'ACCEPTED',
+      (x) => x.link.list === 'tax-returns' && !!x.link.query['acceptedFrom'],
     );
     if (!c)
       note(
@@ -1425,30 +1425,20 @@ test.describe('Dashboard (Owner)', () => {
       );
     else {
       await expect(card(page, c.label)).toHaveAttribute('href', serviceHref(c));
-      await roundTrip(
-        page,
-        card(page, c.label),
-        /\/tax-returns\?status=ACCEPTED&acceptedFrom=/,
-        '/',
-        async () => {
-          await expect(page.getByRole('combobox', { name: 'Status' }).first()).toHaveValue(
-            'ACCEPTED',
-            {
-              timeout: 60_000,
-            },
-          );
-          await expect(page.getByTestId('accepted-filter')).toContainText('Accepted');
-          expect(await shownTotal(page)).toBe(c.value);
-          await shot(page, TAB, 'K5-accepted', info);
-        },
-      );
+      await roundTrip(page, card(page, c.label), /\/tax-returns\?acceptedFrom=/, '/', async () => {
+        await expect(page.getByTestId('accepted-filter')).toContainText('Accepted', {
+          timeout: 60_000,
+        });
+        expect(await shownTotal(page)).toBe(c.value);
+        await shot(page, TAB, 'K5-accepted', info);
+      });
     }
     const stage = widget(page, 'Client Pipeline').getByRole('link', { name: /^Accepted: / });
     await expect(stage).toHaveAttribute(
       'href',
-      `/tax-returns?status=ACCEPTED&acceptedFrom=${s.pipeline.from}&acceptedTo=${s.pipeline.to}&back=dashboard`,
+      `/tax-returns?acceptedFrom=${s.pipeline.from}&acceptedTo=${s.pipeline.to}&back=dashboard`,
     );
-    await roundTrip(page, stage, /\/tax-returns\?status=ACCEPTED/, '/', async () => {
+    await roundTrip(page, stage, /\/tax-returns\?acceptedFrom=/, '/', async () => {
       expect(await shownTotal(page)).toBe(s.pipeline.completed ?? 0);
     });
   });
@@ -1650,7 +1640,7 @@ test.describe('Dashboard (Owner)', () => {
         ['Leads', s.pipeline.leads, /\/leads\?/],
         ['Intake', s.pipeline.intake, /\/intake-forms\?/],
         ['In Progress', s.pipeline.inProgress, /\/tax-returns\?status=IN_PROGRESS/],
-        ['Accepted', s.pipeline.completed, /\/tax-returns\?status=ACCEPTED/],
+        ['Accepted', s.pipeline.completed, /\/tax-returns\?acceptedFrom=/],
       ] as const) {
         const link = pipe.getByRole('link', { name: new RegExp(`^${stage}: `) });
         if (value === undefined || value === null) {

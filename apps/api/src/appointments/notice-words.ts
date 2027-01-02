@@ -1,10 +1,28 @@
 import type { TxClient } from '@firmivra/db';
-import type { NotifyMessage } from '../notify/notify.types.js';
+import type { AppointmentNoticeReason } from '@firmivra/types';
+import type { NotifyMessage, SendResult } from '../notify/notify.types.js';
 import { firmTimeZone } from './calendar-data.js';
 
 const MINUTE = 60_000;
 /** A7: the reminder job sends a configured reminder up to this early (one run). */
 export const REMINDER_EARLY_MINUTES = 1;
+/** The audit action of a configured reminder that reached nobody on its channel, with the reason. */
+export const REMINDER_NOT_SENT = 'appointment.reminder_not_sent';
+
+/** How a reminder ended on one channel: handed over, or why not. */
+export type ReminderOutcome = 'SENT' | AppointmentNoticeReason;
+
+/** What NotifyService's answer says: a message it skipped was not sent. */
+export const outcomeOf = (sent: SendResult | void): ReminderOutcome =>
+  sent?.skipped === 'PREFERENCE_OFF' ? 'TURNED_OFF' : sent?.skipped ? 'NOT_ACTIVE' : 'SENT';
+
+/** One outcome for all the people a reminder is for: SENT when any got it, else the first reason. */
+export const outcomeFor = (all: readonly ReminderOutcome[]): ReminderOutcome | undefined =>
+  all.includes('SENT') ? 'SENT' : all[0];
+
+/** The Notifier's key of a configured reminder: one per appointment, offset and start. */
+export const reminderKey = (appointmentId: string, offsetMinutes: number, startsAt: string) =>
+  `appointment.reminder:${appointmentId}:${offsetMinutes}:${startsAt}`;
 
 /**
  * Review 2 (B7, B9): the firm's own words in an appointment's client notice. A scheduled/booked
@@ -157,4 +175,71 @@ export async function leadNotice(
       instructions: words.instructions,
     },
   };
+}
+
+/**
+ * The reminder email to the people of an appointment the Notifier cannot reach: its client and
+ * each client who attends with no ACTIVE primary login, at their record's address, as the
+ * booking's confirmation goes. Null for one with no address. None for an appointment that is over
+ * or no longer scheduled.
+ */
+export async function loginlessReminders(
+  tx: TxClient,
+  businessId: string,
+  appointmentId: string,
+  link: string,
+  now: Date = new Date(),
+): Promise<(NotifyMessage<'appointment.reminder'> | null)[]> {
+  const person = { select: { displayName: true, email: true } } as const;
+  const a = await tx.appointment.findFirst({
+    where: { businessId, id: appointmentId, status: 'SCHEDULED', startsAt: { gt: now } },
+    select: {
+      clientId: true,
+      startsAt: true,
+      timeZone: true,
+      client: person,
+      type: { select: { name: true } },
+      attendees: {
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { clientId: true, client: person },
+      },
+    },
+  });
+  if (!a) return [];
+  const people = [
+    ...(a.clientId && a.client ? [{ clientId: a.clientId, client: a.client, primary: true }] : []),
+    ...a.attendees.map((x) => ({ ...x, primary: false })),
+  ];
+  const logins = await tx.clientAccount.findMany({
+    where: {
+      businessId,
+      clientId: { in: people.map((p) => p.clientId) },
+      portalRole: 'PRIMARY',
+      status: 'ACTIVE',
+    },
+    select: { clientId: true },
+  });
+  const reached = new Set(logins.map((l) => l.clientId));
+  const others = people.filter((p) => !reached.has(p.clientId));
+  if (others.length === 0) return [];
+  const timeZone = a.timeZone ?? (await firmTimeZone(tx, businessId));
+  const words = await noticeWords(tx, businessId, appointmentId, 'appointment.reminder', now);
+  return others.map((p) =>
+    p.client.email
+      ? {
+          template: 'appointment.reminder',
+          to: p.client.email,
+          businessId,
+          data: {
+            name: p.client.displayName,
+            title: a.type?.name ?? 'Appointment',
+            startsAt: a.startsAt,
+            timeZone,
+            link,
+            ...words,
+            ...(p.primary ? {} : { confirmAsk: false }),
+          },
+        }
+      : null,
+  );
 }

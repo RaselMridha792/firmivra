@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AnnouncementUnsubscribeInfo,
   AnnouncementUnsubscribeToken,
+  campaignFooterHtml,
   createAnnouncementUnsubscribeClient,
 } from '../../src/index.js';
 
@@ -33,6 +34,7 @@ describe('announcement unsubscribe client', () => {
       );
     }) as never);
     await expect(client.info(TOKEN)).resolves.toEqual({
+      kind: 'ANNOUNCEMENT',
       expiresAt: '2027-01-27T00:00:00.000Z',
       firmSlug: 'lvp',
     });
@@ -51,6 +53,24 @@ describe('announcement unsubscribe client', () => {
       firmSlug: 'lvp',
       clientName: 'Jordan Sample',
     });
-    expect(parsed).toEqual({ expiresAt: '2027-01-27T00:00:00.000Z', firmSlug: 'lvp' });
+    expect(parsed).toEqual({
+      kind: 'ANNOUNCEMENT',
+      expiresAt: '2027-01-27T00:00:00.000Z',
+      firmSlug: 'lvp',
+    });
+  });
+
+  it('takes a campaign email’s link, which has no end', () => {
+    const info = { kind: 'CAMPAIGN', expiresAt: null, firmSlug: 'lvp' };
+    expect(AnnouncementUnsubscribeInfo.parse(info)).toEqual(info);
+  });
+
+  it('puts the firm, its postal address and the link under a campaign email, escaped', () => {
+    const footer = campaignFooterHtml(
+      { name: 'Sample & <Co>', address: '1 Test Street, Testville, GA 30000' },
+      'https://x.test/a"b',
+    );
+    expect(footer).toContain('Sample &amp; &lt;Co&gt;, 1 Test Street, Testville, GA 30000');
+    expect(footer).toContain('<a href="https://x.test/a&quot;b">Unsubscribe from these emails</a>');
   });
 });

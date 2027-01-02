@@ -249,6 +249,21 @@ beforeAll(async () => {
       tx.membership.create({ data: { businessId: firms[firm], userId, role, status: 'ACTIVE' } }),
     );
   }
+  // Every campaign email shows the firm's postal address.
+  for (const firm of ['a', 'b'] as const) {
+    await inFirm(firm, (tx) =>
+      tx.businessSettings.create({
+        data: {
+          businessId: firms[firm],
+          contactPhone: '(555) 010-9000',
+          addressLine1: '1 Test Street',
+          city: 'Testville',
+          state: 'GA',
+          postalCode: '30000',
+        },
+      }),
+    );
+  }
   await inFirm('a', async (tx) => {
     const businessId = firms.a;
     const client = async (key: 'c1' | 'c2' | 'c3', name: string, over: object = {}) => {
@@ -1147,11 +1162,20 @@ describe('campaigns', () => {
       body: '<p>Hi [Client First Name], see [Appointment Date]</p>',
     });
     ok(await audienceOf(d.id, { clientIds: [people2.p2, people2.p4] }));
+    // A field nobody has a value for never goes out as [Appointment Date].
+    const raw = CommunicationReview.parse(ok(await call('get', `/${d.id}/review`, ownerA)));
+    expect(raw.canSend).toBe(false);
+    expect(raw.checks.find((c) => c.code === 'UNRESOLVED_FIELDS')).toMatchObject({
+      severity: 'BLOCK',
+      message: expect.stringContaining('[Appointment Date]'),
+    });
+    expect(raw.preview.body).toContain('[Appointment Date]');
+    await edit(d.id, { body: '<p>Hi [Client First Name]</p>' });
     const review = CommunicationReview.parse(ok(await call('get', `/${d.id}/review`, ownerA)));
     expect(review.canSend).toBe(true);
-    expect(review.checks.find((c) => c.code === 'UNRESOLVED_FIELDS')?.severity).toBe('WARN');
     expect(review.audience.finalCount).toBe(2);
     expect(review.preview.subject).toMatch(/^Hello Pat$/);
+    expect(review.preview.body).toContain('Unsubscribe from these emails');
     const fresh = await getDetail(d.id);
     // The count moved since it was shown.
     expectError(
@@ -1440,6 +1464,7 @@ describe('campaigns', () => {
       const body = sentTo[0]!.body;
       expect(body).toContain('<p>Office news.</p>');
       expect(body).toContain('Unsubscribe from announcement emails');
+      expect(body).toContain('1 Test Street, Testville, GA 30000');
       const token = decodeURIComponent(/unsubscribe#token=([^"&]+)/.exec(body)?.[1] ?? '');
       expect(token.startsWith(`${firms.a}.`)).toBe(true);
       const row = await inFirm('a', (tx) =>
@@ -1660,7 +1685,15 @@ async function sentCampaign(over: { body?: string; who?: string[]; name?: string
   );
   return out;
 }
-const runJob = () => delivery().run({ businessIds: [firms.a] });
+const runJob = async () => {
+  // Another test file may hold the job's lock for a moment.
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const r = await delivery().run({ businessIds: [firms.a] });
+    if (!r.skipped) return r;
+    await new Promise((done) => setTimeout(done, 250));
+  }
+  throw new Error('the delivery lock stayed taken');
+};
 const delivery = () => app.get(CommunicationDelivery, { strict: false });
 const recipientsOf = (id: string) =>
   inFirm('a', (tx) =>
@@ -1677,7 +1710,7 @@ describe('delivery and results', () => {
     gmail.sent.length = 0;
     const r = await runJob();
     expect(r).toMatchObject({ skipped: false, sent: 2, failed: 0 });
-    expect(gmail.sent.map((m) => [m.to, m.subject, m.body]).sort()).toEqual(
+    expect(gmail.sent.map((m) => [m.to, m.subject, m.body.split('<hr>')[0]]).sort()).toEqual(
       [
         [mailAddress('p2'), 'Hello Pat', '<p>Hi Pat</p>'],
         [mailAddress('p4'), 'Hello Pat', '<p>Hi Pat</p>'],
@@ -1687,6 +1720,11 @@ describe('delivery and results', () => {
     expect(rows.map((x) => x.status)).toEqual(['SENT', 'SENT']);
     expect(rows.every((x) => x.providerMessageId?.startsWith('g-'))).toBe(true);
     expect((await getDetail(c.id)).status).toBe('SENT');
+    // No delivery was reported back: the rate is not known, never 0%.
+    expect(
+      CommunicationResults.parse(ok(await call('get', `/${c.id}/results`, ownerA))).metrics
+        .delivered,
+    ).toEqual({ count: 0, ratePercent: null });
     // A second run has nothing to do.
     gmail.sent.length = 0;
     expect(await runJob()).toMatchObject({ sent: 0 });
@@ -1780,6 +1818,43 @@ describe('delivery and results', () => {
     );
   });
 
+  it('a resend that failed and its campaign never both send to the same person', async () => {
+    const results = async (id: string) =>
+      CommunicationResults.parse(ok(await call('get', `/${id}/results`, ownerA)));
+    const send = async (id: string) =>
+      ok(
+        await call('post', `/${id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(id)).etag,
+        }),
+      );
+    const resend = async (id: string) =>
+      detailOf(await call('post', `/${id}/resend-failed`, ownerA), 201).id;
+    gmail.fail.set(mailAddress('p2'), new DeliveryError('mailbox_full', false));
+    const c = await sentCampaign({ who: [people2.p2], name: mark('Chain') });
+    await runJob();
+    const second = await resend(c.id);
+    await send(second);
+    await runJob();
+    gmail.fail.clear();
+    // Both show the person as failed, and both open the one draft.
+    expect((await results(c.id)).resendableCount).toBe(1);
+    expect((await results(second)).resendableCount).toBe(1);
+    const third = await resend(c.id);
+    expect([c.id, second]).not.toContain(third);
+    expect(await resend(second)).toBe(third);
+    await send(third);
+    expect(await runJob()).toMatchObject({ sent: 1, failed: 0 });
+    for (const id of [c.id, second]) {
+      expect((await results(id)).canResendFailed).toBe(false);
+      expectError(
+        await call('post', `/${id}/resend-failed`, ownerA),
+        409,
+        'NO_ELIGIBLE_RECIPIENTS',
+      );
+    }
+  });
+
   it('records a refusal, and a resend makes a new draft for those who can still get it', async () => {
     const c = await sentCampaign({ who: [people2.p2, people2.p4], name: mark('Fails') });
     gmail.fail.set(mailAddress('p2'), new DeliveryError('mailbox_full', false));
@@ -1800,6 +1875,9 @@ describe('delivery and results', () => {
     expect(again.audience).toMatchObject({ finalCount: 1, selectedCount: 1 });
     // The original is untouched.
     expect((await getDetail(c.id)).status).toBe('SENT');
+    // A second press opens the same draft, never a second one.
+    const twice = detailOf(await call('post', `/${c.id}/resend-failed`, ownerA), 201);
+    expect(twice.id).toBe(again.id);
     // Someone who opted out since is not offered the resend.
     ok(
       await call('put', '/consent', ownerA, {
@@ -1815,6 +1893,22 @@ describe('delivery and results', () => {
     );
     await inFirm('a', (tx) =>
       tx.communicationConsent.deleteMany({ where: { clientId: people2.p2 } }),
+    );
+    // Once the resend reached them, the original offers no other resend.
+    ok(
+      await call('post', `/${again.id}/send`, ownerA, {
+        idempotencyKey: key(),
+        etag: (await getDetail(again.id)).etag,
+      }),
+    );
+    expect(await runJob()).toMatchObject({ sent: 1, failed: 0 });
+    expect(
+      CommunicationResults.parse(ok(await call('get', `/${c.id}/results`, ownerA))),
+    ).toMatchObject({ canResendFailed: false, resendableCount: 0 });
+    expectError(
+      await call('post', `/${c.id}/resend-failed`, ownerA),
+      409,
+      'NO_ELIGIBLE_RECIPIENTS',
     );
     // A follow-up aimed at those who did not open.
     const follow = detailOf(
@@ -2037,6 +2131,369 @@ describe('delivery and results', () => {
     await inFirm('a', (tx) =>
       tx.communicationConsent.deleteMany({ where: { clientId: people2.p2 } }),
     );
+  });
+
+  /** The unsubscribe token in an email's own link. */
+  const tokenIn = (body: string) =>
+    decodeURIComponent(/unsubscribe#token=([^"&]+)/.exec(body)?.[1] ?? '');
+  /** The public unsubscribe route: no sign-in and no firm header. */
+  const publicLink = (method: 'get' | 'post', token: string) =>
+    request(app.getHttpServer())
+      [method](
+        `/api/v1/announcement-unsubscribe/${encodeURIComponent(token)}${method === 'post' ? '/confirm' : ''}`,
+      )
+      .set('x-forwarded-for', viewer());
+  const consentsOf = (who: { clientId: string } | { leadId: string }) =>
+    inFirm('a', (tx) =>
+      tx.communicationConsent.findMany({
+        where: who,
+        select: { channel: true, status: true, source: true },
+      }),
+    );
+
+  it('every email names the firm and its address, and its own link unsubscribes that person on the button only', async () => {
+    const c = await sentCampaign({ name: mark('Opt out') });
+    gmail.sent.length = 0;
+    await runJob();
+    const [mine, other] = ['p2', 'p4'].map((k) => gmail.sent.find((m) => m.to === mailAddress(k))!);
+    expect(mine!.body).toContain(`Firm r55c-a-${run}, 1 Test Street, Testville, GA 30000`);
+    const token = tokenIn(mine!.body);
+    expect(token.startsWith(`${firms.a}.`)).toBe(true);
+    expect(tokenIn(other!.body)).not.toBe(token);
+    expect(decodeURIComponent(mine!.unsubscribeUrl ?? '')).toContain(token);
+    // Opening it, with no sign-in, changes nothing.
+    const open = await publicLink('get', token);
+    expect(ok(open)).toEqual({ kind: 'CAMPAIGN', expiresAt: null, firmSlug: `r55c-a-${run}` });
+    expect(await consentsOf({ clientId: people2.p2 })).toEqual([]);
+    const row = async () =>
+      (await recipientsOf(c.id)).find((r) => r.clientId === people2.p2)?.status;
+    expect(await row()).toBe('SENT');
+    // A changed link, or one moved to another firm, opens and does nothing.
+    const last = token.endsWith('0') ? '1' : '0';
+    for (const bad of [token.slice(0, -1) + last, token.replace(firms.a, firms.b)]) {
+      expectError(await publicLink('get', bad), 404, 'NOT_FOUND');
+      expectError(await publicLink('post', bad), 404, 'NOT_FOUND');
+    }
+    expect(await consentsOf({ clientId: people2.p2 })).toEqual([]);
+    // The button opts out this person only; pressing it again is fine.
+    ok(await publicLink('post', token));
+    ok(await publicLink('post', token));
+    expect(await consentsOf({ clientId: people2.p2 })).toEqual([
+      { channel: 'EMAIL', status: 'OPTED_OUT', source: 'unsubscribe_link' },
+    ]);
+    expect(await consentsOf({ clientId: people2.p4 })).toEqual([]);
+    expect(await row()).toBe('UNSUBSCRIBED');
+    const res = CommunicationResults.parse(ok(await call('get', `/${c.id}/results`, ownerA)));
+    expect(res.metrics.unsubscribed.count).toBe(1);
+    const audit = (await auditRows(c.id)).filter((r) => r.action === 'communication.unsubscribed');
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify(audit)).not.toContain(token);
+    // The next campaign leaves them out.
+    const next = await draft({ name: mark('After the button') });
+    const reach = AudienceSummary.parse(
+      ok(await audienceOf(next.id, { clientIds: [people2.p2, people2.p4] })),
+    );
+    expect(reach).toMatchObject({ finalCount: 1, autoExcluded: { unsubscribed: 1 } });
+    await inFirm('a', (tx) =>
+      tx.communicationConsent.deleteMany({ where: { clientId: people2.p2 } }),
+    );
+  });
+
+  it('a lead unsubscribes from the same link', async () => {
+    const d = await draft({ name: mark('To a lead') });
+    await edit(d.id, { subject: 'Hello', body: '<p>Hi [Client First Name]</p>' });
+    ok(await audienceOf(d.id, { leadIds: [leadSame] }));
+    ok(
+      await call('post', `/${d.id}/send`, ownerA, {
+        idempotencyKey: key(),
+        etag: (await getDetail(d.id)).etag,
+      }),
+    );
+    gmail.sent.length = 0;
+    await runJob();
+    expect(gmail.sent).toHaveLength(1);
+    ok(await publicLink('post', tokenIn(gmail.sent[0]!.body)));
+    expect(await consentsOf({ leadId: leadSame })).toEqual([
+      { channel: 'EMAIL', status: 'OPTED_OUT', source: 'unsubscribe_link' },
+    ]);
+    await inFirm('a', (tx) => tx.communicationConsent.deleteMany({ where: { leadId: leadSame } }));
+  });
+
+  it('a lead who became a client since is opted out as both', async () => {
+    const lead = await inFirm('a', async (tx) => {
+      const { serviceId } = await tx.lead.findUniqueOrThrow({
+        where: { id: leadSame },
+        select: { serviceId: true },
+      });
+      return tx.lead.create({
+        data: {
+          businessId: firms.a,
+          serviceId,
+          firstName: 'Max',
+          lastName: 'Soon (fake)',
+          email: `soon-${run}@camp.test`,
+          status: 'SUBMITTED',
+          submittedAt: new Date(),
+        },
+        select: { id: true },
+      });
+    });
+    const d = await draft({ name: mark('Before the conversion') });
+    await edit(d.id, { subject: 'Hello', body: '<p>Hi [Client First Name]</p>' });
+    ok(await audienceOf(d.id, { leadIds: [lead.id] }));
+    ok(
+      await call('post', `/${d.id}/send`, ownerA, {
+        idempotencyKey: key(),
+        etag: (await getDetail(d.id)).etag,
+      }),
+    );
+    gmail.sent.length = 0;
+    await runJob();
+    const token = tokenIn(gmail.sent[0]!.body);
+    const converted = await request(app.getHttpServer())
+      .post(`/api/v1/business/leads/${lead.id}/convert`)
+      .set('x-business-id', firms.a)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+      .send({ sendPortalInvite: false });
+    const { clientId } = ok(converted) as { clientId: string };
+    ok(await publicLink('post', token));
+    const out = [{ channel: 'EMAIL', status: 'OPTED_OUT', source: 'unsubscribe_link' }];
+    expect(await consentsOf({ leadId: lead.id })).toEqual(out);
+    expect(await consentsOf({ clientId })).toEqual(out);
+  });
+
+  it('an email without the firm’s postal address cannot be sent', async () => {
+    const d = await draft({ name: mark('No address') });
+    await edit(d.id, { subject: 'Hello', body: '<p>Hello</p>' });
+    ok(await audienceOf(d.id, { clientIds: [people2.p2] }));
+    const city = (value: string | null) =>
+      inFirm('a', (tx) =>
+        tx.businessSettings.update({ where: { businessId: firms.a }, data: { city: value } }),
+      );
+    // One already on its way waits until the address is back.
+    const going = await sentCampaign({ name: mark('Address removed'), who: [people2.p4] });
+    await city(null);
+    try {
+      gmail.sent.length = 0;
+      expect(await runJob()).toMatchObject({ sent: 0, failed: 0 });
+      expect(gmail.sent).toHaveLength(0);
+      const review = CommunicationReview.parse(ok(await call('get', `/${d.id}/review`, ownerA)));
+      expect(review.canSend).toBe(false);
+      expect(review.checks.find((k) => k.code === 'MISSING_ADDRESS')).toMatchObject({
+        severity: 'BLOCK',
+        message: expect.stringContaining('Settings > Company Profile'),
+      });
+      expectError(
+        await call('post', `/${d.id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(d.id)).etag,
+        }),
+        409,
+        'NOT_READY',
+      );
+    } finally {
+      await city('Testville');
+    }
+    expect(await runJob()).toMatchObject({ sent: 1, failed: 0 });
+    expect((await recipientsOf(going.id)).map((r) => r.status)).toEqual(['SENT']);
+  });
+
+  it('a send that stopped half way is never sent twice', async () => {
+    const c = await sentCampaign({ name: mark('Restart') });
+    const half = (await recipientsOf(c.id)).find((r) => r.clientId === people2.p2)!;
+    const takenAt = (minutesAgo: number) =>
+      inFirm('a', (tx) =>
+        tx.communicationRecipient.update({
+          where: { id: half.id },
+          data: { sentAt: new Date(Date.now() - minutesAgo * 60_000) },
+        }),
+      );
+    const row = async () => (await recipientsOf(c.id)).find((r) => r.id === half.id)!;
+    // The API stopped between taking this person and saving the result: only the other one goes.
+    await takenAt(1);
+    gmail.sent.length = 0;
+    expect(await runJob()).toMatchObject({ sent: 1, failed: 0 });
+    expect(gmail.sent.map((m) => m.to)).toEqual([mailAddress('p4')]);
+    expect((await row()).status).toBe('QUEUED');
+    expect((await getDetail(c.id)).status).toBe('SENDING');
+    // Later it is closed as interrupted, still without a second email, and is not offered a resend.
+    await takenAt(11);
+    gmail.sent.length = 0;
+    expect(await runJob()).toMatchObject({ sent: 0 });
+    expect(gmail.sent).toHaveLength(0);
+    expect(await row()).toMatchObject({ status: 'FAILED', failureCode: 'interrupted' });
+    expect((await getDetail(c.id)).status).toBe('SENT');
+    expect(
+      CommunicationResults.parse(ok(await call('get', `/${c.id}/results`, ownerA))),
+    ).toMatchObject({ canResendFailed: false });
+    // The mail provider says it did arrive: the row takes that result, once.
+    const delivered = (messageId: string) =>
+      delivery().applyEmailEvent({
+        kind: 'DELIVERY',
+        messageId,
+        businessId: firms.a,
+        deliveryId: half.id,
+        campaign: true,
+        at: new Date(),
+        code: null,
+      });
+    expect(await delivered(`m-${c.id}`)).toBe('DELIVERED');
+    expect(await delivered(`m-${c.id}`)).toBe('IGNORED');
+    expect(await delivered('another-message')).toBe('IGNORED');
+    expect(await row()).toMatchObject({
+      status: 'DELIVERED',
+      failureCode: null,
+      providerMessageId: `m-${c.id}`,
+    });
+  });
+
+  it('the mail provider’s bounce and spam events reach the results and the next audience', async () => {
+    const c = await sentCampaign({ name: mark('Provider events') });
+    await runJob();
+    const rows = await recipientsOf(c.id);
+    const event = (clientId: string, kind: 'BOUNCE' | 'COMPLAINT', firm: 'a' | 'b' = 'a') => {
+      const r = rows.find((x) => x.clientId === clientId)!;
+      return delivery().applyEmailEvent({
+        kind,
+        messageId: r.providerMessageId!,
+        businessId: firms[firm],
+        deliveryId: r.id,
+        campaign: true,
+        at: new Date(),
+        code: kind === 'BOUNCE' ? 'BOUNCE_PERMANENT' : null,
+      });
+    };
+    expect(await event(people2.p2, 'BOUNCE', 'b')).toBe('IGNORED');
+    expect(await event(people2.p2, 'BOUNCE')).toBe('BOUNCED');
+    expect(await event(people2.p4, 'COMPLAINT')).toBe('COMPLAINED');
+    expect((await recipientsOf(c.id)).map((r) => [r.clientId, r.status]).sort()).toEqual(
+      [
+        [people2.p2, 'BOUNCED'],
+        [people2.p4, 'UNSUBSCRIBED'],
+      ].sort(),
+    );
+    expect((await consentsOf({ clientId: people2.p2 }))[0]?.status).toBe('BOUNCED');
+    expect((await consentsOf({ clientId: people2.p4 }))[0]?.status).toBe('COMPLAINED');
+    // A later bounce does not replace the complaint.
+    await event(people2.p4, 'BOUNCE');
+    expect((await consentsOf({ clientId: people2.p4 }))[0]?.status).toBe('COMPLAINED');
+    await inFirm('a', (tx) =>
+      tx.communicationConsent.deleteMany({
+        where: { clientId: { in: [people2.p2, people2.p4] } },
+      }),
+    );
+  });
+
+  it('someone who opts out while the campaign waits is not emailed', async () => {
+    const c = await sentCampaign({ name: mark('Waits') });
+    ok(await call('post', `/${c.id}/pause`, ownerA));
+    ok(
+      await call('put', '/consent', ownerA, {
+        clientId: people2.p2,
+        channel: 'EMAIL',
+        status: 'OPTED_OUT',
+      }),
+    );
+    ok(await call('post', `/${c.id}/resume`, ownerA));
+    gmail.sent.length = 0;
+    expect(await runJob()).toMatchObject({ sent: 1, failed: 0 });
+    expect(gmail.sent.map((m) => m.to)).toEqual([mailAddress('p4')]);
+    expect((await recipientsOf(c.id)).find((r) => r.clientId === people2.p2)).toMatchObject({
+      status: 'NOT_SENT',
+      failureCode: 'unsubscribed',
+    });
+    await inFirm('a', (tx) =>
+      tx.communicationConsent.deleteMany({ where: { clientId: people2.p2 } }),
+    );
+  });
+
+  it('fills the firm’s own fields and a custom field by its name', async () => {
+    const field = await inFirm('a', (tx) =>
+      tx.customMergeField.create({
+        data: {
+          businessId: firms.a,
+          key: `Hours ${run}`,
+          label: `Office hours ${run}`,
+          fallback: '9 to 5',
+        },
+      }),
+    );
+    try {
+      await sentCampaign({
+        who: [people2.p2],
+        body: `<p>[Company Phone] | [Company Address] | [Client Portal Link] | [Staff Name] | [Hours ${run}]</p>`,
+      });
+      gmail.sent.length = 0;
+      await runJob();
+      const body = gmail.sent[0]!.body;
+      expect(body).toContain(
+        '(555) 010-9000 | 1 Test Street, Testville, GA 30000 | http://portal.localhost:3000/',
+      );
+      expect(body).toContain(`/r55c-a-${run} | Fake R55c ownerA | 9 to 5`);
+    } finally {
+      await inFirm('a', (tx) => tx.customMergeField.delete({ where: { id: field.id } }));
+    }
+  });
+
+  it('one person without a value blocks the send, and is left out if it goes missing later', async () => {
+    const rename = (displayName: string) =>
+      inFirm('a', (tx) => tx.client.update({ where: { id: people2.p4 }, data: { displayName } }));
+    const d = await draft({ name: mark('Last names') });
+    await edit(d.id, { subject: 'Hello', body: '<p>Dear [Client Last Name]</p>' });
+    ok(await audienceOf(d.id, { clientIds: [people2.p2, people2.p4] }));
+    try {
+      await rename('Pat');
+      const review = CommunicationReview.parse(ok(await call('get', `/${d.id}/review`, ownerA)));
+      expect(review.checks.find((k) => k.code === 'UNRESOLVED_FIELDS')).toMatchObject({
+        severity: 'BLOCK',
+        message: expect.stringContaining('[Client Last Name] (1 of 2 recipients)'),
+      });
+      await rename('Pat Four (fake)');
+      ok(
+        await call('post', `/${d.id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(d.id)).etag,
+        }),
+      );
+      await rename('Pat');
+      gmail.sent.length = 0;
+      expect(await runJob()).toMatchObject({ sent: 1, failed: 1 });
+      expect(gmail.sent.map((m) => m.to)).toEqual([mailAddress('p2')]);
+      expect((await recipientsOf(d.id)).find((r) => r.clientId === people2.p4)).toMatchObject({
+        status: 'FAILED',
+        failureCode: 'missing_value',
+      });
+    } finally {
+      await rename('Pat Four (fake)');
+    }
+  });
+
+  it('the Settings header, footer, disclaimer and reply address are on every email', async () => {
+    await inFirm('a', (tx) =>
+      tx.businessBrandProfile.create({
+        data: {
+          businessId: firms.a,
+          replyToEmail: `replies-${run}@firm.test`,
+          emailHeader: `Header ${run} & Co`,
+          emailFooter: `Footer ${run}`,
+          emailDisclaimer: `Disclaimer ${run}`,
+        },
+      }),
+    );
+    try {
+      await sentCampaign({ who: [people2.p2] });
+      gmail.sent.length = 0;
+      await runJob();
+      const m = gmail.sent[0]!;
+      expect(m.replyTo).toBe(`replies-${run}@firm.test`);
+      const order = [`Header ${run} &amp; Co`, 'Hi Pat', `Footer ${run}`, `Disclaimer ${run}`].map(
+        (part) => m.body.indexOf(part),
+      );
+      expect(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]!))).toBe(true);
+    } finally {
+      await inFirm('a', (tx) => tx.businessBrandProfile.delete({ where: { businessId: firms.a } }));
+    }
   });
 
   it('exports masked results for those who may, and nobody else', async () => {
@@ -2519,6 +2976,39 @@ describe('test send, templates and files', () => {
       ]),
     );
     expect(JSON.stringify(rows)).not.toContain('guide.pdf');
+  });
+
+  it('sends the attached file with every email, and a resend draft shares it safely', async () => {
+    const d = await draft({ name: mark('With a guide') });
+    await edit(d.id, { subject: 'Guide', body: '<p>See the guide.</p>' });
+    const ticket = UploadPutTicket.parse(ok(await start(d.id, pdf)));
+    storage.put(ticket, pdf);
+    const att = CommunicationAttachment.parse(
+      ok(
+        await call('post', '/attachments/uploads/confirm', ownerA, {
+          uploadToken: ticket.uploadToken,
+        }),
+      ),
+    );
+    ok(await audienceOf(d.id, { clientIds: [people2.p2, people2.p4] }));
+    ok(
+      await call('post', `/${d.id}/send`, ownerA, {
+        idempotencyKey: key(),
+        etag: (await getDetail(d.id)).etag,
+      }),
+    );
+    gmail.sent.length = 0;
+    gmail.fail.set(mailAddress('p4'), new DeliveryError('mailbox_full', false));
+    await runJob();
+    gmail.fail.clear();
+    expect(gmail.sent.filter((m) => m.subject === 'Guide').map((m) => m.attachments)).toEqual([
+      [{ fileName: 'guide.pdf', contentType: 'application/pdf', content: pdf }],
+    ]);
+    // The resend has the file too; removing it there leaves the sent campaign's file alone.
+    const again = detailOf(await call('post', `/${d.id}/resend-failed`, ownerA), 201);
+    expect(again.attachments.map((a) => a.id)).toEqual([att.id]);
+    ok(await call('delete', `/${again.id}/attachments/${att.id}`, ownerA));
+    expect([...storage.objects.keys()].some((k) => ticket.url.endsWith(k))).toBe(true);
   });
 
   it('checks the stored bytes and the channel', async () => {

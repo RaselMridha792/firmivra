@@ -15,6 +15,7 @@ import { api } from '../../../../../lib/api';
 import { useFirmZone, zonedDayKey } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { TP_KEY, card, useWhen, dayText, outlined, planError, primary } from './tp-shared';
+import { NoPortalLogin } from './no-portal-login';
 import { NextFields } from './plan-steps';
 
 /**
@@ -286,6 +287,7 @@ export function PlanWorkflow({
       ) : null}
       {dialog === 'SEND_TO_CLIENT' || dialog === 'DELIVER' ? (
         <SendDialog
+          clientId={plan.client.id}
           purposes={[
             ...(w.actions.includes('SEND_TO_CLIENT') ? (['REVIEW'] as const) : []),
             ...(w.actions.includes('DELIVER') ? (['DELIVERY'] as const) : []),
@@ -307,6 +309,7 @@ export function PlanWorkflow({
       ) : null}
       {dialog === 'REQUEST_INFORMATION' || dialog === 'RECORD_CLIENT_REQUEST' ? (
         <RequestDialog
+          clientId={plan.client.id}
           firm={dialog === 'REQUEST_INFORMATION'}
           onClose={close}
           onSubmit={async (kind, body) => {
@@ -573,11 +576,13 @@ function ReviewerDialog({
 }
 
 function SendDialog({
+  clientId,
   purposes,
   initial,
   onClose,
   onSubmit,
 }: {
+  clientId: string;
   purposes: readonly ('REVIEW' | 'DELIVERY')[];
   initial: 'REVIEW' | 'DELIVERY';
   onClose: () => void;
@@ -602,6 +607,7 @@ function SendDialog({
         onSubmit({ channel, purpose, ...(msg.trim() ? { message: msg.trim() } : {}) })
       }
     >
+      <NoPortalLogin clientId={clientId} />
       <Select
         label="Purpose"
         value={purpose}
@@ -632,10 +638,12 @@ function SendDialog({
 }
 
 function RequestDialog({
+  clientId,
   firm,
   onClose,
   onSubmit,
 }: {
+  clientId: string;
   firm: boolean;
   onClose: () => void;
   onSubmit: (kind: string, body: string) => Promise<void>;
@@ -659,6 +667,7 @@ function RequestDialog({
       onClose={onClose}
       onSubmit={() => onSubmit(kind, body.trim())}
     >
+      {firm ? <NoPortalLogin clientId={clientId} /> : null}
       <Select
         label={firm ? 'The client answers with' : 'The client asked for'}
         value={kind}

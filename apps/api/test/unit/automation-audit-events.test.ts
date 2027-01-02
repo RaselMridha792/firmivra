@@ -13,6 +13,8 @@ const CLIENT = '01900000-0000-7000-8000-0000000000c1';
 const INTAKE = '01900000-0000-7000-8000-0000000000a1';
 const DOC = '01900000-0000-7000-8000-0000000000d1';
 const RETURN = '01900000-0000-7000-8000-0000000000e1';
+const LEAD = '01900000-0000-7000-8000-0000000000f1';
+const PLAN = '01900000-0000-7000-8000-0000000000b1';
 const at = new Date('2026-11-04T15:00:00Z');
 
 type Row = { id: string; action: string; entityType: string; entityId: string; metadata: object };
@@ -96,6 +98,34 @@ function txOf(rows: Row[]) {
           },
         ]),
     },
+    lead: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            id: LEAD,
+            firstName: 'Lee',
+            lastName: 'Lead',
+            status: 'CONTACTED',
+            source: 'REFERRAL',
+            clientId: null,
+            assignedUserId: null,
+            tags: [],
+          },
+        ]),
+    },
+    taxPlan: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            id: PLAN,
+            clientId: CLIENT,
+            name: '2026 plan (fake)',
+            planYear: 2026,
+            status: 'UNDER_REVIEW',
+            client: { accountType: 'INDIVIDUAL' },
+          },
+        ]),
+    },
   } as unknown as TxClient;
 }
 
@@ -131,6 +161,51 @@ describe('audit-sourced trigger events', () => {
       rows[3]!.id,
     ]);
     expect((await load('document.returned', rows)).map((c) => c.occurrence)).toEqual([rows[2]!.id]);
+  });
+
+  it('counts a lead’s new stage and new assignee, edited alone or in bulk', async () => {
+    const rows = [
+      audit('lead.updated', 'lead', LEAD, { fields: ['phone'] }),
+      audit('lead.updated', 'lead', LEAD, { fields: ['status'] }),
+      audit('lead.bulk_stage', 'lead', LEAD, { fields: ['status'] }),
+      audit('lead.updated', 'lead', LEAD, { fields: ['assignedUserId'] }),
+      audit('lead.bulk_assign', 'lead', LEAD, { fields: ['assignedUserId'] }),
+    ];
+    const of = async (event: string) => (await load(event, rows)).map((c) => c.occurrence).sort();
+    expect(await of('lead.stage_changed')).toEqual([rows[1]!.id, rows[2]!.id]);
+    expect(await of('lead.assignment_changed')).toEqual([rows[3]!.id, rows[4]!.id]);
+  });
+
+  it('an accepted lead’s form is an approved one', async () => {
+    const rows = [
+      audit('intake.completed', 'intake', INTAKE),
+      audit('intake.accepted', 'intake', INTAKE),
+    ];
+    expect((await load('intake.approved', rows)).map((c) => c.occurrence).sort()).toEqual(
+      rows.map((r) => r.id),
+    );
+  });
+
+  it('counts every step that moves a tax plan as a status change, with both statuses', async () => {
+    const rows = [
+      audit('tax_plan.review_requested', 'tax_plan', PLAN, { from: 'DRAFT', to: 'UNDER_REVIEW' }),
+      audit('tax_plan.approval_recorded', 'tax_plan', PLAN, {
+        from: 'FINALIZED',
+        to: 'CLIENT_APPROVED',
+      }),
+      audit('tax_plan.finalized', 'tax_plan', PLAN, { from: 'IN_PROGRESS', to: 'FINALIZED' }),
+      audit('tax_plan.sent', 'tax_plan', PLAN, { from: 'FINALIZED', to: 'AWAITING_CLIENT' }),
+      // Finalized or sent again, its status as it was.
+      audit('tax_plan.finalized', 'tax_plan', PLAN, { from: 'FINALIZED', to: 'FINALIZED' }),
+      audit('tax_plan.sent', 'tax_plan', PLAN, { version: 3 }),
+    ];
+    const hits = await load('tax_plan.status_changed', rows);
+    expect(hits.map((h) => [h.fields['previousStatus'], h.fields['newStatus']]).sort()).toEqual([
+      ['DRAFT', 'UNDER_REVIEW'],
+      ['FINALIZED', 'AWAITING_CLIENT'],
+      ['FINALIZED', 'CLIENT_APPROVED'],
+      ['IN_PROGRESS', 'FINALIZED'],
+    ]);
   });
 
   it('counts a client update only when it changed the assignment', async () => {

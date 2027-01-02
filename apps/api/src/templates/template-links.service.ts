@@ -1,11 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
+import type { AnnouncementUnsubscribeInfo } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { isForeignKeyViolation, isUniqueViolation, notFound } from '../workspaces/common.js';
+import { readCampaignToken } from './campaign-unsubscribe.js';
 import type {
   CreateAudienceGroupBody,
   CreateDraftApprovalBody,
@@ -71,6 +75,7 @@ export class TemplateLinksService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -267,7 +272,21 @@ export class TemplateLinksService {
    * No-login check of an unsubscribe token: never names a client, never changes a row. The
    * firm's slug lets the page refuse a link opened on another firm's portal address.
    */
-  unsubscribeInfo(token: string): Promise<{ expiresAt: string; firmSlug: string }> {
+  unsubscribeInfo(token: string): Promise<AnnouncementUnsubscribeInfo> {
+    const campaign = readCampaignToken(this.env, token);
+    if (campaign)
+      return this.inFirm(campaign.businessId, async (tx) => {
+        const row = await tx.communicationRecipient.findFirst({
+          where: { businessId: campaign.businessId, id: campaign.recipientId },
+          select: { id: true },
+        });
+        if (!row) throw notFound();
+        const firm = await tx.business.findUniqueOrThrow({
+          where: { id: campaign.businessId },
+          select: { slug: true },
+        });
+        return { kind: 'CAMPAIGN' as const, expiresAt: null, firmSlug: firm.slug };
+      });
     const { businessId, hash } = this.parseToken(token);
     return this.inFirm(businessId, async (tx) => {
       const row = await tx.announcementUnsubscribeToken.findFirst({
@@ -279,12 +298,18 @@ export class TemplateLinksService {
         where: { id: businessId },
         select: { slug: true },
       });
-      return { expiresAt: row.expiresAt.toISOString(), firmSlug: firm.slug };
+      return {
+        kind: 'ANNOUNCEMENT' as const,
+        expiresAt: row.expiresAt.toISOString(),
+        firmSlug: firm.slug,
+      };
     });
   }
 
   /** Confirming the link is the only action that opts out; opening the page does nothing. */
   async confirmUnsubscribe(token: string): Promise<{ ok: true }> {
+    const campaign = readCampaignToken(this.env, token);
+    if (campaign) return this.confirmCampaign(campaign.businessId, campaign.recipientId);
     const { businessId, hash } = this.parseToken(token);
     await this.inFirm(businessId, async (tx) => {
       const row = await tx.announcementUnsubscribeToken.findFirst({
@@ -321,6 +346,100 @@ export class TemplateLinksService {
       { channel: 'EMAIL' },
     );
     return { ok: true };
+  }
+
+  /**
+   * A campaign email's link: the client or lead it was sent to gets no more campaign emails from
+   * the firm, and the results show them as unsubscribed. Pressing it again changes nothing.
+   */
+  private async confirmCampaign(businessId: string, id: string): Promise<{ ok: true }> {
+    return this.inFirm(businessId, async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM communication_recipients WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const row = await tx.communicationRecipient.findFirst({
+        where: { businessId, id },
+        select: {
+          clientId: true,
+          leadId: true,
+          status: true,
+          communicationId: true,
+          communication: { select: { status: true } },
+        },
+      });
+      if (!row) throw notFound();
+      const now = new Date();
+      let stopped = true;
+      for (const who of await this.sentTo(tx, businessId, row)) {
+        const standing = await tx.communicationConsent.findFirst({
+          where: { businessId, channel: 'EMAIL', ...who },
+          select: { id: true, status: true },
+        });
+        if (standing?.status === 'OPTED_OUT' || standing?.status === 'COMPLAINED') continue;
+        stopped = false;
+        const data = {
+          status: 'OPTED_OUT' as const,
+          source: 'unsubscribe_link',
+          sourceCommunicationId: row.communicationId,
+          changedByUserId: null,
+        };
+        if (standing) await tx.communicationConsent.update({ where: { id: standing.id }, data });
+        else
+          await tx.communicationConsent.create({
+            data: { businessId, channel: 'EMAIL', ...who, ...data },
+          });
+      }
+      const shown = ['SENT', 'DELIVERED', 'OPENED', 'CLICKED'].includes(row.status);
+      if (shown) {
+        await tx.communicationRecipient.update({
+          where: { id },
+          data: { status: 'UNSUBSCRIBED', unsubscribedAt: now },
+        });
+        // A cancelled campaign takes no more events.
+        if (row.communication.status !== 'CANCELLED')
+          await tx.communicationEvent.create({
+            data: {
+              businessId,
+              communicationId: row.communicationId,
+              recipientId: id,
+              type: 'UNSUBSCRIBED',
+              occurredAt: now,
+            },
+          });
+      }
+      if (!stopped || shown)
+        await this.audit.logIn(
+          tx,
+          'communication.unsubscribed',
+          { type: 'communication', id: row.communicationId },
+          { communicationId: row.communicationId, recipientId: id, channel: 'EMAIL' },
+          { businessId },
+        );
+      return { ok: true as const };
+    });
+  }
+
+  /** Who a campaign email went to, with the lead or the client that lead has become since. */
+  private async sentTo(
+    tx: TxClient,
+    businessId: string,
+    row: { clientId: string | null; leadId: string | null },
+  ): Promise<({ clientId: string } | { leadId: string })[]> {
+    if (row.clientId) return [{ clientId: row.clientId }];
+    const leads = new Set<string>();
+    const clients = new Set<string>();
+    for (let leadId = row.leadId; leadId && !leads.has(leadId);) {
+      leads.add(leadId);
+      const lead: { clientId: string | null; mergedIntoLeadId: string | null } | null =
+        await tx.lead.findFirst({
+          where: { businessId, id: leadId },
+          select: { clientId: true, mergedIntoLeadId: true },
+        });
+      if (lead?.clientId) clients.add(lead.clientId);
+      leadId = lead?.mergedIntoLeadId ?? null;
+    }
+    return [
+      ...[...leads].map((leadId) => ({ leadId })),
+      ...[...clients].map((clientId) => ({ clientId })),
+    ];
   }
 
   /** The client record of the caller's own portal login, or 404 while it has none. */

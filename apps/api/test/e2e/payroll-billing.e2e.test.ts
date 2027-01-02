@@ -233,6 +233,9 @@ describe('Payroll Review 3 F13: Stop Future Billing holds the recurring invoices
         nextSendOn: nyDay(42),
       }),
     ]);
+    // Its history says why: billing was stopped, no invoice was made for that period.
+    const skips = s.history.filter((h) => h.action.startsWith('period_skipped'));
+    expect(skips.map((h) => h.action)).toEqual(['period_skipped_billing_stopped']);
 
     // Resume Billing: the next period bills; the stopped one never does. Invoices already made
     // were not changed.

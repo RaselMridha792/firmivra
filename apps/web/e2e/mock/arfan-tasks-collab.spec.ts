@@ -77,3 +77,32 @@ test('the task with its discussion fits a phone without sideways scrolling', asy
   );
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test("a task on a colleague's client can be read and acknowledged, not changed", async ({
+  page,
+}) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/tasks?view=mine'));
+  const row = page.locator('tbody tr').filter({ hasText: 'Send bank account checklist' });
+  await expect(row.getByTestId('ack-badge')).toBeVisible();
+  await row.getByRole('button', { name: /Actions for/ }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['View']);
+  await page.keyboard.press('Escape');
+  await row.getByTestId('task-link').click();
+
+  await expect(page.getByTestId('task-read-only')).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Task actions' })).toHaveCount(0);
+  await expect(page.getByTestId('detail-attachments')).toHaveCount(0);
+  await expect(page.getByTestId('detail-info').getByRole('link')).toHaveCount(0);
+  await expect(page.getByTestId('detail-checklist').getByRole('checkbox').first()).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Post Comment' })).toHaveCount(0);
+  const card = page.getByTestId('detail-acknowledgment');
+  await card.getByRole('button', { name: 'Acknowledge' }).click();
+  await expect(card.getByText(/Acknowledged/)).toBeVisible();
+
+  // Its edit page says so and cannot be saved.
+  await page.goto(`${page.url().replace(/\?.*$/, '')}/edit`);
+  await expect(page.getByText('you cannot change it')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+});

@@ -42,6 +42,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { zonedInputDateTime, zonedInputToIso } from '../../../../../lib/firm-zone';
 import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
+import { refusedFiles } from '../../../../../lib/refused-files';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { uploadFile } from '../../../../../lib/upload';
 import { HtmlFrame } from '../../templates/_components/html-preview';
@@ -306,6 +307,7 @@ function ComposerForm({
   const [pendingChannel, setPendingChannel] = useState<CommunicationRow['channel']>();
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [refused, setRefused] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState<string>();
   /** CM-F06: where Back, the breadcrumb or Cancel go once the unsaved changes are settled. */
@@ -861,7 +863,9 @@ function ComposerForm({
                 }}
                 options={[
                   { value: '', label: 'Insert Personalization Field' },
-                  ...FIELDS.map((f) => ({ value: f, label: `[${f}]` })),
+                  ...FIELDS.filter((f) => channel !== 'ANNOUNCEMENT' || f !== 'Staff Name').map(
+                    (f) => ({ value: f, label: `[${f}]` }),
+                  ),
                 ]}
               />
             </div>
@@ -927,7 +931,8 @@ function ComposerForm({
           ) : null}
           {channel === 'ANNOUNCEMENT' ? recipients : null}
 
-          {channel !== 'SMS' ? (
+          {/* Files go with an email; one added to an announcement before can still be removed. */}
+          {channel === 'EMAIL' || (channel === 'ANNOUNCEMENT' && d.attachments.length > 0) ? (
             <div data-testid="attachments">
               <h2 className="mb-2 flex items-center gap-2 text-sm font-medium text-heading">
                 <span>
@@ -935,39 +940,57 @@ function ComposerForm({
                 </span>
                 <CommsHelp area="attachments" />
               </h2>
-              <FileDropzone
-                label="Attachments"
-                multiple
-                accept={[...TEMPLATE_ATTACHMENT_ACCEPT]}
-                maxBytes={TEMPLATE_ATTACHMENT_MAX_BYTES}
-                hints={['PDF, DOCX, XLSX, JPG, PNG (Max 10MB per file)']}
-                disabled={uploading || readOnly}
-                onReject={(r) =>
-                  notice(`${r[0]?.file.name ?? 'That file'} cannot be attached.`, 'error')
-                }
-                onFiles={async (files) => {
-                  // A new composer's draft first (Q3); what is typed is kept, not refreshed away.
-                  const saved = await save(true);
-                  if (!saved) return;
-                  setUploading(true);
-                  try {
-                    for (const file of files) {
-                      await uploadFile(file, {
-                        start: (facts) => api.communications.startAttachment(saved.id, facts),
-                        finish: (uploadToken) =>
-                          api.communications.confirmAttachment({ uploadToken }),
+              {channel === 'EMAIL' ? (
+                <FileDropzone
+                  label="Attachments"
+                  multiple
+                  accept={[...TEMPLATE_ATTACHMENT_ACCEPT]}
+                  maxBytes={TEMPLATE_ATTACHMENT_MAX_BYTES}
+                  hints={['PDF, DOCX, XLSX, JPG, PNG (Max 10MB per file, 20MB together)']}
+                  disabled={uploading || readOnly}
+                  onReject={(rejections) =>
+                    setRefused(
+                      refusedFiles(rejections, {
+                        types: 'PDF, DOCX, XLSX, JPG or PNG',
                         maxBytes: TEMPLATE_ATTACHMENT_MAX_BYTES,
-                      });
-                    }
-                    await refresh();
-                    notice('Attachment added.', 'success');
-                  } catch (e) {
-                    notice(errorMessage(e, COMM_ERRORS), 'error');
-                  } finally {
-                    setUploading(false);
+                      }),
+                    )
                   }
-                }}
-              />
+                  onFiles={async (files) => {
+                    setRefused('');
+                    // A new composer's draft first (Q3); what is typed is kept, not refreshed away.
+                    const saved = await save(true);
+                    if (!saved) return;
+                    setUploading(true);
+                    try {
+                      for (const file of files) {
+                        await uploadFile(file, {
+                          start: (facts) => api.communications.startAttachment(saved.id, facts),
+                          finish: (uploadToken) =>
+                            api.communications.confirmAttachment({ uploadToken }),
+                          maxBytes: TEMPLATE_ATTACHMENT_MAX_BYTES,
+                        });
+                      }
+                      await refresh();
+                      notice('Attachment added.', 'success');
+                    } catch (e) {
+                      notice(errorMessage(e, COMM_ERRORS), 'error');
+                    } finally {
+                      setUploading(false);
+                    }
+                  }}
+                />
+              ) : (
+                <p className="text-sm text-danger">
+                  Files are not sent with an announcement yet. Remove them to publish, or send an
+                  email.
+                </p>
+              )}
+              {channel === 'EMAIL' && refused ? (
+                <p role="alert" className="mt-2 text-sm wrap-anywhere text-danger">
+                  {refused}
+                </p>
+              ) : null}
               {d.attachments.length > 0 ? (
                 <ul className="mt-2">
                   {d.attachments.map((a) => (

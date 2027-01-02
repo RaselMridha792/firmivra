@@ -83,7 +83,8 @@ export function sendSummary(
   channel: 'EMAIL' | 'SMS',
 ): string {
   const noPhone = channel === 'SMS' ? recipients.filter((r) => !r.phone).length : 0;
-  const undelivered = Math.max(0, result.skipped - noPhone);
+  const optedOut = result.optedOut ?? 0;
+  const undelivered = Math.max(0, result.skipped - noPhone - optedOut);
   const what = channel === 'SMS' ? 'Text' : 'Email';
   const parts = [
     result.changed === 0
@@ -93,6 +94,10 @@ export function sendSummary(
   if (noPhone)
     parts.push(
       `${noPhone} without a saved phone number ${noPhone === 1 ? 'was' : 'were'} left out.`,
+    );
+  if (optedOut)
+    parts.push(
+      `${optedOut} ${optedOut === 1 ? 'was' : 'were'} left out (unsubscribed, or the address does not work).`,
     );
   if (undelivered)
     parts.push(

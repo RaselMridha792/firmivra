@@ -194,11 +194,12 @@ describe('Leads Review Two, L1', () => {
       stage: 'CONTACTED',
     });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(
-      await asOwnerA((tx) =>
-        tx.auditLog.count({ where: { action: 'lead.bulk_stage', entityId: lead.id } }),
-      ),
-    ).toBe(1);
+    const bulk = await asOwnerA((tx) =>
+      tx.auditLog.findMany({ where: { action: 'lead.bulk_stage', entityId: lead.id } }),
+    );
+    expect(bulk.map((b) => b.metadata)).toEqual([
+      { fields: ['status'], changes: { status: { from: 'IN_FOLLOW_UP', to: 'CONTACTED' } } },
+    ]);
   });
 
   it('R2 8: address, preferred contact, best time and date of birth are saved from the card', async () => {

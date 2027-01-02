@@ -159,6 +159,12 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     dueOn: '2026-12-15',
     link,
   },
+  'compliance-deadline.past-due': {
+    name: 'Sam Staff',
+    title: 'Form 1120 filing',
+    dueOn: '2026-12-15',
+    link: 'https://app.example.test/compliance/00000000-0000-4000-8000-000000000001',
+  },
   'invoice.sent': { name: 'Robin Example', invoiceNumber: 'INV-1042', link },
   'invoice.reminder': {
     name: 'Robin Example',

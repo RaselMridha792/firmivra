@@ -277,18 +277,24 @@ afterAll(async () => {
 });
 
 describe('a member’s meeting link', () => {
-  it('Staff set and clear their own; GET availability shows it; the audit has no link', async () => {
+  it('Staff set and clear their own; GET availability shows it to them, an Owner or an Admin; the audit has no link', async () => {
     const set = exact(MemberAvailability, await setLink(people.staffA.id, LINK_A, people.staffA));
     expect(set).toMatchObject({ member: { userId: people.staffA.id }, meetingUrl: LINK_A });
     expect(set.hours.length).toBeGreaterThan(0);
     const cleared = exact(MemberAvailability, await setLink(people.staffA.id, '', people.staffA));
     expect(cleared.meetingUrl).toBeNull();
     exact(MemberAvailability, await setLink(people.staffA.id, LINK_A, people.staffA));
-    const all = exact(Availability, await call('get', '/availability', people.staffA2));
-    const urlOf = (userId: string) =>
-      all.members.find((m) => m.member.userId === userId)?.meetingUrl;
-    expect(urlOf(people.staffA.id)).toBe(LINK_A);
-    expect(urlOf(people.ownerA.id)).toBeNull();
+    const seenBy = async (who: Who, userId: string) => {
+      const all = exact(Availability, await call('get', '/availability', who));
+      const m = all.members.find((x) => x.member.userId === userId)!;
+      return [m.meetingUrl, m.meetingUrlHidden];
+    };
+    for (const who of [people.staffA, people.ownerA, people.adminA]) {
+      expect(await seenBy(who, people.staffA.id)).toEqual([LINK_A, undefined]);
+    }
+    // A colleague sees that one is set, not the link.
+    expect(await seenBy(people.staffA2, people.staffA.id)).toEqual([null, true]);
+    expect(await seenBy(people.staffA2, people.ownerA.id)).toEqual([null, undefined]);
     const rows = (await auditRows()).filter((r) => r.action === 'meeting_link.set');
     expect(rows.map((r) => r.metadata)).toEqual([
       { userId: people.staffA.id, set: true },

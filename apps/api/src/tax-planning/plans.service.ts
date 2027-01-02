@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import type { Database, Prisma } from '@firmivra/db';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   type PlanClientFile,
   type PlanningGoal,
@@ -33,7 +33,8 @@ import {
   sentFields,
   toDay,
 } from '../workspaces/common.js';
-import { LIVE_DOCUMENT } from '../storage/document-records.js';
+import { LIVE_DOCUMENT, portalLogin } from '../storage/document-records.js';
+import { visible } from '../storage/my-documents.service.js';
 import { inputDef } from './catalog.js';
 import { freezeLayout, layoutFor } from './plan-layout.js';
 import {
@@ -454,6 +455,7 @@ export class TaxPlansService {
           goals: body.customGoals !== undefined ? withOther(body.goals, customGoals) : body.goals,
           otherGoal: customGoals[0] ?? null,
           customGoals,
+          notes: body.notes ?? null,
           assignedUserId: body.assignedUserId ?? null,
           targetCompletionOn: body.targetCompletionOn ? toDay(body.targetCompletionOn) : null,
           nextDiscussionOn: body.nextDiscussionOn ? toDay(body.nextDiscussionOn) : null,
@@ -959,6 +961,19 @@ export class TaxPlansService {
         ...(body.category !== undefined ? { category: body.category } : {}),
         ...(body.planStrategyId !== undefined ? { planStrategyId: body.planStrategyId } : {}),
       };
+      const oldId = body.replacesDocumentId;
+      const old = oldId
+        ? await tx.taxPlanDocument.findFirst({
+            where: { businessId, planId: id, documentId: oldId },
+            select: { category: true, planStrategyId: true },
+          })
+        : null;
+      if (oldId) {
+        if (!old) throw notFound();
+        const newer = (await this.read.newerVersions(ctx, [oldId])).get(oldId);
+        if (newer?.documentId !== body.documentId)
+          throw tpErrors.invalid('documentId', 'This is not the newest version of that file');
+      }
       await tx.taxPlanDocument.upsert({
         where,
         create: {
@@ -966,10 +981,22 @@ export class TaxPlansService {
           planId: id,
           documentId: body.documentId,
           addedByUserId: userId,
+          ...old,
           ...data,
         },
         update: data,
       });
+      if (oldId) {
+        await tx.taxPlanDocument.deleteMany({
+          where: { businessId, planId: id, documentId: oldId },
+        });
+        await this.audit.logIn(
+          tx,
+          'tax_plan.document_detached',
+          { type: 'tax_plan', id },
+          { clientId: plan.clientId, documentId: oldId },
+        );
+      }
       await this.touch(ctx, id);
       await this.audit.logIn(
         tx,
@@ -1049,6 +1076,38 @@ export class TaxPlansService {
   }
 
   /**
+   * The plan's shared files that none of the client's portal logins can open any more, because
+   * their access to the file was revoked or ended (the rule of My Documents). None for a client
+   * with no active login.
+   */
+  private async accessEnded(
+    tx: TxClient,
+    businessId: string,
+    clientId: string,
+    files: readonly PlanClientFile[],
+  ): Promise<Set<string>> {
+    const ids = files.map((d) => d.documentId);
+    if (ids.length === 0) return new Set();
+    const accounts = await tx.clientAccount.findMany({
+      where: { businessId, clientId, status: 'ACTIVE' },
+      select: { id: true, userId: true },
+    });
+    if (accounts.length === 0) return new Set();
+    const logins = await Promise.all(
+      accounts.map((a) => portalLogin(tx, { businessId, clientAccountId: a.id, userId: a.userId })),
+    );
+    const sources = logins
+      .flatMap((login) => [visible(login, 'FIRM'), visible(login, 'MINE')])
+      .filter((w) => w !== null);
+    const open = await tx.document.findMany({
+      where: { businessId, id: { in: ids }, OR: sources },
+      select: { id: true },
+    });
+    const opens = new Set(open.map((d) => d.id));
+    return new Set(ids.filter((id) => !opens.has(id)));
+  }
+
+  /**
    * Review 3 R04: the Client Plan. Exactly what the client is given if the plan is sent as it
    * stands (the content the PDF and the portal show), next to what they have now.
    */
@@ -1066,12 +1125,20 @@ export class TaxPlansService {
         orderBy: { version: 'desc' },
         select: { version: true, createdAt: true, snapshot: true },
       });
-      const documents = snapshot.sharedDocuments ?? [];
+      const inPlan = snapshot.sharedDocuments ?? [];
+      const ended = await this.accessEnded(ctx.tx, businessId, plan.clientId, inPlan);
+      const documents = inPlan.map((d) =>
+        ended.has(d.documentId) ? { ...d, accessEnded: true } : d,
+      );
       const sentSnapshot = given ? (given.snapshot as unknown as Snapshot) : null;
       const shared = new Map(documents.map((d) => [d.documentId, d]));
       const sentWith = sentSnapshot?.sharedDocuments ?? [];
-      // What the client can open now: the files sent with that version that are still shared.
-      const sentDocuments = sentWith.flatMap((d) => shared.get(d.documentId) ?? []);
+      // What the client can open now: the files sent with that version that are still shared and
+      // whose access was not ended.
+      const sentDocuments = sentWith.flatMap((d) => {
+        const file = shared.get(d.documentId);
+        return file && !file.accessEnded ? [file] : [];
+      });
       const ids = (files: PlanClientFile[]) =>
         files
           .map((d) => d.documentId)
@@ -1435,7 +1502,11 @@ export class TaxPlansService {
         ctx.tx,
         'tax_plan.finalized',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, version: v.version },
+        {
+          clientId: plan.clientId,
+          version: v.version,
+          ...(toFinal ? { from: plan.status, to: 'FINALIZED' } : {}),
+        },
       );
       return this.read.detailById(ctx, id);
     });
@@ -1767,7 +1838,12 @@ export class TaxPlansService {
         ctx.tx,
         'tax_plan.review_requested',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, from: plan.status, reviewerUserId: body.reviewerUserId },
+        {
+          clientId: plan.clientId,
+          from: plan.status,
+          to: 'UNDER_REVIEW',
+          reviewerUserId: body.reviewerUserId,
+        },
       );
       return this.read.detailById(ctx, id);
     });
@@ -1904,6 +1980,8 @@ export class TaxPlansService {
         { type: 'tax_plan', id },
         {
           clientId: plan.clientId,
+          from: plan.status,
+          to: 'CLIENT_APPROVED',
           version: sent.version,
           method: 'MANUAL',
           manualMethod: body.manualMethod,
@@ -1944,9 +2022,10 @@ export class TaxPlansService {
         },
         select: { id: true },
       });
+      const moves = !firm && clientRequestMoves(plan.status, body.kind);
       if (firm) {
         await this.planEvent(ctx, id, 'INFO_REQUESTED');
-      } else if (clientRequestMoves(plan.status, body.kind)) {
+      } else if (moves) {
         await this.moveTo(ctx, plan, 'READY_FOR_REVIEW', 'CLIENT_REQUEST');
       } else {
         await this.planEvent(ctx, id, 'CLIENT_REQUEST');
@@ -1955,7 +2034,12 @@ export class TaxPlansService {
         tx,
         firm ? 'tax_plan.information_requested' : 'tax_plan.client_request_recorded',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, requestId: row.id, kind: body.kind },
+        {
+          clientId: plan.clientId,
+          requestId: row.id,
+          kind: body.kind,
+          ...(moves ? { from: plan.status, to: 'READY_FOR_REVIEW' } : {}),
+        },
       );
       // R12: where the client answers it, in their portal's Tax Plans.
       const link = firm ? (await this.portalPlanLink(ctx, id)).replace(/\/[^/]+$/, '') : '';

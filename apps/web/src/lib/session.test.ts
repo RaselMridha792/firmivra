@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
+import { acted, BACKGROUND_HEADER, idleState, watchActivity } from './activity';
 import { claimCache, releaseCache, sessionFetch, setSession } from './session';
 
 const answer = (status: number, body: unknown) =>
@@ -178,5 +179,78 @@ describe("sessionFetch with the page's first script's answers (Dashboard V8)", (
     early('/api/v1/business', Promise.resolve(answer(200, { early: true })));
     await sessionFetch('/api/v1/business', { method: 'POST', body: '{}' });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('sessionFetch says when nobody is there (SEC-4)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setSession(null);
+  });
+
+  /** Whether each request sent so far carried the header. */
+  const marked = (fetch: ReturnType<typeof vi.fn>) =>
+    fetch.mock.calls.map(([, init]) =>
+      new Headers((init as RequestInit | undefined)?.headers).get(BACKGROUND_HEADER),
+    );
+
+  it("marks a screen's refresh once the person has done nothing for a minute, never their own request", async () => {
+    signedIn();
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(answer(200, {})));
+    vi.stubGlobal('fetch', fetch);
+    const page = new EventTarget();
+    watchActivity(page);
+    const poll = () =>
+      sessionFetch('/api/v1/business/dashboard', { headers: { accept: 'application/json' } });
+    // Opening the page, and a minute after it.
+    await poll();
+    vi.advanceTimersByTime(60_000);
+    await poll();
+    // Nobody has done anything since: the same refresh is marked, with its own headers kept.
+    vi.advanceTimersByTime(60_000);
+    await poll();
+    expect(marked(fetch)).toEqual([null, null, '1']);
+    const last = new Headers((fetch.mock.lastCall?.[1] as RequestInit).headers);
+    expect(last.get('accept')).toBe('application/json');
+    // Any key or click counts again at once.
+    page.dispatchEvent(new Event('keydown'));
+    await poll();
+    expect(marked(fetch).at(-1)).toBeNull();
+  });
+
+  it('keeps the mark when the request is sent again after a refresh', async () => {
+    const page = signedIn();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(answer(401, { error: { code: 'UNAUTHENTICATED', message: 'x' } }))
+      .mockResolvedValueOnce(answer(200, {}));
+    vi.stubGlobal('fetch', fetch);
+    acted();
+    vi.advanceTimersByTime(5 * 60_000);
+    expect((await sessionFetch('/api/v1/business/messages/threads')).status).toBe(200);
+    expect(page.refresh).toHaveBeenCalledTimes(1);
+    expect(marked(fetch)).toEqual(['1', '1']);
+  });
+
+  it("never marks an open in-person signing's check: the signer is in another tab", async () => {
+    signedIn();
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(answer(200, {})));
+    vi.stubGlobal('fetch', fetch);
+    acted();
+    // The staff member's last click was long ago; the kiosk still asks every minute.
+    for (let minute = 0; minute < 20; minute++) {
+      vi.advanceTimersByTime(60_000);
+      await sessionFetch('/api/v1/esign/in-person');
+    }
+    expect(marked(fetch)).toEqual(Array.from({ length: 20 }, () => null));
+    // The API counted them, so no tab of this browser warns of an idle sign-out.
+    expect(idleState()).toBe('active');
+    // Any other Firm Sign refresh is still a background one.
+    await sessionFetch('/api/v1/esign/requests');
+    expect(marked(fetch).at(-1)).toBe('1');
   });
 });

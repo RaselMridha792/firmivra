@@ -23,9 +23,10 @@ import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
+import { CHOSEN_PER_CALL } from '../notifications/reminder-jobs.js';
 import { memberNames, memberRef, notFound } from '../workspaces/common.js';
 import { LIVE_TASK } from './task-common.js';
-import { reach } from './task-read.service.js';
+import { opens, reach } from './task-read.service.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -169,10 +170,16 @@ export class TaskCollabService {
     return this.database.withScope({ kind: 'business', businessId }, fn);
   }
 
-  /** A live task the actor reaches (404 otherwise). */
-  private async task(tx: TxClient, businessId: string, actor: ClientsActor, id: string) {
+  /** A live task the actor reaches, or for reading and acknowledging may open (404 otherwise). */
+  private async task(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    which = reach,
+  ) {
     const t = await tx.task.findFirst({
-      where: { businessId, id, ...LIVE_TASK, ...reach(actor) },
+      where: { businessId, id, ...LIVE_TASK, ...which(actor) },
       select: {
         id: true,
         clientId: true,
@@ -193,7 +200,7 @@ export class TaskCollabService {
     id: string,
   ): Promise<TaskAcknowledgements> {
     return this.inFirm(businessId, async (tx) => {
-      await this.task(tx, businessId, actor, id);
+      await this.task(tx, businessId, actor, id, opens);
       return this.ackView(tx, businessId, actor, id);
     });
   }
@@ -205,7 +212,7 @@ export class TaskCollabService {
     id: string,
   ): Promise<TaskAcknowledgements> {
     const { view, assigner } = await this.inFirm(businessId, async (tx) => {
-      await this.task(tx, businessId, actor, id);
+      await this.task(tx, businessId, actor, id, opens);
       const row = await tx.taskAcknowledgement.findUnique({
         where: {
           businessId_taskId_assigneeUserId: {
@@ -262,7 +269,7 @@ export class TaskCollabService {
           assigneeUserId: actor.userId,
           required: true,
           acknowledgedAt: null,
-          task: { ...LIVE_TASK, status: 'OPEN', archivedAt: null, ...reach(actor) },
+          task: { ...LIVE_TASK, status: 'OPEN', archivedAt: null, ...opens(actor) },
         },
         select: { taskId: true, dueAt: true },
         orderBy: [{ dueAt: 'asc' }, { taskId: 'asc' }],
@@ -312,7 +319,7 @@ export class TaskCollabService {
 
   async comments(businessId: string, actor: ClientsActor, id: string): Promise<TaskComments> {
     return this.inFirm(businessId, async (tx) => {
-      await this.task(tx, businessId, actor, id);
+      await this.task(tx, businessId, actor, id, opens);
       const rows = await tx.taskComment.findMany({
         where: { businessId, taskId: id },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -356,14 +363,14 @@ export class TaskCollabService {
       { type: 'task', id },
       { commentId: view.id, mentions: body.mentionUserIds?.length ?? 0 },
     );
-    if (notify.length > 0) {
+    for (let i = 0; i < notify.length; i += CHOSEN_PER_CALL) {
       await this.notifier
         .notify({
           businessId,
           event: 'task.comment',
           recordId: id,
           actorUserId: actor.userId,
-          toUserIds: notify.slice(0, 50),
+          toUserIds: notify.slice(i, i + CHOSEN_PER_CALL),
           eventKey: `task.comment:${view.id}`,
         })
         .catch((e: unknown) =>

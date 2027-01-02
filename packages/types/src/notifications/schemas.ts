@@ -359,6 +359,22 @@ export const NOTIFICATION_EVENTS = {
     kind: 'compliance_deadline',
     to: 'client',
   },
+  /**
+   * A deadline still open after its due date, when the firm or its recurring deadline asks for the
+   * notice: the assigned member, or the Owners and Admins when it is escalated or nobody has it
+   * (the caller names them). A bell item and an email.
+   */
+  'compliance-deadline.past-due': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'staff',
+  },
+  /** A recurring deadline made for a client, when it says to notify the team. Bell only. */
+  'compliance-deadline.created': {
+    category: 'SERVICES',
+    kind: 'compliance_deadline',
+    to: 'staff',
+  },
 } as const satisfies Record<
   string,
   {

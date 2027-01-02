@@ -403,7 +403,7 @@ export function DefaultSettings() {
         <SectionCard
           id="modules"
           title="Default Module Access"
-          subtitle="Choose which features are on by default for new firms."
+          subtitle="Choose which features are on by default for new firms. Not active yet: this changes nothing for new firms."
           icon={Cube}
         >
           <Body query={features} rows={4}>

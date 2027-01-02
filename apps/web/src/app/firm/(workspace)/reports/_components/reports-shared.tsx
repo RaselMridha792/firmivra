@@ -108,6 +108,9 @@ export function BarChart({
   const max = Math.max(1, ...all);
   const fmt = (v: number) => (chart.money ? moneyWhole(v) : v.toLocaleString('en-US'));
   const n = chart.labels.length;
+  const gap = n > 31 ? 'gap-px' : 'gap-1.5';
+  // Over 12 periods only every second (third...) label is written; each point still says its own.
+  const step = Math.max(1, Math.ceil(n / 12));
   const said = (i: number) =>
     chart.series.map((s) => `${s.label}: ${fmt(s.values[i] ?? 0)}`).join(', ');
   const go = (i: number) => {
@@ -165,7 +168,7 @@ export function BarChart({
           </svg>
         ) : null}
         <ul
-          className={`flex gap-1.5 ${kind === 'BAR' ? `${height} items-end border-b border-divider` : 'absolute inset-0'}`}
+          className={`flex ${gap} ${kind === 'BAR' ? `${height} items-end border-b border-divider` : 'absolute inset-0'}`}
           aria-label={`Chart: ${chart.series.map((s) => s.label).join(' and ')}. Arrow keys move between periods.`}
           data-testid="chart-points"
         >
@@ -226,10 +229,14 @@ export function BarChart({
         </ul>
       </div>
       {labels ? (
-        <ul aria-hidden className="mt-1 flex gap-1.5 text-[10px] text-muted">
-          {chart.labels.map((l) => (
-            <li key={l} className="flex-1 text-center">
-              {l}
+        <ul
+          aria-hidden
+          className={`mt-1 flex ${gap} text-[10px] text-muted`}
+          data-testid="chart-labels"
+        >
+          {chart.labels.map((l, i) => (
+            <li key={l} className="flex min-w-0 flex-1 justify-center text-center">
+              {i % step === 0 ? <span>{l}</span> : null}
             </li>
           ))}
         </ul>

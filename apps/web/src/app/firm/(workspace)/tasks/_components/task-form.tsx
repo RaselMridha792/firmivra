@@ -144,11 +144,13 @@ export function TaskFormScreen({
       loadNote={
         id !== undefined && task.isError
           ? errorMessage(task.error, TASK_ERRORS)
-          : draftId !== undefined && draft.isError
-            ? errorMessage(draft.error, TASK_ERRORS)
-            : prefill?.clientId && prefillClient.isError
-              ? 'The client could not be loaded. Choose the client below.'
-              : undefined
+          : task.data?.readOnly
+            ? 'The client of this task is assigned to someone else, so you cannot change it.'
+            : draftId !== undefined && draft.isError
+              ? errorMessage(draft.error, TASK_ERRORS)
+              : prefill?.clientId && prefillClient.isError
+                ? 'The client could not be loaded. Choose the client below.'
+                : undefined
       }
     />
   );

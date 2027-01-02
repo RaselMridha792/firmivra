@@ -141,6 +141,15 @@ async function upload(
   return call('post', '/leads/messages/images/confirm', who, { uploadToken: ticket.uploadToken });
 }
 
+async function inFirmA(work: Parameters<typeof runInScope<unknown>>[2]): Promise<void> {
+  const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+  try {
+    await runInScope(owner, { kind: 'business', businessId: firms.a.id }, work);
+  } finally {
+    await owner.$disconnect();
+  }
+}
+
 beforeAll(async () => {
   const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
   await runInScope(owner, { kind: 'platform' }, async (tx) => {
@@ -389,6 +398,33 @@ describe('Formatted Send Email (POST /business/leads/messages with html)', () =>
     expect(data.html).toContain(`<img src="${png.url}" alt="" width="240"`);
     expect(data.html).not.toContain('script');
     expect(data.html).not.toContain('example.test/x.png');
+
+    // A lead who unsubscribed is left out, and the answer says so.
+    await inFirmA((tx) =>
+      tx.communicationConsent.create({
+        data: {
+          businessId: firms.a.id,
+          leadId: lead.id,
+          channel: 'EMAIL',
+          status: 'OPTED_OUT',
+          source: 'unsubscribe_link',
+        },
+      }),
+    );
+    outbox.length = 0;
+    const left = Result.parse(
+      ok(
+        await call('post', '/leads/messages', people.ownerA, {
+          ids: [lead.id],
+          channel: 'EMAIL',
+          subject: 'Again',
+          body: 'Hello again',
+        }),
+      ),
+    );
+    expect(left).toEqual({ changed: 0, skipped: 1, optedOut: 1 });
+    expect(outbox).toHaveLength(0);
+    await inFirmA((tx) => tx.communicationConsent.deleteMany({ where: { leadId: lead.id } }));
 
     // Nothing left to show: the plain text goes out.
     outbox.length = 0;

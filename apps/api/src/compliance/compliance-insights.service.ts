@@ -27,6 +27,7 @@ import {
 import { fiscalBasisOf } from './compliance-fiscal.js';
 import { manualChecksOf, ruleInputsOf } from './compliance-explain.js';
 import { changePreviewOf, headerOf, nextActionOf, riskReasonsOf } from './compliance-overview.js';
+import { publishedEntry } from './compliance-published-entry.js';
 import { deadlineSchedules, scheduleSelect } from './compliance-schedule-lookup.js';
 import { firmNow, loadLeadTimes, targetSelect, targetsOf } from './compliance-targets.js';
 import { addDays, day, errors, isoDay, OPEN_STATUSES, parseDay } from './compliance.shared.js';
@@ -223,8 +224,13 @@ export class ComplianceInsightsService {
     const { rule, client } = r;
     const criteria = (rule.criteria ?? {}) as Record<string, unknown>;
     const facts = client.complianceFacts;
-    const entry = rule.calendarEntry;
     const dueOn = isoDay(r.dueOn);
+    // The rule's own entry, or the published version's once that is where the date came from.
+    const own = rule.calendarEntry;
+    const entry =
+      own && day(own.dueOn) !== dueOn
+        ? ((await publishedEntry(txOf(this.tenantPrisma.db), own))?.entry ?? own)
+        : own;
     // Dismissing replaces the reason, and with it how the date was found.
     const basis = fiscalBasisOf(r.reason);
     const formula = basis ? ComplianceFormulaRule.safeParse(entry?.rule).data : undefined;

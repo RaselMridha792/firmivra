@@ -3214,6 +3214,51 @@ describe('recurring definitions', () => {
       'NOT_A_MEMBER',
     );
   });
+
+  it('counts the next date from the firm’s own day, not the UTC one', async () => {
+    const setZone = (timezone: string) =>
+      asOwner(ids.firmB, (tx) =>
+        tx.businessSettings.upsert({
+          where: { businessId: ids.firmB },
+          create: { businessId: ids.firmB, timezone },
+          update: { timezone },
+        }),
+      );
+    const before = await asOwner(ids.firmB, (tx) =>
+      tx.businessSettings.findUnique({
+        where: { businessId: ids.firmB },
+        select: { timezone: true },
+      }),
+    );
+    // A zone whose day is never the UTC one now: behind it in the UTC morning, else ahead of it.
+    const now = new Date();
+    const zone = now.getUTCHours() < 10 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati';
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(now);
+    const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const nextOf = async (on: string) => {
+      const [, month, day] = on.split('-').map(Number);
+      const made = await mk(
+        {
+          frequency: 'ANNUAL',
+          repeatRule: { month, day },
+          startOn: plus(-900),
+          holidayRule: 'NONE',
+        },
+        people.ownerB,
+        ids.firmB,
+      );
+      return made.nextDueOn;
+    };
+    await setZone(zone);
+    try {
+      expect(await nextOf(today)).toBe(today);
+      expect(await nextOf(yesterday)).not.toBe(yesterday);
+    } finally {
+      await setZone(before?.timezone ?? 'America/New_York');
+    }
+  });
 });
 
 describe('applicability rules and suggestions', () => {
@@ -3259,6 +3304,14 @@ describe('applicability rules and suggestions', () => {
     });
     entry = calendar.entries.find((e) => e.name === 'S corp return')!.id;
     formula = calendar.entries.find((e) => e.name === 'Formula return')!.id;
+    for (const action of ['verify', 'publish']) {
+      const res = await call(
+        'post',
+        `/compliance/calendars/${calendar.id}/${action}`,
+        people.ownerA,
+      );
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    }
   });
 
   it('creates a rule for a library entry, which a Staff member cannot', async () => {

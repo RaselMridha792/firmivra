@@ -26,6 +26,8 @@ import { AuditService } from '../audit/audit.service.js';
 import { firmFooter, withFirmFooterHtml } from '../templates/firm-footer.js';
 import { recordTemplateUse } from '../templates/template-use.js';
 import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { sanitize, stripTags } from '../templates/html.js';
 import { BUILT_IN_FIELDS, builtIn, fieldsIn, fill, smsLength } from '../templates/merge-fields.js';
@@ -40,7 +42,8 @@ import {
   keyOf,
   type Person,
 } from './communications-audience.service.js';
-import { mergeValues } from './merge-values.js';
+import { campaignEmailHtml, type CampaignFirm, campaignFirm } from './campaign-email.js';
+import { type MergeFirm, mergeValues } from './merge-values.js';
 import { attachmentChecks, scanOf, storedAttachments } from './communication-attachments.js';
 import type {
   AudienceCandidatesQ,
@@ -144,6 +147,7 @@ export class CommunicationsService {
     private readonly audience: CommunicationAudienceService,
     private readonly audit: AuditService,
     private readonly providers: CommunicationProviders,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private run<T>(
@@ -638,6 +642,7 @@ export class CommunicationsService {
         for (const [k, v] of Object.entries(s)) tot[k] = (tot[k] ?? 0) + v;
       const delivered =
         (tot.DELIVERED ?? 0) + (tot.OPENED ?? 0) + (tot.CLICKED ?? 0) + (tot.UNSUBSCRIBED ?? 0);
+      const confirmed = delivered - (tot.UNSUBSCRIBED ?? 0);
       const bad = (tot.FAILED ?? 0) + (tot.BOUNCED ?? 0);
       const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : null);
       const channels = await Promise.all(
@@ -650,7 +655,8 @@ export class CommunicationsService {
           sending,
           sent: sentRows.length,
           recipientsReached: sentRows.reduce((n, r) => n + (r.finalCount ?? 0), 0),
-          deliveryRatePercent: pct(delivered, delivered + bad),
+          // Null while emails went out and no delivery was reported back: that is not 0%.
+          deliveryRatePercent: tot.SENT && !confirmed ? null : pct(delivered, delivered + bad),
           openRatePercent: pct((tot.OPENED ?? 0) + (tot.CLICKED ?? 0), delivered),
           clickRatePercent: pct(tot.CLICKED ?? 0, delivered),
           failed: failedRecipients,
@@ -1048,14 +1054,14 @@ export class CommunicationsService {
           phone: r.phone,
         };
       }
-      const [business, custom] = await Promise.all([
-        ctx.tx.business.findUnique({ where: { id: ctx.businessId }, select: { name: true } }),
+      const [firm, custom] = await Promise.all([
+        this.firmFor(ctx, c),
         ctx.tx.customMergeField.findMany({
           where: { businessId: ctx.businessId },
           select: { key: true, label: true, fallback: true },
         }),
       ]);
-      const own = this.valuesFor(person, business?.name ?? '', custom);
+      const own = this.valuesFor(person, firm, custom);
       const examples = new Map(BUILT_IN_FIELDS.map((f) => [f.key.toLowerCase(), f.example]));
       // A real person's own fields win; what we cannot know yet stays as its [token].
       const values = person ? own : new Map([...examples, ...own]);
@@ -1528,13 +1534,23 @@ export class CommunicationsService {
 
   // ---------- Review ----------
 
+  /** The firm a communication comes from, with the member who made it for an email or a text. */
+  firmFor(ctx: Pick<SegCtx, 'tx' | 'businessId'>, c: Row): Promise<CampaignFirm> {
+    return campaignFirm(
+      ctx.tx,
+      ctx.businessId,
+      this.env.PORTAL_BASE_URL,
+      c.channel === 'ANNOUNCEMENT' ? null : c.createdByUserId,
+    );
+  }
+
   /** The values a person gives to the merge fields. */
   valuesFor(
     p: Person | null,
-    firmName: string,
+    firm: MergeFirm,
     custom: { key: string; label: string; fallback: string | null }[],
   ): Map<string, string> {
-    return mergeValues(p, firmName, custom);
+    return mergeValues(p, firm, custom);
   }
 
   private async checks(
@@ -1589,7 +1605,7 @@ export class CommunicationsService {
       block('MISSING_SUBJECT', c.channel === 'EMAIL' ? 'Add a subject' : 'Add a title');
     if (!c.body.trim()) block('EMPTY_BODY', 'Write a message');
     // The scan gap: nothing goes out until every file is CLEAN.
-    checks.push(...attachmentChecks(storedAttachments(c.attachments)));
+    checks.push(...attachmentChecks(storedAttachments(c.attachments), c.channel));
     const custom = await ctx.tx.customMergeField.findMany({
       where: { businessId: ctx.businessId },
       select: { key: true, label: true, fallback: true },
@@ -1599,19 +1615,30 @@ export class CommunicationsService {
     const unknown = used.filter((f) => !builtIn(f) && !known.has(f.toLowerCase()));
     if (unknown.length)
       block('UNKNOWN_FIELDS', `Unknown merge fields: ${unknown.map((u) => `[${u}]`).join(', ')}`);
-    const business = await ctx.tx.business.findUnique({
-      where: { id: ctx.businessId },
-      select: { name: true },
-    });
-    const first = audience.eligible[0] ?? null;
-    const values = this.valuesFor(first, business?.name ?? '', custom);
-    const unresolved = used.filter((f) => !unknown.includes(f) && !values.has(f.toLowerCase()));
-    if (unresolved.length)
-      checks.push({
-        code: 'UNRESOLVED_FIELDS',
-        severity: 'WARN',
-        message: `No value yet for ${unresolved.map((u) => `[${u}]`).join(', ')}; they stay as written`,
-      });
+    const firm = await this.firmFor(ctx, c);
+    if (c.channel === 'EMAIL' && !firm.postalAddress)
+      block(
+        'MISSING_ADDRESS',
+        'Add your firm’s street address and city in Settings > Company Profile. Every campaign email must show them.',
+      );
+    // Every recipient is looked at, so nobody gets a raw [Field Name].
+    const people = audience.eligible;
+    const missing = new Map<string, number>();
+    for (const p of people) {
+      const values = this.valuesFor(p, firm, custom);
+      for (const f of used)
+        if (!unknown.includes(f) && !values.has(f.toLowerCase()))
+          missing.set(f, (missing.get(f) ?? 0) + 1);
+    }
+    if (missing.size) {
+      const which = [...missing].map(([f, n]) =>
+        n === people.length ? `[${f}]` : `[${f}] (${n} of ${people.length} recipients)`,
+      );
+      block(
+        'UNRESOLVED_FIELDS',
+        `No value for ${which.join(', ')}. Replace it with your own words or add the missing details.`,
+      );
+    }
     if (c.status === 'SCHEDULED' && c.scheduledFor && c.scheduledFor.getTime() <= Date.now())
       block('SCHEDULE_IN_PAST', 'The schedule time has passed');
     if (c.channel === 'ANNOUNCEMENT') {
@@ -1626,18 +1653,26 @@ export class CommunicationsService {
         severity: 'OK',
         message: 'Consent and suppression are checked again when it goes out',
       });
-    return { checks, conn, values, custom };
+    return { checks, conn, firm, custom };
   }
 
   review(tenant: TenantContext, userId: string, id: string): Promise<CommunicationReview> {
     return this.run(tenant, userId, async (ctx) => {
       const c = await this.load(ctx, id);
       const audience = await this.audience.compute(ctx, c);
-      const { checks, conn, values } = await this.checks(ctx, c, audience);
+      const { checks, conn, firm, custom } = await this.checks(ctx, c, audience);
+      const first = audience.eligible[0] ?? null;
       const examples = new Map(BUILT_IN_FIELDS.map((f) => [f.key.toLowerCase(), f.example]));
-      const merged = new Map([...examples, ...values]);
+      const values = this.valuesFor(first, firm, custom);
+      // Real values only once there is a recipient: what has none shows as its [token].
+      const merged = first ? values : new Map([...examples, ...values]);
       const mode = c.channel === 'SMS' ? 'text' : 'html';
-      const body = fill(c.body, merged, mode);
+      // An email from a template also gets its footer and disclaimer when it goes out (launch).
+      const text =
+        c.channel === 'EMAIL' && c.templateId
+          ? withFirmFooterHtml(c.body, await firmFooter(ctx.tx, ctx.businessId))
+          : c.body;
+      const body = fill(text, merged, mode);
       const subject = c.subject ? fill(c.subject, merged, 'text') : null;
       const sender = conn ? this.senderOf(conn, c.channel, true) : null;
       const ready = await this.readiness(ctx, c.channel);
@@ -1648,7 +1683,8 @@ export class CommunicationsService {
         subject: c.subject,
         preview: {
           subject: subject?.text ?? null,
-          body: body.text,
+          // An email as it goes out, with the firm's details and the unsubscribe line.
+          body: c.channel === 'EMAIL' ? campaignEmailHtml(body.text, firm, '#') : body.text,
           unresolved: [...new Set([...body.unresolved, ...(subject?.unresolved ?? [])])],
         },
         timing: {
@@ -1918,7 +1954,14 @@ export class CommunicationsService {
     const ctx = await this.jobCtx(tx, businessId, c.createdByUserId);
     const audience = ctx ? await this.audience.compute(ctx, c) : null;
     const checks = ctx && audience ? (await this.checks(ctx, c, audience)).checks : [];
-    const blocking = checks.filter((k) => k.severity === 'BLOCK' && k.code !== 'SCHEDULE_IN_PAST');
+    // A person without a field's value is left out on their own when it goes out (deliver); an
+    // announcement has no such step.
+    const blocking = checks.filter(
+      (k) =>
+        k.severity === 'BLOCK' &&
+        k.code !== 'SCHEDULE_IN_PAST' &&
+        (k.code !== 'UNRESOLVED_FIELDS' || c.channel === 'ANNOUNCEMENT'),
+    );
     if (!ctx || !audience || blocking.length) {
       await tx.communication.update({
         where: { id: c.id },
@@ -2016,7 +2059,13 @@ export class CommunicationsService {
       const now = new Date();
       // What is not yet sent stops; what went out stays.
       await ctx.tx.communicationRecipient.updateMany({
-        where: { businessId: ctx.businessId, communicationId: c.id, status: 'QUEUED' },
+        // One being sent right now is left to its own result.
+        where: {
+          businessId: ctx.businessId,
+          communicationId: c.id,
+          status: 'QUEUED',
+          sentAt: null,
+        },
         data: { status: 'NOT_SENT', failureCode: 'cancelled' },
       });
       const saved = await ctx.tx.communication.update({

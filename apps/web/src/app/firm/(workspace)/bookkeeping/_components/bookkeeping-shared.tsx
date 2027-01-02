@@ -139,6 +139,12 @@ export function useFirmDateTime(): (iso: string) => string {
   return (iso: string) => dateTimeText(iso, timeZone);
 }
 
+/** The day of a time in the firm's time zone, as `dayText`. */
+export function useFirmDayText(): (iso: string) => string {
+  const timeZone = useFirmTimeZone();
+  return (iso: string) => dayText(dayIn(timeZone, new Date(iso)));
+}
+
 /** The change against the period before, when there is one to compare; `badWhenUp` for costs. */
 export const trendOf = (k: BookkeepingKpi, badWhenUp = false): KpiTrend | undefined => {
   if (k.changePercent === null) return undefined;
@@ -226,7 +232,7 @@ export const BK_ERRORS: Record<string, string> = {
   STATEMENTS_MISSING:
     "Each reconciled account needs the period's statement first: start its reconciliation.",
   RECON_OPEN:
-    "Approve every reconciliation of this report's period first: a report never skips the reconciliation.",
+    "Approve the period's reconciliation for every reconciled account first: a report or a close never skips it.",
 };
 
 export const gold =

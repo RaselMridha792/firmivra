@@ -298,6 +298,8 @@ export class SignInService {
       throw httpError(e.code);
     }
     if (!user) throw portalTurnedOff();
+    // A member whose Access Start Date is still to come is told so, once the password is right.
+    if (place.pool === 'STAFF') await this.staffSessions.assertStarted(user.id);
     return this.next(step, user.id, place, emailKey);
   }
 

@@ -51,7 +51,8 @@ import {
 } from './communications-provider.js';
 import { type SegCtx, CommunicationSegmentsService } from './communications-segments.service.js';
 import { CommunicationsService } from './communications.service.js';
-import { HELD_ON_DEV } from './firmivra-mail.js';
+import { campaignEmailHtml } from './campaign-email.js';
+import { FIRMIVRA_MAIL, HELD_ON_DEV } from './firmivra-mail.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -181,8 +182,8 @@ export class CommunicationExtrasService {
             : 'This draft has no sender yet. Choose one under From, save, and send the test again.',
           details: { route: 'INTEGRATIONS' },
         });
-      const [business, custom] = await Promise.all([
-        ctx.tx.business.findUnique({ where: { id: ctx.businessId }, select: { name: true } }),
+      const [firm, custom] = await Promise.all([
+        this.campaigns.firmFor(ctx, c),
         ctx.tx.customMergeField.findMany({
           where: { businessId: ctx.businessId },
           select: { key: true, label: true, fallback: true },
@@ -196,20 +197,22 @@ export class CommunicationExtrasService {
         phone: me?.phone ?? null,
       };
       const examples = new Map(BUILT_IN_FIELDS.map((f) => [f.key.toLowerCase(), f.example]));
-      const values = new Map([
-        ...examples,
-        ...this.campaigns.valuesFor(person, business?.name ?? '', custom),
-      ]);
+      const values = new Map([...examples, ...this.campaigns.valuesFor(person, firm, custom)]);
       const channel = c.channel;
+      const text = fill(c.body, values, channel === 'SMS' ? 'text' : 'html').text;
       const message: DeliveryMessage = {
         channel,
         connectionId: conn.id,
         businessId: ctx.businessId,
         to: to as string,
-        fromName: c.fromName,
-        replyTo: c.replyTo,
+        fromName: conn.provider === FIRMIVRA_MAIL ? firm.fromName : c.fromName,
+        replyTo: c.replyTo ?? (channel === 'EMAIL' ? firm.replyTo : null),
         subject: c.subject ? `[Test] ${fill(c.subject, values, 'text').text}` : null,
-        body: fill(c.body, values, channel === 'SMS' ? 'text' : 'html').text,
+        // A test's unsubscribe line is there to see; its link leads nowhere.
+        body: channel === 'EMAIL' ? campaignEmailHtml(text, firm, '#') : text,
+        ...(channel === 'EMAIL'
+          ? { previewText: fill(c.previewText ?? '', values, 'text').text }
+          : {}),
         reference: `test-${randomUUID()}`,
       };
       return { adapter, message, communicationId: c.id };
@@ -429,8 +432,17 @@ export class CommunicationExtrasService {
         { type: 'communication', id: c.id },
         { communicationId: c.id, attachmentId },
       );
-      return found.s3Key;
+      // A resend draft shares its files with the campaign it came from: that one keeps them.
+      const shared = await ctx.tx.communication.count({
+        where: {
+          businessId,
+          id: { not: c.id },
+          attachments: { array_contains: [{ s3Key: found.s3Key }] },
+        },
+      });
+      return shared ? null : found.s3Key;
     });
+    if (key === null) return { ok: true };
     await this.storage.remove(key).catch(() => {
       this.logger.warn(`Could not delete a removed communication attachment in firm ${businessId}`);
     });

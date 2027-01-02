@@ -692,7 +692,10 @@ describe('SignInService: MFA is never skipped for staff and Super Admins (#16 it
       { log: vi.fn() } as never,
       env,
       { notify: vi.fn() } as never,
-      { revokeForUser: vi.fn().mockResolvedValue(0) } as never,
+      {
+        revokeForUser: vi.fn().mockResolvedValue(0),
+        assertStarted: vi.fn().mockResolvedValue(undefined),
+      } as never,
       { verify: vi.fn() } as never,
     );
     await expect(service.signIn(sitePlace(site), 'owner@lvp.test', 'pw')).rejects.toThrow(

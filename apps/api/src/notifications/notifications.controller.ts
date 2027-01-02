@@ -10,7 +10,14 @@ import {
   UpdateNotificationPreferencesRequest,
 } from '@firmivra/types';
 import { z } from 'zod';
-import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
+import {
+  Access,
+  CurrentAuth,
+  CurrentTenant,
+  EveryMember,
+  FIRM_STAFF,
+  Roles,
+} from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { Notifier } from './notifier.js';
@@ -39,12 +46,14 @@ function meOf(auth: AuthContext | undefined, tenant: TenantContext | undefined):
 /**
  * The same six routes on both sites (R6 step 7, docs/api/notifications.yaml). Guards run first
  * (cross-site 415 and 403, 401, the tenant guard's 400, 404 and 403), then the pipes' 400, then
- * the service's 404 for an item that is not the caller's own.
+ * the service's 404 for an item that is not the caller's own. The bell's four are open to every
+ * member.
  */
 abstract class NotificationRoutes {
   constructor(protected readonly notifications: NotificationsService) {}
 
   @Get('notifications')
+  @EveryMember()
   list(
     @CurrentAuth() auth: AuthContext | undefined,
     @CurrentTenant() tenant: TenantContext | undefined,
@@ -54,6 +63,7 @@ abstract class NotificationRoutes {
   }
 
   @Get('notifications/unread-count')
+  @EveryMember()
   unreadCount(
     @CurrentAuth() auth: AuthContext | undefined,
     @CurrentTenant() tenant: TenantContext | undefined,
@@ -63,6 +73,7 @@ abstract class NotificationRoutes {
 
   @Post('notifications/read-all')
   @HttpCode(200)
+  @EveryMember()
   markAllRead(
     @CurrentAuth() auth: AuthContext | undefined,
     @CurrentTenant() tenant: TenantContext | undefined,
@@ -73,6 +84,7 @@ abstract class NotificationRoutes {
 
   @Post('notifications/:id/read')
   @HttpCode(200)
+  @EveryMember()
   markRead(
     @CurrentAuth() auth: AuthContext | undefined,
     @CurrentTenant() tenant: TenantContext | undefined,

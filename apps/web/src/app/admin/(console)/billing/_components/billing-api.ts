@@ -16,9 +16,6 @@ import {
   type BillingPaymentIssuesPage,
   type PlatformPaymentAttemptItem,
   type PlatformDisputeItem,
-  type RetryBillingInvoiceRequest,
-  type SendFailureEmailRequest,
-  type BillingActionReasonRequest,
   type SaveDisputeNoteRequest,
   type UploadDisputeEvidenceRequest,
   type DisputeDecisionRequest,
@@ -295,6 +292,7 @@ function detailOut(d: ApiInvoiceDetail): InvoiceDetail {
     credits: d.credits,
     documents,
     schedule: d.schedule ? { id: d.schedule.id, template: d.schedule.description } : null,
+    emailedTo: d.emailedTo,
   };
 }
 
@@ -1120,25 +1118,10 @@ const real = {
   paymentIssues: async (query: BillingPaymentIssuesQuery = {}): Promise<BillingPaymentIssuesPage> =>
     api.adminBilling.paymentIssues(query),
 
-  retryInvoice: async (
-    id: string,
-    body: RetryBillingInvoiceRequest = {},
-  ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: ApiInvoiceDetail }> =>
-    api.adminBilling.retryInvoice(id, body),
-
   invoiceAttempts: async (id: string): Promise<PlatformPaymentAttemptItem[]> =>
     api.adminBilling.invoiceAttempts(id),
 
-  sendFailureEmail: async (id: string, body: SendFailureEmailRequest = {}): Promise<BillingOk> =>
-    api.adminBilling.sendFailureEmail(id, body),
-
   contactFirm: async (id: string): Promise<BillingOk> => api.adminBilling.contactFirm(id),
-
-  suspendFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
-    api.adminBilling.suspendFirm(firmId, body),
-
-  cancelFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
-    api.adminBilling.cancelFirm(firmId, body),
 
   disputes: async (): Promise<PlatformDisputeItem[]> => api.adminBilling.disputes(),
 

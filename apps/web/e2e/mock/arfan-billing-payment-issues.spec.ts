@@ -52,19 +52,18 @@ test.describe('Super Admin Billing: Payment Issues & Action Endpoints (SA-BIL-A2
     await expect(table).toContainText('Dispute');
   });
 
-  test('executes manual payment retry and checks attempt counter update', async ({ page }) => {
+  test('offers no payment retry or failure email', async ({ page }) => {
     await page.goto(admin('/billing/payment-issues'));
     const table = page.getByTestId('payment-issues-table');
     await expect(table).toBeVisible({ timeout: 45_000 });
 
-    // Filter to Failed Retries to find retryable row
     await page.getByRole('button', { name: /Failed Retries/i }).click();
-    const retryBtn = table.getByRole('button', { name: 'Retry' }).first();
-    await expect(retryBtn).toBeVisible();
-    await retryBtn.click();
-
-    // Verify toast notice
-    await expect(page.getByText(/Attempt \d of 4 executed/i)).toBeVisible();
+    await expect(table).toContainText('Failed Retry');
+    await expect(table.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+    await table.getByRole('button', { name: 'More Actions' }).first().click();
+    await expect(page.getByRole('menuitem', { name: 'View Retry History' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /Retry Payment/ })).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: /Failure Email/ })).toHaveCount(0);
   });
 
   test('opens retry history modal showing all payment attempts', async ({ page }) => {
@@ -100,14 +99,31 @@ test.describe('Super Admin Billing: Payment Issues & Action Endpoints (SA-BIL-A2
     const modal = page.getByRole('dialog', { name: /Suspend Firm Account/i });
     await expect(modal).toBeVisible();
 
+    await expect(modal).toContainText('Its subscription and recurring invoices pause until then.');
+
     // Enter reason and submit
     await modal
-      .getByPlaceholder(/Unresolved payment failure/i)
-      .fill('Non-payment after 4 retries; account suspended');
+      .getByPlaceholder(/Invoices unpaid/i)
+      .fill('Non-payment after three reminders; account suspended');
     await modal.getByRole('button', { name: 'Suspend Firm' }).click();
 
     // Verify success notice
-    await expect(page.getByText(/Successfully suspended/i)).toBeVisible();
+    await expect(page.getByText(/is suspended\. The reason is in the audit log/)).toBeVisible();
+  });
+
+  test('closes a firm account with a reason, and says it is final', async ({ page }) => {
+    await page.goto(admin('/billing/payment-issues'));
+    const table = page.getByTestId('payment-issues-table');
+    await expect(table).toBeVisible({ timeout: 45_000 });
+
+    await table.getByRole('button', { name: 'More Actions' }).first().click();
+    await page.getByRole('menuitem', { name: 'Close Firm Account' }).click();
+    const modal = page.getByRole('dialog', { name: /Close Firm Account/i });
+    await expect(modal).toContainText('Closing is final');
+    await expect(modal).toContainText('its subscription and recurring invoices end');
+    await modal.getByPlaceholder(/Invoices unpaid/i).fill('The firm asked to close its account');
+    await modal.getByRole('button', { name: 'Close Firm', exact: true }).click();
+    await expect(page.getByText(/is closed\. The reason is in the audit log/)).toBeVisible();
   });
 
   test('manages dispute: updates notes, attaches evidence, and triggers sync', async ({ page }) => {

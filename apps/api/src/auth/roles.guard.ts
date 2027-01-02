@@ -14,7 +14,7 @@ import { capabilityOfMethod, isGridFirmRole, roleCan } from '@firmivra/types';
 import { requestContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
-import { accessFor, isPublic, rolesFor } from './decorators.js';
+import { accessFor, isForEveryMember, isPublic, rolesFor } from './decorators.js';
 
 const forbidden = () =>
   new ForbiddenException({ code: 'FORBIDDEN', message: 'You do not have access to this action' });
@@ -41,6 +41,14 @@ export class RolesGuard implements CanActivate {
 
     const req = ctx.switchToHttp().getRequest<Request>();
     if (roles.includes('AUTHENTICATED') && req.auth) return true;
+    // What the workspace needs on every page (@EveryMember): no cell, of any kind, closes it.
+    if (
+      req.tenant?.kind === 'staff' &&
+      roles.includes('STAFF') &&
+      isForEveryMember(this.reflector, ctx)
+    ) {
+      return true;
+    }
     if (req.tenant && roles.includes(req.tenant.role)) {
       // The member's own change to this route's cell (Staff Management) can only take away here.
       const own = await this.memberCell(ctx, req);
@@ -51,9 +59,10 @@ export class RolesGuard implements CanActivate {
         // by @Roles as before, and so do they).
         const custom = await this.customCell(ctx, req);
         if (custom === false && this.defaultGives(ctx, req)) throw forbidden();
-        // An Admin also loses a cell the firm took away from the Admin role (Settings > Users &
-        // Roles). The Admin default is every cell, so only a firm's explicit change closes one.
-        if (custom === undefined && (await this.adminCellRemoved(ctx, req))) throw forbidden();
+        // An Admin or a Staff member also loses a cell the firm took away from their role (Settings
+        // > Users & Roles). Only a firm's explicit change closes one, never the default: Staff
+        // keep the routes their default grid does not name.
+        if (custom === undefined && (await this.roleCellRemoved(ctx, req))) throw forbidden();
       }
       return true;
     }
@@ -130,13 +139,15 @@ export class RolesGuard implements CanActivate {
     );
   }
 
-  /** Whether the firm took this route's cell away from the Admin role (a saved `false`). */
-  private async adminCellRemoved(ctx: ExecutionContext, req: Request): Promise<boolean> {
-    if (!this.grants || req.tenant?.kind !== 'staff' || req.tenant.role !== 'ADMIN') return false;
+  /** Whether the firm took this route's cell away from the Admin or Staff role (a saved `false`). */
+  private async roleCellRemoved(ctx: ExecutionContext, req: Request): Promise<boolean> {
+    if (!this.grants || req.tenant?.kind !== 'staff') return false;
+    const { businessId, role } = req.tenant;
+    if (role !== 'ADMIN' && role !== 'STAFF') return false;
     const access = accessFor(this.reflector, ctx);
     const capability = access?.capability ?? capabilityOfMethod(req.method);
     if (!access || !capability) return false;
-    const changed = await this.grants.changes(req.tenant.businessId, 'ADMIN');
+    const changed = await this.grants.changes(businessId, role);
     return changed.get(`${access.module}:${capability}`) === false;
   }
 

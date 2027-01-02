@@ -50,7 +50,11 @@ const STAFF_MODULES = [
 export const DEFAULT_ROLE_PERMISSIONS: Record<MembershipRole, PermissionGrid> = {
   OWNER: everyModule(ALL),
   ADMIN: everyModule(ALL),
-  STAFF: Object.fromEntries(STAFF_MODULES.map((m) => [m, [V, C, E]])),
+  // Integrations too, to look only: its routes let Staff read connections (`@Roles(...FIRM_STAFF)`).
+  STAFF: {
+    ...Object.fromEntries(STAFF_MODULES.map((m) => [m, [V, C, E]])),
+    INTEGRATIONS: [V],
+  },
 
   // Octavia's Manager has no grid in either design. Narrowest: the work Staff does, plus a
   // view of the other business modules, and nothing in Staff Management, Settings or

@@ -26,7 +26,7 @@ test('each pipeline stage opens its filtered list; Consultation holds none and o
   );
   await expect(pipeline.getByRole('link', { name: /^Accepted: / })).toHaveAttribute(
     'href',
-    /^\/tax-returns\?status=ACCEPTED&acceptedFrom=\d{4}-\d{2}-01&acceptedTo=/,
+    /^\/tax-returns\?acceptedFrom=\d{4}-\d{2}-01&acceptedTo=/,
   );
 
   await pipeline.getByRole('link', { name: /^Intake: / }).click();

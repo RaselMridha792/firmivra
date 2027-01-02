@@ -14,7 +14,15 @@ import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
-import { BOUNCED_HARD, BOUNCED_SOFT, iso, RETRYABLE } from './communications.common.js';
+import {
+  BOUNCED_HARD,
+  BOUNCED_SOFT,
+  INTERRUPTED,
+  iso,
+  MISSING_VALUE,
+  RETRYABLE,
+} from './communications.common.js';
+import { storedAttachments } from './communication-attachments.js';
 import { CommunicationAudienceService } from './communications-audience.service.js';
 import type { ActivityQ, ExportBody, FollowUpBody, RecipientsQ } from './communications-input.js';
 import { CommunicationProviders } from './communications-provider.js';
@@ -42,6 +50,8 @@ export const FAILURE_LABELS: Record<string, string> = {
   [BOUNCED_HARD]: 'Bounced: the address does not work',
   [BOUNCED_SOFT]: 'Bounced for now (mailbox full or busy)',
   complained: 'Marked as spam',
+  [INTERRUPTED]: 'Sending was interrupted; it may have gone out',
+  [MISSING_VALUE]: 'A merge field had no value for them (not sent)',
   // Leads row 14: Firmivra Mail on a test site sends only to the firm's own team.
   [HELD_ON_DEV]: 'Held on this test site (not sent)',
 };
@@ -133,10 +143,13 @@ export class CommunicationResultsService {
         ctx.tx.communicationRecipient.count({ where: { ...where, firstClickedAt: { not: null } } }),
         ctx.tx.communicationRecipient.count({ where: { ...where, unsubscribedAt: { not: null } } }),
         ctx.tx.communicationRecipient.count({
-          where: { ...where, status: { notIn: ['QUEUED', 'NOT_SENT'] } },
+          where: { ...where, status: { notIn: ['QUEUED', 'NOT_SENT', 'FAILED'] } },
         }),
       ]);
       const delivered = by(...DELIVERED);
+      // Emails went out and no delivery was reported back: that is not 0% delivered.
+      const unreported =
+        c.channel !== 'ANNOUNCEMENT' && by('SENT') > 0 && delivered === by('UNSUBSCRIBED');
       const conn = c.connectionId
         ? await ctx.tx.integrationConnection.findFirst({
             where: { businessId: ctx.businessId, id: c.connectionId },
@@ -194,7 +207,7 @@ export class CommunicationResultsService {
         communication: detail,
         metrics: {
           totalRecipients: total,
-          delivered: rate(delivered),
+          delivered: rate(delivered, !unreported),
           opened: rate(opened, supports.opens),
           clicked: rate(clicked, supports.clicks),
           failed: rate(failedCount),
@@ -227,9 +240,71 @@ export class CommunicationResultsService {
     });
   }
 
+  /** The campaign a chain of resends began with, then every resend made from it. */
+  private async resendsOf(ctx: SegCtx, id: string): Promise<[string, ...string[]]> {
+    let first = id;
+    for (;;) {
+      const c = await ctx.tx.communication.findFirst({
+        where: { businessId: ctx.businessId, id: first, sourceKind: 'RESEND_FAILED' },
+        select: { sourceCommunicationId: true },
+      });
+      if (!c?.sourceCommunicationId) break;
+      first = c.sourceCommunicationId;
+    }
+    const resends: string[] = [];
+    for (let from = [first]; from.length;) {
+      const next = await ctx.tx.communication.findMany({
+        where: {
+          businessId: ctx.businessId,
+          sourceKind: 'RESEND_FAILED',
+          sourceCommunicationId: { in: from },
+        },
+        select: { id: true },
+      });
+      from = next.map((c) => c.id);
+      resends.push(...from);
+    }
+    return [first, ...resends];
+  }
+
+  /**
+   * Who Resend to Failed takes: the failed ones that no campaign of the same chain of resends has
+   * reached or is about to reach.
+   */
+  private async retryWhere(
+    ctx: SegCtx,
+    id: string,
+  ): Promise<Prisma.CommunicationRecipientWhereInput> {
+    const reached = await ctx.tx.communicationRecipient.findMany({
+      where: {
+        businessId: ctx.businessId,
+        communicationId: { in: await this.resendsOf(ctx, id) },
+        OR: [
+          { status: { in: ['QUEUED', 'SENT', ...DELIVERED] } },
+          { status: 'FAILED', failureCode: INTERRUPTED },
+        ],
+      },
+      select: { clientId: true, leadId: true },
+    });
+    const ids = (list: (string | null)[]) => list.filter((x): x is string => x !== null);
+    return {
+      AND: [
+        RETRYABLE,
+        {
+          OR: [
+            { clientId: { not: null, notIn: ids(reached.map((r) => r.clientId)) } },
+            { leadId: { not: null, notIn: ids(reached.map((r) => r.leadId)) } },
+          ],
+        },
+      ],
+    };
+  }
+
   private async retryable(ctx: SegCtx, id: string): Promise<number> {
     return ctx.tx.communicationRecipient.count({
-      where: { businessId: ctx.businessId, communicationId: id, ...RETRYABLE },
+      where: {
+        AND: [{ businessId: ctx.businessId, communicationId: id }, await this.retryWhere(ctx, id)],
+      },
     });
   }
 
@@ -405,7 +480,7 @@ export class CommunicationResultsService {
     userId: string,
     id: string,
     kind: 'RESEND_FAILED' | 'FOLLOW_UP',
-    pick: Prisma.CommunicationRecipientWhereInput,
+    pick: Prisma.CommunicationRecipientWhereInput | null,
   ): Promise<CommunicationDetail> {
     return this.run(tenant, userId, async (ctx) => {
       this.campaigns.requireWrite(ctx);
@@ -415,8 +490,36 @@ export class CommunicationResultsService {
       const ready = await this.campaigns.readiness(ctx, c.channel);
       if (!ready.ready)
         throw refuse('CHANNEL_UNAVAILABLE', ready.reason ?? 'This channel is not ready');
+      if (kind === 'RESEND_FAILED') {
+        // One resend at a time: a second press opens the draft that is already there.
+        const [first] = await this.resendsOf(ctx, c.id);
+        await ctx.tx
+          .$queryRaw`SELECT 1 FROM communications WHERE business_id = ${ctx.businessId}::uuid AND id = ${first}::uuid FOR UPDATE`;
+        const [, ...resends] = await this.resendsOf(ctx, c.id);
+        const open = await ctx.tx.communication.findFirst({
+          where: {
+            AND: [
+              {
+                businessId: ctx.businessId,
+                id: { in: resends },
+                status: { in: ['DRAFT', 'SCHEDULED'] },
+                archivedAt: null,
+              },
+              this.campaigns.visible(ctx),
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (open && (await this.audience.compute(ctx, open)).summary.finalCount > 0)
+          return this.campaigns.detail(ctx, open);
+      }
       const people = await ctx.tx.communicationRecipient.findMany({
-        where: { AND: [{ businessId: ctx.businessId, communicationId: c.id }, pick] },
+        where: {
+          AND: [
+            { businessId: ctx.businessId, communicationId: c.id },
+            pick ?? (await this.retryWhere(ctx, c.id)),
+          ],
+        },
         select: { clientId: true, leadId: true },
       });
       const made = await ctx.tx.communication.create({
@@ -434,6 +537,10 @@ export class CommunicationResultsService {
           templateVersion: c.templateVersion,
           visibility: c.visibility,
           timezone: c.timezone,
+          // The same message again: its files go with it.
+          ...(kind === 'RESEND_FAILED'
+            ? { attachments: storedAttachments(c.attachments) as unknown as Prisma.InputJsonValue }
+            : {}),
           sourceCommunicationId: c.id,
           sourceKind: kind,
           createdByUserId: ctx.userId,
@@ -473,7 +580,7 @@ export class CommunicationResultsService {
 
   resendFailed(tenant: TenantContext, userId: string, id: string) {
     // R09: sends that failed and temporary bounces; a permanent bounce waits for a fixed address.
-    return this.derive(tenant, userId, id, 'RESEND_FAILED', RETRYABLE);
+    return this.derive(tenant, userId, id, 'RESEND_FAILED', null);
   }
 
   followUp(

@@ -15,6 +15,11 @@ import {
 /** Every Team query key starts here, so one invalidation refreshes the module. */
 export const TEAM_KEY = ['admin-team'] as const;
 
+/** Add Team Member stays off until an invited person can set a password and sign in here. */
+export const TEAM_ADD_ACTIVE: boolean = false;
+export const TEAM_ADD_INACTIVE =
+  'Adding team members is not active yet: an invited person has no page to set a password, and only Super Admins can sign in here.';
+
 /** The quiet line a frame shows when its call fails (the API cannot be reached). */
 export const UNREACHABLE = 'Could not load this right now. Check your connection and try again.';
 

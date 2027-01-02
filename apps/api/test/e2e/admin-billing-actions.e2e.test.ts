@@ -6,12 +6,7 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import {
-  BillingPaymentIssuesPage,
-  BillingInvoiceDetail,
-  PlatformPaymentAttemptItem,
-  PlatformDisputeItem,
-} from '@firmivra/types';
+import { BillingPaymentIssuesPage, PlatformDisputeItem } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -190,79 +185,50 @@ describe('SA-BIL-A2 Payment Issues & Action Endpoints', () => {
     expect(disputePage.items.every((i) => i.kind === 'DISPUTE')).toBe(true);
   });
 
-  it('POST /invoices/:id/retry records attempts and enforces 4-attempt cap (SA-BIL-A2a, A2b)', async () => {
-    // Attempt 1
-    const r1 = ok(await call('post', `/invoices/${testIds.invoice}/retry`)) as {
-      attempt: PlatformPaymentAttemptItem;
-      invoice: BillingInvoiceDetail;
-    };
-    expect(r1.attempt.attemptNumber).toBe(1);
-    expect(r1.attempt.status).toBe('FAILED');
-
-    // Attempt 2
-    const r2 = ok(await call('post', `/invoices/${testIds.invoice}/retry`)) as {
-      attempt: PlatformPaymentAttemptItem;
-    };
-    expect(r2.attempt.attemptNumber).toBe(2);
-
-    // Attempt 3
-    const r3 = ok(await call('post', `/invoices/${testIds.invoice}/retry`)) as {
-      attempt: PlatformPaymentAttemptItem;
-    };
-    expect(r3.attempt.attemptNumber).toBe(3);
-
-    // Attempt 4
-    const r4 = ok(await call('post', `/invoices/${testIds.invoice}/retry`)) as {
-      attempt: PlatformPaymentAttemptItem;
-    };
-    expect(r4.attempt.attemptNumber).toBe(4);
-
-    // Attempt 5 (exceeds cap -> 409 RETRY_LIMIT_EXCEEDED)
-    const r5 = await call('post', `/invoices/${testIds.invoice}/retry`);
-    expect(r5.status).toBe(409);
-    expect((r5.body as { error: { code: string } }).error.code).toBe('RETRY_LIMIT_EXCEEDED');
-
-    // Check GET /invoices/:id/attempts
-    const attempts = ok(
-      await call('get', `/invoices/${testIds.invoice}/attempts`),
-    ) as PlatformPaymentAttemptItem[];
-    expect(attempts).toHaveLength(4);
-    expect(attempts.map((a) => a.attemptNumber)).toEqual([1, 2, 3, 4]);
+  it('offers no payment retry or failure email, and records no attempt', async () => {
+    expect((await call('post', `/invoices/${testIds.invoice}/retry`, {})).status).toBe(404);
+    expect((await call('post', `/invoices/${testIds.invoice}/send-failure-email`, {})).status).toBe(
+      404,
+    );
+    expect(ok(await call('get', `/invoices/${testIds.invoice}/attempts`))).toEqual([]);
   });
 
-  it('POST /invoices/:id/send-failure-email & /contact-firm actions (SA-BIL-A2c, A2d)', async () => {
-    ok(
-      await call('post', `/invoices/${testIds.invoice}/send-failure-email`, {
-        recipientEmail: 'owner@testfirm.test',
-      }),
-    );
+  it('POST /invoices/:id/contact-firm marks the firm contacted (SA-BIL-A2d)', async () => {
     ok(await call('post', `/invoices/${testIds.invoice}/contact-firm`));
   });
 
-  it('POST /firms/:id/suspend & /cancel manual actions with reason (SA-BIL-A2e)', async () => {
-    // Suspend
-    ok(
-      await call('post', `/firms/${testIds.testFirm}/suspend`, {
-        reason: 'Payment retry attempts exhausted',
-      }),
-    );
-    const sub = await owner.platformFirmSubscription.findFirst({
-      where: { businessId: testIds.testFirm },
-    });
-    expect(sub?.status).toBe('SUSPENDED');
-    expect(sub?.suspendedReason).toBe('Payment retry attempts exhausted');
+  it('suspends and closes a firm only through the shared firm action (SA-BIL-A2e)', async () => {
+    expect(
+      (await call('post', `/firms/${testIds.testFirm}/suspend`, { reason: 'Unpaid' })).status,
+    ).toBe(404);
+    expect(
+      (await call('post', `/firms/${testIds.testFirm}/cancel`, { reason: 'Unpaid' })).status,
+    ).toBe(404);
 
-    // Cancel
-    ok(
-      await call('post', `/firms/${testIds.testFirm}/cancel`, {
-        reason: 'Firm requested closure',
-      }),
-    );
-    const cancelledSub = await owner.platformFirmSubscription.findFirst({
-      where: { businessId: testIds.testFirm },
+    const firmAction = async (action: 'suspend' | 'close', reason: string) =>
+      request(app.getHttpServer())
+        .post(`/api/v1/admin/firms/${testIds.testFirm}/${action}`)
+        .set('authorization', `Bearer ${await tokenFor(fx.users.admin.email)}`)
+        .set('x-forwarded-for', viewer())
+        .send({ reason });
+    const firm = () =>
+      runInScope(owner, { kind: 'platform' }, (tx) =>
+        tx.business.findUniqueOrThrow({
+          where: { id: testIds.testFirm },
+          select: { status: true, platformFirmSubscription: { select: { status: true } } },
+        }),
+      );
+
+    ok(await firmAction('suspend', 'Invoices unpaid'));
+    expect(await firm()).toEqual({
+      status: 'SUSPENDED',
+      platformFirmSubscription: { status: 'SUSPENDED' },
     });
-    expect(cancelledSub?.status).toBe('CANCELLED');
-    expect(cancelledSub?.cancelReason).toBe('Firm requested closure');
+    ok(await firmAction('close', 'Firm asked to close'));
+    expect(await firm()).toEqual({
+      status: 'CLOSED',
+      platformFirmSubscription: { status: 'CANCELLED' },
+    });
   });
 
   it('Disputes lifecycle endpoints (SA-BIL-A2f, A2g)', async () => {

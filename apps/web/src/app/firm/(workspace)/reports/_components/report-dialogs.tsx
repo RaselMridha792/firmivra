@@ -124,15 +124,21 @@ type Target =
   | { kind: 'NEW'; definition: ReportDefinitionView; name: string };
 
 /**
- * Reports Review 3 row 17: only an Owner or an Admin makes, copies or changes a custom schedule
- * (the API refuses anyone else); standard schedules keep their own rules.
+ * What the signed-in person may do here: save and schedule (`create`), and export. Reports Review 3
+ * row 17: only an Owner or an Admin makes, copies or changes a custom schedule (the API refuses
+ * anyone else); standard schedules keep their own rules.
  */
 export function useMayChange() {
   const { role } = useFirm();
+  const catalog = useApiQuery([...RP_KEY, 'catalog'], () => api.reports.catalog());
+  const create = catalog.data?.canCreate !== false;
   const custom = role === 'OWNER' || role === 'ADMIN';
   return {
+    create,
+    export: catalog.data?.canExport !== false,
     custom,
-    schedule: (s: Pick<ReportScheduleRow, 'frequency'>) => custom || s.frequency !== 'CUSTOM',
+    schedule: (s: Pick<ReportScheduleRow, 'frequency'>) =>
+      create && (custom || s.frequency !== 'CUSTOM'),
   };
 }
 

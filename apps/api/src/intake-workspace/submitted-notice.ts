@@ -45,6 +45,11 @@ export async function sendSubmittedNotice(
   intakeId: string,
   /** The address the client submitted from (portal login or lead), for Reply-To. */
   clientEmail: string | null = null,
+  /**
+   * The office emails the caller sent itself (a website form's), counted in the same row; an
+   * address on them gets no second email.
+   */
+  others: readonly { to: string; result: PromiseSettledResult<unknown> }[] = [],
 ): Promise<void> {
   try {
     const { emails, title, clientName } = await deps.database.withScope(
@@ -76,8 +81,9 @@ export async function sendSubmittedNotice(
           const contact = Email.safeParse(firm?.contactEmail ?? '');
           emails = contact.success ? [contact.data] : [];
         }
+        const told = new Set(others.map((o) => o.to.toLowerCase()));
         return {
-          emails,
+          emails: emails.filter((to) => !told.has(to.toLowerCase())),
           title: intake?.form?.title ?? 'An intake form',
           clientName:
             (
@@ -87,7 +93,7 @@ export async function sendSubmittedNotice(
         };
       },
     );
-    if (emails.length === 0) {
+    if (emails.length === 0 && others.length === 0) {
       await deps.audit.log(
         'intake.office_notified',
         { type: 'intake', id: intakeId },
@@ -100,7 +106,7 @@ export async function sendSubmittedNotice(
     // Intake Forms Review 3 (IF-N2): the exact record, behind Firmivra sign-in (the app opens it
     // only for staff who may see it); the email itself carries no answers, files or no-login link.
     const link = `${deps.env.APP_BASE_URL.replace(/\/+$/, '')}/intake-forms/${intakeId}`;
-    const results = await Promise.allSettled(
+    const own = await Promise.allSettled(
       emails.map((to) =>
         deps.notify.send({
           template: 'intake.submitted-notice',
@@ -111,9 +117,10 @@ export async function sendSubmittedNotice(
         }),
       ),
     );
-    const counts = sendCounts(results);
-    if (counts.failed > 0)
-      deps.logger.warn(`Intake ${intakeId}: ${counts.failed} additional notice email(s) not sent`);
+    const notSent = sendCounts(own).failed;
+    if (notSent > 0)
+      deps.logger.warn(`Intake ${intakeId}: ${notSent} additional notice email(s) not sent`);
+    const counts = sendCounts([...others.map((o) => o.result), ...own]);
     // Counts only: never the addresses or the client's details.
     await deps.audit.log(
       'intake.office_notified',

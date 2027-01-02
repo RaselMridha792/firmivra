@@ -10,6 +10,8 @@ import { mockDelay } from '../lib/mock';
 /** The one live link in mock mode (an LVP announcement email's link). Synthetic. */
 export const MOCK_UNSUBSCRIBE_TOKEN =
   '0199c0f0-0000-7000-8000-000000000001.1b4e28ba-2fa1-41d2-883f-0016d3cca4271b4e28ba-2fa1-41d2-883f-0016d3cca427';
+/** A campaign email's link in mock mode: it has no end, and a second confirm changes nothing. */
+export const MOCK_CAMPAIGN_UNSUBSCRIBE_TOKEN = `0199c0f0-0000-7000-8000-000000000001.0199c0f0-0000-7000-8000-00000000c600${'ab'.repeat(32)}`;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const gone = () => new ApiRequestError(404, 'NOT_FOUND', 'Not found');
@@ -28,11 +30,18 @@ export function announcementUnsubscribeMock(): AnnouncementUnsubscribeClient {
   return {
     info: async (token) => {
       await mockDelay();
+      if (token === MOCK_CAMPAIGN_UNSUBSCRIBE_TOKEN)
+        return { kind: 'CAMPAIGN', expiresAt: null, firmSlug: 'lvp' };
       check(token);
-      return { expiresAt: new Date(Date.now() + 30 * DAY_MS).toISOString(), firmSlug: 'lvp' };
+      return {
+        kind: 'ANNOUNCEMENT',
+        expiresAt: new Date(Date.now() + 30 * DAY_MS).toISOString(),
+        firmSlug: 'lvp',
+      };
     },
     confirm: async (token) => {
       await mockDelay();
+      if (token === MOCK_CAMPAIGN_UNSUBSCRIBE_TOKEN) return;
       check(token);
       used = true;
     },

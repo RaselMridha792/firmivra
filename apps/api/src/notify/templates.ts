@@ -7,6 +7,7 @@ import {
   type EsignStaffEvent,
   type NotifyTemplate,
   type NotifyTemplates,
+  TEAM_TEMPLATES,
   TEMPLATE_SENDER,
 } from './notify.types.js';
 
@@ -950,6 +951,22 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       button('Open the client portal', link(d, 'link', o)),
     ],
   }),
+  'compliance-deadline.past-due': (d, b, o) => ({
+    channel: 'email',
+    subject: `Past due: ${required(d, 'title')}`,
+    blocks: [
+      hello(d),
+      text(`A compliance deadline at ${b.name} is past due and still open.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Deadline', required(d, 'title')],
+          ['Official due date', calendarDate(required(d, 'dueOn'))],
+        ],
+      },
+      button('Open the deadline', link(d, 'link', o)),
+    ],
+  }),
 
   'project-deadline.reminder': (d, b, o) => ({
     channel: 'email',
@@ -1783,12 +1800,24 @@ export function render<T extends NotifyTemplate>(
     return { channel: 'sms', text: oneLine(content.text + optOut) };
   }
   const subject = oneLine(content.subject);
-  const foot = footer(b, template, options.canOptOut === true);
+  // The firm's own header, footer and disclaimer (Settings > Communications) on a client's email.
+  const own = TEAM_TEMPLATES.has(template) ? undefined : b.email;
+  const lines = (value: string | null | undefined) =>
+    (value ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  const blocks = [...lines(own?.header).map(text), ...content.blocks];
+  const foot = [
+    ...lines(own?.footer),
+    ...lines(own?.disclaimer),
+    ...footer(b, template, options.canOptOut === true),
+  ];
   return {
     channel: 'email',
-    fromName: b.name,
+    fromName: senderName(own?.fromName ?? '') || b.name,
     subject,
-    text: plainText(content.blocks, b.name, foot),
-    html: html(subject, content.blocks, b, foot),
+    text: plainText(blocks, b.name, foot),
+    html: html(subject, blocks, b, foot),
   };
 }

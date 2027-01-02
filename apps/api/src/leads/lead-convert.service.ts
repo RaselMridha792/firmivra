@@ -29,6 +29,7 @@ import {
   appointmentClash,
   carryLeadAppointments,
   carryLeadCampaigns,
+  carryLeadConsents,
   carryLeadTimeline,
   isClientClash,
 } from './lead-carry-history.js';
@@ -181,6 +182,7 @@ export class LeadConvertService {
         });
         // Leads Review Two 17: the lead's campaign goes with it to the client.
         const campaign = await carryLeadCampaigns(tx, businessId, id, clientId);
+        await carryLeadConsents(tx, this.audit, businessId, id, clientId, actor.userId);
         return {
           clientId,
           engagementId: engagement.id,
@@ -491,6 +493,7 @@ export class LeadConvertService {
           attribution: carry.attribution,
           communications: carry.communications,
         });
+        await carryLeadConsents(tx, this.audit, businessId, id, clientId, actor.userId);
         const carried = {
           campaigns: campaign.enrolments,
           notes: 0,

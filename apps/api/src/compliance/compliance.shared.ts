@@ -45,6 +45,11 @@ export const errors = {
   duplicate: (message: string) => conflict('DUPLICATE', message),
   templateNotFound: () => conflict('TEMPLATE_NOT_FOUND', 'That task template is not available'),
   calendarState: (message: string) => conflict('CALENDAR_STATE', message),
+  calendarNotPublished: () =>
+    conflict(
+      'CALENDAR_NOT_PUBLISHED',
+      'This date is from a calendar version that is not published. Publish that version, or generate the suggestions again',
+    ),
   entriesNeedVerification: () =>
     conflict(
       'ENTRIES_NEED_VERIFICATION',
@@ -136,8 +141,6 @@ export const dayText = (value: string) =>
     year: 'numeric',
   });
 export const parseDay = (value: string) => new Date(`${value}T00:00:00.000Z`);
-/** Today as a calendar day (UTC, the same clock the other firm modules use). */
-export const todayOf = (now = new Date()) => parseDay(isoDay(now));
 export const addDays = (d: Date, n: number) => new Date(d.getTime() + n * DAY_MS);
 export const daysBetween = (from: Date, to: Date) =>
   Math.round((to.getTime() - from.getTime()) / DAY_MS);

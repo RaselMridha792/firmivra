@@ -68,7 +68,10 @@ class MemoryStorage implements DocumentStorage {
     return Promise.resolve(`memory:${file.key}?download`);
   }
   // SM17: a draft's file onto its new member.
+  /** Storage down for copies (a draft file then does not reach the member). */
+  failCopies = false;
   copy(fromKey: string, toKey: string) {
+    if (this.failCopies) return Promise.reject(new Error('storage down'));
     const b = this.objects.get(fromKey);
     if (!b) return Promise.reject(new Error('NoSuchKey'));
     this.objects.set(toKey, Buffer.from(b));
@@ -589,6 +592,7 @@ describe('draft files (SM17)', () => {
         201,
       ),
     );
+    expect(created.filesNotAdded).toBeUndefined();
     const id = created.staff.id;
     const docs = (
       ok(await call('get', `/staff/${id}/documents`, adminA)) as { items: StaffDocument[] }
@@ -624,6 +628,43 @@ describe('draft files (SM17)', () => {
       ]),
     );
     expect(JSON.stringify(audit.map((a) => a.metadata))).not.toContain('Fake W-4');
+  });
+
+  it('waits for the scan before creating, and keeps the stored file of one that could not move', async () => {
+    const draft = StaffDraft.parse(
+      ok(await call('post', '/staff-drafts', ownerA, { step: 4, data: {} }), 201),
+    );
+    const file = StaffDraftAttachment.parse(ok(await save(ownerA, draft.id, PDF), 201));
+    const key = (await draftKey(file.id))!;
+    const create = (name: string) =>
+      call('post', '/staff', ownerA, {
+        idempotencyKey: randomUUID(),
+        account: {
+          firstName: 'Fake',
+          lastName: 'Waiting',
+          email: `r55d-${name}-${run}@r55.test`,
+          departmentIds: [dept.tax],
+          jobTitle: 'Tax Preparer',
+          role: 'TAX_PREPARER',
+        },
+        draftId: draft.id,
+        sendWelcomeEmail: false,
+      });
+    // Still being checked: nobody is created, and the draft keeps its file.
+    expectError(await create('waiting'), 409, 'DOCUMENT_NOT_READY');
+    expect(await draftKey(file.id)).toBe(key);
+    expect(storage.objects.has(key)).toBe(true);
+
+    // Checked, but the copy fails: the account stands, the answer says so, the file is not lost.
+    expect(await scan(key, 'NO_THREATS_FOUND')).toBe('CLEAN');
+    storage.failCopies = true;
+    try {
+      const created = CreateStaffResponse.parse(ok(await create('waiting'), 201));
+      expect(created.filesNotAdded).toBe(1);
+      expect(storage.objects.has(key)).toBe(true);
+    } finally {
+      storage.failCopies = false;
+    }
   });
 
   it('removes the row even when storage cannot delete the stored file (left for a sweep)', async () => {

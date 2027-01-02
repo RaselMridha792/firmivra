@@ -50,6 +50,21 @@ import { addMockRequestList } from './templates';
 // reads synthetic request packets and templates that follow the API's views, tabs and sorts.
 // The methods no screen uses yet answer 501 until their screen arrives.
 
+type NewerVersion = { documentId: string; fileName: string; versionNo: number };
+let newerVersionMap: Map<string, NewerVersion> | undefined;
+const newerVersions = () => (newerVersionMap ??= new Map());
+
+/** The newest version of a document that was replaced, as the API names it, or null. */
+export function mockNewerVersion(id: string): NewerVersion | null {
+  let newest = newerVersions().get(id) ?? null;
+  while (newest) {
+    const next = newerVersions().get(newest.documentId);
+    if (!next) break;
+    newest = next;
+  }
+  return newest;
+}
+
 const at = '2026-10-01T15:00:00.000Z';
 const folderId = (n: number) => `0199d2b0-6a00-7000-8000-${String(n).padStart(12, '0')}`;
 
@@ -499,6 +514,7 @@ export function createDocumentLibraryMock(options: {
       ...(e.fileName !== undefined ? { fileName: e.fileName } : {}),
       ...(e.category !== undefined ? { category: e.category } : {}),
       ...(e.taxYear !== undefined ? { taxYear: e.taxYear } : {}),
+      ...(e.superseded ? { superseded: true } : {}),
     };
   };
   const baseList = options.documents.list;
@@ -522,6 +538,20 @@ export function createDocumentLibraryMock(options: {
     const d = await options.documents.get(id);
     const client = clientFixtures().find((c) => c.id === d.clientId);
     return { ...(await baseDoc(d, client?.displayName)), ...edits.get(id) };
+  };
+  /** The upload tickets that replace a document, until they are confirmed. */
+  const replacing = new Map<string, string>();
+  const baseConfirm = options.documents.confirmUpload;
+  options.documents.confirmUpload = async (body) => {
+    const d = await baseConfirm(body);
+    const oldId = replacing.get(body.uploadToken);
+    if (!oldId) return d;
+    // The API marks the old file once the new one's scan is clean; here it is at once.
+    const versionNo = (await libraryDoc(oldId)).versionNo + 1;
+    edit(d.id, { versionNo, replacesId: oldId });
+    edit(oldId, { superseded: true });
+    newerVersions().set(oldId, { documentId: d.id, fileName: d.fileName, versionNo });
+    return d;
   };
   const baseDoc = async (
     d: Awaited<ReturnType<DocumentsClient['get']>>,
@@ -717,8 +747,20 @@ export function createDocumentLibraryMock(options: {
       return libraryDoc(id);
     },
     /** Through the documents mock, so `api.documents.confirmUpload` finds the ticket. */
-    createUpload: async (body) =>
-      options.documents.createUpload(body.clientId, {
+    createUpload: async (body) => {
+      if (body.replacesId) {
+        const old = await libraryDoc(body.replacesId);
+        if (old.trashedAt || old.client.id !== body.clientId)
+          throw fail(404, 'NOT_FOUND', 'Not found');
+        const direction = body.shareWithClient ? 'FIRM_TO_CLIENT' : 'INTERNAL';
+        if (old.service.id !== body.serviceId || old.direction !== direction)
+          throw fail(
+            400,
+            'VALIDATION_FAILED',
+            'A new version keeps the service and sharing of the document it replaces',
+          );
+      }
+      const ticket = await options.documents.createUpload(body.clientId, {
         serviceId: body.serviceId,
         categoryId: body.categoryId ?? null,
         taxYear: body.taxYear ?? null,
@@ -727,7 +769,10 @@ export function createDocumentLibraryMock(options: {
         contentType: body.contentType,
         sizeBytes: body.sizeBytes,
         sha256: body.sha256,
-      }),
+      });
+      if (body.replacesId) replacing.set(ticket.uploadToken, body.replacesId);
+      return ticket;
+    },
     update: async (id, body) => {
       await mockDelay();
       const input = parseInput(UpdateLibraryDocumentRequest, body);
@@ -829,19 +874,21 @@ export function createDocumentLibraryMock(options: {
     },
     versions: async (id) => {
       await mockDelay();
-      const d = await libraryDoc(id);
-      return [
-        {
-          id: d.id,
-          versionNo: d.versionNo,
-          fileName: d.fileName,
-          sizeBytes: d.sizeBytes,
-          scanStatus: d.scanStatus,
-          uploadedBy: d.uploadedBy,
-          createdAt: d.createdAt,
-          current: true,
-        },
-      ];
+      const chain: LibraryDocument[] = [];
+      for (let back: string | null = id; back; back = chain.at(-1)!.replacesId)
+        chain.push(await libraryDoc(back));
+      for (let v = newerVersions().get(id); v; v = newerVersions().get(v.documentId))
+        chain.unshift(await libraryDoc(v.documentId));
+      return chain.map((d) => ({
+        id: d.id,
+        versionNo: d.versionNo,
+        fileName: d.fileName,
+        sizeBytes: d.sizeBytes,
+        scanStatus: d.scanStatus,
+        uploadedBy: d.uploadedBy,
+        createdAt: d.createdAt,
+        current: !d.superseded,
+      }));
     },
     activity: async (id) => {
       await mockDelay();

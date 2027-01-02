@@ -32,16 +32,17 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import { LeaveGuard } from '../../../../../components/leave-guard';
 import { api } from '../../../../../lib/api';
-import { useFirmZone } from '../../../../../lib/firm-zone';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { ClientPlan, ClientPreview, type NoteDraft, noteOf } from './client-plan';
 import { CustomGoals, customGoalsValid, goalDraftProblem } from './custom-goals';
 import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
 import { FIELD, IDLE, type StepNo, type StepSave, stepHref } from './plan-progress';
+import { saveInTurn, savesWaiting } from './plan-saves';
 import { PlanSteps, rememberPosition } from './plan-steps';
 import { PlanWorkflow } from './plan-workflow';
 import { Disclaimer } from './tp-shell';
@@ -202,7 +203,7 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
       {p ? (
         <PlanWorkflow plan={p} expanded={step === 5} onNotice={notice} onSaved={refresh} />
       ) : null}
-      <PlanSteps planId={id} plan={p} step={step} save={save} />
+      <PlanSteps key={`${id}:${step}`} planId={id} plan={p} step={step} save={save} />
       {step === 1 ? (
         <StepOne
           key={p?.etag ?? 'new'}
@@ -230,7 +231,6 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
       ) : null}
       {p && step === 3 ? (
         <StepStrategies
-          key={p.etag}
           plan={p}
           onNotice={notice}
           onSave={setSave}
@@ -241,7 +241,6 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
       ) : null}
       {p && step === 4 ? (
         <StepImplementation
-          key={p.etag}
           plan={p}
           onNotice={notice}
           onSave={setSave}
@@ -455,6 +454,7 @@ function StepOne({
           entityType: entity || null,
           goals: goals as never,
           customGoals,
+          notes: notes.trim() || null,
           assignedUserId: assigned || null,
           targetCompletionOn: target || null,
           nextDiscussionOn: discuss || null,
@@ -1222,30 +1222,65 @@ function StepFinancial({ plan, onNotice, onSave, onSaved, onNext, onBack }: Step
   );
 }
 
+/**
+ * Steps 3 and 4 save each change as it is made. `run` takes the changes in turn (plan-saves), and
+ * the plan is read again after the last one. `runAlone` is for a call that sends no etag: nothing
+ * else can be changed (`alone`) until the plan is read again.
+ */
+function usePlanSaves({
+  plan,
+  onNotice,
+  onSave,
+  onSaved,
+}: Pick<StepProps, 'plan' | 'onNotice' | 'onSave' | 'onSaved'>) {
+  const qc = useQueryClient();
+  const [alone, setAlone] = useState(false);
+  const failed = useRef(false);
+  const run = async (
+    work: (now: TaxPlanDetail) => Promise<TaxPlanDetail | void>,
+    done?: string,
+  ): Promise<boolean> => {
+    if (!savesWaiting(plan.id)) failed.current = false;
+    try {
+      const saved = await saveInTurn(plan, work);
+      if (saved) qc.setQueryData([...TP_KEY, 'plan', plan.id], saved);
+      if (!failed.current) onSave(IDLE);
+      if (done) onNotice(done, 'success');
+      if (!savesWaiting(plan.id)) await onSaved();
+      return true;
+    } catch (e) {
+      // R03: one that did not save says so, and the changes saved after it do not hide it.
+      failed.current = true;
+      onSave({ ...IDLE, failure: planError(e) });
+      return false;
+    }
+  };
+  const runAlone = async (work: () => Promise<unknown>, done: string): Promise<boolean> => {
+    setAlone(true);
+    const ok = await run(async () => void (await work()), done);
+    setAlone(false);
+    return ok;
+  };
+  return { run, runAlone, alone };
+}
+
 function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: StepProps) {
   const library = useApiQuery([...TP_KEY, 'library-pick'], () =>
     api.taxPlanning.strategies({ pageSize: 100 }),
   );
   const [adding, setAdding] = useState(false);
   const [override, setOverride] = useState<PlanStrategy>();
-  const run = async (work: () => Promise<unknown>, done?: string) => {
-    try {
-      await work();
-      onSave(IDLE);
-      if (done) onNotice(done, 'success');
-      await onSaved();
-    } catch (e) {
-      // R03: this step saves each change as it is made; one that did not save says so.
-      onSave({ ...IDLE, failure: planError(e) });
-    }
-  };
-  const move = (i: number, by: number) => {
-    const ids = plan.strategies.map((s) => s.id);
-    const j = i + by;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j]!, ids[i]!];
-    void run(() => api.taxPlanning.reorderStrategies(plan.id, { ids, etag: plan.etag }));
-  };
+  const { run, runAlone, alone } = usePlanSaves({ plan, onNotice, onSave, onSaved });
+  const locked = !plan.canEdit || alone;
+  const move = (sid: string, by: number) =>
+    void run(async (now) => {
+      const ids = now.strategies.map((s) => s.id);
+      const i = ids.indexOf(sid);
+      const j = i + by;
+      if (i < 0 || j < 0 || j >= ids.length) return;
+      [ids[i], ids[j]] = [ids[j]!, ids[i]!];
+      return api.taxPlanning.reorderStrategies(plan.id, { ids, etag: now.etag });
+    });
   const free = (library.data?.items ?? []).filter(
     (l) => l.active && !l.archived && !plan.strategies.some((s) => s.strategyId === l.id),
   );
@@ -1262,7 +1297,7 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
             type="button"
             className={outlined}
             id={FIELD.strategies}
-            disabled={!plan.canEdit}
+            disabled={locked}
             onClick={() => setAdding(true)}
           >
             <Plus aria-hidden weight="bold" className="size-4" /> Add Strategy
@@ -1293,15 +1328,13 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
                 aria-label={`Include ${s.name}`}
                 className="size-4"
                 checked={s.selected}
-                disabled={!plan.canEdit}
-                onChange={(e) =>
-                  void run(() =>
-                    api.taxPlanning.updateStrategy(plan.id, s.id, {
-                      selected: e.target.checked,
-                      etag: plan.etag,
-                    }),
-                  )
-                }
+                disabled={locked}
+                onChange={(e) => {
+                  const selected = e.target.checked;
+                  void run((now) =>
+                    api.taxPlanning.updateStrategy(plan.id, s.id, { selected, etag: now.etag }),
+                  );
+                }}
               />
               <span className="min-w-0">
                 <span className="block font-semibold text-heading">
@@ -1327,21 +1360,19 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
                 label={`Priority of ${s.name}`}
                 hideLabel
                 value={s.priority}
-                disabled={!plan.canEdit}
-                onChange={(e) =>
-                  void run(() =>
-                    api.taxPlanning.updateStrategy(plan.id, s.id, {
-                      priority: e.target.value as never,
-                      etag: plan.etag,
-                    }),
-                  )
-                }
+                disabled={locked}
+                onChange={(e) => {
+                  const priority = e.target.value as never;
+                  void run((now) =>
+                    api.taxPlanning.updateStrategy(plan.id, s.id, { priority, etag: now.etag }),
+                  );
+                }}
                 options={Object.entries(PRIORITY_LABEL).map(([value, label]) => ({ value, label }))}
               />
               <button
                 type="button"
                 className={`${subtle} min-h-9`}
-                disabled={!plan.canOverride || !plan.canEdit}
+                disabled={!plan.canOverride || locked}
                 onClick={() => setOverride(s)}
               >
                 Override estimate
@@ -1350,8 +1381,8 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
                 <button
                   type="button"
                   aria-label={`Move ${s.name} up`}
-                  disabled={i === 0 || !plan.canEdit}
-                  onClick={() => move(i, -1)}
+                  disabled={i === 0 || locked}
+                  onClick={() => move(s.id, -1)}
                   className="flex size-8 items-center justify-center rounded text-muted hover:bg-canvas disabled:opacity-40"
                 >
                   <ArrowUp aria-hidden weight="bold" className="size-4" />
@@ -1359,8 +1390,8 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
                 <button
                   type="button"
                   aria-label={`Move ${s.name} down`}
-                  disabled={i === plan.strategies.length - 1 || !plan.canEdit}
-                  onClick={() => move(i, 1)}
+                  disabled={i === plan.strategies.length - 1 || locked}
+                  onClick={() => move(s.id, 1)}
                   className="flex size-8 items-center justify-center rounded text-muted hover:bg-canvas disabled:opacity-40"
                 >
                   <ArrowDown aria-hidden weight="bold" className="size-4" />
@@ -1402,7 +1433,10 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
           onClose={() => setAdding(false)}
           onAdd={async (body) => {
             setAdding(false);
-            await run(() => api.taxPlanning.addStrategy(plan.id, body as never), 'Strategy added.');
+            await runAlone(
+              () => api.taxPlanning.addStrategy(plan.id, body as never),
+              'Strategy added.',
+            );
           }}
         />
       ) : null}
@@ -1414,13 +1448,13 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
             const s = override;
             setOverride(undefined);
             await run(
-              () =>
+              (now) =>
                 api.taxPlanning.updateStrategy(
                   plan.id,
                   s.id,
                   cents === null
-                    ? { overrideSavingsCents: null, etag: plan.etag }
-                    : { overrideSavingsCents: cents, overrideReason: reason, etag: plan.etag },
+                    ? { overrideSavingsCents: null, etag: now.etag }
+                    : { overrideSavingsCents: cents, overrideReason: reason, etag: now.etag },
                 ),
               'Estimate updated.',
             );
@@ -1668,23 +1702,53 @@ function OverrideDialog({
   );
 }
 
+/**
+ * A field of step 4, saved when it is left. What is being typed stays through the person's own
+ * saves; a value that came from elsewhere replaces it.
+ */
+function LeaveField({
+  saved,
+  onSave,
+  children,
+}: {
+  saved: string;
+  onSave: (value: string | null) => void;
+  children: (field: {
+    defaultValue: string;
+    onBlur: (e: { target: { value: string } }) => void;
+  }) => ReactNode;
+}) {
+  const [shown, setShown] = useState({ saved, turn: 0, own: [] as string[] });
+  if (saved !== shown.saved)
+    setShown({ ...shown, saved, turn: shown.turn + (shown.own.includes(saved) ? 0 : 1) });
+  return (
+    <Fragment key={shown.turn}>
+      {children({
+        defaultValue: saved,
+        onBlur: (e) => {
+          const value = e.target.value.trim();
+          // Back to the saved text while an own change is on its way: that is a change too.
+          if (value === saved && (shown.own.at(-1) ?? saved) === saved) return;
+          setShown((s) => ({ ...s, own: [...s.own, value] }));
+          onSave(value || null);
+        },
+      })}
+    </Fragment>
+  );
+}
+
 function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }: StepProps) {
   const docs = useApiQuery([...TP_KEY, 'client-docs', plan.client.id], () =>
     api.documents.list(plan.client.id, { limit: 50 }),
   );
   const [docId, setDocId] = useState('');
-  const run = async (work: () => Promise<unknown>, done?: string) => {
-    try {
-      await work();
-      onSave(IDLE);
-      if (done) onNotice(done, 'success');
-      await onSaved();
-    } catch (e) {
-      // R03: this step saves each change as it is made; one that did not save says so.
-      onSave({ ...IDLE, failure: planError(e) });
-    }
-  };
+  const [docStrategyId, setDocStrategyId] = useState('');
+  const { run, runAlone, alone } = usePlanSaves({ plan, onNotice, onSave, onSaved });
+  const locked = !plan.canTrack || alone;
   const chosen = plan.strategies.filter((s) => s.selected);
+  // A file that a newer version replaced is not offered again.
+  const files = (docs.data?.items ?? []).filter((d) => !d.superseded);
+  const from = `/tax-planning/plans/${plan.id}/edit/implementation`;
   return (
     <>
       <section
@@ -1705,41 +1769,44 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
             >
               <span>
                 <span className="block font-semibold text-heading">{s.name}</span>
-                <Textarea
-                  label="Assumptions"
-                  rows={2}
-                  defaultValue={s.assumptions ?? ''}
-                  placeholder="Assumptions"
-                  disabled={!plan.canEdit}
-                  onBlur={(e) => {
-                    if ((e.target.value || null) !== s.assumptions)
-                      void run(
-                        () =>
-                          api.taxPlanning.updateStrategy(plan.id, s.id, {
-                            assumptions: e.target.value || null,
-                            etag: plan.etag,
-                          }),
-                        'Saved.',
-                      );
-                  }}
-                />
+                <LeaveField
+                  saved={s.assumptions ?? ''}
+                  onSave={(assumptions) =>
+                    void run(
+                      (now) =>
+                        api.taxPlanning.updateStrategy(plan.id, s.id, {
+                          assumptions,
+                          etag: now.etag,
+                        }),
+                      'Saved.',
+                    )
+                  }
+                >
+                  {(field) => (
+                    <Textarea
+                      label="Assumptions"
+                      rows={2}
+                      placeholder="Assumptions"
+                      disabled={!plan.canEdit || alone}
+                      {...field}
+                    />
+                  )}
+                </LeaveField>
               </span>
               <Select
                 label={`Status of ${s.name}`}
                 value={s.status}
                 // C27: the implementation is tracked after approval; declining is a change of
                 // the plan's content (Revise first).
-                disabled={!plan.canTrack || (!plan.canEdit && s.status === 'DECLINED')}
-                onChange={(e) =>
+                disabled={locked || (!plan.canEdit && s.status === 'DECLINED')}
+                onChange={(e) => {
+                  const status = e.target.value as never;
                   void run(
-                    () =>
-                      api.taxPlanning.updateStrategy(plan.id, s.id, {
-                        status: e.target.value as never,
-                        etag: plan.etag,
-                      }),
+                    (now) =>
+                      api.taxPlanning.updateStrategy(plan.id, s.id, { status, etag: now.etag }),
                     'Status saved.',
-                  )
-                }
+                  );
+                }}
                 options={[
                   ['PROPOSED', 'Proposed'],
                   ['ACCEPTED', 'Accepted'],
@@ -1750,23 +1817,23 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
                   .filter(([value]) => plan.canEdit || value !== 'DECLINED' || s.status === value)
                   .map(([value, label]) => ({ value: value!, label: label! }))}
               />
-              <Input
-                label="Implemented on"
-                type="date"
-                defaultValue={s.implementedOn ?? ''}
-                disabled={!plan.canTrack}
-                onBlur={(e) => {
-                  if ((e.target.value || null) !== s.implementedOn)
-                    void run(
-                      () =>
-                        api.taxPlanning.updateStrategy(plan.id, s.id, {
-                          implementedOn: e.target.value || null,
-                          etag: plan.etag,
-                        }),
-                      'Saved.',
-                    );
-                }}
-              />
+              <LeaveField
+                saved={s.implementedOn ?? ''}
+                onSave={(implementedOn) =>
+                  void run(
+                    (now) =>
+                      api.taxPlanning.updateStrategy(plan.id, s.id, {
+                        implementedOn,
+                        etag: now.etag,
+                      }),
+                    'Saved.',
+                  )
+                }
+              >
+                {(field) => (
+                  <Input label="Implemented on" type="date" disabled={locked} {...field} />
+                )}
+              </LeaveField>
             </li>
           ))}
         </ul>
@@ -1793,27 +1860,63 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
               className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-divider py-1.5 text-sm first:border-t-0"
               data-testid="plan-doc-row"
             >
-              <span className="min-w-0 flex-1 basis-48 break-words text-heading">{d.fileName}</span>
-              <Badge tone={d.sharedWithClient ? 'success' : 'neutral'}>
-                {d.sharedWithClient ? 'Shared with client' : 'Internal only'}
-              </Badge>
-              {d.shareable ? (
+              <span className="min-w-0 flex-1 basis-48 break-words">
+                <Link
+                  href={`/documents/${d.documentId}?from=${encodeURIComponent(from)}`}
+                  className="font-medium text-link"
+                >
+                  {d.fileName}
+                </Link>
+                {d.planStrategyId ? (
+                  <span className="block text-xs text-muted" data-testid="plan-doc-strategy">
+                    For {plan.strategies.find((s) => s.id === d.planStrategyId)?.name}
+                  </span>
+                ) : null}
+              </span>
+              {d.newerVersion ? (
+                <Badge tone="warning">Replaced by version {d.newerVersion.versionNo}</Badge>
+              ) : (
+                <Badge tone={d.sharedWithClient ? 'success' : 'neutral'}>
+                  {d.sharedWithClient ? 'Shared with client' : 'Internal only'}
+                </Badge>
+              )}
+              {d.newerVersion ? (
+                <button
+                  type="button"
+                  className={subtle}
+                  disabled={locked}
+                  onClick={() => {
+                    const { documentId } = d.newerVersion!;
+                    void runAlone(
+                      () =>
+                        api.taxPlanning.attachDocument(plan.id, {
+                          documentId,
+                          replacesDocumentId: d.documentId,
+                        }),
+                      'The new version is now on the plan.',
+                    );
+                  }}
+                >
+                  Use Version {d.newerVersion.versionNo}
+                </button>
+              ) : d.shareable ? (
                 <Checkbox
                   label="Share with client"
                   aria-label={`Share ${d.fileName} with the client`}
                   checked={d.sharedWithClient}
-                  disabled={!plan.canTrack}
-                  onChange={(e) =>
+                  disabled={locked}
+                  onChange={(e) => {
+                    const sharedWithClient = e.target.checked;
                     void run(
-                      () =>
-                        api.taxPlanning.shareDocument(plan.id, d.documentId, {
-                          sharedWithClient: e.target.checked,
-                        }),
-                      e.target.checked
+                      async () =>
+                        void (await api.taxPlanning.shareDocument(plan.id, d.documentId, {
+                          sharedWithClient,
+                        })),
+                      sharedWithClient
                         ? 'Shared with the client.'
                         : 'No longer shared with the client.',
-                    )
-                  }
+                    );
+                  }}
                 />
               ) : (
                 <span className="text-muted" data-testid="plan-doc-firm-only">
@@ -1823,14 +1926,23 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
               <button
                 type="button"
                 aria-label={`Remove ${d.fileName}`}
-                disabled={!plan.canTrack}
+                disabled={locked}
                 onClick={() =>
-                  void run(() => api.taxPlanning.detachDocument(plan.id, d.documentId), 'Removed.')
+                  void runAlone(
+                    () => api.taxPlanning.detachDocument(plan.id, d.documentId),
+                    'Removed.',
+                  )
                 }
                 className="flex size-8 items-center justify-center rounded text-danger hover:bg-danger-soft disabled:opacity-40"
               >
                 <Trash aria-hidden weight="bold" className="size-4" />
               </button>
+              {d.newerVersion && d.shareable ? (
+                <p className="basis-full text-xs text-muted" data-testid="plan-doc-replaced">
+                  The client is not shown a replaced file. They get version{' '}
+                  {d.newerVersion.versionNo} with the plan only when you share it.
+                </p>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -1841,7 +1953,7 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
               value={docId}
               onChange={(e) => setDocId(e.target.value)}
               // C14: "no documents" only once the list has loaded.
-              disabled={docs.isPending || !plan.canTrack}
+              disabled={docs.isPending || locked}
               options={[
                 {
                   value: '',
@@ -1849,24 +1961,43 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
                     ? 'Loading documents…'
                     : docs.isError
                       ? 'Documents could not be loaded'
-                      : (docs.data?.items.length ?? 0)
+                      : files.length
                         ? 'Choose a document…'
                         : 'This client has no documents',
                 },
-                ...(docs.data?.items ?? []).map((d) => ({ value: d.id, label: d.fileName })),
+                ...files.map((d) => ({ value: d.id, label: d.fileName })),
+              ]}
+            />
+          </div>
+          <div className="min-w-56 flex-1">
+            <Select
+              label="For strategy (optional)"
+              value={docStrategyId}
+              onChange={(e) => setDocStrategyId(e.target.value)}
+              disabled={locked}
+              options={[
+                { value: '', label: 'The whole plan' },
+                ...chosen.map((s) => ({ value: s.id, label: s.name })),
               ]}
             />
           </div>
           <button
             type="button"
             className={outlined}
-            disabled={!docId || !plan.canTrack}
-            onClick={() =>
-              void run(
-                () => api.taxPlanning.attachDocument(plan.id, { documentId: docId }),
+            disabled={!docId || locked}
+            onClick={async () => {
+              const ok = await runAlone(
+                () =>
+                  api.taxPlanning.attachDocument(plan.id, {
+                    documentId: docId,
+                    planStrategyId: docStrategyId || null,
+                  }),
                 'Document attached.',
-              )
-            }
+              );
+              if (!ok) return;
+              setDocId('');
+              setDocStrategyId('');
+            }}
           >
             Attach
           </button>
@@ -1955,7 +2086,8 @@ function StepReview({
   useUnsavedChanges(noteChanged);
   const leave = useLeave(noteChanged && plan.canEdit, saveNote);
   const chosen = plan.strategies.filter((s) => s.selected);
-  const sharedCount = plan.documents.filter((d) => d.sharedWithClient).length;
+  const replacedCount = plan.documents.filter((d) => d.newerVersion).length;
+  const sharedCount = plan.documents.filter((d) => d.sharedWithClient && !d.newerVersion).length;
   const [viewing, setViewing] = useState<number>();
   // Review 3 (R01): the plan's PDF, as it is now and of each kept version.
   const pdf = usePlanPdf(plan.id, onNotice);
@@ -2108,7 +2240,7 @@ function StepReview({
               <dd className="text-heading" data-testid="review-files">
                 {plan.documents.length === 0
                   ? 'None attached'
-                  : `${plan.documents.length} attached · ${sharedCount} shared with the client`}
+                  : `${plan.documents.length} attached · ${sharedCount} shared with the client${replacedCount ? ` · ${replacedCount} replaced by a newer version` : ''}`}
               </dd>
             </dl>
             {/*
@@ -2324,12 +2456,7 @@ function PlanDiscussions({ plan }: { plan: TaxPlanDetail }) {
   // R03: a discussion is shown in its own time zone, else the firm's; never the device's.
   const firmZone = useFirmZone();
   const when = (d: TaxPlanDetail['discussions'][number]) =>
-    new Date(d.startsAt).toLocaleString('en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZoneName: 'short',
-      ...((d.timeZone ?? firmZone) ? { timeZone: d.timeZone ?? firmZone } : {}),
-    });
+    zonedWhen(d.startsAt, d.timeZone ?? firmZone);
   return (
     <section
       className={`${card} flex flex-col gap-2`}

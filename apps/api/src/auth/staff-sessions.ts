@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type { Request } from 'express';
 import type { Database, TxClient } from '@firmivra/db';
 import { deviceOf } from '../admin-audit/classify.js';
@@ -42,7 +48,12 @@ export const usableSessions = (now: number) => ({
   createdAt: { gt: new Date(now - MAX_SESSION_MS) },
 });
 
-const RULES = { autoLogoutMinutes: true, disableOn: true } as const;
+/** What the check reads of the member: their own rules, and when their access starts. */
+const MEMBER = {
+  role: true,
+  staffSecurity: { select: { autoLogoutMinutes: true, disableOn: true } },
+  staffProfile: { select: { accessStartsOn: true } },
+} as const;
 
 /** `at`'s day (YYYY-MM-DD) in `timeZone`. */
 const dayIn = (timeZone: string, at: number) =>
@@ -83,9 +94,13 @@ const accessEnded = (day: string) =>
     code: 'SESSION_REVOKED',
     message: `Your access to this firm ended on ${day}. Ask the firm's Owner or Admin.`,
   });
-
-/** The member's own sign-in rules that the session check applies (SM33). */
-type Rules = { autoLogoutMinutes: number | null; disableOn: Date | null } | null;
+/** The member's Access Start Date has not come yet, on the firm's own calendar. */
+const notStarted = (day: string) =>
+  new ForbiddenException({
+    code: 'ACCESS_NOT_STARTED',
+    message: `Your access to this firm starts on ${longDay(day)}.`,
+    details: { startsOn: day },
+  });
 
 /**
  * SM4: staff sessions per firm (staff_sessions, firm-scoped with RLS). The tenant guard calls
@@ -124,7 +139,7 @@ export class StaffSessions {
         membershipId: true,
         revokedAt: true,
         lastActiveAt: true,
-        member: { select: { staffSecurity: { select: RULES } } },
+        member: { select: MEMBER },
       },
     });
     // Another membership's row under this key cannot be this person's session: closed.
@@ -140,23 +155,21 @@ export class StaffSessions {
         : Promise.resolve();
     // SM33: the member's own rules: their "Disable account on" date, and a shorter automatic
     // logout than SEC-4's (read with the session; on its first request, on their own).
-    const rules: Rules = row
-      ? row.member.staffSecurity
-      : await db.staffSecuritySettings.findUnique({
-          where: { businessId_membershipId: { businessId, membershipId } },
-          select: RULES,
-        });
+    const member = row
+      ? row.member
+      : await db.membership.findFirst({ where: { id: membershipId }, select: MEMBER });
+    const rules = member?.staffSecurity;
     if (rules?.disableOn) {
       const day = rules.disableOn.toISOString().slice(0, 10);
       // The firm's own day: a date ends access at the firm's midnight.
-      const zone = await this.db.withScope({ kind: 'business', businessId }, (tx) =>
-        firmTimeZone(tx, businessId),
-      );
-      if (dayIn(zone, now) >= day) {
+      if (dayIn(await this.zoneOf(businessId), now) >= day) {
         await end();
         throw accessEnded(longDay(day));
       }
     }
+    // Create Staff's Access Start Date: no access before that day, and none of it for an Owner.
+    const startsOn = await this.startsLater(businessId, member, now);
+    if (startsOn) throw notStarted(startsOn);
     // SEC-4: 15 minutes without activity end the session here (or the member's own shorter
     // automatic logout, SM33); the row is revoked so it stays ended (the browser warns 2 minutes
     // before SEC-4's).
@@ -179,6 +192,46 @@ export class StaffSessions {
         `Staff session not recorded (${e instanceof Error ? e.constructor.name : 'error'})`,
       );
     }
+  }
+
+  /**
+   * Sign-in, once the password is right: refused while every firm the person works at has them
+   * starting later. One that already lets them in is enough; `check` refuses the others.
+   */
+  async assertStarted(userId: string): Promise<void> {
+    const now = Date.now();
+    const memberships = await this.db.forUser(userId).membership.findMany({
+      where: { userId, status: 'ACTIVE' },
+      select: { id: true, businessId: true },
+    });
+    let first: string | null = null;
+    for (const m of memberships) {
+      const member = await this.db
+        .forBusiness(m.businessId)
+        .membership.findFirst({ where: { id: m.id }, select: MEMBER });
+      const startsOn = await this.startsLater(m.businessId, member, now);
+      if (!startsOn) return;
+      if (first === null || startsOn < first) first = startsOn;
+    }
+    if (first) throw notStarted(first);
+  }
+
+  /** The member's Access Start Date (YYYY-MM-DD) while it is still to come; never an Owner's. */
+  private async startsLater(
+    businessId: string,
+    member: { role: string; staffProfile: { accessStartsOn: Date | null } | null } | null,
+    now: number,
+  ): Promise<string | null> {
+    const startsOn = member?.staffProfile?.accessStartsOn;
+    if (!startsOn || member.role === 'OWNER') return null;
+    const day = startsOn.toISOString().slice(0, 10);
+    return dayIn(await this.zoneOf(businessId), now) < day ? day : null;
+  }
+
+  private zoneOf(businessId: string): Promise<string> {
+    return this.db.withScope({ kind: 'business', businessId }, (tx) =>
+      firmTimeZone(tx, businessId),
+    );
   }
 
   /**

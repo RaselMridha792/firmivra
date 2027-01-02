@@ -463,12 +463,13 @@ export class DashboardCardsService {
     const then: Record<string, string> =
       card.metric !== 'COMPLETED_IN_PERIOD' && range.to !== today ? { asOf: range.to } : {};
     if (key?.startsWith('tax:')) {
+      // Accepted in the period, whether or not the return was closed since.
       const query: Record<string, string> =
-        key === 'tax:IN_PROGRESS'
-          ? { workflowGroup: 'IN_PROGRESS' }
-          : { workflowStatus: key.slice('tax:'.length) };
-      if (card.metric === 'COMPLETED_IN_PERIOD')
-        Object.assign(query, { acceptedFrom: range.from, acceptedTo: range.to });
+        card.metric === 'COMPLETED_IN_PERIOD'
+          ? { acceptedFrom: range.from, acceptedTo: range.to }
+          : key === 'tax:IN_PROGRESS'
+            ? { workflowGroup: 'IN_PROGRESS' }
+            : { workflowStatus: key.slice('tax:'.length) };
       if (card.serviceId) query['serviceId'] = card.serviceId;
       return { list: 'tax-returns', query: { ...query, ...then } };
     }
@@ -528,8 +529,7 @@ export class DashboardCardsService {
           ? await tx.$queryRaw<{ value: number; previous: number }[]>`
               WITH s AS (${zone(businessId)}), p AS (${p})
               SELECT
-                (SELECT count(*)::int ${base} AND t.workflow_status = 'ACCEPTED'
-                  AND ${acceptedIn('p.k_start', 'p.k_end')}) AS value,
+                (SELECT count(*)::int ${base} AND ${acceptedIn('p.k_start', 'p.k_end')}) AS value,
                 (SELECT count(*)::int ${base} AND ${acceptedIn('p.pk_start', 'p.pk_end')}) AS previous
               FROM p`
           : await tx.$queryRaw<{ value: number; previous: number }[]>`

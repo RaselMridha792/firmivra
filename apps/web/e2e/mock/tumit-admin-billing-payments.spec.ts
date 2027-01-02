@@ -36,6 +36,18 @@ test('Recurring Invoices lists the schedules by status and pauses one', async ({
   ).toHaveText('Paused');
 });
 
+test('Generate Invoice Now says when the invoice was not emailed', async ({ page }) => {
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('firmivra-mock:invoice-email', 'failed'),
+  );
+  await page.goto(admin('/billing/recurring'));
+  await page.getByRole('button', { name: 'Actions for Acme Holdings LLC, Premium Plan' }).click();
+  await page.getByRole('menuitem', { name: 'Generate Invoice Now' }).click();
+  await expect(page.getByTestId('billing-notice')).toContainText(
+    /was generated from Premium Plan, but it was not emailed\. Resend it or download it\./,
+  );
+});
+
 test('?create=1 opens the recurring drawer and saves a new schedule', async ({ page }) => {
   await page.goto(admin('/billing/recurring?create=1'));
   const drawer = page.getByRole('dialog', { name: 'Recurring Invoice Details' });

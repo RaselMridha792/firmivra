@@ -289,6 +289,7 @@ test("Quarterly Tax: the last step is laid out as Payroll's and signs the Quarte
   await page.getByRole('checkbox', { name: 'I have read the agreement *' }).check();
   await page.getByRole('checkbox', { name: 'My information is accurate *' }).check();
   await page.getByRole('checkbox', { name: /^I accept the Terms of Service/ }).check();
+  await page.getByTestId('intake-consent').getByRole('checkbox').check();
   await page.getByLabel('Full Name *').fill('Avery Example');
   await page.getByLabel('Signature (type your full name) *').fill('Avery Example');
   await page.getByTestId('intake-next').click();

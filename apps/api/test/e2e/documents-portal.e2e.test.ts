@@ -1037,6 +1037,18 @@ describe('portal lists, views and downloads', () => {
       const refused = await call('get', `/me/documents/${f.id}/download`, people.spouse);
       expectError(refused, 403, 'VIEW_ONLY');
       expect(codeOf(refused)?.message).toBe(DOCUMENT_ERRORS.VIEW_ONLY);
+      // A Word file opens in no browser tab, so View would save it: refused too.
+      const word = await firmFile(
+        { shareWithClient: true, fileName: 'R20_view_only.docx', contentType: DOCX },
+        office('docx'),
+      );
+      await grant(word.id, 'spouse', { canDownload: false });
+      for (const query of ['', '?view=1'])
+        expectError(
+          await call('get', `/me/documents/${word.id}/download${query}`, people.spouse),
+          403,
+          'VIEW_ONLY',
+        );
       // The other household login has no grant on it: it downloads as before.
       expect((await listed(people.primary, f.id))?.viewOnly).toBe(false);
       const link = await call('get', `/me/documents/${f.id}/download`, people.primary);
@@ -1985,6 +1997,42 @@ describe('a portal upload to a Bookkeeping service (Bookkeeping Review 2, A01)',
       ]);
     } finally {
       // Closed again, so no other test lists it among the client's open services.
+      await asOwner(businessId, (tx) =>
+        tx.engagement.update({
+          where: { id: books },
+          data: { status: 'COMPLETED', completedAt: new Date() },
+        }),
+      );
+    }
+  });
+});
+
+describe('a document request of a Bookkeeping service and its automatic status', () => {
+  it('follows the upload, a file that fails its scan, and the cancel', async () => {
+    const businessId = firms.a.id;
+    const books = await asOwner(businessId, async (tx) => {
+      const { serviceId } = await tx.engagement.findUniqueOrThrow({ where: { id: ids.e1b } });
+      const data = { businessId, clientId: ids.c1, serviceId, title: 'Status books (fake)' };
+      const e = await tx.engagement.create({ data: { ...data, status: 'ACTIVE' } });
+      await tx.bookkeepingProfile.create({ data: { businessId, engagementId: e.id } });
+      return e.id;
+    });
+    const status = async () =>
+      (
+        await asOwner(businessId, (tx) =>
+          tx.bookkeepingProfile.findFirstOrThrow({ where: { businessId, engagementId: books } }),
+        )
+      ).status;
+    try {
+      const r = await newRequest({ serviceId: books });
+      expect(await status()).toBe('MISSING_DOCUMENTS');
+      const doc = await scanned(() => mine(people.primary, { serviceId: books, requestId: r.id }));
+      expect(await status()).toBe('NOT_STARTED');
+      expect(await scan(doc.id, 'THREATS_FOUND')).toBe('INFECTED');
+      expect(await status()).toBe('MISSING_DOCUMENTS');
+      exact(FirmDocumentRequest, await decide(r.id, 'cancel'));
+      expect(await status()).toBe('NOT_STARTED');
+    } finally {
       await asOwner(businessId, (tx) =>
         tx.engagement.update({
           where: { id: books },

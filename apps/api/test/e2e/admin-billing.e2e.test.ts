@@ -23,11 +23,14 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
-import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
+import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 
 const fx = inject('fixtures');
 const BASE = '/api/v1/admin/billing';
 let app: INestApplication;
+/** The emails sent, and what the mail provider answers. */
+const mails: NotifyMessage[] = [];
+let mailer: () => Promise<unknown> = () => Promise.resolve();
 const tokens = new Map<string, string>();
 let viewers = 0;
 const viewer = () => `198.67.${100 + Math.floor(++viewers / 250)}.${viewers % 250}, 10.0.0.5`;
@@ -94,7 +97,12 @@ beforeAll(async () => {
   });
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
     .overrideProvider(NOTIFY_SERVICE)
-    .useValue({ send: () => Promise.resolve() })
+    .useValue({
+      send: (message: NotifyMessage) => {
+        mails.push(message);
+        return mailer();
+      },
+    })
     .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
@@ -213,13 +221,96 @@ describe('invoices, payments and refunds', () => {
     expect([refused.status, code(refused)]).toEqual([409, 'NOT_A_DRAFT']);
   });
 
-  it('POST /invoices/:id/send: issued; the email is recorded as not set up yet', async () => {
+  it('POST /invoices/:id/send: issued and emailed to the billing contact, no amount in it', async () => {
     const inv = await newInvoice();
+    mails.length = 0;
     const sent = BillingInvoiceDetail.parse(ok(await call('post', `/invoices/${inv.id}/send`, {})));
-    expect(sent).toMatchObject({ status: 'PENDING', sendStatus: 'FAILED' });
+    expect(sent).toMatchObject({ status: 'PENDING', sendStatus: 'SENT' });
     expect(sent.sentAt).not.toBeNull();
+    expect(sent.history.map((h) => h.action)).toContain('Sent');
+    expect(mails).toEqual([
+      expect.objectContaining({
+        template: 'platform.message-email',
+        to: inv.billToEmail,
+        businessId: null,
+      }),
+    ]);
+    const body = JSON.stringify(mails[0]);
+    expect(body).toContain(inv.number);
+    expect(body).toContain('/settings/billing');
+    expect(body).not.toContain('$');
     const quiet = await sentInvoice();
     expect(quiet).toMatchObject({ status: 'PENDING', sendStatus: 'NOT_SENT' });
+    expect(mails).toHaveLength(1);
+  });
+
+  it('emails the billing contact the firm has now, and says the address used', async () => {
+    const contact = async (contactEmail: string) =>
+      ok(
+        await call('put', `/firms/${fx.firmA.id}/billing-profile`, {
+          contactName: 'Fake Billing Contact',
+          contactEmail,
+          paymentTermDays: 15,
+          taxPercent: 5,
+        }),
+      );
+    const send = async (id: string) =>
+      BillingInvoiceDetail.parse(ok(await call('post', `/invoices/${id}/send`, {})));
+    const issued = await sentInvoice();
+    const draft = await newInvoice();
+    expect([issued.emailedTo, draft.emailedTo]).toEqual([null, null]);
+    const old = issued.billToEmail;
+    const now = 'new-billing@e2e-a.test';
+    await contact(now);
+    mails.length = 0;
+    try {
+      const resent = await send(issued.id);
+      // The issued invoice keeps its bill-to; only the email follows the contact.
+      expect(resent).toMatchObject({ emailedTo: now, billToEmail: old, sendStatus: 'SENT' });
+      expect(resent.history[0]).toMatchObject({ action: 'Sent', detail: now });
+      expect(await send(draft.id)).toMatchObject({ emailedTo: now, billToEmail: now });
+      expect(mails.map((m) => m.to)).toEqual([now, now]);
+    } finally {
+      await contact(old);
+    }
+  });
+
+  it('a resent invoice with nothing left to pay does not ask for payment', async () => {
+    const inv = await sentInvoice();
+    mails.length = 0;
+    ok(await call('post', `/invoices/${inv.id}/send`, {}));
+    ok(
+      await call('post', `/invoices/${inv.id}/payments`, {
+        requestId: randomUUID(),
+        amountCents: inv.totalCents,
+        paidOn: t0,
+        method: 'CHECK',
+      }),
+      201,
+    );
+    ok(await call('post', `/invoices/${inv.id}/send`, {}));
+    const [open, paid] = mails.map((m) => JSON.stringify(m.data));
+    expect(open).toContain('It is due on');
+    expect(paid).toContain('Nothing is due on it.');
+    expect(paid).not.toContain('It is due on');
+  });
+
+  it('an invoice whose email does not go out stays issued and says so', async () => {
+    const answers = [
+      () => Promise.reject(new Error('Fake mail failure')),
+      () => Promise.resolve({ providerMessageId: null, skipped: 'LOG_ONLY' as const }),
+    ];
+    for (const answer of answers) {
+      mailer = answer;
+      try {
+        const inv = await newInvoice({ send: true });
+        expect(inv).toMatchObject({ status: 'PENDING', sendStatus: 'FAILED', emailedTo: null });
+        expect(inv.history.map((h) => h.action)).toContain('Email not sent');
+        expect(inv.history.map((h) => h.action)).not.toContain('Sent');
+      } finally {
+        mailer = () => Promise.resolve();
+      }
+    }
   });
 
   it('POST /invoices/:id/duplicate: a new draft with the same lines', async () => {
@@ -828,6 +919,7 @@ describe('recurring schedules', () => {
       recurringId: created.id,
       status: 'PENDING',
       issueDate: plus(10),
+      sendStatus: 'SENT',
       schedule: { id: created.id },
     });
     expect(inv.lines[0]).toMatchObject({ description: 'Fake Premium Plan', rateCents: 31_900 });

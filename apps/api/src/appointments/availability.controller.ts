@@ -26,7 +26,7 @@ import { firmActor } from './request-actors.js';
 
 /**
  * Working hours (R12 step 2) and default meeting links (R14): everyone reads every active
- * member's week and link; Owner and Admin set anyone's, Staff their own (403 otherwise).
+ * member's week; Owner and Admin read and set anyone's link, Staff their own (403 otherwise).
  */
 @Controller('business/availability')
 @Access('APPOINTMENTS')
@@ -38,8 +38,11 @@ export class AvailabilityController {
   ) {}
 
   @Get()
-  get(@CurrentTenant() tenant: TenantContext): Promise<Availability> {
-    return this.availability.get(tenant.businessId);
+  get(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<Availability> {
+    return this.availability.get(tenant.businessId, firmActor(auth, tenant));
   }
 
   // R58: the Staff Availability panel and Edit My Availability's rules.
@@ -105,7 +108,8 @@ export class AvailabilityController {
 }
 
 /**
- * Blocked time (R12 step 2): everyone reads; Owner and Admin block anyone or the whole firm,
+ * Blocked time (R12 step 2): everyone reads the times, and a colleague's reason only an Owner,
+ * Admin or Manager; Owner and Admin block anyone or the whole firm,
  * Staff only themselves (403 otherwise). A block over a scheduled appointment is 409; the
  * conflicts list names them, and free-slots blocks only the time around them.
  */
@@ -117,10 +121,19 @@ export class BlockedTimesController {
 
   @Get()
   async list(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Query(new ZodValidationPipe(BlocksQuery)) q: z.output<typeof BlocksQuery>,
   ): Promise<BlockedTimeList> {
-    return { items: await this.availability.blockedTimes(tenant.businessId, q) };
+    const actor = firmActor(auth, tenant);
+    const allReasons = actor.role !== 'STAFF' || tenant.role === 'MANAGER';
+    return {
+      items: await this.availability.blockedTimes(
+        tenant.businessId,
+        q,
+        allReasons ? null : actor.userId,
+      ),
+    };
   }
 
   /** The scheduled appointments a block would cover (who may ask is who may block). */

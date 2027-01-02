@@ -57,6 +57,7 @@ import {
 } from './apply-respond.service.js';
 import { DashboardGrowthService } from './dashboard-growth.js';
 import { EIN_HASH_KEY, loadEinHashKey } from './ein-hash.js';
+import { AdminSubscriptionsModule } from '../admin-subscriptions/admin-subscriptions.module.js';
 import { AdminSupportModule } from '../admin-support/admin-support.module.js';
 import { FirmAccountService } from './firm-account.service.js';
 import { FirmDataDownloadsModule } from '../firm-data-downloads/firm-data-downloads.module.js';
@@ -366,7 +367,8 @@ export class AdminDashboardController {
 
 @Module({
   // AdminSupportModule: Request Information files a Support ticket (SA-FRM-F06).
-  imports: [SignInModule, AdminSupportModule, FirmDataDownloadsModule],
+  // AdminSubscriptionsModule: the account actions take the firm's subscription with them.
+  imports: [SignInModule, AdminSupportModule, AdminSubscriptionsModule, FirmDataDownloadsModule],
   controllers: [
     FirmApplicationsController,
     ApplyRespondController,

@@ -206,8 +206,13 @@ export function toBusyItem(row: SchedulingRow): BusyAgendaItem {
 export const toEntry = (actor: FirmActor, row: SchedulingRow): AgendaItem | BusyAgendaItem =>
   seesInFull(actor, row) ? toAgendaItem(row) : toBusyItem(row);
 
-/** A sent notice before its recipient is known (Review 2, B8). */
-export type SentNotice = Omit<AppointmentRecord['notices'][number], 'recipient'>;
+/**
+ * A sent notice before its recipient is known (Review 2, B8). `offsetMinutes` names the configured
+ * reminder that did not go at that time, whose row must not show as sent.
+ */
+export type SentNotice = Omit<AppointmentRecord['notices'][number], 'recipient'> & {
+  offsetMinutes?: number;
+};
 
 /** Who a notice on this channel went to, masked: "j•••@example.com", "(•••) •••-0187", the portal. */
 function recipientFor(
@@ -241,7 +246,16 @@ export function toRecord(
   const item = toAgendaItem(row);
   const notices = [
     ...row.reminders
-      .filter((r) => r.sentAt)
+      .filter(
+        (r) =>
+          r.sentAt &&
+          !sent.some(
+            (n) =>
+              n.offsetMinutes === r.offsetMinutes &&
+              n.channel === r.channel &&
+              n.at === r.sentAt!.toISOString(),
+          ),
+      )
       .map((r): SentNotice => ({
         at: r.sentAt!.toISOString(),
         kind: 'REMINDER',
@@ -250,7 +264,14 @@ export function toRecord(
       })),
     ...sent,
   ]
-    .map((n) => ({ ...n, recipient: recipientFor(n.channel, item.contact) }))
+    .map(({ at, kind, channel, status, reason }) => ({
+      at,
+      kind,
+      channel,
+      recipient: recipientFor(channel, item.contact),
+      status,
+      ...(reason ? { reason } : {}),
+    }))
     .sort((a, b) => b.at.localeCompare(a.at));
   return {
     ...toAgendaItem(row),

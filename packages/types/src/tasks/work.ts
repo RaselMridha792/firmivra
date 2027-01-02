@@ -280,6 +280,11 @@ export const TaskRow = z.object({
   clientVisible: z.boolean(),
   archivedAt: DateTime.nullable(),
   updatedAt: DateTime,
+  /**
+   * The caller is assigned to the task but not to its client: they read and acknowledge this task
+   * and nothing else. The client's linked records and files are left out.
+   */
+  readOnly: z.boolean().optional(),
 });
 export type TaskRow = z.infer<typeof TaskRow>;
 

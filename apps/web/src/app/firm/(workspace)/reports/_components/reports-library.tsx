@@ -533,7 +533,7 @@ export function ReportsLibrary() {
                         // RP-F12: only what the caller may do on this report.
                         items: [
                           { label: 'View', onSelect: () => router.push(open(`/reports/${r.id}`)) },
-                          ...(!r.canEdit || r.archived
+                          ...(!may.create || !r.canEdit || r.archived
                             ? []
                             : [
                                 { label: 'Rename', onSelect: () => setRenaming(r) },
@@ -544,18 +544,22 @@ export function ReportsLibrary() {
                                 },
                                 { label: 'Version History', onSelect: () => setVersions(r) },
                               ]),
-                          {
-                            label: 'Duplicate',
-                            onSelect: () =>
-                              void act(() => api.reports.duplicateSaved(r.id), 'Duplicated.'),
-                          },
-                          ...(r.archived
-                            ? []
-                            : [
-                                { label: 'Schedule', onSelect: () => setSchedule(r) },
-                                { label: 'Export CSV', onSelect: () => void exportCsv(r) },
-                              ]),
-                          ...(!r.canEdit
+                          ...(may.create
+                            ? [
+                                {
+                                  label: 'Duplicate',
+                                  onSelect: () =>
+                                    void act(() => api.reports.duplicateSaved(r.id), 'Duplicated.'),
+                                },
+                              ]
+                            : []),
+                          ...(may.create && !r.archived
+                            ? [{ label: 'Schedule', onSelect: () => setSchedule(r) }]
+                            : []),
+                          ...(may.export && !r.archived
+                            ? [{ label: 'Export CSV', onSelect: () => void exportCsv(r) }]
+                            : []),
+                          ...(!may.create || !r.canEdit
                             ? []
                             : r.archived
                               ? [
@@ -607,11 +611,15 @@ export function ReportsLibrary() {
                           ? [{ label: 'Edit Schedule', onSelect: () => setEditing(r.id) }]
                           : []),
                         { label: 'Run History', onSelect: () => setHistory(r) },
-                        {
-                          label: 'Run Now',
-                          onSelect: () =>
-                            void act(() => api.reports.runScheduleNow(r.id), 'Report run.'),
-                        },
+                        ...(may.create
+                          ? [
+                              {
+                                label: 'Run Now',
+                                onSelect: () =>
+                                  void act(() => api.reports.runScheduleNow(r.id), 'Report run.'),
+                              },
+                            ]
+                          : []),
                         ...(may.schedule(r)
                           ? [
                               r.active

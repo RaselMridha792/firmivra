@@ -140,8 +140,8 @@ export function FeatureManagement() {
         </a>
       </nav>
       <Callout size="compact" surface="info" icon={Info}>
-        Manage which features are available on the platform, set access by firm, and switch a
-        feature off at once in an emergency.
+        Not active yet: what you set here is saved and recorded, but nothing is switched on or off
+        for firms or clients, not even with the emergency switch.
       </Callout>
 
       <section aria-label="Feature summary" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -703,8 +703,8 @@ function EmergencyModal({
       }
       subtitle={
         off
-          ? 'It goes off at once for every firm, whatever their own setting. Recorded in the audit log.'
-          : 'Firms get their own setting or the default again.'
+          ? 'Not active yet: this is saved and recorded, but the feature stays on for firms and clients.'
+          : 'Not active yet: this is saved and recorded, but nothing changes for firms and clients.'
       }
       onClose={close}
       footer={
@@ -719,7 +719,7 @@ function EmergencyModal({
                 onSuccess: (f) => {
                   onDone(
                     off
-                      ? `${f.name} is switched off for every firm.`
+                      ? `${f.name}: the emergency switch is saved. It is not active yet, so firms see no change.`
                       : `${f.name}: the emergency switch is lifted.`,
                   );
                   close();

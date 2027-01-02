@@ -185,6 +185,50 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** A file of the plan that has a newer, clean version: the record is the older one. */
+  taxPlanOlderFile: {
+    async create({ tx, businessId, get }) {
+      const clientId = await get('client');
+      const engagementId = await get('engagement');
+      const version = async (replacesId: string | null) => {
+        const file = randomUUID();
+        const row = await tx.document.create({
+          data: {
+            businessId,
+            clientId,
+            engagementId,
+            direction: 'FIRM_TO_CLIENT',
+            fileName: 'fake.pdf',
+            contentType: 'application/pdf',
+            sizeBytes: 100,
+            sha256: createHash('sha256').update(file).digest('hex'),
+            s3Key: `tenant/${businessId}/iso/${file}/fake.pdf`,
+            replacesId,
+          },
+        });
+        await tx.document.update({
+          where: { id: row.id },
+          data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+        });
+        return row.id;
+      };
+      const older = await version(null);
+      await tx.taxPlanDocument.create({
+        data: { businessId, planId: await get('taxPlan'), documentId: older },
+      });
+      await version(older);
+      return older;
+    },
+  },
+  /** The newer version of `taxPlanOlderFile`. */
+  taxPlanNewerFile: {
+    async create({ tx, businessId, get }) {
+      const row = await tx.document.findFirstOrThrow({
+        where: { businessId, replacesId: await get('taxPlanOlderFile') },
+      });
+      return row.id;
+    },
+  },
   // Review 2 workflow: a client's question on the plan.
   taxPlanRequest: {
     async create({ tx, businessId, get }) {
@@ -386,8 +430,16 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/plans/:id/recalculate`]: { params: { id: 'taxPlan' } },
   [`POST ${BASE}/plans/:id/documents`]: {
     params: { id: 'taxPlan' },
-    bodyIds: { documentId: 'document', planStrategyId: 'planStrategy' },
-    body: { documentId: PLACEHOLDER, planStrategyId: PLACEHOLDER },
+    bodyIds: {
+      documentId: 'taxPlanNewerFile',
+      planStrategyId: 'planStrategy',
+      replacesDocumentId: 'taxPlanOlderFile',
+    },
+    body: {
+      documentId: PLACEHOLDER,
+      planStrategyId: PLACEHOLDER,
+      replacesDocumentId: PLACEHOLDER,
+    },
   },
   [`DELETE ${BASE}/plans/:id/documents/:documentId`]: {
     params: { id: 'taxPlan', documentId: 'taxPlanDocument' },

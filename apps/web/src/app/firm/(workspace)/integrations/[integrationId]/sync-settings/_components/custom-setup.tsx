@@ -5,8 +5,8 @@ import type {
   CustomIntegrationConfig,
   SaveCustomIntegrationRequest,
 } from '@firmivra/types';
-import { Button, Card, Checkbox, HelpTip, Input, Select, Toggle } from '@firmivra/ui';
-import { Copy, Key, PaperPlaneTilt } from '@phosphor-icons/react';
+import { Badge, Button, Card, Checkbox, HelpTip, Input, Select, Toggle } from '@firmivra/ui';
+import { Key, PaperPlaneTilt } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { api } from '../../../../../../../lib/api';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
@@ -15,9 +15,9 @@ import { integrationError, Notice } from '../../_components/manage-shell';
 
 /**
  * Custom API & Webhooks (the spec's route for systems not in the catalog; the `custom_api`
- * provider): where Firmivra sends events, how it signs them, which events, and the address outside
- * systems post to. A secret is write-only: it is typed once, sent, and only its last four
- * characters come back; it is never shown or kept in the page.
+ * provider): where Firmivra sends events, how it signs them and which events. Only the test event
+ * is sent for now; the choice of events is saved. A secret is write-only: it is typed once, sent,
+ * and only its last four characters come back; it is never shown or kept in the page.
  */
 
 const AUTH_LABELS: Record<CustomIntegrationAuth, string> = {
@@ -35,6 +35,16 @@ const testFacts = (r: { statusCode: number | null; durationMs: number | null }) 
   ]
     .filter(Boolean)
     .join(', ');
+
+/** Saved, but not acted on yet: said so beside the setting. */
+function NotActiveYet() {
+  return (
+    <Badge tone="neutral">
+      Not active yet
+      <span className="sr-only">: saved, but Firmivra does not send these events yet</span>
+    </Badge>
+  );
+}
 
 export function CustomSetup({
   connectionId,
@@ -54,7 +64,7 @@ export function CustomSetup({
       <CardTitle
         help={{
           topic: 'Custom API & Webhooks',
-          text: 'Your endpoint receives the events you choose, each signed with the secret so your system can check it came from Firmivra. Nothing is sent until an event you chose happens.',
+          text: 'Save your endpoint, secret and events here, and use Send Test Event to check that your system receives and accepts a signed event. Firmivra does not send the events you choose yet.',
         }}
       >
         Custom API & Webhooks
@@ -107,7 +117,6 @@ function CustomForm({
   const [fields, setFields] = useState(saved);
   const [secret, setSecret] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const save = useApiMutation(
     (body: SaveCustomIntegrationRequest) => api.integrations.saveCustom(config.connectionId, body),
     { invalidate: ['integrations'] },
@@ -179,7 +188,10 @@ function CustomForm({
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-4">
-            <span className="text-sm font-medium text-heading">Send events</span>
+            <span className="inline-flex flex-wrap items-center gap-2 text-sm font-medium text-heading">
+              Send events
+              <NotActiveYet />
+            </span>
             <Toggle
               label="Send events"
               checked={fields.enabled}
@@ -226,7 +238,15 @@ function CustomForm({
 
         <div className="flex flex-col gap-3">
           <fieldset disabled={!canManage || busy}>
-            <legend className="text-sm font-medium text-heading">Events to send</legend>
+            <legend className="text-sm font-medium text-heading">
+              <span className="inline-flex flex-wrap items-center gap-2">
+                Events to send
+                <NotActiveYet />
+              </span>
+            </legend>
+            <p className="text-xs text-muted" data-testid="custom-events-note">
+              Your choice is saved. For now only Send Test Event sends anything to your endpoint.
+            </p>
             {events.length ? (
               events.map((event) => (
                 <Checkbox
@@ -246,27 +266,6 @@ function CustomForm({
               <EmptyLine>No events are available yet.</EmptyLine>
             )}
           </fieldset>
-          <div className="rounded-control border border-border p-3 text-sm">
-            <p className="font-medium text-heading">Inbound address</p>
-            <p className="text-xs text-muted">Outside systems post to this address.</p>
-            <div className="mt-2 flex items-center gap-2">
-              <code className="min-w-0 flex-1 truncate font-mono text-xs text-text">
-                {config.inboundUrl}
-              </code>
-              <Button
-                variant="secondary"
-                onClick={() =>
-                  void navigator.clipboard
-                    ?.writeText(config.inboundUrl)
-                    .then(() => setCopied(true))
-                    .catch(() => undefined)
-                }
-              >
-                <Copy aria-hidden weight="fill" className="size-4" />
-                {copied ? 'Copied' : 'Copy'}
-              </Button>
-            </div>
-          </div>
         </div>
       </div>
 

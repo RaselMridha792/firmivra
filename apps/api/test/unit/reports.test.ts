@@ -818,6 +818,10 @@ describe('schedules', () => {
     expect(zonedInstant('2026-01-15', '08:00', TZ).toISOString()).toBe('2026-01-15T13:00:00.000Z');
     expect(zonedInstant('2026-07-15', '08:00', TZ).toISOString()).toBe('2026-07-15T12:00:00.000Z');
     expect(zonedInstant('2026-03-08', '09:00', TZ).toISOString()).toBe('2026-03-08T13:00:00.000Z');
+    // 2:30 AM does not exist that day: 3:30 AM, never an hour early.
+    expect(zonedInstant('2026-03-08', '02:30', TZ).toISOString()).toBe('2026-03-08T07:30:00.000Z');
+    expect(zonedInstant('2026-03-08', '01:30', TZ).toISOString()).toBe('2026-03-08T06:30:00.000Z');
+    expect(zonedInstant('2026-03-08', '03:00', TZ).toISOString()).toBe('2026-03-08T07:00:00.000Z');
   });
 
   it('find the next run for each frequency', () => {

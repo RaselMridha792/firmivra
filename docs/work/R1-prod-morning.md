@@ -87,6 +87,8 @@ Also tell R1 who provides the company email (Google Workspace, Microsoft 365, Go
 
 ## 4. The first prod Super Admin and LVP (a request for Rasel, not code)
 
+> **Replaced by section 6, steps 3 and 4.** The one-off is built. Prod gets the Super Admin only, and LVP applies on the site like any firm. Don't create LVP's Owner or firm from this section.
+
 **Why:** prod starts empty. `link-dev-users` (`packages/db/src/link-users.ts`) refuses anything but `APP_ENV=dev`, as it should, and the seed never runs in prod. Prod needs one reviewed one-off that creates the first Super Admin and the LVP firm. It is `packages/db` code, so it needs Rasel's own tap before anyone writes it.
 
 **Requested one-off** (`packages/db/scripts/bootstrap-prod.mjs`, run once as an ECS task on the prod migrate task definition, like the dev one-offs):
@@ -145,29 +147,36 @@ All commands run in Git Bash with `--profile firmivra-dev` (prod shares the acco
    - To roll back (Rasel only):
      1. set `AUTO_DEPLOY_PROD` to `false` first;
      2. Actions → Deploy prod → Run workflow from `main`, with a `v*` tag or a commit of main, or push a `v*` tag.
-3. **The two Cognito users** (console, as on dev):
-   - a Super Admin in `firmivra-prod-admins`;
-   - LVP's Owner in `firmivra-prod-staff`.
-   - Their subs, one per pool:
-     `aws cognito-idp admin-get-user --user-pool-id <POOL_ID> --username <EMAIL> --query "UserAttributes[?Name=='sub'].Value" --output text`
-   - The subs go only into the overrides file.
-4. **LVP's legal name and the bootstrap** (`packages/db/scripts/bootstrap-prod.mjs`; R1 runs it on Rasel's yes).
+3. **The Super Admin's Cognito user** (one user only, in the admins pool; LVP's Owner gets a login by applying in step 4).
+   - Create it in `firmivra-prod-admins` with the CLI. The console gives a temporary password, and sign-in does not accept one:
+     `aws cognito-idp admin-create-user --user-pool-id <ADMINS_POOL_ID> --username <RANDOM_UUID> --message-action SUPPRESS --user-attributes "Name=email,Value=<EMAIL>" "Name=email_verified,Value=true" "Name=name,Value=<FULL NAME>"`
+     - The username is a new random UUID (`uuidgen`), not the email.
+     - All three attributes are needed. The bootstrap stops when the user has no `name` or no valid email.
+   - Set a permanent password of 15 or more characters. Type it at the prompt, so it stays out of the command history:
+     `read -rs PW; aws cognito-idp admin-set-user-password --user-pool-id <ADMINS_POOL_ID> --username <RANDOM_UUID> --password "$PW" --permanent; unset PW`
+   - Check it, and read the sub:
+     `aws cognito-idp admin-get-user --user-pool-id <ADMINS_POOL_ID> --username <RANDOM_UUID>`
+     - `UserStatus` is `CONFIRMED`, not `FORCE_CHANGE_PASSWORD`.
+     - `name`, `email` and `email_verified` = `true` are there.
+     - The `sub` goes only into the overrides file.
+4. **The bootstrap: the Super Admin only** (`packages/db/scripts/bootstrap-prod.mjs`; R1 runs it on Rasel's yes).
    - **The overrides file:** `F:/firmivra-private/bootstrap-overrides.json`:
      ```json
      {"containerOverrides":[{"name":"migrate","command":["node","scripts/bootstrap-prod.mjs"],"environment":[
        {"name":"CONFIRM_PROD_BOOTSTRAP","value":"yes"},
-       {"name":"SUPER_ADMIN_SUB","value":"<SUPER_ADMIN_SUB>"},
-       {"name":"OWNER_SUB","value":"<OWNER_SUB>"},
-       {"name":"FIRM_LEGAL_NAME","value":"<LEGAL_NAME>"}]}]}
+       {"name":"SUPER_ADMIN_ONLY","value":"yes"},
+       {"name":"SUPER_ADMIN_SUB","value":"<SUPER_ADMIN_SUB>"}]}]}
      ```
-     Add `FIRM_NAME` only if the app should show a different name.
+     Leave out `OWNER_SUB`, `FIRM_LEGAL_NAME` and `FIRM_NAME`. With them and no `SUPER_ADMIN_ONLY`, the script makes an active firm at the address `lvp`, and LVP's own application can't be approved at that address any more.
    - **The task:** `aws ecs run-task` with the values Deploy prod's "Run the migration task" step reads from `firmivra-prod-app`'s outputs: `ClusterName`, `MigrateTaskDefinition`, `TaskSubnets`, `MigrateSecurityGroup`, FARGATE, public IP.
      - It also gets `--overrides file://F:/firmivra-private/bootstrap-overrides.json --started-by bootstrap-prod`.
      - Then `aws ecs wait tasks-stopped`, exit code 0, and the log stream `migrate/migrate/<TASK_ID>` in `MigrateLogGroup`.
+   - **The Super Admin signs in** at `https://admin.firmivra.com` and sets up two-factor sign-in. Then, in System Settings > General, they save the real support email and support phone.
+   - **LVP applies itself** at `https://app.firmivra.com/apply`. The Super Admin approves the application with the address `lvp`. The Owner's invitation goes by email, so SES production access (section 1) comes first.
    - **Then, each on Rasel's word:**
      - check LVP's KMS key alias, read-only (the API's firm-key sweep makes it);
      - `set-module` for the modules and reasons Rasel picks;
-     - a sign-in smoke test as each user.
+     - a sign-in smoke test as LVP's Owner.
 5. **Stripe test keys** (last: nothing else waits on them).
    - Rasel creates the test-mode webhook endpoint:
      - URL `https://app.firmivra.com/api/v1/webhooks/stripe`, events from Connected accounts;

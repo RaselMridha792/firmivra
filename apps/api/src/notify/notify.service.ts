@@ -13,6 +13,7 @@ import {
   type NotifyService,
   type NotifyTemplate,
   type SendResult,
+  TEAM_TEMPLATES,
   TEMPLATE_CATEGORY,
   TEMPLATE_CHANNEL,
   TEMPLATE_SENDER,
@@ -141,8 +142,12 @@ export class SendingNotifyService implements NotifyService {
       this.logger.log(`${what} not sent: the recipient turned this off`);
       return { providerMessageId: null, skipped: 'PREFERENCE_OFF' };
     }
+    // Settings > Communications: where a client's reply goes when the message names no address.
+    const firmReplyTo = TEAM_TEMPLATES.has(template) ? null : (branding.email?.replyTo ?? null);
+    const replies =
+      replyTo ?? (firmReplyTo && EMAIL.safeParse(firmReplyTo).success ? firmReplyTo : null);
     const rendered = render(template, message.data, branding, {
-      canReply: replyTo !== null,
+      canReply: replies !== null,
       canOptOut: canOptOut(message),
       linkOrigins: this.deps.linkOrigins,
     });
@@ -159,7 +164,7 @@ export class SendingNotifyService implements NotifyService {
         const providerMessageId = await email.transport.send({
           from: { name, address: email.from.address },
           to,
-          replyTo,
+          replyTo: replies,
           subject: rendered.subject,
           text: rendered.text,
           html: rendered.html,
@@ -179,7 +184,7 @@ export class SendingNotifyService implements NotifyService {
       } else {
         if (!this.deps.sms) {
           this.logger.log(`${what} written to the log only (no registered SMS number)`);
-          return;
+          return { providerMessageId: null, skipped: 'LOG_ONLY' };
         }
         await this.deps.sms.send({ to, text: rendered.text });
       }

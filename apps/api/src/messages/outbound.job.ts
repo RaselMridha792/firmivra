@@ -83,6 +83,7 @@ export class OutboundMessagesJob implements OnApplicationBootstrap, OnModuleDest
       for (const { id: businessId } of firms) {
         if (Date.now() > deadline) break;
         try {
+          await this.outbound.failInterrupted(businessId, now);
           for (const due of await this.outbound.due(businessId, now)) {
             // Work done by the job, not a request: the audit log and the Messages service read the
             // firm and the person from the request context, so it is opened as the author.

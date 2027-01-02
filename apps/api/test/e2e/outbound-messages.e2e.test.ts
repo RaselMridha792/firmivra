@@ -469,6 +469,50 @@ describe('MSG-F09, F14: drafts, sending once, schedules', () => {
     );
   });
 
+  it('closes a message a restart interrupted: who was not reached is failed, and nobody twice', async () => {
+    const d = await draft({ channel: 'PORTAL', body: `Interrupted ${run}`, clientIds: [ids.one] });
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+    try {
+      await runInScope(owner, { kind: 'business', businessId: ids.firmA }, async (tx) => {
+        if ((await tx.outboundMessageRecipient.count({ where: { outboundMessageId: d.id } })) === 0)
+          await tx.outboundMessageRecipient.create({
+            data: {
+              businessId: ids.firmA,
+              outboundMessageId: d.id,
+              clientId: ids.one,
+              channel: 'PORTAL',
+            },
+          });
+        await tx.outboundMessage.update({ where: { id: d.id }, data: { status: 'SENDING' } });
+      });
+      const read = async () =>
+        Outbound.parse(ok(await call('get', `/outbound-messages/${d.id}`)).body).status;
+      // Still being sent: left alone.
+      await job.run({ businessIds: [ids.firmA] });
+      expect(await read()).toBe('SENDING');
+      await job.run({ now: new Date(Date.now() + 16 * 60_000), businessIds: [ids.firmA] });
+      expect(await read()).toBe('FAILED');
+      const left = await runInScope(
+        owner,
+        { kind: 'business', businessId: ids.firmA },
+        async (tx) => ({
+          recipients: await tx.outboundMessageRecipient.findMany({
+            where: { outboundMessageId: d.id },
+            select: { status: true, lastError: true },
+          }),
+          audits: await tx.auditLog.findMany({
+            where: { entityId: d.id, action: 'outbound_message.sent' },
+            select: { metadata: true },
+          }),
+        }),
+      );
+      expect(left.recipients).toEqual([{ status: 'FAILED', lastError: 'interrupted' }]);
+      expect(left.audits).toEqual([{ metadata: expect.objectContaining({ interrupted: true }) }]);
+    } finally {
+      await owner.$disconnect();
+    }
+  });
+
   it('audits ids and counts only, never a subject or a text', async () => {
     const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
     try {

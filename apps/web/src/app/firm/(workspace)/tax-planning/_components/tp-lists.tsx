@@ -5,6 +5,7 @@ import type {
   PlanningDeadline,
   PlanningResource,
   PlanningStrategy,
+  RunScreeningResult,
   TaxOpportunityRow,
   TaxPlanRow,
 } from '@firmivra/types';
@@ -46,6 +47,7 @@ import {
   fieldsOf,
 } from './opportunity-fields';
 import { draftFromStrategy } from './opportunity-template';
+import { NoPortalLogin } from './no-portal-login';
 import { downloadResource, printResource } from './resource-files';
 import { Disclaimer, TpShell } from './tp-shell';
 import {
@@ -74,11 +76,14 @@ import {
 
 function useAct(set: (m: { text: string; tone: 'success' | 'error' }) => void) {
   const qc = useQueryClient();
-  return async <T,>(work: () => Promise<T>, done: string): Promise<T | undefined> => {
+  return async <T,>(
+    work: () => Promise<T>,
+    done: string | ((r: T) => string),
+  ): Promise<T | undefined> => {
     try {
       const r = await work();
       await qc.invalidateQueries({ queryKey: [...TP_KEY] });
-      set({ text: done, tone: 'success' });
+      set({ text: typeof done === 'string' ? done : done(r), tone: 'success' });
       return r;
     } catch (e) {
       set({ text: errorMessage(e, TP_ERRORS), tone: 'error' });
@@ -86,6 +91,13 @@ function useAct(set: (m: { text: string; tone: 'success' | 'error' }) => void) {
     }
   };
 }
+/** Says which year was screened, and that this year's tables are missing when it is older. */
+const screeningDone = (r: RunScreeningResult) => {
+  const year = new Date().getFullYear();
+  return `Screening finished for tax year ${r.taxYear}: ${r.created} new, ${r.updated} updated.${
+    r.taxYear < year ? ` Tax tables for ${year} are not loaded yet.` : ''
+  }`;
+};
 const searchBox = (value: string, set: (v: string) => void, label: string) => (
   <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-divider bg-surface px-3 text-muted focus-within:outline-2 focus-within:outline-focus sm:w-64 sm:flex-none">
     <MagnifyingGlass aria-hidden weight="bold" className="size-4 shrink-0" />
@@ -656,7 +668,7 @@ export function OpportunityQueue() {
         <button
           type="button"
           className={outlined}
-          onClick={() => void act(() => api.taxPlanning.runScreening({}), 'Screening finished.')}
+          onClick={() => void act(() => api.taxPlanning.runScreening({}), screeningDone)}
         >
           Run Screening
         </button>
@@ -1528,6 +1540,7 @@ export function PlanningResources() {
   const [msg, setMsg] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [search, setSearch] = useState('');
   const [sending, setSending] = useState<string>();
+  const [sendBusy, setSendBusy] = useState(false);
   const [viewing, setViewing] = useState<string>();
   const [editing, setEditing] = useState<string>();
   // Tax Planning resources (audit, Nov 20): Add Resource and Create Checklist.
@@ -1703,8 +1716,9 @@ export function PlanningResources() {
                 Cancel
               </Button>
               <Button
-                disabled={!clientId}
+                disabled={!clientId || sendBusy}
                 onClick={async () => {
+                  setSendBusy(true);
                   try {
                     await api.taxPlanning.sendResource(sending, {
                       clientId,
@@ -1715,11 +1729,12 @@ export function PlanningResources() {
                   } catch (e) {
                     setMsg({ text: errorMessage(e, TP_ERRORS), tone: 'error' });
                   }
+                  setSendBusy(false);
                   setSending(undefined);
                   setClientId(presetClient);
                 }}
               >
-                Send
+                {sendBusy ? 'Sending…' : 'Send'}
               </Button>
             </>
           }
@@ -1746,6 +1761,7 @@ export function PlanningResources() {
                 { value: 'EMAIL', label: 'Email' },
               ]}
             />
+            {clientId ? <NoPortalLogin clientId={clientId} /> : null}
             <Textarea
               label="Message (optional)"
               rows={3}

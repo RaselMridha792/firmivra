@@ -117,11 +117,18 @@ const LADDER: { plan: Omit<PublicPlan, 'features' | 'billingCycle'>; added: stri
   },
 ];
 
+/** A spec's switch (sessionStorage 'firmivra-mock:team-plan-name'): TeamFirm renamed in Plans. */
+const teamPlanName = () =>
+  typeof window === 'undefined'
+    ? null
+    : window.sessionStorage.getItem('firmivra-mock:team-plan-name');
+
 function plans(): PublicPlan[] {
   const features: string[] = [];
   return LADDER.map(({ plan, added }) => {
     features.push(...added);
-    return { ...plan, billingCycle: 'MONTHLY', features: [...features] };
+    const name = (plan.code === 'TEAMFIRM' && teamPlanName()) || plan.name;
+    return { ...plan, name, billingCycle: 'MONTHLY', features: [...features] };
   });
 }
 

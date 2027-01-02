@@ -127,6 +127,11 @@ const archivedClientPause = (e: { action: string; metadata: unknown } | undefine
   e?.action === 'recurring_invoice.paused' &&
   (e.metadata as { reason?: unknown } | null)?.reason === 'client_archived';
 
+/** A period passed by because billing of the service is stopped, not because its invoice exists. */
+const billingStoppedSkip = (e: { action: string; metadata: unknown }): boolean =>
+  e.action === 'recurring_invoice.period_skipped' &&
+  (e.metadata as { reason?: unknown } | null)?.reason === 'billing_stopped';
+
 const waiting = (r: Row) => r.status === 'PAUSED' && r.occurrences === 0;
 
 @Injectable()
@@ -233,7 +238,9 @@ export class RecurringSchedulesService {
       history: events.map((e) => ({
         action: archivedClientPause(e)
           ? 'paused_client_archived'
-          : e.action.replace(/^recurring_invoice\./, ''),
+          : billingStoppedSkip(e)
+            ? 'period_skipped_billing_stopped'
+            : e.action.replace(/^recurring_invoice\./, ''),
         at: e.createdAt.toISOString(),
         by: e.actorUserId ? (names.get(e.actorUserId) ?? null) : null,
       })),

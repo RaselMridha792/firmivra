@@ -300,7 +300,6 @@ function ReadOnlyIntake({
         shownFields={shown.fields}
         uploads={intake.uploads}
         fill={fill}
-        onEdit={() => undefined}
         look={formLook(intake.form)}
       />
     </Card>

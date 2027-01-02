@@ -114,7 +114,15 @@ export function usePendingAcknowledgements(): Set<string> {
   return new Set((query.data?.items ?? []).map((i) => i.taskId));
 }
 
-function CommentItem({ taskId, c }: { taskId: string; c: TaskComment }) {
+function CommentItem({
+  taskId,
+  c,
+  readOnly,
+}: {
+  taskId: string;
+  c: TaskComment;
+  readOnly?: boolean;
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(c.body);
   const [confirm, setConfirm] = useState(false);
@@ -169,7 +177,7 @@ function CommentItem({ taskId, c }: { taskId: string; c: TaskComment }) {
       ) : (
         <p className="whitespace-pre-line break-words text-sm text-text">{c.body}</p>
       )}
-      {!editing && (c.canEdit || c.canDelete) ? (
+      {!editing && !readOnly && (c.canEdit || c.canDelete) ? (
         <div className="mt-2 flex gap-3 text-sm">
           {c.canEdit ? (
             <button
@@ -236,7 +244,16 @@ function CommentItem({ taskId, c }: { taskId: string; c: TaskComment }) {
  * T-C02: the task's internal discussion. Staff only, never shown to the client. The task's
  * assignees and anyone mentioned get a notification.
  */
-export function DiscussionCard({ taskId, meId }: { taskId: string; meId: string | null }) {
+export function DiscussionCard({
+  taskId,
+  meId,
+  readOnly,
+}: {
+  taskId: string;
+  meId: string | null;
+  /** The comments without the form (TaskRow.readOnly). */
+  readOnly?: boolean;
+}) {
   const key = [...COLLAB_KEY, 'comments', taskId];
   const query = useApiQuery(key, () => api.taskWork.comments(taskId));
   const team = useApiQuery([...COLLAB_KEY, 'members'], () => api.team.list());
@@ -270,74 +287,78 @@ export function DiscussionCard({ taskId, meId }: { taskId: string; meId: string 
       ) : (
         <ul className="mb-4 flex flex-col gap-2">
           {items.map((c) => (
-            <CommentItem key={c.id} taskId={taskId} c={c} />
+            <CommentItem key={c.id} taskId={taskId} c={c} readOnly={readOnly} />
           ))}
         </ul>
       )}
-      <form
-        className="mt-3 flex flex-col gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setError(undefined);
-          post.mutate(undefined, {
-            onSuccess: () => {
-              setBody('');
-              setMentions([]);
-              setShowMentions(false);
-            },
-            onError: (err) => setError(errorMessage(err, COLLAB_ERRORS)),
-          });
-        }}
-      >
-        <Textarea
-          label="Add a comment"
-          hint="Only your team sees this. The task's assignees are notified."
-          value={body}
-          maxLength={4000}
-          rows={3}
-          onChange={(e) => setBody(e.target.value)}
-        />
-        <div>
-          <button
-            type="button"
-            className="text-sm font-medium text-link hover:underline"
-            aria-expanded={showMentions}
-            onClick={() => setShowMentions((v) => !v)}
-          >
-            {mentions.length ? `Mention (${mentions.length})` : 'Mention a teammate'}
-          </button>
-          {showMentions ? (
-            <fieldset
-              className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-border px-3"
-              data-testid="mention-list"
+      {readOnly ? null : (
+        <form
+          className="mt-3 flex flex-col gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setError(undefined);
+            post.mutate(undefined, {
+              onSuccess: () => {
+                setBody('');
+                setMentions([]);
+                setShowMentions(false);
+              },
+              onError: (err) => setError(errorMessage(err, COLLAB_ERRORS)),
+            });
+          }}
+        >
+          <Textarea
+            label="Add a comment"
+            hint="Only your team sees this. The task's assignees are notified."
+            value={body}
+            maxLength={4000}
+            rows={3}
+            onChange={(e) => setBody(e.target.value)}
+          />
+          <div>
+            <button
+              type="button"
+              className="text-sm font-medium text-link hover:underline"
+              aria-expanded={showMentions}
+              onClick={() => setShowMentions((v) => !v)}
             >
-              <legend className="sr-only">Teammates to notify</legend>
-              {others.map((m) => (
-                <Checkbox
-                  key={m.userId}
-                  label={m.name}
-                  checked={mentions.includes(m.userId)}
-                  onChange={(e) =>
-                    setMentions((list) =>
-                      e.target.checked ? [...list, m.userId] : list.filter((id) => id !== m.userId),
-                    )
-                  }
-                />
-              ))}
-            </fieldset>
+              {mentions.length ? `Mention (${mentions.length})` : 'Mention a teammate'}
+            </button>
+            {showMentions ? (
+              <fieldset
+                className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-border px-3"
+                data-testid="mention-list"
+              >
+                <legend className="sr-only">Teammates to notify</legend>
+                {others.map((m) => (
+                  <Checkbox
+                    key={m.userId}
+                    label={m.name}
+                    checked={mentions.includes(m.userId)}
+                    onChange={(e) =>
+                      setMentions((list) =>
+                        e.target.checked
+                          ? [...list, m.userId]
+                          : list.filter((id) => id !== m.userId),
+                      )
+                    }
+                  />
+                ))}
+              </fieldset>
+            ) : null}
+          </div>
+          {error ? (
+            <p role="alert" className="text-sm text-danger">
+              {error}
+            </p>
           ) : null}
-        </div>
-        {error ? (
-          <p role="alert" className="text-sm text-danger">
-            {error}
-          </p>
-        ) : null}
-        <div>
-          <Button type="submit" disabled={post.isPending || body.trim() === ''}>
-            {post.isPending ? 'Posting…' : 'Post Comment'}
-          </Button>
-        </div>
-      </form>
+          <div>
+            <Button type="submit" disabled={post.isPending || body.trim() === ''}>
+              {post.isPending ? 'Posting…' : 'Post Comment'}
+            </Button>
+          </div>
+        </form>
+      )}
     </Section>
   );
 }

@@ -11,10 +11,11 @@ test('changes the formats with a live example and saves them', async ({ page }) 
   const example = page.getByTestId('live-example');
   await expect(example).toContainText('USD 12,345.67', { timeout: 60_000 });
 
-  await page.getByLabel('Number Format').selectOption('1.234,56');
+  // Only the format the app uses is offered.
+  await expect(page.getByLabel('Number Format').locator('option')).toHaveText(['1,234.56']);
   await page.getByLabel('Currency').selectOption('EUR');
   await page.getByLabel('Date Format').selectOption('YYYY-MM-DD');
-  await expect(example).toContainText('EUR 12.345,67');
+  await expect(example).toContainText('EUR 12,345.67');
   await expect(example).toContainText(/\d{4}-\d{2}-\d{2}/);
 
   await page.getByRole('button', { name: 'Save Changes' }).click();

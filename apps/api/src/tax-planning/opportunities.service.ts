@@ -35,12 +35,14 @@ import {
   clientRef,
   clientRefSelect,
   DISCLAIMER,
+  figuresOf,
   frozenReason,
   iso,
   OPEN_FOR_WORK,
   OPEN_OPPORTUNITY_STATUSES,
   tpErrors,
 } from './tax-planning.common.js';
+import { estimateStrategy } from './tax-tables.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 type Status =
@@ -747,7 +749,8 @@ export class TaxOpportunitiesService {
     planId: string | undefined,
   ): Promise<{ planId: string; planStrategyId: string }> {
     const { tx, businessId } = ctx;
-    let plan: { id: string; status: string } | null;
+    const planSelect = { id: true, status: true, planYear: true, filingStatus: true } as const;
+    let plan: Prisma.TaxPlanGetPayload<{ select: typeof planSelect }> | null;
     if (planId) {
       plan = await tx.taxPlan.findFirst({
         where: {
@@ -757,7 +760,7 @@ export class TaxOpportunitiesService {
           archivedAt: null,
           status: { not: 'CLOSED' },
         },
-        select: { id: true, status: true },
+        select: planSelect,
       });
       if (!plan) throw notFound();
     } else {
@@ -770,7 +773,7 @@ export class TaxOpportunitiesService {
           status: { in: [...OPEN_FOR_WORK] },
         },
         orderBy: { updatedAt: 'desc' },
-        select: { id: true, status: true },
+        select: planSelect,
       });
       if (!plan) {
         if (!ctx.perms.create) throw tpErrors.forbidden();
@@ -782,7 +785,7 @@ export class TaxOpportunitiesService {
             planYear: o.taxYear,
             createdByUserId: ctx.actor.userId,
           },
-          select: { id: true, status: true },
+          select: planSelect,
         });
         await this.audit.logIn(
           tx,
@@ -811,13 +814,25 @@ export class TaxOpportunitiesService {
         select: { position: true },
       });
       const position = (last?.position ?? -1) + 1;
-      const cents = o.estimatedSavingsCents;
+      // The figure is carried by a person who may enter savings; else the library's own estimate.
+      const cents = ctx.perms.override ? o.estimatedSavingsCents : null;
       if (o.strategyId) {
         const lib = await tx.taxPlanningStrategy.findFirst({
           where: { businessId, id: o.strategyId, active: true, archivedAt: null },
-          select: { id: true, name: true },
+          select: { id: true, name: true, requiredInputs: true },
         });
         if (!lib) throw tpErrors.invalidStatus('The library strategy is no longer active');
+        const est = ctx.perms.override
+          ? { cents, dataYear: o.taxYear, at: o.lastEvaluatedAt }
+          : {
+              ...estimateStrategy({
+                requiredInputs: lib.requiredInputs,
+                planYear: plan.planYear,
+                filingStatus: plan.filingStatus,
+                figures: figuresOf(await this.read.inputRows(ctx, plan.id), plan.planYear),
+              }),
+              at: null,
+            };
         planStrategyId = (
           await tx.taxPlanStrategy.create({
             data: {
@@ -826,9 +841,9 @@ export class TaxOpportunitiesService {
               strategyId: lib.id,
               displayName: lib.name,
               priority: o.priority,
-              estimatedSavingsCents: cents,
-              estimateDataYear: cents === null ? null : o.taxYear,
-              estimateCalculatedAt: cents === null ? null : (o.lastEvaluatedAt ?? new Date()),
+              estimatedSavingsCents: est.cents,
+              estimateDataYear: est.cents === null ? null : est.dataYear,
+              estimateCalculatedAt: est.cents === null ? null : (est.at ?? new Date()),
               position,
             },
             select: { id: true },

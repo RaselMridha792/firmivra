@@ -847,7 +847,7 @@ export class IntegrationsService {
     tx: TxClient,
     c: { id: string; businessId: string; lastSyncAt: Date | null; connectedAt: Date },
   ): Promise<boolean> {
-    if (c.lastSyncAt) return true;
+    if (c.lastSyncAt && c.lastSyncAt >= c.connectedAt) return true;
     const partial = await tx.integrationSyncRun.count({
       where: {
         businessId: c.businessId,

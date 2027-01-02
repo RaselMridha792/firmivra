@@ -267,7 +267,8 @@ export function SystemSettingsScreen() {
             role="status"
             className="rounded-card bg-warning-soft px-4 py-3 text-sm text-warning"
           >
-            Maintenance in progress: {data.maintenance.title}
+            Maintenance in progress: {data.maintenance.title}. Not active yet: firms and clients see
+            no change.
           </div>
         ) : null}
 

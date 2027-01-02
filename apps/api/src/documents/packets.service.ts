@@ -12,6 +12,7 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { BookkeepingStatusService } from '../bookkeeping/bookkeeping-status.service.js';
 import { likeEscape } from '../clients/clients.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
@@ -139,6 +140,7 @@ export class DocumentPacketsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
+    private readonly status: BookkeepingStatusService,
   ) {}
 
   private inFirm<T>(tenant: TenantContext, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -684,7 +686,9 @@ export class DocumentPacketsService {
       return p.recipientKind === 'CLIENT';
     });
     if (tellClient) await this.tell(businessId, id, userId);
-    return this.get(tenant, userId, id);
+    const sent = await this.get(tenant, userId, id);
+    await this.status.documentsChanged(businessId, sent.service.id);
+    return sent;
   }
 
   /** Resend or a reminder now: open requests only. */
@@ -743,7 +747,9 @@ export class DocumentPacketsService {
         { businessId },
       );
     });
-    return this.get(tenant, userId, id);
+    const cancelled = await this.get(tenant, userId, id);
+    await this.status.documentsChanged(businessId, cancelled.service.id);
+    return cancelled;
   }
 
   // ---------- Checklist items (draft only) ----------

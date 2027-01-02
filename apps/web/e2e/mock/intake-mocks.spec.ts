@@ -265,6 +265,7 @@ test.describe('a submit stores the cleaned answers', () => {
     expect(drafts.get(form)!.answers['incomeStates']).toEqual(['GA']);
     await api.submit(form, {
       signature: signFor(intakeBlockFixture('lvp', form, 'begin'), 'Jamie Sample'),
+      consent: true,
     });
     const stored = drafts.get(form)!;
     expect(stored.submitted).toBe(true);
@@ -389,17 +390,22 @@ test.describe('a submit checks the signature against the agreement block', () =>
       code: 'VALIDATION_FAILED',
     });
     await expect(
-      api.submit(form, { signature: { ...good, acceptLegal: null } }),
+      api.submit(form, { signature: { ...good, acceptLegal: null }, consent: true }),
     ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
     await expect(
       api.submit(form, {
         signature: { ...good, acceptLegal: { termsVersion: 1, privacyVersion: 1 } },
+        consent: true,
       }),
     ).rejects.toMatchObject({ status: 409, code: 'TERMS_OUTDATED' });
     await expect(
-      api.submit(form, { signature: { ...good, agreements: [] } }),
+      api.submit(form, { signature: { ...good, agreements: [] }, consent: true }),
     ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-    const done = await api.submit(form, { signature: good });
+    await expect(api.submit(form, { signature: good })).rejects.toMatchObject({
+      status: 400,
+      code: 'CONSENT_REQUIRED',
+    });
+    const done = await api.submit(form, { signature: good, consent: true });
     expect(done).toMatchObject({ received: true, form });
   });
 
@@ -418,7 +424,10 @@ test.describe('a submit checks the signature against the agreement block', () =>
       });
     }
     await expect(
-      api.submit(form, { signature: signFor(intakeBlockFixture('lvp', form, 'begin')) }),
+      api.submit(form, {
+        signature: signFor(intakeBlockFixture('lvp', form, 'begin')),
+        consent: true,
+      }),
     ).rejects.toMatchObject({ status: 409, code: 'NO_INTAKE_AGREEMENT' });
   });
 });

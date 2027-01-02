@@ -280,7 +280,7 @@ export function GeneralSettings({ appUrl }: { appUrl: string }) {
           <SectionCard
             id="preferences"
             title="System Preferences"
-            subtitle="Configure global platform preferences and defaults."
+            subtitle="Not active yet: these choices are saved but change nothing in the app."
             icon={SlidersHorizontal}
           >
             <Body query={{ ...q, data: value }} rows={3}>

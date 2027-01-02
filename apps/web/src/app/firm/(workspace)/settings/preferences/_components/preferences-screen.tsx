@@ -48,7 +48,8 @@ const CURRENCIES: [string, string][] = [
   ['GBP', 'British Pound (GBP)'],
 ];
 const DATE_FORMATS: FirmPreferences['dateFormat'][] = ['MM/DD/YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD'];
-const NUMBER_FORMATS: FirmPreferences['numberFormat'][] = ['1,234.56', '1.234,56', '1 234,56'];
+/** The one format the app shows amounts in for now; the API refuses the others. */
+const NUMBER_FORMATS: FirmPreferences['numberFormat'][] = ['1,234.56'];
 
 const PREFERENCE_ERRORS: Record<string, string> = {
   SAVE_CONFLICT:

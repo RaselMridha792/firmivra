@@ -27,7 +27,7 @@ export function SessionsTab({ id }: { id: string }) {
           s.autoLogoutMinutes ? `${s.autoLogoutMinutes} minutes` : 'Firm default',
         ],
         ['Sign out other sessions at sign-in', yesNo(s.signOutOtherSessions)],
-        ['Remember trusted devices', yesNo(s.allowTrustedDevices)],
+        ['Remember trusted devices (not active yet)', yesNo(s.allowTrustedDevices)],
         ['Known devices only', yesNo(s.restrictDevices)],
       ]
     : [];

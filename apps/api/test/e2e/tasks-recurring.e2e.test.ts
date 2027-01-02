@@ -908,6 +908,20 @@ describe('the generation job', () => {
     });
     await runJob('2030-04-02');
     expect((await tasksOf(wrong.id))[0]?.assignedUserId).toBeNull();
+    // Nor can any other role but Owner and Admin.
+    const role = (value: 'STAFF' | 'TAX_PREPARER') =>
+      inFirm('a', (tx) =>
+        tx.membership.updateMany({
+          where: { businessId: firms.a, userId: people.staffA.id },
+          data: { role: value },
+        }),
+      );
+    await role('TAX_PREPARER');
+    await runJob('2030-04-03');
+    await role('STAFF');
+    const made = await tasksOf(wrong.id);
+    expect(made.length).toBeGreaterThan(1);
+    expect(made.every((t) => t.assignedUserId === null)).toBe(true);
     // CLIENT_TEAM goes to the client's own assignee.
     const team = await mkSeries({
       assignmentRule: 'CLIENT_TEAM',

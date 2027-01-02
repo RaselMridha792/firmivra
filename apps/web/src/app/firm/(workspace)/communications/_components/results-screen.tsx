@@ -59,6 +59,7 @@ import {
   useFirmTime,
   zonedText,
 } from './communications-shared';
+import { deliveryOf } from './results-delivery';
 
 const TABS = ['Overview', 'Recipients', 'Activity', 'Message', 'Settings'] as const;
 type TabId = (typeof TABS)[number];
@@ -115,6 +116,8 @@ export function ResultsScreen({ id }: { id: string }) {
     );
   if (!r || !d) return <p className={quiet}>Loading…</p>;
   const m = r.metrics;
+  const delivery = deliveryOf(r);
+  const shownStages = r.funnel.filter((f) => delivery.reported || f.stage === 'SENT');
   const draftFrom = async (work: () => Promise<CommunicationDetail>, done: string) => {
     const c = await act(work, done);
     if (c) router.push(`/communications/${c.id}/edit`);
@@ -233,9 +236,9 @@ export function ResultsScreen({ id }: { id: string }) {
             <KpiCard
               icon={PaperPlaneTilt}
               tone="blue"
-              value={m.delivered.count}
-              label="Delivered"
-              note={`${percent(m.delivered.ratePercent)} of ${m.totalRecipients}`}
+              value={delivery.count}
+              label={delivery.label}
+              note={`${percent(delivery.ratePercent)} of ${m.totalRecipients}`}
             />
           </li>
           {r.supports.opens ? (
@@ -304,7 +307,7 @@ export function ResultsScreen({ id }: { id: string }) {
                 ) : (
                   <div className="grid min-w-0 gap-5 md:grid-cols-2">
                     <ul className="flex flex-col gap-3">
-                      {r.funnel.map((f) => (
+                      {shownStages.map((f) => (
                         <li
                           key={f.stage}
                           className="grid grid-cols-[5rem_1fr_6rem] items-center gap-2 text-sm"
@@ -351,8 +354,8 @@ export function ResultsScreen({ id }: { id: string }) {
                     <ul className="grid min-w-64 flex-1 grid-cols-[auto_1fr_auto_auto] items-center gap-x-4 gap-y-2 text-sm">
                       {[
                         {
-                          label: 'Delivered',
-                          v: m.delivered,
+                          label: delivery.label,
+                          v: delivery,
                           dot: 'bg-success',
                           text: 'text-success',
                         },
@@ -363,7 +366,12 @@ export function ResultsScreen({ id }: { id: string }) {
                           dot: 'bg-muted',
                           text: 'text-muted',
                         },
-                        { label: 'Not Sent', v: m.pending, dot: 'bg-muted', text: 'text-muted' },
+                        {
+                          label: 'Waiting',
+                          v: delivery.waiting,
+                          dot: 'bg-muted',
+                          text: 'text-muted',
+                        },
                       ].map((x) => (
                         <li key={x.label} className="contents">
                           <span aria-hidden className={`size-2.5 rounded-full ${x.dot}`} />

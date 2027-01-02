@@ -146,8 +146,8 @@ or seat count than the record has (422 NO_CHANGE otherwise) and the firm's own n
 21. **Invoices and payments.** The mock's per-subscription lists (Paid, Open, Failed) become the
     firm's issued B3 invoices with Billing's eight statuses (`forSubscription` marks those on this
     subscription) and their payments (method, status, reference, failure reason; no card text).
-    Resend Invoice is Billing's `sendInvoice(invoiceId)` (to the bill-to address; the email waits
-    for templates and Billing records why); the mock's free choice of address is left out.
+    Resend Invoice is Billing's `sendInvoice(invoiceId)` (to the firm's billing contact; Billing
+    records whether the email went out); the mock's free choice of address is left out.
 22. **Billing date.** Supported: after today and within one cycle, Active or Past Due. The days
     added are invoiced now (the mock added them to the next invoice, which no table can hold) and
     the days removed credited; `subscriptionBillingDateCents` gives the amount.

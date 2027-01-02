@@ -1244,6 +1244,7 @@ export function createBookkeepingMock({
         cadence: 'MONTHLY',
         cadenceMonths: null,
         closeTargetDay: settings.closeTargetDay,
+        closeTargetDayOwn: false,
         // Review 2 (RP03): the demo clients' P&L comes from their synced ledger.
         pnlSource: 'ACCOUNTING_SOFTWARE',
         nextReportDueOn:
@@ -1509,24 +1510,44 @@ export function createBookkeepingMock({
     refreshWs(c);
     const { _syncRuns: _unused, ...rest } = c;
     void _unused;
-    return { ...rest, providerSetup: providerSetupOf(c.connections) };
+    return {
+      ...rest,
+      closeTargetDay: c.closeTargetDayOwn ? c.closeTargetDay : settings.closeTargetDay,
+      providerSetup: providerSetupOf(c.connections),
+    };
   };
   const findPeriod = (pid: string) => {
     const p = periods.get(pid);
     if (!p) throw fail(404, 'NOT_FOUND', 'That period was not found.');
     return p;
   };
-  /** BK-RPT, as the API: a period's report never skips its reconciliation, or (delivered) its close. */
-  const reportGate = (pid: string | null, close: boolean) => {
-    const p = pid ? periods.get(pid) : undefined;
-    if (!p) return;
-    const open = p.reconciliations.filter((x) => x.status !== 'APPROVED').length;
+  const requireReconciled = (open: number) => {
     if (open)
       throw fail(
         409,
         'RECON_OPEN',
         `Approve every reconciliation of this period first (${open} open).`,
       );
+  };
+  /** As the API: a period is approved or closed once every reconciled account is approved. */
+  const periodGate = (p: BookkeepingPeriod) =>
+    requireReconciled(
+      p.reconciliations.filter((x) => x.status !== 'APPROVED').length +
+        p.accountsWithoutReconciliation.length,
+    );
+  /** As the API: approving completes the Reviewer approval step; reopening takes it back. */
+  const setReviewerApproval = (p: BookkeepingPeriod, done: boolean) => {
+    const item = p.closeItems.find((i) => i.itemKey === 'reviewer_approval');
+    if (!item) return;
+    item.completed = done;
+    item.completedAt = done ? nowIso() : null;
+    item.completedBy = done ? mockMe : null;
+  };
+  /** BK-RPT, as the API: a period's report never skips its reconciliation, or (delivered) its close. */
+  const reportGate = (pid: string | null, close: boolean) => {
+    const p = pid ? periods.get(pid) : undefined;
+    if (!p) return;
+    requireReconciled(p.reconciliations.filter((x) => x.status !== 'APPROVED').length);
     if (close && p.status !== 'APPROVED' && p.status !== 'CLOSED')
       throw fail(409, 'PERIOD_STATE', "Approve the period's close before delivering its report.");
   };
@@ -2084,10 +2105,16 @@ export function createBookkeepingMock({
         ];
         if (Object.keys(input).some((k) => managerOnly.includes(k))) manage();
         const c = findClient(cid);
-        if (input.cadence) c.cadence = input.cadence;
-        if (input.cadenceMonths !== undefined) c.cadenceMonths = input.cadenceMonths;
-        if (input.closeTargetDay !== undefined)
+        const cadence = input.cadence ?? c.cadence;
+        const months = cadence === 'CUSTOM' ? (input.cadenceMonths ?? c.cadenceMonths) : null;
+        if (cadence === 'CUSTOM' && !months)
+          throw fail(400, 'VALIDATION_FAILED', 'Say how many months a custom cadence covers');
+        c.cadence = cadence;
+        c.cadenceMonths = months;
+        if (input.closeTargetDay !== undefined) {
           c.closeTargetDay = input.closeTargetDay ?? settings.closeTargetDay;
+          c.closeTargetDayOwn = input.closeTargetDay !== null;
+        }
         if (input.reviewerUserId !== undefined) c.reviewer = input.reviewerUserId ? mockMe : null;
         if (input.nextReportDueOn !== undefined) c.nextReportDueOn = input.nextReportDueOn;
         if (input.reportSchedule !== undefined) c.reportSchedule = input.reportSchedule;
@@ -2689,13 +2716,11 @@ export function createBookkeepingMock({
         const p = findPeriod(pid);
         if (p.status !== 'READY_FOR_REVIEW')
           throw fail(409, 'PERIOD_STATE', 'Only a period in review can be approved.');
-        if (p.reconciliations.some((r) => r.status !== 'APPROVED'))
-          throw fail(409, 'RECON_STATE', 'Approve every reconciliation first.');
+        periodGate(p);
         p.status = 'APPROVED';
         p.approvedAt = nowIso();
         p.approvedBy = mockMe;
-        const item = p.closeItems.find((i) => i.itemKey === 'reviewer_approval');
-        if (item) item.completed = true;
+        setReviewerApproval(p, true);
         return touchPeriod(p);
       }),
     closePeriod: (pid) =>
@@ -2704,6 +2729,7 @@ export function createBookkeepingMock({
         const p = findPeriod(pid);
         if (p.status !== 'APPROVED')
           throw fail(409, 'PERIOD_STATE', 'Approve the period before closing it.');
+        periodGate(p);
         if (p.closeItems.some((i) => i.required && !i.completed))
           throw fail(409, 'CLOSE_ITEMS_OPEN', 'Finish the required checklist steps first.');
         p.status = 'CLOSED';
@@ -2726,6 +2752,7 @@ export function createBookkeepingMock({
         p.reopenedAt = nowIso();
         p.reopenedBy = mockMe;
         p.reopenReason = input.reason;
+        setReviewerApproval(p, false);
         return touchPeriod(p);
       }),
     updateCloseItem: (pid, itemId, body) =>
@@ -2735,6 +2762,8 @@ export function createBookkeepingMock({
         locked(p);
         const item = p.closeItems.find((i) => i.id === itemId);
         if (!item) throw fail(404, 'NOT_FOUND', 'That checklist step was not found.');
+        if (input.completed !== undefined && item.itemKey === 'reviewer_approval')
+          throw fail(409, 'PERIOD_STATE', 'Approving the period completes this step.');
         if (input.completed !== undefined) {
           item.completed = input.completed;
           item.completedAt = input.completed ? nowIso() : null;
