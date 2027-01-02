@@ -42,6 +42,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { zonedInputDateTime, zonedInputToIso } from '../../../../../lib/firm-zone';
 import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
+import { refusedFiles } from '../../../../../lib/refused-files';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { uploadFile } from '../../../../../lib/upload';
 import { HtmlFrame } from '../../templates/_components/html-preview';
@@ -306,6 +307,7 @@ function ComposerForm({
   const [pendingChannel, setPendingChannel] = useState<CommunicationRow['channel']>();
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [refused, setRefused] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState<string>();
   /** CM-F06: where Back, the breadcrumb or Cancel go once the unsaved changes are settled. */
@@ -946,10 +948,16 @@ function ComposerForm({
                   maxBytes={TEMPLATE_ATTACHMENT_MAX_BYTES}
                   hints={['PDF, DOCX, XLSX, JPG, PNG (Max 10MB per file, 20MB together)']}
                   disabled={uploading || readOnly}
-                  onReject={(r) =>
-                    notice(`${r[0]?.file.name ?? 'That file'} cannot be attached.`, 'error')
+                  onReject={(rejections) =>
+                    setRefused(
+                      refusedFiles(rejections, {
+                        types: 'PDF, DOCX, XLSX, JPG or PNG',
+                        maxBytes: TEMPLATE_ATTACHMENT_MAX_BYTES,
+                      }),
+                    )
                   }
                   onFiles={async (files) => {
+                    setRefused('');
                     // A new composer's draft first (Q3); what is typed is kept, not refreshed away.
                     const saved = await save(true);
                     if (!saved) return;
@@ -978,6 +986,11 @@ function ComposerForm({
                   email.
                 </p>
               )}
+              {channel === 'EMAIL' && refused ? (
+                <p role="alert" className="mt-2 text-sm wrap-anywhere text-danger">
+                  {refused}
+                </p>
+              ) : null}
               {d.attachments.length > 0 ? (
                 <ul className="mt-2">
                   {d.attachments.map((a) => (

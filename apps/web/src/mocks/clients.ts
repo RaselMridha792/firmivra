@@ -442,15 +442,20 @@ export function createClientsMock(
     if (!row) throw fail(404, 'NOT_FOUND', 'Not found');
     return row;
   };
-  /** SH4: a Payroll or Bookkeeping mock client, as a record (mocks/service-engagements.ts). */
+  /**
+   * SH4: a Payroll or Bookkeeping mock client, as a record (mocks/service-engagements.ts), or one
+   * of Tax Planning's (mocks/tax-planning.ts): none has a portal login.
+   */
   const serviceClient = (id: string): ClientRecord | undefined => {
-    const e = serviceMockEngagements(id)[0];
+    const name =
+      serviceMockEngagements(id)[0]?.clientName ??
+      (id.startsWith('0199c0f0-d100-') ? 'Planning client (sample)' : undefined);
     const base = rows[0];
-    return e && base
+    return name && base
       ? {
           ...structuredClone(base),
           id,
-          displayName: e.clientName,
+          displayName: name,
           email: null,
           phone: null,
           portalLogins: [],

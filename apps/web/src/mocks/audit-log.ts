@@ -233,7 +233,25 @@ function matching(q: ReturnType<typeof parseInput<typeof AuditLogQuery>>) {
           }),
         ]
       : null;
+  // Template History reads the forms' own entries: one, on the library's first template.
+  const templateHistory =
+    q.entityType === 'intake_form'
+      ? [
+          AuditEntry.parse({
+            ...base,
+            id: entryId(92),
+            action: 'intake_form.published',
+            entity: {
+              type: 'intake_form',
+              id: '0199c0d0-0f00-7000-8000-000000000001',
+              name: 'Personal Tax Intake Form',
+            },
+            metadata: {},
+          }),
+        ]
+      : null;
   const source = legacyDenied ??
+    templateHistory ??
     pageRestore ??
     exportCap ?? [...auditFixtures(), ...retainedFixtures()];
   // Without from and to, the last 30 days, as the API reads it.

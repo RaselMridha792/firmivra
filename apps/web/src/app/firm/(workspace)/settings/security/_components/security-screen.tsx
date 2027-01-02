@@ -1,11 +1,10 @@
 'use client';
 
 import type { SecurityAlertItem, UsersSummary } from '@firmivra/types';
-import { Badge, Button, Callout, Skeleton, Table } from '@firmivra/ui';
+import { Badge, Button, Skeleton, Table } from '@firmivra/ui';
 import {
   CheckCircle,
   ClockCountdown,
-  Info,
   Key,
   LockKey,
   PuzzlePiece,
@@ -15,7 +14,7 @@ import {
 import type { UseQueryResult } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -153,11 +152,6 @@ export function SecurityScreen() {
               ['Deactivation or password reset', 'Ends every session'],
             ]}
           />
-          <NotInForce testId="sessions-not-in-force">
-            A sign-in still lasts up to 7 days, and there is no idle sign-out or warning yet.
-            Deactivation ends access to your firm at once. A password reset signs out every device
-            within 15 minutes of the new password being set.
-          </NotInForce>
           <CardLink href="/team">Open Staff Management</CardLink>
         </SettingsCard>
 
@@ -299,16 +293,5 @@ function MfaAccounts({ summary }: { summary: UseQueryResult<UsersSummary> }) {
         </p>
       ) : null}
     </>
-  );
-}
-
-/** What applies today where the sign-in service does not apply the card's rules yet. */
-function NotInForce({ testId, children }: { testId: string; children: ReactNode }) {
-  return (
-    <div data-testid={testId}>
-      <Callout icon={Info} tone="amber" surface="warning" size="compact" title="Not in force yet">
-        <span>{children}</span>
-      </Callout>
-    </div>
   );
 }

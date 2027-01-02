@@ -37,6 +37,19 @@ test('blank service validates, previews public content and saves an active servi
   await expect(page.getByText('Annual review example', { exact: true })).toBeVisible();
 });
 
+test('saving with something missing moves to the first field to fix', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto(url);
+  await page.getByLabel('Short Description *').fill('Annual review for a synthetic client.');
+  await page.getByTestId('service-price').fill('125');
+  await page.getByTestId('save-activate').click();
+  await expect(page.getByTestId('service-name')).toBeFocused();
+  await page.getByTestId('service-name').fill('Annual review example');
+  await page.getByTestId('save-activate').click();
+  await expect(page.getByTestId('service-category')).toBeFocused();
+  await expect(page.getByTestId('service-category')).toBeInViewport();
+});
+
 test('service form stays within phone and tablet width and guards unsaved changes', async ({
   page,
 }) => {

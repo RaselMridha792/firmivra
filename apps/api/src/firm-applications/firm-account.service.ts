@@ -1,5 +1,11 @@
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type { TxClient } from '@firmivra/db';
 import type { FirmAccountAction } from '@firmivra/types';
+import { z } from 'zod';
+import {
+  type FirmHold,
+  SubscriptionsChangeService,
+} from '../admin-subscriptions/subscriptions-changes.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { AdminPrisma } from './admin-prisma.js';
 import { FirmDataDownloadsService } from '../firm-data-downloads/firm-data-downloads.service.js';
@@ -20,6 +26,11 @@ export const FIRM_ACCOUNT_FROM: Record<FirmAccountAction, readonly Status[]> = {
   close: ['ACTIVE', 'PENDING_SETUP', 'SUSPENDED'],
 };
 
+/** The part of a suspension's audit row that Reactivate reads back. */
+const Suspension = z.object({
+  held: z.object({ changeId: z.uuid().nullable(), scheduleIds: z.array(z.uuid()) }),
+});
+
 /** What the Actions menu offers for a firm in `status` (FirmRecord.can). */
 export const firmAccountCan = (status: string) => ({
   suspend: (FIRM_ACCOUNT_FROM.suspend as readonly string[]).includes(status),
@@ -36,9 +47,10 @@ const statusChanged = () =>
 
 /**
  * A firm's account actions (SA-FRM-F03, F04, Y10): one server action per change of state, for the
- * firm page's Actions menu and, later, Billing's Suspend and Cancel Account (SA-BIL-A2e). Admin
+ * firm page's Actions menu and Billing's Suspend and Cancel Account (SA-BIL-A2e). Admin
  * scope as the signed-in Super Admin: the database lets it change only the status, never out of
- * Closed, and records the closure time itself. The change and its audit row commit together.
+ * Closed, and records the closure time itself. The firm's subscription and recurring schedules
+ * follow (Subscriptions); the change, theirs and its audit row commit together.
  * While a firm is Suspended or Closed every firm route refuses its people (TenantGuard: 403
  * BUSINESS_INACTIVE); nothing of the firm's own data is read or changed here.
  */
@@ -49,6 +61,7 @@ export class FirmAccountService {
     private readonly admin: AdminPrisma,
     private readonly audit: AuditService,
     private readonly downloads: FirmDataDownloadsService,
+    private readonly subscriptions: SubscriptionsChangeService,
   ) {}
 
   /**
@@ -82,12 +95,16 @@ export class FirmAccountService {
         data: { status: to },
       });
       if (count === 0) throw statusChanged();
+      let held: FirmHold | undefined;
+      if (action === 'suspend') held = await this.subscriptions.suspendFirmIn(tx, id, reason);
+      else if (action === 'close') await this.subscriptions.closeFirmIn(tx, id, reason);
+      else await this.bringBack(tx, id, reason);
       // The platform's row (no firm): the reason is the Super Admin's, never sent to the firm.
       await this.audit.logIn(
         tx,
         FIRM_ACCOUNT_AUDIT[action],
         { type: 'business', id },
-        { reason, from: firm.status, to },
+        { reason, from: firm.status, to, ...(held ? { held } : {}) },
         { businessId: null },
       );
     });
@@ -100,5 +117,21 @@ export class FirmAccountService {
         );
       }
     }
+  }
+
+  /** What the firm's latest suspension changed goes back (one from before it kept this: nothing). */
+  private async bringBack(tx: TxClient, id: string, reason: string): Promise<void> {
+    const row = await tx.auditLog.findFirst({
+      where: {
+        businessId: null,
+        entityType: 'business',
+        entityId: id,
+        action: FIRM_ACCOUNT_AUDIT.suspend,
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { metadata: true },
+    });
+    const kept = Suspension.safeParse(row?.metadata).data;
+    if (kept) await this.subscriptions.reactivateFirmIn(tx, id, reason, kept.held);
   }
 }

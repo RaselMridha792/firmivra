@@ -29,8 +29,9 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../../../lib/api';
-import { errorMessage } from '../../../../../../../lib/errors';
+import { errorCode, errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { refusedFiles } from '../../../../../../../lib/refused-files';
 import { uploadFile } from '../../../../../../../lib/upload';
 import { SectionCard } from '../../_components/section-card';
 import { RecipientCheck } from '../../../_components/send-invitation';
@@ -353,7 +354,8 @@ function DetailsForm({
         onSuccess: async (res) => {
           const id = res.staff.id;
           if (draft.draftId) keptFiles.delete(draft.draftId);
-          let failed = 0;
+          // The draft's saved files that could not be added, then the ones uploaded from here.
+          let failed = res.filesNotAdded ?? 0;
           setUploading(true);
           for (const q of files) {
             try {
@@ -373,6 +375,14 @@ function DetailsForm({
           }
           setUploading(false);
           router.push(`/team/${id}/created${failed ? `?documentsFailed=${failed}` : ''}`);
+        },
+        onError: (e) => {
+          const code = errorCode(e);
+          if (code === 'EMPLOYEE_ID_TAKEN')
+            setErrors({ employeeId: STAFF_ERRORS.EMPLOYEE_ID_TAKEN ?? '' });
+          // The email is on step 1: said with the link to it.
+          if (code === 'DUPLICATE_EMAIL') setStepOne(STAFF_ERRORS.DUPLICATE_EMAIL ?? '');
+          if (code === 'DOCUMENT_NOT_READY') void client.invalidateQueries({ queryKey: keptKey });
         },
       },
     );
@@ -691,7 +701,10 @@ function DetailsForm({
                 }}
                 onReject={(rejections) =>
                   setFileNote(
-                    `${rejections.length} file${rejections.length === 1 ? ' was' : 's were'} not added: use PDF, JPG, PNG, DOC or DOCX up to ${megabytes(STAFF_DOCUMENT_LIMITS.maxBytes)}.`,
+                    refusedFiles(rejections, {
+                      types: 'PDF, JPG, PNG, DOC or DOCX',
+                      maxBytes: STAFF_DOCUMENT_LIMITS.maxBytes,
+                    }),
                   )
                 }
               />
@@ -819,9 +832,9 @@ function DetailsForm({
               </Link>
             </p>
           ) : null}
-          {create.error || draft.error ? (
+          {(create.error && !stepOne) || draft.error ? (
             <p role="alert" className="text-sm text-danger">
-              {errorMessage(create.error ?? draft.error, STAFF_ERRORS)}
+              {errorMessage(stepOne ? draft.error : (create.error ?? draft.error), STAFF_ERRORS)}
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-3">

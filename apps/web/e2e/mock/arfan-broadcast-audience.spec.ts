@@ -13,6 +13,7 @@ test('lists the saved segments, counts the chosen one and saves it on the draft'
   await expect(page).toHaveTitle('Create broadcast: Audience');
   await expect(page.getByRole('heading', { name: 'Create Broadcast', level: 1 })).toBeVisible();
 
+  await expect(page.getByRole('tab')).toHaveText(['Saved Segments', 'Upload List']);
   const table = page.getByTestId('audience-segments');
   await expect(table).toBeVisible();
   await expect(table.locator('tbody')).toContainText('All Firms');

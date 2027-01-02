@@ -531,7 +531,7 @@ export const SubscriptionInvoice = z.object({
   /** The invoice is for this subscription (`subscription_id`). */
   forSubscription: z.boolean(),
   sentAt: DateTime.nullable(),
-  /** Why its email did not go out (Billing's emails wait for their templates). */
+  /** Why its email did not go out; null once it did. */
   sendError: z.string().nullable(),
 });
 export type SubscriptionInvoice = z.infer<typeof SubscriptionInvoice>;

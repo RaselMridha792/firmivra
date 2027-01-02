@@ -349,8 +349,9 @@ export class StaffDraftFilesService {
   /**
    * After Create Staff committed (the draft and its rows are gone): each CLEAN file is copied to
    * tenant/{businessId}/staff/{membershipId}/ and becomes one of the member's documents (PENDING
-   * until the copy's own scan, CLEAN at once locally); every draft copy is then deleted. A file
-   * that can't move is logged with ids and left out: the account stands. Returns the files moved.
+   * until the copy's own scan, CLEAN at once locally). The draft copy of a file that moved, or that
+   * failed the check, is then deleted. A file that can't move is logged with ids and its stored
+   * copy kept: the account stands. Returns how many did not move.
    */
   async moveToMember(
     actor: StaffActor,
@@ -359,8 +360,10 @@ export class StaffDraftFilesService {
     files: readonly DraftFileMove[],
   ): Promise<number> {
     const { businessId } = actor;
-    let moved = 0;
+    let notAdded = 0;
     for (const f of files) {
+      // The stored copy goes only once it is not needed: the file moved, or it failed the check.
+      let done = f.scanStatus === 'INFECTED' || f.scanStatus === 'FAILED';
       try {
         if (f.scanStatus === 'CLEAN' && this.storage.copy) {
           // The SHA-256 the confirm checked the bytes against (S3's own, or the metadata).
@@ -405,16 +408,17 @@ export class StaffDraftFilesService {
               );
             },
           );
-          moved++;
+          done = true;
         }
       } catch (error) {
         this.logger.warn(
           `Draft file ${f.id} did not move to member ${membershipId} (${(error as Error).name})`,
         );
       }
-      await this.dropStored(businessId, f.id, f.s3Key);
+      if (done) await this.dropStored(businessId, f.id, f.s3Key);
+      else notAdded++;
     }
-    return moved;
+    return notAdded;
   }
 
   /**

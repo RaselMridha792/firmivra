@@ -171,7 +171,7 @@ export function ClientPlan({
   const [saving, setSaving] = useState(false);
   const v = view.data;
   const withClient = new Set(v?.sent?.documents.map((d) => d.documentId) ?? []);
-  const unshared = plan.documents.filter((d) => !d.sharedWithClient).length;
+  const unshared = plan.documents.filter((d) => !d.sharedWithClient || d.newerVersion).length;
   return (
     <div className="flex flex-col gap-4" data-testid="client-plan">
       <p
@@ -306,6 +306,8 @@ export function ClientPlan({
                       <span className="min-w-0 break-words text-heading">{d.fileName}</span>
                       {withClient.has(d.documentId) ? (
                         <Badge tone="success">With the client now</Badge>
+                      ) : d.accessEnded ? (
+                        <Badge tone="warning">The client’s access to this file was ended</Badge>
                       ) : (
                         <Badge tone="warning">Goes with the next version sent</Badge>
                       )}

@@ -280,11 +280,14 @@ export function createDashboardMock(): DashboardClient {
         ) as Record<PermissionModule, PermissionCapability[]>,
       };
     },
-    // V5, as the API: a number whose list the member may not view is left out.
+    // V5, as the API: a number whose list the member may not view is left out; without the
+    // Dashboard itself, all of them are refused.
     summary: async (query = {}) => {
       await mockDelay();
-      const d = build(query);
       const no = mockNoView();
+      if (no.has('DASHBOARD'))
+        throw fail(403, 'FORBIDDEN', 'You do not have access to this action');
+      const d = build(query);
       const only = <T>(module: string, value: T): T | undefined =>
         no.has(module) ? undefined : value;
       return {

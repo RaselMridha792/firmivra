@@ -6,14 +6,10 @@ import {
   type BillingPaymentIssuesQuery,
   type PlatformPaymentAttemptItem,
   type PlatformDisputeItem,
-  type RetryBillingInvoiceRequest,
-  type SendFailureEmailRequest,
-  type BillingActionReasonRequest,
   type SaveDisputeNoteRequest,
   type UploadDisputeEvidenceRequest,
   type DisputeDecisionRequest,
   type BillingOk,
-  type BillingInvoiceDetail,
   type BillingRevenue,
   type BillingRevenuePeriod,
   type BillingRevenueQuery,
@@ -370,6 +366,8 @@ export interface InvoiceDetail extends BillingInvoice {
   credits: InvoiceCredit[];
   documents: BillingDocument[];
   schedule: { id: string; template: string } | null;
+  /** Where the invoice was just emailed; null when it was not. */
+  emailedTo: string | null;
 }
 
 export interface BillingRefund {
@@ -1388,8 +1386,6 @@ interface Store {
   paymentAttempts: PlatformPaymentAttemptItem[];
   disputes: PlatformDisputeItem[];
   contactedFirms: Set<string>;
-  suspendedFirms: Map<string, string>;
-  canceledFirms: Map<string, string>;
   seq: number;
 }
 
@@ -1924,6 +1920,7 @@ function invoiceDetail(s: Store, rec: InvoiceRec): InvoiceDetail {
     credits,
     documents,
     schedule: schedule ? { id: schedule.id, template: schedule.template } : null,
+    emailedTo: rec.sendStatus === 'SENT' ? findClient(s, rec.clientId).email : null,
   };
 }
 
@@ -2698,8 +2695,6 @@ function seed(empty: boolean): Store {
     paymentAttempts: [],
     disputes: [],
     contactedFirms: new Set(),
-    suspendedFirms: new Map(),
-    canceledFirms: new Map(),
     seq: 5000,
   };
   if (empty) return s;
@@ -3657,6 +3652,11 @@ function checkInvoice(s: Store, body: SaveInvoice) {
     throw fail(400, 'VALIDATION_FAILED', 'Billing Settings require a tax rate on every line');
 }
 
+/** A spec's switch (sessionStorage 'firmivra-mock:invoice-email' = 'failed'): no email goes out. */
+const emailFails = () =>
+  typeof window !== 'undefined' &&
+  window.sessionStorage.getItem('firmivra-mock:invoice-email') === 'failed';
+
 /** Issues a draft and, unless `email` is false, sends it (a resend only logs it again). */
 function issue(s: Store, rec: InvoiceRec, client: BillingClient, at: string, email = true) {
   const resend = Boolean(rec.sentAt);
@@ -3667,9 +3667,14 @@ function issue(s: Store, rec: InvoiceRec, client: BillingClient, at: string, ema
     if (first) rec.history.push(event(s, 'Issued', 'Issued without emailing the client', null, at));
     return;
   }
+  if (emailFails()) {
+    rec.sendStatus = 'FAILED';
+    rec.history.push(event(s, 'Email not sent', 'The email could not be sent', null, at));
+    return;
+  }
   rec.sentAt = at;
   rec.sendStatus = 'SENT';
-  rec.history.push(event(s, resend ? 'Resent' : 'Sent', `Sent to ${client.email}`, null, at));
+  rec.history.push(event(s, resend ? 'Resent' : 'Sent', client.email, null, at));
 }
 
 function createInvoiceRec(s: Store, body: SaveInvoice): InvoiceRec {
@@ -5050,81 +5055,16 @@ export const adminBilling = {
     };
   },
 
-  retryInvoice: async (
-    id: string,
-    _body: RetryBillingInvoiceRequest = {},
-  ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: BillingInvoiceDetail }> => {
-    await ready();
-    const s = db();
-    const inv = findInvoice(s, id);
-    const existing = s.paymentAttempts.filter((a) => a.invoiceId === id);
-    if (existing.length >= 4) {
-      throw fail(409, 'RETRY_CAP_REACHED', 'Maximum of 4 retry attempts has been reached');
-    }
-
-    const attemptNumber = (existing.length + 1) as 1 | 2 | 3 | 4;
-    const at = nowIso();
-    const attempt: PlatformPaymentAttemptItem = {
-      id: nextId(s, '0b0e'),
-      businessId: inv.firmId,
-      invoiceId: inv.id,
-      attemptNumber,
-      status: 'SUCCEEDED',
-      failureReason: null,
-      paymentId: nextId(s, '0b03'),
-      scheduledAt: at,
-      attemptedAt: at,
-      createdAt: at,
-      updatedAt: at,
-    };
-    s.paymentAttempts.push(attempt);
-    inv.history.push(event(s, 'Payment retry', `Manual retry attempt ${attemptNumber} succeeded`));
-    inv.updatedAt = at;
-
-    return {
-      attempt,
-      invoice: invoiceDetail(s, inv) as unknown as BillingInvoiceDetail,
-    };
-  },
-
   invoiceAttempts: async (id: string): Promise<PlatformPaymentAttemptItem[]> => {
     await ready();
     const s = db();
     return clone(s.paymentAttempts.filter((a) => a.invoiceId === id));
   },
 
-  sendFailureEmail: async (id: string, _body: SendFailureEmailRequest = {}): Promise<BillingOk> => {
-    await ready();
-    const s = db();
-    const inv = findInvoice(s, id);
-    inv.history.push(
-      event(s, 'Failure notice sent', 'Payment failure notification emailed to firm'),
-    );
-    return { ok: true };
-  },
-
   contactFirm: async (id: string): Promise<BillingOk> => {
     await ready();
     const s = db();
     s.contactedFirms.add(id);
-    return { ok: true };
-  },
-
-  suspendFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> => {
-    await ready();
-    const s = db();
-    const firm = s.firms.find((f) => f.id === firmId);
-    if (firm) firm.status = 'SUSPENDED';
-    s.suspendedFirms.set(firmId, body.reason);
-    return { ok: true };
-  },
-
-  cancelFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> => {
-    await ready();
-    const s = db();
-    const firm = s.firms.find((f) => f.id === firmId);
-    if (firm) firm.status = 'SUSPENDED';
-    s.canceledFirms.set(firmId, body.reason);
     return { ok: true };
   },
 

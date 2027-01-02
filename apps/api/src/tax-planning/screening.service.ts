@@ -15,6 +15,7 @@ import {
   roomUnderLimit,
   standardDeductionCents,
   groupOf,
+  newestTableYear,
   tableFor,
 } from './tax-tables.js';
 
@@ -102,7 +103,13 @@ export class TaxScreeningService {
       const ctx = await this.read.ctx(tx, businessId, tenant, userId);
       if (!ctx.perms.planningAdmin) throw tpErrors.forbidden();
       const today = todayIn(ctx.timezone);
-      const taxYear = body.taxYear ?? Number(today.slice(0, 4));
+      const thisYear = Number(today.slice(0, 4));
+      const taxYear = body.taxYear ?? newestTableYear(thisYear) ?? thisYear;
+      if (!tableFor(taxYear))
+        throw tpErrors.invalid(
+          'taxYear',
+          `Tax tables for ${taxYear} are not loaded, so nothing was screened.`,
+        );
       const clients = await tx.client.findMany({
         where: {
           businessId,
@@ -129,7 +136,7 @@ export class TaxScreeningService {
         { type: 'tax_screening' },
         { taxYear, ...result, ...(body.clientId ? { clientId: body.clientId } : {}) },
       );
-      return { ...result, queued };
+      return { taxYear, ...result, queued };
     });
   }
 

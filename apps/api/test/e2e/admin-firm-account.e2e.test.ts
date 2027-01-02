@@ -315,6 +315,8 @@ describe('SA-FRM-F02 to F04, Y07, Y10: the firm account actions', () => {
     expect(empty.status).toBe(400);
     expect(codeOf(empty)).toBe('VALIDATION_FAILED');
     expect((await act(firms.alpha.id, 'suspend', {})).status).toBe(400);
+    // A line separator: the platform's tables refuse it.
+    expect((await act(firms.alpha.id, 'suspend', { reason: 'Fake\u2028reason' })).status).toBe(400);
     expect((await act(randomUUID(), 'suspend', { reason: 'Fake' })).status).toBe(404);
     expect((await act('not-an-id', 'close', { reason: 'Fake' })).status).toBe(400);
     // A platform team member (not a Super Admin) and a firm's Owner are refused; nothing changes.

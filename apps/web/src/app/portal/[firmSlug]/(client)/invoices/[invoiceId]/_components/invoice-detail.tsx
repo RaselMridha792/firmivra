@@ -40,7 +40,7 @@ export function InvoiceDetail() {
   );
   useSupportRecord(invoice.data ? `Invoice ${invoice.data.number}` : null);
   return (
-    <div className="mx-auto grid max-w-4xl gap-4">
+    <div className="mx-auto grid max-w-4xl gap-4 print:block">
       <Link
         href={`/${slug}/invoices`}
         className="inline-flex items-center gap-2 text-firm-text underline print:hidden"
@@ -90,7 +90,8 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         .join(' · ')
     : '';
   return (
-    <Card className="grid min-w-0 gap-6">
+    // Printed as blocks: a grid row does not grow with the table's header on each new page.
+    <Card className="grid min-w-0 gap-6 print:block print:space-y-6">
       <header className="flex flex-wrap items-start gap-4">
         <div className="flex-1">
           <div className="mb-2" data-testid="invoice-firm-logo">

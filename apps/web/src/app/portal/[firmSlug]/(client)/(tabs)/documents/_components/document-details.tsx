@@ -91,6 +91,12 @@ export function DocumentDetailsDialog({
               {errorMessage(error, DOCUMENT_ERRORS)}
             </p>
           ) : null}
+          {doc.status === 'READY' && doc.viewOnly && !VIEWABLE.has(doc.contentType) ? (
+            <p className="text-sm text-muted" data-testid="view-only-no-view">
+              Your firm shared this file to view only, and this type of file cannot open here. Ask
+              the firm for a PDF copy.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             {doc.status === 'READY' && VIEWABLE.has(doc.contentType) ? (
               <Button variant="dark" disabled={view.isPending} onClick={() => view.mutate(doc.id)}>

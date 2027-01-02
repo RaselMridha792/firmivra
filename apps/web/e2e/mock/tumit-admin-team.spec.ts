@@ -94,9 +94,20 @@ test('Team fits a phone without sideways scrolling', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test('Add Team Member is off, and says why', async ({ page }) => {
+  await openTeam(page);
+  await expect(page.getByRole('button', { name: 'Add Team Member' })).toBeDisabled();
+  await expect(page.getByRole('link', { name: 'Add Team Member' })).toHaveCount(0);
+  await expect(page.getByTestId('team-add-inactive')).toContainText('not active yet');
+  await page.goto(admin('/team/new'));
+  await expect(page.getByTestId('new-member-quiet')).toContainText('not active yet');
+  await expect(page.getByRole('form', { name: 'Add Team Member' })).toHaveCount(0);
+});
+
 test('Add Team Member loads the role template and adds the person to the team', async ({
   page,
 }) => {
+  test.skip(true, 'Add Team Member is off until an invited person can sign in.');
   await page.goto(admin('/team/new'));
   await expect(page.getByRole('heading', { name: 'Add Team Member', level: 1 })).toBeVisible();
   const form = page.getByRole('form', { name: 'Add Team Member' });
@@ -130,6 +141,7 @@ test('Add Team Member loads the role template and adds the person to the team', 
 });
 
 test('an email already on the team is caught on the email field', async ({ page }) => {
+  test.skip(true, 'Add Team Member is off until an invited person can sign in.');
   await page.goto(admin('/team/new'));
   const form = page.getByRole('form', { name: 'Add Team Member' });
   await form.getByLabel('First Name *', { exact: true }).fill('Morgan');
@@ -169,10 +181,10 @@ test('Edit Team Member warns before a new role replaces custom permissions, then
   );
 });
 
-test('the add and edit forms fit a phone without sideways scrolling', async ({ page }) => {
+test('the add and edit pages fit a phone without sideways scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(admin('/team/new'));
-  await expect(page.getByRole('form', { name: 'Add Team Member' })).toBeVisible();
+  await expect(page.getByTestId('new-member-quiet')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.goto(admin('/team/0199d1a0-7e01-7000-8000-000000000004/edit'));
   await expect(page.getByRole('form', { name: 'Edit Team Member' })).toBeVisible();

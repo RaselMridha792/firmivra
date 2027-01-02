@@ -26,7 +26,11 @@ function neverSynced() {
   };
 }
 
-async function serve(page: Page, preview: 'counts' | 'unsupported' | 'unmatched') {
+async function serve(
+  page: Page,
+  preview: 'counts' | 'unsupported' | 'unmatched',
+  detail: object = neverSynced(),
+) {
   const writes: string[] = [];
   let previews = 0;
   await page.route(
@@ -54,7 +58,7 @@ async function serve(page: Page, preview: 'counts' | 'unsupported' | 'unmatched'
       }
       if (path.endsWith('/sync'))
         return route.fulfill({ json: integrationManageFixture().recentRuns[0] });
-      return route.fulfill({ json: neverSynced() });
+      return route.fulfill({ json: detail });
     },
   );
   return { writes, previews: () => previews };
@@ -157,4 +161,42 @@ test('R10: at 390 px the preview fits the screen; only its table scrolls sideway
   const start = dialog.getByTestId('first-sync-start');
   await start.scrollIntoViewIfNeeded();
   await expect(start).toBeInViewport();
+});
+
+test('R10: a connection made anew opens the review again, though it synced before', async ({
+  page,
+}) => {
+  const before = '2026-01-05T09:00:00.000Z';
+  const fresh = neverSynced();
+  const sent = await serve(page, 'counts', {
+    ...fresh,
+    connectedAt: '2026-02-01T09:00:00.000Z',
+    lastSyncAt: before,
+    health: { ...fresh.health, lastSuccessAt: before },
+  });
+  await page.goto(base);
+  const run = page.getByRole('button', { name: 'Run First Sync' }).first();
+  await expect(run).toBeVisible({ timeout: 60_000 });
+  await run.click();
+  await expect(page.getByRole('dialog', { name: 'Run First Sync' })).toBeVisible();
+  expect(sent.writes).toEqual([]);
+});
+
+test('R10: a first sync that left some records out has run: the button says Sync Now', async ({
+  page,
+}) => {
+  const fresh = neverSynced();
+  const run = integrationManageFixture().recentRuns[0];
+  await serve(page, 'counts', {
+    ...fresh,
+    connectedAt: '2026-02-01T09:00:00.000Z',
+    recentRuns: [
+      { ...run, status: 'PARTIAL', failedCount: 1, createdAt: '2026-02-01T09:05:00.000Z' },
+    ],
+  });
+  await page.goto(base);
+  await expect(page.getByRole('button', { name: 'Sync Now' }).first()).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(page.getByRole('button', { name: 'Run First Sync' })).toHaveCount(0);
 });

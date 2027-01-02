@@ -7,6 +7,7 @@ import { fileSize } from '../../../../../components/message-files';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
+import { refusedFiles } from '../../../../../lib/refused-files';
 import { uploadFile } from '../../../../../lib/upload';
 
 // IP-F03: the invoice's files, from the client's documents the client can see (shared or their
@@ -64,7 +65,8 @@ export function InvoiceAttachments({
       }
       await documents.refetch();
     } catch (e) {
-      setProblem(errorMessage(e));
+      // A file refused in the same choice stays named.
+      setProblem((refused) => [refused, errorMessage(e)].filter(Boolean).join(' '));
     }
     setBusy(false);
   };
@@ -137,7 +139,11 @@ export function InvoiceAttachments({
           maxBytes={10 * MB}
           disabled={!clientId || busy || !under}
           onFiles={(files) => void upload(files)}
-          onReject={() => setProblem('Use a PDF, PNG, JPG or DOC file of 10 MB or less.')}
+          onReject={(rejections) =>
+            setProblem(
+              refusedFiles(rejections, { types: 'PDF, PNG, JPG or DOC', maxBytes: 10 * MB }),
+            )
+          }
         />
       )}
       {busy ? <p className="text-xs text-muted">Uploading…</p> : null}

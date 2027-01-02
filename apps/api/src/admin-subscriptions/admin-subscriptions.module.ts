@@ -21,5 +21,7 @@ import { SubscriptionTrialExpiryJob } from './subscription-trial-expiry.job.js';
     SubscriptionsChangeService,
     SubscriptionTrialExpiryJob,
   ],
+  // A firm's account actions take its subscription with them (firm-applications).
+  exports: [SubscriptionsChangeService],
 })
 export class AdminSubscriptionsModule {}

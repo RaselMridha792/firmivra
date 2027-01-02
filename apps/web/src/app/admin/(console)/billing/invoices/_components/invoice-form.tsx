@@ -36,6 +36,7 @@ import {
 } from '../../../../../../mocks/admin-billing';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { refusedFiles } from '../../../../../../lib/refused-files';
 import { DateControl, inputClass, SelectControl } from '../../_components/billing-fields';
 import {
   addDays,
@@ -489,9 +490,17 @@ function InvoiceForm({
     setFieldErrors(found.fields);
     setLineErrors(found.lines);
     if (hasErrors(found)) return;
-    const kind = send ? (email ? 'sent' : 'issued') : mode === 'edit' ? 'updated' : 'draft';
     save.mutate(body, {
       onSuccess: (saved) => {
+        const kind = send
+          ? !email
+            ? 'issued'
+            : saved.sendStatus === 'SENT'
+              ? 'sent'
+              : 'notEmailed'
+          : mode === 'edit'
+            ? 'updated'
+            : 'draft';
         if (draft.recurring && !saved.recurringScheduleId) setRecurringFor({ saved, kind });
         else finish(saved, kind);
       },
@@ -507,13 +516,15 @@ function InvoiceForm({
     submit(true);
   }
 
+  const fileTypes = settings.invoices.attachmentTypes
+    .map((type) => type.replace('.', '').toUpperCase())
+    .join(', ');
   function rejectFiles(rejections: FileRejection[]) {
-    const first = rejections[0];
-    if (!first) return;
     setFileError(
-      first.reason === 'size'
-        ? `${first.file.name} is larger than ${settings.invoices.maxAttachmentMb}MB.`
-        : `${first.file.name} is not a supported file type.`,
+      refusedFiles(rejections, {
+        types: fileTypes,
+        maxBytes: settings.invoices.maxAttachmentMb * 1024 * 1024,
+      }),
     );
   }
 
@@ -970,10 +981,7 @@ function InvoiceForm({
                   />
                   <p className="text-xs text-muted">
                     Max file size {settings.invoices.maxAttachmentMb}MB. Supported files:{' '}
-                    {settings.invoices.attachmentTypes
-                      .map((type) => type.replace('.', '').toUpperCase())
-                      .join(', ')}
-                    .
+                    {fileTypes}.
                   </p>
                 </>
               ) : (
@@ -1102,7 +1110,11 @@ function InvoiceForm({
         }
         onSaved={() => {
           scheduledRef.current = true;
-          if (recurringFor) finish(recurringFor.saved, 'recurring');
+          if (recurringFor)
+            finish(
+              recurringFor.saved,
+              recurringFor.kind === 'notEmailed' ? 'recurringNotEmailed' : 'recurring',
+            );
         }}
         onClose={() => {
           // Cancel keeps the saved invoice without a schedule; Save already moved on.

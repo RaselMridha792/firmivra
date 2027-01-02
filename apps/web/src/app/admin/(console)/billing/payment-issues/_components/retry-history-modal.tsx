@@ -40,8 +40,7 @@ export function RetryHistoryModal({
     >
       <div className="flex flex-col gap-4">
         <p className="text-xs text-muted">
-          Under the 4-attempt auto-retry policy (SA-BIL-A2), automatic collection is retried up to 4
-          times before manual intervention is required.
+          Card payments are not active yet, so Firmivra does not retry payments by itself.
         </p>
 
         {query.isLoading ? (

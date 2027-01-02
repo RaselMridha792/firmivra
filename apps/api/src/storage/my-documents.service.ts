@@ -40,12 +40,12 @@ import {
   returnLabel,
 } from './document-records.js';
 import { checkDocumentFileSize, documentFileSizeMb } from './document-file-size.js';
-import { UploadsService } from './uploads.service.js';
+import { UploadsService, VIEWABLE_TYPES } from './uploads.service.js';
 
 type ListQuery = z.output<typeof ListMyDocumentsQuery>;
 
 /** R20: 403 for a download of a file this login may only view. */
-const viewOnlyRefusal = () =>
+export const viewOnlyRefusal = () =>
   new ForbiddenException({
     code: 'VIEW_ONLY',
     message: DOCUMENT_ERRORS.VIEW_ONLY,
@@ -285,8 +285,10 @@ export class MyDocumentsService {
   async download(caller: PortalCaller, id: string, view = false): Promise<DownloadLink> {
     const row = await this.inFirm(caller.businessId, async (tx) => {
       const row = await this.find(tx, await portalLogin(tx, caller), id);
-      // R20: a file granted with Download unticked opens to view, never to download.
-      if (!view && row.direction === 'FIRM_TO_CLIENT') {
+      // R20: a file granted with Download unticked opens to view, never to download. A type no
+      // browser tab shows would be saved by View too, so it is refused either way.
+      const opens = view && VIEWABLE_TYPES.has(row.contentType);
+      if (!opens && row.direction === 'FIRM_TO_CLIENT') {
         if ((await viewOnlyOf(tx, caller, [row.id])).has(row.id)) throw viewOnlyRefusal();
       }
       return row;

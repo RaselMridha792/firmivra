@@ -161,6 +161,34 @@ test('R04 and R01: import results keep Created, Updated, Skipped and Failed apar
   await expect(row.getByTestId('staff-status')).toHaveText('Invitation not sent');
 });
 
+test('Add Staff: an email or Employee ID already at the firm is said on its own field', async ({
+  page,
+}) => {
+  await page.goto(app('/team/new'));
+  const email = page.getByLabel('Work Email *');
+  await expect(email).toBeVisible({ timeout: 60_000 });
+  // On leaving the field, whatever the capitals; another address clears it.
+  await email.fill('Hana.Kim@lvp.test');
+  await email.press('Tab');
+  const taken = page.getByText('This email already belongs to a member or an open invitation.');
+  await expect(taken).toBeVisible();
+  await expect(email).toHaveAttribute('aria-invalid', 'true');
+  await email.fill('tess.lane@example.test');
+  await expect(taken).toHaveCount(0);
+
+  await toStep4(page, 'Tess', 'Lane', 'tess.lane@example.test');
+  const employeeId = page.getByLabel('Employee ID (Optional)');
+  await employeeId.fill('emp001');
+  await page.getByRole('button', { name: 'Save Staff Record' }).click();
+  await expect(
+    page.getByText('Another member at your firm already has this Employee ID.').first(),
+  ).toBeVisible();
+  await expect(employeeId).toHaveAttribute('aria-invalid', 'true');
+  await employeeId.fill('EMP901');
+  await page.getByRole('button', { name: 'Save Staff Record' }).click();
+  await expect(page).toHaveURL(/\/team\/[^/]+\/created$/, { timeout: 30_000 });
+});
+
 test('R04 and R07: a draft says what it holds, and reopens with pay, fields and its file', async ({
   page,
 }) => {

@@ -131,7 +131,7 @@ async function lockUpload(tx: TxClient, key: string): Promise<void> {
  * Only ids reach the audit log: never a file name, its content or a storage URL.
  */
 /** Client Portal Review 3 R07: types a browser shows safely in a tab (never HTML or SVG). */
-const VIEWABLE_TYPES: ReadonlySet<string> = new Set([
+export const VIEWABLE_TYPES: ReadonlySet<string> = new Set([
   'application/pdf',
   'image/png',
   'image/jpeg',

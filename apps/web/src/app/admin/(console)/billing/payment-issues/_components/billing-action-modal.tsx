@@ -2,14 +2,17 @@
 
 import { Button, Modal } from '@firmivra/ui';
 import { Warning } from '@phosphor-icons/react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { api } from '../../../../../../lib/api';
+import { errorCode } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
-import { adminBilling } from '../../_components/billing-api';
+import { firmDetailKey } from '../../../firms/_components/firm-account';
 
 interface BillingActionModalProps {
   firmId: string;
   firmName: string;
-  action: 'suspend' | 'cancel';
+  action: 'suspend' | 'close';
   open: boolean;
   onClose: () => void;
   onSuccess: (message: string) => void;
@@ -23,29 +26,28 @@ export function BillingActionModal({
   onClose,
   onSuccess,
 }: BillingActionModalProps) {
+  const client = useQueryClient();
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string>();
 
   const isSuspend = action === 'suspend';
-  const title = isSuspend
-    ? `Suspend Firm Account: ${firmName}`
-    : `Cancel Subscription: ${firmName}`;
+  const title = isSuspend ? `Suspend Firm Account: ${firmName}` : `Close Firm Account: ${firmName}`;
 
   const mutation = useApiMutation(
-    (reasonText: string) =>
-      isSuspend
-        ? adminBilling.suspendFirm(firmId, { reason: reasonText })
-        : adminBilling.cancelFirm(firmId, { reason: reasonText }),
+    (reasonText: string) => api.firmApplications.firmAction(firmId, action, { reason: reasonText }),
     {
       invalidate: ['admin-billing'],
-      onSuccess: () => {
+      onSuccess: (record) => {
+        client.setQueryData(firmDetailKey(firmId), record);
+        void client.invalidateQueries({ queryKey: ['admin-firms'] });
+        void client.invalidateQueries({ queryKey: ['admin-subscriptions'] });
         onClose();
         setReason('');
         setError(undefined);
         onSuccess(
           isSuspend
-            ? `Successfully suspended ${firmName} with reason recorded in audit log.`
-            : `Successfully canceled subscription for ${firmName}.`,
+            ? `${firmName} is suspended. The reason is in the audit log.`
+            : `${firmName} is closed. The reason is in the audit log.`,
         );
       },
     },
@@ -61,7 +63,11 @@ export function BillingActionModal({
     try {
       await mutation.mutateAsync(trimmed);
     } catch (err) {
-      setError((err as Error).message || 'Action failed.');
+      setError(
+        errorCode(err) === 'FIRM_STATUS_CHANGED'
+          ? `This firm is already ${isSuspend ? 'suspended or closed' : 'closed'}.`
+          : (err as Error).message || 'Action failed.',
+      );
     }
   }
 
@@ -80,7 +86,7 @@ export function BillingActionModal({
             disabled={mutation.isPending || reason.trim().length < 5}
             onClick={handleSubmit}
           >
-            {isSuspend ? 'Suspend Firm' : 'Cancel Subscription'}
+            {isSuspend ? 'Suspend Firm' : 'Close Firm'}
           </Button>
         </div>
       }
@@ -90,24 +96,24 @@ export function BillingActionModal({
           <Warning aria-hidden weight="bold" className="size-5 shrink-0 text-danger" />
           <div>
             <p className="font-semibold">
-              {isSuspend ? 'Firm Suspension Warning' : 'Subscription Cancellation Warning'}
+              {isSuspend ? 'Firm Suspension Warning' : 'Closing is final'}
             </p>
             <p className="mt-0.5 text-muted">
               {isSuspend
-                ? 'Suspending a firm blocks all staff access and automated tenant workflows immediately. A permanent audit entry will be created.'
-                : 'Cancelling a firm subscription deactivates recurring billing and revokes tenant platform entitlements. This action is audited.'}
+                ? "The firm's staff and clients can't use the firm workspace or client portal until you reactivate it. Its subscription and recurring invoices pause until then. Nothing is deleted."
+                : "The firm can't be reopened. Its staff and clients lose access, its subscription and recurring invoices end, and its records are kept."}
             </p>
           </div>
         </div>
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="action-reason" className="text-xs font-semibold text-heading">
-            Reason for {isSuspend ? 'Suspension' : 'Cancellation'} *
+            Reason for {isSuspend ? 'Suspension' : 'Closing'} *
           </label>
           <textarea
             id="action-reason"
             rows={3}
-            placeholder="e.g. Unresolved payment failure after 4 collection retries; customer requested closure."
+            placeholder="e.g. Invoices unpaid after several reminders; the firm asked to close its account."
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             className="w-full rounded-control border border-border bg-surface p-2.5 text-xs text-text placeholder:text-muted focus:border-focus focus:outline-none"

@@ -6,7 +6,6 @@ import {
   ArrowCounterClockwise,
   CheckCircle,
   Clock,
-  Envelope,
   Eye,
   MagnifyingGlass,
   Prohibit,
@@ -49,7 +48,7 @@ export function PaymentIssuesScreen() {
   const [actionModalTarget, setActionModalTarget] = useState<{
     firmId: string;
     firmName: string;
-    action: 'suspend' | 'cancel';
+    action: 'suspend' | 'close';
   } | null>(null);
   const [disputeTargetId, setDisputeTargetId] = useState<string | null>(null);
 
@@ -70,29 +69,6 @@ export function PaymentIssuesScreen() {
   const summary = data?.summary ?? { total: 0, overdue: 0, failed: 0, disputes: 0 };
 
   // Mutations for Payment Issue Actions
-  const retryMutation = useApiMutation(
-    (invoiceId: string) => adminBilling.retryInvoice(invoiceId, { manual: true }),
-    {
-      invalidate: ['admin-billing'],
-      onSuccess: ({ attempt, invoice }) => {
-        showNotice({
-          tone: 'success',
-          message: `Attempt ${attempt.attemptNumber} of 4 executed for ${invoice.number} (${attempt.status}).`,
-        });
-      },
-    },
-  );
-
-  const emailMutation = useApiMutation(
-    (invoiceId: string) => adminBilling.sendFailureEmail(invoiceId),
-    {
-      invalidate: ['admin-billing'],
-      onSuccess: () => {
-        showNotice({ tone: 'success', message: 'Payment failure notice emailed to firm.' });
-      },
-    },
-  );
-
   const contactMutation = useApiMutation(
     (invoiceId: string) => adminBilling.contactFirm(invoiceId),
     {
@@ -102,22 +78,6 @@ export function PaymentIssuesScreen() {
       },
     },
   );
-
-  const handleRetry = async (invoiceId: string) => {
-    try {
-      await retryMutation.mutateAsync(invoiceId);
-    } catch (err) {
-      showNotice({ tone: 'error', message: (err as Error).message || 'Retry failed.' });
-    }
-  };
-
-  const handleSendEmail = async (invoiceId: string) => {
-    try {
-      await emailMutation.mutateAsync(invoiceId);
-    } catch (err) {
-      showNotice({ tone: 'error', message: (err as Error).message || 'Failed to send email.' });
-    }
-  };
 
   const handleContactFirm = async (invoiceId: string) => {
     try {
@@ -136,7 +96,7 @@ export function PaymentIssuesScreen() {
 
       <BillingHeader
         title="Payment Issues & Disputes"
-        subtitle="Review failed payment retries, overdue subscription invoices, and processor chargeback disputes (SA-BIL-A2)."
+        subtitle="Review overdue subscription invoices, failed payments, and processor chargeback disputes. Card payments are not active yet: record each payment by hand."
         breadcrumbs={[{ label: 'Billing', href: '/billing' }, { label: 'Payment Issues' }]}
         actions={
           <div className="flex items-center gap-3">
@@ -178,7 +138,7 @@ export function PaymentIssuesScreen() {
           tone="red"
           label="Failed Retries"
           value={String(summary.failed)}
-          note="Collection attempts in retry engine"
+          note="Invoices with a failed payment"
         />
         <BillingKpiCard
           testId="kpi-active-disputes"
@@ -317,16 +277,6 @@ export function PaymentIssuesScreen() {
                       ...(isFailed || isOverdue
                         ? [
                             {
-                              label: capReached ? 'Max Retries Reached (4/4)' : 'Retry Payment Now',
-                              icon: ArrowCounterClockwise,
-                              disabled: capReached
-                                ? 'Max retries reached (4/4)'
-                                : retryMutation.isPending
-                                  ? 'Retrying payment...'
-                                  : undefined,
-                              onSelect: () => void handleRetry(item.invoiceId),
-                            },
-                            {
                               label: 'View Retry History',
                               icon: Clock,
                               onSelect: () =>
@@ -334,12 +284,6 @@ export function PaymentIssuesScreen() {
                                   id: item.invoiceId,
                                   number: item.invoiceNumber,
                                 }),
-                            },
-                            {
-                              label: 'Send Failure Email',
-                              icon: Envelope,
-                              disabled: emailMutation.isPending ? 'Sending notice...' : undefined,
-                              onSelect: () => void handleSendEmail(item.invoiceId),
                             },
                             {
                               label: item.contactFirm ? 'Firm Contacted' : 'Mark Firm Contacted',
@@ -378,14 +322,14 @@ export function PaymentIssuesScreen() {
                           }),
                       },
                       {
-                        label: 'Cancel Subscription',
+                        label: 'Close Firm Account',
                         icon: XCircle,
                         danger: true,
                         onSelect: () =>
                           setActionModalTarget({
                             firmId: item.businessId,
                             firmName: item.firmName,
-                            action: 'cancel',
+                            action: 'close',
                           }),
                       },
                     ],
@@ -501,16 +445,7 @@ export function PaymentIssuesScreen() {
                           >
                             Manage Dispute
                           </Button>
-                        ) : (
-                          <Button
-                            variant="secondary"
-                            className="text-xs"
-                            disabled={capReached || retryMutation.isPending}
-                            onClick={() => void handleRetry(item.invoiceId)}
-                          >
-                            Retry
-                          </Button>
-                        )}
+                        ) : null}
                         <ActionMenu
                           label="More Actions"
                           trigger={<span className="sr-only">More Actions</span>}

@@ -105,7 +105,7 @@ const fixture = ({ n, name, contact, email, hours, business, history = [], ...da
       alternatePhone: null,
     },
     account: {
-      requestedPlan: 'PROFESSIONAL',
+      requestedPlan: 'TEAMFIRM',
       teamSize: 3,
       clientVolume: 'FROM_250',
       heardFrom: 'Referral',

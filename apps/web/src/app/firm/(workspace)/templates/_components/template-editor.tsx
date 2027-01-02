@@ -39,6 +39,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { markReturn, ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { refusedFiles } from '../../../../../lib/refused-files';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { uploadFile } from '../../../../../lib/upload';
 import { withTyped } from './tag-input';
@@ -113,7 +114,6 @@ const blank = (kind: MessageTemplateKind): Form => ({
   structure: draftOf(kind),
 });
 /** TP-F06: why a file was not attached, in words the user can act on. */
-const MAX_FILES = 10;
 const UPLOAD_ERRORS: Record<string, string> = {
   ...DOCUMENT_ERRORS,
   FILE_TYPE_NOT_ALLOWED: 'Attach a PDF, DOCX, XLSX, JPG or PNG file.',
@@ -121,11 +121,6 @@ const UPLOAD_ERRORS: Record<string, string> = {
   UPLOAD_FAILED:
     'The file could not be sent to storage. Check your connection and try again; if it keeps failing, tell your administrator.',
   ...TEMPLATE_ERRORS,
-};
-const REJECTED: Record<'type' | 'size' | 'count', (name: string) => string> = {
-  type: (name) => `${name} is not a PDF, DOCX, XLSX, JPG or PNG file.`,
-  size: (name) => `${name} is larger than 10 MB.`,
-  count: () => `A template holds at most ${MAX_FILES} files.`,
 };
 
 const fromDetail = (d: MessageTemplateDetail): Form => ({
@@ -217,6 +212,7 @@ function Editor({
   );
   const [errors, setErrors] = useState<Partial<Record<'name' | 'subject' | 'body', string>>>({});
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
+  const [refused, setRefused] = useState('');
   const [preview, setPreview] = useState(false);
   const [impact, setImpact] = useState<string>();
   // R3-R10: restoring an older text changes what automations send; confirm first, as a save does.
@@ -682,15 +678,16 @@ function Editor({
                 maxBytes={TEMPLATE_ATTACHMENT_MAX_BYTES}
                 hints={['PDF, DOCX, XLSX, JPG, PNG (Max 10MB per file)']}
                 disabled={uploading || saved.status === 'ARCHIVED'}
-                onReject={(r) =>
-                  setMessage({
-                    text: r[0]
-                      ? REJECTED[r[0].reason](r[0].file.name)
-                      : 'That file cannot be attached.',
-                    tone: 'error',
-                  })
+                onReject={(rejections) =>
+                  setRefused(
+                    refusedFiles(rejections, {
+                      types: 'PDF, DOCX, XLSX, JPG or PNG',
+                      maxBytes: TEMPLATE_ATTACHMENT_MAX_BYTES,
+                    }),
+                  )
                 }
                 onFiles={async (files) => {
+                  setRefused('');
                   setUploading(true);
                   try {
                     for (const file of files) {
@@ -709,6 +706,11 @@ function Editor({
                   }
                 }}
               />
+              {refused ? (
+                <p role="alert" className="mt-2 text-sm wrap-anywhere text-danger">
+                  {refused}
+                </p>
+              ) : null}
               {saved.attachments.length > 0 ? (
                 <ul className="mt-3 flex flex-col">
                   {saved.attachments.map((a) => (

@@ -125,26 +125,6 @@ export async function prepareBilling(fx: Fixtures): Promise<void> {
         select: { id: true },
       });
       records.bPayment = payment.id;
-      const firmSuspend = await tx.business.create({
-        data: {
-          slug: `b-suspend-${randomUUID().slice(0, 8)}`,
-          name: 'Fake Suspend Firm',
-          status: 'ACTIVE',
-        },
-        select: { id: true },
-      });
-      records.bSuspendFirm = firmSuspend.id;
-
-      const firmCancel = await tx.business.create({
-        data: {
-          slug: `b-cancel-${randomUUID().slice(0, 8)}`,
-          name: 'Fake Cancel Firm',
-          status: 'ACTIVE',
-        },
-        select: { id: true },
-      });
-      records.bCancelFirm = firmCancel.id;
-
       const dispute = await tx.platformDispute.create({
         data: {
           businessId: fx.firmA.id,
@@ -277,17 +257,7 @@ export function billingWrites(fx: Fixtures): Record<string, SupportWrite> {
     [`PATCH ${B}/recurring/:id`]: { record: 'rPatch', body: recurringBody },
     [`POST ${B}/recurring/:id/status`]: { record: 'rStatus', body: { status: 'PAUSED' } },
     [`POST ${B}/recurring/:id/run`]: { record: 'rRun', body: {} },
-    [`POST ${B}/invoices/:id/retry`]: { record: 'bPayable', body: { manual: true } },
-    [`POST ${B}/invoices/:id/send-failure-email`]: { record: 'bPayable', body: {} },
     [`POST ${B}/invoices/:id/contact-firm`]: { record: 'bPayable', body: {} },
-    [`POST ${B}/firms/:id/suspend`]: {
-      record: 'bSuspendFirm',
-      body: { reason: 'Test suspension reason' },
-    },
-    [`POST ${B}/firms/:id/cancel`]: {
-      record: 'bCancelFirm',
-      body: { reason: 'Test cancellation reason' },
-    },
     [`POST ${B}/disputes/:id/notes`]: {
       record: 'bDispute',
       body: { notes: 'Sample dispute note' },

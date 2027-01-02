@@ -19,8 +19,10 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../components/firm-context';
 import { restoreScroll } from '../../../../components/origin-bar';
+import { PageState } from '../../../../components/page-state';
 import { useMe } from '../../../../components/signed-in';
 import { api } from '../../../../lib/api';
+import { errorCode } from '../../../../lib/errors';
 import { rememberDashboard } from '../../../../lib/from-dashboard';
 import { useMyGrants } from '../../../../lib/my-grants';
 import { takeScroll } from '../../../../lib/origin';
@@ -173,6 +175,17 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
     today &&
     new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'full' }).format(
       new Date(`${today}T12:00:00Z`),
+    );
+
+  // The firm took the Dashboard away from this member: say so once, not in every widget.
+  if (!summary.data && errorCode(summary.error) === 'FORBIDDEN')
+    return (
+      <div className="flex flex-col gap-6">
+        <h1 data-testid="page-title" className="text-4xl font-extrabold text-heading">
+          Dashboard
+        </h1>
+        <PageState query={summary}>{() => null}</PageState>
+      </div>
     );
 
   return (

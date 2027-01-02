@@ -14,8 +14,8 @@ import { NOT_LOADED } from '../../../_components/quiet-card';
 
 /** What each setting is called on this page, for the preview's "Changes". */
 export const FIELD_WORDS: Record<StaffSecurityDefaultField, string> = {
-  allowedAuthMethods: 'sign-in methods',
-  // Staff Review 3 R10: sign-in checks none of these three yet, and the preview says so.
+  // Staff Review 3 R10: nothing uses the ones marked here yet, and the preview says so.
+  allowedAuthMethods: 'sign-in methods (saved only, not active)',
   accessLocation: 'allowed locations (saved only, not active)',
   allowedIps: 'allowed IP addresses (saved only, not active)',
   allowedCountries: 'allowed countries (saved only, not active)',
@@ -23,12 +23,12 @@ export const FIELD_WORDS: Record<StaffSecurityDefaultField, string> = {
   autoLogoutMinutes: 'automatic logout',
   maxConcurrentSessions: 'concurrent sessions',
   signOutOtherSessions: 'logging out other sessions',
-  allowTrustedDevices: 'Remember This Device',
-  notifyNewDeviceLogin: 'new device notices',
-  notifyFailedLogins: 'failed sign-in notices',
-  notifyPasswordChanges: 'password change notices',
-  notifySecurityAlerts: 'security alert notices',
-  notifyLockouts: 'lockout notices',
+  allowTrustedDevices: 'Remember This Device (saved only, not active)',
+  notifyNewDeviceLogin: 'new device notices (saved only, not active)',
+  notifyFailedLogins: 'failed sign-in notices (saved only, not active)',
+  notifyPasswordChanges: 'password change notices (saved only, not active)',
+  notifySecurityAlerts: 'security alert notices (saved only, not active)',
+  notifyLockouts: 'lockout notices (saved only, not active)',
 };
 
 const SKIPPED: Record<StaffSecurityApplyPreview['skipped'][number]['reason'], string> = {
