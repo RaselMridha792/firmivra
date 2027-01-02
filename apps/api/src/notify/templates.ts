@@ -202,6 +202,12 @@ function capped(value: string, max: number): string {
 const esignTitle = (data: Pick<EsignNamed, 'title'>): string =>
   capped(required(data, 'title'), 200);
 
+/** The request's own subject on one line, at most 200 characters; '' when there is none. */
+function optionalSubject(data: { subject: string | null }): string {
+  const value = field(data, 'subject');
+  return typeof value === 'string' ? capped(oneLine(value), 200) : '';
+}
+
 /** The sender's own note, or null when there is none; at most 1000 characters. */
 function optionalMessage(data: { message: string | null }): string | null {
   const value = field(data, 'message');
@@ -221,6 +227,30 @@ const secondaryButton = (label: string, url: string): Block => ({
   secondary: true,
 });
 const quote = (label: string, value: string): Block => ({ kind: 'quote', label, text: value });
+
+/**
+ * Templates Review 3 M02: the firm's own words for an action's email, or the standard ones. Plain
+ * text only (escaped); the template adds its link and button after them.
+ */
+function wordsOr(
+  data: { words?: { subject: string; text: string } | undefined },
+  subject: string,
+  standard: () => Block[],
+): { subject: string; blocks: Block[] } {
+  const line = oneLine(data.words?.subject ?? '');
+  const body = multiLine(data.words?.text ?? '');
+  if (!line || !body) return { subject, blocks: standard() };
+  return { subject: line, blocks: [ownWords(body)] };
+}
+
+/** The firm's own plain text as paragraphs, escaped. */
+function ownWords(body: string): Block {
+  const html = body
+    .split('\n\n')
+    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+  return { kind: 'html', html, text: body };
+}
 
 /** The task-specific words of a client request's secure link button (R2-19b/21). */
 export const INTAKE_SECURE_LINK_ACTION = 'Fill Out This Form';
@@ -281,6 +311,9 @@ function invoiceActions(
 }
 
 /** "Hi Sam," or, without a name, "Hello,". */
+/** A text that already opens with its own greeting. */
+const GREETS = /^(hello|hi|dear|good (morning|afternoon|evening))\b/i;
+
 function hello(data: { name: string }): Block {
   const name = field(data, 'name');
   const shown = typeof name === 'string' ? oneLine(name) : '';
@@ -543,14 +576,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
 
   'client.signup-approved': (d, b, o) => {
     const firm = b.name;
+    const c = wordsOr(d, `Your ${firm} client portal account is ready`, () => [
+      hello(d),
+      text(`${firm} approved your account. You can now sign in to the client portal.`),
+    ]);
     return {
       channel: 'email',
-      subject: `Your ${firm} client portal account is ready`,
-      blocks: [
-        hello(d),
-        text(`${firm} approved your account. You can now sign in to the client portal.`),
-        button('Sign in', link(d, 'signInLink', o)),
-      ],
+      subject: c.subject,
+      blocks: [...c.blocks, button('Sign in', link(d, 'signInLink', o))],
     };
   },
 
@@ -606,12 +639,11 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const firm = b.name;
     return {
       channel: 'email',
-      subject: `Your ${firm} client portal sign-up`,
-      blocks: [
+      ...wordsOr(d, `Your ${firm} client portal sign-up`, () => [
         hello(d),
         text(`${firm} did not approve your client portal sign-up.`),
         text(`If you have questions, please contact ${firm} directly.`),
-      ],
+      ]),
     };
   },
 
@@ -881,6 +913,8 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     blocks: [
       hello(d),
       text(`A scheduled report is ready at ${b.name}.`),
+      // Templates Review 3 M17: the firm's own message, when the schedule has one.
+      ...(multiLine(d.message ?? '') ? [ownWords(multiLine(d.message ?? ''))] : []),
       {
         kind: 'facts',
         rows: [
@@ -1217,7 +1251,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `${firm} sent you a form to fill in`,
       blocks: [
-        text('Hello,'),
+        ...(GREETS.test(message.trim()) ? [] : [text('Hello,')]),
         ...(message ? [text(message)] : []),
         text(`${firm} sent you ${required(d, 'formTitle')}. Open it with the secure link below.`),
         button('Open my form', link(d, 'link', o)),
@@ -1241,7 +1275,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `${firm} sent you a form to fill in`,
       blocks: [
-        hello(d),
+        ...(GREETS.test(message.trim()) ? [] : [hello(d)]),
         ...(message ? [text(message)] : []),
         text(
           secure
@@ -1300,14 +1334,17 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
 
   'client.portal-invitation': (d, b, o) => {
     const firm = b.name;
+    const c = wordsOr(d, `${firm} invites you to its client portal`, () => [
+      hello(d),
+      text(
+        `${firm} invites you to its client portal, where you can share documents, sign forms and message the firm. Create your account with this email address; ${firm} then approves it.`,
+      ),
+    ]);
     return {
       channel: 'email',
-      subject: `${firm} invites you to its client portal`,
+      subject: c.subject,
       blocks: [
-        hello(d),
-        text(
-          `${firm} invites you to its client portal, where you can share documents, sign forms and message the firm. Create your account with this email address; ${firm} then approves it.`,
-        ),
+        ...c.blocks,
         button('Accept the invitation', link(d, 'link', o)),
         small(
           `The link works until ${dateTime(d, 'expiresAt', b.timeZone)}. A new invitation replaces this one. If you did not expect it, you can ignore this email.`,
@@ -1379,7 +1416,8 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `A message from ${b.name}`,
       blocks: [
-        hello(d),
+        // Templates Review 3 M04: a message that greets the lead itself is not greeted twice.
+        ...(GREETS.test(body.trim()) ? [] : [hello(d)]),
         emailHtmlHasContent(formatted) ? { kind: 'html', html: formatted, text: body } : text(body),
       ],
     };
@@ -1408,7 +1446,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const message = optionalMessage(d);
     return {
       channel: 'email',
-      subject: `${firm} asks you to sign "${title}"`,
+      subject: optionalSubject(d) || `${firm} asks you to sign "${title}"`,
       blocks: [
         hello(d),
         text(`${sender} at ${firm} asks you to sign "${title}".`),

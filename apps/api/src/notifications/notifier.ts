@@ -1078,9 +1078,13 @@ export class Notifier {
         }
         // Appointments Review 2 (B7, B9): a client's bell item of an appointment notice carries
         // the firm's words for the portal (the note, the instructions shown in the portal).
-        const portalWords = PORTAL_WORD_EVENTS.has(event)
-          ? await portalNoticeWords(tx, businessId, recordId.toLowerCase(), event, input.at)
-          : {};
+        // A1: another client who attends gets the standard wording.
+        const wordsFor = async (attendee: boolean) =>
+          PORTAL_WORD_EVENTS.has(event)
+            ? portalNoticeWords(tx, businessId, recordId.toLowerCase(), event, input.at, attendee)
+            : {};
+        const portalWords = await wordsFor(false);
+        const attendeeWords = to.some((r) => r.attendee) ? await wordsFor(true) : {};
         const rows = await tx.notification.createManyAndReturn({
           data: to.map((r) => ({
             businessId,
@@ -1092,7 +1096,7 @@ export class Notifier {
             payload:
               r.side === 'staff'
                 ? { ...record.values, client: clientName }
-                : { ...record.values, ...portalWords },
+                : { ...record.values, ...(r.attendee ? attendeeWords : portalWords) },
             ...(input.eventKey ? { eventKey: input.eventKey } : {}),
           })),
           skipDuplicates: true,
@@ -1205,15 +1209,24 @@ export class Notifier {
       const link = await this.portalLink(businessId, target);
       // A7: an appointment text carries its Text reminder's note and the instructions shown in
       // texts (B9), read when it is sent.
-      const words =
+      const wordsFor = async (attendee: boolean) =>
         template === 'appointment.reminder-sms'
-          ? await this.database.withScope({ kind: 'business', businessId }, (tx) =>
-              noticeWords(tx, businessId, target.id, 'appointment.reminder', new Date(), 'SMS'),
+          ? this.database.withScope({ kind: 'business', businessId }, (tx) =>
+              noticeWords(
+                tx,
+                businessId,
+                target.id,
+                'appointment.reminder',
+                new Date(),
+                'SMS',
+                attendee,
+              ),
             )
           : null;
       for (const c of clients) {
         const to = phones.find((p) => p.id === c.recipient.userId)?.phone;
         if (!to) continue;
+        const words = await wordsFor(c.recipient.attendee === true);
         const v = c.values;
         const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');
         try {
@@ -1335,11 +1348,24 @@ export class Notifier {
         select: accountSelect,
       });
       if (!login) return 'skip';
+      // A1: a retry too: anyone but the appointment's own client gets the standard wording.
+      const attendee =
+        NOTIFICATION_EVENTS[event].kind === 'appointment' &&
+        login.clientId !== null &&
+        (await db.appointment.count({
+          where: { businessId, id: n.entityId, clientId: login.clientId },
+        })) === 0;
       return this.sendCopy(
         event as NotifyTemplate,
         businessId,
         n.id,
-        { userId: login.userId, side: 'client', name: login.user.name, email: login.email },
+        {
+          userId: login.userId,
+          side: 'client',
+          name: login.user.name,
+          email: login.email,
+          ...(attendee ? { attendee: true as const } : {}),
+        },
         {
           kind: NOTIFICATION_EVENTS[event].kind,
           id: n.entityId,
@@ -1549,17 +1575,18 @@ export class Notifier {
                       startsAt: new Date(str('startsAt')),
                       timeZone: str('timeZone'),
                       link,
-                      // Read when the email is sent, never kept in the outbox.
-                      reason: await this.database.withScope(
-                        { kind: 'business', businessId },
-                        (tx) =>
-                          tx.appointment
-                            .findFirst({
-                              where: { businessId, id: target.id },
-                              select: { cancelReason: true },
-                            })
-                            .then((a) => a?.cancelReason ?? null),
-                      ),
+                      // Read when the email is sent, never kept in the outbox. A1: written for
+                      // the appointment's own client, so no other attendee gets it.
+                      reason: recipient.attendee
+                        ? null
+                        : await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+                            tx.appointment
+                              .findFirst({
+                                where: { businessId, id: target.id },
+                                select: { cancelReason: true },
+                              })
+                              .then((a) => a?.cancelReason ?? null),
+                          ),
                     }
                   : template === 'document.requested'
                     ? {
@@ -1627,10 +1654,19 @@ export class Notifier {
                                       // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
                                       ...(await this.database.withScope(
                                         { kind: 'business', businessId },
-                                        (tx) => noticeWords(tx, businessId, target.id, template),
+                                        (tx) =>
+                                          noticeWords(
+                                            tx,
+                                            businessId,
+                                            target.id,
+                                            template,
+                                            new Date(),
+                                            'EMAIL',
+                                            // A1: an attendee has the standard wording, and only
+                                            // the appointment's own client confirms it.
+                                            recipient.attendee === true,
+                                          ),
                                       )),
-                                      // A1: only the appointment's own client confirms it.
-                                      ...(recipient.attendee ? { confirmAsk: false } : {}),
                                     };
       const store = attemptSink.getStore();
       const sent = await this.sender.send({

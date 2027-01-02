@@ -25,16 +25,18 @@ interface EmailMessageFieldProps {
   /** The email's HTML as it will be sent, on every change (the signature included). */
   onChange: (html: string) => void;
   error?: string;
+  /** What a new email starts with (M04: a template's words); the signature goes under it. */
+  start?: string;
 }
 
-export function EmailMessageField({ onChange, error }: EmailMessageFieldProps) {
+export function EmailMessageField({ onChange, error, start = BLANK }: EmailMessageFieldProps) {
   const images = useEmailImageUpload();
   const signatureImages = useEmailImageUpload();
   const signature = useApiQuery(SIGNATURE_KEY, () => api.leadPipeline.signature());
   const saved = signature.data?.html ?? null;
   // Null until the member writes: then the saved signature (once loaded) sits under a blank line.
   const [message, setMessage] = useState<string | null>(null);
-  const shown = message ?? (signature.isPending ? '' : withSignature(BLANK, saved));
+  const shown = message ?? (signature.isPending ? '' : withSignature(start, saved));
   useEffect(() => onChange(shown), [shown, onChange]);
 
   const [draft, setDraft] = useState<string | null>(null);

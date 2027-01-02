@@ -89,3 +89,53 @@ test('My Services has no sideways scroll at phone width', async ({ page }) => {
   );
   expect(wide).toBe(false);
 });
+
+test.describe('from a device in another time zone', () => {
+  test.use({ timezoneId: 'Asia/Dhaka' });
+
+  for (const [name, width] of [
+    ['desktop', 1440],
+    ['phone', 390],
+  ] as const) {
+    test(`a time that names both zones stays beside the title (${name})`, async ({ page }) => {
+      test.setTimeout(180_000);
+      await page.setViewportSize({ width, height: 1000 });
+      await page.goto(portal('/lvp/services'));
+      const activity = panel(page, 'Recent Activity');
+      await expect(activity).toBeVisible({ timeout: 60_000 });
+      const toggle = activity.getByRole('button', { expanded: false });
+      if (await toggle.count()) await toggle.first().click();
+      const rows = activity.getByRole('listitem').filter({ hasText: /Eastern firm \// });
+      expect(await rows.count()).toBeGreaterThan(0);
+      for (const row of await rows.all()) {
+        // Where the words really are, not the boxes around them.
+        const overlap = await row.evaluate((li) => {
+          const rects = (node: Element) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return [...range.getClientRects()];
+          };
+          const time = li.querySelector('time')!;
+          const words = [...li.querySelectorAll('span')].filter(
+            (s) => !s.contains(time) && !time.contains(s) && !!s.textContent?.trim(),
+          );
+          return rects(time).some((t) =>
+            words
+              .flatMap(rects)
+              .some(
+                (w) =>
+                  t.left < w.right - 1 &&
+                  w.left < t.right - 1 &&
+                  t.top < w.bottom - 1 &&
+                  w.top < t.bottom - 1,
+              ),
+          );
+        });
+        expect(overlap).toBe(false);
+      }
+      await activity.screenshot({
+        path: `e2e/screenshots/arfan-portal-services-time/${name}.png`,
+      });
+    });
+  }
+});

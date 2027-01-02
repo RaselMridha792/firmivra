@@ -46,6 +46,7 @@ import {
   fieldsOf,
 } from './opportunity-fields';
 import { draftFromStrategy } from './opportunity-template';
+import { useClientWords } from './plan-templates';
 import { downloadResource, printResource } from './resource-files';
 import { Disclaimer, TpShell } from './tp-shell';
 import {
@@ -1545,6 +1546,25 @@ export function PlanningResources() {
   const [clientId, setClientId] = useState(presetClient);
   const [channel, setChannel] = useState<'PORTAL_MESSAGE' | 'EMAIL'>('PORTAL_MESSAGE');
   const [note, setNote] = useState('');
+  const words = useClientWords({
+    clientId: clientId || undefined,
+    value: note,
+    onChange: setNote,
+    target: 'Resource message',
+    label: 'Message (optional)',
+    rows: 3,
+    limit: 2_000,
+  });
+  // M13: words filled for one client never stay for the next one.
+  const clearWords = () => {
+    if (!words.used) return;
+    setNote('');
+    words.reset();
+  };
+  const stopSending = () => {
+    setSending(undefined);
+    clearWords();
+  };
   const presetName = clients.data?.items.find((c) => c.client.id === presetClient)?.client.name;
   const allResources = q.data ?? [];
   const categories = Array.from(new Set(allResources.map((r) => r.category))).sort();
@@ -1696,26 +1716,26 @@ export function PlanningResources() {
           open
           title="Send Client Resource"
           subtitle={q.data?.find((r) => r.key === sending)?.title}
-          onClose={() => setSending(undefined)}
+          onClose={stopSending}
           footer={
             <>
-              <Button variant="secondary" onClick={() => setSending(undefined)}>
+              <Button variant="secondary" onClick={stopSending}>
                 Cancel
               </Button>
               <Button
-                disabled={!clientId}
+                disabled={!clientId || words.blocked}
                 onClick={async () => {
                   try {
                     await api.taxPlanning.sendResource(sending, {
                       clientId,
                       channel,
-                      ...(note.trim() ? { message: note.trim() } : {}),
+                      ...(note.trim() ? { message: note.trim(), ...words.sent } : {}),
                     });
                     setMsg({ text: 'Resource sent.', tone: 'success' });
                   } catch (e) {
                     setMsg({ text: errorMessage(e, TP_ERRORS), tone: 'error' });
                   }
-                  setSending(undefined);
+                  stopSending();
                   setClientId(presetClient);
                 }}
               >
@@ -1728,7 +1748,10 @@ export function PlanningResources() {
             <Select
               label="Client"
               value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
+              onChange={(e) => {
+                setClientId(e.target.value);
+                clearWords();
+              }}
               options={[
                 { value: '', label: 'Choose a client…' },
                 ...(clients.data?.items ?? []).map((c) => ({
@@ -1746,12 +1769,7 @@ export function PlanningResources() {
                 { value: 'EMAIL', label: 'Email' },
               ]}
             />
-            <Textarea
-              label="Message (optional)"
-              rows={3}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
+            {words.field}
           </div>
         </Modal>
       ) : null}

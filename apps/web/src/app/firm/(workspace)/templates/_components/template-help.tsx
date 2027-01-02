@@ -48,7 +48,7 @@ const HELP = {
   },
   structure: {
     topic: 'Structure',
-    text: 'A Task, Document Request or Intake template stands for that module’s own template, and Use starts from it. Tax Workflow and Bookkeeping templates keep their steps here for reference; those modules cannot start from a template yet. For Bookkeeping: adding a service in Services & Pricing creates no workflow; a client’s bookkeeping starts when you add the client under Bookkeeping, and each new period’s close checklist comes from Bookkeeping Settings.',
+    text: 'A Task, Document Request or Intake template stands for that module’s own template, and Use starts from it. A Bookkeeping template starts a client’s onboarding, monthly or quarterly close, or cleanup: open the client in Bookkeeping and choose Use a Template. A Payroll template words a message from a pay run: asking the client to confirm the period, or for missing hours. Payroll onboarding and pay-period checklists start from a Task template on the client in Payroll. Adding a service in Services & Pricing starts nothing by itself. A Tax Workflow template fills a return’s own Preparation or Reviewer checklist: open the return in Tax Returns and choose Use a Template there.',
   },
   attachments: {
     topic: 'Attachments',

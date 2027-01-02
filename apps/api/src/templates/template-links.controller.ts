@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { z } from 'zod';
 import {
   type MyAnnouncementPreferences,
   type OkResponse,
+  type ServiceTemplateLinkList,
   UpdateMyAnnouncementPreferences,
 } from '@firmivra/types';
 import {
@@ -26,6 +27,7 @@ import {
   CreatePackageLinkBody,
   CreateServiceLinkBody,
   CreateWorkflowLinkBody,
+  ServiceLinksQuery,
   UpdateLinkBody,
 } from './template-links.input.js';
 import { TemplateLinksService } from './template-links.service.js';
@@ -165,8 +167,12 @@ export class TemplateLinksController {
 
   // 4a. Service or package -> template
   @Get('services')
-  listServices(@CurrentTenant() t: TenantContext): Promise<unknown[]> {
-    return this.links.list(t.businessId, 'services');
+  listServices(
+    @CurrentAuth() a: AuthContext,
+    @CurrentTenant() t: TenantContext,
+    @Query(new ZodValidationPipe(ServiceLinksQuery)) q: Out<typeof ServiceLinksQuery>,
+  ): Promise<ServiceTemplateLinkList> {
+    return this.links.serviceLinks(t.businessId, actorOf(a, t), q);
   }
   @Post('services')
   @Roles(...FIRM_MANAGERS)

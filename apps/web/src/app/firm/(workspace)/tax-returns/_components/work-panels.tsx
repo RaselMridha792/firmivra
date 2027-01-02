@@ -33,6 +33,7 @@ import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { Dialog, useAct, type Notice } from './return-actions';
 import { AddCheckDialog, Panel, smallButton, textButton, usePart } from './review-panels';
+import { ReturnChecklistTemplate } from './return-checklist-template';
 import { ACTIVITY_ICON, STATUS_LABEL, TR_KEY, dateTimeText, dayText, quiet } from './tr-shared';
 
 // ---------- Workflow stepper ----------
@@ -191,6 +192,15 @@ export function ChecklistPanel({
         </span>
       }
     >
+      {detail.archivedAt ? null : (
+        <ReturnChecklistTemplate
+          detail={detail}
+          section={section}
+          title={title}
+          have={items.map((c) => c.label)}
+          onNotice={onNotice}
+        />
+      )}
       {q.isError ? (
         <p role="alert" className={quiet}>
           The checklist is not available right now.

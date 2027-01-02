@@ -459,7 +459,8 @@ function bookkeepingDocumentFixture(f: Readonly<Fixtures>): FirmDocument {
  * synthetic uploads of client 1, so a shared file's link can name one past the first page.
  * R02: = 'shared' adds six older files the firm shared instead, so Business lists more than its
  * first five and shows "Show all". R05: = 'shared-many' adds 101 of them, more than one request
- * returns; only the oldest is for tax year 2019.
+ * returns; only the oldest is for tax year 2019, and every other one is of a second service with
+ * the same title.
  */
 function morePortalDocuments(f: Readonly<Fixtures>): FirmDocument[] {
   let mode: string | null;
@@ -479,8 +480,10 @@ function morePortalDocuments(f: Readonly<Fixtures>): FirmDocument[] {
     }));
   }
   if (mode === 'shared-many') {
+    const shared = f.documents.find((d) => d.direction === 'FIRM_TO_CLIENT')!;
     return Array.from({ length: 101 }, (_, i) => ({
-      ...structuredClone(f.documents.find((d) => d.direction === 'FIRM_TO_CLIENT')!),
+      ...structuredClone(shared),
+      service: i % 2 ? { id: docId(299), title: shared.service.title } : { ...shared.service },
       id: docId(300 + i),
       requestId: null,
       fileName: `Fake_Shared_Notice_${String(i + 1).padStart(3, '0')}.pdf`,

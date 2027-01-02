@@ -362,6 +362,13 @@ const scheduleFields = {
   overrideConflicts: z.strictObject({ reason: text(500, 'many') }).optional(),
 };
 
+/**
+ * Templates M03, M14: the Appointment templates whose words the confirmation message, the client
+ * instructions or the reminder notes took (each active and one the member may use, else 404).
+ * Their use is recorded on the appointment; the words themselves are in their own fields.
+ */
+const usedTemplateIds = z.array(z.uuid()).max(6).optional();
+
 /** POST /business/appointments/schedule: Schedule Appointment. Retry-safe by idempotencyKey. */
 export const ScheduleAppointmentRequest = z
   .strictObject({
@@ -377,6 +384,7 @@ export const ScheduleAppointmentRequest = z
      * (404 when it is not the member's own).
      */
     draftId: z.uuid().optional(),
+    usedTemplateIds,
     allDay: scheduleFields.allDay.default(false),
     generateVideoLink: scheduleFields.generateVideoLink.default(false),
     status: scheduleFields.status.default('CONFIRMED'),
@@ -408,6 +416,15 @@ export const UpdateAppointmentDetailsRequest = z
      * changes on one appointment only (400 with another scope).
      */
     scope: SeriesScope,
+    /**
+     * Templates M03: the firm's own words in the client's notice of this change (a new time, a
+     * new place), up to 500 characters; nothing is kept on the appointment. Only a change the
+     * client hears about takes it.
+     */
+    changeMessage: text(500, 'many'),
+    /** The Appointment template those words came from (active, one the member may use, else 404). */
+    changeTemplateId: z.uuid(),
+    usedTemplateIds,
   })
   .partial()
   .required({ version: true });

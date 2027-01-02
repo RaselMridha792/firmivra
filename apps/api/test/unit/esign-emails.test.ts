@@ -62,6 +62,18 @@ describe('Firm Sign emails', () => {
     expect(none.text).not.toContain('Message from');
   });
 
+  it('esign.request: the request’s own subject when it has one, on one line and at most 200', () => {
+    const subjectOf = (subject: string | null) =>
+      email('esign.request', { ...SAMPLE_DATA['esign.request'], subject }).subject;
+    expect(subjectOf('Your engagement letter, Robin Example')).toBe(
+      'Your engagement letter, Robin Example',
+    );
+    expect(subjectOf('Your letter\r\nBcc: x@example.test')).toBe('Your letter Bcc: x@example.test');
+    expect(subjectOf('S'.repeat(300))).toBe(`${'S'.repeat(199)}…`);
+    for (const none of [null, '  \n '])
+      expect(subjectOf(none)).toBe(`${FIRM_NAME} asks you to sign "2025 Form 8879"`);
+  });
+
   it('esign.request caps the title at 200 and the message at 1000 characters', () => {
     const out = email('esign.request', {
       ...SAMPLE_DATA['esign.request'],

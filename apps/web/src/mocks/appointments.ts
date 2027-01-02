@@ -784,8 +784,8 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
   ) => {
     await mockDelay();
     // P4-2: the Appointments workspace's records (its detail page) are the scheduling mock's.
-    if (status === 'COMPLETED') {
-      const record = completeMockRecord(appointmentId, body, options.role ?? 'OWNER');
+    {
+      const record = completeMockRecord(appointmentId, body, options.role ?? 'OWNER', status);
       if (record) return record;
     }
     const a = find(appointmentId);

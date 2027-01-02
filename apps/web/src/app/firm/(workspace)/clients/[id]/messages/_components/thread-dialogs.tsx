@@ -8,6 +8,7 @@ import {
   EmailChoices,
   useEmailChoices,
 } from '../../../../../../../components/message-email-choices';
+import { useMessageTemplate } from '../../../../../../../components/message-template';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -63,15 +64,23 @@ export function ThreadDialog({ threadId, onClose }: { threadId: string; onClose:
   const thread = useApiQuery(['messages', 'thread', threadId], () => api.messages.get(threadId));
   const { mutate: markRead } = useApiMutation((tid: string) => api.messages.markRead(tid), refresh);
   const choices = useEmailChoices(thread.data?.client.id);
+  const [reply, setReply] = useState('');
+  // Templates Review 3 M08: the firm's Portal Message templates, filled from this client.
+  const template = useMessageTemplate({
+    clientId: thread.data?.client.id,
+    text: reply,
+    target: 'Reply',
+    onUse: (t) => setReply(reply.trim() ? `${reply.trimEnd()}\n\n${t.text}` : t.text),
+  });
   const send = useApiMutation(
     (body: string) =>
       api.messages.send(threadId, {
         body,
+        ...template.sent,
         ...(choices.delivery ? { delivery: choices.delivery } : {}),
       }),
     refresh,
   );
-  const [reply, setReply] = useState('');
   useEffect(() => markRead(threadId), [threadId, markRead]);
 
   return (
@@ -103,11 +112,13 @@ export function ThreadDialog({ threadId, onClose }: { threadId: string; onClose:
                 send.mutate(reply, {
                   onSuccess: () => {
                     setReply('');
+                    template.reset();
                     choices.reset();
                   },
                 });
               }}
             >
+              {template.picker}
               <label htmlFor="reply" className="text-sm font-medium">
                 Reply
               </label>
@@ -153,6 +164,15 @@ export function NewThreadDialog({
 }) {
   const [subject, setSubject] = useState(initialSubject);
   const [body, setBody] = useState('');
+  const template = useMessageTemplate({
+    clientId,
+    text: `${subject}\n${body}`,
+    target: 'New Message',
+    onUse: (t) => {
+      setBody(body.trim() ? `${body.trimEnd()}\n\n${t.text}` : t.text);
+      if (t.subject && !subject.trim()) setSubject(t.subject);
+    },
+  });
   // Clients Review 2 (N8-05): on by default, as the owner wants every client action reported.
   const [addToTimeline, setAddToTimeline] = useState(true);
   const qc = useQueryClient();
@@ -163,6 +183,7 @@ export function NewThreadDialog({
         subject,
         body,
         addToTimeline,
+        ...template.sent,
         ...(engagementId ? { engagementId } : {}),
         ...(related ? { related } : {}),
         ...(choices.delivery ? { delivery: choices.delivery } : {}),
@@ -200,6 +221,7 @@ export function NewThreadDialog({
             value={subject}
             onChange={(e) => setSubject(e.target.value)}
           />
+          {template.picker}
           <div className="flex flex-col gap-1">
             <label htmlFor="new-message" className="text-sm font-medium">
               Message

@@ -1,12 +1,21 @@
 'use client';
 
-import type { PayrollPeriodConfirmation } from '@firmivra/types';
+import type { PayrollPeriodConfirmation, PayrollRun } from '@firmivra/types';
 import { CalendarCheck } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { usePayrollApi } from './payroll-api';
-import { CardHead, PAYROLL_ERRORS, PAYROLL_KEY, card, outlined, stamp } from './payroll-shared';
+import { PayrollMessageDialog } from './payroll-message';
+import {
+  CardHead,
+  PAYROLL_ERRORS,
+  PAYROLL_KEY,
+  card,
+  outlined,
+  periodText,
+  stamp,
+} from './payroll-shared';
 
 const STATE: Record<PayrollPeriodConfirmation['status'], { label: string; tone: string }> = {
   AWAITING: { label: 'Awaiting Response', tone: 'bg-warning-soft text-warning' },
@@ -21,15 +30,16 @@ const STATE: Record<PayrollPeriodConfirmation['status'], { label: string; tone: 
  * approves no timesheet and submits no payroll.
  */
 export function ClientConfirmation({
-  runId,
-  payrollClientId,
+  run,
   notice,
 }: {
-  runId: string;
-  payrollClientId: string;
+  run: PayrollRun;
   notice: (text: string, tone: 'success' | 'error') => void;
 }) {
+  const { id: runId, payrollClientId } = run;
   const payroll = usePayrollApi();
+  // Templates Review 3 M12: the request (or a reminder) with a message worded from a template.
+  const [messaging, setMessaging] = useState(false);
   const key = [...PAYROLL_KEY, 'run', runId, 'confirmation'];
   const q = useApiQuery(key, () => payroll.confirmation(runId));
   const ask = useApiMutation(() => payroll.requestConfirmation(runId), { invalidate: key });
@@ -144,6 +154,11 @@ export function ClientConfirmation({
           >
             {ask.isPending ? 'Asking…' : 'Ask the Client to Confirm'}
           </button>
+          {run.status === 'COMPLETED' ? null : (
+            <button type="button" className={outlined} onClick={() => setMessaging(true)}>
+              Ask with a Message
+            </button>
+          )}
         </div>
       ) : (
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
@@ -183,6 +198,43 @@ export function ClientConfirmation({
           ) : null}
         </dl>
       )}
+      {c?.status === 'AWAITING' && ws.data && !employer ? (
+        <button type="button" className={`${outlined} mt-3`} onClick={() => setMessaging(true)}>
+          Send a Reminder
+        </button>
+      ) : null}
+      {messaging ? (
+        <PayrollMessageDialog
+          run={run}
+          engagementId={ws.data?.engagementId}
+          title={c ? 'Remind the Client to Confirm' : 'Ask the Client to Confirm'}
+          subject={`Please confirm your pay period: ${periodText(run.periodStart, run.periodEnd)}`}
+          target="Pay-period confirmation"
+          before={c ? undefined : () => payroll.requestConfirmation(runId)}
+          sendLabel={c ? 'Send Reminder' : 'Ask and Send'}
+          onClose={() => {
+            setMessaging(false);
+            void q.refetch();
+          }}
+          onSent={() => {
+            setMessaging(false);
+            void q.refetch();
+            notice(
+              c
+                ? 'The reminder was sent to the client’s portal.'
+                : 'The client was asked to confirm this pay period, with your message.',
+              'success',
+            );
+          }}
+        >
+          {() => (
+            <p className="text-sm text-text">
+              The client answers No Changes or Submit Changes in their portal. This message approves
+              no timesheet and submits no payroll.
+            </p>
+          )}
+        </PayrollMessageDialog>
+      ) : null}
     </section>
   );
 }

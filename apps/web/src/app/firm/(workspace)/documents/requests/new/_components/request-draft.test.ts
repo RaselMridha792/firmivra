@@ -10,7 +10,10 @@ import {
   defaultMessage,
   EMPTY_DRAFT,
   packetBody,
+  MESSAGE_MAX,
+  openFields,
   type RequestDraft,
+  withMessage,
   withTemplate,
   withType,
 } from './request-draft';
@@ -188,5 +191,47 @@ describe('Edit Draft', () => {
       add: [{ title: 'Fake lease', instructions: null, required: true, categoryId: null }],
       order: [uuid(502), null],
     });
+  });
+});
+
+describe('a delivery message from a template (Templates Review 3 M06)', () => {
+  const picked = {
+    templateId: uuid(900),
+    name: 'Fake upload request',
+    subject: 'Fake subject',
+    text: 'Hello Fake Client, please upload by [Due Date].',
+    unresolved: ['Due Date'],
+  };
+
+  it('fills the subject and message, and leaves the checklist alone', () => {
+    const draft = { ...ready(), ...withMessage(picked) };
+    expect(draft.subject).toBe('Fake subject');
+    expect(draft.message).toBe(picked.text);
+    expect(draft.messageEdited && draft.subjectEdited).toBe(true);
+    expect(withMessage(picked)).not.toHaveProperty('items');
+  });
+
+  it('keeps the request’s own subject when the template has none, and the message to its limit', () => {
+    const next = withMessage({ ...picked, subject: null, text: 'x'.repeat(MESSAGE_MAX + 50) });
+    expect(next).not.toHaveProperty('subject');
+    expect(next.message).toHaveLength(MESSAGE_MAX);
+  });
+
+  it('names the template with the message, so its use is recorded, and not once it is cleared', () => {
+    const options = { idempotencyKey: uuid(901), send: false };
+    const draft = { ...ready(), ...withMessage(picked) };
+    expect(packetBody(draft, options).messageTemplateId).toBe(uuid(900));
+    expect(packetBody({ ...draft, message: ' ' }, options)).not.toHaveProperty('messageTemplateId');
+    expect(packetBody(ready(), options)).not.toHaveProperty('messageTemplateId');
+  });
+
+  it('is not sent with an unfilled field, and is once it is replaced', () => {
+    const draft = { ...ready(), ...withMessage(picked) };
+    expect(openFields(draft)).toEqual(['Due Date']);
+    expect(check(draft, 'send', '2026-01-01')['message']).toBe(
+      'Replace [Due Date] before this goes out.',
+    );
+    const fixed = { ...draft, message: draft.message.replace('[Due Date]', 'Friday') };
+    expect(check(fixed, 'send', '2026-01-01')['message']).toBeUndefined();
   });
 });

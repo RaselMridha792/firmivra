@@ -11,6 +11,7 @@ import { useFirm } from '../../../../../../../components/firm-context';
 import { useMe } from '../../../../../../../components/signed-in';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
+import { toPlainText } from '../../../../../../../components/template-text';
 import { engagementLabel } from '../../../upload/_components/upload-steps';
 import { ChooseDocumentsStep } from './choose-documents';
 import {
@@ -26,6 +27,7 @@ import {
   packetBody,
   type RequestDraft,
   todayIso,
+  withMessage,
   withTemplate,
   withType,
 } from './request-draft';
@@ -46,7 +48,7 @@ const STEPS: { id: StepId; label: string }[] = [
 ];
 const SUBTITLES: Record<StepId, string> = {
   details: 'Request specific documents from clients or team members.',
-  documents: 'Select the documents you need from a template or add custom items.',
+  documents: 'Select the documents you need from a checklist or add custom items.',
   message: 'Write the message and choose how the recipient hears of the request.',
   review: 'Check the request, then send it or save it as a draft.',
 };
@@ -172,8 +174,15 @@ export function CreateRequestScreen() {
           : { ...current, reminder: days !== null, reminderDays: days ?? current.reminderDays };
       const base = d.client || !preset.data ? d : { ...d, client: preset.data };
       // Another client's services differ: the service is chosen again.
+      const moved = next.client && base.client && next.client.id !== base.client.id;
       const service = next.client && next.client.id !== base.client?.id ? { serviceId: '' } : {};
-      return fill({ ...base, ...next, ...service });
+      // M06: a message template is filled from one client, so its words never go to another one,
+      // or to a team member.
+      const words =
+        base.messageTemplate && (moved || next.recipientKind === 'MEMBER')
+          ? { messageTemplate: null, messageEdited: false, subjectEdited: false }
+          : {};
+      return fill({ ...base, ...next, ...service, ...words });
     });
   };
   const typeOf = (id: string) => types?.find((t) => t.id === id);
@@ -191,6 +200,43 @@ export function CreateRequestScreen() {
   if (templateParam && !draftId && !templateApplied && templates.data) {
     setTemplateApplied(true);
     addTemplate(templateParam);
+  }
+
+  // M06: from a client or service record, the service (`?serviceId=`) and the delivery message's
+  // template (`?message=`), filled from that client, once. A saved draft keeps its own.
+  const serviceParam = params.get('serviceId');
+  const [serviceApplied, setServiceApplied] = useState(false);
+  if (serviceParam && !draftId && !serviceApplied && services && view.client) {
+    setServiceApplied(true);
+    if (services.some((s) => s.id === serviceParam)) patch({ serviceId: serviceParam });
+  }
+  const messageParam = params.get('message');
+  const [messageApplied, setMessageApplied] = useState(false);
+  const written = useQuery({
+    queryKey: ['create-request', 'message', messageParam, presetId],
+    queryFn: async () => {
+      const id = messageParam ?? '';
+      const [template, words] = await Promise.all([
+        api.templates.get(id),
+        api.templates.preview(id, { clientId: presetId ?? '' }),
+      ]);
+      return { id, name: template.name, words };
+    },
+    enabled: Boolean(messageParam && presetId && !draftId),
+    retry: false,
+  });
+  if (written.data && !messageApplied && preset.data) {
+    setMessageApplied(true);
+    if (view.client?.id === preset.data.id)
+      patch(
+        withMessage({
+          templateId: written.data.id,
+          name: written.data.name,
+          subject: written.data.words.subject,
+          text: toPlainText(written.data.words.body),
+          unresolved: written.data.words.unresolved,
+        }),
+      );
   }
 
   const today = todayIso();
@@ -483,6 +529,12 @@ export function CreateRequestScreen() {
           <ReviewStep draft={view} types={types ?? []} team={members} onEdit={setStep} />
         )}
 
+        {written.isError && !done ? (
+          <p role="alert" className="rounded-card bg-warning-soft px-4 py-3 text-sm text-heading">
+            The message template could not be used, so the standard message is shown. Check it
+            before you send.
+          </p>
+        ) : null}
         {failure ? (
           <p role="alert" className="rounded-card bg-danger-soft px-4 py-3 text-sm text-heading">
             {failure}

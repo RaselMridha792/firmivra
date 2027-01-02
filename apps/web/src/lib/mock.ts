@@ -159,6 +159,18 @@ function ownGrants(): Record<string, unknown> {
 }
 
 /**
+ * Templates M19: the capabilities a spec gave the member in a module (MOCK_GRANTS_KEY), or
+ * undefined when it gave none there. Owner, Admin and Staff then pass by their role, as the API
+ * lets them in by `@Roles`.
+ */
+export function mockOwnGrant(module: PermissionModule): PermissionCapability[] | undefined {
+  const own = ownGrants()[module];
+  return Array.isArray(own)
+    ? PermissionCapability.options.filter((c) => own.includes(c))
+    : undefined;
+}
+
+/**
  * What a mock member may do in a module, as the API resolves it: their own change
  * (MOCK_GRANTS_KEY), else their role's grid less the views and edits taken away.
  */

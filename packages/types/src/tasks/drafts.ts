@@ -162,14 +162,15 @@ const clientFirstError = {
  */
 // T-C10: a draft keeps its Related To (a plan, a deadline or a note); the plan and the deadline
 // list only live tasks, so a draft shows on neither until it is published.
-export const SaveTaskDraftRequest = CreateTaskDetailRequest.extend({
-  clientId: z.uuid().optional(),
-}).refine(clientFirst, clientFirstError);
+export const SaveTaskDraftRequest = CreateTaskDetailRequest.omit({ messageTemplateId: true })
+  .extend({ clientId: z.uuid().optional() })
+  .refine(clientFirst, clientFirstError);
 export type SaveTaskDraftRequest = z.input<typeof SaveTaskDraftRequest>;
 
 /** A draft's changes; never a key (an edit or a publish changes the same row). */
 const draftChanges = CreateTaskDetailRequest.omit({
   templateId: true,
+  messageTemplateId: true,
   idempotencyKey: true,
 })
   .partial()

@@ -6,6 +6,7 @@ import {
   IntakeFormsQuery,
   ResetIntakeSettingsRequest,
   SaveIntakeFormRequest,
+  RemindIntakeRequest,
   SaveSendDraftRequest,
   SendIntakeFormRequest,
   UpdateAssignedFormRequest,
@@ -34,6 +35,8 @@ export const ResetSettingsBody = clean(ResetIntakeSettingsRequest);
 export const SendBody = clean(SendIntakeFormRequest);
 export const SendDraftBody = clean(SaveSendDraftRequest);
 export const NoteBody = clean(AddFormNoteRequest);
+/** M05: a reminder without a body is the plain one. */
+export const RemindBody = clean(RemindIntakeRequest).prefault({});
 export const UpdateAssignedBody = clean(UpdateAssignedFormRequest);
 export const SaveFormBody = clean(SaveIntakeFormRequest);
 /** Saving a form that exists: a starting point is for new forms only. */

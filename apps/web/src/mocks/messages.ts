@@ -73,7 +73,8 @@ import {
   ListLeadMessageThreadsQuery,
   SendLeadMessageRequest,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { MOCK_FAIL_KEY, mockDelay } from '../lib/mock';
+import { intakeMockClient } from './intake-people';
 import { mockMe } from './appointments';
 import {
   clientFixtures,
@@ -502,7 +503,11 @@ interface OutboundRow {
   /** After the send: what happened to each person. */
   results: Map<
     string,
-    { status: 'SENT' | 'SKIPPED'; reason: OutboundExclusion | null; threadId: string | null }
+    {
+      status: 'SENT' | 'SKIPPED' | 'FAILED';
+      reason: OutboundExclusion | null;
+      threadId: string | null;
+    }
   >;
   createdBy: { userId: string; name: string };
   createdAt: string;
@@ -591,6 +596,14 @@ function relatedFor(clientId: string): OutboundRelated[] {
     { type: 'document', id: id('0199b6c3', 1), label: 'Engagement_Letter_2025.pdf' },
     { type: 'engagement', id: BOOKKEEPING_ENGAGEMENT, label: '2025 Bookkeeping' },
   ];
+}
+function clientInvoice(
+  clientId: string,
+  want: { type: OutboundRelated['type']; id: string },
+): OutboundRelated | null {
+  if (want.type !== 'invoice') return null;
+  const i = invoiceFixtures().find((x) => x.id === want.id && x.client.id === clientId);
+  return i ? { type: 'invoice', id: i.id, label: `Invoice ${i.number}` } : null;
 }
 /** MSG-F16: the firm's active members. */
 const assigneesOf = () =>
@@ -700,7 +713,10 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
         throw fail(400, 'RELATED_NEEDS_ONE_CLIENT', 'Related To is for a message to one client');
       const want = b.related;
       related =
-        relatedFor(clientIds[0]!).find((x) => x.type === want.type && x.id === want.id) ?? null;
+        relatedFor(clientIds[0]!).find((x) => x.type === want.type && x.id === want.id) ??
+        // Templates M07, as the API: any of the client's own invoices (an invoice's Message Client).
+        clientInvoice(clientIds[0]!, want) ??
+        null;
       if (!related) throw notFound();
     }
     if (b.assignedUserId) {
@@ -864,12 +880,22 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
     for (const x of rows) if (x !== r) outboundRows.push(x);
     return rows;
   };
+  /** A spec makes every delivery fail with `fv-mock-fail` = "messages.outbound.deliver". */
+  const undelivered = () =>
+    typeof window !== 'undefined' &&
+    (window.sessionStorage.getItem(MOCK_FAIL_KEY) ?? '')
+      .split(',')
+      .includes('messages.outbound.deliver');
   /** Sends one message to each person its channel reaches; the others are skipped. */
   const deliverRow = async (r: OutboundRow) => {
     for (const p of await people(r.clientIds, r.leadIds)) {
       const reason = mockExclusion(p, r.channel);
       if (reason) {
         r.results.set(p.id, { status: 'SKIPPED', reason, threadId: null });
+        continue;
+      }
+      if (undelivered()) {
+        r.results.set(p.id, { status: 'FAILED', reason: null, threadId: null });
         continue;
       }
       let threadId: string | null = null;
@@ -924,7 +950,13 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
         });
       }
     }
-    r.status = 'SENT';
+    // As the API: failed when it reached nobody, partial when a delivery failed.
+    const results = [...r.results.values()].map((x) => x.status);
+    r.status = !results.includes('SENT')
+      ? 'FAILED'
+      : results.includes('FAILED')
+        ? 'PARTIAL'
+        : 'SENT';
     r.completedAt = now();
     r.updatedAt = stamp();
   };
@@ -1350,6 +1382,7 @@ export function createMessagesMock(
     clientId in CLIENTS ||
     ARCHIVED.includes(clientId) ||
     serviceMockClient(clientId) ||
+    intakeMockClient(clientId) ||
     taxReturnMockClient(clientId)
       ? role !== 'STAFF' || STAFF_CLIENTS.includes(clientId)
       : false;

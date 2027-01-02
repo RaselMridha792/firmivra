@@ -16,6 +16,22 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** Templates M03: the active Appointment template a booking took its words from. */
+  tplKeptWords: {
+    async create({ tx, businessId, owner }) {
+      const row = await tx.messageTemplate.create({
+        data: {
+          businessId,
+          kind: 'APPOINTMENT',
+          name: `Fake appointment words ${randomUUID().slice(0, 8)}`,
+          body: '<p>Fake words</p>',
+          status: 'ACTIVE',
+          ownerUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   /** Another of the Owner's drafts, which the schedule case books (and so deletes). */
   appointmentDraftToBook: {
     async create({ tx, businessId, owner }) {
@@ -175,6 +191,8 @@ const bookingIds = {
   'related.taxReturnId': 'taxReturn',
   // Invoices Review 3 R06: the invoice the appointment is about, one of the client's own.
   'related.invoiceId': 'invoice',
+  // Templates M03, M14: the templates whose words the appointment keeps.
+  usedTemplateIds: 'tplKeptWords',
 };
 /** R06: a draft keeps the invoice it was opened from (and still refuses the other related items). */
 const draftIds = { ...scheduleIds, 'related.invoiceId': 'invoice' };
@@ -230,8 +248,10 @@ export const cases: CaseModule['cases'] = {
   // Found with the right records, but a made-up version is stale (409 SAVE_CONFLICT).
   'PATCH /api/v1/business/appointments/:id/details': {
     params: { id: 'appointment' },
-    bodyIds: bookingIds,
+    // Templates M03: another firm's template gives no words.
+    bodyIds: { ...bookingIds, changeTemplateId: 'tplAppointmentActive' },
     body: {
+      changeMessage: 'Fake words about the change',
       version: '2020-01-01T00:00:00.000Z',
       contact: { kind: 'CLIENT', id: '' },
       method: 'IN_PERSON',
@@ -288,10 +308,19 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'appointment' },
     body: { locationKind: 'PHONE', locationDetails: 'Fake phone details' },
   },
-  'POST /api/v1/business/appointments/:id/cancel': { params: { id: 'appointment' } },
+  'POST /api/v1/business/appointments/:id/cancel': {
+    params: { id: 'appointment' },
+    bodyIds: { templateId: 'tplAppointmentActive' },
+    body: { reason: 'Fake reason' },
+  },
   // Found, but next week's meeting hasn't started.
   'POST /api/v1/business/appointments/:id/complete': { params: { id: 'appointment' }, expect: 409 },
-  'POST /api/v1/business/appointments/:id/no-show': { params: { id: 'appointment' }, expect: 409 },
+  'POST /api/v1/business/appointments/:id/no-show': {
+    params: { id: 'appointment' },
+    bodyIds: { templateId: 'tplAppointmentActive' },
+    body: { message: 'Fake words about the missed meeting' },
+    expect: 409,
+  },
   'POST /api/v1/business/appointments': {
     params: {},
     bodyIds: {

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   Param,
@@ -67,10 +68,12 @@ import {
   type UploadPutTicket as ImageTicket,
 } from '@firmivra/types';
 import { LeadEmailService } from '../leads/lead-email.service.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { TemplateAttachmentsService } from './template-attachments.service.js';
 import { TemplateImportFilesService } from './template-import-files.js';
 import { TemplateReadService } from './template-read.service.js';
 import { TemplateStartersService } from './template-starters.service.js';
+import { holds, type TemplateActor } from './templates.common.js';
 import { TemplatesService } from './templates.service.js';
 
 const OK: OkResponse = { ok: true };
@@ -98,7 +101,19 @@ export class TemplatesController {
     private readonly starters: TemplateStartersService,
     private readonly importFiles: TemplateImportFilesService,
     private readonly images: LeadEmailService,
+    private readonly grants: PermissionGrantsService,
   ) {}
+
+  /**
+   * Templates Review 3 M19: the member with Approve on Templates, as Staff Management saved it:
+   * their own change first, then their custom role's or their role's grid.
+   */
+  private async writer(auth: AuthContext, tenant: TenantContext): Promise<TemplateActor> {
+    return {
+      ...actorOf(auth, tenant),
+      approver: await holds(this.grants, tenant, auth.userId, 'TEMPLATES', 'APPROVE'),
+    };
+  }
 
   // ----- Library (static paths first) -----
 
@@ -224,12 +239,12 @@ export class TemplatesController {
   }
 
   @Post()
-  create(
+  async create(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(CreateTemplateBody)) body: Out<typeof CreateTemplateBody>,
   ): Promise<MessageTemplateDetail> {
-    return this.templates.create(tenant.businessId, actorOf(auth, tenant), body);
+    return this.templates.create(tenant.businessId, await this.writer(auth, tenant), body);
   }
 
   // ----- One template -----
@@ -244,13 +259,13 @@ export class TemplatesController {
   }
 
   @Patch(':id')
-  update(
+  async update(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
     @Body(new ZodValidationPipe(UpdateTemplateBody)) body: Out<typeof UpdateTemplateBody>,
   ): Promise<MessageTemplateDetail> {
-    return this.templates.update(tenant.businessId, actorOf(auth, tenant), id, body);
+    return this.templates.update(tenant.businessId, await this.writer(auth, tenant), id, body);
   }
 
   /** TP-F08: the task template, request list or intake template it stands for (null: none). */
@@ -294,7 +309,10 @@ export class TemplatesController {
     return this.templates.restore(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  // M19: using a template (the pickers' preview with a client's values) and marking a favorite
+  // need only the grid's Templates view; Create, Edit and Delete still guard the library itself.
   @Put(':id/favorite')
+  @Access('TEMPLATES', 'VIEW')
   favorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -304,6 +322,7 @@ export class TemplatesController {
   }
 
   @Delete(':id/favorite')
+  @Access('TEMPLATES', 'VIEW')
   unfavorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -364,13 +383,24 @@ export class TemplatesController {
   // ----- Preview and test send -----
 
   @Post(':id/preview')
+  @Access('TEMPLATES', 'VIEW')
   @HttpCode(200)
-  preview(
+  async preview(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
     @Body(new ZodValidationPipe(PreviewBody)) body: Out<typeof PreviewBody>,
   ): Promise<RenderedTemplate> {
+    // M19: an invoice's balance and payment status are shown only to those who may see invoices.
+    if (
+      body.invoiceId &&
+      !(await holds(this.grants, tenant, auth.userId, 'INVOICES_PAYMENTS', 'VIEW'))
+    ) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'You need permission to view invoices to fill a template from one',
+      });
+    }
     return this.templates.preview(tenant.businessId, actorOf(auth, tenant), id, body);
   }
 

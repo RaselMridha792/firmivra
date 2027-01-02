@@ -27,6 +27,8 @@ import { reachesLead } from './appointment-party.js';
 import { type AppointmentNotice, AppointmentNotices } from './appointment-notices.js';
 import { WaitlistJob } from './waitlist.job.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { withAppointmentFields } from './appointment-fields.js';
+import { checkAppointmentTemplate, recordAppointmentTemplate } from './appointment-template.js';
 import { type CompleteBody as CompleteSchema, inCalendarYears } from './appointments.input.js';
 import { freeStarts, MINUTE, zonedDate, zonedInstant } from './calendar.js';
 import {
@@ -488,6 +490,8 @@ export class AppointmentsService {
    * Cancels the appointment and, for a repeating one (Review 2, R2), the other occurrences its
    * `scope` names: FOLLOWING the scheduled ones after it, SERIES every scheduled one not yet
    * started. All in one change: each is locked, checked and recorded in its history as this one.
+   * Templates M03: an appointment field in the reason (`[Appointment Date]`) is filled from each
+   * occurrence's own; one with no value is refused (400 at `reason`), and nothing is cancelled.
    */
   async cancel(
     businessId: string,
@@ -495,9 +499,12 @@ export class AppointmentsService {
     id: string,
     reason: string | null | undefined,
     scope: SeriesScope = 'THIS',
+    /** Templates M03: the Appointment template the reason's words came from. */
+    templateId?: string,
   ): Promise<Appointment> {
     const cancelled = await this.write(businessId, async (tx) => {
       const current = await this.openForChange(tx, businessId, actor, id);
+      if (templateId) await checkAppointmentTemplate(tx, businessId, actor, templateId);
       const { seriesId } = await tx.appointment.findUniqueOrThrow({
         where: { id: current.id },
         select: { seriesId: true },
@@ -522,18 +529,31 @@ export class AppointmentsService {
           targetId === current.id
             ? current
             : await this.openForChange(tx, businessId, actor, targetId);
+        const words = reason
+          ? await withAppointmentFields(tx, businessId, before.id, reason)
+          : { text: reason ?? null, open: [] };
+        if (words.open.length > 0) {
+          throw errors.invalidField(
+            'reason',
+            `There is no value for ${words.open.map((f) => `[${f}]`).join(', ')}. Replace or remove it in the reason.`,
+          );
+        }
         const updated = await tx.appointment.update({
           where: { id: before.id },
-          data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: reason ?? null },
+          data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: words.text },
           select: appointmentSelect,
         });
         await this.history.record(tx, 'CANCELLED', updated, {
           by: 'STAFF',
           from: before,
           to: null,
-          reason,
+          reason: words.text,
         });
         out.push(updated);
+      }
+      // Templates M03: the template's words went out as the reason (none given: nothing used).
+      if (templateId && reason) {
+        await recordAppointmentTemplate(tx, businessId, actor, templateId, current.id, this.audit);
       }
       return out;
     });
@@ -565,9 +585,15 @@ export class AppointmentsService {
     id: string,
     status: 'COMPLETED' | 'NO_SHOW',
     body: CompleteBody = {},
+    /** Templates M03: a no-show's own words for the client's notice, and their template. */
+    noShow: { message?: string | null; templateId?: string } = {},
   ): Promise<Appointment> {
+    const message = status === 'NO_SHOW' ? noShow.message?.trim() || null : null;
     const after = await this.write(businessId, async (tx) => {
       const current = await this.openForChange(tx, businessId, actor, id);
+      if (noShow.templateId) {
+        await checkAppointmentTemplate(tx, businessId, actor, noShow.templateId);
+      }
       // Only once it has started: before that, a mistaken tap would close the slot for good.
       if (Date.now() < current.startsAt.getTime()) throw errors.notStarted();
       const leadId = current.clientId === null ? current.leadId : null;
@@ -588,6 +614,17 @@ export class AppointmentsService {
         select: appointmentSelect,
       });
       await this.history.record(tx, status, updated, { by: 'STAFF', from: current, to: null });
+      // Templates M03: the words go out in the client's notice (a lead's own appointment has none).
+      if (noShow.templateId && message && updated.clientId) {
+        await recordAppointmentTemplate(
+          tx,
+          businessId,
+          actor,
+          noShow.templateId,
+          current.id,
+          this.audit,
+        );
+      }
       if (leadId && body.outcome) {
         await this.leadOutcome(tx, businessId, actor, current.id, leadId, {
           outcome: body.outcome,
@@ -598,7 +635,7 @@ export class AppointmentsService {
       return updated;
     });
     if (after.clientId) {
-      await this.sendFinishNotice(businessId, after.id, status);
+      await this.sendFinishNotice(businessId, after.id, status, message);
     }
     return toAppointment(after);
   }
@@ -607,6 +644,7 @@ export class AppointmentsService {
     businessId: string,
     appointmentId: string,
     status: 'COMPLETED' | 'NO_SHOW',
+    message: string | null = null,
   ): Promise<void> {
     const dedupeKey = `${businessId}:${appointmentId}:${status}`;
     if (this.sentFinishNotices.has(dedupeKey)) return;
@@ -614,7 +652,7 @@ export class AppointmentsService {
 
     const template: AppointmentNotice =
       status === 'COMPLETED' ? 'appointment.completed' : 'appointment.no-show';
-    await this.notices.send(template, businessId, appointmentId);
+    await this.notices.send(template, businessId, appointmentId, message ? { message } : {});
   }
 
   /**

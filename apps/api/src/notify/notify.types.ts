@@ -12,6 +12,9 @@ import type { EsignEventType, NotificationCategory } from '@firmivra/types';
  * template field made for it (`code`, `link`).
  */
 
+/** Templates Review 3 M02: the firm's own subject and text, in place of the standard words. */
+type FirmWords = { words?: { subject: string; text: string } | undefined };
+
 /**
  * The firm's name in a firm template is always the name of the firm `businessId` names, read by
  * NotifyService under that firm's own scope; `firmName` is ignored. It stays optional only so
@@ -75,9 +78,9 @@ export interface NotifyTemplates {
   /** Sent instead of a code when the email already has an account at this firm. */
   'client.already-registered': IgnoredFirmName & { signInLink: string };
   /** The firm approved the client's sign-up. */
-  'client.signup-approved': IgnoredFirmName & { name: string; signInLink: string };
+  'client.signup-approved': IgnoredFirmName & { name: string; signInLink: string } & FirmWords;
   /** The firm declined it. No reason goes to the client (Rasel, q18). */
-  'client.signup-declined': IgnoredFirmName & { name: string };
+  'client.signup-declined': IgnoredFirmName & { name: string } & FirmWords;
   /** Client Portal Review 3 R15: the 6-digit code that verifies a new sign-in email. */
   'client.email-change-code': IgnoredFirmName & { code: string };
   /** R15: to the old address: the sign-in email changed (the new one masked, n***@example.com). */
@@ -164,7 +167,11 @@ export interface NotifyTemplates {
   /** The firm converted the lead: an invitation to sign up on the client portal. */
   'client.portal-invite': IgnoredFirmName & { name: string; signUpLink: string };
   /** The firm invites an existing client to its portal: a sealed link that expires. */
-  'client.portal-invitation': IgnoredFirmName & { name: string; link: string; expiresAt: Date };
+  'client.portal-invitation': IgnoredFirmName & {
+    name: string;
+    link: string;
+    expiresAt: Date;
+  } & FirmWords;
   /** A new message in a thread. Never the message text: the reader opens the link. */
   /** Review 2 (Messaging): `body` only when the message was sent with its text; `documents`
    * only as a count (the files stay behind the portal sign-in). */
@@ -321,6 +328,8 @@ export interface NotifyTemplates {
     /** The dates it covers (YYYY-MM-DD). */
     from: string;
     to: string;
+    /** M17: the firm's own message above the link; left out, the standard email. */
+    message?: string;
     /** The run's page on the firm's app site. */
     link: string;
   };
@@ -427,10 +436,12 @@ export interface NotifyTemplates {
   // never a field value, document content or a decline or void reason -----
   /**
    * Asks a recipient to sign. `link` is `{PORTAL_BASE_URL}/{slug}/sign#t=<token>`: it carries the
-   * token, so never log it. `message` is the sender's own note (capped at 1000 characters).
+   * token, so never log it. `message` is the sender's own note (capped at 1000 characters);
+   * `subject` the request's own email subject (at most 200), null for the standard one.
    */
   'esign.request': EsignRecipientData & {
     senderName: string;
+    subject: string | null;
     message: string | null;
     /** FS-N12: they signed the original; the document was corrected and they sign again. */
     signAgain?: boolean;

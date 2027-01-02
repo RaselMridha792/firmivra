@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
+  type ActionMessage,
   type AssignedFormEvent,
   type AssignedFormRecord,
   COUNTED_UPLOAD_STATUSES,
@@ -21,6 +22,7 @@ import { DATABASE } from '../database/database.module.js';
 import { readDefinition } from '../intake/intake-forms.js';
 import { maskStoredNumbers } from '../intake/intake-numbers.js';
 import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
+import { recordTemplateUse, requireEmailTemplate } from '../templates/template-use.js';
 import { checkAssignee, conflict, memberNames, notFound, toDay } from '../workspaces/common.js';
 import { renderIntakePdf } from './intake-pdf.js';
 import {
@@ -577,17 +579,38 @@ export class IntakeRecordService {
     userId: string,
     id: string,
     action: 'intake.resent' | 'intake.reminded',
+    message?: ActionMessage,
   ): Promise<AssignedFormRecord> {
     const businessId = tenant.businessId;
     const { token, channel } = await this.inFirm(tenant, async (tx) => {
       const row = await this.find(tx, tenant, userId, id, true);
       if (!FILLABLE.includes(row.status)) throw invalidStatus();
       if (!row.engagement && !row.leadId) throw invalidStatus();
+      if (message) await requireEmailTemplate(tx, businessId, message.templateId);
       const link = row.engagement ? null : newLeadLink(row.expiresAt);
       await tx.intake.update({
         where: { id: row.id },
-        data: { lastActivityAt: new Date(), ...(link?.data ?? {}) },
+        data: {
+          lastActivityAt: new Date(),
+          ...(link?.data ?? {}),
+          // M05: the email is written from the form's own words when it goes (and on a retry).
+          ...(message ? { messageSubject: message.subject, messageBody: message.text } : {}),
+        },
       });
+      if (message) {
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'intake',
+            entityId: id,
+            usedByUserId: userId,
+          },
+          this.audit,
+        );
+      }
       // 19b: a form that went by email is resent or reminded by email too.
       return { token: link?.token ?? null, channel: row.deliveryChannel };
     });
@@ -602,7 +625,14 @@ export class IntakeRecordService {
       ? (await this.sender.emailLink(businessId, id, token))
         ? { status: 'SENT', reason: null }
         : { status: 'FAILED', reason: LEAD_EMAIL_FAILED, code: 'LEAD_EMAIL_FAILED' }
-      : await this.sender.deliver(businessId, id, userId, eventKey, goesByEmail(channel));
+      : await this.sender.deliver(
+          businessId,
+          id,
+          userId,
+          eventKey,
+          // M05: chosen words are an email, also for a form that went to the portal only.
+          goesByEmail(channel) || !!message,
+        );
     await this.audit.log(
       action,
       { type: 'intake', id },
@@ -610,15 +640,16 @@ export class IntakeRecordService {
         delivered: outcome.status !== 'FAILED' && outcome.status !== 'SKIPPED',
         status: outcome.status,
         ...(outcome.code ? { code: outcome.code } : {}),
+        ...(message ? { templateId: message.templateId } : {}),
         ...(outcome.providerRef ? { providerRef: outcome.providerRef } : {}),
         ...(token ? {} : { eventKey }),
         // A form sent in the portal only: History says no email was part of it.
-        ...(token || goesByEmail(channel) ? {} : { channel: 'PORTAL' }),
+        ...(token || goesByEmail(channel) || message ? {} : { channel: 'PORTAL' }),
       },
     );
     const record = await this.load(tenant, userId, id);
     // R01: the channel this went by, and to whom (masked), as a send's answer says it.
-    const byEmail = token !== null || goesByEmail(channel);
+    const byEmail = token !== null || goesByEmail(channel) || !!message;
     return {
       ...record,
       delivery: {
@@ -638,8 +669,13 @@ export class IntakeRecordService {
   }
 
   /** POST /business/intakes/{id}/remind: 409 INVALID_STATUS once submitted or completed. */
-  remind(tenant: TenantContext, userId: string, id: string): Promise<AssignedFormRecord> {
-    return this.nudge(tenant, userId, id, 'intake.reminded');
+  remind(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    message?: ActionMessage,
+  ): Promise<AssignedFormRecord> {
+    return this.nudge(tenant, userId, id, 'intake.reminded', message);
   }
 
   /**

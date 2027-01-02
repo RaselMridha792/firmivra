@@ -395,6 +395,12 @@ export const cases: CaseModule['cases'] = {
       'sequence.steps.assignedUserId': 'staffUser',
     },
   },
+  // Templates Review 3 M04: the words of a lead message name one of the firm's active templates.
+  'POST /api/v1/business/leads/messages': {
+    params: {},
+    body: { ids: ['01a14ebc-7954-75a4-be30-0ba529ae2e1a'], channel: 'EMAIL', body: 'Fake words' },
+    bodyIds: { templateId: 'tplActive' },
+  },
   'POST /api/v1/business/leads/bulk': {
     params: {},
     body: { action: 'ASSIGN', ids: ['01a14ebc-7954-75a4-be30-0ba529ae2e1a'] },
@@ -564,8 +570,10 @@ export const cases: CaseModule['cases'] = {
       email: 'iso-convert@iso.test',
       phone: '+15550100000',
       sendPortalInvite: false,
+      message: { templateId: randomUUID(), subject: 'Fake subject', text: 'Fake words' },
     },
     bodyIds: {
+      'message.templateId': 'tplActive',
       serviceIds: 'leadService',
       primaryStaffUserId: 'staffUser',
       additionalStaffUserIds: 'staffUser',

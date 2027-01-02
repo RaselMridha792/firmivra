@@ -35,6 +35,7 @@ import { KpiCards } from './kpi-cards';
 import { RecentMessages, TasksDue, UpcomingAppointments } from './lists';
 import { PERIOD_LABELS, type PeriodChoice, PeriodSelect, REVENUE_LABELS } from './period-select';
 import { PipelineWidget } from './pipeline-widget';
+import { TemplateShortcuts } from './template-shortcuts';
 
 /** Upcoming Appointments' rows (a restricted one shows as Busy). */
 type Upcoming = Awaited<ReturnType<typeof api.appointments.list>>;
@@ -311,6 +312,10 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
               </div>
             ))}
         </section>
+        {/* Templates Review 3 M19 */}
+        {can('TEMPLATES', 'VIEW') ? (
+          <TemplateShortcuts mayCreate={can('TEMPLATES', 'CREATE')} />
+        ) : null}
       </div>
     </DashboardAddressContext>
   );

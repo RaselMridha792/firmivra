@@ -1852,15 +1852,19 @@ export class CommunicationsService {
     await this.record(ctx, c, audience);
     // Templates Review Two Y04/Y09: the template's use, with the version the content came from.
     if (c.templateId)
-      await recordTemplateUse(ctx.tx, {
-        businessId: ctx.businessId,
-        templateId: c.templateId,
-        version: c.templateVersion,
-        purpose: 'COMMUNICATION',
-        entityType: 'communication',
-        entityId: c.id,
-        usedByUserId: ctx.userId,
-      });
+      await recordTemplateUse(
+        ctx.tx,
+        {
+          businessId: ctx.businessId,
+          templateId: c.templateId,
+          version: c.templateVersion,
+          purpose: 'COMMUNICATION',
+          entityType: 'communication',
+          entityId: c.id,
+          usedByUserId: ctx.userId,
+        },
+        this.audit,
+      );
     // An announcement is published at once: there is no provider to wait for.
     if (announce)
       saved = await ctx.tx.communication.update({

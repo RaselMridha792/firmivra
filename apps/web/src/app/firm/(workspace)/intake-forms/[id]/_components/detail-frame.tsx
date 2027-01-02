@@ -16,7 +16,6 @@ import { useParams } from 'next/navigation';
 import { createContext, type ReactNode, use, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
-import { nudgeNotice } from '../../../../../../lib/intake-delivery';
 import { expiryText, useFirmTimeZone } from '../../_components/expiry';
 import { openPdf } from '../../_components/export-pdf';
 import {
@@ -36,6 +35,7 @@ import {
   shortName,
   stamp,
 } from './detail-shared';
+import { isOpenForm, ReminderDialog } from './reminder-dialog';
 
 export type DetailTab =
   'overview' | 'responses' | 'documents' | 'notes' | 'communication' | 'history';
@@ -87,6 +87,7 @@ export function DetailFrame({ tab, children }: { tab: DetailTab; children: React
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [revising, setRevising] = useState(false);
   const [note, setNote] = useState('');
+  const [reminding, setReminding] = useState(false);
   const r = record.data;
   const notify = (text: string, tone: 'success' | 'error' = 'success') =>
     setMessage({ text, tone });
@@ -97,7 +98,6 @@ export function DetailFrame({ tab, children }: { tab: DetailTab; children: React
   const grants = useIntakeGrants();
   const may = { assign: manager, duplicate: grants.create };
   const [managing, setManaging] = useState<ManageAction>();
-  const remind = useApiMutation(() => api.intakeForms.remind(id), options);
   const review = useApiMutation(() => api.intakeForms.markReviewed(id), options);
   // Clients Review Two N8-17: Accept completes the form and makes a New client Active.
   const accept = useApiMutation(() => api.intakeForms.accept(id), options);
@@ -108,7 +108,7 @@ export function DetailFrame({ tab, children }: { tab: DetailTab; children: React
   const failed = (error: unknown) => notify(errorMessage(error), 'error');
   const reviewable = r?.status === 'SUBMITTED' || r?.status === 'UNDER_REVIEW';
   const revisable = !!r && ['SUBMITTED', 'UNDER_REVIEW', 'COMPLETED'].includes(r.status);
-  const open = !!r && ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(r.status);
+  const open = isOpenForm(r);
 
   return (
     <DetailContext.Provider
@@ -165,19 +165,10 @@ export function DetailFrame({ tab, children }: { tab: DetailTab; children: React
             </button>
             <button
               type="button"
-              disabled={!open || remind.isPending}
+              disabled={!open}
               title={open ? undefined : 'Follow-ups go to forms that are still open'}
               className={outline}
-              onClick={() =>
-                remind.mutate(undefined, {
-                  // 19b: the true result (sent, retrying, or not delivered and why).
-                  onSuccess: (record) => {
-                    const done = nudgeNotice(record, 'Follow-up sent.');
-                    notify(done.message, done.tone);
-                  },
-                  onError: failed,
-                })
-              }
+              onClick={() => setReminding(true)}
             >
               <PaperPlaneTilt aria-hidden weight="fill" className="size-4" /> Send Follow-Up
             </button>
@@ -298,6 +289,9 @@ export function DetailFrame({ tab, children }: { tab: DetailTab; children: React
           onClose={() => setManaging(undefined)}
           notify={notify}
         />
+      ) : null}
+      {reminding && r ? (
+        <ReminderDialog record={r} onClose={() => setReminding(false)} notify={notify} />
       ) : null}
       <Modal
         open={revising}

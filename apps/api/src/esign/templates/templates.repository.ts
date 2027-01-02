@@ -1,3 +1,4 @@
+import type { TxClient } from '@firmivra/db';
 import type {
   EsignReminders,
   EsignRouting,
@@ -134,8 +135,13 @@ export interface EsignTemplateRepository {
   /**
    * `use`: inserts the DRAFT (its `template` set) with its document, page plan, recipients, fields
    * and CREATED event, in one transaction, and answers it as written. The template never changes.
+   * `also` runs in the same transaction (Templates M09); when it fails, no DRAFT is left.
    */
-  createDraft(businessId: string, draft: EsignTemplateDraft): Promise<EsignRequestRecord>;
+  createDraft(
+    businessId: string,
+    draft: EsignTemplateDraft,
+    also?: (tx: TxClient) => Promise<void>,
+  ): Promise<EsignRequestRecord>;
   /** Every version of the firm's template, newest first; empty for another firm's. */
   versions(businessId: string, id: string): Promise<EsignTemplateVersionRecord[]>;
   /**

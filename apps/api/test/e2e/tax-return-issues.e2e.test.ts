@@ -840,3 +840,123 @@ describe('Tax Returns Review Two CR-3: a material change after approval', () => 
     ]);
   });
 });
+
+describe('Templates Review 3 M10: a template’s steps on the return’s own checklist', () => {
+  const template = (
+    firm: 'a' | 'b',
+    kind: 'TAX_WORKFLOW' | 'TASK' | 'EMAIL',
+    status: 'ACTIVE' | 'DRAFT' = 'ACTIVE',
+  ) =>
+    inFirm(firm, (tx) =>
+      tx.messageTemplate.create({
+        data: {
+          businessId: firms[firm],
+          ownerUserId: firm === 'a' ? ownerA.id : ownerB.id,
+          kind,
+          status,
+          name: `Fake ${kind} ${randomUUID().slice(0, 8)}`,
+          subject: kind === 'EMAIL' ? 'Fake subject' : null,
+          body: 'Fake step',
+        },
+        select: { id: true },
+      }),
+    );
+  const add = (who: Who, body: object, firm: 'a' | 'b' = 'a') =>
+    call('post', `/tax-returns/${ids.r2!}/checklist/from-template`, who, body, firm);
+
+  it('adds the reviewed steps as open lines once, and records the use', async () => {
+    const { id: templateId } = await template('a', 'TAX_WORKFLOW');
+    const first = ok(
+      await add(staffA, {
+        section: 'PREPARATION',
+        templateId,
+        labels: ['Enter wages (fake)', 'Check dependents (fake)', 'enter WAGES (fake)'],
+      }),
+      TaxChecklist,
+    ).items.filter((l) => l.section === 'PREPARATION');
+    expect(first.map((l) => [l.label, l.result])).toEqual([
+      ['Enter wages (fake)', 'OPEN'],
+      ['Check dependents (fake)', 'OPEN'],
+    ]);
+    // A line that is done stays done; only what is new is added, after it.
+    ok(
+      await call('patch', `/tax-returns/${ids.r2!}/checklist/${first[0]!.id}`, staffA, {
+        result: 'DONE',
+      }),
+      TaxChecklist,
+    );
+    const again = ok(
+      await add(staffA, {
+        section: 'PREPARATION',
+        templateId,
+        labels: ['Enter wages (fake)', 'Read the notes (fake)'],
+      }),
+      TaxChecklist,
+    ).items.filter((l) => l.section === 'PREPARATION');
+    expect(again.map((l) => [l.label, l.result])).toEqual([
+      ['Enter wages (fake)', 'DONE'],
+      ['Check dependents (fake)', 'OPEN'],
+      ['Read the notes (fake)', 'OPEN'],
+    ]);
+    // Nothing new: nothing added, and no use recorded.
+    ok(
+      await add(staffA, { section: 'PREPARATION', templateId, labels: ['Read the notes (fake)'] }),
+      TaxChecklist,
+    );
+    const uses = await inFirm('a', (tx) =>
+      tx.messageTemplateUse.findMany({
+        where: { businessId: firms.a, templateId },
+        select: { purpose: true, entityType: true, entityId: true, usedByUserId: true },
+      }),
+    );
+    expect(uses).toEqual([
+      { purpose: 'workflow', entityType: 'tax_return', entityId: ids.r2, usedByUserId: staffA.id },
+      { purpose: 'workflow', entityType: 'tax_return', entityId: ids.r2, usedByUserId: staffA.id },
+    ]);
+    const [log] = await audits('tax_return.checklist_changed', ids.r2!);
+    expect(log!.metadata).toMatchObject({ action: 'added', templateId, count: 1 });
+  });
+
+  it('takes a Task template, on the reviewer’s list too', async () => {
+    const { id: templateId } = await template('a', 'TASK');
+    const lines = ok(
+      await add(adminA, { section: 'REVIEW', templateId, labels: ['Compare years (fake)'] }),
+      TaxChecklist,
+    ).items.filter((l) => l.section === 'REVIEW');
+    expect(lines.map((l) => l.label)).toEqual(['Compare years (fake)']);
+  });
+
+  it('refuses another firm’s, a draft or another kind of template, and a member without the return', async () => {
+    const theirs = await template('b', 'TAX_WORKFLOW');
+    const draft = await template('a', 'TAX_WORKFLOW', 'DRAFT');
+    const email = await template('a', 'EMAIL');
+    const own = await template('a', 'TAX_WORKFLOW');
+    const labels = ['Fake refused step'];
+    for (const t of [theirs, draft, email]) {
+      expectError(
+        await add(ownerA, { section: 'REVIEW', templateId: t.id, labels }),
+        404,
+        'NOT_FOUND',
+      );
+    }
+    expectError(
+      await add(staffA2, { section: 'REVIEW', templateId: own.id, labels }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await add(ownerB, { section: 'REVIEW', templateId: theirs.id, labels }, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    for (const body of [
+      { section: 'VALIDATION', templateId: own.id, labels },
+      { section: 'REVIEW', templateId: own.id, labels: [] },
+      { section: 'REVIEW', templateId: own.id, labels: ['x'.repeat(201)] },
+    ]) {
+      expectError(await add(ownerA, body), 400, 'VALIDATION_FAILED');
+    }
+    const all = ok(await call('get', `/tax-returns/${ids.r2!}/checklist`, ownerA), TaxChecklist);
+    expect(all.items.map((l) => l.label)).not.toContain('Fake refused step');
+  });
+});

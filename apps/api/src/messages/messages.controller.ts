@@ -201,6 +201,7 @@ export class MessageThreadsController {
       body.body,
       body.documentIds,
       body.delivery,
+      body.messageTemplateId,
     );
   }
 

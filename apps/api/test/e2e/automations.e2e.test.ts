@@ -3532,11 +3532,28 @@ describe('Send intake form, through Intake Forms (AU-F27)', () => {
       });
       return f.templateId as string;
     });
+    // M15: its words are the message; the email carries the form's own link under them.
+    const words = await inFirm('a', (tx) =>
+      tx.messageTemplate.create({
+        data: {
+          businessId: firms.a,
+          kind: 'EMAIL',
+          name: mark('Organizer words'),
+          subject: 'Organizer',
+          body: '<p>Please use [Organizer Link].</p>',
+          status: 'ACTIVE',
+          includeInAutomations: true,
+          ownerUserId: ownerA.id,
+        },
+        select: { id: true },
+      }),
+    );
     const send = (formId: string) => ({
       id: 'intake',
       type: 'SEND_INTAKE',
       config: {
         formId,
+        templateId: words.id,
         channel: 'EMAIL',
         subject: 'Your tax organizer, {{client.name}}',
         dueInDays: 10,
@@ -3602,11 +3619,12 @@ describe('Send intake form, through Intake Forms (AU-F27)', () => {
     const intakes = await inFirm('a', (tx) =>
       tx.intake.findMany({
         where: { businessId: firms.a, engagement: { clientId } },
-        select: { id: true, dueOn: true },
+        select: { id: true, dueOn: true, messageBody: true },
       }),
     );
     expect(intakes).toHaveLength(1);
     expect(intakes[0]!.dueOn).not.toBeNull();
+    expect(intakes[0]!.messageBody).toBe('Please use the link below.');
     // Intake's own delivery: the client's bell item for the form.
     expect(
       await inFirm('a', (tx) =>
@@ -4245,6 +4263,341 @@ describe('Create task from a template, text messages, deadlines and services (AU
       title: `Welcome Templated ${run} (fake)`,
     });
     ok(await pause(live.id));
+  });
+
+  // ----- Templates Review 3 M15: each action takes the firm's approved templates -----
+
+  /** A library template of firm A, active and offered to Automations unless `over` says otherwise. */
+  const approved = (kind: string, body: string, over: object = {}) =>
+    inFirm(
+      'a',
+      async (tx) =>
+        (
+          await tx.messageTemplate.create({
+            data: {
+              businessId: firms.a,
+              kind: kind as 'EMAIL',
+              name: mark(`${kind} words`),
+              body,
+              status: 'ACTIVE',
+              includeInAutomations: true,
+              ownerUserId: ownerA.id,
+              ...over,
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+  /** One action's rule, run for one new client: its step. */
+  const runOnce = async (action: object, name: string, data: object = {}) => {
+    const live = await createRule(clientCreated([action]), { name: mark(name) });
+    ok(await activate(live.id));
+    const clientId = await newClient(name, data);
+    expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+    const step = await stepFor(live.id, clientId);
+    ok(await pause(live.id));
+    return { clientId, step };
+  };
+  const usesOf = (templateId: string) =>
+    inFirm('a', (tx) =>
+      tx.messageTemplateUse.findMany({
+        where: { templateId },
+        select: { purpose: true, entityType: true, entityId: true },
+      }),
+    );
+  const firstMessage = (clientId: string) =>
+    inFirm('a', (tx) =>
+      tx.message.findFirst({
+        where: { businessId: firms.a, thread: { clientId } },
+        select: { body: true, thread: { select: { id: true, subject: true } } },
+      }),
+    );
+
+  it('M15: a template of another kind than the action takes blocks the rule', async () => {
+    const email = await approved('EMAIL', 'Hello', { subject: 'S' });
+    for (const [action, words] of [
+      [{ type: 'SEND_CLIENT_MESSAGE', config: { templateId: email } }, 'a Portal Message'],
+      [{ type: 'SEND_CLIENT_SMS', config: { templateId: email } }, 'a Text Message'],
+      [{ type: 'CREATE_TASK', config: { title: 'T', checklistTemplateId: email } }, 'a Task'],
+    ] as const) {
+      const preview = AutomationPreview.parse(
+        ok(
+          await call('post', '/rules/validate', ownerA, {
+            definition: clientCreated([{ id: 'x', ...action }]),
+          }),
+        ),
+      );
+      expect(preview.canActivate).toBe(false);
+      expect(preview.checks).toContainEqual(
+        expect.objectContaining({
+          code: 'MISSING_TEMPLATE',
+          severity: 'BLOCK',
+          message: `This action takes ${words} template`,
+        }),
+      );
+    }
+  });
+
+  it('M15: a library template’s own fields are filled and its markup never reaches the client', async () => {
+    const templateId = await approved(
+      'PORTAL_MESSAGE',
+      '<p>Hello [Client First Name],</p><p>A note &amp; a plan for {{client.name}}.</p>',
+      { subject: 'For [Client Full Name]' },
+    );
+    const { clientId, step } = await runOnce(
+      { id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId } },
+      'Worded',
+      { email: `worded-${run}@client.test` },
+    );
+    expect(step).toMatchObject({ status: 'SUCCESS' });
+    const sent = await firstMessage(clientId);
+    expect(sent!.thread.subject).toBe(`For Worded ${run} (fake)`);
+    expect(sent!.body).toBe(`Hello Worded,\nA note & a plan for Worded ${run} (fake).`);
+    expect(await usesOf(templateId)).toEqual([
+      { purpose: 'automation', entityType: 'message_thread', entityId: sent!.thread.id },
+    ]);
+  });
+
+  it('M15: a field with no value, or words too long for the step, sends nothing and says why', async () => {
+    const empty = await approved('PORTAL_MESSAGE', 'Invoice [Invoice Number] is due.');
+    const a = await runOnce(
+      { id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: empty } },
+      'Unfilled',
+      { email: `unfilled-${run}@client.test` },
+    );
+    expect(a.step).toMatchObject({
+      status: 'FAILED',
+      errorCode: 'TEMPLATE_FIELDS_EMPTY',
+      retryable: false,
+    });
+    expect(await firstMessage(a.clientId)).toBeNull();
+    expect(await usesOf(empty)).toEqual([]);
+
+    const long = await approved('PORTAL_MESSAGE', 'word '.repeat(500));
+    const b = await runOnce(
+      {
+        id: 'invite',
+        type: 'INVITE_TO_BOOK',
+        config: { subject: 'Meet', templateId: long },
+      },
+      'Lengthy',
+      { email: `lengthy-${run}@client.test` },
+    );
+    expect(b.step).toMatchObject({ status: 'FAILED', errorCode: 'TEMPLATE_TOO_LONG' });
+    expect(await firstMessage(b.clientId)).toBeNull();
+  });
+
+  it('M15: the check warns of a template the step could never use', async () => {
+    const warning = async (action: object) => {
+      const preview = AutomationPreview.parse(
+        ok(
+          await call('post', '/rules/validate', ownerA, {
+            definition: clientCreated([{ id: 'x', ...action }]),
+          }),
+        ),
+      );
+      const found = preview.checks.filter((c) => c.code === 'MISSING_TEMPLATE');
+      expect(found.every((c) => c.severity === 'WARN')).toBe(true);
+      return found.map((c) => c.message).join();
+    };
+    const organizer = await approved(
+      'EMAIL',
+      '<p>Hello [Client First Name], your [Tax Year] organizer: [Organizer Link]</p>',
+      { subject: 'Organizer' },
+    );
+    const intake = (config: object) => ({
+      type: 'SEND_INTAKE',
+      config: { formId: randomUUID(), templateId: organizer, ...config },
+    });
+    expect(await warning(intake({ channel: 'PORTAL' }))).toContain('[Tax Year], [Organizer Link]');
+    // An emailed form carries its own link, so only the year has no value.
+    const emailed = await warning(intake({ channel: 'EMAIL' }));
+    expect(emailed).toContain('[Tax Year]');
+    expect(emailed).not.toContain('[Organizer Link]');
+    // The rule's own words win, so the template's are not used.
+    expect(await warning(intake({ channel: 'EMAIL', subject: 'S', message: 'Ours' }))).toBe('');
+
+    const long = await approved('EMAIL', 'word '.repeat(200), { subject: 'Long' });
+    expect(await warning(intake({ templateId: long }))).toContain('500 characters');
+    expect(
+      await warning({
+        type: 'SEND_CLIENT_EMAIL',
+        config: { templateId: long },
+      }),
+    ).toBe('');
+    const steps = await approved('TASK', 'Call about [Service Name]');
+    expect(
+      await warning({ type: 'CREATE_TASK', config: { title: 'T', checklistTemplateId: steps } }),
+    ).toContain('[Service Name]');
+  });
+
+  it('M15: an invitation takes its message from a template, and the rule’s own words win', async () => {
+    const templateId = await approved('PORTAL_MESSAGE', 'Let us meet, [Client First Name].');
+    const invite = (config: object) => ({
+      id: 'invite',
+      type: 'INVITE_TO_BOOK',
+      config: { subject: 'Meet', templateId, ...config },
+    });
+    const a = await runOnce(invite({}), 'Invited', { email: `invited-${run}@client.test` });
+    expect((await firstMessage(a.clientId))!.body).toMatch(
+      /^Let us meet, Invited\.\n\nChoose a time that suits you: /,
+    );
+    const b = await runOnce(invite({ message: 'Our own words' }), 'Written', {
+      email: `written-${run}@client.test`,
+    });
+    expect((await firstMessage(b.clientId))!.body).toMatch(/^Our own words\n\nChoose a time/);
+  });
+
+  it('M15: a text takes an approved text template, still only through Messages', async () => {
+    const templateId = await approved('SMS', 'Hi [Client First Name], please call us.');
+    const { clientId, step } = await runOnce(
+      { id: 'sms', type: 'SEND_CLIENT_SMS', config: { templateId } },
+      'Textable',
+      { phone: '+15555550124' },
+    );
+    // Texting is off for this firm: Messages refuses it, and nothing went out.
+    expect(step).toMatchObject({ status: 'FAILED', retryable: false });
+    const draft = await inFirm('a', (tx) =>
+      tx.outboundMessage.findFirstOrThrow({
+        where: { businessId: firms.a, templateId, recipients: { some: { clientId } } },
+        select: { body: true, status: true },
+      }),
+    );
+    expect(draft).toEqual({ body: 'Hi Textable, please call us.', status: 'CANCELED' });
+    expect(await usesOf(templateId)).toEqual([]);
+  });
+
+  it('M15: a text step needs a template or its own words before the rule turns on', async () => {
+    const bare = await createRule(
+      clientCreated([{ id: 'sms', type: 'SEND_CLIENT_SMS', config: {} }]),
+      { name: mark('Bare text') },
+    );
+    expectError(await activate(bare.id), 409, 'NOT_READY');
+  });
+
+  it('M15: a task takes the template’s assignee and due rules, and a checklist template’s steps', async () => {
+    const taskTemplateId = await inFirm(
+      'a',
+      async (tx) =>
+        (
+          await tx.taskTemplate.create({
+            data: {
+              businessId: firms.a,
+              name: mark('Ruled'),
+              assignmentRule: 'SPECIFIC_USER',
+              assignedUserId: adminA.id,
+              dueOffsetDays: 5,
+              checklist: [{ label: 'Linked step', required: true }],
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+    const made = (step: { result: { id: string | null } | null }) =>
+      inFirm('a', (tx) =>
+        tx.task.findFirstOrThrow({
+          where: { businessId: firms.a, id: step.result!.id! },
+          select: {
+            assignedUserId: true,
+            dueOn: true,
+            createdAt: true,
+            templateId: true,
+            taskChecklistItems: {
+              select: { label: true, required: true },
+              orderBy: { position: 'asc' },
+            },
+          },
+        }),
+      );
+    const task = (config: object) => ({
+      id: 'task',
+      type: 'CREATE_TASK',
+      config: { title: 'Start', ...config },
+    });
+
+    // The library's Task template stands for the task template: its rules, not the client's own person.
+    const linked = await approved('TASK', 'Unused line', { taskTemplateId });
+    const a = await runOnce(task({ checklistTemplateId: linked }), 'Ruled', {
+      assignedUserId: ownerA.id,
+    });
+    const first = await made(a.step);
+    expect(first).toMatchObject({
+      assignedUserId: adminA.id,
+      templateId: taskTemplateId,
+      taskChecklistItems: [{ label: 'Linked step', required: true }],
+    });
+    expect(first.dueOn).not.toBeNull();
+    expect(await usesOf(linked)).toEqual([
+      { purpose: 'automation', entityType: 'task', entityId: a.step.result!.id },
+    ]);
+
+    // One with its own lines gives the steps; with no rule, the client's own person has the task.
+    const lines = await approved('TASK', 'Call the client\n\nNote the outcome');
+    const b = await runOnce(task({ checklistTemplateId: lines }), 'Listed', {
+      assignedUserId: ownerA.id,
+    });
+    expect(await made(b.step)).toMatchObject({
+      assignedUserId: ownerA.id,
+      dueOn: null,
+      taskChecklistItems: [
+        { label: 'Call the client', required: false },
+        { label: 'Note the outcome', required: false },
+      ],
+    });
+
+    // Its steps are filled as any other words; a field with no value makes no task.
+    const fields = await approved('TASK', 'Call [Client First Name]\nFile the letter');
+    const filled = await runOnce(task({ checklistTemplateId: fields }), 'Named');
+    expect((await made(filled.step)).taskChecklistItems.map((i) => i.label)).toEqual([
+      'Call Named',
+      'File the letter',
+    ]);
+    const open = await approved('TASK', 'Call about [Service Name]');
+    const raw = await runOnce(task({ checklistTemplateId: open }), 'Nameless');
+    expect(raw.step).toMatchObject({ status: 'FAILED', errorCode: 'TEMPLATE_FIELDS_EMPTY' });
+    expect(
+      await inFirm('a', (tx) =>
+        tx.task.count({ where: { businessId: firms.a, clientId: raw.clientId } }),
+      ),
+    ).toBe(0);
+
+    // Not offered to Automations: the check warns, and the step makes no task.
+    const off = await approved('TASK', 'A step', { includeInAutomations: false });
+    const c = await runOnce(task({ checklistTemplateId: off }), 'Withdrawn');
+    expect(c.step).toMatchObject({ status: 'FAILED', errorCode: 'TEMPLATE_UNAVAILABLE' });
+    expect(
+      await inFirm('a', (tx) =>
+        tx.task.count({ where: { businessId: firms.a, clientId: c.clientId } }),
+      ),
+    ).toBe(0);
+  });
+
+  it('M15: another firm’s checklist template is never used', async () => {
+    const theirs = await inFirm(
+      'b',
+      async (tx) =>
+        (
+          await tx.messageTemplate.create({
+            data: {
+              businessId: firms.b,
+              kind: 'TASK',
+              name: mark('Their steps'),
+              body: 'Their step',
+              status: 'ACTIVE',
+              includeInAutomations: true,
+              ownerUserId: ownerB.id,
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+    const foreign = await createRule(
+      clientCreated([
+        { id: 'task', type: 'CREATE_TASK', config: { title: 'x', checklistTemplateId: theirs } },
+      ]),
+      { name: mark('Foreign steps') },
+    );
+    expectError(await activate(foreign.id), 409, 'NOT_READY');
   });
 
   it('texts only through Messages: with texting off, nothing is sent and the step says why', async () => {
@@ -5096,5 +5449,75 @@ describe('Automations Review 3 R14, R15, R18 triggers', () => {
       expect(moduleOf(code)).toBe('INVOICES_PAYMENTS');
     for (const code of ['task.assigned', 'task.completed', 'task.overdue'])
       expect(moduleOf(code)).toBe('TASKS');
+  });
+});
+
+describe('Templates M15: each action takes only its own kind of approved template', () => {
+  const validate = async (definition: object) =>
+    AutomationPreview.parse(ok(await call('post', '/rules/validate', ownerA, { definition })));
+  const template = (firm: 'a' | 'b', kind: 'EMAIL' | 'PORTAL_MESSAGE') =>
+    inFirm(firm, async (tx) => {
+      const t = await tx.messageTemplate.create({
+        data: {
+          businessId: firms[firm],
+          kind,
+          name: `Fake M15 ${kind} ${randomUUID().slice(0, 8)}`,
+          subject: 'Fake subject',
+          body: 'Fake words for {{client.firstName}}.',
+          status: 'ACTIVE',
+          includeInAutomations: true,
+          ownerUserId: firm === 'a' ? ownerA.id : ownerB.id,
+        },
+        select: { id: true },
+      });
+      return t.id;
+    });
+  const blockOf = (preview: { checks: { code: string; severity: string; message: string }[] }) =>
+    preview.checks.find((c) => c.code === 'MISSING_TEMPLATE');
+
+  it('a portal message takes a Portal Message template, an email an Email one', async () => {
+    const email = await template('a', 'EMAIL');
+    const portal = await template('a', 'PORTAL_MESSAGE');
+    const wrongMessage = await validate(
+      clientCreated([{ id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: email } }]),
+    );
+    expect(wrongMessage.canActivate).toBe(false);
+    expect(blockOf(wrongMessage)).toMatchObject({
+      severity: 'BLOCK',
+      message: 'This action takes a Portal Message template',
+    });
+    const wrongEmail = await validate(
+      clientCreated([{ id: 'mail', type: 'SEND_CLIENT_EMAIL', config: { templateId: portal } }]),
+    );
+    expect(blockOf(wrongEmail)).toMatchObject({
+      severity: 'BLOCK',
+      message: 'This action takes an Email template',
+    });
+    // The right kind passes.
+    const right = await validate(
+      clientCreated([
+        { id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: portal } },
+        { id: 'mail', type: 'SEND_CLIENT_EMAIL', config: { templateId: email } },
+      ]),
+    );
+    expect(blockOf(right)).toBeUndefined();
+    // A saved rule with the wrong kind cannot be activated.
+    const saved = await createRule(
+      clientCreated([{ id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: email } }]),
+      { name: mark('Wrong template kind') },
+    );
+    expectError(await activate(saved.id), 409, 'NOT_READY');
+  });
+
+  it("another firm's template is not found, whatever its kind", async () => {
+    const theirs = await template('b', 'PORTAL_MESSAGE');
+    const preview = await validate(
+      clientCreated([{ id: 'msg', type: 'SEND_CLIENT_MESSAGE', config: { templateId: theirs } }]),
+    );
+    expect(preview.canActivate).toBe(false);
+    expect(blockOf(preview)).toMatchObject({
+      severity: 'BLOCK',
+      message: 'The message template was not found',
+    });
   });
 });

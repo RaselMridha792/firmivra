@@ -1,3 +1,4 @@
+import { recordTemplateUse, requireEmailTemplate } from '../templates/template-use.js';
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { z } from 'zod';
@@ -39,6 +40,7 @@ import { CLIENT_CODE_SENDER, type ClientCodeSender } from './client-code-sender.
 import {
   BUSINESS_COLUMNS,
   createClientFromSignUp,
+  keepSignUpOptOut,
   takeChosenOffice,
   linkable,
   lockClientEmails,
@@ -568,7 +570,7 @@ export class ClientSignUpsService {
     clientAccountId: string,
     body: ApproveBody,
   ): Promise<ApproveSignUpResponse> {
-    const { clientId, separateReason, version, idempotencyKey } = body;
+    const { clientId, separateReason, version, idempotencyKey, message } = body;
     // An existing record keeps its own type.
     const confirmed = clientId ? undefined : body.accountType;
     const hash = requestHash({
@@ -579,6 +581,7 @@ export class ClientSignUpsService {
       ...(separateReason ? { separateReason } : {}),
       version,
       ...(confirmed ? { accountType: confirmed } : {}),
+      ...(message ? { message } : {}),
     });
     const approvedAt = new Date();
     const correlationId = randomUUID();
@@ -626,6 +629,22 @@ export class ClientSignUpsService {
       });
       if (clientId)
         await takeChosenOffice(tx, actor.businessId, linkedTo, account.selectedOfficeId);
+      await keepSignUpOptOut(tx, actor.businessId, linkedTo, account.announcementOptOut);
+      if (message) {
+        await requireEmailTemplate(tx, actor.businessId, message.templateId);
+        await recordTemplateUse(
+          tx,
+          {
+            businessId: actor.businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'client_account',
+            entityId: account.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
+      }
       const result: ApproveSignUpResponse = {
         clientAccountId: account.id,
         clientId: linkedTo,
@@ -680,6 +699,8 @@ export class ClientSignUpsService {
         linked: clientId !== undefined,
         ...(separated.length ? { separateFrom: separated } : {}),
         ...(confirmed ? { accountType: confirmed, accountTypeWas: account.accountType } : {}),
+        ...(message ? { templateId: message.templateId } : {}),
+        ...(account.announcementOptOut ? { announcementsOff: true } : {}),
         policyVersion: policy,
         correlationId,
       },
@@ -692,6 +713,7 @@ export class ClientSignUpsService {
         businessName: firm.name,
         name: account.user.name,
         signInUrl: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm.slug}/sign-in`,
+        words: message,
       });
     } catch {
       // Ids only (hard rule 4). The approval stands; record the delivery failure so it can be
@@ -820,12 +842,14 @@ export class ClientSignUpsService {
     body: DeclineBody,
   ): Promise<DeclineSignUpResponse> {
     const { reason, notify, version, idempotencyKey } = body;
+    const message = notify ? body.message : undefined;
     const hash = requestHash({
       kind: 'DECLINE',
       clientAccountId,
       reason: reason ?? null,
       notify,
       version,
+      ...(message ? { message } : {}),
     });
     const declinedAt = new Date();
     const correlationId = randomUUID();
@@ -851,6 +875,21 @@ export class ClientSignUpsService {
         },
       });
       if (declined.count !== 1) throw staleVersion();
+      if (message) {
+        await requireEmailTemplate(tx, actor.businessId, message.templateId);
+        await recordTemplateUse(
+          tx,
+          {
+            businessId: actor.businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'client_account',
+            entityId: account.id,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
+      }
       const result: DeclineSignUpResponse = {
         clientAccountId: account.id,
         status: 'DECLINED',
@@ -882,7 +921,12 @@ export class ClientSignUpsService {
     await this.audit.log(
       'client_account.declined',
       { type: 'client_account', id: account.id },
-      { withReason: reason !== undefined, notified: notify, correlationId },
+      {
+        withReason: reason !== undefined,
+        notified: notify,
+        ...(message ? { templateId: message.templateId } : {}),
+        correlationId,
+      },
     );
     if (notify) {
       const firm = await this.firm(actor.businessId);
@@ -892,6 +936,7 @@ export class ClientSignUpsService {
           businessId: actor.businessId,
           businessName: firm.name,
           name: account.user.name,
+          words: message,
         });
       } catch {
         // Ids only (hard rule 4). The decline stands; R6's retries own delivery.
@@ -1006,6 +1051,7 @@ export class ClientSignUpsService {
         data: { clientId: candidateClientId, portalRole: 'PRIMARY' },
       });
       await takeChosenOffice(tx, actor.businessId, candidateClientId, account.selectedOfficeId);
+      await keepSignUpOptOut(tx, actor.businessId, candidateClientId, account.announcementOptOut);
       await this.resolve(tx, actor, account.id, candidate, 'VERIFIED', null);
       const result: ApproveSignUpResponse = {
         clientAccountId: account.id,
@@ -1036,6 +1082,7 @@ export class ClientSignUpsService {
         clientId: result.clientId,
         linked: true,
         checked: true,
+        ...(account.announcementOptOut ? { announcementsOff: true } : {}),
         policyVersion: policy,
         correlationId,
       },
@@ -1582,6 +1629,7 @@ export class ClientSignUpsService {
         classificationReview: true,
         ...BUSINESS_COLUMNS,
         selectedOfficeId: true,
+        announcementOptOut: true,
         version: true,
         emailVerifiedAt: true,
         phoneVerifiedAt: true,

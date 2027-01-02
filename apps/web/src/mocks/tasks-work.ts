@@ -52,6 +52,7 @@ import { mockStaff } from './clients';
 import { taskEngagementRef } from './service-engagements';
 import { mockDeadlineRef } from './compliance';
 import { mockPlanRef } from './tax-planning';
+import { teamFixtures } from './team';
 import { taxReturnMockOf, taxReturnMockRef } from './tax-return-workspace';
 
 /**
@@ -362,7 +363,8 @@ function seed(empty: boolean): Store {
     type: ty(Number(t)),
     service: null,
     priority: 'MEDIUM',
-    assignmentRule: 'UNASSIGNED',
+    // Templates Review 3 M15: one follows the client's team.
+    assignmentRule: name === 'EIN Application Assistance' ? 'CLIENT_TEAM' : 'UNASSIGNED',
     assignedTo: null,
     dueOffsetDays: 7,
     clientVisibleDefault: false,
@@ -683,8 +685,16 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       canDelete: mine,
     };
   };
+  // The team mock's people are members too (an escalation goes to its Owner or Admin).
+  const knownMember = (id: string): MemberRef | undefined => {
+    const onTeam = teamFixtures().find((m) => m.user.id === id && m.status === 'ACTIVE');
+    return (
+      members.find((m) => m.userId === id) ??
+      (onTeam && { userId: onTeam.user.id, name: onTeam.user.name })
+    );
+  };
   const memberOf = (id: string | null | undefined) =>
-    id ? (members.find((m) => m.userId === id) ?? { userId: id, name: 'Team member' }) : null;
+    id ? (knownMember(id) ?? { userId: id, name: 'Team member' }) : null;
   const sees = (t: TaskDetail) => role !== 'STAFF' || t.assignedTo?.userId === mockStaff.userId;
   const find = (id: string) => {
     const t = s.tasks.find((x) => x.id === id);
@@ -1311,7 +1321,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       await mockDelay();
       const b = parseInput(CreateTaskDetailRequest, body);
       // C15 (Tax Planning Review 3 R08): as the API, only an active member may own a task.
-      if (b.assignedUserId && !members.some((m) => m.userId === b.assignedUserId))
+      if (b.assignedUserId && !knownMember(b.assignedUserId))
         throw fail(409, 'NOT_A_MEMBER', 'The assignee is not an active member of the firm');
       const first = keyed(b.idempotencyKey, 'create');
       if (first) return copy(touchless(find(first.id)));

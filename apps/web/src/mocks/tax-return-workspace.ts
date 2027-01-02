@@ -8,6 +8,7 @@ import {
   CarryForwardTaxReturnRequest,
   ChangeTaxReturnStatusRequest,
   CreateTaxApprovalRequest,
+  AddTaxChecklistFromTemplateRequest,
   CreateTaxChecklistItemRequest,
   CreateTaxValidationIssueRequest,
   CreateWorkspaceTaxReturnRequest,
@@ -53,6 +54,7 @@ import { esignStore } from './esign';
 import { registerServiceEngagement } from './service-engagements';
 import { mockDelay } from '../lib/mock';
 import { clientFixtures } from './clients';
+import { TAX_RETURN_PEOPLE, taxReturnPersonId } from './tax-return-people';
 import { mockTaxAmountRounding } from './settings';
 import { teamFixtures } from './team';
 
@@ -146,22 +148,10 @@ function mockClients(): MockClient[] {
     phone: c.phone ?? null,
     staffs: true,
   }));
-  const more: [string, 'INDIVIDUAL' | 'BUSINESS', string][] = [
-    ['Morgan Testwell', 'INDIVIDUAL', '6789'],
-    ['Green Leaf Café LLC (fake)', 'BUSINESS', '6789'],
-    ['Casey Placeholder', 'INDIVIDUAL', '4321'],
-    ['Turner Group LLC (fake)', 'BUSINESS', '4321'],
-    ['Drew Fictional', 'INDIVIDUAL', '9876'],
-    ['Walker Properties (fake)', 'BUSINESS', '1234'],
-    ['Robin Demo', 'INDIVIDUAL', '2468'],
-    ['Avery Synthetic', 'INDIVIDUAL', '1357'],
-    ['Smith Consulting LLC (fake)', 'BUSINESS', '6543'],
-    ['Quinn Mockdata', 'INDIVIDUAL', '1122'],
-  ];
   return [
     ...own,
-    ...more.map(([name, accountType, last4], i) => ({
-      id: uid('0c00', i + 1),
+    ...TAX_RETURN_PEOPLE.map(([name, accountType, last4], i) => ({
+      id: taxReturnPersonId(i),
       name,
       accountType,
       last4,
@@ -1694,6 +1684,32 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
         r.finalValidatedBy = null;
       }
       touch(r, 'CHECKLIST', 'Checklist item added');
+      return copy(r.checklist);
+    },
+    // M10, as the API: open lines after the list's own; one it already has is not repeated.
+    addChecklistFromTemplate: async (id, body) => {
+      await mockDelay();
+      const b = parseInput(AddTaxChecklistFromTemplateRequest, body);
+      const r = find(id);
+      const seen = new Set(
+        r.checklist.filter((c) => c.section === b.section).map((c) => c.label.toLowerCase()),
+      );
+      for (const label of b.labels) {
+        if (seen.has(label.toLowerCase())) continue;
+        seen.add(label.toLowerCase());
+        r.checklist.push({
+          id: newId('0b00'),
+          section: b.section,
+          label,
+          sortOrder: r.checklist.length + 1,
+          result: 'OPEN',
+          note: null,
+          acknowledgedAt: null,
+          acknowledgedBy: null,
+          updatedAt: nowIso(),
+        });
+      }
+      touch(r, 'CHECKLIST', 'Checklist items added from a template');
       return copy(r.checklist);
     },
     updateChecklistItem: async (id, itemId, body) => {

@@ -543,6 +543,11 @@ export const CreateTaskDetailRequest = z.strictObject({
   attachments: z.array(AddTaskAttachmentRequest).max(20).optional(),
   templateId: TaskTemplateId.optional(),
   /**
+   * Templates Review 3: the library's Task template the checklist came from (active, one the
+   * member may use, else 404 and no task is made). Its use is recorded on the task.
+   */
+  messageTemplateId: z.uuid().optional(),
+  /**
    * C15 (Tax Planning Review 2): the planning plan this is an implementation task of: one of the
    * client's plans that is not closed or archived (404 otherwise). The plan lists it.
    */

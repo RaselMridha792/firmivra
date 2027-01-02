@@ -42,6 +42,7 @@ import { shouldRetry, useApiQuery } from '../../../../../lib/query';
 import { AttachFiles, type ChosenFile, ChosenFiles } from './attach-files';
 import { EmailChoices, useEmailChoices } from '../../../../../components/message-email-choices';
 import { LeaveDialog } from '../../../../../components/leave-message-dialog';
+import { useMessageTemplate } from '../../../../../components/message-template';
 import { EmojiPicker, plainText, TEMPLATE_KIND, TemplatePicker, useCaret } from './compose-tools';
 import { PendingMessages } from './pending-messages';
 import { RecentActivity } from './recent-activity';
@@ -595,6 +596,14 @@ function Conversation({
   const [body, setBody] = useState('');
   // M26: a template or emoji goes in at the cursor; typed text is never replaced.
   const caret = useCaret();
+  // Templates Review 3 M08: a reply is posted as written, so a template is filled from this client
+  // before it goes in the box.
+  const template = useMessageTemplate({
+    clientId: thread.client.id,
+    text: body,
+    target: 'Reply',
+    onUse: (t) => setBody(body.trim() ? caret.insert(body, t.text) : t.text),
+  });
   const [files, setFiles] = useState<ChosenFile[]>([]);
   const [busy, setBusy] = useState(false);
   const choices = useEmailChoices(thread.client.id);
@@ -614,10 +623,12 @@ function Conversation({
     try {
       await api.messages.send(thread.id, {
         ...(body.trim() ? { body: body.trim() } : {}),
+        ...template.sent,
         ...(files.length ? { documentIds: files.map((f) => f.documentId) } : {}),
         ...(choices.delivery ? { delivery: choices.delivery } : {}),
       });
       setBody('');
+      template.reset();
       setFiles([]);
       choices.reset();
       await detail.refetch();
@@ -730,10 +741,7 @@ function Conversation({
       <PendingMessages clientId={thread.client.id} onNotice={onNotice} />
       {/* MSG-F11: a portal message template and emoji in the reply, the text still editable. */}
       <div className="border-t border-divider pt-3" data-testid="reply-tools">
-        <TemplatePicker
-          kind="PORTAL_MESSAGE"
-          onUse={(t) => setBody(body.trim() ? caret.insert(body, t.body) : t.body)}
-        />
+        {template.picker}
       </div>
       <ChosenFiles
         files={files}
@@ -1254,6 +1262,15 @@ export function NewMessageDialog({
     ...listed,
   ];
   const [body, setBody] = useState('');
+  const template = useMessageTemplate({
+    clientId,
+    text: `${subject}\n${body}`,
+    target: 'New Message',
+    onUse: (t) => {
+      setBody(t.text);
+      if (t.subject && !subject.trim()) setSubject(t.subject);
+    },
+  });
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const choices = useEmailChoices(clientId || undefined);
@@ -1282,6 +1299,7 @@ export function NewMessageDialog({
                   const t = await api.messages.create(clientId, {
                     subject: subject.trim(),
                     body: body.trim(),
+                    ...template.sent,
                     ...(choices.delivery ? { delivery: choices.delivery } : {}),
                   });
                   onSent(t);
@@ -1302,7 +1320,12 @@ export function NewMessageDialog({
             <select
               aria-label="To"
               value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
+              onChange={(e) => {
+                setClientId(e.target.value);
+                // Words filled from one client never stay for another.
+                if (template.used) setBody('');
+                template.reset();
+              }}
               className="min-h-10 rounded-control border border-border bg-surface px-3 text-sm font-normal text-text"
             >
               <option value="">
@@ -1316,6 +1339,7 @@ export function NewMessageDialog({
             </select>
           </label>
           <Input label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
+          {template.picker}
           <Textarea
             label="Message"
             rows={5}

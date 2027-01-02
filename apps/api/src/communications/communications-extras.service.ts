@@ -52,6 +52,8 @@ import {
 import { type SegCtx, CommunicationSegmentsService } from './communications-segments.service.js';
 import { CommunicationsService } from './communications.service.js';
 import { HELD_ON_DEV } from './firmivra-mail.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
+import { holds } from '../templates/templates.common.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -121,6 +123,7 @@ export class CommunicationExtrasService {
     @Inject(DOCUMENTS_CONFIG) private readonly config: DocumentsConfig,
     private readonly tokens: CommunicationUploadTokens,
     private readonly audit: AuditService,
+    private readonly grants: PermissionGrantsService,
   ) {}
 
   private run<T>(
@@ -255,18 +258,20 @@ export class CommunicationExtrasService {
   // ---------- Save as template ----------
 
   /** A NEW template from the draft's content; an existing template is never changed. */
-  saveAsTemplate(
+  async saveAsTemplate(
     tenant: TenantContext,
     userId: string,
     id: string,
     body: Out<typeof SaveAsTemplateBody>,
   ): Promise<MessageTemplateDetail> {
+    const approver = await holds(this.grants, tenant, userId, 'TEMPLATES', 'APPROVE');
     return this.run(tenant, userId, async (ctx) => {
       this.campaigns.requireWrite(ctx);
       const c = await this.campaigns.load(ctx, id);
       const actor = {
         userId: ctx.userId,
         role: legacyFirmRole((ctx.tenant as { role: Parameters<typeof legacyFirmRole>[0] }).role),
+        approver,
       };
       const made = await this.templates.insert(ctx.tx, ctx.businessId, actor, {
         kind: c.channel,
@@ -275,7 +280,7 @@ export class CommunicationExtrasService {
         subject: c.channel === 'SMS' ? null : c.subject,
         previewText: c.channel === 'EMAIL' ? c.previewText : null,
         body: c.body,
-        // CM-F12: Active when asked (Owner and Admin; insert refuses Staff), else a draft.
+        // CM-F12: Active when asked (who holds Approve on Templates; insert refuses others).
         status: body.activate ? 'ACTIVE' : 'DRAFT',
       });
       await this.audit.logIn(

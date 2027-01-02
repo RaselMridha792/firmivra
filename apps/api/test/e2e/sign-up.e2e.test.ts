@@ -306,18 +306,29 @@ describe('client sign-up', () => {
     expect(
       (await visitor().signUp(form(email, { accountType: 'BUSINESS', business: bakery }))).status,
     ).toBe(200);
-    expect(await saved()).toMatchObject({ businessName: bakery.name, classificationReview: false });
+    expect(await saved()).toMatchObject({
+      businessName: bakery.name,
+      classificationReview: false,
+      announcementOptOut: false,
+    });
 
     // The same person starts again as an Individual, not sure of the type.
     await withoutGap(async () => {
       const again = visitor();
-      expect((await again.signUp(form(email, { accountTypeUnsure: true }))).status).toBe(200);
-      expect(await saved()).toMatchObject({ businessName: bakery.name });
+      expect(
+        (await again.signUp(form(email, { accountTypeUnsure: true, announcements: false }))).status,
+      ).toBe(200);
+      expect(await saved()).toMatchObject({
+        businessName: bakery.name,
+        announcementOptOut: false,
+      });
       expect((await again.post('/verify-email', { code: '000000' })).status).toBe(200);
     });
     expect(await saved()).toMatchObject({
       accountType: 'INDIVIDUAL',
       classificationReview: true,
+      // R3-R05: the choice is the proving attempt's, like the rest of the form.
+      announcementOptOut: true,
       businessName: null,
       businessAddressLine1: null,
       businessState: null,
@@ -1208,6 +1219,34 @@ describe("the firm's Automatic Approval (Octavia's Client Sign-ups, D3 and F05)"
         actorUserId: null,
         metadata: { automatic: true, clientId: account.clientId },
       });
+      // Templates Review 3 R3-R05: announcements stay on unless the person turned them off.
+      const optOuts = (clientId: string | null) =>
+        asOwner({ kind: 'business', businessId: firmId }, (tx) =>
+          tx.communicationOptOut.findMany({
+            where: { clientId: clientId! },
+            orderBy: { channel: 'asc' },
+            select: { channel: true, category: true, source: true },
+          }),
+        );
+      expect(await optOuts(account.clientId)).toEqual([]);
+      expect(approved.metadata).not.toHaveProperty('announcementsOff');
+
+      const quiet = emailFor('automatic-quiet');
+      const q = visitor();
+      expect(
+        (await q.signUp(form(quiet, { phone: '+1 (770) 555-0143', announcements: false }))).status,
+      ).toBe(200);
+      await q.post('/verify-email', { code: '000000' });
+      expect((await q.post('/verify-phone', { code: '000000' })).body).toMatchObject({
+        approved: true,
+      });
+      const off = await asOwner({ kind: 'business', businessId: firmId }, (tx) =>
+        tx.clientAccount.findFirstOrThrow({ where: { email: quiet } }),
+      );
+      expect(await optOuts(off.clientId)).toEqual([
+        { channel: 'EMAIL', category: 'ANNOUNCEMENT', source: 'SIGNUP' },
+        { channel: 'PORTAL', category: 'ANNOUNCEMENT', source: 'SIGNUP' },
+      ]);
     } finally {
       await mode('MANUAL');
     }

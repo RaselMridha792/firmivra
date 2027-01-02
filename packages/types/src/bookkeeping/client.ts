@@ -58,6 +58,7 @@ import {
   UpdateBookkeepingReconciliationRequest,
   UpdateBookkeepingReportRequest,
 } from './schemas.js';
+import { BookkeepingWorkflowStarted, StartBookkeepingWorkflowRequest } from './workflows.js';
 import {
   BookkeepingReportPreview,
   BookkeepingReportVersionList,
@@ -371,6 +372,16 @@ export function createBookkeepingClient(request: ApiRequest) {
         BookkeepingPeriod,
         `${client(id)}/periods`,
         post(parseInput(CreateBookkeepingPeriodRequest, body)),
+      ),
+    /** M11: a close, an onboarding or a cleanup from an active Bookkeeping template. */
+    startWorkflow: async (
+      id: string,
+      body: StartBookkeepingWorkflowRequest,
+    ): Promise<BookkeepingWorkflowStarted> =>
+      request(
+        BookkeepingWorkflowStarted,
+        `${client(id)}/workflows`,
+        post(parseInput(StartBookkeepingWorkflowRequest, body)),
       ),
     getPeriod: async (periodId: string): Promise<BookkeepingPeriod> =>
       request(BookkeepingPeriod, period(periodId)),

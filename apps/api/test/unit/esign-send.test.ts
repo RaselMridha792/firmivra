@@ -238,7 +238,10 @@ describe('sending a request', () => {
 
   it('queues and emails the invitation with the firm’s request data, from config', async () => {
     const { id } = await readyDraft();
-    w.repo.seed(w.a, id, (row) => (row.record.emailMessage = 'Please sign by Friday.'));
+    w.repo.seed(w.a, id, (row) => {
+      row.record.emailSubject = 'Your engagement letter';
+      row.record.emailMessage = 'Please sign by Friday.';
+    });
     await svc.send(w.a, owner, id);
     const [message] = notify.sent;
     expect(message).toMatchObject({
@@ -249,6 +252,7 @@ describe('sending a request', () => {
         name: 'Fake primary',
         title: 'Engagement letter 2025',
         senderName: 'owner-a',
+        subject: 'Your engagement letter',
         message: 'Please sign by Friday.',
       },
     });

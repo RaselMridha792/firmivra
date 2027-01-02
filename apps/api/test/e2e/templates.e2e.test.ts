@@ -644,6 +644,71 @@ describe('changes, versions and the etag', () => {
     expect(deactivated.status).toBe('DRAFT');
   });
 
+  it('M19: Approve on Templates, given in Staff Management, lets that member activate', async () => {
+    const member = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({ where: { userId: people.staffA.id }, select: { id: true } }),
+    );
+    const approve = async (mode: 'ALLOW' | 'INHERIT') =>
+      ok(
+        await call('patch', `/staff/${member.id}/permissions`, people.ownerA, {
+          // Staff Management gives View along with any other right.
+          overrides: (['VIEW', 'APPROVE'] as const).map((capability) => ({
+            module: 'TEMPLATES',
+            capability,
+            mode,
+          })),
+          ...(mode === 'ALLOW' ? { acknowledgeEscalation: true } : {}),
+        }),
+      );
+    const t = await make({ subject: 'S', access: 'TEAM' }, people.staffA);
+    await approve('ALLOW');
+    try {
+      const active = detail(await patchT(t.id, { etag: t.etag, status: 'ACTIVE' }, people.staffA));
+      expect(active.status).toBe('ACTIVE');
+      // Another member without the permission still cannot.
+      expectError(
+        await patchT(t.id, { etag: active.etag, status: 'DRAFT' }, people.staffA2),
+        403,
+        'DEACTIVATE_NOT_ALLOWED',
+      );
+      const draft = detail(
+        await patchT(t.id, { etag: active.etag, status: 'DRAFT' }, people.staffA),
+      );
+      expect(draft.status).toBe('DRAFT');
+      // The grant is this firm's: in another firm the same person is plain Staff.
+      const other = await inFirm('b', (tx) =>
+        tx.membership.create({
+          data: { businessId: firms.b, userId: people.staffA.id, role: 'STAFF', status: 'ACTIVE' },
+          select: { id: true },
+        }),
+      );
+      try {
+        const theirs = await make({ subject: 'S' }, people.staffA, 'b');
+        expectError(
+          await call(
+            'patch',
+            `/templates/${theirs.id}`,
+            people.staffA,
+            { etag: theirs.etag, status: 'ACTIVE' },
+            'b',
+          ),
+          403,
+          'ACTIVATE_NOT_ALLOWED',
+        );
+      } finally {
+        await inFirm('b', (tx) => tx.membership.delete({ where: { id: other.id } }));
+      }
+    } finally {
+      await approve('INHERIT');
+    }
+    const now = detail(await call('get', `/templates/${t.id}`, people.staffA));
+    expectError(
+      await patchT(t.id, { etag: now.etag, status: 'ACTIVE' }, people.staffA),
+      403,
+      'ACTIVATE_NOT_ALLOWED',
+    );
+  });
+
   it('an active email needs a subject; as a draft its automation choice stays, unused (TP-F11)', async () => {
     const t = await make({ subject: 'Hello' });
     const active = detail(
@@ -1128,6 +1193,57 @@ describe('preview and test send', () => {
       ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
     );
     expect(canceled.unresolved).toEqual(['Payment Link']);
+  });
+
+  it('M19: an invoice fills a preview only for someone who may see invoices', async () => {
+    const t = await make({ body: '<p>You owe [Balance Due]</p>', access: 'TEAM' });
+    const invoiceId = await inFirm('a', async (tx) => {
+      const { id } = await tx.invoice.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          number: `INV-T-${randomUUID().slice(0, 8)}`,
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms.a,
+          invoiceId: id,
+          description: 'Fake',
+          unitAmountCents: 10_000,
+        },
+      });
+      await tx.invoice.update({ where: { id }, data: { status: 'OPEN', issuedAt: new Date() } });
+      return id;
+    });
+    const shown = () => call('post', `/templates/${t.id}/preview`, people.staffA, { invoiceId });
+    expect(RenderedTemplate.parse(ok(await shown())).body).toContain('$100.00');
+    const member = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({ where: { userId: people.staffA.id }, select: { id: true } }),
+    );
+    const invoices = async (mode: 'DENY' | 'INHERIT') =>
+      ok(
+        await call('patch', `/staff/${member.id}/permissions`, people.ownerA, {
+          // Without View the other rights go too.
+          overrides: (['VIEW', 'CREATE', 'EDIT'] as const).map((capability) => ({
+            module: 'INVOICES_PAYMENTS',
+            capability,
+            mode,
+          })),
+        }),
+      );
+    await invoices('DENY');
+    try {
+      const refused = await shown();
+      expectError(refused, 403, 'FORBIDDEN');
+      expect(JSON.stringify(refused.body)).not.toContain('100.00');
+      // Without an invoice the preview still works.
+      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { clientId: clients.c1 }));
+    } finally {
+      await invoices('INHERIT');
+    }
+    ok(await shown());
   });
 
   it('a client or record of another firm, or out of Staff’s reach, is not found', async () => {
@@ -2785,6 +2901,416 @@ describe('R3-R10: sent history and dependencies', () => {
     const done = detail(await restore({ confirmAutomationImpact: true }));
     expect(done.body).toBe('<p>First text</p>');
     expectError(await restore({ unknown: true }), 400, 'VALIDATION_FAILED');
+  });
+});
+
+describe('M07: invoice and payment messages from a template', () => {
+  const openInvoice = (firm: 'a' | 'b', clientId: string) =>
+    inFirm(firm, async (tx) => {
+      const { id } = await tx.invoice.create({
+        data: {
+          businessId: firms[firm],
+          clientId,
+          number: `INV-M07-${randomUUID().slice(0, 8)}`,
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms[firm],
+          invoiceId: id,
+          description: 'Fake',
+          unitAmountCents: 12_500,
+        },
+      });
+      await tx.invoice.update({ where: { id }, data: { status: 'OPEN', issuedAt: new Date() } });
+      return tx.invoice.findUniqueOrThrow({ where: { id }, select: { id: true, number: true } });
+    });
+
+  it('fills from the invoice, goes out linked to it, and records the template use', async () => {
+    const inv = await openInvoice('a', clients.c1);
+    const t = await make({
+      kind: 'INVOICE_PAYMENT',
+      status: 'ACTIVE',
+      access: 'TEAM',
+      subject: 'Invoice [Invoice Number]',
+      body: '<p>Invoice [Invoice Number] for [Balance Due]</p>',
+    });
+    const shown = RenderedTemplate.parse(
+      ok(
+        await call('post', `/templates/${t.id}/preview`, people.staffA, {
+          clientId: clients.c1,
+          invoiceId: inv.id,
+        }),
+      ),
+    );
+    expect(shown.unresolved).toEqual([]);
+    expect(shown.subject).toContain(inv.number);
+    expect(shown.body).toContain('$125.00');
+    // A part payment: Balance Due is what is still to pay, as on the invoice page.
+    ok(
+      await call('post', `/invoices/${inv.id}/offline-payments`, people.ownerA, {
+        method: 'CASH',
+        amountCents: 2_500,
+        receivedOn: '2026-01-02',
+        sendReceipt: false,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const part = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.staffA, { invoiceId: inv.id })),
+    );
+    expect(part.body).toContain('$100.00');
+
+    const d = ok(
+      await call('post', '/outbound-messages', people.staffA, {
+        channel: 'PORTAL',
+        subject: `Invoice ${inv.number}`,
+        body: `Invoice ${inv.number} for $125.00 (${run})`,
+        clientIds: [clients.c1],
+        templateId: t.id,
+        related: { type: 'invoice', id: inv.id },
+      }),
+      201,
+    ) as { id: string; updatedAt: string; related: { type: string; id: string } };
+    expect(d.related).toMatchObject({ type: 'invoice', id: inv.id });
+    ok(
+      await call('post', `/outbound-messages/${d.id}/send`, people.staffA, {
+        version: d.updatedAt,
+      }),
+    );
+    const row = await inFirm('a', (tx) =>
+      tx.outboundMessage.findUniqueOrThrow({
+        where: { id: d.id },
+        select: { templateId: true, relatedEntityType: true, relatedEntityId: true },
+      }),
+    );
+    expect(row).toEqual({
+      templateId: t.id,
+      relatedEntityType: 'invoice',
+      relatedEntityId: inv.id,
+    });
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(1);
+    expect(after.recentUses[0]).toMatchObject({
+      version: 1,
+      purpose: 'MESSAGE',
+      usedBy: { userId: people.staffA.id },
+      usedIn: { module: 'outbound_message', id: d.id },
+    });
+  });
+
+  it("another firm's invoice, or one out of Staff's reach, is not found", async () => {
+    const mine = await openInvoice('a', clients.c2);
+    const theirs = await openInvoice('b', clients.cB);
+    const t = await make({ kind: 'INVOICE_PAYMENT', status: 'ACTIVE', access: 'TEAM' });
+    // Another firm's invoice: neither filled from nor linked.
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId: theirs.id }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      (
+        await call('post', '/outbound-messages', people.ownerA, {
+          channel: 'PORTAL',
+          body: `Not ours ${run}`,
+          clientIds: [clients.c1],
+          related: { type: 'invoice', id: theirs.id },
+        })
+      ).status,
+    ).toBe(404);
+    // The other firm cannot reach this one's invoice either.
+    expectError(
+      await call(
+        'post',
+        `/templates/${(await make({ kind: 'INVOICE_PAYMENT' }, people.ownerB, 'b')).id}/preview`,
+        people.ownerB,
+        { invoiceId: mine.id },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    // Staff reach only their own clients' invoices.
+    expectError(
+      await call('post', `/templates/${t.id}/preview`, people.staffA, { invoiceId: mine.id }),
+      404,
+      'NOT_FOUND',
+    );
+  });
+});
+
+describe('R3-M08, M13, M16: the template behind a message, a checklist or a document request', () => {
+  let plan = '';
+  let thread = '';
+  beforeAll(async () => {
+    await inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.a, kind: 'ANNUAL_TAX', name: mark('Tax'), status: 'ACTIVE' },
+      });
+      await tx.engagement.create({
+        data: { businessId: firms.a, clientId: clients.c1, serviceId: service.id, title: 'Tax' },
+      });
+    });
+    plan = (
+      ok(
+        await call('post', '/tax-planning/plans', people.ownerA, {
+          clientId: clients.c1,
+          planYear: 2026,
+          name: mark('Plan'),
+          filingStatus: 'SINGLE',
+        }),
+        201,
+      ) as { id: string }
+    ).id;
+    // Finalized and signed off, so it can also be sent to the client.
+    const step = async (path: string) => {
+      const now = ok(await call('get', `/tax-planning/plans/${plan}`, people.ownerA)) as {
+        etag: string;
+        workflow: { finalizedVersion: number | null };
+      };
+      const version = path === 'staff-approvals' ? { version: now.workflow.finalizedVersion } : {};
+      const res = await call('post', `/tax-planning/plans/${plan}/${path}`, people.ownerA, {
+        ...version,
+        etag: now.etag,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+    };
+    ok(
+      await call('post', `/tax-planning/plans/${plan}/strategies`, people.ownerA, {
+        kind: 'CUSTOM',
+        name: mark('Strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    await step('finalize');
+    await step('staff-approvals');
+    thread = (
+      ok(
+        await call('post', `/clients/${clients.c1}/message-threads`, people.ownerA, {
+          subject: 'Fake first conversation',
+          body: 'Fake first message',
+        }),
+        201,
+      ) as { id: string }
+    ).id;
+  });
+
+  /** Each place that takes a template's words: its request, its module and the template's kind. */
+  const places = [
+    {
+      what: 'a new conversation',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [
+        `/clients/${clients.c1}/message-threads`,
+        { subject: mark('Words'), body: 'Fake words' },
+      ],
+    },
+    {
+      what: 'a reply',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [`/message-threads/${thread}/messages`, { body: 'Fake words' }],
+    },
+    {
+      what: 'a checklist task',
+      kind: 'TASK',
+      module: 'task',
+      send: () => [
+        '/tasks',
+        { clientId: clients.c1, title: mark('Words'), checklist: [{ label: 'Fake step' }] },
+      ],
+    },
+    {
+      what: 'a document request',
+      kind: 'PORTAL_MESSAGE',
+      module: 'document_request_packet',
+      send: () => [
+        '/document-request-packets',
+        {
+          idempotencyKey: randomUUID(),
+          clientId: clients.c1,
+          title: mark('Words'),
+          messageBody: 'Fake words',
+          items: [{ title: 'Fake W-2' }],
+        },
+      ],
+    },
+    {
+      what: 'a tax plan’s information request',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [
+        `/tax-planning/plans/${plan}/requests`,
+        { direction: 'FIRM_TO_CLIENT', kind: 'INFORMATION', body: 'Fake words' },
+      ],
+    },
+    {
+      what: 'a tax plan sent to the client',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [
+        `/tax-planning/plans/${plan}/send`,
+        { channel: 'PORTAL_MESSAGE', message: 'Fake words' },
+      ],
+    },
+  ] satisfies { what: string; kind: string; module: string; send: () => [string, object] }[];
+
+  /** What the firm holds of each record these places make. */
+  const made = () =>
+    inFirm('a', async (tx) => ({
+      threads: await tx.messageThread.count({ where: { businessId: firms.a } }),
+      messages: await tx.message.count({ where: { businessId: firms.a } }),
+      tasks: await tx.task.count({ where: { businessId: firms.a } }),
+      packets: await tx.documentRequestPacket.count({ where: { businessId: firms.a } }),
+      planRequests: await tx.taxPlanRequest.count({ where: { businessId: firms.a } }),
+      uses: await tx.auditLog.count({
+        where: { businessId: firms.a, action: 'message_template.used' },
+      }),
+    }));
+
+  it.each(places)('$what records its template once, on its own record', async (place) => {
+    const t = await make({ kind: place.kind, status: 'ACTIVE', access: 'TEAM' });
+    const [path, body] = place.send();
+    const res = await call('post', path, people.ownerA, { ...body, messageTemplateId: t.id });
+    expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(1);
+    expect(after.recentUses).toHaveLength(1);
+    expect(after.recentUses[0]).toMatchObject({
+      usedBy: { userId: people.ownerA.id },
+      usedIn: { module: place.module },
+    });
+    const used = (await auditActions(t.id)).concat(
+      await auditActions(after.recentUses[0]!.usedIn!.id!),
+    );
+    expect(used.filter((a) => a.action === 'message_template.used')).toHaveLength(1);
+    expect(JSON.stringify(used)).not.toContain('Fake words');
+  });
+
+  it.each(places)(
+    '$what refuses a template the sender cannot use, and makes nothing',
+    async (place) => {
+      const kind = place.kind;
+      const refused = [
+        await make({ kind, status: 'ACTIVE', access: 'PRIVATE' }),
+        await make({ kind, status: 'DRAFT', access: 'TEAM' }),
+        await make({ kind, status: 'ACTIVE', access: 'TEAM' }, people.ownerB, 'b'),
+      ];
+      const before = await made();
+      for (const t of refused) {
+        const [path, body] = place.send();
+        expectError(
+          await call('post', path, people.staffA, { ...body, messageTemplateId: t.id }),
+          404,
+          'NOT_FOUND',
+        );
+      }
+      expect(await made()).toEqual(before);
+    },
+  );
+
+  it('a retried document request and a checklist of another kind record nothing more', async () => {
+    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    const body = {
+      idempotencyKey: randomUUID(),
+      clientId: clients.c1,
+      title: mark('Retried'),
+      messageBody: 'Fake words',
+      messageTemplateId: t.id,
+    };
+    const first = ok(await call('post', '/document-request-packets', people.ownerA, body), 201);
+    const again = ok(await call('post', '/document-request-packets', people.ownerA, body), 201);
+    expect((again as { id: string }).id).toBe((first as { id: string }).id);
+    // A task's checklist comes from a Task template only.
+    expectError(
+      await call('post', '/tasks', people.ownerA, {
+        clientId: clients.c1,
+        title: mark('Wrong kind'),
+        messageTemplateId: t.id,
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await getT(t.id)).useCount).toBe(1);
+  });
+});
+
+describe('M01: Used in, for the record a template was used on', () => {
+  /** A message sent from the template on the outbound path: its own record. */
+  const sent = async (who: Who, templateId: string, clientId: string, firm: 'a' | 'b') => {
+    const d = ok(
+      await call(
+        'post',
+        '/outbound-messages',
+        who,
+        {
+          clientIds: [clientId],
+          channel: 'PORTAL',
+          subject: 'Used in (fake)',
+          body: `Hello (${run})`,
+          templateId,
+        },
+        firm,
+      ),
+      201,
+    ) as { id: string; updatedAt: string };
+    ok(await call('post', `/outbound-messages/${d.id}/send`, who, { version: d.updatedAt }, firm));
+    return d;
+  };
+
+  it('each use names its module and its own record, newest first', async () => {
+    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    const first = await sent(people.staffA, t.id, clients.c1, 'a');
+    const second = await sent(people.ownerA, t.id, clients.c1, 'a');
+    const after = await getT(t.id);
+    expect(after.useCount).toBe(2);
+    expect(after.recentUses.map((u) => u.usedIn)).toEqual([
+      { module: 'outbound_message', id: second.id },
+      { module: 'outbound_message', id: first.id },
+    ]);
+  });
+
+  it('another firm sees neither the template nor where it was used; its own uses stay its own', async () => {
+    const t = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE', access: 'TEAM' });
+    await sent(people.staffA, t.id, clients.c1, 'a');
+    expectError(
+      await call('get', `/templates/${t.id}`, people.ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    const theirs = await make({ kind: 'PORTAL_MESSAGE', status: 'ACTIVE' }, people.ownerB, 'b');
+    // Their client can only get a portal message with a portal login of its own.
+    const login = person('client-b');
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: {
+          id: login.id,
+          cognitoSub: login.id,
+          pool: 'CLIENT',
+          email: login.email,
+          name: 'Fake R55m clientB',
+        },
+      }),
+    );
+    await inFirm('b', (tx) =>
+      tx.clientAccount.create({
+        data: {
+          businessId: firms.b,
+          userId: login.id,
+          email: login.email,
+          clientId: clients.cB,
+          status: 'ACTIVE',
+        },
+      }),
+    );
+    const made = await sent(people.ownerB, theirs.id, clients.cB, 'b');
+    const mine = await getT(t.id);
+    expect(mine.recentUses.map((u) => u.usedIn?.id)).not.toContain(made.id);
+    expectError(await call('get', `/templates/${theirs.id}`, people.ownerA), 404, 'NOT_FOUND');
   });
 });
 

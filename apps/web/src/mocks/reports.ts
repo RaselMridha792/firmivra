@@ -2133,6 +2133,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         recipientEmails: [],
         deliverEmail: true,
         deliverInApp: false,
+        deliveryMessage: null,
         consecutiveFailures: 0,
         createdAt: nowIso(),
       });
@@ -2838,6 +2839,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           recipientEmails: [],
           deliverEmail: input.deliverEmail,
           deliverInApp: input.deliverInApp,
+          deliveryMessage: input.deliveryMessage || null,
           consecutiveFailures: 0,
           createdAt: nowIso(),
         };
@@ -2850,7 +2852,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         manage();
         const input = parseInput(UpdateReportScheduleRequest, body);
         const s = findSchedule(sid);
-        const { recipientUserIds, recipientEmails, ...fields } = input;
+        const { recipientUserIds, recipientEmails, deliveryTemplateId: _from, ...fields } = input;
+        // M17, as the API: an empty message is none.
+        if (fields.deliveryMessage === '') fields.deliveryMessage = null;
         if (recipientUserIds || recipientEmails) {
           s.recipientUsers = recipientsOk(
             s.dataSource,

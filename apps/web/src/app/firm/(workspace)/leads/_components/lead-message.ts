@@ -72,6 +72,17 @@ export function htmlToText(html: string): string {
   );
 }
 
+/** Plain words as the editor's paragraphs: a blank line starts a new one, a line break stays. */
+export const textToHtml = (text: string): string =>
+  text
+    .trim()
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .split(/\n{2,}/)
+    .map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`)
+    .join('');
+
 /** The email as sent: the message, then the member's signature after a blank line. */
 export const withSignature = (message: string, signature: string | null): string =>
   signature ? `${message}<p><br></p>${signature}` : message;

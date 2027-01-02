@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, CheckCircle, Info, PaperPlaneTilt } from '@phosphor-icons/react';
+import { Check, CheckCircle, Info } from '@phosphor-icons/react';
 import {
   CONVERSION_CATEGORY_LABELS,
   CONVERSION_OUTCOME_LABELS,
@@ -8,10 +8,11 @@ import {
 } from '@firmivra/types';
 import { Badge, Button, Callout, Card } from '@firmivra/ui';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../../../lib/query';
+import { PortalAccessCard } from '../../../../../business-advisory/_components/portal-invitation';
 
 const OUTCOME_TONE: Record<ConversionOutcome, 'success' | 'neutral' | 'info' | 'warning'> = {
   MOVED: 'success',
@@ -174,13 +175,8 @@ function LinkButton({
 }
 
 /** Shows the completed client conversion while keeping its page frames available in every API state. */
-export function ConvertLeadCompleteScreen({
-  leadId,
-  inviteSent,
-}: {
-  leadId: string;
-  inviteSent?: boolean;
-}) {
+export function ConvertLeadCompleteScreen({ leadId }: { leadId: string }) {
+  const [notice, setNotice] = useState<string>();
   const profile = useApiQuery(['lead-pipeline', 'profile', leadId], () =>
     api.leadPipeline.profile(leadId),
   );
@@ -301,21 +297,26 @@ export function ConvertLeadCompleteScreen({
           )}
         </Card>
 
+        {/* Templates Review 3 M04: the welcome and portal invitation, when it waited until now. */}
+        {completed && profile.data?.client ? (
+          <>
+            <PortalAccessCard
+              firmClientId={profile.data.client.id}
+              failed={false}
+              onDone={setNotice}
+            />
+            {notice ? (
+              <p role="status" className="text-sm font-medium text-text">
+                {notice}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+
         <Card
           data-testid="conversion-actions"
           className="flex flex-col gap-3 sm:flex-row sm:justify-end"
         >
-          {inviteSent === false ? (
-            <div className="flex flex-col gap-2 sm:mr-auto sm:max-w-sm">
-              <Button variant="secondary" disabled aria-describedby="invite-unavailable">
-                <PaperPlaneTilt aria-hidden weight="fill" className="size-4" />
-                Send portal invitation
-              </Button>
-              <p id="invite-unavailable" className="text-xs text-muted">
-                Portal invitations cannot be sent from this screen yet.
-              </p>
-            </div>
-          ) : null}
           {profile.data?.client ? (
             <LinkButton
               href={`/clients/${encodeURIComponent(profile.data.client.id)}`}

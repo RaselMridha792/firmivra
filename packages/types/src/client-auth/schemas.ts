@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ActionMessage } from '../templates/action-message.js';
 import { SearchText, text } from '../clients/text.js';
 import { Email, OneTimeCode, Password } from '../auth/schemas.js';
 import {
@@ -321,6 +322,11 @@ export const SignUpFields = z.object({
    * Automatic Approval leaves the sign-up waiting.
    */
   accountTypeUnsure: z.boolean().default(false),
+  /**
+   * Templates Review 3 R3-R05: whether the person wants the firm's announcements. False becomes
+   * the client's opt-outs on approval; they can change it later in My Profile.
+   */
+  announcements: z.boolean().default(true),
 });
 
 /**
@@ -698,6 +704,8 @@ export const ApproveSignUpRequest = z
      * DUPLICATE_EMAIL), and with no open match it is 409 NOT_A_CANDIDATE. Not with `clientId`.
      */
     separateReason: text(300, 'many', 'Say why this is a different person').optional(),
+    /** Templates Review 3 M02: the firm's welcome words, in place of the standard ones. */
+    message: ActionMessage.optional(),
     ...SignUpWrite,
   })
   .refine((b) => !(b.clientId && b.separateReason), {
@@ -728,6 +736,8 @@ export const DeclineSignUpRequest = z.strictObject({
   /** For the firm only; never sent to the client. */
   reason: text(500, 'many').optional(),
   notify: z.boolean().default(true),
+  /** Templates Review 3 M02: the firm's words for that email; not used when `notify` is off. */
+  message: ActionMessage.optional(),
   ...SignUpWrite,
 });
 export type DeclineSignUpRequest = z.input<typeof DeclineSignUpRequest>;

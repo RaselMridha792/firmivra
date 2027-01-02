@@ -17,6 +17,7 @@ import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { lockReachableClient, notFound } from '../storage/document-records.js';
+import { recordTemplateUse, requireUsableTemplate } from '../templates/template-use.js';
 import { memberNames, memberRef } from '../workspaces/common.js';
 import { actorOf, conflict, invalid, requireActiveMember } from './library.common.js';
 import type {
@@ -422,6 +423,8 @@ export class DocumentPacketsService {
       if (body.recipient.kind === 'MEMBER')
         await requireActiveMember(tx, businessId, body.recipient.userId);
       if (body.assignedUserId) await requireActiveMember(tx, businessId, body.assignedUserId);
+      if (body.messageTemplateId)
+        await requireUsableTemplate(tx, businessId, actor, body.messageTemplateId);
       // The template is checked either way; its items are copied unless the screen sent them.
       const fromTemplate = body.templateId
         ? await this.templateItems(tx, businessId, userId, body.templateId)
@@ -495,6 +498,20 @@ export class DocumentPacketsService {
         },
         { businessId },
       );
+      if (body.messageTemplateId) {
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.messageTemplateId,
+            purpose: 'MESSAGE',
+            entityType: 'document_request_packet',
+            entityId: packet.id,
+            usedByUserId: userId,
+          },
+          this.audit,
+        );
+      }
       return { id: packet.id, replay: false };
     });
     if (body.send && !replay) return this.send(tenant, userId, id);

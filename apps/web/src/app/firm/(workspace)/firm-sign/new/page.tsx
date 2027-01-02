@@ -11,6 +11,8 @@ export default async function NewSignatureRequestPage({
   searchParams: Promise<{
     clientId?: string;
     templateId?: string;
+    /** Templates M09: the approved Engagement Agreement the request is made from. */
+    agreement?: string;
     documentId?: string;
     engagementId?: string;
     taxReturnId?: string;
@@ -28,6 +30,7 @@ export default async function NewSignatureRequestPage({
   const {
     clientId,
     templateId,
+    agreement,
     documentId,
     engagementId,
     taxReturnId,
@@ -39,6 +42,7 @@ export default async function NewSignatureRequestPage({
     <NewRequest
       clientId={typeof clientId === 'string' ? clientId : undefined}
       templateId={typeof templateId === 'string' ? templateId : undefined}
+      agreementId={typeof agreement === 'string' ? agreement : undefined}
       documentId={typeof documentId === 'string' ? documentId : undefined}
       engagementId={typeof engagementId === 'string' ? engagementId : undefined}
       taxReturnId={typeof taxReturnId === 'string' ? taxReturnId : undefined}

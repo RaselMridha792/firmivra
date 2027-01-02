@@ -8,6 +8,7 @@ import type { NotifyConfig } from '../notify/config.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
 import { NotifyDeliveryError } from '../notify/notify.service.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { recordTemplateUse, requireTemplate } from '../templates/template-use.js';
 import { LeadEmailService } from './lead-email.service.js';
 import { invalid, type PipelineActor, reach, toE164, visibleLead } from './pipeline.shared.js';
 
@@ -44,6 +45,17 @@ export class LeadMessagesService {
     // the send is refused with Communications' reason and nothing is recorded as sent.
     if (sms && this.config.sms.mode !== 'sns') {
       throw invalid(SMS_NOT_READY, 'SMS_UNAVAILABLE');
+    }
+    // Templates Review 3 M04: words taken from a template name one of this firm's active ones.
+    const templateId = body.templateId;
+    if (templateId) {
+      await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+        requireTemplate(tx, businessId, templateId, [
+          'LEAD_FOLLOW_UP',
+          'APPOINTMENT',
+          sms ? 'SMS' : 'EMAIL',
+        ]),
+      );
     }
     const leads = await this.database.forBusiness(businessId).lead.findMany({
       where: {
@@ -90,8 +102,8 @@ export class LeadMessagesService {
       );
     }
     if (sent.length > 0) {
-      await this.database.withScope({ kind: 'business', businessId }, (tx) =>
-        tx.leadActivity.createMany({
+      await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
+        await tx.leadActivity.createMany({
           data: sent.map((leadId) => ({
             businessId,
             leadId,
@@ -100,11 +112,29 @@ export class LeadMessagesService {
             summary: sms ? null : (body.subject ?? null),
             metadata: { channel: body.channel },
           })),
-        }),
-      );
+        });
+        for (const entityId of templateId ? sent : []) {
+          await recordTemplateUse(
+            tx,
+            {
+              businessId,
+              templateId: templateId!,
+              purpose: 'MESSAGE',
+              entityType: 'lead',
+              entityId,
+              usedByUserId: actor.userId,
+            },
+            this.audit,
+          );
+        }
+      });
     }
     for (const id of sent) {
-      await this.audit.log('lead.message_sent', { type: 'lead', id }, { channel: body.channel });
+      await this.audit.log(
+        'lead.message_sent',
+        { type: 'lead', id },
+        { channel: body.channel, ...(templateId ? { templateId } : {}) },
+      );
     }
     return { changed: sent.length, skipped: ids.length - sent.length };
   }

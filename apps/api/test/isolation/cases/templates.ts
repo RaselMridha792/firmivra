@@ -82,9 +82,18 @@ const field = (): RecordDef => ({
 
 export const records: CaseModule['records'] = {
   tpl: template(),
+  /** M02/M04: an active one, whose words an action's email or a lead's message takes. */
+  tplActive: template({ status: 'ACTIVE' }),
   tplPatch: template(),
   /** TP-F08: a Task template, which stands for one of the firm's task templates. */
   tplTask: template({ kind: 'TASK', subject: null, body: 'Fake step' }),
+  /** An active Task template, whose steps a new task's checklist takes. */
+  tplTaskActive: template({ kind: 'TASK', subject: null, status: 'ACTIVE' }),
+  /** R3-M10: an active Tax Workflow template, whose steps a return's checklist takes. */
+  tplTaxWorkflow: template({ kind: 'TAX_WORKFLOW', subject: null, status: 'ACTIVE' }),
+  /** R3-M18: active ones, which a service or package may be mapped to. */
+  tplIntakeActive: template({ kind: 'INTAKE_ORGANIZER', subject: null, status: 'ACTIVE' }),
+  tplAgreementActive: template({ kind: 'ENGAGEMENT_AGREEMENT', subject: null, status: 'ACTIVE' }),
   tplArchive: template(),
   tplRestore: template({ status: 'ARCHIVED', archivedAt: STAMP }),
   tplShares: template(),
@@ -104,6 +113,23 @@ export const records: CaseModule['records'] = {
   templateCategoryOrder: category(),
   templateField: field(),
   templateFieldDelete: field(),
+  /** M03: an active Appointment template, whose words a client's notice takes. */
+  tplAppointmentActive: template({ kind: 'APPOINTMENT', status: 'ACTIVE' }),
+  /** M09: an active agreement linked to the world's Firm Sign template. */
+  tplAgreementLinked: {
+    async create(ctx) {
+      const id = await template({ kind: 'ENGAGEMENT_AGREEMENT', status: 'ACTIVE' }).create(ctx);
+      await ctx.tx.esignTemplateLink.create({
+        data: {
+          businessId: ctx.businessId,
+          templateId: id,
+          esignTemplateId: await ctx.get('esignTemplate'),
+          fieldMapping: [],
+        },
+      });
+      return id;
+    },
+  },
 };
 
 export const cases: CaseModule['cases'] = {
@@ -152,6 +178,8 @@ export const cases: CaseModule['cases'] = {
       appointmentId: 'appointment',
       invoiceId: 'invoice',
       taskId: 'task',
+      signUpId: 'pendingClientAccount',
+      leadId: 'lead',
     },
     body: {},
   },

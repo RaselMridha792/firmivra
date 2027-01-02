@@ -25,6 +25,7 @@ import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { checkAssignee, conflict, notFound, toDay } from '../workspaces/common.js';
+import { recordTemplateUse, requireEmailTemplate } from '../templates/template-use.js';
 import { rowInclude, toRow } from './intake-workspace.service.js';
 import { emailLeadLink, newLeadLink } from './lead-link.js';
 import type { SendBody, SendDraftBody } from './workspace-input.js';
@@ -504,6 +505,7 @@ export class IntakeSendService {
       const to = await this.recipient(tx, by, recipientRef, form.serviceId, body.engagementId);
       if (body.appointmentId) await this.appointmentOf(tx, businessId, to, body.appointmentId);
       if (body.taxReturnId) await this.returnOf(tx, businessId, to, body.taxReturnId);
+      if (body.templateId) await requireEmailTemplate(tx, businessId, body.templateId);
       if (body.channel === 'PORTAL') {
         const login = await tx.clientAccount.findFirst({
           where: { businessId, clientId: to.clientId!, status: 'ACTIVE' },
@@ -636,9 +638,24 @@ export class IntakeSendService {
           fromDraft: draft !== null,
           ...(body.appointmentId ? { appointmentId: body.appointmentId } : {}),
           ...(body.taxReturnId ? { taxReturnId: body.taxReturnId } : {}),
+          ...(body.templateId ? { templateId: body.templateId } : {}),
           ...(by.via ? { via: by.via } : {}),
         },
       );
+      if (body.templateId) {
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'intake',
+            entityId: intake.id,
+            usedByUserId: userId,
+          },
+          this.audit,
+        );
+      }
       // Review Two 10c: a reminder the order rules skip is in History from the start, as the
       // send screen said (the schedule job never sends it).
       const plan = intakeReminderPlan({

@@ -13,6 +13,7 @@ import {
   LeadStatus,
 } from '../db-enums.js';
 import { UPLOAD_FILE_FACTS, uploadNameFitsType } from '../documents/schemas.js';
+import { ActionMessage } from '../templates/action-message.js';
 import { EMAIL_HTML_MAX } from './email.js';
 import { ApplyLeadSequenceRequest } from './sequence-apply.js';
 import { ConversionReceiptItem } from './conversion.js';
@@ -419,6 +420,8 @@ export const LeadMessageRequest = z
     subject: clearable(text(200)),
     body: text(5000, 'many'),
     html: z.string().trim().min(1).max(EMAIL_HTML_MAX).optional(),
+    /** Templates Review 3 M04: the active template the words came from; its use is recorded. */
+    templateId: z.uuid().optional(),
   })
   .refine((m) => m.html === undefined || m.channel === 'EMAIL', {
     path: ['html'],
@@ -732,6 +735,8 @@ export const ConvertLeadToClientRequest = z.strictObject({
   carryOver: CarryOver.prefault({}),
   /** Client Portal Access: send the invitation now, or later by hand. */
   sendPortalInvite: z.boolean().default(true),
+  /** Templates Review 3 M04: the welcome email's own words, when the invitation goes out now. */
+  message: ActionMessage.optional(),
 });
 export type ConvertLeadToClientRequest = z.input<typeof ConvertLeadToClientRequest>;
 

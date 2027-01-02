@@ -183,6 +183,11 @@ export const CreateMessageThreadRequest = z.strictObject({
   related: z.strictObject({ type: RelatedRecord.shape.type, id: z.uuid() }).optional(),
   /** Default true. */
   repliesEnabled: z.boolean().optional(),
+  /**
+   * Templates Review 3: the firm's template the words came from (active, one the sender may use,
+   * else 404 and nothing is sent). Its use is recorded; the message keeps its own text.
+   */
+  messageTemplateId: z.uuid().optional(),
   /** Tax Returns Review 2 (Messaging): this send's email choices (see MessageDelivery). */
   delivery: MessageDelivery.optional(),
   /**
@@ -239,6 +244,8 @@ export const SendFirmMessageRequest = z
     /** M22: may be left out when files are attached (the message then says what was sent). */
     body: MessageBody.optional(),
     documentIds: MessageDocumentIds.optional(),
+    /** Templates Review 3 M08: as on a new conversation. */
+    messageTemplateId: z.uuid().optional(),
     /** Tax Returns Review 2 (Messaging): this send's email choices (see MessageDelivery). */
     delivery: MessageDelivery.optional(),
   })

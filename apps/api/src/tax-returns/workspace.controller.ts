@@ -41,6 +41,7 @@ import {
   ApprovalBody,
   ApproveBody,
   AttemptBody,
+  ChecklistFromTemplateBody,
   ChecklistItemBody,
   EfileQ,
   IssueBody,
@@ -386,6 +387,20 @@ export class TaxReturnWorkspaceController {
     @Body(new ZodValidationPipe(ChecklistItemBody)) body: Out<typeof ChecklistItemBody>,
   ): Promise<TaxChecklist> {
     return { items: await this.review.addChecklistItem(tenant, auth.userId, id, body) };
+  }
+
+  /** Templates Review 3 M10: a template's reviewed steps on the return's own checklist. */
+  @Post(':id/checklist/from-template')
+  @HttpCode(200)
+  @Access('TAX_RETURNS', 'EDIT')
+  async addChecklistFromTemplate(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(ChecklistFromTemplateBody))
+    body: Out<typeof ChecklistFromTemplateBody>,
+  ): Promise<TaxChecklist> {
+    return { items: await this.review.addChecklistFromTemplate(tenant, auth.userId, id, body) };
   }
 
   @Patch(':id/checklist/:itemId')

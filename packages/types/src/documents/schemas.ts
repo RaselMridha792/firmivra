@@ -448,6 +448,11 @@ export const CreateDocumentRequestRequest = z.strictObject({
   instructions: clearable(text(1000, 'many')),
   categoryId: z.uuid().nullable().optional(),
   dueOn: clearable(CalendarDate),
+  /**
+   * Templates M14: the Document Request template the instructions came from (this firm's, active
+   * and one the member may use, else 404). Its use is recorded on the request.
+   */
+  messageTemplateId: z.uuid().optional(),
 });
 export type CreateDocumentRequestRequest = z.input<typeof CreateDocumentRequestRequest>;
 

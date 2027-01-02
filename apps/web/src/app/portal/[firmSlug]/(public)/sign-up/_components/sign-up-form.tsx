@@ -125,6 +125,7 @@ export function SignUpForm() {
       confirm: '',
       accountType: 'INDIVIDUAL',
       accountTypeUnsure: false,
+      announcements: true,
       business: {
         name: '',
         addressLine1: '',
@@ -412,6 +413,22 @@ export function SignUpForm() {
             </span>
           </div>
           {errors.agree ? <p className="text-xs text-danger">{errors.agree.message}</p> : null}
+        </div>
+        {/* R3-R05: the same choice as My Profile's Announcements card. */}
+        <div className="md:col-span-2">
+          <label className="flex min-h-11 items-center gap-3 text-base text-text">
+            <input
+              type="checkbox"
+              className={AGREEMENT_CHECKBOX_CLASSES}
+              aria-describedby="announcements-note"
+              {...form.register('announcements')}
+            />
+            Send me announcements
+          </label>
+          <p id="announcements-note" className="text-sm text-muted">
+            News and updates from {business.name}. You can change this later in My Profile. Notices
+            about your account and services always reach you.
+          </p>
         </div>
         {create.isError ? (
           <p role="alert" className="text-sm text-danger md:col-span-2">

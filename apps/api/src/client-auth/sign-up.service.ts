@@ -39,12 +39,20 @@ import {
 } from './verification-codes.service.js';
 
 /** What the form says about the account itself, kept with it like the account type (R04). */
-type AccountDetails = Pick<SignUpSession, 'accountType' | 'business' | 'classificationReview'>;
+type AccountDetails = Pick<
+  SignUpSession,
+  'accountType' | 'business' | 'classificationReview' | 'announcementOptOut'
+>;
 const detailColumns = (
   d: AccountDetails,
-): SignUpBusinessColumns & { accountType: AccountType; classificationReview: boolean } => ({
+): SignUpBusinessColumns & {
+  accountType: AccountType;
+  classificationReview: boolean;
+  announcementOptOut: boolean;
+} => ({
   accountType: d.accountType,
   classificationReview: d.classificationReview,
+  announcementOptOut: d.announcementOptOut,
   businessName: d.business?.name ?? null,
   businessAddressLine1: d.business?.addressLine1 ?? null,
   businessAddressLine2: d.business?.addressLine2 ?? null,
@@ -253,6 +261,7 @@ export class SignUpService {
         accountType: input.accountType,
         business: input.business ?? null,
         classificationReview: input.accountTypeUnsure,
+        announcementOptOut: !input.announcements,
       };
       const accountId = await this.attach(
         firm,
@@ -525,6 +534,7 @@ export class SignUpService {
             accountType: s.accountType,
             business: s.business,
             classificationReview: s.classificationReview,
+            announcementOptOut: s.announcementOptOut,
           },
           sendNow,
         );
@@ -1113,6 +1123,7 @@ export class SignUpService {
         clientId: decision.clientId,
         linked: false,
         automatic: true,
+        ...(decision.announcementsOff ? { announcementsOff: true } : {}),
         policyVersion: decision.policyVersion,
         correlationId: decision.correlationId,
       },

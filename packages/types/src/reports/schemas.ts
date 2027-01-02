@@ -832,6 +832,10 @@ export { DownloadLink as ReportDownloadLink };
 /** The run time, in the firm's time zone: HH:mm on the hour or in 5-minute steps. */
 const RunTime = z.string().regex(/^([01]\d|2[0-3]):[0-5][05]$/, 'Use HH:mm in 5 minute steps');
 
+/** M17: the longest delivery message (report_schedules.delivery_message). */
+export const REPORT_DELIVERY_MESSAGE_MAX = 2000;
+const DeliveryMessage = z.string().trim().max(REPORT_DELIVERY_MESSAGE_MAX).nullable().optional();
+
 const ScheduleFields = {
   name: text(120),
   /** CUSTOM (every so many days, weeks or months): only an Owner or an Admin makes or changes one. */
@@ -858,6 +862,13 @@ const ScheduleFields = {
   recipientEmails: z.array(z.email().max(254)).max(20).optional().default([]),
   deliverEmail: z.boolean().optional().default(true),
   deliverInApp: z.boolean().optional().default(false),
+  /**
+   * Templates Review 3 M17: the firm's own message in the report's email, above the link. Null or
+   * empty: the standard email. 400 while a merge field in it is still unfilled.
+   */
+  deliveryMessage: DeliveryMessage,
+  /** The active Email template the message came from, when it did; its use is recorded. */
+  deliveryTemplateId: z.uuid().optional(),
   active: z.boolean().optional().default(true),
 };
 
@@ -933,6 +944,8 @@ export const UpdateReportScheduleRequest = z
     recipientEmails: z.array(z.email().max(254)).max(20).optional(),
     deliverEmail: z.boolean().optional(),
     deliverInApp: z.boolean().optional(),
+    deliveryMessage: ScheduleFields.deliveryMessage,
+    deliveryTemplateId: ScheduleFields.deliveryTemplateId,
   })
   .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
 export type UpdateReportScheduleRequest = z.input<typeof UpdateReportScheduleRequest>;
@@ -957,6 +970,8 @@ export const ReportScheduleDetail = ReportScheduleRow.extend({
   recipientEmails: z.array(z.string()),
   deliverEmail: z.boolean(),
   deliverInApp: z.boolean(),
+  /** M17: the firm's own message in the email; null: the standard email. */
+  deliveryMessage: z.string().nullable(),
   consecutiveFailures: z.number().int(),
   createdAt: DateTime,
 });

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ApiRequestError,
   type AppointmentNotice,
   type AppointmentRecord,
   LEAD_APPOINTMENT_OUTCOME_LABELS,
@@ -34,6 +35,7 @@ import {
 import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { OriginLink, useOriginNavigate } from '../../../../../../components/origin-link';
+import { type PickedTemplate, TemplatePicker } from '../../../../../../components/template-picker';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useMyGrants } from '../../../../../../lib/my-grants';
@@ -47,6 +49,7 @@ import {
   dateAndTime,
 } from '../../_components/appointments-parts';
 import { todayIn } from '../../_components/time';
+import { isCancelWords, isNoShowWords } from '../../_components/appointment-template-fit';
 import { WaitlistRequests } from '../../_components/waitlist-requests';
 import { CALENDAR_ERRORS } from '../../_components/shared';
 
@@ -507,6 +510,7 @@ export function DetailScreen({ id }: { id: string }) {
           name={r.internal ? 'Team Meeting' : r.contact.name}
           // P4-2: a lead's own appointment (its contact is the lead) records an outcome.
           leadId={r.contact.kind === 'LEAD' ? r.contact.id : null}
+          clientId={r.contact.kind === 'CLIENT' ? r.contact.id : null}
           canConvert={r.contact.kind === 'LEAD' && r.contact.leadReach === true}
           timeZone={r.timezone}
           series={r.seriesId !== null}
@@ -660,6 +664,12 @@ const OUTCOME_HINTS: Record<LeadAppointmentOutcome, string> = {
     'A service was chosen. Next, Convert to Client makes them a New client; you can complete intake for them there.',
 };
 
+/** The fields a series' cancellation reason keeps: filled per occurrence when it is cancelled. */
+const OWN_TIME = {
+  'Appointment Date': '[Appointment Date]',
+  'Appointment Time': '[Appointment Time]',
+};
+
 /**
  * Mark Completed, No-Show or Cancel (R12's calls), after asking; Cancel takes a reason. P4-2:
  * completing a lead's own appointment (`leadId`: a lead, no client yet) records its outcome and
@@ -670,6 +680,7 @@ export function CloseModal({
   ask,
   name,
   leadId = null,
+  clientId = null,
   canConvert = false,
   timeZone,
   series = false,
@@ -682,6 +693,8 @@ export function CloseModal({
   /** Review 2 (R2): one of a repeating series: Cancel asks which occurrences. */
   series?: boolean;
   leadId?: string | null;
+  /** Its client, whose name and details fill a template's words. */
+  clientId?: string | null;
   /**
    * The member reaches the lead (its owner, or an Owner or Admin): only they are offered Convert to
    * New client; the appointment's own staff member records the other two (the lead's answer, Nov 18).
@@ -694,6 +707,11 @@ export function CloseModal({
 }) {
   const look = ASKS[ask];
   const [reason, setReason] = useState('');
+  // Templates M03: the Appointment template the client's words came from, until they are edited.
+  const [picked, setPicked] = useState<PickedTemplate | null>(null);
+  const [noShowMessage, setNoShowMessage] = useState('');
+  // A lead's own appointment has no client notice for a no-show.
+  const noShowWords = ask === 'noShow' && !leadId;
   const [scope, setScope] = useState<SeriesScope>('THIS');
   const withOutcome = ask === 'complete' && !!leadId;
   const [outcome, setOutcome] = useState<LeadAppointmentOutcome | null>(null);
@@ -715,6 +733,7 @@ export function CloseModal({
         ? api.appointments.cancel(id, {
             reason: reason.trim() || null,
             ...(series ? { scope } : {}),
+            ...(picked && reason.trim() ? { templateId: picked.templateId } : {}),
           })
         : ask === 'complete'
           ? api.appointments.complete(
@@ -727,7 +746,15 @@ export function CloseModal({
                   }
                 : {},
             )
-          : api.appointments.noShow(id),
+          : api.appointments.noShow(
+              id,
+              noShowWords && noShowMessage.trim()
+                ? {
+                    message: noShowMessage.trim(),
+                    ...(picked ? { templateId: picked.templateId } : {}),
+                  }
+                : {},
+            ),
     { invalidate: SCHEDULING },
   );
   const submit = () => {
@@ -826,12 +853,63 @@ export function CloseModal({
             rows={2}
             maxLength={500}
             value={reason}
-            onChange={(e) => setReason(e.target.value)}
+            onChange={(e) => {
+              setReason(e.target.value);
+              setPicked(null);
+            }}
           />
+        ) : null}
+        {noShowWords ? (
+          <Textarea
+            label="Message to client (optional)"
+            hint="Added to the missed-appointment email the client gets. Blank sends the standard wording."
+            rows={2}
+            maxLength={500}
+            value={noShowMessage}
+            onChange={(e) => {
+              setNoShowMessage(e.target.value);
+              setPicked(null);
+            }}
+          />
+        ) : null}
+        {(ask === 'cancel' || noShowWords) && clientId ? (
+          // Templates M03: the firm's Appointment templates, those about this action first. They
+          // are filled from the client, so an appointment without one offers none.
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <TemplatePicker
+                kind="APPOINTMENT"
+                target={ask === 'cancel' ? 'Reason' : 'Message to client'}
+                channel={
+                  ask === 'cancel'
+                    ? 'Reason, in the cancellation email the client receives'
+                    : 'Message to client, in the missed-appointment email'
+                }
+                maxLength={500}
+                context={{ appointmentId: id, clientId }}
+                // R2: one reason for several occurrences: each is filled with its own date and time.
+                values={ask === 'cancel' && series ? OWN_TIME : undefined}
+                suggest={ask === 'cancel' ? isCancelWords : isNoShowWords}
+                onPick={(t) => {
+                  const words = t.text.slice(0, 500);
+                  if (ask === 'cancel') setReason(words);
+                  else setNoShowMessage(words);
+                  setPicked(t);
+                }}
+              />
+            </div>
+            {picked ? (
+              <p className="text-xs text-muted" data-testid="close-template-note">
+                From “{picked.name}”. Edit it here; the template is not changed.
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {run.error ? (
           <Callout icon={Info} tone="amber" surface="warning" size="compact">
-            {errorMessage(run.error, DETAIL_ERRORS)}
+            {(run.error instanceof ApiRequestError
+              ? run.error.details?.find((d) => d.path === 'reason')?.message
+              : undefined) ?? errorMessage(run.error, DETAIL_ERRORS)}
             {errorCode(run.error) === 'NOT_FOUND'
               ? ' Reload the page to see its current state.'
               : ''}

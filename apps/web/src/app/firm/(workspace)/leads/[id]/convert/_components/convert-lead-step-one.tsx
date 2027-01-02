@@ -40,6 +40,11 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
+import {
+  CONVERTED_LEAD,
+  emailBlocked,
+  useActionEmail,
+} from '../../../../../../../components/action-email';
 import { api } from '../../../../../../../lib/api';
 import { errorCode } from '../../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../../lib/query';
@@ -649,6 +654,17 @@ function LeadConversionRightRail({
   highlighted?: boolean;
 }) {
   const cardClassName = `p-3 ${highlighted ? 'border-info-soft' : ''}`;
+  // Templates Review 3 M04: the welcome in the firm's own words, with the portal invitation.
+  const email = useActionEmail({
+    context: draft ? { leadId: draft.leadId } : null,
+    target: 'Welcome',
+    audience: CONVERTED_LEAD,
+    adds: `It goes to ${draft?.email || 'the client'}, with the private invitation link added under it.`,
+    store: {
+      draft: draft?.inviteEmail,
+      setDraft: (inviteEmail) => update({ inviteEmail }),
+    },
+  });
   return (
     <div
       data-testid={highlighted ? 'convert-lead-portal-step-column' : undefined}
@@ -721,6 +737,9 @@ function LeadConversionRightRail({
             </span>
           </label>
         </fieldset>
+        {highlighted && draft?.sendPortalInvite ? (
+          <div className="mt-3">{email.section}</div>
+        ) : null}
       </Card>
       <Card className={cardClassName} data-testid="convert-lead-after-conversion">
         <SectionTitle icon={CheckCircle} title="After Conversion" tone="plain" iconTone="success" />
@@ -760,6 +779,8 @@ export function ConvertLeadStepOne({ activeStep = 'review' }: { activeStep?: Con
   const { draft, update } = useConvertDraft(profile);
   const [checked, setChecked] = useState(false);
   const errors: DraftErrors = checked && draft ? draftErrors(draft) : {};
+  const inviteHeld =
+    activeStep === 'portal' && !!draft?.sendPortalInvite && emailBlocked(draft.inviteEmail);
   const next =
     activeStep === 'review'
       ? `/leads/${id}/convert/details`
@@ -772,6 +793,8 @@ export function ConvertLeadStepOne({ activeStep = 'review' }: { activeStep?: Con
       setChecked(true);
       return;
     }
+    // M04: the welcome's words are completed here, where they are written.
+    if (inviteHeld) return;
     router.push(next);
   };
 
@@ -894,7 +917,7 @@ export function ConvertLeadStepOne({ activeStep = 'review' }: { activeStep?: Con
         >
           {activeStep === 'portal' ? 'Back' : 'Cancel'}
         </Button>
-        <Button disabled={!draft} onClick={onContinue}>
+        <Button disabled={!draft || inviteHeld} onClick={onContinue}>
           Review &amp; Continue <span aria-hidden="true">→</span>
         </Button>
       </footer>

@@ -18,7 +18,11 @@ test('R3-R02: Use in Firm Sign opens the linked esign template, not a 404', asyn
   await expect(link).toBeVisible();
   const href = await link.getAttribute('href');
   expect(href).toMatch(/^\/firm-sign\/new\?templateId=/);
-  expect(href).not.toContain('0199c0f0-7100'); // not the message template's own id
+  // The Firm Sign template is the linked one, not the message template's own id; M09: that id
+  // goes along only as the agreement the request's email comes from.
+  const params = new URL(href!, 'http://x').searchParams;
+  expect(params.get('templateId')).not.toContain('0199c0f0-7100');
+  expect(params.get('agreement')).toContain('0199c0f0-7100');
   await link.click();
   await expect(page).toHaveURL(/\/firm-sign\/new\?templateId=/);
   await expect(page.getByText('New signature request', { exact: false }).first()).toBeVisible();

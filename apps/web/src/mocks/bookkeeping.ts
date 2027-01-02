@@ -42,6 +42,9 @@ import {
   BookkeepingStatusRequest,
   ConnectBookkeepingRequest,
   CreateBookkeepingPeriodRequest,
+  StartBookkeepingWorkflowRequest,
+  closeItemsFromSteps,
+  workflowPeriodEnd,
   ClearBookkeepingReconciliationItemsRequest,
   CreateBookkeepingReconciliationRequest,
   DEFAULT_CLOSE_CHECKLIST,
@@ -2630,6 +2633,40 @@ export function createBookkeepingMock({
         refreshWs(c);
         return p;
       }),
+    // M11: the period of a close, with the reviewed steps; a task's id for the others (the Tasks
+    // mock keeps its own list).
+    startWorkflow: async (cid, body) => {
+      const input = parseInput(StartBookkeepingWorkflowRequest, body);
+      if (input.workflow !== 'MONTHLY_CLOSE' && input.workflow !== 'QUARTERLY_CLOSE')
+        return run(() => {
+          findClient(cid);
+          return { workflow: input.workflow, kind: 'TASK' as const, id: id('b700') };
+        });
+      const month = input.workflow === 'MONTHLY_CLOSE';
+      const year = input.periodStart.slice(0, 4);
+      const made = await api.createPeriod(cid, {
+        kind: month ? 'MONTH' : 'QUARTER',
+        periodStart: input.periodStart,
+        periodEnd: workflowPeriodEnd(input.workflow, input.periodStart),
+        ...(month ? {} : { label: `Q${(Number(input.periodStart.slice(5, 7)) + 2) / 3} ${year}` }),
+      });
+      return run(() => {
+        const p = findPeriod(made.id);
+        p.closeItems = closeItemsFromSteps(input.steps, settings.closeChecklist).map((k, n) => ({
+          id: id('b500'),
+          itemKey: k.key,
+          label: k.label,
+          required: k.required,
+          position: n,
+          completed: false,
+          completedAt: null,
+          completedBy: null,
+          note: null,
+        }));
+        progressOf(p);
+        return { workflow: input.workflow, kind: 'PERIOD' as const, id: p.id };
+      });
+    },
     getPeriod: (pid) => run(() => findPeriod(pid)),
     updatePeriod: (pid, body) =>
       run(() => {

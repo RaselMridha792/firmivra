@@ -10,12 +10,14 @@ import {
 import type { ClientsActor } from '../clients/clients.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
+import { reach, visibleLead } from '../leads/pipeline.shared.js';
 import { LIVE_TASK, liveClient } from '../tasks/task-common.js';
 import { notFound } from '../workspaces/common.js';
 import { sanitize, stripTags } from './html.js';
 import { BUILT_IN_FIELDS, fill, smsLength } from './merge-fields.js';
 import { PLAIN_KINDS } from './templates.common.js';
 import { withClient } from '../appointments/appointment-party.js';
+import { inFullWhere } from '../appointments/calendar-data.js';
 import { logoUrl } from '../settings/logo-checks.js';
 import { firmFooter } from './firm-footer.js';
 
@@ -138,7 +140,10 @@ export class TemplateRenderService {
     tx: TxClient,
     businessId: string,
     actor: ClientsActor,
-    ids: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId' | 'taskId'>,
+    ids: Pick<
+      PreviewTemplateRequest,
+      'clientId' | 'appointmentId' | 'invoiceId' | 'taskId' | 'signUpId' | 'leadId'
+    >,
   ): Promise<Values> {
     const values: Values = new Map();
     const firm = await tx.business.findUniqueOrThrow({
@@ -174,13 +179,30 @@ export class TemplateRenderService {
     put(values, 'Staff Phone', me?.user.phone);
 
     put(values, 'Client Portal Link', this.portal(firm.slug));
-    put(values, 'Portal Message Link', this.portal(firm.slug, '/messages'));
-    put(values, 'Reschedule Link', this.portal(firm.slug, '/appointments'));
-    put(values, 'Document Upload Link', this.portal(firm.slug, '/documents'));
+    // M04: a lead has no sign-in, so the portal's own pages stay open for staff to replace.
+    if (ids.clientId || !ids.leadId) {
+      put(values, 'Portal Message Link', this.portal(firm.slug, '/messages'));
+      put(values, 'Reschedule Link', this.portal(firm.slug, '/appointments'));
+      put(values, 'Document Upload Link', this.portal(firm.slug, '/documents'));
+    }
 
-    if (ids.clientId) await this.client(tx, businessId, actor, ids.clientId, values);
-    if (ids.appointmentId) {
-      await this.appointment(tx, businessId, actor, ids.appointmentId, zone, values);
+    if (ids.clientId) {
+      await this.client(tx, businessId, actor, ids.clientId, values, ids.appointmentId);
+    }
+    if (ids.signUpId) {
+      const s = await this.signUp(tx, businessId, actor, ids.signUpId);
+      const [first, ...rest] = s.name.split(' ');
+      put(values, 'Client First Name', first);
+      put(values, 'Client Last Name', rest.join(' '));
+      put(values, 'Client Full Name', s.name);
+      put(values, 'Email Address', s.email);
+    }
+    // M04: a lead's appointment is the one named, or else its next one.
+    const own = ids.leadId ? await this.lead(tx, businessId, actor, ids.leadId, values) : undefined;
+    const appointmentId = ids.appointmentId ?? (ids.clientId ? undefined : own?.nextAppointmentId);
+    if (appointmentId) {
+      const of = ids.clientId ? undefined : ids.leadId;
+      await this.appointment(tx, businessId, actor, appointmentId, zone, values, of);
     }
     if (ids.invoiceId)
       await this.invoice(tx, businessId, actor, ids.invoiceId, zone, firm.slug, values);
@@ -192,8 +214,17 @@ export class TemplateRenderService {
     return values;
   }
 
-  /** A client the actor may reach: Staff only the clients assigned to them (404 otherwise). */
-  private async reachable(tx: TxClient, businessId: string, actor: ClientsActor, clientId: string) {
+  /**
+   * A client the actor may reach: Staff only the clients assigned to them (404 otherwise). M03: or,
+   * for `appointmentId`, the client of that appointment when the calendar shows it to them in full.
+   */
+  private async reachable(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    clientId: string,
+    appointmentId?: string,
+  ) {
     const client = await tx.client.findFirst({
       where: { businessId, id: clientId },
       select: {
@@ -205,8 +236,14 @@ export class TemplateRenderService {
         profile: { select: { firstName: true, lastName: true } },
       },
     });
-    if (!client || (actor.role === 'STAFF' && client.assignedUserId !== actor.userId)) {
-      throw notFound();
+    if (!client) throw notFound();
+    if (actor.role === 'STAFF' && client.assignedUserId !== actor.userId) {
+      const theirs = appointmentId
+        ? await tx.appointment.count({
+            where: { AND: [{ businessId, id: appointmentId, clientId }, inFullWhere(actor)] },
+          })
+        : 0;
+      if (theirs === 0) throw notFound();
     }
     return client;
   }
@@ -239,8 +276,76 @@ export class TemplateRenderService {
             )?.clientId
           : null);
     if (!clientId) return null;
-    const c = await this.reachable(tx, businessId, actor, clientId);
+    const c = await this.reachable(tx, businessId, actor, clientId, ids.appointmentId);
     return { name: c.displayName, email: c.email ?? null, phone: c.phone ?? null };
+  }
+
+  /** M02: a waiting sign-up's applicant, for those who decide sign-ups (404 otherwise). */
+  async signUp(tx: TxClient, businessId: string, actor: ClientsActor, id: string) {
+    const account =
+      actor.role === 'STAFF'
+        ? null
+        : await tx.clientAccount.findFirst({
+            where: { businessId, id, status: 'PENDING_APPROVAL' },
+            select: { email: true, user: { select: { name: true } } },
+          });
+    if (!account) throw notFound();
+    return { name: account.user.name, email: account.email, phone: null };
+  }
+
+  /** M04: a lead by the lead pages' reach: Staff their own, never an archived one (404 otherwise). */
+  private async leadOf(tx: TxClient, businessId: string, actor: ClientsActor, id: string) {
+    const lead = await tx.lead.findFirst({
+      where: { AND: [visibleLead(businessId), reach(actor), { id, archivedAt: null }] },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        phone: true,
+        service: { select: { name: true } },
+        services: {
+          orderBy: { createdAt: 'asc' },
+          select: { service: { select: { name: true } } },
+        },
+      },
+    });
+    if (!lead) throw notFound();
+    return lead;
+  }
+
+  /** M04: the lead a message goes to, for the review before it is used. */
+  async leadRecipient(tx: TxClient, businessId: string, actor: ClientsActor, id: string) {
+    const lead = await this.leadOf(tx, businessId, actor, id);
+    return {
+      name: `${lead.firstName} ${lead.lastName}`.trim(),
+      email: lead.email,
+      phone: lead.phone,
+    };
+  }
+
+  /** M04: a lead's own details and services, and which appointment comes next. */
+  private async lead(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    values: Values,
+  ) {
+    const lead = await this.leadOf(tx, businessId, actor, id);
+    put(values, 'Client First Name', lead.firstName);
+    put(values, 'Client Last Name', lead.lastName);
+    put(values, 'Client Full Name', `${lead.firstName} ${lead.lastName}`.trim());
+    put(values, 'Email Address', lead.email);
+    put(values, 'Phone Number', lead.phone);
+    const services = lead.services.length ? lead.services.map((s) => s.service) : [lead.service];
+    put(values, 'Service Name', services.map((s) => s.name).join(', '));
+    const next = await tx.appointment.findFirst({
+      where: { businessId, leadId: id, status: 'SCHEDULED', startsAt: { gte: new Date() } },
+      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+      select: { id: true },
+    });
+    return { nextAppointmentId: next?.id };
   }
 
   private async client(
@@ -249,8 +354,9 @@ export class TemplateRenderService {
     actor: ClientsActor,
     clientId: string,
     values: Values,
+    appointmentId?: string,
   ) {
-    const c = await this.reachable(tx, businessId, actor, clientId);
+    const c = await this.reachable(tx, businessId, actor, clientId, appointmentId);
     const [first, ...rest] = c.displayName.split(' ');
     put(values, 'Client First Name', c.profile?.firstName ?? first);
     put(values, 'Client Last Name', c.profile?.lastName ?? (rest.join(' ') || null));
@@ -266,9 +372,11 @@ export class TemplateRenderService {
     id: string,
     zone: string,
     values: Values,
+    /** The lead it must belong to (already reached), for a message to that lead. */
+    leadId?: string,
   ) {
     const a = await tx.appointment.findFirst({
-      where: { businessId, id },
+      where: { businessId, id, ...(leadId ? { leadId } : {}) },
       select: {
         clientId: true,
         startsAt: true,
@@ -280,7 +388,7 @@ export class TemplateRenderService {
     });
     if (!a) throw notFound();
     // P4-1: a template's client fields need a client; a lead's own appointment is refused here.
-    await this.reachable(tx, businessId, actor, withClient(a).clientId);
+    if (!leadId) await this.reachable(tx, businessId, actor, withClient(a).clientId, id);
     const at = a.timeZone ?? zone;
     put(values, 'Appointment Date', dateIn(at, a.startsAt, 'date'));
     put(values, 'Appointment Time', dateIn(at, a.startsAt, 'time'));
@@ -308,6 +416,12 @@ export class TemplateRenderService {
         totalCents: true,
         issuedAt: true,
         dueOn: true,
+        // Templates M07: what was received, as the invoice page counts it (invoice-view money()).
+        payments: {
+          where: { status: { in: ['SUCCEEDED', 'REFUNDED'] } },
+          select: { amountCents: true },
+        },
+        offlinePayments: { where: { voidedAt: null }, select: { amountCents: true } },
       },
     });
     if (!i) throw notFound();
@@ -320,9 +434,14 @@ export class TemplateRenderService {
       'Payment Status',
       i.status === 'PAID' ? 'Paid' : i.status === 'OPEN' ? 'Open' : null,
     );
-    // Money is the invoice's total while it is open and nothing once paid; partial payments are
-    // not summed here, so a field this cannot be sure of stays unresolved.
+    // Templates M07: what is still to pay, as on the invoice page: the total less what was
+    // received (Stripe payments that succeeded or were later refunded, and live offline payments);
+    // nothing once paid. A draft or canceled invoice has no balance to state.
     if (i.status === 'PAID') put(values, 'Balance Due', money(0, i.currency));
+    if (i.status === 'OPEN') {
+      const received = [...i.payments, ...i.offlinePayments].reduce((s, p) => s + p.amountCents, 0);
+      put(values, 'Balance Due', money(Math.max(0, i.totalCents - received), i.currency));
+    }
     // Client Portal Review 3 R10: the invoice's own page, where Pay Now is.
     if (i.status === 'OPEN') put(values, 'Payment Link', this.portal(slug, `/invoices/${id}`));
   }

@@ -115,6 +115,8 @@ export const BookkeepingErrorCode = z.enum([
   'NOT_ADJUSTABLE',
   // Review 3 (Flow-N11): a definition sent for a report that is not a Custom one.
   'NOT_CUSTOM',
+  // Templates Review 3 (M11): not an active Bookkeeping template the caller may use.
+  'TEMPLATE_NOT_ALLOWED',
 ]);
 export type BookkeepingErrorCode = z.infer<typeof BookkeepingErrorCode>;
 

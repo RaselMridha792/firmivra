@@ -658,6 +658,11 @@ export const CancelAppointmentRequest = z.strictObject({
   reason: Reason,
   /** Review 2 (R2): a repeating appointment's occurrences to cancel with it. */
   scope: SeriesScope.optional(),
+  /**
+   * Templates M03: the Appointment template the reason's words came from (active, one the member
+   * may use, else 404); its use is recorded on the appointment.
+   */
+  templateId: z.uuid().optional(),
 });
 export type CancelAppointmentRequest = z.input<typeof CancelAppointmentRequest>;
 
@@ -685,6 +690,16 @@ export const LEAD_APPOINTMENT_OUTCOME_LABELS: Record<LeadAppointmentOutcome, str
  * appointment's own staff member without that reach records the other two, and CONVERT_NEW is 403
  * FORBIDDEN "The lead's owner can convert this lead."
  */
+/**
+ * Templates M03: a no-show, with the firm's own words for the client's missed-appointment notice
+ * (up to 500 characters) and the Appointment template they came from (as a cancel's).
+ */
+export const NoShowAppointmentRequest = z.strictObject({
+  message: Reason,
+  templateId: z.uuid().optional(),
+});
+export type NoShowAppointmentRequest = z.input<typeof NoShowAppointmentRequest>;
+
 export const CompleteAppointmentRequest = z
   .strictObject({
     outcome: LeadAppointmentOutcome.optional(),

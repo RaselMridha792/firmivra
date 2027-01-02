@@ -8,7 +8,7 @@ const missingLeadId = '0199c0c0-0a00-7000-8000-000000000999';
 
 test('shows the completed conversion and its receipt', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(`${origin}/leads/${convertedLeadId}/convert/done?inviteSent=false`, {
+  await page.goto(`${origin}/leads/${convertedLeadId}/convert/done`, {
     waitUntil: 'domcontentloaded',
   });
 
@@ -33,7 +33,14 @@ test('shows the completed conversion and its receipt', async ({ page }) => {
     'href',
     '/clients/0199c0c0-1c00-7000-8000-000000000007',
   );
-  await expect(page.getByRole('button', { name: 'Send portal invitation' })).toBeDisabled();
+  // Templates Review 3 M04: an invitation that waited is sent from here, in the firm's own words.
+  const access = page.getByTestId('portal-access');
+  await access.getByRole('button', { name: 'Send Portal Invitation' }).click();
+  const send = page.getByRole('dialog', { name: 'Send Portal Invitation' });
+  await expect(send.getByTestId('action-email')).toContainText('The standard email is sent.');
+  await send.getByRole('checkbox').check();
+  await send.getByRole('button', { name: 'Send Invitation' }).click();
+  await expect(page.getByText(/^Invitation sent to lena\.brooks@example\.test\.$/)).toBeVisible();
   await page.screenshot({
     path: test.info().outputPath('convert-step-5-desktop.png'),
     fullPage: true,

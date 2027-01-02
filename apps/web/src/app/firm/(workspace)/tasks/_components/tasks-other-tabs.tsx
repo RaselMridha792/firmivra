@@ -18,6 +18,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { RowMenu } from '../../team/_components/row-menu';
 import { PRIORITY_LABEL, TASKS_KEY, TASK_ERRORS, dayText, shortName } from './task-shared';
+import { assigneeRule } from './template-rules';
 
 const btn =
   'inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-divider px-3 text-sm font-medium text-heading hover:bg-canvas disabled:opacity-50';
@@ -234,6 +235,7 @@ export function TemplatesTab({ saved }: { saved?: string | undefined }) {
                 <th className="px-3 py-2 font-semibold">Type</th>
                 <th className="px-3 py-2 font-semibold">Priority</th>
                 <th className="px-3 py-2 font-semibold">Checklist</th>
+                <th className="px-3 py-2 font-semibold">Assigned to</th>
                 <th className="px-3 py-2 font-semibold">Due</th>
                 <th className="px-3 py-2 text-right font-semibold">Actions</th>
               </tr>
@@ -249,6 +251,7 @@ export function TemplatesTab({ saved }: { saved?: string | undefined }) {
                   <td className="px-3 py-2 text-text">
                     {t.checklist.length} item{t.checklist.length === 1 ? '' : 's'}
                   </td>
+                  <td className="px-3 py-2 text-text">{assigneeRule(t)}</td>
                   <td className="px-3 py-2 whitespace-nowrap text-text">
                     {t.dueOffsetDays === null ? '—' : `${t.dueOffsetDays} days after`}
                   </td>

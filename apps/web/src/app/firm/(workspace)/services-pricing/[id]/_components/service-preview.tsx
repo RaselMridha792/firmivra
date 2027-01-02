@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CheckCircle,
   Eye,
+  FileText,
   Info,
   PlusCircle,
   PencilSimple,
@@ -18,6 +19,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorCode } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
+import { ServiceTemplates } from '../../_components/service-templates';
 import { useListReturn } from '../../_components/list-return';
 import {
   IconTile,
@@ -260,6 +262,11 @@ export function ServicePreview({ serviceId }: { serviceId: string }) {
               </dd>
             </dl>
           </Frame>
+          {service ? (
+            <Frame title="Templates (Not Visible to Clients)" icon={FileText}>
+              <ServiceTemplates target={{ serviceId: service.id }} noun="service" />
+            </Frame>
+          ) : null}
           <Frame title="Not Included" icon={XCircle}>
             {service?.notIncluded.length ? (
               <ul className="list-inside list-disc space-y-2 text-sm">

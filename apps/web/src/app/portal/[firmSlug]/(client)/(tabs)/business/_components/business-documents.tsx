@@ -48,7 +48,6 @@ export function BusinessDocuments({ slug }: { slug: string }) {
     list$.set({ bq: next.trim() ? next : null });
   };
   const category = list$.get('bcat');
-  const service = list$.get('bsvc');
   const year = list$.get('byear');
   const status = list$.get('bstatus');
   // Client Portal Review 3 R02: Show all is in the address too, so Back returns to the full list.
@@ -58,6 +57,9 @@ export function BusinessDocuments({ slug }: { slug: string }) {
   const list = useApiQuery(['my-documents', slug, 'FIRM', 'all', term], () =>
     sharedDocuments(slug, term || undefined),
   );
+  // By title, so services that share a title are one choice. An older link holds a service's id.
+  const asked = list$.get('bsvc');
+  const service = list.data?.find((d) => d.service.id === asked)?.service.title ?? asked;
   useScrollRestore(list.isSuccess);
   const download = useApiMutation(async (id: string) => {
     const link = await api.myDocuments(slug).download(id);
@@ -140,7 +142,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
           onChange={(e) => list$.set({ bsvc: e.target.value })}
           options={[
             { value: '', label: 'All Services' },
-            ...choices(list.data, (d) => [d.service.id, d.service.title]),
+            ...choices(list.data, (d) => [d.service.title, d.service.title]),
           ]}
         />
         <Select
@@ -186,7 +188,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
           const rows = data.filter(
             (d) =>
               (!category || d.category?.id === category) &&
-              (!service || d.service.id === service) &&
+              (!service || d.service.title === service) &&
               (!year || String(d.taxYear) === year) &&
               (!status || d.status === status),
           );

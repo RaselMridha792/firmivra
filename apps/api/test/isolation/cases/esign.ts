@@ -514,6 +514,8 @@ export const cases: CaseModule['cases'] = {
       ],
     },
     bodyIds: {
+      // Templates M09: the agreement whose words the request carries.
+      agreementTemplateId: 'tplAgreementLinked',
       clientId: 'client',
       engagementId: 'engagement',
       'roles.who.clientAccountId': 'esignLogin',

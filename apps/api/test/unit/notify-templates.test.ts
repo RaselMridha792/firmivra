@@ -514,3 +514,44 @@ describe('message.received', () => {
     expect(none.text).not.toContain('attached');
   });
 });
+
+describe("Templates Review 3 M02: an action's email in the firm's own words", () => {
+  const words = {
+    subject: 'Welcome aboard\nBcc: someone@example.test',
+    text: 'Hello Robin,\nWelcome <script>alert(1)</script>\n\nSee you soon.',
+  };
+  it.each([
+    ['client.portal-invitation', 'link'],
+    ['client.signup-approved', 'signInLink'],
+    ['client.signup-declined', null],
+  ] as const)('%s takes the words as plain text and keeps its own link', (t, link) => {
+    const out = email(t, { ...SAMPLE_DATA[t], words } as never);
+    expect(out.subject).toBe('Welcome aboard Bcc: someone@example.test');
+    expect(out.html).toContain('See you soon.');
+    expect(out.html).not.toContain('<script>');
+    expect(out.text).toContain('Hello Robin,\nWelcome');
+    if (link)
+      expect(out.text).toContain((SAMPLE_DATA[t] as unknown as Record<string, string>)[link]);
+    // Without words (or with empty ones) the standard email is unchanged.
+    expect(email(t, { ...SAMPLE_DATA[t], words: { subject: ' ', text: '' } } as never)).toEqual(
+      email(t),
+    );
+  });
+});
+
+describe("Templates Review 3 M17: a scheduled report's email with the firm's own message", () => {
+  const data = SAMPLE_DATA['report.scheduled'];
+
+  it('shows it above the link, as plain text; without one the email is the standard one', () => {
+    const standard = email('report.scheduled', data);
+    const own = email('report.scheduled', {
+      ...data,
+      message: 'Hello team,\n\nRead <b>this</b> first.',
+    });
+    expect(own.subject).toBe(standard.subject);
+    expect(own.html).toContain('Read &lt;b&gt;this&lt;/b&gt; first.');
+    expect(own.html.indexOf('first.')).toBeLessThan(own.html.indexOf(data.link));
+    expect(own.text).toContain('Hello team,');
+    expect(email('report.scheduled', { ...data, message: '  ' }).html).toBe(standard.html);
+  });
+});

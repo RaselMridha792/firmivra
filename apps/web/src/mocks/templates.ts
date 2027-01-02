@@ -32,6 +32,11 @@ import {
   type TemplateCategory,
   type TemplatesClient,
   type TemplateLinksClient,
+  CreatePackageTemplateLinkRequest,
+  CreateServiceTemplateLinkRequest,
+  SERVICE_TEMPLATE_KINDS,
+  type ServiceTemplateKind,
+  ServiceTemplateLinksQuery,
   type EsignTemplateLinkList,
   CreateEsignTemplateLinkRequest,
   type TemplateVersion,
@@ -47,10 +52,14 @@ import {
   smsSegments,
   AUTOMATION_TEMPLATE_KINDS,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockOwnGrant } from '../lib/mock';
+import { intakeMockPerson } from './intake-people';
 import { mockMe } from './appointments';
+import { clientAuthFixtures } from './client-auth';
 import { clientFixtures } from './clients';
+import { mockLeadForTemplate } from './leads-pipeline';
 import { requestTemplateFixtures } from './document-library';
+import { taxReturnMockPerson } from './tax-return-people';
 import { teamFixtures } from './team';
 
 /**
@@ -75,6 +84,8 @@ const copy = <T>(value: T): T => structuredClone(value);
 const nowIso = () => new Date().toISOString();
 /** The id of the seeded ENGAGEMENT_AGREEMENT mock template, shared with the links mock. */
 let agreementTemplateId: string | undefined;
+/** R3-M18: the templates mock's own record, for the service links to check and name. */
+let templateRecord: ((id: string) => MessageTemplateDetail | undefined) | undefined;
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
 const OTHER: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Team Member' };
@@ -122,7 +133,7 @@ const FIELD_DEFS: [MergeField['group'], string, string, string][] = [
   ['APPOINTMENT', 'Appointment Date', 'Upcoming appointment date', 'Nov 4, 2026'],
   ['APPOINTMENT', 'Appointment Time', 'Upcoming appointment time', '10:00 AM'],
   ['APPOINTMENT', 'Appointment Type', 'Type of appointment', 'Tax Consultation'],
-  ['APPOINTMENT', 'Appointment Location', 'Location or meeting link', 'Video call'],
+  ['APPOINTMENT', 'Appointment Location/Link', 'Location or meeting link', 'Video call'],
   [
     'APPOINTMENT',
     'Reschedule Link',
@@ -187,6 +198,13 @@ export function createTemplatesMock({
   };
   const manage = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+  };
+  // M19, as the API: the grid's Templates cell a spec gave (view lists, uses and favorites;
+  // create saves a new one).
+  const grid = (capability: 'VIEW' | 'CREATE') => {
+    const own = mockOwnGrant('TEMPLATES');
+    if (own && !own.includes(capability))
+      throw fail(403, 'FORBIDDEN', 'This action is not permitted');
   };
 
   const categories: TemplateCategory[] = [];
@@ -337,6 +355,11 @@ export function createTemplatesMock({
         purpose: (['COMMUNICATION', 'MESSAGE', 'AUTOMATION'] as const)[i % 3]!,
         usedBy: i % 3 === 2 ? null : owner,
         usedAt: at,
+        // Templates M01: as the API, the record it was used on (a message: the mock's first thread).
+        usedIn:
+          i % 3 === 1
+            ? { module: 'message_thread', id: '0199b6e1-0000-7000-8000-000000000001' }
+            : null,
       })),
       createdAt: at,
       etag: `e${next++}`,
@@ -439,6 +462,32 @@ export function createTemplatesMock({
         uses: 124,
         days: 1,
       }),
+      (() => {
+        const t = build({
+          kind: 'TAX_WORKFLOW',
+          name: 'Form 1040 Workflow',
+          subject: null,
+          body: html('The steps of an individual return.'),
+          days: 2,
+        });
+        t.d.structure = {
+          sections: [
+            {
+              title: 'Preparation',
+              items: ['Enter W-2 income', 'Check dependents', 'Confirm bank details for a refund'],
+            },
+            {
+              title: 'Review',
+              items: [
+                'Compare with prior-year return',
+                'Check the state return',
+                'Read every note',
+              ],
+            },
+          ],
+        };
+        return t;
+      })(),
       build({
         kind: 'EMAIL',
         name: 'Private Draft Idea',
@@ -481,6 +530,8 @@ export function createTemplatesMock({
       c.templateCount = 0;
     });
   }
+
+  templateRecord = (templateId) => recs.find((x) => x.d.id === templateId)?.d;
 
   const find = (templateId: string) => {
     const r = recs.find((x) => x.d.id === templateId);
@@ -676,20 +727,24 @@ export function createTemplatesMock({
     sample: Record<string, string> = {},
     omit?: readonly string[],
     unknown?: ReadonlySet<string>,
+    /** M17, as the API: only the firm's and the member's own fields, nothing made up. */
+    firmOnly = false,
   ) => {
     const unresolved: string[] = [];
     const byKey = new Map<string, string>();
-    for (const [, key, , example] of FIELD_DEFS) {
+    for (const [group, key, , example] of FIELD_DEFS) {
+      if (firmOnly && group !== 'COMPANY' && group !== 'STAFF') continue;
       if (!omit?.includes(key.toLowerCase()) && !unknown?.has(key))
         byKey.set(key.toLowerCase(), example);
     }
-    for (const c of customs) byKey.set(c.key.toLowerCase(), c.fallback ?? c.example);
+    for (const c of customs)
+      byKey.set(c.key.toLowerCase(), c.fallback ?? (firmOnly ? '' : c.example));
     for (const [k, v] of Object.entries(sample)) {
       if (!omit?.includes(k.toLowerCase())) byKey.set(k.toLowerCase(), v);
     }
     const out = text.replace(TOKEN, (whole, key: string) => {
       const v = byKey.get(key.trim().toLowerCase());
-      if (v === undefined) {
+      if (!v) {
         unresolved.push(key.trim());
         return whole;
       }
@@ -735,6 +790,7 @@ export function createTemplatesMock({
       }),
     list: (q = {}) =>
       run(() => {
+        grid('VIEW');
         const query = parseInput(MessageTemplatesQuery, q);
         const term = query.search?.toLowerCase();
         let rows = recs.filter((r) => visible(r));
@@ -784,6 +840,7 @@ export function createTemplatesMock({
     get: (templateId) => run(() => detailOf(find(templateId))),
     create: (body) =>
       run(() => {
+        grid('CREATE');
         const input = parseInput(CreateMessageTemplateRequest, body);
         categoryOk(input.kind, input.categoryId);
         uniqueName(input.kind, input.name);
@@ -942,6 +999,7 @@ export function createTemplatesMock({
       }),
     favorite: (templateId) =>
       run(() => {
+        grid('VIEW');
         const r = find(templateId);
         r.favorite = true;
         return detailOf(r);
@@ -1044,41 +1102,91 @@ export function createTemplatesMock({
       }),
     preview: (templateId, body = {}) =>
       run(() => {
+        grid('VIEW');
         const input = parseInput(PreviewTemplateRequest, body);
         const r = find(templateId);
         // As the API: words for a real person never carry made-up values, so a field whose client or
         // record is not chosen yet has none.
         const anyRecord = input.appointmentId ?? input.invoiceId ?? input.taskId;
         const noRecord: Partial<Record<MergeField['group'], boolean>> = {
-          CLIENT: !input.clientId && !anyRecord,
-          APPOINTMENT: !input.appointmentId,
+          CLIENT: !input.clientId && !input.signUpId && !input.leadId && !anyRecord,
+          APPOINTMENT: !input.appointmentId && !input.leadId,
           INVOICE: !input.invoiceId,
           TAX: true,
           WORKFLOW: !input.taskId,
         };
+        // M04, as the API: a lead has no sign-in, so the portal's own pages have no value for one.
+        const signIn = ['Reschedule Link', 'Document Upload Link', 'Portal Message Link'];
         const unknown = new Set(
           input.live
-            ? FIELD_DEFS.filter(
-                ([group, key]) =>
-                  noRecord[group] &&
-                  !['Client Portal Link', 'Reschedule Link', 'Document Upload Link'].includes(
-                    key,
-                  ) &&
-                  key !== 'Portal Message Link',
+            ? FIELD_DEFS.filter(([group, key]) =>
+                signIn.includes(key)
+                  ? !!input.leadId && !input.clientId
+                  : noRecord[group] && key !== 'Client Portal Link',
               ).map(([, key]) => key)
             : [],
         );
         // TP-F04: the editor's unsaved words, as the API previews them (nothing saved).
         const shownSubject = input.draft ? (input.draft.subject ?? null) : r.d.subject;
-        const subject = render(shownSubject ?? '', input.sample, undefined, unknown);
+        const client = input.clientId
+          ? clientFixtures().find((c) => c.id === input.clientId)
+          : null;
+        // M02, as the API: a waiting sign-up's applicant fills the name fields.
+        const signUp = input.signUpId
+          ? clientAuthFixtures().pendingSignUps.items.find(
+              (x) => x.clientAccountId === input.signUpId,
+            )
+          : null;
+        // M04, as the API: a lead's own details, services and appointment.
+        const person =
+          intakeMockPerson(input.clientId ?? input.leadId) ?? taxReturnMockPerson(input.clientId);
+        const lead =
+          input.leadId && !person ? mockLeadForTemplate(input.leadId, input.appointmentId) : null;
+        const leadName = lead ? `${lead.firstName} ${lead.lastName}`.trim() : undefined;
+        const when = lead?.appointment ? new Date(lead.appointment.startsAt) : null;
+        const inZone = (options: Intl.DateTimeFormatOptions) =>
+          when
+            ? new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', ...options }).format(
+                when,
+              )
+            : '';
+        const name = client?.displayName ?? signUp?.name ?? person?.name ?? leadName;
+        const values = {
+          // As the API: no record fills these, so for a real person they stay open.
+          ...(name ? { 'Organizer Link': '', 'Tax Year': '', 'Return Type': '' } : {}),
+          ...(name
+            ? {
+                'Client First Name': name.split(' ')[0]!,
+                'Client Last Name': name.split(' ').slice(1).join(' '),
+                'Client Full Name': name,
+              }
+            : {}),
+          ...(lead
+            ? {
+                'Service Name': lead.services.join(', '),
+                'Appointment Date': inZone({
+                  weekday: 'long',
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric',
+                }),
+                'Appointment Time': inZone({ hour: 'numeric', minute: '2-digit' }),
+                'Appointment Type': lead.appointment?.type ?? '',
+                'Appointment Location/Link': '',
+              }
+            : {}),
+          ...input.sample,
+        };
+        const subject = render(shownSubject ?? '', values, undefined, unknown, input.firmOnly);
         const text = render(
           input.draft?.body ?? r.d.body,
-          input.sample,
+          values,
           r.d.kind === 'SMS' ? SENSITIVE : undefined,
           unknown,
+          input.firmOnly,
         );
         const pv = r.d.previewText
-          ? render(r.d.previewText, input.sample, undefined, unknown)
+          ? render(r.d.previewText, values, undefined, unknown, input.firmOnly)
           : null;
         const plainText = text.out.replace(/<[^>]+>/g, '');
         // R3-R03, as the API: an SMS never carries a sensitive field's value; the selected client
@@ -1087,9 +1195,6 @@ export function createTemplatesMock({
         const withheld = sms
           ? text.unresolved.filter((k) => SENSITIVE.includes(k.toLowerCase()))
           : [];
-        const client = input.clientId
-          ? clientFixtures().find((c) => c.id === input.clientId)
-          : null;
         return {
           subject: shownSubject === null ? null : subject.out,
           previewText: pv?.out ?? null,
@@ -1100,7 +1205,13 @@ export function createTemplatesMock({
           withheld,
           recipient: client
             ? { name: client.displayName, email: client.email ?? null, phone: client.phone ?? null }
-            : null,
+            : person
+              ? { name: person.name, email: person.email, phone: null }
+              : signUp
+                ? { name: signUp.name, email: signUp.email, phone: null }
+                : lead
+                  ? { name: leadName!, email: lead.email, phone: lead.phone }
+                  : null,
           sample: true,
           sms:
             r.d.kind === 'SMS'
@@ -1527,14 +1638,81 @@ export function createTemplateLinksMock({
         {
           id: '0199c0f0-8100-7000-8000-000000000001',
           templateId: agreementTemplateId,
-          esignTemplateId: '0199c0f0-e100-7000-8000-000000000001',
+          // Templates M09: the Firm Sign mock's own Tax Engagement Letter, so Use in Firm Sign opens.
+          esignTemplateId: '00000000-0000-4000-8000-0000000007e0',
           fieldMapping: [{ source: 'Client Name', target: 'Signer Name' }],
           createdAt: now,
           updatedAt: now,
         },
       ]
     : [];
+  let services: {
+    id: string;
+    serviceId: string | null;
+    packageId: string | null;
+    kind: ServiceTemplateKind;
+    templateId: string;
+    createdAt: string;
+  }[] = [];
+  let made = 0;
+  /** As the API: a manager, an active template of a kind that fits, once. */
+  const map = async (
+    target: { serviceId: string } | { packageId: string },
+    kind: ServiceTemplateKind,
+    templateId: string,
+  ) => {
+    await mockDelay();
+    if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+    const t = templateRecord?.(templateId);
+    if (!t) throw fail(404, 'NOT_FOUND', 'That template was not found.');
+    if (t.status !== 'ACTIVE')
+      throw fail(400, 'TEMPLATE_NOT_ACTIVE', 'Activate this template before mapping it');
+    const kinds: readonly MessageTemplateKind[] = SERVICE_TEMPLATE_KINDS[kind];
+    if (!kinds.includes(t.kind))
+      throw fail(400, 'TEMPLATE_KIND_MISMATCH', 'This kind of template does not fit here');
+    const row = { serviceId: null, packageId: null, ...target, kind, templateId };
+    if (
+      services.some(
+        (l) =>
+          l.serviceId === row.serviceId &&
+          l.packageId === row.packageId &&
+          l.kind === kind &&
+          l.templateId === templateId,
+      )
+    )
+      throw fail(400, 'INVALID_LINK', 'That link cannot be saved');
+    const id = uuid('8200', ++made);
+    services = [...services, { id, ...row, createdAt: nowIso() }];
+    return { id };
+  };
   return {
+    services: async (query) => {
+      await mockDelay();
+      const q = parseInput(ServiceTemplateLinksQuery, query);
+      return services
+        .filter(
+          (l) =>
+            (!q.serviceId || l.serviceId === q.serviceId) &&
+            (!q.packageId || l.packageId === q.packageId),
+        )
+        .map((l) => {
+          const t = templateRecord?.(l.templateId);
+          return { ...l, template: t ? { name: t.name, kind: t.kind, status: t.status } : null };
+        });
+    },
+    addToService: async (body) => {
+      const { serviceId, kind, templateId } = parseInput(CreateServiceTemplateLinkRequest, body);
+      return map({ serviceId }, kind, templateId);
+    },
+    addToPackage: async (body) => {
+      const { packageId, kind, templateId } = parseInput(CreatePackageTemplateLinkRequest, body);
+      return map({ packageId }, kind, templateId);
+    },
+    removeService: async (id) => {
+      await mockDelay();
+      if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+      services = services.filter((l) => l.id !== id);
+    },
     esign: async () => {
       await mockDelay();
       return copy(links);

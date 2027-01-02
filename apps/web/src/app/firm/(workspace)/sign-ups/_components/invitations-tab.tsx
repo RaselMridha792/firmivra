@@ -9,6 +9,7 @@ import type {
 import { Badge, Button, Modal, Pagination, SearchField, Select } from '@firmivra/ui';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { EXISTING_CLIENT, useActionEmail } from '../../../../../components/action-email';
 import { PageState } from '../../../../../components/page-state';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
@@ -89,10 +90,25 @@ export function InvitationsTab() {
     ...(state ? { state } : {}),
   };
   const list = useApiQuery([...INVITATIONS, query], () => api.portalInvitations.list(query));
+  // Templates Review 3 M02: the invitation in the firm's own words.
+  const email = useActionEmail({
+    context: ask?.kind === 'send' ? { clientId: ask.row.clientId } : null,
+    target: 'Invitation',
+    audience: EXISTING_CLIENT,
+    adds: 'The private invitation link is added under it.',
+  });
+  const close = () => {
+    setAsk(null);
+    email.reset();
+    act.reset();
+  };
   const act = useApiMutation(
     async (a: NonNullable<Ask>) =>
       a.kind === 'send'
-        ? api.portalInvitations.send(a.row.clientId, { confirm: true })
+        ? api.portalInvitations.send(a.row.clientId, {
+            confirm: true,
+            ...(email.message ? { message: email.message } : {}),
+          })
         : api.portalInvitations.revoke(a.row.clientId),
     { invalidate: INVITATIONS },
   );
@@ -100,6 +116,7 @@ export function InvitationsTab() {
     act.mutate(a, {
       onSuccess: (access) => {
         setAsk(null);
+        email.reset();
         setNotice(
           a.kind === 'revoke'
             ? { ok: true, text: `The invitation to ${a.row.clientName} is revoked.` }
@@ -237,22 +254,16 @@ export function InvitationsTab() {
               ? `Revoke the invitation to ${ask.row.clientName}?`
               : `${ask.row.state === 'NOT_INVITED' ? 'Invite' : 'Resend the invitation to'} ${ask.row.clientName}?`
           }
-          onClose={() => {
-            setAsk(null);
-            act.reset();
-          }}
+          onClose={close}
           footer={
             <>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setAsk(null);
-                  act.reset();
-                }}
-              >
+              <Button variant="secondary" onClick={close}>
                 Cancel
               </Button>
-              <Button disabled={act.isPending} onClick={() => run(ask)}>
+              <Button
+                disabled={act.isPending || (ask.kind === 'send' && email.blocked)}
+                onClick={() => run(ask)}
+              >
                 {act.isPending
                   ? 'Working…'
                   : ask.kind === 'revoke'
@@ -273,6 +284,7 @@ export function InvitationsTab() {
                   Approval.
                 </p>
                 {ask.row.invitation ? <p>The earlier link stops working.</p> : null}
+                {email.section}
               </>
             )}
             {act.error ? (

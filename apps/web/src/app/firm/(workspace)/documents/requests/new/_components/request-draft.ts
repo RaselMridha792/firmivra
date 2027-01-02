@@ -2,6 +2,7 @@ import type {
   ClientListItem,
   CreateRequestItemRequest,
   CreateRequestPacketRequest,
+  MessageTemplateKind,
   RequestPacketDetail,
   RequestTemplate,
   UpdateRequestItemRequest,
@@ -39,6 +40,8 @@ export interface RequestDraft {
   /** Typed by hand: the defaults no longer follow the recipient, title and due date. */
   subjectEdited: boolean;
   messageEdited: boolean;
+  /** M06: the message template the words came from, and its fields that had no value. */
+  messageTemplate: { templateId: string; name: string; unresolved: string[] } | null;
   notifyEmail: boolean;
   notifyPortal: boolean;
   notifySms: boolean;
@@ -52,6 +55,11 @@ export interface RequestDraft {
 
 export const CUSTOM = 'custom';
 export const MESSAGE_MAX = 1000;
+/** M06: the kinds of template a request's message can come from (never its checklist). */
+export const MESSAGE_KINDS = [
+  'DOCUMENT_REQUEST',
+  'EMAIL',
+] as const satisfies readonly MessageTemplateKind[];
 export const REMINDER_DAYS = [1, 2, 3, 5, 7, 14] as const;
 
 export const EMPTY_DRAFT: RequestDraft = {
@@ -67,6 +75,7 @@ export const EMPTY_DRAFT: RequestDraft = {
   message: '',
   subjectEdited: false,
   messageEdited: false,
+  messageTemplate: null,
   notifyEmail: true,
   notifyPortal: true,
   notifySms: false,
@@ -107,6 +116,33 @@ export function withTemplate(items: DraftItem[], template: RequestTemplate): Dra
   const have = new Set(items.map((i) => i.title.trim().toLowerCase()));
   return [...items, ...itemsOf(template).filter((i) => !have.has(i.title.trim().toLowerCase()))];
 }
+
+/** M06: a message template's words in the request; its subject too, when it has one. */
+export function withMessage(picked: {
+  templateId: string;
+  name: string;
+  subject: string | null;
+  text: string;
+  unresolved: string[];
+}): Partial<RequestDraft> {
+  const subject = picked.subject?.trim().slice(0, 200);
+  return {
+    message: picked.text.slice(0, MESSAGE_MAX),
+    messageEdited: true,
+    messageTemplate: {
+      templateId: picked.templateId,
+      name: picked.name,
+      unresolved: picked.unresolved,
+    },
+    ...(subject ? { subject, subjectEdited: true } : {}),
+  };
+}
+
+/** The template's fields still standing as [Field] in the subject or message. */
+export const openFields = (draft: RequestDraft) =>
+  (draft.messageTemplate?.unresolved ?? []).filter(
+    (f) => draft.message.includes(`[${f}]`) || draft.subject.includes(`[${f}]`),
+  );
 
 export const formatDue = (day: string) =>
   day
@@ -170,6 +206,10 @@ export function check(draft: RequestDraft, at: CheckPoint, today: string): Draft
     if (!draft.message.trim()) e['message'] = 'Enter a message.';
     else if (draft.message.length > MESSAGE_MAX)
       e['message'] = `Keep the message to ${MESSAGE_MAX} characters.`;
+    else if (openFields(draft).length)
+      e['message'] = `Replace ${openFields(draft)
+        .map((f) => `[${f}]`)
+        .join(', ')} before this goes out.`;
   }
   if (draft.expires && (at !== 'documents' || all)) {
     if (!draft.expiresOn) e['expiresOn'] = 'Choose when the request expires.';
@@ -210,6 +250,9 @@ export function packetBody(
     expiresAt: draft.expires && draft.expiresOn ? endOfDay(draft.expiresOn) : null,
     messageSubject: text(draft.subject),
     messageBody: text(draft.message),
+    ...(draft.messageTemplate && draft.message.trim()
+      ? { messageTemplateId: draft.messageTemplate.templateId }
+      : {}),
     notifyEmail: draft.notifyEmail,
     notifyPortal: draft.notifyPortal,
     notifySms: draft.notifySms,

@@ -1274,14 +1274,18 @@ export class OutboundMessagesService {
         await tx.outboundMessage.update({ where: { id: each }, data: { status: 'SENDING' } });
         // Y04/Y09: each message sent records its template's use (M19: each channel's copy too).
         if (row.templateId)
-          await recordTemplateUse(tx, {
-            businessId,
-            templateId: row.templateId,
-            purpose: usePurpose,
-            entityType: 'outbound_message',
-            entityId: each,
-            usedByUserId: actor.userId,
-          });
+          await recordTemplateUse(
+            tx,
+            {
+              businessId,
+              templateId: row.templateId,
+              purpose: usePurpose,
+              entityType: 'outbound_message',
+              entityId: each,
+              usedByUserId: actor.userId,
+            },
+            this.audit,
+          );
       }
       return ids;
     });
@@ -1588,14 +1592,18 @@ export class OutboundMessagesService {
         if (moved.count !== 1) continue;
         due.push({ id: r.id, authorUserId: r.createdByUserId });
         if (r.templateId)
-          await recordTemplateUse(tx, {
-            businessId,
-            templateId: r.templateId,
-            purpose: 'MESSAGE',
-            entityType: 'outbound_message',
-            entityId: r.id,
-            usedByUserId: r.createdByUserId,
-          });
+          await recordTemplateUse(
+            tx,
+            {
+              businessId,
+              templateId: r.templateId,
+              purpose: 'MESSAGE',
+              entityType: 'outbound_message',
+              entityId: r.id,
+              usedByUserId: r.createdByUserId,
+            },
+            this.audit,
+          );
       }
       return due;
     });

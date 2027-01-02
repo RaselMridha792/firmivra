@@ -32,6 +32,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
+import { EXISTING_CLIENT, useActionEmail } from '../../../../../../components/action-email';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -307,7 +308,7 @@ export function VisibilityCard({
   );
 }
 
-type Confirm = 'reset' | 'lock' | 'deactivate' | null;
+type Confirm = 'invite' | 'reset' | 'lock' | 'deactivate' | null;
 
 /** Quick Actions (instructions 15): each audited by the API; Owner and Admin for access. */
 export function QuickActions({ header }: { header: ClientPortalHeader }) {
@@ -321,10 +322,20 @@ export function QuickActions({ header }: { header: ClientPortalHeader }) {
       queryClient.invalidateQueries({ queryKey: headerKey(clientId) }),
       queryClient.invalidateQueries({ queryKey: ['client-portal', 'activity', clientId] }),
     ]);
+  // Templates Review 3 M02: the invitation is confirmed first, and may take the firm's own words.
+  const email = useActionEmail({
+    context: confirm === 'invite' ? { clientId } : null,
+    target: 'Invitation',
+    audience: EXISTING_CLIENT,
+    adds: 'The private invitation link is added under it.',
+  });
   const act = useApiMutation(async (kind: string) => {
     switch (kind) {
       case 'invite':
-        await api.portalInvitations.send(clientId, { confirm: true });
+        await api.portalInvitations.send(clientId, {
+          confirm: true,
+          ...(email.message ? { message: email.message } : {}),
+        });
         return 'Portal invitation sent.';
       case 'reset':
         await api.clientPortal.resetAccess(clientId);
@@ -343,11 +354,17 @@ export function QuickActions({ header }: { header: ClientPortalHeader }) {
         return 'Portal reactivated.';
     }
   });
+  const close = () => {
+    setConfirm(null);
+    email.reset();
+    act.reset();
+  };
   const run = (kind: string) =>
     act.mutate(kind, {
       onSuccess: (message) => {
         setConfirm(null);
         setReason('');
+        email.reset();
         setNotice(message);
         void refresh();
       },
@@ -387,7 +404,7 @@ export function QuickActions({ header }: { header: ClientPortalHeader }) {
           ? item(
               header.portal.invitation ? 'Resend Portal Invitation' : 'Send Portal Invitation',
               PaperPlaneTilt,
-              () => run('invite'),
+              () => setConfirm('invite'),
               { testId: 'action-invite' },
             )
           : null}
@@ -435,39 +452,46 @@ export function QuickActions({ header }: { header: ClientPortalHeader }) {
       <Modal
         open={confirm !== null}
         title={
-          confirm === 'lock'
-            ? 'Lock portal access?'
-            : confirm === 'deactivate'
-              ? 'Deactivate this portal?'
-              : 'Reset client access?'
+          confirm === 'invite'
+            ? `Invite ${header.client.name}?`
+            : confirm === 'lock'
+              ? 'Lock portal access?'
+              : confirm === 'deactivate'
+                ? 'Deactivate this portal?'
+                : 'Reset client access?'
         }
-        onClose={() => setConfirm(null)}
+        onClose={close}
         footer={
           <>
-            <Button variant="outline" onClick={() => setConfirm(null)}>
+            <Button variant="outline" onClick={close}>
               Cancel
             </Button>
             <Button
               data-testid="confirm-action"
-              disabled={act.isPending}
+              disabled={act.isPending || (confirm === 'invite' && email.blocked)}
               onClick={() => confirm && run(confirm)}
             >
-              {confirm === 'lock'
-                ? 'Lock Access'
-                : confirm === 'deactivate'
-                  ? 'Deactivate'
-                  : 'Send Reset'}
+              {confirm === 'invite'
+                ? 'Send Invitation'
+                : confirm === 'lock'
+                  ? 'Lock Access'
+                  : confirm === 'deactivate'
+                    ? 'Deactivate'
+                    : 'Send Reset'}
             </Button>
           </>
         }
       >
         <p className="text-text">
-          {confirm === 'lock'
-            ? `${header.client.name} can't sign in, and every session ends now. Records and history are kept; unlock to restore access.`
-            : confirm === 'deactivate'
-              ? `Every active portal login of ${header.client.name} is turned off. Records and history are kept; reactivate to restore them.`
-              : `${header.client.name} gets the portal's password reset code by email. Their password is never shown.`}
+          {confirm === 'invite'
+            ? `${header.client.name} gets a private link${header.client.email ? ` at ${header.client.email}` : ''} to sign up for your portal. It works for 7 days, and an earlier link stops working. You approve the sign-up in Sign-ups.`
+            : confirm === 'lock'
+              ? `${header.client.name} can't sign in, and every session ends now. Records and history are kept; unlock to restore access.`
+              : confirm === 'deactivate'
+                ? `Every active portal login of ${header.client.name} is turned off. Records and history are kept; reactivate to restore them.`
+                : `${header.client.name} gets the portal's password reset code by email. Their password is never shown.`}
         </p>
+        {confirm === 'invite' ? <div className="mt-3">{email.section}</div> : null}
         {confirm === 'lock' ? (
           <div className="mt-3">
             <Textarea

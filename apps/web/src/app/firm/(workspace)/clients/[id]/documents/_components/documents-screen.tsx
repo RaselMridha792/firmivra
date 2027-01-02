@@ -12,6 +12,7 @@ import { YearSelect } from '../../../../../../../components/year-select';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { ClientTabHeader } from '../../_components/client-tab-header';
+import { RequestTemplatesDialog } from '../../../../documents/requests/_components/request-templates-dialog';
 import { DocumentList } from './document-list';
 import { RequestDocumentForm } from './request-document-form';
 import { RequestList } from './request-list';
@@ -19,6 +20,7 @@ import { RequestList } from './request-list';
 export function DocumentsScreen({ clientId }: { clientId: string }) {
   const { role } = useFirm();
   const [requesting, setRequesting] = useState(false);
+  const [fromTemplates, setFromTemplates] = useState(false);
   const [category, setCategory] = useState('');
   const [year, setYear] = useState('');
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
@@ -55,6 +57,16 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
             <Button data-testid="request-document-open" onClick={() => setRequesting(true)}>
               Request a document
             </Button>
+            {/* Templates Review 3 M06: the request checklists and delivery messages. */}
+            {role && roleCan(role, 'DOCUMENTS', 'CREATE') ? (
+              <Button
+                variant="secondary"
+                data-testid="request-from-templates"
+                onClick={() => setFromTemplates(true)}
+              >
+                Request from Templates
+              </Button>
+            ) : null}
             {/* Tax Returns Review 3 F10: Upload next to Request, for a role that may upload
                 (DOCUMENTS CREATE); a view-only role sees no Upload. */}
             {noService ? (
@@ -181,6 +193,9 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
           </>
         )}
       </PageState>
+      {fromTemplates ? (
+        <RequestTemplatesDialog clientId={clientId} onClose={() => setFromTemplates(false)} />
+      ) : null}
       {requesting ? (
         <RequestDocumentForm clientId={clientId} onClose={() => setRequesting(false)} />
       ) : null}

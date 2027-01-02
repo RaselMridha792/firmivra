@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ApiRequestError,
   ClientId,
   DocumentId,
   CreateEsignRequestBody,
@@ -38,6 +39,7 @@ import {
 export function NewRequest({
   clientId,
   templateId,
+  agreementId,
   documentId,
   engagementId,
   taxReturnId,
@@ -49,6 +51,11 @@ export function NewRequest({
   start?: StartWay;
   clientId?: string;
   templateId?: string;
+  /**
+   * Templates M09: Use in Firm Sign on an approved Engagement Agreement (Templates) names it; its
+   * words, filled for the client, become the request's email.
+   */
+  agreementId?: string;
   /** The wizard step the new draft opens on (FS-R36: a template's content edit, 'fields'). */
   step?: StepId;
   /** The service the request is for (a tax return's Signatures). */
@@ -66,6 +73,13 @@ export function NewRequest({
           <StartForm
             fromClient={ClientId.safeParse(clientId).success ? clientId : undefined}
             fromTemplate={EsignTemplateId.safeParse(templateId).success ? templateId : undefined}
+            fromAgreement={
+              EsignTemplateId.safeParse(templateId).success &&
+              agreementId &&
+              /^[0-9a-f-]{36}$/i.test(agreementId)
+                ? agreementId
+                : undefined
+            }
             fromDocument={DocumentId.safeParse(documentId).success ? documentId : undefined}
             fromEngagement={
               engagementId && /^[0-9a-f-]{36}$/i.test(engagementId) ? engagementId : undefined
@@ -98,6 +112,7 @@ export function NewRequest({
 function StartForm({
   fromClient,
   fromTemplate,
+  fromAgreement,
   fromDocument,
   fromEngagement,
   forReturn,
@@ -108,6 +123,7 @@ function StartForm({
   start?: StartWay;
   fromClient?: string;
   fromTemplate?: string;
+  fromAgreement?: string;
   fromDocument?: string;
   fromEngagement?: string;
   forReturn?: { taxReturnId: string; authorizationId?: string };
@@ -125,6 +141,17 @@ function StartForm({
         : 'vault',
   );
   const [templateId, setTemplateId] = useState(fromTemplate ?? '');
+  // Templates M09: the agreement counts only while its own Firm Sign template stays chosen.
+  const [standardEmail, setStandardEmail] = useState(false);
+  const agreementId =
+    fromAgreement && !standardEmail && source === 'template' && templateId === fromTemplate
+      ? fromAgreement
+      : '';
+  const agreement = useQuery({
+    queryKey: ['templates', 'agreement', agreementId],
+    queryFn: () => api.templates.get(agreementId),
+    enabled: !!agreementId,
+  });
   const [roles, setRoles] = useState<Record<string, RoleDraft>>({});
   const [roleErrors, setRoleErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string>();
@@ -189,6 +216,11 @@ function StartForm({
   );
   const pending = create.isPending || use.isPending;
   const error = create.error ?? use.error;
+  // Why the agreement's words cannot be the email; the request can still go with the standard one.
+  const agreementProblem =
+    agreementId && error instanceof ApiRequestError
+      ? error.details?.find((d) => d.path === 'agreementTemplateId')?.message
+      : undefined;
 
   async function opened(made: EsignRequestDetail) {
     let r = made;
@@ -249,7 +281,7 @@ function StartForm({
     return back ? withOrigin(href, back) : href;
   }
 
-  function fromTemplateSubmit() {
+  function fromTemplateSubmit(agreementTemplateId: string) {
     const t = template.data;
     if (!t || t.archivedAt) return;
     const chosen = askedRoles(t.roles).map((r) => {
@@ -267,6 +299,7 @@ function StartForm({
       ...(title.trim() && { title }),
       ...(clientId && { clientId }),
       ...(engagementId && { engagementId }),
+      ...(agreementTemplateId && { agreementTemplateId }),
       roles: given.map((c) => ({
         key: c.r.key,
         ...(c.who && { who: c.who }),
@@ -286,13 +319,13 @@ function StartForm({
     use.mutate(parsed.data, { onSuccess: opened });
   }
 
-  function submit() {
+  function submit(agreementTemplateId = agreementId) {
     setTitleError(undefined);
     setFormError(undefined);
     setRoleErrors({});
     create.reset();
     use.reset();
-    if (source === 'template' && templateId) return fromTemplateSubmit();
+    if (source === 'template' && templateId) return fromTemplateSubmit(agreementTemplateId);
     const parsed = CreateEsignRequestBody.safeParse({
       title,
       source: fromClient && clientId === fromClient ? 'CLIENT_RECORD' : 'TAB',
@@ -482,6 +515,15 @@ function StartForm({
               }}
             />
           )}
+          {agreementId ? (
+            <p className="text-sm text-text" data-testid="agreement-note">
+              {agreement.data
+                ? `The email to the signers comes from the agreement “${agreement.data.name}”, filled for the client.`
+                : 'The email to the signers comes from the engagement agreement, filled for the client.'}{' '}
+              You choose who signs here, and check everything before it is sent; the email can still
+              be changed in Settings.
+            </p>
+          ) : null}
           {templateId && (template.isError || template.data?.archivedAt) && (
             <p role="alert" className="text-sm text-danger">
               {template.data?.archivedAt
@@ -496,7 +538,27 @@ function StartForm({
                 ? "The template's documents, fields and settings are copied; the template itself doesn't change. Next you check them and send."
                 : "The signed copy is filed in the client's documents. Next you add the documents and the people who sign."}
           </p>
-          {(formError || error) && (
+          {agreementProblem && (
+            <div
+              role="alert"
+              className="flex flex-col items-start gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm"
+              data-testid="agreement-problem"
+            >
+              <p className="text-danger">{agreementProblem}.</p>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={pending}
+                onClick={() => {
+                  setStandardEmail(true);
+                  submit('');
+                }}
+              >
+                Use the standard email instead
+              </Button>
+            </div>
+          )}
+          {(formError || (error && !agreementProblem)) && (
             <p role="alert" className="text-sm text-danger">
               {formError ?? errorMessage(error, ESIGN_ERRORS)}
             </p>

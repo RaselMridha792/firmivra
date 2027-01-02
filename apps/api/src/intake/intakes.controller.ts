@@ -64,6 +64,7 @@ import {
   AssignedFormsQ,
   DraftIdParam,
   NoteBody,
+  RemindBody,
   SendBody,
   SendDraftBody,
   UpdateAssignedBody,
@@ -422,8 +423,9 @@ export class IntakesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(RemindBody)) body: z.output<typeof RemindBody>,
   ): Promise<AssignedFormRecord> {
-    return this.records.remind(tenant, auth.userId, id);
+    return this.records.remind(tenant, auth.userId, id, body.message);
   }
 
   /** Intake Forms Review 3, R2-19b/21: the emailed secure link stops opening the form. */

@@ -545,6 +545,15 @@ function EditorForm({
     discountCents,
     taxRateBps: rateBps,
   });
+  /** The due date as the form shows it now, in a template's words. */
+  const dueText = shownDue
+    ? new Date(`${shownDue}T12:00:00Z`).toLocaleDateString('en-US', {
+        timeZone: 'UTC',
+        month: 'long',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : '';
   /** R04: what the invoice being edited already received, for the preview's Paid and Balance due. */
   const paidCents = editing?.amountPaidCents ?? 0;
 
@@ -570,6 +579,9 @@ function EditorForm({
     }
     // A recurring invoice's later due dates come from its terms.
     if (repeats && terms === CUSTOM) next['paymentTerms'] = 'Choose terms for a recurring invoice';
+    if (repeats && dueText && notes.includes(dueText))
+      next['notesToClient'] =
+        `Take ${dueText} out of this note. It goes on every invoice, and each one has its own due date.`;
     if (repeats && recurring.ends === 'ON') {
       const second = upcomingDays(recurring, startOn, 1)[0];
       if (!recurring.endOn) next['recurring.endOn'] = 'Choose an end date';
@@ -1109,20 +1121,15 @@ function EditorForm({
                     target="Notes to Client"
                     channel="Notes to Client, on the invoice the client receives"
                     maxLength={1000}
+                    // A note that repeats takes nothing from this one invoice.
                     context={{
                       ...(clientId ? { clientId } : {}),
-                      ...(invoiceId ? { invoiceId } : {}),
+                      ...(invoiceId && !repeats ? { invoiceId } : {}),
                     }}
-                    // The due date as the form shows it now, not the saved invoice's.
+                    // The due date and amount as the form shows them now, not the saved invoice's.
                     values={{
-                      'Due Date': shownDue
-                        ? new Date(`${shownDue}T12:00:00Z`).toLocaleDateString('en-US', {
-                            timeZone: 'UTC',
-                            month: 'long',
-                            day: 'numeric',
-                            year: 'numeric',
-                          })
-                        : '',
+                      ...(repeats ? {} : { 'Due Date': dueText }),
+                      ...(sentOne ? { 'Balance Due': money(totalCents, editing.currency) } : {}),
                     }}
                     onPick={(t) => {
                       setNotesToClient(t.text.slice(0, 1000));

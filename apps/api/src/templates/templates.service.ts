@@ -18,6 +18,7 @@ import { isUniqueViolation, notFound } from '../workspaces/common.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { escapeHtml } from './merge-fields.js';
 import { sanitize, stripTags, toPlainText } from './html.js';
+import { recordTemplateUse } from './template-use.js';
 import type {
   ArchiveTemplateBody,
   BulkBody,
@@ -45,7 +46,8 @@ import {
   canShare,
   checkSensitiveFields,
   etagOf,
-  isAdmin,
+  mayActivate,
+  type TemplateActor,
   templateErrors,
   visibleTo,
 } from './templates.common.js';
@@ -116,11 +118,98 @@ export class TemplatesService {
     }
   }
 
+  // ---------- Firm Sign agreements (M09) ----------
+
+  /**
+   * Templates M09: an approved (Active) Engagement Agreement's words for a Firm Sign request made
+   * from the Firm Sign template it is linked to, filled for the client when one is chosen. One the
+   * sender may use, and linked to that Firm Sign template, else 404. Plain text, as the request's
+   * email carries it. The email has its own signing button, which [Signature Link] points to. A
+   * field left with no value is refused (400), so no signer reads a raw [Field].
+   */
+  async agreementWords(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    esignTemplateId: string,
+    clientId: string | null,
+    engagementId: string | null,
+  ): Promise<{ subject: string | null; message: string; version: number }> {
+    return this.inFirm(businessId, async (tx) => {
+      const t = await tx.messageTemplate.findFirst({
+        where: {
+          AND: [
+            { businessId, id, status: 'ACTIVE', kind: 'ENGAGEMENT_AGREEMENT' },
+            visibleTo(actor),
+          ],
+        },
+      });
+      if (!t) throw notFound();
+      const link = await tx.esignTemplateLink.findFirst({
+        where: { businessId, templateId: id, esignTemplateId },
+        select: { id: true },
+      });
+      if (!link) throw notFound();
+      const values = await this.renderer.liveValues(tx, businessId, actor, {
+        ...(clientId ? { clientId } : {}),
+      });
+      const engagement = engagementId
+        ? await tx.engagement.findFirst({
+            where: { businessId, id: engagementId },
+            select: { service: { select: { name: true } } },
+          })
+        : null;
+      const r = this.renderer.render(
+        t,
+        this.renderer.withSample(values, {
+          'Signature Link': 'use the button in this email',
+          ...(engagement ? { 'Service Name': engagement.service.name } : {}),
+        }),
+        false,
+      );
+      if (r.unresolved.length > 0) {
+        throw templateErrors.invalid(
+          'agreementTemplateId',
+          `The agreement has no value for ${r.unresolved.map((u) => `[${u}]`).join(', ')}. Choose the client and the service, or take these out of the agreement in Templates`,
+        );
+      }
+      return {
+        subject: r.subject ? toPlainText(r.subject) : null,
+        message: toPlainText(r.body),
+        version: t.version,
+      };
+    });
+  }
+
+  /**
+   * Templates M09: the agreement's use, on the Firm Sign request it was written into, in the
+   * transaction that saves that request.
+   */
+  async recordAgreementUse(
+    tx: TxClient,
+    businessId: string,
+    use: { templateId: string; version: number; requestId: string; userId: string },
+  ): Promise<void> {
+    await recordTemplateUse(
+      tx,
+      {
+        businessId,
+        templateId: use.templateId,
+        version: use.version,
+        purpose: 'MESSAGE',
+        entityType: 'esign_request',
+        entityId: use.requestId,
+        usedByUserId: use.userId,
+      },
+      this.audit,
+    );
+  }
+
   // ---------- Create ----------
 
   async create(
     businessId: string,
-    actor: ClientsActor,
+    actor: TemplateActor,
     body: Create,
   ): Promise<MessageTemplateDetail> {
     // R3-R09: Staff may not add a sensitive field.
@@ -144,7 +233,7 @@ export class TemplatesService {
   async insert(
     tx: TxClient,
     businessId: string,
-    actor: ClientsActor,
+    actor: TemplateActor,
     input: NewTemplate,
   ): Promise<string> {
     const status = input.status ?? 'DRAFT';
@@ -153,7 +242,7 @@ export class TemplatesService {
     const body = cleanBody(input.kind, input.body);
     if (body === '') throw templateErrors.invalid('body', 'Write the template');
     // CM-F12: Owner and Admin activate; Staff save drafts (they ask an Owner or Admin).
-    if (status === 'ACTIVE' && !isAdmin(actor)) throw templateErrors.activateNotAllowed();
+    if (status === 'ACTIVE' && !mayActivate(actor)) throw templateErrors.activateNotAllowed();
     if (status === 'ACTIVE' && SUBJECT_KINDS.has(input.kind) && !subject) {
       throw templateErrors.subjectRequired();
     }
@@ -260,7 +349,7 @@ export class TemplatesService {
 
   async update(
     businessId: string,
-    actor: ClientsActor,
+    actor: TemplateActor,
     id: string,
     body: Update,
   ): Promise<MessageTemplateDetail> {
@@ -299,11 +388,11 @@ export class TemplatesService {
         );
       }
       // CM-F12: making it active is an Owner's or Admin's; Staff keep editing an active one.
-      if (next.status === 'ACTIVE' && cur.status !== 'ACTIVE' && !isAdmin(actor)) {
+      if (next.status === 'ACTIVE' && cur.status !== 'ACTIVE' && !mayActivate(actor)) {
         throw templateErrors.activateNotAllowed();
       }
       // C22: taking an active template back to draft (Deactivate) is an Owner's or Admin's too.
-      if (cur.status === 'ACTIVE' && next.status === 'DRAFT' && !isAdmin(actor)) {
+      if (cur.status === 'ACTIVE' && next.status === 'DRAFT' && !mayActivate(actor)) {
         throw templateErrors.deactivateNotAllowed();
       }
       if (next.status === 'ACTIVE' && SUBJECT_KINDS.has(kind) && !next.subject) {
@@ -713,8 +802,15 @@ export class TemplatesService {
     id: string,
     body: Preview,
   ): Promise<RenderedTemplate> {
-    const named = Boolean(body.clientId ?? body.appointmentId ?? body.invoiceId ?? body.taskId);
-    const live = named || body.live === true;
+    const named = Boolean(
+      body.clientId ??
+      body.appointmentId ??
+      body.invoiceId ??
+      body.taskId ??
+      body.signUpId ??
+      body.leadId,
+    );
+    const live = named || body.live === true || body.firmOnly === true;
     const rendered = await this.inFirm(businessId, async (tx) => {
       const t = await this.find(tx, businessId, actor, id);
       const base = live
@@ -732,15 +828,22 @@ export class TemplatesService {
       return {
         ...this.renderer.render(shown, values, !live),
         branding: await this.renderer.branding(tx, businessId, t.kind),
-        recipient: await this.renderer.recipient(tx, businessId, actor, body),
+        recipient: body.signUpId
+          ? await this.renderer.signUp(tx, businessId, actor, body.signUpId)
+          : body.leadId
+            ? await this.renderer.leadRecipient(tx, businessId, actor, body.leadId)
+            : await this.renderer.recipient(tx, businessId, actor, body),
       };
     });
+    // With only the firm's own fields (M17), or no record chosen yet, nobody's data was read.
     if (named) {
       await this.audit.log(
         'message_template.previewed',
         { type: ENTITY, id },
         {
           ...(body.clientId ? { clientId: body.clientId } : {}),
+          ...(body.signUpId ? { signUpId: body.signUpId } : {}),
+          ...(body.leadId ? { leadId: body.leadId } : {}),
         },
       );
     }

@@ -23,6 +23,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, type ReactNode } from 'react';
+import { emailBlocked } from '../../../../../../../../components/action-email';
 import { api } from '../../../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../../lib/query';
@@ -327,6 +328,13 @@ function PortalInviteSummary({ draft }: { draft: ConvertDraft | null }) {
             <p className="mt-0.5 text-xs text-muted">
               Send the portal invitation after conversion.
             </p>
+            {draft?.sendPortalInvite ? (
+              <p className="mt-0.5 text-xs text-text" data-testid="review-invite-words">
+                {draft.inviteEmail
+                  ? `Words from “${draft.inviteEmail.name}”: ${draft.inviteEmail.subject}`
+                  : 'The standard email is sent.'}
+              </p>
+            ) : null}
           </div>
         </div>
         <div className="flex items-start gap-2.5 text-sm text-text">
@@ -354,7 +362,11 @@ export function ConvertLeadReviewScreen() {
   const options = useApiQuery(['lead-pipeline', 'options'], () => api.leadPipeline.options());
   // What the steps set (the convert layout's draft), or the lead's own values on a fresh load.
   const { draft } = useConvertDraft(lead);
-  const ready = Boolean(draft && Object.keys(draftErrors(draft)).length === 0);
+  const ready = Boolean(
+    draft &&
+    Object.keys(draftErrors(draft)).length === 0 &&
+    !(draft.sendPortalInvite && emailBlocked(draft.inviteEmail)),
+  );
   const convert = useApiMutation(
     (body: ConvertLeadToClientRequest) => api.leadPipeline.convertToClient(id, body),
     { invalidate: ['lead-pipeline'] },

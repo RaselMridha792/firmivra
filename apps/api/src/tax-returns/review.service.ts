@@ -22,6 +22,7 @@ import type {
   DownloadLink,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { recordTemplateUse, requireTemplate } from '../templates/template-use.js';
 import { AuditService } from '../audit/audit.service.js';
 import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
@@ -49,6 +50,7 @@ import type {
   ApprovalBody,
   ApproveBody,
   AttemptBody,
+  ChecklistFromTemplateBody,
   ChecklistItemBody,
   EfileQ,
   LinkAuthorizationBody,
@@ -810,6 +812,68 @@ export class TaxReturnReviewService {
         section: body.section,
         action: 'added',
       });
+      return this.checklistOf(tx, businessId, id);
+    });
+  }
+
+  /**
+   * Templates Review 3 M10: a Tax Workflow or Task template's steps, as staff reviewed them, on the
+   * return's own checklist. A line the list already has is left as it is, so using a template
+   * twice, or two that share a step, never repeats one. The template itself does not change.
+   */
+  addChecklistFromTemplate(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Out<typeof ChecklistFromTemplateBody>,
+  ) {
+    const businessId = tenant.businessId;
+    return this.write(tenant, async (tx) => {
+      await this.reach(tx, tenant, userId, id, true);
+      await requireTemplate(tx, businessId, body.templateId, ['TAX_WORKFLOW', 'TASK']);
+      const have = await tx.taxReturnChecklistItem.findMany({
+        where: { businessId, taxReturnId: id, section: body.section },
+        select: { label: true, sortOrder: true },
+      });
+      const seen = new Set(have.map((l) => l.label.toLowerCase()));
+      const labels = body.labels.filter((label) => {
+        const key = label.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (labels.length > 0) {
+        const first = have.reduce((top, l) => Math.max(top, l.sortOrder), -1) + 1;
+        await tx.taxReturnChecklistItem.createMany({
+          data: labels.map((label, i) => ({
+            businessId,
+            taxReturnId: id,
+            section: body.section,
+            label,
+            result: 'OPEN' as const,
+            sortOrder: first + i,
+            updatedByUserId: userId,
+          })),
+        });
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: body.templateId,
+            purpose: 'WORKFLOW',
+            entityType: 'tax_return',
+            entityId: id,
+            usedByUserId: userId,
+          },
+          this.audit,
+        );
+        await this.log(tx, tenant, id, 'checklist_changed', {
+          section: body.section,
+          action: 'added',
+          templateId: body.templateId,
+          count: labels.length,
+        });
+      }
       return this.checklistOf(tx, businessId, id);
     });
   }

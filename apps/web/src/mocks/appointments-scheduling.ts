@@ -454,6 +454,8 @@ export function completeMockRecord(
   id: string,
   body: CompleteAppointmentRequest,
   role: MockRole,
+  /** Templates M03: Mark No-Show on the workspace's records too (no outcome, as the API). */
+  status: 'COMPLETED' | 'NO_SHOW' = 'COMPLETED',
 ): Appointment | null {
   const r = [...(stores?.values() ?? [])].flatMap((s) => s.records).find((x) => x.id === id);
   if (!r) return null;
@@ -469,13 +471,13 @@ export function completeMockRecord(
     throw fail(409, 'APPOINTMENT_CLOSED', 'This appointment is no longer scheduled');
   if (Date.now() < Date.parse(r.startsAt))
     throw fail(409, 'APPOINTMENT_NOT_STARTED', 'This appointment has not started yet');
-  const input = parseInput(CompleteAppointmentRequest, body);
+  const input = status === 'COMPLETED' ? parseInput(CompleteAppointmentRequest, body) : {};
   const leadId = r.contact.kind === 'LEAD' ? r.contact.id : null;
   const invalid = (path: string, message: string) =>
     new ApiRequestError(400, 'VALIDATION_FAILED', message, undefined, undefined, [
       { path, message },
     ]);
-  if (leadId && !input.outcome)
+  if (status === 'COMPLETED' && leadId && !input.outcome)
     throw invalid('outcome', 'Choose what came of the appointment with this lead');
   if (!leadId && input.outcome)
     throw invalid('outcome', 'Only an appointment with a lead has an outcome');
@@ -496,10 +498,10 @@ export function completeMockRecord(
       .filter(Boolean)
       .join('\n');
   }
-  r.status = 'COMPLETED';
+  r.status = status;
   r.history.push({
     at: new Date().toISOString(),
-    action: 'COMPLETED',
+    action: status,
     by: { kind: 'STAFF', name: me.name },
     from: null,
     to: null,
@@ -519,7 +521,7 @@ export function completeMockRecord(
     engagementId: null,
     startsAt: r.startsAt,
     endsAt: r.endsAt,
-    status: 'COMPLETED',
+    status,
     locationKind: r.method === 'IN_PERSON' || r.method === 'PHONE' ? r.method : 'VIDEO',
     locationDetails: r.place.details,
     bookedByClient: false,

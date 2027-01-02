@@ -1,5 +1,6 @@
 import type { TxClient } from '@firmivra/db';
 import type { NotifyMessage } from '../notify/notify.types.js';
+import { withAppointmentFields } from './appointment-fields.js';
 import { firmTimeZone } from './calendar-data.js';
 
 const MINUTE = 60_000;
@@ -13,7 +14,8 @@ export const REMINDER_EARLY_MINUTES = 1;
  * within REMINDER_EARLY_MINUTES: the job sends a reminder up to a minute early), else none, so the
  * generic reminder goes out. The client instructions go only when the appointment shows them in
  * that channel (email, a text for A7's text reminder, or the portal's bell item). Internal notes
- * are never read here.
+ * are never read here. Templates M03: a note's appointment fields are filled from the appointment
+ * as it is now; one with no value any more sends the generic reminder, never a raw field.
  */
 export async function noticeWords(
   tx: TxClient,
@@ -23,6 +25,11 @@ export async function noticeWords(
   now: Date = new Date(),
   /** A7: the channel the notice goes out on (its reminder's note and its instructions). */
   channel: 'EMAIL' | 'SMS' | 'PORTAL' = 'EMAIL',
+  /**
+   * A1: the copy of another client who attends. The appointment's own words are written for its
+   * client (their name, their details), so this one has the standard wording.
+   */
+  attendee = false,
 ): Promise<{ message: string | null; instructions: string | null; confirmAsk: boolean }> {
   const a = await tx.appointment.findFirst({
     where: { businessId, id: appointmentId },
@@ -50,13 +57,14 @@ export async function noticeWords(
   const instructions = shown ? a.clientInstructions : null;
   // Review 2 (row 8): the firm booked it and the client has not confirmed it yet.
   const confirmAsk =
+    !attendee &&
     a.status === 'SCHEDULED' &&
     a.confirmedAt === null &&
     !a.bookedByClient &&
     a.startsAt.getTime() > now.getTime();
   if (template === 'appointment.booked') {
     return {
-      message: a.confirmationMessage ?? a.type?.confirmationMessage ?? null,
+      message: (attendee ? null : a.confirmationMessage) ?? a.type?.confirmationMessage ?? null,
       instructions,
       confirmAsk,
     };
@@ -66,7 +74,11 @@ export async function noticeWords(
     const due = a.reminders
       .filter((r) => r.offsetMinutes >= left)
       .sort((x, y) => x.offsetMinutes - y.offsetMinutes)[0];
-    return { message: due?.note ?? null, instructions, confirmAsk };
+    const note =
+      due?.note && !attendee
+        ? await withAppointmentFields(tx, businessId, appointmentId, due.note)
+        : null;
+    return { message: note && !note.open.length ? note.text : null, instructions, confirmAsk };
   }
   return { message: null, instructions, confirmAsk };
 }
@@ -86,23 +98,23 @@ export async function portalNoticeWords(
   appointmentId: string,
   template: string,
   now: Date = new Date(),
+  attendee = false,
 ): Promise<{ note?: string; instructions?: string }> {
-  const portal = await noticeWords(tx, businessId, appointmentId, template, now, 'PORTAL');
+  const words = (channel: 'PORTAL' | 'EMAIL') =>
+    noticeWords(tx, businessId, appointmentId, template, now, channel, attendee);
+  const portal = await words('PORTAL');
   const note =
-    portal.message ??
-    (template === 'appointment.reminder'
-      ? (await noticeWords(tx, businessId, appointmentId, template, now, 'EMAIL')).message
-      : null);
+    portal.message ?? (template === 'appointment.reminder' ? (await words('EMAIL')).message : null);
   const line = (value: string | null) => {
     const one = value?.replace(UNSAFE, ' ').replace(/\s+/g, ' ').trim();
     return one ? Array.from(one).slice(0, 500).join('') : undefined;
   };
-  const words: { note?: string; instructions?: string } = {};
+  const shown: { note?: string; instructions?: string } = {};
   const n = line(note);
   const i = line(portal.instructions);
-  if (n) words.note = n;
-  if (i) words.instructions = i;
-  return words;
+  if (n) shown.note = n;
+  if (i) shown.instructions = i;
+  return shown;
 }
 
 /** P4-1: the lead's own notices: the booking's confirmation and its reminder, by email only. */

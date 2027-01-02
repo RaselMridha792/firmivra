@@ -5,35 +5,56 @@ import {
   type PreviewTemplateRequest,
   type RenderedTemplate,
 } from '@firmivra/types';
-import { Button, Modal, Textarea } from '@firmivra/ui';
+import { Badge, Button, Modal, Textarea } from '@firmivra/ui';
 import Link from 'next/link';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { errorCode, errorMessage } from '../lib/errors';
 import { useApiMutation, useApiQuery } from '../lib/query';
-import { toPlainText } from './template-text';
+import { fitWords, toPlainText } from './template-text';
 
 /** The Templates library page of a kind, where a missing template is set up. */
 const LIBRARY: Partial<Record<MessageTemplateKind, { slug: string; noun: string }>> = {
   APPOINTMENT: { slug: 'appointment', noun: 'Appointment' },
   INVOICE_PAYMENT: { slug: 'invoice-payment', noun: 'Invoice & Payment' },
+  BOOKKEEPING: { slug: 'bookkeeping', noun: 'Bookkeeping' },
+  PAYROLL: { slug: 'payroll', noun: 'Payroll' },
+  TASK: { slug: 'task', noun: 'Task' },
+  DOCUMENT_REQUEST: { slug: 'document-request', noun: 'Document Request' },
+  EMAIL: { slug: 'email', noun: 'Email' },
+  PORTAL_MESSAGE: { slug: 'portal-message', noun: 'Portal Message' },
+  LEAD_FOLLOW_UP: { slug: 'lead-follow-up', noun: 'Lead Follow-Up' },
+  INTAKE_ORGANIZER: { slug: 'intake-organizer', noun: 'Intake & Organizer' },
+  ENGAGEMENT_AGREEMENT: { slug: 'engagement-agreement', noun: 'Engagement Agreement' },
+  TAX_WORKFLOW: { slug: 'tax-workflow', noun: 'Tax Workflow' },
 };
 
 /** What the picker gives back: the template's words, with every field filled or taken out. */
 export interface PickedTemplate {
   templateId: string;
   name: string;
+  /** The template's subject line, filled in; null for a kind that has none. */
+  subject: string | null;
   text: string;
+  /** The fields still standing as [Field] in the subject; the words themselves have none. */
+  unresolved: string[];
 }
 
 interface TemplatePickerProps {
-  /** The one kind that fits here (Appointment for an appointment, Invoice & Payment for invoices). */
-  kind: MessageTemplateKind;
+  /**
+   * The kind that fits here (Appointment for an appointment, Invoice & Payment for invoices), or a
+   * few when more than one does (M06); the first is where a missing one is set up.
+   */
+  kind: MessageTemplateKind | readonly MessageTemplateKind[];
   /** The record and client its fields are filled from, when known. */
-  context: Pick<PreviewTemplateRequest, 'clientId' | 'appointmentId' | 'invoiceId'>;
+  context: Pick<
+    PreviewTemplateRequest,
+    'clientId' | 'appointmentId' | 'invoiceId' | 'signUpId' | 'leadId'
+  >;
   /**
    * Values the screen holds that are not saved yet (an appointment's new time), by field name.
-   * They win over the saved record's.
+   * They win over the saved record's. A field given as itself (`[Field]`) stays in the words: it
+   * is filled when they go out, and the review says so.
    */
   values?: Record<string, string>;
   onPick: (picked: PickedTemplate) => void;
@@ -43,6 +64,22 @@ interface TemplatePickerProps {
   channel: string;
   /** The longest text the box takes. */
   maxLength: number;
+  /**
+   * M11: for a screen that uses the template's steps, not its words. Choosing one gives it back at
+   * once; nothing is filled and `onPick` is not called (the screen shows its own review).
+   */
+  onChoose?: (template: { id: string; name: string }) => void;
+  /** With `onChoose`: what choosing one does, under the title. */
+  subtitle?: string;
+  /**
+   * M17: who the words go to when that is the firm's own team, not a client, or more than one
+   * client. Only the firm's and the member's own fields are then filled, never a client's.
+   */
+  team?: string;
+  /** M07: templates that fit what this is about come first, marked Suggested (by name). */
+  suggest?: (name: string) => boolean;
+  /** R3-R12: it goes out by email with the firm's footer, so the review shows the footer too. */
+  emailed?: boolean;
 }
 
 /**
@@ -60,6 +97,11 @@ export function TemplatePicker({
   target,
   channel,
   maxLength,
+  onChoose,
+  subtitle,
+  team,
+  suggest,
+  emailed,
 }: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -79,7 +121,18 @@ export function TemplatePicker({
           values={values}
           channel={channel}
           maxLength={maxLength}
+          suggest={suggest}
+          emailed={emailed}
           onClose={() => setOpen(false)}
+          subtitle={subtitle}
+          team={team}
+          onChoose={
+            onChoose &&
+            ((t) => {
+              onChoose(t);
+              setOpen(false);
+            })
+          }
           onPick={(p) => {
             onPick(p);
             setOpen(false);
@@ -96,32 +149,51 @@ function PickerDialog({
   values,
   channel,
   maxLength,
+  suggest,
+  emailed,
   onClose,
   onPick,
+  onChoose,
+  subtitle,
+  team,
 }: {
-  kind: MessageTemplateKind;
+  kind: TemplatePickerProps['kind'];
   context: TemplatePickerProps['context'];
   values?: TemplatePickerProps['values'];
   channel: string;
   maxLength: number;
+  suggest?: TemplatePickerProps['suggest'];
+  emailed?: boolean;
   onClose: () => void;
   onPick: (picked: PickedTemplate) => void;
+  onChoose: TemplatePickerProps['onChoose'];
+  subtitle: string | undefined;
+  team: string | undefined;
 }) {
   // R3-R03: the chosen template, filled, shown for review before it is used.
   const [review, setReview] = useState<{ id: string; name: string; rendered: RenderedTemplate }>();
-  const library = LIBRARY[kind];
-  const list = useApiQuery(['templates', 'picker', kind], () =>
-    api.templates.list({
-      tab: 'all',
-      kind,
-      status: 'ACTIVE',
-      sort: 'name',
-      direction: 'asc',
-      page: 1,
-      pageSize: 100,
-    }),
-  );
-  const items = list.data?.items ?? [];
+  const kinds: readonly MessageTemplateKind[] = typeof kind === 'string' ? [kind] : kind;
+  const library = kinds[0] ? LIBRARY[kinds[0]] : undefined;
+  const list = useApiQuery(['templates', 'picker', ...kinds], async () => {
+    const pages = await Promise.all(
+      kinds.map((k) =>
+        api.templates.list({
+          tab: 'all',
+          kind: k,
+          status: 'ACTIVE',
+          sort: 'name',
+          direction: 'asc',
+          page: 1,
+          pageSize: 100,
+        }),
+      ),
+    );
+    return pages.flatMap((p) => p.items);
+  });
+  const all = list.data ?? [];
+  const suggested = (name: string) => suggest?.(name) ?? false;
+  // Suggested first, each group in name order (the list's own order).
+  const items = [...all.filter((t) => suggested(t.name)), ...all.filter((t) => !suggested(t.name))];
   const forbidden = list.isError && errorCode(list.error) === 'FORBIDDEN';
   const setUp = library ? `/templates/library/${library.slug}` : '/templates';
 
@@ -129,9 +201,11 @@ function PickerDialog({
   const fill = useApiMutation(
     ({ id }: { id: string; name: string }) =>
       api.templates.preview(id, {
-        ...Object.fromEntries(
-          Object.entries(context).filter(([, v]) => typeof v === 'string' && v),
-        ),
+        ...(team
+          ? { firmOnly: true }
+          : Object.fromEntries(
+              Object.entries(context).filter(([, v]) => typeof v === 'string' && v),
+            )),
         // These words reach a person: never made-up values, and the screen's own unsaved ones.
         live: true,
         ...(values && {
@@ -143,24 +217,38 @@ function PickerDialog({
         }),
       }),
     {
-      onSuccess: (rendered, { id, name }) => setReview({ id, name, rendered }),
+      // A field kept out of a text (`withheld`) is as open as one with no value.
+      onSuccess: ({ withheld = [], ...rendered }, { id, name }) =>
+        setReview({
+          id,
+          name,
+          rendered: { ...rendered, unresolved: [...rendered.unresolved, ...withheld] },
+        }),
     },
   );
   if (review) {
     return (
       <ReviewStep
         {...review}
+        team={team}
         channel={channel}
         maxLength={maxLength}
+        later={Object.entries(values ?? {}).flatMap(([k, v]) => (v === `[${k}]` ? [v] : []))}
+        emailed={emailed}
         onBack={() => setReview(undefined)}
         onClose={onClose}
-        onUse={(text) =>
+        onUse={(text) => {
+          const subject = review.rendered.subject ? toPlainText(review.rendered.subject) : null;
           onPick({
             templateId: review.id,
             name: review.name,
             text,
-          })
-        }
+            subject,
+            unresolved: review.rendered.unresolved.filter((u) =>
+              subject?.toLowerCase().includes(`[${u.toLowerCase()}]`),
+            ),
+          });
+        }}
       />
     );
   }
@@ -171,7 +259,10 @@ function PickerDialog({
     <Modal
       open
       title="Use a Template"
-      subtitle="The template's words fill the box, from this client where they are known. You can edit them; the template itself is not changed."
+      subtitle={
+        subtitle ??
+        "The template's words fill the box, from this client where they are known. You can edit them; the template itself is not changed."
+      }
       onClose={onClose}
       footer={
         <Button variant="secondary" onClick={onClose}>
@@ -206,7 +297,14 @@ function PickerDialog({
                 className="flex items-center justify-between gap-3 border-t border-divider py-2 first:border-t-0"
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium text-heading">{t.name}</span>
+                  <span className="block truncate text-sm font-medium text-heading">
+                    {t.name}
+                    {suggested(t.name) && (
+                      <span className="ml-2 inline-block align-middle">
+                        <Badge tone="info">Suggested</Badge>
+                      </span>
+                    )}
+                  </span>
                   {t.description && (
                     <span className="block truncate text-xs text-muted">{t.description}</span>
                   )}
@@ -215,7 +313,10 @@ function PickerDialog({
                   variant="secondary"
                   disabled={fill.isPending}
                   aria-label={`Use ${t.name}`}
-                  onClick={() => fill.mutate({ id: t.id, name: t.name })}
+                  onClick={() => {
+                    if (onChoose) onChoose({ id: t.id, name: t.name });
+                    else fill.mutate({ id: t.id, name: t.name });
+                  }}
                 >
                   {busy === t.id ? 'Filling…' : 'Use'}
                 </Button>
@@ -246,7 +347,10 @@ function ReviewStep({
   name,
   rendered,
   channel,
+  team,
   maxLength,
+  later,
+  emailed,
   onBack,
   onClose,
   onUse,
@@ -254,22 +358,32 @@ function ReviewStep({
   name: string;
   rendered: RenderedTemplate;
   channel: string;
+  team: string | undefined;
   maxLength: number;
+  /** The fields that stay, as `[Field]`: filled when the words go out. */
+  later: string[];
+  emailed?: boolean;
   onBack: () => void;
   onClose: () => void;
   onUse: (text: string) => void;
 }) {
-  const [text, setText] = useState(() => toPlainText(rendered.body).slice(0, maxLength));
+  const fitted = fitWords(rendered.body, maxLength);
+  const [text, setText] = useState(fitted.text);
   const to = rendered.recipient;
+  const footer =
+    emailed && (rendered.branding?.footer || rendered.branding?.disclaimer)
+      ? rendered.branding
+      : null;
   // A field still in the words would reach the client as [Field]: they fill it or take it out.
   const left = rendered.unresolved.filter((u) =>
     text.toLowerCase().includes(`[${u.toLowerCase()}]`),
   );
+  const kept = later.filter((f) => text.toLowerCase().includes(f.toLowerCase()));
   return (
     <Modal
       open
       title="Review before you use it"
-      subtitle="Edit the words for this client if you need to. The template itself is not changed."
+      subtitle={`Edit the words${team ? '' : ' for this client'} if you need to. The template itself is not changed.`}
       onClose={onClose}
       footer={
         <>
@@ -288,9 +402,10 @@ function ReviewStep({
           <dd className="text-heading">{name}</dd>
           <dt className="text-muted">Goes to</dt>
           <dd className="text-heading" data-testid="review-recipient">
-            {to
-              ? `${to.name}${to.email ? ` · ${to.email}` : ''}`
-              : 'No client chosen yet: the client’s fields are not filled'}
+            {team ??
+              (to
+                ? `${to.name}${to.email ? ` · ${to.email}` : ''}`
+                : 'No client chosen yet: the client’s fields are not filled')}
           </dd>
           <dt className="text-muted">Sent as</dt>
           <dd className="text-heading" data-testid="review-channel">
@@ -303,6 +418,21 @@ function ReviewStep({
             words.
           </p>
         )}
+        {kept.length > 0 && (
+          <p className="text-sm text-muted" data-testid="review-later">
+            Filled in from the appointment when this is sent: {kept.join(', ')}.
+          </p>
+        )}
+        {fitted.cut && (
+          <p
+            role="alert"
+            className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+            data-testid="review-cut"
+          >
+            This template is longer than the {maxLength} characters this message takes, so its end
+            is left out. Check how it ends before you use it.
+          </p>
+        )}
         <Textarea
           label="Words to use"
           rows={8}
@@ -310,6 +440,15 @@ function ReviewStep({
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
+        {footer && (
+          <div className="flex flex-col gap-1 text-sm" data-testid="review-footer">
+            <p className="text-muted">Your firm’s footer is added under these words:</p>
+            {footer.footer && <p className="whitespace-pre-line text-heading">{footer.footer}</p>}
+            {footer.disclaimer && (
+              <p className="text-xs whitespace-pre-line text-muted">{footer.disclaimer}</p>
+            )}
+          </div>
+        )}
       </div>
     </Modal>
   );

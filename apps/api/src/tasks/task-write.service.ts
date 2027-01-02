@@ -18,6 +18,7 @@ import { addDays, timeOfDayFromDb, timeOfDayToDb } from '../appointments/calenda
 import { AuditService } from '../audit/audit.service.js';
 import { Notifier } from '../notifications/notifier.js';
 import { tellShared } from '../storage/uploads.service.js';
+import { recordTemplateUse, requireUsableTemplate } from '../templates/template-use.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import {
   type ReassignAuthority,
@@ -393,8 +394,16 @@ export class TaskWriteService {
 
   // ---------- Create ----------
 
-  /** A new task; with `idempotencyKey`, a retry returns the task the first save made. */
-  async create(businessId: string, actor: ClientsActor, body: CreateBody): Promise<TaskDetail> {
+  /**
+   * A new task; with `idempotencyKey`, a retry returns the task the first save made.
+   * `after` runs in the same transaction as a new task, never on a retry that finds the first.
+   */
+  async create(
+    businessId: string,
+    actor: ClientsActor,
+    body: CreateBody,
+    after?: (tx: TxClient, taskId: string) => Promise<void>,
+  ): Promise<TaskDetail> {
     return keyedSave(
       this.database,
       businessId,
@@ -411,6 +420,8 @@ export class TaskWriteService {
             'dueOn',
             'The due date is in the past: choose today or a later day',
           );
+        if (body.messageTemplateId)
+          await requireUsableTemplate(tx, businessId, actor, body.messageTemplateId, 'TASK');
         const id = await this.insertNew(tx, businessId, actor, body, client);
         await this.afterAssignment(tx, businessId, actor, id);
         const task = await this.reader.read(tx, businessId, null, id);
@@ -426,6 +437,21 @@ export class TaskWriteService {
             ...(body.templateId ? { templateId: body.templateId.toLowerCase() } : {}),
           },
         );
+        if (body.messageTemplateId) {
+          await recordTemplateUse(
+            tx,
+            {
+              businessId,
+              templateId: body.messageTemplateId,
+              purpose: 'WORKFLOW',
+              entityType: 'task',
+              entityId: task.id,
+              usedByUserId: actor.userId,
+            },
+            this.audit,
+          );
+        }
+        if (after) await after(tx, task.id);
         return task;
       },
       this.newTaskErrors(body),

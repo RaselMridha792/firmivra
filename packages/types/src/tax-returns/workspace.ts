@@ -696,6 +696,21 @@ export const CreateTaxChecklistItemRequest = z.strictObject({
 });
 export type CreateTaxChecklistItemRequest = z.input<typeof CreateTaxChecklistItemRequest>;
 
+/** The most lines one template puts on a return's checklist. */
+export const TAX_CHECKLIST_STEPS_MAX = 50;
+
+/**
+ * POST /business/tax-returns/{id}/checklist/from-template (Templates Review 3 M10): the steps staff
+ * reviewed, from one of the firm's active Tax Workflow or Task templates, as open lines of the
+ * return's own preparation or review checklist. A line the list already has is not added again.
+ */
+export const AddTaxChecklistFromTemplateRequest = z.strictObject({
+  section: z.enum(['PREPARATION', 'REVIEW']),
+  templateId: z.uuid(),
+  labels: z.array(text(200)).min(1, 'Add at least one step').max(TAX_CHECKLIST_STEPS_MAX),
+});
+export type AddTaxChecklistFromTemplateRequest = z.input<typeof AddTaxChecklistFromTemplateRequest>;
+
 /**
  * PATCH /business/tax-returns/{id}/checklist/{itemId}. `acknowledge` records the reviewer's
  * acknowledgment of a WARNING; a new result clears it.

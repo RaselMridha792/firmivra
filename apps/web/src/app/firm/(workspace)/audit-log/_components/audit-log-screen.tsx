@@ -79,6 +79,8 @@ const AREAS = [
   { prefix: 'membership.', label: 'Team' },
   { prefix: 'staff.', label: 'Staff access' },
   { prefix: 'role.', label: 'Roles & permissions' },
+  // Templates M20: a template's changes and each use of it (message_template.used).
+  { prefix: 'message_template.', label: 'Templates' },
   // Audit Log Review 2, M02b: refused exports, permission and settings changes.
   { prefix: 'access.', label: 'Denied access' },
 ] as const;

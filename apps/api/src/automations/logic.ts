@@ -188,6 +188,19 @@ export function structureProblems(def: Def): Detail[] {
   return out;
 }
 
+/** Templates Review 3 M15: the library templates an action names, with the setting and its kind. */
+export function templatesOf(a: {
+  type?: string;
+  config?: Record<string, unknown> | null;
+}): { key: string; id: string; kind: string | null }[] {
+  return (actionOf(currentActionType(a.type ?? ''))?.fields ?? []).flatMap((f) => {
+    const id = a.config?.[f.key];
+    return f.type === 'TEMPLATE' && typeof id === 'string'
+      ? [{ key: f.key, id, kind: f.templateKind }]
+      : [];
+  });
+}
+
 /** Settings an action needs that are not there yet (a draft may lack them; activation may not). */
 /** Automations Review 3 R03: the event whose rule runs on a day it names. */
 export const ON_DATE = 'client.on_date';
@@ -217,6 +230,11 @@ export function missingSettings(def: Def): Detail[] {
       out.push({
         path: `actions.${i}.config.body`,
         message: 'Choose an email template or write the email',
+      });
+    if (a.type === 'SEND_CLIENT_SMS' && !a.config.templateId && !a.config.body)
+      out.push({
+        path: `actions.${i}.config.body`,
+        message: 'Choose a text template or write the text',
       });
   });
   return out;

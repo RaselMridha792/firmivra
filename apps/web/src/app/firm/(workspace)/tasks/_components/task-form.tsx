@@ -41,6 +41,8 @@ import {
   Selectbox,
   field,
 } from './task-form-parts';
+import { TaskTemplateList } from './task-template-list';
+import { dueFrom } from './template-rules';
 import { TaskTypeSelect, useTypeChoice } from './task-type-field';
 import { UnsavedDialog, useUnsavedGuard } from './unsaved-guard';
 import {
@@ -107,13 +109,15 @@ export function TaskFormScreen({
   const template = useApiQuery([...TASKS_KEY, 'template', templateId ?? 'none'], async () =>
     templateId ? api.taskWork.getTemplate(templateId) : null,
   );
+  const availability = useApiQuery(['availability'], () => api.availability.get());
   const draft = useApiQuery([...TASKS_KEY, 'draft', draftId ?? 'none'], async () =>
     draftId ? api.taskWork.draft(draftId) : null,
   );
   const waiting =
     (id !== undefined && task.isPending) ||
     (draftId !== undefined && draft.isPending) ||
-    (!!templateId && template.isPending) ||
+    // M15: a template's due date counts from the firm's own day, so its time zone comes first.
+    (!!templateId && (template.isPending || availability.isPending)) ||
     (!!prefill?.clientId && prefillClient.isPending);
   if (waiting)
     return (
@@ -286,7 +290,7 @@ function Form({
     seed
       ? (seed.dueOn ?? '')
       : template?.dueOffsetDays != null
-        ? new Date(Date.now() + template.dueOffsetDays * 86_400_000).toISOString().slice(0, 10)
+        ? dueFrom(today ?? new Date().toISOString().slice(0, 10), template.dueOffsetDays)
         : '',
   );
   const [dueTime, setDueTime] = useState(seed?.dueTime ?? '17:00');
@@ -319,6 +323,7 @@ function Form({
         })),
   );
   const [nextKey, setNextKey] = useState(0);
+  const [pickingSteps, setPickingSteps] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' } | undefined>(
     savedTitle ? { text: `Task saved: ${savedTitle}. Add another.`, tone: 'success' } : undefined,
   );
@@ -1263,19 +1268,28 @@ function Form({
             subtitle="Break the task into smaller steps (optional)."
             testId="form-checklist"
             aside={
-              <button
-                type="button"
-                onClick={() => {
-                  setNextKey(nextKey + 1);
-                  setItems([
-                    ...items,
-                    { key: `n${nextKey}`, label: '', required: false, done: false },
-                  ]);
-                }}
-                className="inline-flex items-center gap-1 text-sm font-medium text-link"
-              >
-                <Plus aria-hidden weight="bold" className="size-4" /> Add Checklist Item
-              </button>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNextKey(nextKey + 1);
+                    setItems([
+                      ...items,
+                      { key: `n${nextKey}`, label: '', required: false, done: false },
+                    ]);
+                  }}
+                  className="inline-flex items-center gap-1 text-sm font-medium text-link"
+                >
+                  <Plus aria-hidden weight="bold" className="size-4" /> Add Checklist Item
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickingSteps(true)}
+                  className="inline-flex items-center gap-1 text-sm font-medium text-link"
+                >
+                  Use Checklist Template
+                </button>
+              </div>
             }
           >
             <ChecklistItems items={items} onChange={setItems} showDone />
@@ -1465,29 +1479,42 @@ function Form({
           subtitle="Start a new task from a template."
           onClose={() => setPicking(false)}
         >
-          {(templates.data ?? []).length === 0 ? (
-            <p className="rounded-lg bg-canvas p-4 text-center text-sm text-muted">
-              {templates.isPending ? 'Loading…' : 'No templates yet.'}
-            </p>
-          ) : (
-            <ul className="divide-y divide-divider">
-              {(templates.data ?? []).map((t) => (
-                <li key={t.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPicking(false);
-                      guard.leave(`/tasks/new?template=${t.id}`);
-                    }}
-                    className="flex w-full flex-col py-2 text-left hover:bg-canvas"
-                  >
-                    <span className="text-sm font-semibold text-heading">{t.name}</span>
-                    <span className="text-xs text-muted">{t.checklist.length} checklist items</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <TaskTemplateList
+            templates={templates.data ?? []}
+            loading={templates.isPending}
+            failed={templates.isError}
+            onChoose={(t) => {
+              setPicking(false);
+              guard.leave(`/tasks/new?template=${t.id}`);
+            }}
+          />
+        </Modal>
+      ) : null}
+      {pickingSteps ? (
+        <Modal
+          open
+          title="Use Checklist Template"
+          subtitle="Add the checklist of a template to this task. Nothing else on the task changes."
+          onClose={() => setPickingSteps(false)}
+        >
+          <TaskTemplateList
+            templates={(templates.data ?? []).filter((t) => t.checklist.length > 0)}
+            loading={templates.isPending}
+            failed={templates.isError}
+            onChoose={(t) => {
+              setItems([
+                ...items.filter((i) => i.label.trim() !== ''),
+                ...t.checklist.map((c, i) => ({
+                  key: `tpl${nextKey}-${i}`,
+                  label: c.label,
+                  required: c.required,
+                  done: false,
+                })),
+              ]);
+              setNextKey(nextKey + 1);
+              setPickingSteps(false);
+            }}
+          />
         </Modal>
       ) : null}
       <UnsavedDialog guard={guard} onSave={() => submit(false)} saving={save.isPending} />

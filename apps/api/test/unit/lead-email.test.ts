@@ -174,6 +174,21 @@ describe('lead.message-email with html', () => {
     }
   });
 
+  it('greets the lead once: not again when the message opens with its own greeting', () => {
+    const text = (body: string) =>
+      (
+        render(
+          'lead.message-email',
+          { name: 'Robin', subject: null, body },
+          firm,
+          {},
+        ) as RenderedEmail
+      ).text;
+    expect(text('Thank you for calling.')).toContain('Hi Robin,');
+    expect(text('Hello Robin,\n\nThank you for calling.')).not.toContain('Hi Robin,');
+    expect(text('Highlights of our call.')).toContain('Hi Robin,');
+  });
+
   it('refuses images when the sites are not configured', () => {
     const out = render(
       'lead.message-email',

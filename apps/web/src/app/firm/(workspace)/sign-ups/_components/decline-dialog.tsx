@@ -5,7 +5,8 @@ import { Button, Checkbox, Modal } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
+import { DECLINED_SIGN_UP, useActionEmail } from '../../../../../components/action-email';
 import { errorMessage } from '../../../../../lib/errors';
 import { TextArea } from '../../../setup/_components/fields';
 import { api } from '../../../../../lib/api';
@@ -30,6 +31,13 @@ export function DeclineDialog({
   onDone: (signUp: ClientSignUp) => void;
 }) {
   const queryClient = useQueryClient();
+  // Templates Review 3 M02: the decline email in the firm's own words.
+  const email = useActionEmail({
+    context: signUp ? { signUpId: signUp.clientAccountId } : null,
+    target: 'Decline',
+    audience: DECLINED_SIGN_UP,
+    adds: 'Your reason above is never in it.',
+  });
   // One key while the dialog is open: a retry after a lost answer returns the first outcome.
   const keyRef = useRef<string | null>(null);
   const decline = useApiMutation(
@@ -47,6 +55,7 @@ export function DeclineDialog({
   const close = () => {
     decline.reset();
     form.reset();
+    email.reset();
     keyRef.current = null;
     onClose();
   };
@@ -54,11 +63,13 @@ export function DeclineDialog({
     resolver: zodResolver(DeclineForm),
     defaultValues: { reason: '', notify: true },
   });
+  const tell = useWatch({ control: form.control, name: 'notify' }) !== false;
   const submit = form.handleSubmit(({ reason, notify }) => {
-    if (!signUp) return;
+    if (!signUp || (notify && email.blocked)) return;
     const body = {
       ...(reason?.trim() ? { reason: reason.trim() } : {}),
       notify: notify ?? true,
+      ...(notify && email.message ? { message: email.message } : {}),
       version: signUp.version,
     };
     decline.mutate(
@@ -66,6 +77,7 @@ export function DeclineDialog({
       {
         onSuccess: () => {
           form.reset();
+          email.reset();
           decline.reset();
           onDone(signUp);
         },
@@ -87,12 +99,16 @@ export function DeclineDialog({
           rows={3}
           maxLength={500}
           error={form.formState.errors.reason?.message}
-          {...form.register('reason')}
+          // Left empty is no reason, not an invalid one (it kept Decline from working).
+          {...form.register('reason', {
+            setValueAs: (v: string | undefined) => (v?.trim() ? v : undefined),
+          })}
         />
         <Checkbox
           label={`Email ${signUp?.name ?? 'them'} that the request was declined`}
           {...form.register('notify')}
         />
+        {tell ? email.section : null}
         {decline.error ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(decline.error, SIGN_UP_ERRORS)}
@@ -102,7 +118,7 @@ export function DeclineDialog({
           <Button type="button" variant="secondary" onClick={close}>
             Cancel
           </Button>
-          <Button type="submit" disabled={decline.isPending}>
+          <Button type="submit" disabled={decline.isPending || (tell && email.blocked)}>
             Decline
           </Button>
         </div>

@@ -57,6 +57,9 @@ export function IntakeFormCard({
         (i.engagement.id === detail.engagement?.id || i.engagement.taxYear === detail.taxYear),
     ),
   ];
+  const send = `/intake-forms/send?clientId=${detail.client.id}${
+    detail.engagement ? `&engagementId=${detail.engagement.id}` : ''
+  }&taxReturnId=${detail.id}`;
   return (
     <Panel title="Intake Form" icon={ClipboardText} testId="intake-form">
       {q.isError ? (
@@ -69,12 +72,7 @@ export function IntakeFormCard({
         <div className="flex flex-col gap-2">
           <p className={quiet}>No intake form for {detail.taxYear} yet.</p>
           {/* Review 2 (TX-F11): on this client and this return's service. */}
-          <OriginLink
-            href={`/intake-forms/send?clientId=${detail.client.id}${
-              detail.engagement ? `&engagementId=${detail.engagement.id}` : ''
-            }&taxReturnId=${detail.id}`}
-            className={textButton}
-          >
+          <OriginLink href={send} className={textButton}>
             Send an Intake Form
           </OriginLink>
         </div>
@@ -118,6 +116,12 @@ export function IntakeFormCard({
           ))}
         </ul>
       )}
+      {/* Templates Review 3 M10: this return's organizer, also when the client has other forms. */}
+      {forms.length > 0 && !detail.archivedAt ? (
+        <OriginLink href={send} className={`${textButton} self-start`}>
+          Send Another Form
+        </OriginLink>
+      ) : null}
       {correcting ? (
         <CorrectionDialog
           detail={detail}

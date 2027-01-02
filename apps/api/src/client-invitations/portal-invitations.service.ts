@@ -9,6 +9,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  type ActionMessage,
   type ClientPortalAccess,
   type OpenedPortalInvitation,
   PORTAL_INVITATION_DAYS,
@@ -29,6 +30,7 @@ import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { NotifyDeliveryError } from '../notify/notify.service.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { recordTemplateUse, requireEmailTemplate } from '../templates/template-use.js';
 
 /** The audit actions that are an invitation's record: sent, not delivered, revoked, opened. */
 export const INVITATION_ACTIONS = {
@@ -182,6 +184,7 @@ export class PortalInvitationsService {
     businessId: string,
     actor: InvitationActor,
     clientId: string,
+    message?: ActionMessage,
   ): Promise<ClientPortalAccess> {
     const invitationId = randomUUID();
     const expiresAt = new Date(Date.now() + TTL_SECONDS * 1000);
@@ -189,6 +192,7 @@ export class PortalInvitationsService {
       // One send at a time per client, so the daily count and "the latest link" hold.
       await tx.$queryRaw`SELECT id FROM clients WHERE id = ${clientId}::uuid FOR UPDATE`;
       const view = await this.read(tx, actor, clientId);
+      if (message) await requireEmailTemplate(tx, businessId, message.templateId);
       if (view.blocked) {
         throw new ConflictException({ code: view.blocked, message: BLOCK_MESSAGE[view.blocked] });
       }
@@ -200,8 +204,26 @@ export class PortalInvitationsService {
         tx,
         INVITATION_ACTIONS.sent,
         { type: 'client', id: clientId },
-        { invitationId, expiresAt: expiresAt.toISOString() },
+        {
+          invitationId,
+          expiresAt: expiresAt.toISOString(),
+          ...(message ? { templateId: message.templateId } : {}),
+        },
       );
+      if (message) {
+        await recordTemplateUse(
+          tx,
+          {
+            businessId,
+            templateId: message.templateId,
+            purpose: 'MESSAGE',
+            entityType: 'client',
+            entityId: clientId,
+            usedByUserId: actor.userId,
+          },
+          this.audit,
+        );
+      }
       return { view, slug: firm.slug };
     });
     const recipient = ready.view.recipient!;
@@ -225,6 +247,7 @@ export class PortalInvitationsService {
           name: recipient.name,
           link: `${portal}/${ready.slug}/invitation#token=${token}`,
           expiresAt,
+          words: message,
         },
       });
     } catch (error) {

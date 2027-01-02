@@ -128,6 +128,7 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignAttachmentsService,
     EsignOpenPixels,
     EsignTemplateCopyService,
+    // Templates M09: AGREEMENT_WORDS comes from the global AgreementWordsModule (optional here).
     EsignTemplateUseService,
     EsignTemplateVersionsService,
     EsignBulkService,

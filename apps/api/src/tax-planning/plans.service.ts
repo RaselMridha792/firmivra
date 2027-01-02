@@ -34,6 +34,7 @@ import {
   toDay,
 } from '../workspaces/common.js';
 import { LIVE_DOCUMENT } from '../storage/document-records.js';
+import { requireUsableTemplate } from '../templates/template-use.js';
 import { inputDef } from './catalog.js';
 import { freezeLayout, layoutFor } from './plan-layout.js';
 import {
@@ -1463,6 +1464,9 @@ export class TaxPlansService {
         throw tpErrors.invalidStatus(
           "Deliver to Client comes after the client's approval: use Record Client Approval first",
         );
+      // Templates M13: checked before anything is sent; its use is recorded with the message.
+      if (body.messageTemplateId)
+        await requireUsableTemplate(ctx.tx, businessId, ctx.actor, body.messageTemplateId);
       let kept: { snapshot: Snapshot; asOf: Date | null; layoutFrom?: number };
       if (body.purpose === 'DELIVERY') {
         // The exact version the client approved, as it was kept: implementation work since then
@@ -1571,6 +1575,7 @@ export class TaxPlansService {
         ),
       body: prepared.message,
       repliesEnabled: true,
+      ...(body.messageTemplateId ? { messageTemplateId: body.messageTemplateId } : {}),
     });
     return this.run(businessId, tenant, userId, async (ctx) => {
       await this.read.load(ctx, id);
@@ -1932,6 +1937,9 @@ export class TaxPlansService {
       if (plan.status === 'CLOSED')
         throw tpErrors.invalidStatus('A closed plan changes only by Reopen, with its reason');
       const firm = body.direction === 'FIRM_TO_CLIENT';
+      // Templates M13: checked before the request is made; its use is recorded with the message.
+      if (body.direction === 'FIRM_TO_CLIENT' && body.messageTemplateId)
+        await requireUsableTemplate(tx, businessId, ctx.actor, body.messageTemplateId);
       const row = await tx.taxPlanRequest.create({
         data: {
           businessId,
@@ -1975,6 +1983,9 @@ export class TaxPlansService {
           `Answer it in your portal under Tax Plans: ${made.link}`,
         ].join('\n'),
         repliesEnabled: true,
+        ...(body.direction === 'FIRM_TO_CLIENT' && body.messageTemplateId
+          ? { messageTemplateId: body.messageTemplateId }
+          : {}),
       });
     }
     return this.run(businessId, tenant, userId, (ctx) => this.read.detailById(ctx, id));

@@ -32,6 +32,7 @@ import {
   CancelBody,
   CompleteBody,
   FirmSlotsQuery,
+  NoShowBody,
   idParam,
   RescheduleBody,
   UpdateBody,
@@ -291,6 +292,7 @@ export class AppointmentsController {
       id,
       body.reason,
       body.scope,
+      body.templateId,
     );
   }
 
@@ -318,7 +320,15 @@ export class AppointmentsController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
+    @Body(optionalBody(NoShowBody)) body: z.output<typeof NoShowBody>,
   ): Promise<Appointment> {
-    return this.appointments.finish(tenant.businessId, firmActor(auth, tenant), id, 'NO_SHOW');
+    return this.appointments.finish(
+      tenant.businessId,
+      firmActor(auth, tenant),
+      id,
+      'NO_SHOW',
+      {},
+      body,
+    );
   }
 }

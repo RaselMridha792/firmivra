@@ -7,6 +7,7 @@ import {
   MessageTemplateAccess,
   MessageTemplateKind,
   MessageTemplateStatus,
+  ServiceTemplateKind,
 } from '../db-enums.js';
 import { UPLOAD_LIMITS } from '../documents/schemas.js';
 
@@ -194,8 +195,8 @@ export const LinkedModuleTemplate = z.object({
 });
 export type LinkedModuleTemplate = z.infer<typeof LinkedModuleTemplate>;
 
-/** Templates Review Two Y04/Y09: what a use of a template was for. */
-export const TemplateUsePurpose = z.enum(['COMMUNICATION', 'MESSAGE', 'AUTOMATION']);
+/** Templates Review Two Y04/Y09 (and Review 3 M11, a workflow): what a use of a template was for. */
+export const TemplateUsePurpose = z.enum(['COMMUNICATION', 'MESSAGE', 'AUTOMATION', 'WORKFLOW']);
 export type TemplateUsePurpose = z.infer<typeof TemplateUsePurpose>;
 
 /** One use: the version that went out, for what, by whom (null: a background step) and when. */
@@ -433,6 +434,18 @@ export const PreviewTemplateRequest = z.strictObject({
   appointmentId: z.uuid().optional(),
   invoiceId: z.uuid().optional(),
   taskId: z.uuid().optional(),
+  /** M02: a waiting portal sign-up (its applicant has no client record yet); Owner and Admin. */
+  signUpId: z.uuid().optional(),
+  /**
+   * M04: a lead the member reaches. Fills the name and contact fields, the lead's services and,
+   * with `appointmentId` or else its next one, its own appointment.
+   */
+  leadId: z.uuid().optional(),
+  /**
+   * M17: for words that go to the firm's own team, with no client. Only the firm's and the
+   * member's own fields are filled; the others stay open, never a made-up value.
+   */
+  firmOnly: z.literal(true).optional(),
   /**
    * The words will be used for a real person, so never made-up values: with no client or record
    * chosen yet, their fields stay as [Field] and are listed in `unresolved`.
@@ -765,6 +778,12 @@ export const TemplateErrorCode = z.enum([
   'TEST_SEND_FAILED',
   /** 503: no SMS provider is configured for the firm yet. */
   'TEST_SEND_SMS_NOT_SET_UP',
+  /** 400 (R3-M18): a service or package takes an active template only, never a draft. */
+  'TEMPLATE_NOT_ACTIVE',
+  /** 400 (R3-M18): the template is not of a kind that fits (SERVICE_TEMPLATE_KINDS). */
+  'TEMPLATE_KIND_MISMATCH',
+  /** 400: the link is there already, or cannot be saved. */
+  'INVALID_LINK',
 ]);
 export type TemplateErrorCode = z.infer<typeof TemplateErrorCode>;
 
@@ -791,3 +810,46 @@ export const CreateEsignTemplateLinkRequest = z.strictObject({
     .default([]),
 });
 export type CreateEsignTemplateLinkRequest = z.input<typeof CreateEsignTemplateLinkRequest>;
+
+/** R3-M18: the template kinds that fit each; the first is where a missing one is set up. */
+export const SERVICE_TEMPLATE_KINDS = {
+  INTAKE: ['INTAKE_ORGANIZER'],
+  AGREEMENT: ['ENGAGEMENT_AGREEMENT'],
+  WORKFLOW: ['TAX_WORKFLOW', 'BOOKKEEPING', 'TASK'],
+} as const satisfies Record<ServiceTemplateKind, readonly MessageTemplateKind[]>;
+
+/** GET /business/template-links/services: one service's or one package's, or (neither) all. */
+export const ServiceTemplateLinksQuery = z
+  .strictObject({ serviceId: z.uuid().optional(), packageId: z.uuid().optional() })
+  .refine((q) => !(q.serviceId && q.packageId), 'Choose a service or a package, not both');
+export type ServiceTemplateLinksQuery = z.input<typeof ServiceTemplateLinksQuery>;
+
+/** R3-M18: one template mapped to a service or a package. It sends and starts nothing itself. */
+export const ServiceTemplateLink = z.object({
+  id: z.uuid(),
+  serviceId: z.uuid().nullable(),
+  packageId: z.uuid().nullable(),
+  kind: ServiceTemplateKind,
+  templateId: z.uuid(),
+  /** Null when the caller may not see the template (a private one). */
+  template: z
+    .object({ name: z.string(), kind: MessageTemplateKind, status: MessageTemplateStatus })
+    .nullable(),
+  createdAt: DateTime,
+});
+export type ServiceTemplateLink = z.infer<typeof ServiceTemplateLink>;
+export const ServiceTemplateLinkList = z.array(ServiceTemplateLink);
+export type ServiceTemplateLinkList = z.infer<typeof ServiceTemplateLinkList>;
+
+export const CreateServiceTemplateLinkRequest = z.strictObject({
+  serviceId: z.uuid(),
+  kind: ServiceTemplateKind,
+  templateId: z.uuid(),
+});
+export type CreateServiceTemplateLinkRequest = z.input<typeof CreateServiceTemplateLinkRequest>;
+export const CreatePackageTemplateLinkRequest = z.strictObject({
+  packageId: z.uuid(),
+  kind: ServiceTemplateKind,
+  templateId: z.uuid(),
+});
+export type CreatePackageTemplateLinkRequest = z.input<typeof CreatePackageTemplateLinkRequest>;

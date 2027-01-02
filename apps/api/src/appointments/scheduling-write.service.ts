@@ -12,6 +12,11 @@ import { placement } from './history.js';
 import { AppointmentNotices } from './appointment-notices.js';
 import { endsInCalendar } from './appointments.service.js';
 import { DAY, MINUTE, usableTimeZone, wallTime, zonedInstant } from './calendar.js';
+import {
+  checkAppointmentTemplate,
+  recordAppointmentTemplate,
+  recordKeptTemplates,
+} from './appointment-template.js';
 import { activeMember, type FirmActor, firmTimeZone } from './calendar-data.js';
 import { lockAppointment, lockEquipment, lockForBooking, retryWhenBusy } from './calendar-locks.js';
 import {
@@ -517,6 +522,7 @@ export class SchedulingWriteService {
       await this.history.record(tx, 'BOOKED', row, { by: 'STAFF', from: null, to: placed(row) });
       await this.addAttendees(tx, businessId, actor, row, attendees);
     }
+    await recordKeptTemplates(tx, businessId, actor, body.usedTemplateIds, firstId, this.audit);
     if (series) {
       await this.audit.logIn(
         tx,
@@ -599,6 +605,9 @@ export class SchedulingWriteService {
       wallTime(updatedZone, Date.parse(to)) - wallTime(originalZone, from.getTime());
     const moveStart = details.startsAt ? shiftOf(before.startsAt, details.startsAt) : null;
     const moveEnd = details.endsAt ? shiftOf(before.endsAt, details.endsAt) : null;
+    // Templates M03: the words of this change name this appointment's own time, and its templates
+    // are recorded on it once: the others get the standard notice with their own date.
+    const { changeMessage: _w, changeTemplateId: _t, usedTemplateIds: _u, ...same } = details;
     for (const o of others) {
       const zone = o.timeZone ?? firmZone;
       const targetZone = details.timezone === undefined ? zone : updatedZone;
@@ -610,7 +619,7 @@ export class SchedulingWriteService {
         return new Date(zonedInstant(targetZone, day, minutes)).toISOString();
       };
       await this.updateOne(businessId, actor, o.id, {
-        ...details,
+        ...same,
         version: versionOf(o.updatedAt),
         ...(moveStart === null ? {} : { startsAt: moved(o.startsAt, moveStart) }),
         ...(moveEnd === null ? {} : { endsAt: moved(o.endsAt, moveEnd) }),
@@ -626,10 +635,19 @@ export class SchedulingWriteService {
     body: Omit<Details, 'scope'>,
   ): Promise<AppointmentRecord> {
     const checked: Checked = { actor };
+    // Templates M03: the firm's own words for the client's notice of this change, if any.
+    const changeMessage = body.changeMessage?.trim() || undefined;
     const outcome = await this.write(
       businessId,
       async (tx) => {
         const current = await this.openForChange(tx, businessId, actor, id);
+        // Every template named is checked first: a foreign one is 404, whatever else is wrong.
+        for (const templateId of body.usedTemplateIds ?? []) {
+          await checkAppointmentTemplate(tx, businessId, actor, templateId);
+        }
+        if (body.changeTemplateId) {
+          await checkAppointmentTemplate(tx, businessId, actor, body.changeTemplateId);
+        }
         // P4-1: a lead's own appointment keeps its lead (the form sends it as the contact).
         const same = (a: string | null | undefined, b: string | null) =>
           !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -1030,6 +1048,14 @@ export class SchedulingWriteService {
             fields: [...fields].sort(),
           },
         );
+        await recordKeptTemplates(
+          tx,
+          businessId,
+          actor,
+          body.usedTemplateIds,
+          current.id,
+          this.audit,
+        );
         // The client hears about a new time, staff member, place or link; not about notes or colour.
         const notify =
           moved || fields.has('place') || fields.has('location') || fields.has('method');
@@ -1037,6 +1063,17 @@ export class SchedulingWriteService {
         const kept = [current.clientId, ...attendees.filter((c) => !added.includes(c))].filter(
           (c): c is string => c !== null,
         );
+        // Templates M03: the template's words go out only in a notice the client gets.
+        if (body.changeTemplateId && changeMessage && notify && kept.length > 0) {
+          await recordAppointmentTemplate(
+            tx,
+            businessId,
+            actor,
+            body.changeTemplateId,
+            current.id,
+            this.audit,
+          );
+        }
         return {
           record: await this.recordIn(tx, businessId, actor, id),
           notify: notify ? kept : [],
@@ -1050,6 +1087,7 @@ export class SchedulingWriteService {
       await this.notices.send('appointment.changed', businessId, id, {
         clientIds: outcome.notify,
         ...(outcome.rescheduled ? { noticeKind: 'RESCHEDULE' as const } : {}),
+        ...(changeMessage ? { message: changeMessage } : {}),
       });
     }
     if (outcome.added.length > 0) {

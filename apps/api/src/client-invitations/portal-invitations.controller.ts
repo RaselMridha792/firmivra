@@ -66,9 +66,9 @@ export class PortalInvitationsController {
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
     @Body(new ZodValidationPipe(SendPortalInvitationRequest))
-    _body: z.output<typeof SendPortalInvitationRequest>,
+    body: z.output<typeof SendPortalInvitationRequest>,
   ): Promise<ClientPortalAccess> {
-    return this.invitations.send(tenant.businessId, actorOf(auth, tenant), id);
+    return this.invitations.send(tenant.businessId, actorOf(auth, tenant), id, body.message);
   }
 
   @Post('portal-invitation/revoke')

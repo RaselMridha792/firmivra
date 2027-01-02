@@ -16,24 +16,13 @@ import {
 import { mockDelay } from '../lib/mock';
 import { advisoryClientContacts } from './business-advisory';
 import { clientFixtures } from './clients';
+import { mockLeadClient } from './leads-pipeline';
+import { mockSendPortalInvitation, stateOf } from './portal-invitation-state';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SENDER = 'Morgan Example';
 /** The one link the mock hands out, so the portal page can be tried with `#token=mock-...`. */
 const MOCK_TOKEN = 'mock-portal-invitation-token-0001';
-
-interface State {
-  sent: { id: string; at: number; revokedAt: number | null }[];
-}
-
-/** Every client's invitations, shared with the Client Portal mock's header (built on first use). */
-let invitationStates: Map<string, State> | undefined;
-const states = () => (invitationStates ??= new Map<string, State>());
-const stateOf = (id: string) => {
-  const s = states().get(id) ?? { sent: [] };
-  states().set(id, s);
-  return s;
-};
 
 /**
  * The client's newest invitation, as the API reports it: Accepted once a login is linked, else
@@ -74,7 +63,7 @@ export function createPortalInvitationsMock(): PortalInvitationsClient {
   const view = (clientId: string): ClientPortalAccess => {
     const id = parseInput(ClientId, clientId);
     const record = clientFixtures().find((c) => c.id === id);
-    const contact = advisoryClientContacts().find((c) => c.id === id);
+    const contact = advisoryClientContacts().find((c) => c.id === id) ?? mockLeadClient(id);
     if (!record && !contact) throw new ApiRequestError(404, 'NOT_FOUND', 'Not found');
     const name = record?.displayName ?? contact!.name;
     const email = record ? record.email : contact!.email;
@@ -162,11 +151,7 @@ export function createPortalInvitationsMock(): PortalInvitationsClient {
       parseInput(SendPortalInvitationRequest, body);
       const before = view(clientId);
       if (before.blocked) throw new ApiRequestError(409, before.blocked, 'Cannot send');
-      stateOf(before.clientId).sent.push({
-        id: crypto.randomUUID(),
-        at: Date.now(),
-        revokedAt: null,
-      });
+      mockSendPortalInvitation(before.clientId);
       return view(clientId);
     },
     revoke: async (clientId) => {

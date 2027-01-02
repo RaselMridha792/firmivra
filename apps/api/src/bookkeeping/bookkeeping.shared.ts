@@ -31,6 +31,12 @@ export const errors = {
       'NO_BOOKKEEPING_SERVICE',
       'Add an active Bookkeeping service to Services & Pricing before adding bookkeeping clients',
     ),
+  /** Templates Review 3 (M11): a draft, an archived template or one of another kind. */
+  templateNotAllowed: () =>
+    conflict(
+      'TEMPLATE_NOT_ALLOWED',
+      'This template cannot be used here. Choose an active Bookkeeping template',
+    ),
   clientState: (message: string) => conflict('CLIENT_STATE', message),
   notConnected: () =>
     conflict('NOT_CONNECTED', 'Connect accounting software for this client first'),

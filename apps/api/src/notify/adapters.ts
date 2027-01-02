@@ -76,7 +76,7 @@ export class NotifyClientCodeSender implements ClientCodeSender {
       template: 'client.signup-approved',
       to: m.to,
       businessId: m.businessId,
-      data: { name: m.name, signInLink: m.signInUrl },
+      data: { name: m.name, signInLink: m.signInUrl, words: m.words },
     });
   }
 
@@ -85,7 +85,7 @@ export class NotifyClientCodeSender implements ClientCodeSender {
       template: 'client.signup-declined',
       to: m.to,
       businessId: m.businessId,
-      data: { name: m.name },
+      data: { name: m.name, words: m.words },
     });
   }
 }
