@@ -20,6 +20,7 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
 import { LogoReuploadNote } from '../../../../setup/_components/logo-field';
+import { FIRM_SETTINGS } from '../../../../setup/_components/shared';
 import { BRAND_ERRORS, LoginPreview } from '../../_components/brand-cards';
 import type { BrandDraftState } from '../../_components/brand-draft';
 import { BrandCard } from '../../_components/brand-frame';
@@ -78,6 +79,41 @@ function CopyRow({ label, url }: { label: string; url: string }) {
   );
 }
 
+/** The sign-up page's link, or what it still needs: clients sign up once both texts are published. */
+function SignUpLink({ url }: { url: string }) {
+  const terms = useApiQuery([...FIRM_SETTINGS, 'legal', 'terms'], () =>
+    api.settings.getLegal('terms'),
+  );
+  const privacy = useApiQuery([...FIRM_SETTINGS, 'legal', 'privacy'], () =>
+    api.settings.getLegal('privacy'),
+  );
+  const open =
+    terms.data && privacy.data ? !!terms.data.current && !!privacy.data.current : undefined;
+  if (open) return <CopyRow label="New client sign-up" url={url} />;
+  return (
+    <li className="flex flex-col gap-1 py-2.5 text-sm">
+      <span className="font-semibold text-heading">New client sign-up</span>
+      <Loaded
+        query={{
+          isPending: terms.isPending || privacy.isPending,
+          data: open,
+          refetch: () => Promise.all([terms.refetch(), privacy.refetch()]),
+        }}
+        lines="h-5"
+      >
+        {() => (
+          <span className="text-muted">
+            Closed for now.{' '}
+            <Link href="/settings/legal" className="text-link hover:underline">
+              Publish your Terms and Privacy first
+            </Link>
+          </span>
+        )}
+      </Loaded>
+    </li>
+  );
+}
+
 /**
  * Company Links (PRF-B5): the portal, the intake forms, and each appointment type and package a
  * client can open now. Every address is on the portal host from config; none carries a token.
@@ -103,15 +139,15 @@ export function CompanyLinksCard({ firm, portalBase }: { firm: FirmSettings; por
         <>
           <ul className="flex flex-col divide-y divide-divider">
             <CopyRow label="Client portal" url={publicPortalEntryUrl(portalBase, slug)} />
-            {firm.clientSignUpEnabled ? (
-              <CopyRow label="New client sign-up" url={page('/sign-up')} />
-            ) : null}
+            {firm.clientSignUpEnabled ? <SignUpLink url={page('/sign-up')} /> : null}
             <CopyRow label="Intake forms" url={page('/begin')} />
           </ul>
           <h3 className={group}>Booking</h3>
           <Loaded query={types} lines="h-10">
             {(list) => {
-              const open = list.filter((t) => t.clientBookable && !t.archivedAt);
+              const open = list.filter(
+                (t) => t.clientBookable && !t.archivedAt && !t.serviceInactive,
+              );
               return open.length ? (
                 <ul className="flex flex-col divide-y divide-divider">
                   {open.map((t) => (

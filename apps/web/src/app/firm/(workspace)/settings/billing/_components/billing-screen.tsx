@@ -4,6 +4,7 @@ import {
   BILLING_PAYMENT_METHOD_LABELS,
   FIRM_BILLING_INVOICE_RANGE_LABELS,
   type FirmBillingInvoiceRange,
+  FirmBillingInvoiceStatus,
   type FirmBillingOverview,
   type FirmBillingRequest,
   type FirmBillingRequestKind,
@@ -26,10 +27,17 @@ import {
   Rocket,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
-import { Loaded, Quiet, SettingsCard, SettingsHeader } from '../../_components/settings-parts';
+import {
+  Loaded,
+  NotLoaded,
+  Quiet,
+  SettingsCard,
+  SettingsHeader,
+} from '../../_components/settings-parts';
 import {
   BILLING,
   ChangePlanModal,
@@ -189,11 +197,24 @@ function PlanCard({ data, open }: { data: FirmBillingOverview; open: (d: Dialog)
 
 function InvoicesCard({ open }: { open: (d: Dialog) => void }) {
   const [range, setRange] = useState<FirmBillingInvoiceRange>('6M');
+  const [status, setStatus] = useState<FirmBillingInvoiceStatus | 'ALL'>('ALL');
   const [page, setPage] = useState(1);
   const size = 10;
-  const list = useApiQuery([...BILLING, 'invoices', range, page], () =>
-    api.firmBilling.invoices({ range, page, pageSize: size }),
+  const list = useApiQuery([...BILLING, 'invoices', range, status, page], () =>
+    api.firmBilling.invoices({
+      range,
+      ...(status === 'ALL' ? {} : { status }),
+      page,
+      pageSize: size,
+    }),
   );
+  /** Another filter starts at its first page. */
+  const filter = (next: { range?: typeof range; status?: typeof status }) => {
+    if (next.range) setRange(next.range);
+    if (next.status) setStatus(next.status);
+    setPage(1);
+  };
+  const filtered = range !== 'ALL' || status !== 'ALL';
   return (
     <SettingsCard
       title="Invoices"
@@ -201,24 +222,38 @@ function InvoicesCard({ open }: { open: (d: Dialog) => void }) {
       icon={FileText}
       testId="billing-invoices"
       action={
-        <div className="w-48">
-          <Select
-            label="Invoice period"
-            hideLabel
-            value={range}
-            options={(
-              Object.keys(FIRM_BILLING_INVOICE_RANGE_LABELS) as FirmBillingInvoiceRange[]
-            ).map((r) => ({ value: r, label: FIRM_BILLING_INVOICE_RANGE_LABELS[r] }))}
-            onChange={(e) => {
-              setRange(e.target.value as FirmBillingInvoiceRange);
-              setPage(1);
-            }}
-          />
+        <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+          <div className="min-w-36 flex-1 sm:w-44 sm:flex-none">
+            <Select
+              label="Invoice status"
+              hideLabel
+              value={status}
+              options={[
+                { value: 'ALL', label: 'All statuses' },
+                ...FirmBillingInvoiceStatus.options.map((s) => ({
+                  value: s,
+                  label: invoiceLabel(s),
+                })),
+              ]}
+              onChange={(e) => filter({ status: e.target.value as typeof status })}
+            />
+          </div>
+          <div className="min-w-36 flex-1 sm:w-48 sm:flex-none">
+            <Select
+              label="Invoice period"
+              hideLabel
+              value={range}
+              options={(
+                Object.keys(FIRM_BILLING_INVOICE_RANGE_LABELS) as FirmBillingInvoiceRange[]
+              ).map((r) => ({ value: r, label: FIRM_BILLING_INVOICE_RANGE_LABELS[r] }))}
+              onChange={(e) => filter({ range: e.target.value as typeof range })}
+            />
+          </div>
         </div>
       }
     >
-      {list.isError ? (
-        <Quiet>Invoices can&apos;t be loaded right now. Try again in a moment.</Quiet>
+      {list.isError && !list.data ? (
+        <NotLoaded text="Could not load the invoices right now." retry={list.refetch} />
       ) : (
         <Table
           rows={list.data?.items ?? []}
@@ -227,8 +262,19 @@ function InvoicesCard({ open }: { open: (d: Dialog) => void }) {
           loading={list.isPending}
           dense
           noun="invoices"
-          emptyTitle="No invoices to show"
-          emptyText="Firmivra has not issued an invoice in this period."
+          emptyTitle={filtered ? 'No invoices match the filter' : 'No invoices yet'}
+          emptyText={
+            filtered
+              ? 'Choose another status or period.'
+              : 'Firmivra has not issued an invoice to your firm.'
+          }
+          emptyAction={
+            filtered ? (
+              <Button variant="outline" onClick={() => filter({ range: 'ALL', status: 'ALL' })}>
+                Show all invoices
+              </Button>
+            ) : undefined
+          }
           server={{
             page: list.data?.page ?? 1,
             total: list.data?.total ?? 0,
@@ -285,12 +331,10 @@ function InvoicesCard({ open }: { open: (d: Dialog) => void }) {
 
 /** The middle card: Payment Method on the left, Billing Details on the right. */
 function MethodAndDetails({
-  data,
-  loading,
+  query,
   open,
 }: {
-  data: FirmBillingOverview | undefined;
-  loading: boolean;
+  query: UseQueryResult<FirmBillingOverview>;
   open: (d: Dialog) => void;
 }) {
   const half = (title: string, subtitle: string, testId: string, body: ReactNode) => (
@@ -314,7 +358,6 @@ function MethodAndDetails({
       {body}
     </div>
   );
-  const query = { isPending: loading, data };
   return (
     <section
       aria-label="Payment Method and Billing Details"
@@ -475,7 +518,7 @@ export function BillingScreen() {
           </Loaded>
         </SettingsCard>
       </div>
-      <MethodAndDetails data={data} loading={overview.isPending} open={setDialog} />
+      <MethodAndDetails query={overview} open={setDialog} />
       <InvoicesCard open={setDialog} />
       <Callout icon={Info} tone="navy" surface="plain" size="compact">
         <span>

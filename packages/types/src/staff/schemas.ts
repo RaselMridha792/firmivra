@@ -55,7 +55,11 @@ export type StaffRef = z.infer<typeof StaffRef>;
 export const NamedRef = z.object({ id: z.uuid(), name: z.string() });
 export type NamedRef = z.infer<typeof NamedRef>;
 
-/** The MFA column of Users & Roles and the 2FA row of Security Settings. */
+/**
+ * Two-factor sign-in, as the sign-in service answers: ENABLED (an authenticator is set up) or
+ * DISABLED (none yet); PENDING while the invitation is open. Where it is nullable, null says it was
+ * not checked or could not be: never shown as "off".
+ */
 export const StaffMfaState = z.enum(['ENABLED', 'DISABLED', 'PENDING']);
 export type StaffMfaState = z.infer<typeof StaffMfaState>;
 
@@ -66,6 +70,16 @@ export type StaffMfaState = z.infer<typeof StaffMfaState>;
  */
 export const StaffInvite = z.object({ sentAt: DateTime.nullable(), expiresAt: DateTime });
 export type StaffInvite = z.infer<typeof StaffInvite>;
+
+/**
+ * An emailed invitation whose link has ended: the person stays pending, marked "Expired" with the
+ * day it ended, until someone sends a new one. A link nobody was emailed has not expired for anyone.
+ */
+export const staffInviteExpired = (
+  invite: StaffInvite | null | undefined,
+  now: number,
+): invite is StaffInvite & { sentAt: string } =>
+  !!invite?.sentAt && Date.parse(invite.expiresAt) <= now;
 
 /**
  * Staff Management Review 3, R01: the three states of someone's access, kept apart on every
@@ -134,7 +148,8 @@ export const StaffListItem = z.object({
   status: TeamMemberStatus,
   /** Null until they first sign in; for INVITED the row shows the invite instead. */
   lastLoginAt: DateTime.nullable(),
-  mfa: StaffMfaState,
+  /** Null in the list: it is checked on the member's page (and by `api.users.mfaEnrollment`). */
+  mfa: StaffMfaState.nullable(),
   invite: StaffInvite.nullable(),
   /** The signed-in person: the row hides actions on themselves. */
   isYou: z.boolean(),
@@ -272,7 +287,8 @@ export const StaffDetail = z.object({
   /** "Member since Mar 15, 2024": joined, or invited when not yet joined. */
   memberSince: DateTime,
   profile: StaffProfileDetails,
-  mfa: StaffMfaState,
+  /** Null when it could not be checked, and for anyone but an Owner or Admin. */
+  mfa: StaffMfaState.nullable(),
   lastLogin: StaffLastLogin.nullable(),
   invite: StaffInvite.nullable(),
   /** Owner and Admin only; null for everyone else (the Notes card is then hidden). */
@@ -576,7 +592,8 @@ export const StaffSecurity = z.object({
   lastLogin: StaffLastLogin.nullable(),
   /** Always true for staff; shown as "Enabled" once they enrolled (mfa ENABLED). */
   mfaRequired: z.literal(true),
-  mfa: StaffMfaState,
+  /** Null when it could not be checked now, and for a deactivated member (not checked). */
+  mfa: StaffMfaState.nullable(),
   passwordChangedAt: DateTime.nullable(),
   requirePasswordChange: z.boolean(),
   allowedAuthMethods: z.array(StaffAuthMethod),

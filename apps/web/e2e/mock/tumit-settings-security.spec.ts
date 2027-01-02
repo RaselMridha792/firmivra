@@ -27,15 +27,22 @@ test('shows the sign-in rules, two-factor status and alerts', async ({ page }) =
 });
 
 // Octavia's review (Oct 20): the MFA card loads the firm's accounts (it said "Could not load this
-// right now"), and never shows an unknown set-up count as a number.
-test('the MFA card loads the firm accounts and says what is not recorded', async ({ page }) => {
+// right now"), and says how many of them have two-factor sign-in set up, and who has not.
+test('the MFA card loads the firm accounts and who has 2FA set up', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(url);
   const mfa = page.getByTestId('mfa-policy');
   await expect(fact(mfa, 'Active staff accounts')).toHaveText(/^\d+$/, { timeout: 60_000 });
   await expect(fact(mfa, 'Invited, not signed in yet')).toHaveText(/^\d+$/);
   await expect(fact(mfa, 'Method')).toHaveText('Authenticator app');
-  await expect(fact(mfa, 'Staff with 2FA set up')).toHaveText('Not recorded yet');
+  await expect(fact(mfa, 'Staff with 2FA set up')).toHaveText('6 of 8 active staff');
+  const missing = mfa.getByTestId('mfa-not-set-up');
+  await expect(missing.getByRole('link')).toHaveText(['Rosa Delgado', 'Theo Grant']);
+  await expect(missing.getByRole('link', { name: 'Theo Grant' })).toHaveAttribute(
+    'href',
+    /^\/team\/[0-9a-f-]{36}\/security\/login$/,
+  );
+  await expect(mfa).not.toContainText('Could not check');
   await expect(mfa).not.toContainText('Could not load');
   await expect(mfa.getByTestId('mfa-error')).toHaveCount(0);
   // SEC-6 (SM14 part C): the Owner, or an Admin the Owner made a security administrator (a flag on
@@ -49,6 +56,50 @@ test('the MFA card loads the firm accounts and says what is not recorded', async
     'href',
     '/settings/users',
   );
+});
+
+// SEC-P1: when the sign-in service does not answer, the card says so, with Retry, never a number.
+test('says when 2FA could not be checked, and Retry checks again', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('fv-mock-fail-set')) {
+      sessionStorage.setItem('fv-mock-fail-set', '1');
+      sessionStorage.setItem('fv-mock-fail', 'users.mfaEnrollment');
+    }
+  });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(url);
+  const mfa = page.getByTestId('mfa-policy');
+  const row = fact(mfa, 'Staff with 2FA set up');
+  await expect(row).toContainText('Could not check right now', { timeout: 60_000 });
+  await expect(row).not.toContainText(/\d/);
+  await expect(mfa.getByTestId('mfa-not-set-up')).toHaveCount(0);
+  // The other counts are there.
+  await expect(fact(mfa, 'Active staff accounts')).toHaveText('8');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.evaluate(() => sessionStorage.removeItem('fv-mock-fail'));
+  const retry = row.getByRole('button', { name: 'Retry the two-factor check' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(row).toHaveText('6 of 8 active staff');
+});
+
+// SEC-P1: the member's own page says the same, and so does a check that got no answer.
+test("the member's security page shows their real 2FA state", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const open = async (n: number) => {
+    const id = `0199c0a0-0a00-7000-8000-${String(n).padStart(12, '0')}`;
+    await page.goto(`http://app.localhost:${port}/team/${id}/security/login`);
+    return page.getByTestId('login-authentication');
+  };
+  // Hana Kim, Theo Grant, Iris Novak (no answer for her) and Victor Lane (deactivated).
+  await expect(await open(6)).toContainText('Enabled', { timeout: 60_000 });
+  await expect(await open(7)).toContainText('Not set up yet', { timeout: 60_000 });
+  const none = await open(9);
+  await expect(none).toContainText('Could not check right now', { timeout: 60_000 });
+  await expect(none.getByRole('button', { name: 'Retry the two-factor check' })).toBeEnabled();
+  await expect(await open(11)).toContainText('Not checked', { timeout: 60_000 });
 });
 
 // Her password, lockout and session rules, each card saying what applies today until the

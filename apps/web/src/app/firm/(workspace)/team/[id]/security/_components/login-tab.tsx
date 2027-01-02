@@ -6,7 +6,7 @@ import {
   type StaffAuthMethod,
   type StaffSecurity,
 } from '@firmivra/types';
-import { Badge, Button, Checkbox, Input, Radio, Select, Skeleton, Textarea } from '@firmivra/ui';
+import { Button, Checkbox, Input, Radio, Select, Skeleton, Textarea } from '@firmivra/ui';
 import { Desktop, EnvelopeSimple, Key, LockSimple, ShieldCheck } from '@phosphor-icons/react';
 import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../../../lib/api';
@@ -23,6 +23,7 @@ import {
 import { ActionModal } from '../../_components/staff-actions';
 import { MEMBER_ERRORS, longDate } from '../../_components/staff-parts';
 import { useMember } from '../../_components/use-member';
+import { MfaState } from './mfa-state';
 import { Panel } from './panel';
 import { useSecurity } from './security-cards';
 import { SecurityShell } from './security-shell';
@@ -98,15 +99,6 @@ function check(f: Form): Record<string, string> {
   return errors;
 }
 
-const MFA: Record<
-  StaffSecurity['mfa'],
-  { label: string; tone: 'success' | 'warning' | 'neutral' }
-> = {
-  ENABLED: { label: 'Enabled', tone: 'success' },
-  PENDING: { label: 'Not set up yet', tone: 'warning' },
-  DISABLED: { label: 'Off', tone: 'neutral' },
-};
-
 const PANELS = {
   auth: {
     title: 'Sign-in & Authentication',
@@ -141,7 +133,14 @@ export function LoginTab({ id }: { id: string }) {
   return (
     <SecurityShell id={id} tab="login">
       {security.data ? (
-        <LoginForm id={id} name={member?.name} security={security.data} enabled={manages} />
+        <LoginForm
+          id={id}
+          name={member?.name}
+          security={security.data}
+          enabled={manages}
+          refresh={security.refetch}
+          refreshing={security.isFetching}
+        />
       ) : (
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
           {Object.values(PANELS).map((p) => (
@@ -164,11 +163,15 @@ function LoginForm({
   name,
   security: s,
   enabled,
+  refresh,
+  refreshing,
 }: {
   id: string;
   name: string | undefined;
   security: StaffSecurity;
   enabled: boolean;
+  refresh: () => unknown;
+  refreshing: boolean;
 }) {
   const [form, setForm] = useState<Form>(() => fromSecurity(s));
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -211,9 +214,7 @@ function LoginForm({
           <Panel {...PANELS.auth} testId="login-authentication">
             {row(
               'Two-Factor Authentication (2FA)',
-              <Badge tone={MFA[s.mfa].tone} dot>
-                {MFA[s.mfa].label}
-              </Badge>,
+              <MfaState security={s} retry={refresh} busy={refreshing} />,
             )}
             <p className={hint}>Two-factor sign-in is always required for staff.</p>
             {row(

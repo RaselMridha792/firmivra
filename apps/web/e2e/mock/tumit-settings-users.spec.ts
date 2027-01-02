@@ -49,6 +49,57 @@ test('lists, filters and invites users', async ({ page }) => {
   await expect(page.getByTestId('users-result')).toContainText('Invitation sent to Sam Whitley');
 });
 
+// G-UR-3: an invitation whose link has ended is still pending, and says so.
+test('a pending invitation says when its link ended, and Resend sends a fresh one', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(`http://app.localhost:${port}/settings/users`);
+  const table = page.getByTestId('user-management');
+  await expect(table).toContainText('Hana Kim', { timeout: 60_000 });
+  await table.getByLabel('Status').selectOption('invited');
+  const row = table.getByRole('row', { name: /Sam Whitley/ });
+  await expect(row).toContainText('Pending');
+  await expect(row.getByTestId('invite-expired')).toHaveText('Expired');
+  await expect(row).toContainText('Link ended Oct 19, 2026');
+  const resend = row.getByRole('button', { name: 'Resend the invitation to Sam Whitley' });
+  await resend.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('users-result')).toHaveText(
+    'A fresh invitation was emailed to Sam Whitley.',
+  );
+  await expect(row).toContainText('Invited');
+  await expect(row).toContainText('Pending');
+  await expect(row.getByTestId('invite-expired')).toHaveCount(0);
+  await expect(resend).toHaveCount(0);
+});
+
+// SEC-P1: the real two-factor state of active people; "Not checked" is never "off".
+test('the MFA column shows who has two-factor sign-in, and says when it was not checked', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('fv-mock-fail-set')) {
+      sessionStorage.setItem('fv-mock-fail-set', '1');
+      sessionStorage.setItem('fv-mock-fail', 'users.mfaEnrollment');
+    }
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`http://app.localhost:${port}/settings/users`);
+  const table = page.getByTestId('user-management');
+  const row = (name: string) => table.getByRole('row', { name: new RegExp(name) });
+  await expect(row('Hana Kim')).toContainText('Not checked', { timeout: 60_000 });
+  const failed = table.getByTestId('not-loaded');
+  await expect(failed).toContainText('Could not check who has two-factor sign-in right now.');
+  await page.evaluate(() => sessionStorage.removeItem('fv-mock-fail'));
+  await failed.getByRole('button', { name: 'Retry' }).click();
+  await expect(row('Hana Kim')).toContainText('Enabled');
+  await expect(row('Theo Grant')).toContainText('Not set up');
+  await expect(row('Iris Novak')).toContainText('Not checked');
+  await expect(row('Sam Whitley')).toContainText('Pending');
+  await expect(failed).toHaveCount(0);
+});
+
 test('signs a user out from the row menu and edits a role grid', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`http://app.localhost:${port}/settings/users`);

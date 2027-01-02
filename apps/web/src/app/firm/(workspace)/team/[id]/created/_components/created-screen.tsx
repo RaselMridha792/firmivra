@@ -148,13 +148,16 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
         >
           <p className="text-sm text-heading">
             You were choosing a manager for <strong>{returnTo.name}</strong>.
+            {invited ? ` ${m.name} can be chosen as manager after accepting the invitation.` : ''}
           </p>
           <Link
             href={managerReturnHref(returnTo, m.userId)}
             onClick={clearManagerReturn}
             className="inline-flex min-h-10 items-center rounded-control bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover"
           >
-            Return to the location with {m.name} chosen
+            {m.status === 'ACTIVE'
+              ? `Return to the location with ${m.name} chosen`
+              : `Return to ${returnTo.name}`}
           </Link>
         </div>
       ) : null}

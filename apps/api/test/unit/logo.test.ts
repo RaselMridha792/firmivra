@@ -110,6 +110,8 @@ describe('emails', () => {
             logoKey: mainLogoKey,
           }),
       },
+      // No words of its own (Settings > Communications).
+      businessBrandProfile: { findUnique: () => Promise.resolve(null) },
     }));
     return new BrandingSource({ forBusiness } as never, portalOrigin).load(
       '6f1c1f3e-0000-4000-8000-000000000001',

@@ -26,6 +26,7 @@ import {
   SettingsCard,
   SettingsHeader,
 } from '../../_components/settings-parts';
+import { MfaCount, MfaNotSetUp, useMfaEnrollment } from '../../_components/mfa-enrollment';
 import { MfaPolicyControl } from './mfa-policy-control';
 
 const when = (iso: string) =>
@@ -265,11 +266,12 @@ export function SecurityScreen() {
 }
 
 /**
- * The firm's staff accounts under the two-factor rule, from Users & Roles' counters. Who has
- * finished setting up an authenticator is not recorded yet (only the sign-in service knows), so
- * that row says so instead of showing 0. A failed call says so, with Retry, never as zero.
+ * The firm's staff accounts under the two-factor rule, from Users & Roles' counters, and who has
+ * finished setting up an authenticator, which the sign-in service answers. A failed call says so,
+ * with Retry, never as zero.
  */
 function MfaAccounts({ summary }: { summary: UseQueryResult<UsersSummary> }) {
+  const enrollment = useMfaEnrollment();
   if (summary.isPending) return <Skeleton className="h-24" />;
   const count = (n: number | undefined) => n ?? 'Could not load';
   return (
@@ -279,9 +281,10 @@ function MfaAccounts({ summary }: { summary: UseQueryResult<UsersSummary> }) {
           ['Method', 'Authenticator app'],
           ['Active staff accounts', count(summary.data?.active)],
           ['Invited, not signed in yet', count(summary.data?.pendingInvitations)],
-          ['Staff with 2FA set up', 'Not recorded yet'],
+          ['Staff with 2FA set up', <MfaCount key="count" query={enrollment} />],
         ]}
       />
+      <MfaNotSetUp query={enrollment} />
       {summary.isError ? (
         <p
           role="alert"

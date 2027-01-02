@@ -16,11 +16,26 @@ import {
   StaffAccessInput,
   StaffDraftData,
   StaffImportResult,
+  staffInviteExpired,
   STAFF_PHOTO_LIMITS,
   StaffJobTitleListQuery,
   UpdateCustomRoleRequest,
   UpdateStaffRequest,
 } from '../../src/index.js';
+
+describe('staffInviteExpired', () => {
+  const now = Date.parse('2026-12-10T10:00:00.000Z');
+  const invite = (sentAt: string | null, expiresAt: string) => ({ sentAt, expiresAt });
+  const sent = '2026-12-01T10:00:00.000Z';
+  it('is an emailed link that has ended, and nothing else', () => {
+    expect(staffInviteExpired(invite(sent, '2026-12-08T10:00:00.000Z'), now)).toBe(true);
+    expect(staffInviteExpired(invite(sent, '2026-12-10T10:00:00.000Z'), now)).toBe(true);
+    expect(staffInviteExpired(invite(sent, '2026-12-10T10:00:01.000Z'), now)).toBe(false);
+    // Nobody was emailed this one: it was never sent, so it has not expired for anyone.
+    expect(staffInviteExpired(invite(null, '2026-12-08T10:00:00.000Z'), now)).toBe(false);
+    expect(staffInviteExpired(null, now)).toBe(false);
+  });
+});
 
 function fakeFetch(status: number, body: unknown) {
   const calls: { url: string; init: RequestInit }[] = [];

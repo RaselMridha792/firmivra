@@ -47,6 +47,12 @@ describe('Billing contract', () => {
     expect(FirmBillingInvoicesQuery.safeParse({ range: '2Y' }).success).toBe(false);
   });
 
+  it('the invoices query takes a status a row can show, never a draft', () => {
+    expect(FirmBillingInvoicesQuery.parse({ status: 'OVERDUE' }).status).toBe('OVERDUE');
+    for (const status of ['DRAFT', 'LATE', ''])
+      expect(FirmBillingInvoicesQuery.safeParse({ status }).success).toBe(false);
+  });
+
   it('calls the routes, builds the PDF link, and refuses bad input before sending', async () => {
     const page = fakeFetch({ items: [], total: 0, page: 2, pageSize: 10 });
     const client = createFirmBillingClient(
@@ -57,11 +63,15 @@ describe('Billing contract', () => {
     expect(page.calls[0]?.url).toBe(
       '/api/v1/business/billing/invoices?range=ALL&page=2&pageSize=10',
     );
+    await client.invoices({ range: 'ALL', status: 'OVERDUE' });
+    expect(page.calls[1]?.url).toBe(
+      '/api/v1/business/billing/invoices?range=ALL&status=OVERDUE&page=1&pageSize=10',
+    );
     expect(client.invoicePdfUrl(id)).toBe(`/api/v1/business/billing/invoices/${id}/pdf`);
     expect(() => client.invoicePdfUrl('../x')).toThrow(ApiRequestError);
     await expect(client.request({ requestId: id, kind: 'BILLING_CONTACT' })).rejects.toBeInstanceOf(
       ApiRequestError,
     );
-    expect(page.calls).toHaveLength(1);
+    expect(page.calls).toHaveLength(2);
   });
 });

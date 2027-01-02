@@ -7,6 +7,7 @@ import {
   type FirmBillingInvoiceRange,
   type FirmBillingInvoiceRow,
   type FirmBillingInvoicesQuery,
+  type FirmBillingInvoiceStatus,
   type FirmBillingOverview,
   type FirmBillingPlan,
   type FirmBillingPlanChoice,
@@ -134,6 +135,26 @@ const notAvailable = (message: string, details: string[] = []) =>
   });
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+/**
+ * The invoices whose row shows `status`, by the rule of `invoiceStatus`: one with a balance is
+ * Overdue once its due date has passed, and only until then Pending or Partially paid. An issued
+ * invoice has a balance while it is sent or partly paid, unless its total is zero.
+ */
+function showing(status: FirmBillingInvoiceStatus): Prisma.PlatformInvoiceWhereInput {
+  const day = new Date(`${today()}T00:00:00Z`);
+  const late = { dueDate: { lt: day }, totalCents: { gt: 0 } };
+  switch (status) {
+    case 'OVERDUE':
+      return { status: { in: ['SENT', 'PARTIALLY_PAID'] }, ...late };
+    case 'PENDING':
+      return { status: 'SENT', NOT: late };
+    case 'PARTIALLY_PAID':
+      return { status: 'PARTIALLY_PAID', NOT: late };
+    default:
+      return { status };
+  }
+}
 
 /**
  * Settings > Billing & Subscriptions, the firm's side (`api.firmBilling`). Reads the platform's
@@ -301,7 +322,7 @@ export class FirmBillingService {
     return this.inFirm(businessId, userId, async (tx) => {
       const where = {
         businessId,
-        status: { not: 'DRAFT' as const },
+        AND: [{ status: { not: 'DRAFT' as const } }, ...(q.status ? [showing(q.status)] : [])],
         ...(q.range === 'ALL'
           ? {}
           : {

@@ -69,9 +69,15 @@ test('the directory filters, and the row menu acts as the status allows', async 
   await page.getByLabel('Department', { exact: true }).selectOption({ label: 'All Departments' });
   await page.getByLabel('Search staff').fill('whitley');
   await expect(names).toHaveCount(1);
-  await expect(page.getByRole('row').filter({ hasText: 'Sam Whitley' })).toContainText(
-    'Invitation sent',
-  );
+  const invited = page.getByRole('row').filter({ hasText: 'Sam Whitley' });
+  await expect(invited).toContainText('Invitation sent');
+  // G-UR-3: the emailed link has ended: marked, with the day, and Resend asks as the menu does.
+  await expect(invited.getByTestId('invite-expired')).toHaveText('Expired');
+  await expect(invited).toContainText('Invite expired Oct 19, 2026');
+  await invited.getByRole('button', { name: 'Resend the invitation to Sam Whitley' }).click();
+  const again = page.getByRole('dialog', { name: 'Resend Invitation' });
+  await expect(again.getByTestId('invite-recipient')).toContainText('Sam Whitley');
+  await again.getByRole('button', { name: 'Cancel' }).click();
 
   // The invited person: resend (the old page's Resend invite).
   await page.getByRole('button', { name: 'Actions for Sam Whitley' }).click();
@@ -83,6 +89,7 @@ test('the directory filters, and the row menu acts as the status allows', async 
   await expect(confirm.getByTestId('invite-recipient')).toContainText('Sam Whitley');
   await confirm.getByRole('button', { name: 'Confirm & Send Invitation' }).click();
   await expect(page.getByTestId('staff-result')).toContainText('The invitation was emailed to');
+  await expect(invited.getByTestId('invite-expired')).toHaveCount(0);
 
   // An active person: deactivate asks first, then the row and the cards follow.
   await page.getByLabel('Search staff').fill('');

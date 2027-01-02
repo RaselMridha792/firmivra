@@ -180,6 +180,11 @@ const DEPARTMENTS: [string, string][] = [
   ['Human Resources', 'Hiring, onboarding and staff records.'],
 ];
 
+/** Active, and no authenticator set up yet (Security & Access names them). */
+const NO_MFA = ['Rosa Delgado', 'Theo Grant'];
+/** The sign-in service never answers for this one, to build "Could not check right now". */
+const MFA_UNANSWERED = 'Iris Novak';
+
 /** name, role, status, job title, departments (index), access level */
 const PEOPLE: [
   string,
@@ -367,6 +372,8 @@ function seed(empty: boolean): Store {
         ? `2026-10-${String(14 - (i % 6)).padStart(2, '0')}T13:${String(10 + i).padStart(2, '0')}:00.000Z`
         : null;
     const security = baseSecurity(status, role, level);
+    if (NO_MFA.includes(name)) security.mfa = 'DISABLED';
+    if (name === MFA_UNANSWERED) security.mfa = null;
     if (lastLoginAt) {
       security.lastLogin = {
         at: lastLoginAt,
@@ -751,7 +758,8 @@ function toListItem(m: Member): StaffListItem {
     accessLevel: d.accessLevel,
     status: d.status,
     lastLoginAt: d.lastLogin?.at ?? null,
-    mfa: d.mfa,
+    // As the API: a list does not ask the sign-in service.
+    mfa: d.status === 'INVITED' ? 'PENDING' : null,
     invite: d.invite,
     isYou: d.isYou,
   };
@@ -812,6 +820,17 @@ export function listStaffRows(
     )
     .map(toListItem);
 }
+
+/** Who has two-factor sign-in set up: every active member, by name (`api.users.mfaEnrollment`). */
+export const staffMfa = (options: Options) =>
+  storeFor(options)
+    .members.filter((m) => m.detail.status === 'ACTIVE')
+    .map((m) => ({
+      id: m.detail.id,
+      name: m.detail.name,
+      enabled: m.security.mfa === 'ENABLED',
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
 /** The firm's live custom roles (Users & Roles' Roles count). */
 export function liveCustomRoles(options: Options): number {
@@ -1396,7 +1415,8 @@ export function createStaffMock(options: Options = {}): StaffClient {
 
     security: async (id) => {
       await g.allowed();
-      return copy(g.find(id).security);
+      const { security } = g.find(id);
+      return copy(security.status === 'DEACTIVATED' ? { ...security, mfa: null } : security);
     },
     updateSecurity: async (id, body) => {
       await g.allowed();
@@ -1462,8 +1482,8 @@ export function createStaffMock(options: Options = {}): StaffClient {
       parseInput(StaffSecurityActionRequest, body);
       const m = g.find(id);
       g.manageable(m);
-      m.security.mfa = 'PENDING';
-      m.detail.mfa = 'PENDING';
+      m.security.mfa = 'DISABLED';
+      m.detail.mfa = 'DISABLED';
       return g.result(m, g.signOut(m));
     },
     lock: async (id, body) => {

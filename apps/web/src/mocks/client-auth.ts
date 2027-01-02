@@ -349,6 +349,9 @@ function buildFixtures() {
 export const MOCK_CODE = '000000';
 /** Sign-in with this password answers INVALID_CREDENTIALS; any other password works. */
 export { MOCK_WRONG_PASSWORD };
+/** The account lock's rule, as the API's. */
+const SIGN_IN_WRONG_TRIES = 5;
+const SIGN_IN_LOCK_MS = 15 * 60_000;
 
 /**
  * NEXT_PUBLIC_API_MOCK_SIGNUP_PHONE=required walks the SMS code step after verify-email, like the
@@ -391,7 +394,8 @@ export interface PortalAuthMockOptions {
  * passed (until then the old code no longer works: press Resend), and a session has 10 code
  * requests. After SIGN_UP_WRONG_EMAIL_CODES wrong email codes the sign-up ends at CONTACT_FIRM
  * (its code, resend and change routes then answer WRONG_STEP), as in the API; `signUpStep:
- * 'CONTACT_FIRM'` starts there. Sign-in works with any password except MOCK_WRONG_PASSWORD;
+ * 'CONTACT_FIRM'` starts there. Sign-in works with any password except MOCK_WRONG_PASSWORD, whose
+ * 5th try locks that email for 15 minutes;
  * `signedIn` starts with a session.
  */
 export function createPortalAuthMock(
@@ -415,6 +419,8 @@ export function createPortalAuthMock(
     /** Wrong email codes so far in this sign-up. */
     wrongEmailCodes: number;
   };
+  /** Wrong passwords in a row, and the lock they made, by email. */
+  const wrongTries = new Map<string, { count: number; until: number }>();
   let signUp: Walk | null = options.signUpStep
     ? {
         step: options.signUpStep,
@@ -609,7 +615,24 @@ export function createPortalAuthMock(
       await pause();
       firm();
       const { email, password } = parseInput(SignInRequest, body);
-      if (password === MOCK_WRONG_PASSWORD) throw fail(401, errors.invalidCredentials);
+      // As the API: an email is locked for 15 minutes from its 5th wrong password, whether or not
+      // it has an account.
+      const key = email.toLowerCase();
+      const tries = wrongTries.get(key) ?? { count: 0, until: 0 };
+      if (tries.until > Date.now()) {
+        const { code, message } = errors.rateLimited.error;
+        const seconds = Math.ceil((tries.until - Date.now()) / 1000);
+        throw new ApiRequestError(429, code, message, undefined, seconds, undefined, {
+          retryAt: new Date(tries.until).toISOString(),
+        });
+      }
+      if (password === MOCK_WRONG_PASSWORD) {
+        const count = (tries.until ? 0 : tries.count) + 1;
+        const until = count >= SIGN_IN_WRONG_TRIES ? Date.now() + SIGN_IN_LOCK_MS : 0;
+        wrongTries.set(key, { count, until });
+        throw fail(401, errors.invalidCredentials);
+      }
+      wrongTries.delete(key);
       if (options.mfa) return { status: 'MFA_REQUIRED', session: `mock-mfa:${email}` };
       return signedInResult(email);
     },

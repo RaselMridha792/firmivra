@@ -18,7 +18,13 @@ import {
   type UsersClient,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
-import { addInvitedMember, listStaffRows, liveCustomRoles, staffCounts } from './staff-management';
+import {
+  addInvitedMember,
+  listStaffRows,
+  liveCustomRoles,
+  staffCounts,
+  staffMfa,
+} from './staff-management';
 
 /**
  * Mock data for `api.settingsOverview`, `api.branding` and `api.users` (R42 contract, Settings).
@@ -316,7 +322,6 @@ export function createBrandingMock(options: Options = {}): BrandingClient {
           sidebarPosition: d.sidebarPosition,
           showLogoText: d.showLogoText,
           roundedCorners: d.roundedCorners,
-          faviconUrl: d.faviconUrl,
         });
       }
       if (groups.includes('LOGIN'))
@@ -364,6 +369,10 @@ export function createUsersMock(options: Options = {}): UsersClient {
         roles: FIRM_ROLES.length + liveCustomRoles(shared),
         customRoles: liveCustomRoles(shared),
       };
+    },
+    mfaEnrollment: async () => {
+      await allowed(options.role);
+      return { checkedAt: new Date().toISOString(), members: staffMfa(shared) };
     },
     // A small CSV in the API's shape; refused as the list is (Owner and Admin).
     export: async () => {

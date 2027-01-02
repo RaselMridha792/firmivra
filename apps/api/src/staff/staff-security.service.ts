@@ -20,7 +20,7 @@ import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { day, notFound } from '../workspaces/common.js';
 import type { StaffAccessBody, StaffCursorQ } from './staff-input.js';
-import { mfaOf } from './staff-read.service.js';
+import { StaffMfaService } from './staff-mfa.service.js';
 import { StaffWriteService } from './staff-write.service.js';
 import {
   assertActsOn,
@@ -117,6 +117,7 @@ export class StaffSecurityService {
     private readonly write: StaffWriteService,
     private readonly notifier: Notifier,
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
+    private readonly mfa: StaffMfaService,
   ) {}
 
   private inFirm<T>(actor: StaffActor, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -135,11 +136,17 @@ export class StaffSecurityService {
     return row as Target;
   }
 
-  get(actor: StaffActor, id: string): Promise<StaffSecurity> {
+  async get(actor: StaffActor, id: string): Promise<StaffSecurity> {
+    const { value, sub } = await this.read(actor, id);
+    return { ...value, mfa: await this.mfa.of(actor.businessId, { status: value.status, sub }) };
+  }
+
+  private read(actor: StaffActor, id: string): Promise<{ value: StaffSecurity; sub: string }> {
     const { businessId } = actor;
     return this.inFirm(actor, async (tx) => {
       const m = await this.find(tx, businessId, id);
-      const [s, profile, lastSession, logins] = await Promise.all([
+      const [user, s, profile, lastSession, logins] = await Promise.all([
+        tx.user.findUniqueOrThrow({ where: { id: m.userId }, select: { cognitoSub: true } }),
         tx.staffSecuritySettings.findUnique({
           where: { businessId_membershipId: { businessId, membershipId: id } },
         }),
@@ -156,7 +163,7 @@ export class StaffSecurityService {
       ]);
       // SM12: the newest sign-in, as the directory says.
       const lastLoginAt = logins.get(id);
-      return {
+      const value: StaffSecurity = {
         status: m.status,
         accessLevel: profile?.accessLevel ?? 'STANDARD_USER',
         role: m.role,
@@ -168,7 +175,8 @@ export class StaffSecurityService {
             }
           : null,
         mfaRequired: true,
-        mfa: mfaOf(m.status),
+        // Read after the transaction (get).
+        mfa: null,
         passwordChangedAt: s?.passwordChangedAt?.toISOString() ?? null,
         requirePasswordChange: s?.requirePasswordChange ?? true,
         allowedAuthMethods: s?.allowedAuthMethods ?? ['AUTHENTICATOR_APP', 'BACKUP_CODES'],
@@ -193,6 +201,7 @@ export class StaffSecurityService {
         lockedAt: s?.lockedAt?.toISOString() ?? null,
         lockedReason: s?.lockedReason ?? null,
       };
+      return { value, sub: user.cognitoSub };
     });
   }
 
@@ -386,6 +395,7 @@ export class StaffSecurityService {
     // SM14: owner-level only (an Admin never resets MFA), never the Original Owner's.
     const { target, sub } = await this.signInTarget(actor, id, 'resetMfa');
     await this.identity.resetMfa('STAFF', sub);
+    this.mfa.forget(actor.businessId, sub);
     const sessionsRevoked = await this.database.withScope(
       { kind: 'business', businessId: actor.businessId },
       async (tx) => {

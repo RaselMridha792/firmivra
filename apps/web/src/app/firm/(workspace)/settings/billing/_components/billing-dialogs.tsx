@@ -19,7 +19,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
-import { Facts, Quiet, NOT_LOADED } from '../../_components/settings-parts';
+import { Facts, NotLoaded } from '../../_components/settings-parts';
 import { INVOICE_TONES, day, invoiceLabel, money, per, period } from './billing-format';
 
 export const BILLING = ['settings', 'billing'] as const;
@@ -511,7 +511,7 @@ export function InvoiceModal({ id, onClose }: { id: string; onClose: () => void 
         {invoice.isPending ? (
           <Skeleton className="h-48" />
         ) : !i ? (
-          <Quiet>{NOT_LOADED}</Quiet>
+          <NotLoaded retry={invoice.refetch} />
         ) : (
           <>
             <div className="flex items-center justify-between gap-3 text-sm">

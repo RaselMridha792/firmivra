@@ -35,6 +35,13 @@ const BLOCK_ERRORS: Record<string, string> = {
 };
 
 /**
+ * AV-19: Staff read their own availability and the whole firm's blocks, unless they were given
+ * Manage on Appointments: the API then answers every member, the Owner at least.
+ */
+export const readsOwnOnly = (members: readonly MemberAvailability[], manager: boolean): boolean =>
+  !manager && members.length < 2;
+
+/**
  * Time away (holiday, training) for one person or the whole firm, by default for the next three
  * months. Owner and Admin block anyone or the firm; Staff block and unblock only their own time,
  * and say why (Octavia's Availability guide, items 5, 6 and 9).
@@ -77,20 +84,27 @@ export function BlockedTimes({
   const when = (iso: string) =>
     `${dayLabel(localParts(iso, timeZone).date)}, ${timeLabel(iso, timeZone)}`;
   const mine = (block: BlockedTime) => manager || block.member?.userId === me;
+  const ownOnly = readsOwnOnly(members, manager);
 
   return (
     <Card title="Blocked time" className="flex flex-col gap-4">
       <AddBlock members={members} timeZone={timeZone} me={me} manager={manager} />
       <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-3">
-        <Select
-          label="Show"
-          value={who}
-          onChange={(event) => setWho(event.target.value)}
-          options={[
-            { value: EVERYONE, label: 'Everyone' },
-            ...members.map(({ member }) => ({ value: member.userId, label: member.name })),
-          ]}
-        />
+        {ownOnly ? (
+          <p className="text-sm text-muted sm:self-center">
+            Your blocked time and the whole firm’s.
+          </p>
+        ) : (
+          <Select
+            label="Show"
+            value={who}
+            onChange={(event) => setWho(event.target.value)}
+            options={[
+              { value: EVERYONE, label: 'Everyone' },
+              ...members.map(({ member }) => ({ value: member.userId, label: member.name })),
+            ]}
+          />
+        )}
         <Input
           label="From"
           type="date"

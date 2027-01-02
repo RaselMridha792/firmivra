@@ -109,7 +109,8 @@ info:
     attempts never get past a limit together; one that arrives while another for the same email is
     being counted gets the same 429. An attempt that ends without a verdict on the credential (an
     error of ours or an outage; at the MFA step anything but a wrong code) is released and not
-    counted. Show "Too many attempts. Wait a few minutes and try again."
+    counted. Show "Too many tries. Try again in 14:59", counting down to `retryAt`; without it,
+    "Too many attempts. Wait a few minutes and try again."
     Every attempt let past the limits is audited with its end (`auth.sign_in_attempt`, then
     `auth.sign_in_passed`, `auth.sign_in_released` or `auth.sign_in_failed`, and `auth.signed_in`;
     password resets the same with `auth.password_reset_*`); a 429 writes no row. The failure that

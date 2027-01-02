@@ -1,4 +1,10 @@
-import { FIRM_ROLE_LABELS, type MembershipRole, type StaffListItem } from '@firmivra/types';
+import {
+  FIRM_ROLE_LABELS,
+  type MembershipRole,
+  staffInviteExpired,
+  type StaffListItem,
+} from '@firmivra/types';
+import { Button } from '@firmivra/ui';
 import { invitationLabel } from './send-invitation';
 import { useFirmTimeZone } from '../[id]/_components/firm-time';
 
@@ -60,6 +66,27 @@ export function StatusChip({
   );
 }
 
+/** Beside "Pending" or "Invitation sent": the emailed link has ended, and a new one is needed. */
+export function ExpiredMark({
+  member,
+  now,
+  className = '',
+}: {
+  member: Pick<StaffListItem, 'status' | 'invite'>;
+  now: number;
+  className?: string;
+}) {
+  if (member.status !== 'INVITED' || !staffInviteExpired(member.invite, now)) return null;
+  return (
+    <span
+      data-testid="invite-expired"
+      className={`${chip} bg-danger-soft text-danger ${className}`}
+    >
+      Expired
+    </span>
+  );
+}
+
 const day = (d: Date, timeZone?: string) =>
   d.toLocaleDateString('en-US', { timeZone, month: 'short', day: 'numeric', year: 'numeric' });
 const time = (d: Date, timeZone?: string) =>
@@ -67,17 +94,42 @@ const time = (d: Date, timeZone?: string) =>
 
 /**
  * Last Login as the design writes it: "Today 9:12 AM" or "Sep 28, 2026 4:15 PM". Someone not yet
- * joined shows their invite instead ("Invited Sep 25, 2026", or "Invite expired"). One line from
- * the xl width up; below it the text may wrap, so the directory's table fits a laptop (R05).
+ * joined shows their invite instead ("Invited Sep 25, 2026", or "Invite expired Oct 2, 2026" with
+ * Resend, `onResend`, for someone who may send it again). One line from the xl width up; below it
+ * the text may wrap, so the directory's table fits a laptop (R05).
  */
-export function LastLogin({ member, now }: { member: StaffListItem; now: number }) {
+export function LastLogin({
+  member,
+  now,
+  onResend,
+}: {
+  member: StaffListItem;
+  now: number;
+  onResend?: (() => void) | undefined;
+}) {
   // SM38: the firm's time zone, the header's, never the browser's.
   const timeZone = useFirmTimeZone();
   if (member.status === 'INVITED') {
     const invite = member.invite;
     // R01: a link nobody was emailed has not expired for anyone; it was never sent.
-    if (invite?.sentAt && Date.parse(invite.expiresAt) < now)
-      return <span className="xl:whitespace-nowrap text-danger">Invite expired</span>;
+    if (staffInviteExpired(invite, now))
+      return (
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-danger">
+            Invite expired{' '}
+            <span className="whitespace-nowrap">{day(new Date(invite.expiresAt), timeZone)}</span>
+          </span>
+          {onResend ? (
+            <Button
+              variant="outline"
+              aria-label={`Resend the invitation to ${member.name}`}
+              onClick={onResend}
+            >
+              Resend
+            </Button>
+          ) : null}
+        </span>
+      );
     return (
       <span className="xl:whitespace-nowrap">
         {/* SM21: "Invited" only once the email went out. */}

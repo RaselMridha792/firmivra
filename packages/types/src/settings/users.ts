@@ -63,6 +63,19 @@ export const UsersSummary = z.object({
 export type UsersSummary = z.infer<typeof UsersSummary>;
 
 /**
+ * GET /business/users/mfa-enrollment: which of the firm's active members have an authenticator set
+ * up, as the sign-in service answers (Security & Access, and the MFA column here). 503
+ * MFA_CHECK_FAILED when it could not be checked for everyone: never a part of the count.
+ */
+export const MfaEnrollment = z.object({
+  /** When the oldest of these answers was read: one is kept for up to a minute. */
+  checkedAt: z.iso.datetime({ offset: true }),
+  /** Every active member, by name. */
+  members: z.array(z.object({ id: z.uuid(), name: z.string(), enabled: z.boolean() })),
+});
+export type MfaEnrollment = z.infer<typeof MfaEnrollment>;
+
+/**
  * POST /business/users/invite: Invite User. Fewer fields than Create Staff; the person gets a
  * secure, time-limited activation link. 409 DUPLICATE_EMAIL for an existing member or invite.
  */

@@ -80,6 +80,7 @@ const toneOf = (action: string): AdminActivityTone => {
 export interface ActivityRow {
   id: string;
   actorUserId: string | null;
+  actorRole: string | null;
   createdAt: Date;
   action: string;
   entityType: string;
@@ -95,6 +96,12 @@ const metaString = (metadata: unknown, key: string): string | null => {
 /** The location a row is about: its entity, or (an action's row) the officeId it names. */
 export const officeOfRow = (row: ActivityRow): string | null =>
   row.entityType === 'firm_office' ? row.entityId : metaString(row.metadata, 'officeId');
+
+/** Who did it, when `actorNamesOf` has no name for them. */
+function unnamed(role: string | null): string {
+  if (role === 'CLIENT') return 'A client';
+  return role === 'SUPER_ADMIN' ? 'Firmivra support' : 'Someone outside your team';
+}
 
 /** One audit row as an activity row; the maps give the location's and the person's name by id. */
 export function activityItem(
@@ -135,11 +142,14 @@ export function activityItem(
     action: row.action,
     label: name ? `${label} - ${name}` : label,
     tone,
-    actor: row.actorUserId ? (actorNames.get(row.actorUserId) ?? 'Firmivra support') : null,
+    actor: row.actorUserId ? (actorNames.get(row.actorUserId) ?? unnamed(row.actorRole)) : null,
   };
 }
 
-/** The names of the members who made these changes (former ones included: history stays). */
+/**
+ * The names of the members (former ones included: history stays) and of the clients, from the
+ * portal, who did these.
+ */
 export async function actorNamesOf(
   tx: TxClient,
   businessId: string,
@@ -151,7 +161,15 @@ export async function actorNamesOf(
     where: { businessId, userId: { in: ids } },
     select: { userId: true, user: { select: { name: true } } },
   });
-  return new Map(members.map((m) => [m.userId, m.user.name ?? 'A team member']));
+  const names = new Map(members.map((m) => [m.userId, m.user.name ?? 'A team member']));
+  const others = ids.filter((id) => !names.has(id));
+  if (!others.length) return names;
+  const clients = await tx.clientAccount.findMany({
+    where: { businessId, userId: { in: others } },
+    select: { userId: true, client: { select: { displayName: true } } },
+  });
+  for (const c of clients) names.set(c.userId, c.client?.displayName ?? 'A client');
+  return names;
 }
 
 /** The names of the locations these rows are about (archived ones included: history stays). */

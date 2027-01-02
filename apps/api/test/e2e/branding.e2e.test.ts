@@ -351,22 +351,24 @@ describe('brand images', () => {
 
 describe('POST /business/branding/reset', () => {
   it('restores the groups asked for and keeps the rest', async () => {
-    const t = UploadPutTicket.parse(
-      (
-        await call('post', '/branding/assets/uploads', ownerA, {
-          kind: 'PORTAL_LOGO',
-          contentType: 'image/png',
-          sizeBytes: PNG.length,
-          sha256: sha(PNG),
-        })
-      ).body,
-    );
-    storage.put(t, PNG);
-    ok(
-      await call('post', '/branding/assets/uploads/confirm', ownerA, {
-        uploadToken: t.uploadToken,
-      }),
-    );
+    for (const kind of ['PORTAL_LOGO', 'FAVICON']) {
+      const t = UploadPutTicket.parse(
+        (
+          await call('post', '/branding/assets/uploads', ownerA, {
+            kind,
+            contentType: 'image/png',
+            sizeBytes: PNG.length,
+            sha256: sha(PNG),
+          })
+        ).body,
+      );
+      storage.put(t, PNG);
+      ok(
+        await call('post', '/branding/assets/uploads/confirm', ownerA, {
+          uploadToken: t.uploadToken,
+        }),
+      );
+    }
     expect((await call('post', '/branding/reset', ownerA, { groups: ['THEME'] })).status).toBe(400);
     const back = ok(
       await call('post', '/branding/reset', ownerA, { groups: ['THEME', 'PORTAL'], confirm: true }),
@@ -385,6 +387,11 @@ describe('POST /business/branding/reset', () => {
     expect(
       [...storage.objects.keys()].filter((k) => k.includes('/branding/portal-logo/')),
     ).toHaveLength(0);
+    // The favicon stays, as the screen says, with its file.
+    expect(back.faviconUrl).toContain(`/portal/${firms.a.slug}/branding/favicon?v=`);
+    expect(
+      [...storage.objects.keys()].filter((k) => k.includes('/branding/favicon/')),
+    ).toHaveLength(1);
     expect((await auditRows('branding.reset'))[0]?.metadata).toEqual({
       groups: ['PORTAL', 'THEME'],
     });

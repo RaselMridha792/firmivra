@@ -1,5 +1,5 @@
 // Settings > Users & Roles (R55): role search, the export rows, and the export following every page.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EXPORT_HEADER,
   exportLine,
@@ -37,6 +37,13 @@ describe('exportLine', () => {
     isYou: false,
     company: 'Firm, Inc.',
   };
+  it('says what is known of two-factor sign-in, and "Not checked" when nothing is', () => {
+    const mfa = (state: 'ENABLED' | 'DISABLED' | null) =>
+      exportLine({ ...user, name: 'Pat', company: 'Firm', mfa: state }).split(',')[5];
+    expect(mfa('ENABLED')).toBe('Enabled');
+    expect(mfa('DISABLED')).toBe('Not set up');
+    expect(mfa(null)).toBe('Not checked');
+  });
   it('writes the basic fields, quoted and safe from spreadsheet formulas', () => {
     expect(EXPORT_HEADER).toBe('Name,Email,Role,Company,Status,MFA,Last login,Invited');
     expect(exportLine(user)).toBe(
@@ -59,7 +66,7 @@ describe('the export', () => {
     accessLevel: 'STANDARD_USER' as const,
     status: (['ACTIVE', 'INVITED', 'LOCKED', 'DEACTIVATED'] as const)[n % 4],
     lastLoginAt: null,
-    mfa: 'DISABLED' as const,
+    mfa: null,
     invite: null,
     isYou: false,
   });
@@ -85,7 +92,18 @@ describe('the export', () => {
       withScope: async (_s: unknown, fn: (tx: unknown) => unknown) =>
         fn({ business: { findUniqueOrThrow: async () => ({ name: 'Firm, Inc.' }) } }),
     };
-    const users = new UsersService(database as never, staff as never, audit as never);
+    // Every active person but the last one (Person 248) has it set up.
+    const active = people.filter((p) => p.status === 'ACTIVE');
+    const enrollment = vi.fn(async () => ({
+      checkedAt: '2026-10-20T10:00:00.000Z',
+      members: active.map((p, i) => ({ id: p.id, name: p.name, enabled: i < active.length - 1 })),
+    }));
+    const users = new UsersService(
+      database as never,
+      staff as never,
+      audit as never,
+      { enrollment } as never,
+    );
     const csv = await users.export({ businessId: 'f', role: 'OWNER', kind: 'staff' }, 'u', {
       status: 'all',
       page: 3,
@@ -97,7 +115,19 @@ describe('the export', () => {
     expect(lines.at(-1)).toContain('Person 250');
     for (const s of ['Active', 'Pending', 'Locked', 'Inactive'])
       expect(lines.some((l) => l.includes(`,${s},`))).toBe(true);
-    expect(logged).toEqual([
+    expect(lines.find((l) => l.startsWith('Person 4,'))).toContain(',Active,Enabled,');
+    expect(lines.find((l) => l.startsWith('Person 248,'))).toContain(',Active,Not set up,');
+    expect(lines.find((l) => l.startsWith('Person 3,'))).toContain(',Inactive,Not checked,');
+    // The sign-in service is down: the file still comes, and never says "off".
+    enrollment.mockRejectedValueOnce(new Error('down'));
+    const down = await users.export(
+      { businessId: 'f', role: 'OWNER', kind: 'staff' } as never,
+      'u',
+      { status: 'all', page: 1, pageSize: 10 } as never,
+    );
+    expect(down).toContain(',Active,Not checked,');
+    expect(down).not.toContain('Not set up');
+    expect(logged.slice(0, 1)).toEqual([
       ['users.exported', { type: 'membership' }, { count: 250, filters: [] }],
     ]);
   });

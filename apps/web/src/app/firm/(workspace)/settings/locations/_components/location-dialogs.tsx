@@ -7,7 +7,7 @@ import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
-import { keepManagerReturn } from '../../../../../../lib/manager-return';
+import { newManagerHref } from '../../../../../../lib/manager-return';
 import { LOCATION_ERRORS, LOCATIONS } from './location-parts';
 
 // The Locations dialogs (guide: actions menu 03, Edit Location 04 to 06, final decisions 1, 2 and
@@ -395,8 +395,7 @@ export function ReassignManagerDialog({
         </p>
       ) : null}
       <Link
-        href="/team/new"
-        onClick={() => keepManagerReturn(location)}
+        href={newManagerHref(location.id)}
         className="w-fit font-semibold text-link hover:underline"
       >
         Create New Manager in Staff Management

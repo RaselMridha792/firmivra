@@ -116,13 +116,14 @@ const STEP_NAMES: Record<SetupStep, string> = {
  * The firm starts in Pending Setup with no wizard step done; `setupDone: true` starts it Active.
  * `role: 'STAFF'` lets a screen try its no-permission state: every call gets 403 FORBIDDEN.
  * `encryptionDown: true` answers a change with an EIN 503 ENCRYPTION_UNAVAILABLE, as the API does
- * while the firm's key isn't ready.
+ * while the firm's key isn't ready. `noLegal: true` starts with no Terms or Privacy published.
  */
 export function createSettingsMock(
   options: {
     role?: 'OWNER' | 'ADMIN' | 'STAFF';
     setupDone?: boolean;
     encryptionDown?: boolean;
+    noLegal?: boolean;
   } = {},
 ): SettingsClient {
   // State is replaced, never edited, and callers always get copies, like a real API response.
@@ -153,7 +154,9 @@ export function createSettingsMock(
   let setup: FirmSetup = options.setupDone
     ? { completedSteps: [...SetupStep.options], completedAt: at }
     : { completedSteps: [], completedAt: null };
-  let documents: LegalDocument[] = legalFixtures().map((doc) => ({ ...doc }));
+  let documents: LegalDocument[] = options.noLegal
+    ? []
+    : legalFixtures().map((doc) => ({ ...doc }));
   const now = () => new Date().toISOString();
   const copySettings = () => ({
     ...settings,

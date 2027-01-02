@@ -29,7 +29,7 @@ import { MEMBER_ERRORS, canManage } from '../[id]/_components/staff-parts';
 import { NOT_LOADED } from './quiet-card';
 import { RowMenu, type RowMenuItem } from './row-menu';
 import { staffCountText } from './staff-counts';
-import { LastLogin, RoleChip, StatusChip } from './staff-list-parts';
+import { ExpiredMark, LastLogin, RoleChip, StatusChip } from './staff-list-parts';
 import { StaffDrafts } from './staff-drafts';
 import { DIRECTORY_ID } from './staff-links';
 import { inviteActionLabel, SendInvitationModal } from './send-invitation';
@@ -134,6 +134,11 @@ export function StaffDirectory({
     setDialog({ kind: 'action', action, member });
   };
 
+  const invite = (m: StaffListItem) => () => {
+    setMessage(null);
+    setInviting(m);
+  };
+
   const menu = (m: StaffListItem): RowMenuItem[] => {
     // Everyone else who reads the directory opens the person's page (read only there).
     if (!admin) return [{ label: 'View', onSelect: open(`/team/${m.id}`) }];
@@ -151,10 +156,7 @@ export function StaffDirectory({
         {
           // R01: the recipient is confirmed first; nothing is sent from the menu itself.
           label: inviteActionLabel(m),
-          onSelect: () => {
-            setMessage(null);
-            setInviting(m);
-          },
+          onSelect: invite(m),
         },
         {
           label: 'Revoke Invitation',
@@ -232,13 +234,20 @@ export function StaffDirectory({
     {
       id: 'status',
       label: 'Status',
-      cell: (m) => <StatusChip status={m.status} invite={m.invite} />,
+      cell: (m) => (
+        <span className="flex flex-wrap items-center gap-1.5">
+          <StatusChip status={m.status} invite={m.invite} />
+          <ExpiredMark member={m} now={now} />
+        </span>
+      ),
     },
     {
       id: 'login',
       label: 'Last Login',
       className: 'text-link',
-      cell: (m) => <LastLogin member={m} now={now} />,
+      cell: (m) => (
+        <LastLogin member={m} now={now} onResend={managesMember(role, m) ? invite(m) : undefined} />
+      ),
     },
   ];
 

@@ -14,6 +14,7 @@ import {
   FirmUserList,
   InviteUserRequest,
   InviteUserResponse,
+  MfaEnrollment,
   UsersQuery,
   UsersSummary,
 } from './users.js';
@@ -87,6 +88,9 @@ export function createUsersClient(request: ApiRequest, download: ApiDownload) {
     list: async (query: UsersQuery = {}): Promise<FirmUserList> =>
       request(FirmUserList, `/business/users${toQuery(values(query))}`),
     summary: async (): Promise<UsersSummary> => request(UsersSummary, '/business/users/summary'),
+    /** Who has two-factor sign-in set up. 503 MFA_CHECK_FAILED when it could not be checked. */
+    mfaEnrollment: async (): Promise<MfaEnrollment> =>
+      request(MfaEnrollment, '/business/users/mfa-enrollment'),
     /**
      * Export: the CSV with the same filters (or the chosen `ids`), audited by the API. A refusal
      * (an ended session, 403, 500) is an ApiRequestError, never a file.

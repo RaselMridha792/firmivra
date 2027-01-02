@@ -3070,6 +3070,40 @@ describe('availability rules', () => {
     expect(rows).toBe(0);
   });
 
+  it('AV-12: new time off is told once, to the member or to the Owners and Admins', async () => {
+    const n = freshDay();
+    const since = new Date();
+    const told = async () => {
+      const rows = await asOwner(ids.firmA, (tx) =>
+        tx.notification.findMany({
+          where: {
+            businessId: ids.firmA,
+            type: 'blocked_time.created',
+            createdAt: { gte: since },
+          },
+          select: { recipientUserId: true, payload: true },
+        }),
+      );
+      expect(JSON.stringify(rows)).not.toContain('PRIVATE-REASON');
+      return rows
+        .map((r) => [r.recipientUserId, (r.payload as { firstDay?: string }).firstDay])
+        .sort();
+    };
+    const week = { from: day(n + 50), to: day(n + 54), reason: 'PRIVATE-REASON' };
+    const later = { from: day(n + 60), to: day(n + 60), reason: 'PRIVATE-REASON' };
+    await save(people.staffA.id, { timeOff: [week] }, people.staffA);
+    const managers = [people.ownerA.id, people.adminA.id].map((id) => [id, week.from]).sort();
+    expect(await told()).toEqual(managers);
+    // The page sends the whole list again: nothing new, then one more period, by the Owner.
+    await save(people.staffA.id, { timeOff: [{ ...week, reason: 'Changed' }] }, people.staffA);
+    expect(await told()).toEqual(managers);
+    await save(people.staffA.id, { timeOff: [week, later] });
+    expect(await told()).toEqual([...managers, [people.staffA.id, later.from]].sort());
+    // Taking time off away tells nobody.
+    await save(people.staffA.id, { timeOff: [] });
+    expect(await told()).toHaveLength(3);
+  });
+
   it("Owner and Admin edit anyone's; Staff keep their time off but not their hours, and cannot reach others (403)", async () => {
     const n = freshDay();
     // A day's different hours are working hours: read-only for Staff (Rasel, Oct 24).

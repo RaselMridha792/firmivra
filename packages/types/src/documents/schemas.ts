@@ -36,9 +36,9 @@ const DateTime = z.iso.datetime({ offset: true });
  * Rasel, Oct 21). Office files only without macros: .xls, .xlsm, .doc, .docm and .csv stay refused
  * (their types are not here, and a name's ending must fit its declared type). Files chosen
  * together go up as one batch of at most 20 files and 500 MB in all (Settings > Forms & Documents
- * review, Oct 19): each file is its own `createUpload`, which names the batch it is part of
- * (`UploadBatch`, FD-P2-2), so the browser (`uploadBatchProblem`) and the API both refuse one over
- * the limits. The database holds the document paths' files to 100 MB
+ * review, Oct 19): the browser refuses more (`uploadBatchProblem`). Each file is its own
+ * `createUpload`, which may name the batch it is part of (`UploadBatch`, FD-P2-2): the API checks
+ * only the numbers it is told, and does not count the files itself. The database holds the document paths' files to 100 MB
  * (CHECKs), so `maxBytes` rises only with them. Support attachments, communications media and
  * message-template attachments keep their own 10 MB limits.
  */

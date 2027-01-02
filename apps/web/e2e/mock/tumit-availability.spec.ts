@@ -39,6 +39,20 @@ test('working hours are checked, then saved', async ({ page }) => {
   await expect(page.getByTestId('member-hours')).toContainText('Sam Staff');
 });
 
+test('Staff see their own hours and blocks with the whole firm’s, and no choice of people', async ({
+  page,
+}) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  await page.goto(app('/settings/availability'));
+  await expect(page.getByTestId('member-hours')).toContainText('Sam Staff', { timeout: 60_000 });
+  await expect(page.getByText('Your blocked time and the whole firm’s.')).toBeVisible();
+  await expect(
+    page.getByTestId('blocked-time').filter({ hasText: 'Sam Staff · Training' }),
+  ).toHaveCount(1);
+  await expect(page.getByLabel('Show', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Whose hours')).toHaveCount(0);
+});
+
 test('time is blocked, refused over an appointment, and removed', async ({ page }) => {
   await page.goto(app('/settings/availability'));
   const blocks = page.getByTestId('blocked-time');

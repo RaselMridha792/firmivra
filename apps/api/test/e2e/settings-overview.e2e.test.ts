@@ -278,6 +278,68 @@ describe('GET /business/settings/overview', () => {
     });
   });
 
+  it('names a client for what they did in the portal, and Firmivra support only for its own', async () => {
+    const login = person('clientA');
+    const support = person('supportA');
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.createMany({
+        data: (
+          [
+            ['CLIENT', login],
+            ['ADMIN', support],
+          ] as const
+        ).map(([pool, p]) => ({
+          id: p.id,
+          cognitoSub: p.id,
+          pool,
+          email: p.email,
+          name: `Fake R1O ${p.key}`,
+        })),
+      }),
+    );
+    await inFirm('a', async (tx) => {
+      const businessId = firms.a;
+      const client = await tx.client.create({
+        data: { businessId, displayName: 'Jamie Sample (fake)' },
+        select: { id: true },
+      });
+      await tx.clientAccount.create({
+        data: {
+          businessId,
+          userId: login.id,
+          clientId: client.id,
+          email: login.email,
+          status: 'ACTIVE',
+        },
+      });
+      const soon = (ms: number) => new Date(Date.now() + ms);
+      const entity = { businessId, entityType: 'document' };
+      await tx.auditLog.createMany({
+        data: [
+          {
+            ...entity,
+            action: 'document.uploaded',
+            actorUserId: login.id,
+            actorRole: 'CLIENT',
+            createdAt: soon(1_000),
+          },
+          {
+            ...entity,
+            action: 'document.updated',
+            actorUserId: support.id,
+            actorRole: 'SUPER_ADMIN',
+            createdAt: soon(2_000),
+          },
+        ],
+      });
+    });
+    const { recentActivity } = await overview();
+    expect(recentActivity.slice(0, 2).map((a) => [a.action, a.actor])).toEqual([
+      ['document.updated', 'Firmivra support'],
+      ['document.uploaded', 'Jamie Sample (fake)'],
+    ]);
+  });
+
   it('is the firm’s own: firm B sees its numbers, and Staff is refused', async () => {
     const b = await overview(ownerB, 'b');
     expect(b.staffUsers).toEqual({ value: 1, addedThisMonth: 1 });

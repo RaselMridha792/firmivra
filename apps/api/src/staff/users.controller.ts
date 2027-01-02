@@ -1,5 +1,5 @@
 import { Controller, Get, Header, Query, StreamableFile } from '@nestjs/common';
-import type { FirmUserList, UsersSummary } from '@firmivra/types';
+import type { FirmUserList, MfaEnrollment, UsersSummary } from '@firmivra/types';
 import type { z } from 'zod';
 import { Access, CurrentAuth, CurrentTenant, FIRM_MANAGERS, Roles } from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
@@ -34,6 +34,11 @@ export class UsersController {
   @Get('summary')
   summary(@CurrentTenant() tenant: TenantContext): Promise<UsersSummary> {
     return this.users.summary(tenant);
+  }
+
+  @Get('mfa-enrollment')
+  mfaEnrollment(@CurrentTenant() tenant: TenantContext): Promise<MfaEnrollment> {
+    return this.users.mfaEnrollment(tenant);
   }
 
   /** Staff Management's Export, so a firm can close it for Admins (SM6). */

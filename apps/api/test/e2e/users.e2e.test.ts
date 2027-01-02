@@ -6,11 +6,23 @@ import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import { FirmUserList, UsersSummary } from '@firmivra/types';
+import {
+  FirmUserList,
+  MfaEnrollment,
+  StaffActionResult,
+  StaffDetail,
+  staffInviteExpired,
+  StaffSecurity,
+  UsersSummary,
+} from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import {
+  IDENTITY_PROVIDER,
+  type IdentityProvider,
+} from '../../src/auth/identity/identity-provider.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 
@@ -257,6 +269,112 @@ describe('Users & Roles', () => {
     const b = FirmUserList.parse(ok(await get('/users?pageSize=100', ownerB, 'b')));
     expect(b.items.map((u) => u.id)).toEqual([member.ownerB]);
     expect([403, 404]).toContain((await get('/users', ownerA, 'b')).status);
+  });
+
+  it("says which active members have two-factor sign-in set up, the firm's own only", async () => {
+    const identity = app.get<IdentityProvider>(IDENTITY_PROVIDER);
+    const asked = vi.spyOn(identity, 'mfaEnabled');
+    await identity.finishMfaSetup('STAFF', people.staffA.id, 'session', '000000');
+    for (const who of [staffA, managerA]) {
+      const res = await get('/users/mfa-enrollment', who);
+      expect([res.status, codeOf(res)]).toEqual([403, 'FORBIDDEN']);
+    }
+    expect((await get('/users/mfa-enrollment', undefined)).status).toBe(401);
+    expect([403, 404]).toContain((await get('/users/mfa-enrollment', ownerB, 'a')).status);
+    expect(asked).not.toHaveBeenCalled();
+    const a = MfaEnrollment.parse(ok(await get('/users/mfa-enrollment', ownerA)));
+    expect(a.members.map((m) => m.id).sort()).toEqual(
+      [member.ownerA, member.adminA, member.admin2A, member.staffA, member.managerA].sort(),
+    );
+    expect(a.members.filter((m) => m.enabled).map((m) => m.id)).toEqual([member.staffA]);
+    // Nobody locked, inactive, invited or of another firm was asked about.
+    expect(new Set(asked.mock.calls.map(([, sub]) => sub))).toEqual(
+      new Set([ownerA, adminA, people.admin2A, staffA, managerA].map((p) => p.id)),
+    );
+    const b = MfaEnrollment.parse(ok(await get('/users/mfa-enrollment', ownerB, 'b')));
+    expect(b.members).toEqual([{ id: member.ownerB, name: 'Fake R55u ownerB', enabled: false }]);
+
+    // The member's own pages say it too; a list does not ask, and never says "off".
+    const detail = async (id: string, who: Who) =>
+      StaffDetail.parse(ok(await get(`/staff/${id}`, who))).mfa;
+    const security = async (id: string) =>
+      StaffSecurity.parse(ok(await get(`/staff/${id}/security`, ownerA))).mfa;
+    expect([await detail(member.staffA, ownerA), await security(member.staffA)]).toEqual([
+      'ENABLED',
+      'ENABLED',
+    ]);
+    expect(await security(member.managerA)).toBe('DISABLED');
+    expect(await security(member.invitedA)).toBe('PENDING');
+    expect(await security(member.gonerA)).toBeNull();
+    const list = FirmUserList.parse(ok(await get('/users?pageSize=100', ownerA)));
+    expect(list.items.filter((u) => u.status !== 'INVITED').every((u) => u.mfa === null)).toBe(
+      true,
+    );
+    const csv = (await get('/users/export?status=active', ownerA)).text;
+    expect(csv.match(/,Active,Enabled,/g)).toHaveLength(1);
+
+    // A reset shows at once. A sign-in service that does not answer is said so, with no numbers.
+    ok(await send('post', `/staff/${member.staffA}/reset-mfa`, ownerA, { confirm: true }));
+    expect(await security(member.staffA)).toBe('DISABLED');
+    asked.mockRejectedValue(new Error('down'));
+    expect(await security(member.lockedA)).toBeNull();
+    ok(await send('post', `/staff/${member.managerA}/reset-mfa`, ownerA, { confirm: true }));
+    const down = await get('/users/mfa-enrollment', adminA);
+    expect([down.status, codeOf(down)]).toEqual([503, 'MFA_CHECK_FAILED']);
+    expect(JSON.stringify(down.body)).not.toContain('enabled');
+    asked.mockRestore();
+    // Trying again answers.
+    const again = MfaEnrollment.parse(ok(await get('/users/mfa-enrollment', adminA)));
+    expect(again.members.every((m) => !m.enabled)).toBe(true);
+  });
+
+  it('gives a pending person the day their newest link ends: a fresh one replaces an ended one', async () => {
+    const late = person('late-a');
+    await asOwner({ kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: {
+          id: late.id,
+          cognitoSub: late.id,
+          pool: 'STAFF',
+          email: late.email,
+          name: 'Fake R55u late',
+        },
+      }),
+    );
+    const ended = new Date(Date.now() - 2 * 86_400_000);
+    const id = await inFirm('a', async (tx) => {
+      const made = await tx.membership.create({
+        data: { businessId: firms.a, userId: late.id, role: 'STAFF', status: 'INVITED' },
+        select: { id: true },
+      });
+      await tx.invite.create({
+        data: {
+          businessId: firms.a,
+          membershipId: made.id,
+          tokenHash: createHash('sha256').update(`late-${run}`).digest('hex'),
+          email: late.email,
+          expiresAt: ended,
+          emailedAt: new Date(ended.getTime() - 7 * 86_400_000),
+          createdAt: new Date(ended.getTime() - 7 * 86_400_000),
+        },
+      });
+      return made.id;
+    });
+    const row = async () =>
+      FirmUserList.parse(ok(await get('/users?status=invited', ownerA))).items.find(
+        (u) => u.id === id,
+      )!;
+    const before = await row();
+    expect(before.status).toBe('INVITED');
+    expect(before.invite?.expiresAt).toBe(ended.toISOString());
+    expect(staffInviteExpired(before.invite, Date.now())).toBe(true);
+    const { invitation } = StaffActionResult.parse(
+      ok(await send('post', `/staff/${id}/invite/resend`, ownerA, {})),
+    );
+    const after = await row();
+    expect(after.status).toBe('INVITED');
+    expect(after.invite?.expiresAt).toBe(invitation?.expiresAt);
+    expect(staffInviteExpired(after.invite, Date.now())).toBe(false);
   });
 
   it('never leaves the firm without its Owner, nor lets anyone remove themselves', async () => {

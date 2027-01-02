@@ -8,13 +8,14 @@ import { useMe } from '../../../../../../components/signed-in';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import { AVAILABILITY } from '../../../calendar/_components/shared';
-import { BlockedTimes } from './blocked-times';
+import { BlockedTimes, readsOwnOnly } from './blocked-times';
 import { MeetingLink } from './meeting-link';
 import { WorkingHours } from './working-hours';
 
 /**
- * Settings > Availability: everyone's regular hours and time away, in the firm's time zone.
- * Everyone reads; Owner and Admin change anyone's, Staff their own (the API checks again).
+ * Settings > Availability: regular hours and time away, in the firm's time zone. Owner and Admin
+ * read and change anyone's; Staff their own, or read everyone's with Manage on Appointments (AV-19,
+ * the API checks again).
  */
 export function AvailabilityScreen() {
   const { role } = useFirm();
@@ -40,15 +41,17 @@ export function AvailabilityScreen() {
           return (
             <>
               <p className="text-sm text-muted">Times are in {timezone}.</p>
-              <Select
-                label="Whose hours"
-                value={shown?.member.userId ?? ''}
-                onChange={(event) => setWho(event.target.value)}
-                options={members.map(({ member }) => ({
-                  value: member.userId,
-                  label: member.name,
-                }))}
-              />
+              {readsOwnOnly(members, manager) ? null : (
+                <Select
+                  label="Whose hours"
+                  value={shown?.member.userId ?? ''}
+                  onChange={(event) => setWho(event.target.value)}
+                  options={members.map(({ member }) => ({
+                    value: member.userId,
+                    label: member.name,
+                  }))}
+                />
+              )}
               {shown ? (
                 <WorkingHours key={shown.member.userId} member={shown} editable={manager} />
               ) : null}

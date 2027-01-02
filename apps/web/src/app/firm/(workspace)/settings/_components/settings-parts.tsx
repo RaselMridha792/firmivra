@@ -1,6 +1,6 @@
 import { Button, Skeleton, type TileTone, tileTones } from '@firmivra/ui';
 import type { Icon } from '@phosphor-icons/react';
-import { ArrowUp, CaretRight } from '@phosphor-icons/react/ssr';
+import { ArrowUp, CaretRight, WarningCircle } from '@phosphor-icons/react/ssr';
 import Link from 'next/link';
 import { type ReactNode, createElement } from 'react';
 
@@ -206,7 +206,7 @@ export function SettingsKpi({
   );
 }
 
-/** A quiet line inside a card: nothing yet, or the call failed. */
+/** A quiet line inside a card: nothing yet. */
 export function Quiet({ children }: { children: ReactNode }) {
   return <p className="rounded-lg bg-subtle p-4 text-sm text-muted">{children}</p>;
 }
@@ -225,11 +225,24 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-/** A part that did not load, with Retry (CC-1). */
-export function NotLoaded({ retry }: { retry?: (() => unknown) | undefined }) {
+/** A part that did not load, with Retry (CC-1): never the look of an empty one (`Quiet`). */
+export function NotLoaded({
+  retry,
+  text = 'Could not load this right now.',
+}: {
+  retry?: (() => unknown) | undefined;
+  text?: string;
+}) {
   return (
-    <div className="flex flex-wrap items-center gap-3" data-testid="not-loaded">
-      <Quiet>Could not load this right now.</Quiet>
+    <div
+      role="status"
+      data-testid="not-loaded"
+      className="flex flex-wrap items-center gap-3 rounded-lg bg-danger-soft p-3"
+    >
+      <p className="flex min-w-0 items-center gap-2 text-sm text-text">
+        <WarningCircle aria-hidden weight="fill" className="size-5 shrink-0 text-danger" />
+        {text}
+      </p>
       {retry ? (
         <Button variant="secondary" onClick={() => void retry()}>
           Retry
@@ -239,7 +252,7 @@ export function NotLoaded({ retry }: { retry?: (() => unknown) | undefined }) {
   );
 }
 
-/** A card's body: a skeleton while loading, the quiet line when the call failed, else its data. */
+/** A card's body: a skeleton while loading, Retry when the call failed, else its data. */
 export function Loaded<T>({
   query,
   lines = 'h-24',

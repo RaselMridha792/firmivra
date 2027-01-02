@@ -126,6 +126,7 @@ export class SettingsOverviewService {
               select: {
                 id: true,
                 actorUserId: true,
+                actorRole: true,
                 createdAt: true,
                 action: true,
                 entityType: true,

@@ -363,13 +363,25 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Tax plan sent for your review',
     body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} is waiting for your internal review.`),
   }),
-  // Settings AV-12: whose time and when, in the firm's zone; the reason stays on the page.
+  // Settings AV-12: whose time and when, in the firm's zone; the reason stays on the page. Time off
+  // is in whole days, and a block saved around appointments says the whole time asked for.
   'blocked-time.created': (p) => {
-    const from = dateTime(text(p, 'startsAt'), text(p, 'timeZone'));
-    const to = dateTime(text(p, 'endsAt'), text(p, 'timeZone'));
+    const who = text(p, 'member') ?? 'The whole firm';
+    const span = (from: string | null, to: string | null) =>
+      [...new Set([from, to])].filter(Boolean).join(' to ');
+    const first = calendarDay(text(p, 'firstDay'));
+    if (first)
+      return {
+        title: 'Time off added',
+        body: `${who}: ${span(first, calendarDay(text(p, 'lastDay')))}.`,
+      };
+    const at = (key: string) => dateTime(text(p, key), text(p, 'timeZone'));
+    const free = at('freeFrom');
     return {
       title: 'Time blocked',
-      body: `${text(p, 'member') ?? 'The whole firm'}: ${[from, to].filter(Boolean).join(' to ')}.`,
+      body: free
+        ? `${who}: the free time from ${span(free, at('freeTo'))}.`
+        : `${who}: ${span(at('startsAt'), at('endsAt'))}.`,
     };
   },
   // B10: the business plan's name and its client.

@@ -10,6 +10,7 @@ import type {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { AvailabilityService } from './availability.service.js';
 import {
   addDays,
   DAY,
@@ -39,6 +40,8 @@ type ConflictsReq = z.output<typeof ConflictsBody>;
 type RulesReq = z.output<typeof RulesBody>;
 
 const iso = (ms: number) => new Date(ms).toISOString();
+/** A time off period by its days: its id changes with every save. */
+const daysOf = (p: { from: string; to: string }) => `${p.from} ${p.to}`;
 /**
  * The Staff Availability panel, the conflict check and Edit My Availability (contract in
  * packages/types/src/appointments/scheduling.ts). Everyone at the firm may look at a member's day
@@ -69,6 +72,7 @@ export class SchedulingAvailabilityService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    private readonly availability: AvailabilityService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -369,9 +373,11 @@ export class SchedulingAvailabilityService {
     // A day's different hours are working hours: read-only for Staff (time off stays theirs).
     if (actor.role === 'STAFF' && body.dateOverrides !== undefined) throw errors.hoursReadOnly();
     const changed: string[] = [];
+    let added: string[] = [];
     const result = await retryWhenBusy(() =>
       this.inFirm(businessId, async (tx) => {
         changed.length = 0;
+        added = [];
         await activeMember(tx, businessId, userId);
         const timeZone = await firmTimeZone(tx, businessId);
         const current = await this.rulesIn(tx, businessId, userId);
@@ -381,7 +387,16 @@ export class SchedulingAvailabilityService {
           changed.push('dateOverrides');
         }
         if (body.timeOff !== undefined) {
-          await this.replaceTimeOff(tx, businessId, actor, userId, timeZone, body.timeOff);
+          const before = new Set(current.timeOff.map(daysOf));
+          const saved = await this.replaceTimeOff(
+            tx,
+            businessId,
+            actor,
+            userId,
+            timeZone,
+            body.timeOff,
+          );
+          added = saved.filter((p) => !before.has(daysOf(p))).map((p) => p.id);
           changed.push('timeOff');
         }
         return this.rulesIn(tx, businessId, userId);
@@ -396,6 +411,8 @@ export class SchedulingAvailabilityService {
         timeOff: result.timeOff.length,
       },
     );
+    // AV-12: every save sends the whole list, so only the periods that are new are told.
+    await this.availability.tellBlocked(businessId, actor, userId, added);
     return result;
   }
 
@@ -522,8 +539,8 @@ export class SchedulingAvailabilityService {
   }
 
   /**
-   * Replaces the member's time off that has not ended. A period may not cover a scheduled
-   * appointment (409 BLOCKS_APPOINTMENT), as blocked time does.
+   * Replaces the member's time off that has not ended, and answers the saved periods. A period may
+   * not cover a scheduled appointment (409 BLOCKS_APPOINTMENT), as blocked time does.
    */
   private async replaceTimeOff(
     tx: TxClient,
@@ -532,11 +549,12 @@ export class SchedulingAvailabilityService {
     userId: string,
     timeZone: string,
     periods: NonNullable<RulesReq['timeOff']>,
-  ): Promise<void> {
+  ): Promise<{ id: string; from: string; to: string }[]> {
     await lockForBlock(tx, businessId, userId);
     await tx.blockedTime.deleteMany({
       where: { businessId, userId, kind: 'TIME_OFF', endsAt: { gt: new Date() } },
     });
+    const saved: { id: string; from: string; to: string }[] = [];
     for (const p of periods) {
       if (p.to < p.from) throw errors.unsupported('Time off must end on or after its first day');
       const startsAt = new Date(zonedInstant(timeZone, p.from, 0));
@@ -557,7 +575,7 @@ export class SchedulingAvailabilityService {
         select: { id: true },
       });
       if (covered) throw errors.blocksAppointment();
-      await tx.blockedTime.create({
+      const row = await tx.blockedTime.create({
         data: {
           businessId,
           userId,
@@ -567,8 +585,11 @@ export class SchedulingAvailabilityService {
           reason: p.reason ?? null,
           createdByUserId: actor.userId,
         },
+        select: { id: true },
       });
+      saved.push({ id: row.id, from: p.from, to: p.to });
     }
+    return saved;
   }
 }
 

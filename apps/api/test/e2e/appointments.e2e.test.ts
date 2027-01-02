@@ -1018,6 +1018,15 @@ describe('blocked time', () => {
     await cancelSeeded(other.id);
   });
 
+  /** The bell items written for these blocks. */
+  const blockNotices = (blockIds: string[]) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.notification.findMany({
+        where: { entityId: { in: blockIds }, type: 'blocked_time.created' },
+        select: { recipientUserId: true, payload: true },
+      }),
+    );
+
   it("blocks only the free time around a member's appointments, which stay scheduled", async () => {
     const a = await seedAppointment(ids.c3, people.staffA2.id, consult, at(21, '10:00'));
     const aEnd = new Date(
@@ -1039,6 +1048,17 @@ describe('blocked time', () => {
       [people.staffA2.id, aEnd, at(21, '12:00')],
     ]);
     expect(res.items.every((b) => b.reason === 'Training')).toBe(true);
+    // AV-12: one notice each, about the whole time asked for and not the first piece of it.
+    const told = await blockNotices(res.items.map((b) => b.id));
+    expect(told.map((n) => n.recipientUserId).sort()).toEqual(
+      [people.ownerA.id, people.adminA.id].sort(),
+    );
+    for (const n of told)
+      expect(n.payload).toMatchObject({
+        member: names.staffA2,
+        freeFrom: at(21, '09:00'),
+        freeTo: at(21, '12:00'),
+      });
     const still = await asOwner(ids.firmA, (tx) =>
       tx.appointment.findUniqueOrThrow({ where: { id: a.id }, select: { status: true } }),
     );
@@ -1105,6 +1125,17 @@ describe('blocked time', () => {
       startsAt: at(15, '10:00'),
       endsAt: aEnd,
     });
+    // Everyone but the one who made it is told once, about the firm and not their own piece.
+    const told = await blockNotices(res.items.map((b) => b.id));
+    expect(told.map((n) => n.recipientUserId).sort()).toEqual(
+      [people.adminA.id, people.staffA.id, people.staffA2.id].sort(),
+    );
+    for (const n of told)
+      expect(n.payload).toMatchObject({
+        member: null,
+        freeFrom: at(15, '09:00'),
+        freeTo: at(15, '12:00'),
+      });
     const still = await asOwner(ids.firmA, (tx) =>
       tx.appointment.findUniqueOrThrow({ where: { id: a.id }, select: { status: true } }),
     );

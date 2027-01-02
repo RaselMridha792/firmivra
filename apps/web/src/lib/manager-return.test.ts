@@ -4,6 +4,7 @@ import {
   keepManagerReturn,
   managerReturn,
   managerReturnHref,
+  newManagerHref,
 } from './manager-return';
 
 const office = { id: 'fake-office', name: 'Fake Auburn Office' };
@@ -28,6 +29,10 @@ describe('the way back from Create Staff to a location (LOC-Edit-06)', () => {
     expect(managerReturn(1_000 + 3 * 60 * 60 * 1000)).toBeNull();
     clearManagerReturn();
     expect(managerReturn(2_000)).toBeNull();
+  });
+
+  it('opens Create Staff for the location, in the address', () => {
+    expect(newManagerHref('fake-office')).toBe('/team/new?managerFor=fake-office');
   });
 
   it('leads to the location with the person chosen', () => {

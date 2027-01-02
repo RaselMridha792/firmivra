@@ -612,7 +612,9 @@ export function createAvailabilityMock(options: { role?: MockFirmRole } = {}): A
     get: async () => {
       await mockDelay();
       const s = db();
-      return copy({ timezone: TIMEZONE, members: members().map((m) => memberAvailability(s, m)) });
+      // As the API (AV-19): Staff read their own.
+      const seen = members().filter((m) => options.role !== 'STAFF' || m.userId === me.userId);
+      return copy({ timezone: TIMEZONE, members: seen.map((m) => memberAvailability(s, m)) });
     },
     setWorkingHours: async (userId, body) => {
       await mockDelay();
@@ -643,12 +645,14 @@ export function createAvailabilityMock(options: { role?: MockFirmRole } = {}): A
     blockedTimes: async (query) => {
       await mockDelay();
       const q = parseInput(BlockedTimesQuery, query);
+      // As the API (AV-19): Staff read their own and the whole firm's, whoever they ask for.
+      const whose = options.role === 'STAFF' ? me.userId : q.userId;
       return copy(
         db()
           .blocks.filter(
             (b) =>
               overlaps(b, { startsAt: q.from, endsAt: q.to }) &&
-              (!q.userId || b.member?.userId === q.userId || b.member === null),
+              (!whose || b.member?.userId === whose || b.member === null),
           )
           // As the API: in time order.
           .sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt)),

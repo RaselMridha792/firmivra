@@ -5,6 +5,7 @@ import {
   ROLES_MANAGED_BY,
   type FirmUser,
   type MembershipRole,
+  staffInviteExpired,
   type StaffStatusFilter,
 } from '@firmivra/types';
 import {
@@ -44,9 +45,12 @@ import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { exportFailure, saveFile } from '../../../../../../lib/save-file';
 import { RowMenu, type RowMenuItem } from '../../../team/_components/row-menu';
+import { ExpiredMark } from '../../../team/_components/staff-list-parts';
 import { ActionModal, type StaffAction } from '../../../team/[id]/_components/staff-actions';
 import { MEMBER_ERRORS } from '../../../team/[id]/_components/staff-parts';
-import { BandCard, SettingsHeader, SettingsKpi } from '../../_components/settings-parts';
+import { useFirmTimeZone } from '../../../team/[id]/_components/firm-time';
+import { useMfaEnrollment } from '../../_components/mfa-enrollment';
+import { BandCard, NotLoaded, SettingsHeader, SettingsKpi } from '../../_components/settings-parts';
 import { type BulkAction, BulkDialog } from './bulk-dialog';
 import { AccessModal } from './access-modal';
 import { ChangeRoleModal } from './change-role-modal';
@@ -58,11 +62,15 @@ import { RoleTemplates } from './role-templates';
 
 const PAGE_SIZES = [10, 25, 50];
 
-const MFA: Record<FirmUser['mfa'], { label: string; tone: string; icon: Icon }> = {
+type MfaLook = { label: string; tone: string; icon: Icon };
+const MFA: Record<NonNullable<FirmUser['mfa']>, MfaLook> = {
   ENABLED: { label: 'Enabled', tone: 'text-success', icon: ShieldCheck },
-  DISABLED: { label: 'Disabled', tone: 'text-muted', icon: Shield },
+  DISABLED: { label: 'Not set up', tone: 'text-warning', icon: Shield },
   PENDING: { label: 'Pending', tone: 'text-muted', icon: WarningCircle },
 };
+const MFA_CHECKING: MfaLook = { label: 'Checking…', tone: 'text-muted', icon: Shield };
+/** Not "off": nobody asked, or the sign-in service did not answer. */
+const MFA_UNKNOWN: MfaLook = { label: 'Not checked', tone: 'text-muted', icon: Shield };
 
 /** The design's role chips: one tint per role (Administrator amber, Tax Preparer blue, ...). */
 const ROLE_CHIPS: Record<MembershipRole, string> = {
@@ -88,10 +96,14 @@ const STATUS_CHIPS: Record<FirmUser['status'], [string, string]> = {
 const chip =
   'inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap';
 
-const day = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const day = (iso: string, timeZone: string | undefined) =>
+  new Date(iso).toLocaleDateString('en-US', {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 
-/** "Today 9:12 AM", "Sep 28, 2026", or "Invited Sep 25, 2026" (the date never breaks). */
 /** A counter that filters the table (Octavia's review): pressed while its filter is on. */
 function KpiFilter({
   on,
@@ -117,22 +129,31 @@ function KpiFilter({
   );
 }
 
-function lastLogin(u: FirmUser): ReactNode {
+/**
+ * "Today 9:12 AM", "Sep 28, 2026", "Invited Sep 25, 2026" or "Link ended Oct 2, 2026" (the date
+ * never breaks), in the firm's time zone, as Staff Management says it.
+ */
+function lastLogin(u: FirmUser, now: number, timeZone: string | undefined): ReactNode {
   if (u.status === 'INVITED' && u.invite) {
     // SM21: "Invited" only once the email went out.
     if (!u.invite.sentAt) return 'Account created · invitation not sent';
+    if (staffInviteExpired(u.invite, now))
+      return (
+        <span className="text-danger">
+          Link ended <span className="whitespace-nowrap">{day(u.invite.expiresAt, timeZone)}</span>
+        </span>
+      );
     return (
       <>
-        Invited <span className="whitespace-nowrap">{day(u.invite.sentAt)}</span>
+        Invited <span className="whitespace-nowrap">{day(u.invite.sentAt, timeZone)}</span>
       </>
     );
   }
   if (!u.lastLoginAt) return 'Never';
-  const d = new Date(u.lastLoginAt);
   const text =
-    d.toDateString() === new Date().toDateString()
-      ? `Today ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
-      : day(u.lastLoginAt);
+    day(u.lastLoginAt, timeZone) === day(new Date(now).toISOString(), timeZone)
+      ? `Today ${new Date(u.lastLoginAt).toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit' })}`
+      : day(u.lastLoginAt, timeZone);
   return <span className="whitespace-nowrap">{text}</span>;
 }
 
@@ -182,6 +203,10 @@ export function UsersScreen({ initialRole }: { initialRole?: string }) {
   const resend = useApiMutation((id: string) => api.staff.resendInvite(id), {
     invalidate: ['users'],
   });
+  // The MFA column: asked apart, so the table never waits for the sign-in service.
+  const enrollment = useMfaEnrollment();
+  const timeZone = useFirmTimeZone();
+  const [now] = useState(() => Date.now());
   // Audit Log Review 2, R02a: the export downloads through the session, never a plain link that
   // shows raw JSON once the access cookie expires; a failure says why.
   const exporter = useApiMutation((q: Parameters<typeof api.users.export>[0]) =>
@@ -230,6 +255,25 @@ export function UsersScreen({ initialRole }: { initialRole?: string }) {
     clearSelection();
   };
 
+  /** As the API: an Owner's invitations are all theirs to send again, an Admin's those below them. */
+  const mayResend = (u: FirmUser) =>
+    u.status === 'INVITED' &&
+    !u.isYou &&
+    (me === 'OWNER' || (me === 'ADMIN' && ROLES_MANAGED_BY[me].includes(u.role)));
+  const sendAgain = (u: FirmUser) => {
+    setMessage('');
+    resend.mutate(u.id, {
+      onSuccess: () => setMessage(`A fresh invitation was emailed to ${u.name}.`),
+    });
+  };
+  const mfaOf = (u: FirmUser): MfaLook => {
+    if (u.mfa) return MFA[u.mfa];
+    if (u.status !== 'ACTIVE') return MFA_UNKNOWN;
+    if (enrollment.isPending) return MFA_CHECKING;
+    const known = enrollment.data?.members.find((m) => m.id === u.id);
+    return known ? MFA[known.enabled ? 'ENABLED' : 'DISABLED'] : MFA_UNKNOWN;
+  };
+
   const menu = (u: FirmUser): RowMenuItem[] => {
     const act = (action: StaffAction) => () => setDialog({ kind: 'action', action, user: u });
     const items: RowMenuItem[] = [
@@ -254,20 +298,12 @@ export function UsersScreen({ initialRole }: { initialRole?: string }) {
         : []),
     );
     if (u.status === 'INVITED') {
-      items.push(
-        {
-          label: 'Resend Invitation',
-          onSelect: () =>
-            resend.mutate(u.id, {
-              onSuccess: () => setMessage(`A fresh invitation was emailed to ${u.name}.`),
-            }),
-        },
-        {
-          label: 'Revoke Invitation',
-          danger: true,
-          onSelect: () => setDialog({ kind: 'revoke', user: u }),
-        },
-      );
+      if (mayResend(u)) items.push({ label: 'Resend Invitation', onSelect: () => sendAgain(u) });
+      items.push({
+        label: 'Revoke Invitation',
+        danger: true,
+        onSelect: () => setDialog({ kind: 'revoke', user: u }),
+      });
     }
     if (u.status === 'LOCKED')
       items.push({
@@ -325,27 +361,47 @@ export function UsersScreen({ initialRole }: { initialRole?: string }) {
       id: 'status',
       label: 'Status',
       cell: (u) => (
-        <span className={`${chip} min-w-18 ${STATUS_CHIPS[u.status][1]}`}>
-          <span aria-hidden className="size-2 rounded-full bg-current" />
-          {STATUS_CHIPS[u.status][0]}
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className={`${chip} min-w-18 ${STATUS_CHIPS[u.status][1]}`}>
+            <span aria-hidden className="size-2 rounded-full bg-current" />
+            {STATUS_CHIPS[u.status][0]}
+          </span>
+          <ExpiredMark member={u} now={now} className="text-xs" />
         </span>
       ),
     },
     {
       id: 'mfa',
       label: 'MFA',
+      cell: (u) => {
+        const mfa = mfaOf(u);
+        return (
+          <span className={`inline-flex items-center gap-1.5 whitespace-nowrap ${mfa.tone}`}>
+            {createElement(mfa.icon, { 'aria-hidden': true, weight: 'fill', className: 'size-5' })}
+            {mfa.label}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'last',
+      label: 'Last Login',
       cell: (u) => (
-        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap ${MFA[u.mfa].tone}`}>
-          {createElement(MFA[u.mfa].icon, {
-            'aria-hidden': true,
-            weight: 'fill',
-            className: 'size-5',
-          })}
-          {MFA[u.mfa].label}
+        <span className="flex flex-wrap items-center gap-2">
+          {lastLogin(u, now, timeZone)}
+          {staffInviteExpired(u.invite, now) && mayResend(u) ? (
+            <Button
+              variant="outline"
+              aria-label={`Resend the invitation to ${u.name}`}
+              disabled={resend.isPending}
+              onClick={() => sendAgain(u)}
+            >
+              {resend.isPending && resend.variables === u.id ? 'Sending…' : 'Resend'}
+            </Button>
+          ) : null}
         </span>
       ),
     },
-    { id: 'last', label: 'Last Login', cell: lastLogin },
   ];
 
   const quick: [string, Icon, () => void][] = [
@@ -574,6 +630,12 @@ export function UsersScreen({ initialRole }: { initialRole?: string }) {
                     Clear selection
                   </button>
                 </BulkBar>
+              ) : null}
+              {enrollment.isError && !enrollment.data ? (
+                <NotLoaded
+                  text="Could not check who has two-factor sign-in right now."
+                  retry={enrollment.refetch}
+                />
               ) : null}
               {list.isError ? (
                 <div

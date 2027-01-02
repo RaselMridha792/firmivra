@@ -25,6 +25,7 @@ import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { ROLE_DESCRIPTIONS } from '../roles/roles-catalog.js';
 import { notFound } from '../workspaces/common.js';
 import type { StaffListQ } from './staff-input.js';
+import { StaffMfaService } from './staff-mfa.service.js';
 import { StaffPhotoService } from './staff-photo.service.js';
 import { memberGrid, toPermissions } from './staff-permissions.service.js';
 import { lastLoginsOf, originalOwnerOf } from './staff.common.js';
@@ -66,11 +67,11 @@ const ref = (m: Prisma.MembershipGetPayload<{ select: typeof memberSelect }>): S
 });
 
 /**
- * The sign-in method state is not kept in our database (Cognito knows it): until the API asks
- * Cognito, an invited member shows PENDING and the others DISABLED.
+ * Two-factor sign-in in a list: the sign-in service knows it one login at a time, so a list only
+ * says who is still invited. StaffMfaService has the real state (a member's page, Users & Roles).
  */
-export const mfaOf = (status: string): StaffMfaState =>
-  status === 'INVITED' ? 'PENDING' : 'DISABLED';
+const mfaInList = (status: string): StaffMfaState | null =>
+  status === 'INVITED' ? 'PENDING' : null;
 
 const BOM = String.fromCharCode(0xfeff);
 
@@ -82,6 +83,7 @@ export class StaffReadService {
     private readonly grants: PermissionGrantsService,
     private readonly custom: CustomRolesService,
     private readonly photos: StaffPhotoService,
+    private readonly mfa: StaffMfaService,
   ) {}
 
   /**
@@ -225,7 +227,7 @@ export class StaffReadService {
           accessLevel: r.staffProfile?.accessLevel ?? 'STANDARD_USER',
           status: r.status,
           lastLoginAt: login.get(r.id)?.toISOString() ?? null,
-          mfa: mfaOf(r.status),
+          mfa: mfaInList(r.status),
           invite: r.status === 'INVITED' ? (invites.get(r.id) ?? null) : null,
           isYou: r.userId === userId,
         })),
@@ -335,21 +337,26 @@ export class StaffReadService {
   }
 
   async get(tenant: TenantContext, userId: string, id: string): Promise<StaffDetail> {
-    const { value, key } = await this.getIn(tenant, userId, id);
-    return { ...value, avatarUrl: await this.photos.link(key) };
+    const { value, key, sub } = await this.getIn(tenant, userId, id);
+    const manager = tenant.role === 'OWNER' || tenant.role === 'ADMIN';
+    const [avatarUrl, mfa] = await Promise.all([
+      this.photos.link(key),
+      manager ? this.mfa.of(tenant.businessId, { status: value.status, sub }) : null,
+    ]);
+    return { ...value, avatarUrl, mfa };
   }
 
   private getIn(
     tenant: TenantContext,
     userId: string,
     id: string,
-  ): Promise<{ value: StaffDetail; key: string | null }> {
+  ): Promise<{ value: StaffDetail; key: string | null; sub: string }> {
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
       const m = await tx.membership.findFirst({
         where: { businessId, id },
         include: {
-          user: { select: { name: true, email: true, phone: true } },
+          user: { select: { name: true, email: true, phone: true, cognitoSub: true } },
           customRole: { select: { id: true, name: true } },
           staffProfile: {
             include: {
@@ -419,7 +426,8 @@ export class StaffReadService {
           workloadLimitEnabled: p?.workloadLimitEnabled ?? false,
           acceptsNewClients: p?.acceptsNewClients ?? true,
         },
-        mfa: mfaOf(m.status),
+        // Read after the transaction (get).
+        mfa: null,
         lastLogin: security?.lastLoginAt
           ? { at: security.lastLoginAt.toISOString(), device: null, place: null }
           : null,
@@ -441,7 +449,7 @@ export class StaffReadService {
         ),
         version: (p && p.updatedAt > m.updatedAt ? p.updatedAt : m.updatedAt).toISOString(),
       };
-      return { value, key: m.photoKey };
+      return { value, key: m.photoKey, sub: m.user.cognitoSub };
     });
   }
 

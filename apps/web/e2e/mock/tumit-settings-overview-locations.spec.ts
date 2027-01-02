@@ -111,14 +111,8 @@ test('LOC-OV-24: Manage Staff opens the directory with that office’s staff', a
   await shoot(page, 'settings-staff-by-office');
 });
 
-test('LOC-Edit-06: Create New Manager leads back to the location', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(app('/settings/overview'));
-  await page
-    .getByRole('button', { name: 'More actions for Lawrenceville Office' })
-    .click({ timeout: 60_000 });
-  await page.getByRole('menuitem', { name: 'Change Manager' }).click();
-  await page.getByRole('link', { name: 'Create New Manager in Staff Management' }).click();
+/** Create Staff, step 1: the smallest record, saved. */
+async function saveNewManager(page: Page) {
   await page.getByLabel('First Name *').fill('Fake', { timeout: 60_000 });
   await page.getByLabel('Last Name *').fill('Manager');
   await page.getByLabel('Work Email *').fill('fake.manager@example.test');
@@ -129,12 +123,49 @@ test('LOC-Edit-06: Create New Manager leads back to the location', async ({ page
   await page.getByLabel('Role *').selectOption({ index: 1 });
   await page.getByRole('button', { name: 'Save Staff Record' }).click();
   await expect(page).toHaveURL(/\/team\/[0-9a-f-]{36}\/created$/, { timeout: 30_000 });
-  await expect(page.getByTestId('manager-return')).toContainText('Lawrenceville Office');
+}
+
+test('LOC-Edit-06: Create New Manager leads back to the location', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/settings/overview'));
+  await page
+    .getByRole('button', { name: 'More actions for Lawrenceville Office' })
+    .click({ timeout: 60_000 });
+  await page.getByRole('menuitem', { name: 'Change Manager' }).click();
+  await page.getByRole('link', { name: 'Create New Manager in Staff Management' }).click();
+  await saveNewManager(page);
+  const back = page.getByTestId('manager-return');
+  await expect(back).toContainText('Lawrenceville Office');
+  await expect(back).toContainText(
+    'Fake Manager can be chosen as manager after accepting the invitation.',
+  );
   await shoot(page, 'settings-manager-return');
-  await page.getByRole('link', { name: /Return to the location with Fake Manager chosen/ }).click();
+  await back.getByRole('link', { name: 'Return to Lawrenceville Office' }).click();
   // They have not accepted the invitation: the dialog says so, and nobody else is chosen for them.
   await expect(page.getByTestId('manager-not-joined')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByLabel('New manager')).toHaveValue('');
+});
+
+test('LOC-Edit-06: the way back is kept also when the edit form had unsaved changes', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/settings/locations'));
+  await page
+    .getByRole('row', { name: /Lawrenceville Office/ })
+    .getByRole('link', { name: 'Edit' })
+    .click({ timeout: 60_000 });
+  await page.getByLabel('Alternate Phone').fill('(555) 010-0199', { timeout: 60_000 });
+  await page.getByRole('button', { name: 'Reassign Manager' }).click();
+  await page.getByRole('link', { name: 'Create New Manager in Staff Management' }).click();
+  await page.getByRole('button', { name: 'Leave without saving' }).click();
+  await expect(page).toHaveURL(/\/team\/new\?managerFor=/, { timeout: 60_000 });
+  await saveNewManager(page);
+  await expect(
+    page
+      .getByTestId('manager-return')
+      .getByRole('link', { name: 'Return to Lawrenceville Office' }),
+  ).toBeVisible();
 });
 
 test('PRF-B5 to B9: Company Profile shows links and the branding, changed on Branding', async ({
@@ -151,6 +182,10 @@ test('PRF-B5 to B9: Company Profile shows links and the branding, changed on Bra
   await expect(links.getByText('Copied')).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/\/lvp\/sign-in$/);
   await expect(links.getByRole('link', { name: /\/lvp\/book\// }).first()).toBeVisible();
+  await expect(links.getByRole('link', { name: /\/lvp\/sign-up$/ })).toBeVisible();
+  // Open to clients, but its service is not active: nobody can book it, so its link is not here.
+  await expect(links).toContainText('Tax consultation');
+  await expect(links).not.toContainText('Payroll setup call');
 
   // Shown here, never edited here.
   await expect(page.getByTestId('logo-status')).toContainText('Favicon');
@@ -176,6 +211,35 @@ test('PRF-B5 to B9: Company Profile shows links and the branding, changed on Bra
   await expect(page).toHaveURL(/\/settings\/branding#theme$/, { timeout: 60_000 });
   await expect(page.getByTestId('theme-colors')).toBeVisible({ timeout: 60_000 });
   await shoot(page, 'settings-branding');
+});
+
+test('PRF-B5: no sign-up link until the Terms and Privacy are published', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('fv-mock-empty', 'legal'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(app('/settings/profile'));
+  const links = page.getByTestId('company-links');
+  await expect(
+    links.getByRole('link', { name: 'Publish your Terms and Privacy first' }),
+  ).toHaveAttribute('href', '/settings/legal', { timeout: 60_000 });
+  await expect(links.getByRole('link', { name: /\/sign-up$/ })).toHaveCount(0);
+});
+
+test('CC-8: a change put back is no change: nothing to save and nothing to ask', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/settings/branding'));
+  const logoText = page.getByLabel('Show Logo Text in Sidebar');
+  await logoText.click({ timeout: 60_000 });
+  await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
+  await logoText.click();
+  await expect(page.getByText('Unsaved changes', { exact: true })).toHaveCount(0);
+  await page
+    .getByRole('navigation', { name: 'Settings' })
+    .getByRole('link', { name: 'Locations' })
+    .click();
+  await expect(page).toHaveURL(/\/settings\/locations$/, { timeout: 60_000 });
+  await expect(page.getByTestId('leave-guard')).toHaveCount(0);
 });
 
 test('CC-8: an unsaved colour asks before the page is left', async ({ page }) => {

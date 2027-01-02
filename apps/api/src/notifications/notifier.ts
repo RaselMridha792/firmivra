@@ -14,7 +14,7 @@ import { announcementSettingsIn } from '../client-portal/announcement-policy.js'
 import { mergeValues } from '../communications/merge-values.js';
 import { fill } from '../templates/merge-fields.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
-import { minutesOf, timeOfDayFromDb, zonedInstant } from '../appointments/calendar.js';
+import { minutesOf, timeOfDayFromDb, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import { leadNotice, noticeWords, portalNoticeWords } from '../appointments/notice-words.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
@@ -83,6 +83,11 @@ export interface NotifyEventInput {
    * (q27). Up to 20 user ids.
    */
   toUserIds?: readonly string[];
+  /**
+   * Only for blocked-time.created, when a block was saved around appointments, in pieces: the time
+   * that was asked for, and whether the whole firm's. The notice says this, not the one piece.
+   */
+  asked?: { startsAt: Date; endsAt: Date; wholeFirm: boolean };
   /**
    * Only for an event in CLIENT_NAMED_EVENTS (an announcement's notice, CP-3d), and required
    * there: the client the occurrence is for, among the record's own recipients. The record's
@@ -544,20 +549,28 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
       select: {
         startsAt: true,
         endsAt: true,
+        kind: true,
         member: { select: { user: { select: { name: true } } } },
       },
     });
-    return (
-      b && {
-        clientId: null,
-        values: {
-          member: b.member ? short(b.member.user.name) : null,
-          startsAt: b.startsAt.toISOString(),
-          endsAt: b.endsAt.toISOString(),
-          timeZone: await firmTimeZone(tx, businessId),
-        },
-      }
-    );
+    if (!b) return null;
+    const timeZone = await firmTimeZone(tx, businessId);
+    return {
+      clientId: null,
+      values: {
+        member: b.member ? short(b.member.user.name) : null,
+        startsAt: b.startsAt.toISOString(),
+        endsAt: b.endsAt.toISOString(),
+        timeZone,
+        // Time off is whole days: it ends as the day after its last one starts.
+        ...(b.kind === 'TIME_OFF'
+          ? {
+              firstDay: zonedDate(timeZone, b.startsAt.getTime()),
+              lastDay: zonedDate(timeZone, b.endsAt.getTime() - 1),
+            }
+          : {}),
+      },
+    };
   },
   advisory_plan: async (tx, businessId, id) => {
     const p = await tx.advisoryPlan.findFirst({
@@ -1026,6 +1039,9 @@ export class Notifier {
     } else if (named !== undefined) {
       throw new NotificationInputError(`${event}: the client is the record's, not the caller's`);
     }
+    const asked = input.asked;
+    if (asked && event !== 'blocked-time.created')
+      throw new NotificationInputError(`${event}: the times are the record's, not the caller's`);
     const skipped = input.excludeUserIds;
     if (skipped !== undefined) {
       if (skipped.length > 50)
@@ -1052,13 +1068,24 @@ export class Notifier {
     const reached: { direct: Copy[]; clients: Copy[] } = { direct: [], clients: [] };
     try {
       written = await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
-        const loaded = await RECORDS[def.kind](
+        const found = await RECORDS[def.kind](
           tx,
           businessId,
           recordId.toLowerCase(),
           named?.toLowerCase(),
         );
-        if (!loaded) return [];
+        if (!found) return [];
+        const loaded = asked
+          ? {
+              ...found,
+              values: {
+                ...found.values,
+                ...(asked.wholeFirm ? { member: null } : {}),
+                freeFrom: asked.startsAt.toISOString(),
+                freeTo: asked.endsAt.toISOString(),
+              },
+            }
+          : found;
         // A3: a waitlist offer is the appointment's own client's, never its attendees'.
         const record =
           event === 'appointment.waitlist-offer' ? { ...loaded, alsoClientIds: [] } : loaded;

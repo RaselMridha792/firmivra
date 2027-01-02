@@ -19,7 +19,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
-import { errorName, Notifier } from '../notifications/notifier.js';
+import { errorName, Notifier, type NotifyEventInput } from '../notifications/notifier.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { timeOfDayToDb } from './calendar.js';
 import {
@@ -326,7 +326,7 @@ export class AvailabilityService {
       return toBlockedTime(created, await memberNames(tx, businessId, ids));
     });
     await this.auditCreated(row, false);
-    await this.tellBlocked(businessId, actor, [row]);
+    await this.tellBlocked(businessId, actor, row.member?.userId ?? null, [row.id]);
     return row;
   }
 
@@ -404,20 +404,37 @@ export class AvailabilityService {
       return { items: rows.map((r) => toBlockedTime(r, names)), kept };
     });
     for (const row of result.items) await this.auditCreated(row, true);
-    await this.tellBlocked(businessId, actor, result.items);
+    // One notice each, about the whole time asked for: the pieces are only where it was free.
+    await this.tellBlocked(
+      businessId,
+      actor,
+      body.userId,
+      result.items.slice(0, 1).map((row) => row.id),
+      result.kept.length > 0
+        ? {
+            startsAt: new Date(range.startsAt),
+            endsAt: new Date(range.endsAt),
+            wholeFirm: body.userId === null,
+          }
+        : undefined,
+    );
     return result;
   }
 
   /**
-   * AV-12: a bell item for whoever a new block touches, once each and never the one who made it:
-   * the member whose time it is, or every active member for the whole firm. A member blocking their
-   * own time tells the Owners and Admins. The block is saved already, so a failed notice is logged.
+   * AV-12: a bell item for whoever each new block (or time off) touches, never the one who made it:
+   * the member whose time it is (`userId`), or every active member for the whole firm (null). A
+   * member blocking their own time tells the Owners and Admins. `asked`: the time a block saved in
+   * pieces was for. The block is saved already, so a failed notice is logged.
    */
-  private async tellBlocked(
+  async tellBlocked(
     businessId: string,
     actor: FirmActor,
-    rows: readonly BlockedTime[],
+    userId: string | null,
+    blockIds: readonly string[],
+    asked?: NotifyEventInput['asked'],
   ): Promise<void> {
+    if (!blockIds.length) return;
     try {
       const members = await this.inFirm(businessId, (tx) =>
         tx.membership.findMany({
@@ -426,26 +443,25 @@ export class AvailabilityService {
         }),
       );
       const managers = members.filter((m) => m.role === 'OWNER' || m.role === 'ADMIN');
-      const told = new Set<string>([actor.userId]);
-      for (const row of rows) {
-        const whose = row.member?.userId;
-        const to = (
-          whose === undefined
-            ? members.map((m) => m.userId)
-            : whose === actor.userId
-              ? managers.map((m) => m.userId)
-              : [whose]
-        ).filter((id) => !told.has(id) && told.add(id));
+      const whose = userId?.toLowerCase();
+      const to = (
+        whose === undefined
+          ? members.map((m) => m.userId)
+          : whose === actor.userId
+            ? managers.map((m) => m.userId)
+            : [whose]
+      ).filter((id) => id !== actor.userId);
+      for (const id of blockIds)
         for (let i = 0; i < to.length; i += TOLD_AT_ONCE)
           await this.notifier.notify({
             businessId,
             event: 'blocked-time.created',
-            recordId: row.id,
+            recordId: id,
             actorUserId: actor.userId,
             toUserIds: to.slice(i, i + TOLD_AT_ONCE),
-            eventKey: `blocked-time.created:${row.id}`,
+            eventKey: `blocked-time.created:${id}`,
+            ...(asked ? { asked } : {}),
           });
-      }
     } catch (error) {
       this.logger.warn(`blocked-time.created not sent (${errorName(error)})`);
     }
