@@ -317,6 +317,41 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
     dataSource: 'tax_plans',
     definition: { ...base, columns: [], groupBy: 'status', showTotals: true, showPercentage: true },
   },
+  // Business Advisory Review 3 BA-02: the Advisory category's own quick reports.
+  {
+    key: 'advisory_plans',
+    name: 'Advisory Plans and Approvals',
+    description:
+      'Each business plan with its status, current version and whether the client approved it.',
+    category: 'ADVISORY',
+    dataSource: 'advisory',
+    definition: {
+      ...base,
+      columns: [
+        'client',
+        'plan',
+        'status',
+        'version',
+        'clientApproval',
+        'approvedVersion',
+        'advisor',
+      ],
+    },
+  },
+  {
+    key: 'advisory_plans_by_approval',
+    name: 'Plans by Client Approval',
+    description: 'Business plans approved by the client, pending approval, or not yet sent for it.',
+    category: 'ADVISORY',
+    dataSource: 'advisory',
+    definition: {
+      ...base,
+      columns: [],
+      groupBy: 'clientApproval',
+      showTotals: true,
+      showPercentage: true,
+    },
+  },
   // Reports Review 3 R-N02: compliance reporting, in Tax Reports.
   {
     key: 'compliance_deadlines',

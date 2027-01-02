@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Address, CalendarDate, MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { HttpsUrl } from '../content/schemas.js';
+import { AdvisoryPlanDocument, AdvisoryPlanDocumentView } from './plan-outline.js';
 import { UploadContentType } from '../documents/schemas.js';
 import {
   EinStatus,
@@ -254,6 +255,11 @@ export const AdvisoryMeetingRow = z.object({
   joinUrl: z.string().nullable(),
   location: z.string().nullable(),
   advisor: MemberRef.nullable(),
+  /**
+   * Business Advisory Review 3 BA-01: the appointment's status, so a canceled meeting stays on the
+   * client's Meetings tab marked Canceled instead of disappearing.
+   */
+  status: z.enum(['SCHEDULED', 'CANCELLED', 'COMPLETED', 'NO_SHOW']),
 });
 export type AdvisoryMeetingRow = z.infer<typeof AdvisoryMeetingRow>;
 
@@ -640,6 +646,24 @@ export const AdvisoryPlanProfile = z.strictObject({
     .array(z.strictObject({ name: text(200), role: clearable(text(100)) }))
     .max(30)
     .optional(),
+  /** BP-02: what the plan is for ("Growth Plan", "Funding Plan"), apart from its type. */
+  focus: clearable(text(60)),
+  /** BP-07: the business's registration (its entity type is above). Never an EIN. */
+  registration: z
+    .strictObject({
+      status: z
+        .enum(['REGISTERED', 'IN_PROGRESS', 'NOT_REGISTERED', 'NOT_APPLICABLE', 'NOT_SURE'])
+        .nullable()
+        .optional(),
+      /** The state or place it is registered in. */
+      jurisdiction: clearable(text(100)),
+      /** What is still to do, where it applies. */
+      steps: z
+        .array(z.strictObject({ title: text(200), done: z.boolean() }))
+        .max(20, 'List at most 20 steps')
+        .optional(),
+    })
+    .optional(),
   /** Additional Information: how the client found the firm ("Existing Client", "Referral"). */
   referralSource: clearable(text(100)),
   /** Additional Information: anything else about the business the plan should keep. */
@@ -709,6 +733,20 @@ export const AdvisoryPlanStrategy = z
       .max(20)
       .refine((a) => new Set(a.map((x) => x.area)).size === a.length, 'Use each area once')
       .optional(),
+    /** BP-06: the Website & Branding tab of Goals & Strategy. */
+    website: z
+      .strictObject({
+        /** Name, tagline, colors, tone: what the brand is. */
+        brandIdentity: clearable(text(2_000, 'many')),
+        status: z.enum(['NONE', 'PLANNED', 'LIVE', 'REDESIGN']).nullable().optional(),
+        objectives: clearable(text(2_000, 'many')),
+        plannedWork: clearable(text(2_000, 'many')),
+        /** False keeps this part out of the plan the client gets (true when never chosen). */
+        included: z.boolean().optional(),
+        /** The firm's own notes on it: never in the portal, the PDF or the approval preview. */
+        staffNotes: clearable(text(2_000, 'many')),
+      })
+      .optional(),
   })
   .refine((s) => !(s.noFocusArea && s.areas?.length), {
     message: 'Choose focus areas or None / Not Applicable, not both',
@@ -740,6 +778,11 @@ export const AdvisoryFinancialRow = z.object({
   overriddenBy: MemberRef.nullable(),
   /** Older than the firm's freshness setting: prompt to review. */
   stale: z.boolean(),
+  /**
+   * Business Advisory Review 3 BA-03: later figures for the same client and period replaced these
+   * (shown with "Show corrections"). Only current figures can be corrected.
+   */
+  superseded: z.boolean(),
   createdAt: DateTime,
 });
 export type AdvisoryFinancialRow = z.infer<typeof AdvisoryFinancialRow>;
@@ -776,6 +819,15 @@ export const AdvisoryPlanRow = z.object({
    * Approval instead). Without a login, Finalize works as before.
    */
   clientApprovalRequired: z.boolean(),
+  /**
+   * BP-10: the newest version the client approved in the portal; it stays while a revision is
+   * written or waits (`clientApproval` starts again with each revision).
+   */
+  approvedVersion: z.number().int().min(1).nullable(),
+  /** BP-10: the version that is with the client: awaiting their approval, or sent back by them. */
+  pendingVersion: z.number().int().min(1).nullable(),
+  /** BA-13: the client's requests for changes that no revision has answered yet. */
+  openChangeRequests: z.number().int().min(0),
   archived: z.boolean(),
   updatedAt: DateTime,
 });
@@ -835,7 +887,26 @@ export const AdvisoryMilestone = z.object({
 });
 export type AdvisoryMilestone = z.infer<typeof AdvisoryMilestone>;
 
+/** BA-13: a change the client asked for, on exactly one version of the plan. */
+export const AdvisoryPlanChangeRequest = z.object({
+  id: z.uuid(),
+  versionNo: z.number().int().min(1),
+  comment: z.string(),
+  /** The client login's name. */
+  requestedBy: z.string().nullable(),
+  requestedAt: DateTime,
+  /** RESOLVED once a revision went back to the client. */
+  status: z.enum(['OPEN', 'RESOLVED']),
+  resolvedBy: MemberRef.nullable(),
+  resolvedAt: DateTime.nullable(),
+});
+export type AdvisoryPlanChangeRequest = z.infer<typeof AdvisoryPlanChangeRequest>;
+
 export const AdvisoryPlanDetail = AdvisoryPlanRow.extend({
+  /** BP-03: the plan's sections and, later, its page layout. */
+  document: AdvisoryPlanDocumentView,
+  /** BA-13: newest first. */
+  changeRequests: z.array(AdvisoryPlanChangeRequest),
   profile: AdvisoryPlanProfile,
   assessment: AdvisoryPlanAssessment,
   strategy: AdvisoryPlanStrategy,
@@ -884,8 +955,8 @@ export const CreateAdvisoryPlanRequest = z.strictObject({
 export type CreateAdvisoryPlanRequest = z.input<typeof CreateAdvisoryPlanRequest>;
 
 /**
- * PATCH .../plans/{id}: the fields of any stage; only what is sent changes. The three documents
- * (`profile`, `assessment`, `strategy`) are merged at their top-level keys: a key sent replaces
+ * PATCH .../plans/{id}: the fields of any stage; only what is sent changes. The four documents
+ * (`profile`, `assessment`, `strategy`, `document`) are merged at their top-level keys: a key sent replaces
  * that part, a key not sent stays. `step` records the wizard step. `etag` guards a concurrent
  * save. A change of status follows POST .../status.
  */
@@ -898,6 +969,7 @@ export const UpdateAdvisoryPlanRequest = z
     profile: AdvisoryPlanProfile.optional(),
     assessment: AdvisoryPlanAssessment.optional(),
     strategy: AdvisoryPlanStrategy.optional(),
+    document: AdvisoryPlanDocument.optional(),
     etag: Etag,
   })
   .refine(
@@ -974,6 +1046,11 @@ export type AdvisoryPlanSendPreview = z.infer<typeof AdvisoryPlanSendPreview>;
  */
 export const RequestAdvisoryPlanApprovalRequest = z.strictObject({
   etag: Etag,
+  /**
+   * BP-14: what changed since the version the client last got; needed for a revision (409
+   * PLAN_NOT_READY). The client reads it above the plan.
+   */
+  revisionSummary: clearable(text(1_000, 'many')),
   message: clearable(text(2_000, 'many')),
 });
 export type RequestAdvisoryPlanApprovalRequest = z.input<typeof RequestAdvisoryPlanApprovalRequest>;
@@ -1019,6 +1096,13 @@ export const AdvisoryVersionDetail = AdvisoryVersionRow.extend({
   ),
   /** The figures and assumptions used; null without "View financial analysis". */
   financials: z.array(AdvisoryFinancialRow).nullable(),
+  /** BP-05: it also has laid-out pages, which its PDF shows. */
+  hasPages: z.boolean().default(false),
+  /** BP-03: its type and written sections (both missing on a version kept before them). */
+  planType: z.string().nullable(),
+  document: AdvisoryPlanDocumentView,
+  /** BP-14: what the firm told the client changed in this version. */
+  revisionSummary: z.string().nullable(),
   disclaimer: z.string(),
 });
 export type AdvisoryVersionDetail = z.infer<typeof AdvisoryVersionDetail>;
@@ -1345,6 +1429,8 @@ export type AddAdvisoryActionNoteRequest = z.input<typeof AddAdvisoryActionNoteR
 export const AdvisoryMeetingsQuery = z.strictObject({
   advisoryClientId: AdvisoryClientId.optional(),
   when: z.enum(['upcoming', 'past', 'all']).optional().default('upcoming'),
+  /** With `upcoming`: leaves the canceled ones out (a client's next meeting). */
+  scheduledOnly: z.union([z.boolean(), z.stringbool()]).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(100).optional().default(25),
 });
@@ -1530,6 +1616,107 @@ export const SaveAdvisoryIndustriesRequest = z.strictObject({
 });
 export type SaveAdvisoryIndustriesRequest = z.input<typeof SaveAdvisoryIndustriesRequest>;
 
+// ---------- Service coverage (Business Advisory Review 3, BA-09) ----------
+
+/**
+ * BA-09 (Review Two, Section 27): the nine approved primary focus categories. They are the firm's
+ * own Services & Pricing categories: this list only says which ones the coverage check looks for
+ * and what "Add missing" creates; the firm renames, archives or reorders them in Services &
+ * Pricing, and the advisory forms offer whatever is there.
+ */
+export const ADVISORY_FOCUS_CATEGORIES = [
+  'Business Formation',
+  'Business Planning',
+  'Branding & Website',
+  'Funding Readiness',
+  'Growth Strategy',
+  'Operations',
+  'Staffing',
+  'Financial Analysis',
+  ADVISORY_GENERAL_FOCUS,
+] as const;
+
+/**
+ * BA-09: the fourteen offerings of the original guide, each with the focus category it maps to.
+ * Added as the firm's own Business Development services (staff only until the firm shows them to
+ * clients); EIN, banking readiness and compliance stay offerings of their own.
+ */
+export const ADVISORY_OFFERINGS: readonly {
+  name: string;
+  focus: (typeof ADVISORY_FOCUS_CATEGORIES)[number];
+}[] = [
+  { name: 'Business Formation & Setup', focus: 'Business Formation' },
+  { name: 'EIN & Registration Support', focus: 'Business Formation' },
+  { name: 'Business Planning', focus: 'Business Planning' },
+  { name: 'Logo & Brand Identity', focus: 'Branding & Website' },
+  { name: 'Website & Digital Presence', focus: 'Branding & Website' },
+  { name: 'Business Banking Readiness', focus: 'Funding Readiness' },
+  { name: 'Funding & Capital Readiness', focus: 'Funding Readiness' },
+  { name: 'Financial Analysis', focus: 'Financial Analysis' },
+  { name: 'Growth Strategy', focus: 'Growth Strategy' },
+  { name: 'Operational Efficiency', focus: 'Operations' },
+  { name: 'Marketing & Sales Strategy', focus: 'Growth Strategy' },
+  { name: 'Staffing & Organization', focus: 'Staffing' },
+  { name: 'Compliance & Business Readiness', focus: 'Operations' },
+  { name: 'Custom Advisory Service', focus: ADVISORY_GENERAL_FOCUS },
+];
+
+/**
+ * BA-09: names compare ignoring case, spacing, punctuation and "&" against "and", so "Branding and
+ * Website" counts as Branding & Website.
+ */
+export const coverageKey = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/** ACTIVE: in use. INACTIVE: in Services & Pricing but archived or not active. MISSING: not there. */
+export const AdvisoryCoverageState = z.enum(['ACTIVE', 'INACTIVE', 'MISSING']);
+export type AdvisoryCoverageState = z.infer<typeof AdvisoryCoverageState>;
+
+/**
+ * GET .../coverage (BA-09): which of the nine focus categories and fourteen offerings are in the
+ * firm's Services & Pricing (offerings: its Business Development services). A read: not audited.
+ */
+export const AdvisoryCoverage = z.object({
+  categories: z.array(
+    z.object({
+      name: z.string(),
+      state: AdvisoryCoverageState,
+      /** The firm's category, when there is one. */
+      categoryId: z.uuid().nullable(),
+      /** Its active Business Development services. */
+      services: z.number().int().min(0),
+    }),
+  ),
+  offerings: z.array(
+    z.object({
+      name: z.string(),
+      /** The focus category it maps to. */
+      focus: z.string(),
+      state: AdvisoryCoverageState,
+      serviceId: z.uuid().nullable(),
+      /** The category the firm's service is under now (null: none, shown as General Advisory). */
+      category: z.string().nullable(),
+    }),
+  ),
+  /** Categories and offerings that are MISSING. */
+  missing: z.number().int().min(0),
+  /** Owner and Admin: may add the missing ones to Services & Pricing. */
+  canManage: z.boolean(),
+});
+export type AdvisoryCoverage = z.infer<typeof AdvisoryCoverage>;
+
+/** POST .../coverage (Owner, Admin): what was added, then the coverage. */
+export const AdvisoryCoverageAdded = z.object({
+  addedCategories: z.array(z.string()),
+  addedServices: z.array(z.string()),
+  coverage: AdvisoryCoverage,
+});
+export type AdvisoryCoverageAdded = z.infer<typeof AdvisoryCoverageAdded>;
+
 // ---------- Reports ----------
 
 /**
@@ -1540,7 +1727,14 @@ export type SaveAdvisoryIndustriesRequest = z.input<typeof SaveAdvisoryIndustrie
  * figures for the last three full calendar years, by period end (null without it). Archived clients and their records are left
  * out. A read: not audited. Saved and scheduled reports stay in the Reports module.
  */
-export const AdvisoryReportsQuery = z.strictObject({ advisorUserId: z.uuid().optional() });
+export const AdvisoryReportsQuery = z.strictObject({
+  advisorUserId: z.uuid().optional(),
+  /**
+   * Business Advisory Review 3 BA-02: the counts for one advisory client (the client a report was
+   * opened from, or the one chosen in the Client filter).
+   */
+  advisoryClientId: z.uuid().optional(),
+});
 export type AdvisoryReportsQuery = z.input<typeof AdvisoryReportsQuery>;
 const Tally = z.number().int().min(0);
 const byStatus = <S extends z.ZodType>(status: S) =>

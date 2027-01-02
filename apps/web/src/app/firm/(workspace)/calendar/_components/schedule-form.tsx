@@ -6,6 +6,7 @@ import {
   AppointmentRecurrence,
   type AppointmentRecord,
   type AppointmentDraft,
+  type ConflictResult,
   type MeetingMethod,
   type NamedItem,
   type ReminderChannel,
@@ -17,6 +18,7 @@ import {
   type ServiceKind,
 } from '@firmivra/types';
 import {
+  Badge,
   Button,
   Callout,
   Checkbox,
@@ -300,6 +302,31 @@ function repeatOf(r: ReturnType<typeof AppointmentRecurrence.parse> | null | und
     until: r.until ?? '',
   };
 }
+
+/** A-X07 (B22): the recurrence the save and the conflict check send; none when it does not repeat. */
+function recurrenceOf(f: Repeat) {
+  if (f.repeat === 'NONE') return undefined;
+  return {
+    frequency: f.repeat,
+    interval: f.interval,
+    ...(f.repeat === 'WEEKLY' && f.weekdays.length
+      ? { weekdays: [...f.weekdays].sort((a, b) => a - b) }
+      : {}),
+    ...(f.ends === 'UNTIL' ? { until: f.until } : { count: f.count }),
+  };
+}
+
+/** BA-10: an occurrence as the list shows it: "Tue, Jan 12, 2027, 10:00 AM". */
+const occurrenceText = (iso: string, timeZone: string) =>
+  new Date(iso).toLocaleString('en-US', {
+    timeZone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 
 /** A new form; `at` is the date and hour picked on the calendar (`?date=&time=`). */
 function blank(o: SchedulingOptions, at?: { date: string; time: string }): Form {
@@ -925,6 +952,13 @@ function FormBody({
   // In a side panel the page's address is the workspace's: nothing is kept for it.
   const [kept] = useState<Form | null>(() => (embedded ? null : readKept()));
   const [form, setForm] = useState<Form>(() => kept ?? start);
+  // BA-01: the service a Schedule link named when the firm has no appointment type that fits it.
+  const [noTypeService] = useState(() => {
+    if (record || !prefill || pickPrefill(o, prefill).typeId) return null;
+    const id = pickPrefill(o, prefill).serviceId;
+    const service = o.services.find((x) => x.id === id);
+    return service ? { id: service.id, name: service.name } : null;
+  });
   // Review 2 (TX-F06; F06 R56): Link to Tax Return, any of the client's returns, with or without
   // its service (the appointment names the exact return).
   const linkClientId = form.contact?.kind === 'CLIENT' ? form.contact.id : null;
@@ -1364,18 +1398,43 @@ function FormBody({
       .slice(0, MAX_REMINDERS),
     sendConfirmation: form.sendConfirmation,
     // A-X07 (B22): every n days, weeks or months, on weekdays, ending after n or on a date.
-    ...(form.repeat === 'NONE'
-      ? {}
-      : {
-          recurrence: {
-            frequency: form.repeat,
-            interval: form.interval,
-            ...(form.repeat === 'WEEKLY' && form.weekdays.length
-              ? { weekdays: [...form.weekdays].sort((a, b) => a - b) }
-              : {}),
-            ...(form.ends === 'UNTIL' ? { until: form.until } : { count: form.count }),
-          },
-        }),
+    ...(form.repeat === 'NONE' ? {} : { recurrence: recurrenceOf(form) }),
+  });
+
+  // BA-10: a repeating appointment's dates and count before booking, each checked for conflicts
+  // (the API works the series out as the save does).
+  const seriesRepeat = recurrenceOf(form);
+  const seriesContact = form.newContact ? null : contactInput();
+  const seriesReady =
+    !!seriesRepeat &&
+    !!startsAt &&
+    !!endsAt &&
+    form.staffUserIds.length > 0 &&
+    (form.ends === 'COUNT' || (!!form.until && form.until >= form.date));
+  const series = useQuery({
+    queryKey: [
+      'scheduling',
+      'series',
+      startsAt,
+      endsAt,
+      form.staffUserIds,
+      seriesRepeat,
+      seriesContact,
+      form.typeId,
+      record?.id,
+    ],
+    queryFn: () =>
+      api.scheduling.checkConflicts({
+        staffUserIds: form.staffUserIds,
+        startsAt: startsAt!,
+        endsAt: endsAt!,
+        recurrence: seriesRepeat,
+        ...(seriesContact ? { contact: seriesContact } : {}),
+        ...(form.typeId ? { typeId: form.typeId } : {}),
+        ...(record?.id ? { excludeAppointmentId: record.id } : {}),
+      }),
+    enabled: seriesReady,
+    retry: false,
   });
 
   const check = () => {
@@ -1797,6 +1856,27 @@ function FormBody({
               onChange={(e) => set('serviceId', e.target.value)}
             />
           </div>
+          {/* Business Advisory Review 3 BA-01: a Schedule link for a service the firm has no appointment
+              type for leaves the type unchosen and says so; Owners and Admins can manage the types.
+              No type is ever made for it. */}
+          {noTypeService && !form.typeId && form.serviceId === noTypeService.id ? (
+            <p className="text-sm text-muted" data-testid="service-no-type">
+              {noTypeService.name} has no appointment type yet. Choose a type above.{' '}
+              {role === 'OWNER' || role === 'ADMIN' ? (
+                <a
+                  href="/calendar/types"
+                  target="_blank"
+                  rel="noopener"
+                  className="font-medium text-link underline"
+                  onClick={() => {
+                    typesBeforeRef.current = new Set(o.types.map((t) => t.id));
+                  }}
+                >
+                  Manage Appointment Types
+                </a>
+              ) : null}
+            </p>
+          ) : null}
           {/* Advisory B19 (Octavia, Oct 25): a missing type is made in a new tab, so this draft is
               kept; Check again reads the types once more and chooses the one just made. */}
           <p
@@ -2570,6 +2650,7 @@ function FormBody({
                     error={errors.until}
                   />
                 )}
+                <SeriesDates ready={seriesReady} query={series} timeZone={form.timezone} />
               </>
             )}
           </Section>
@@ -2806,5 +2887,59 @@ function FormBody({
         </Button>
       </div>
     </form>
+  );
+}
+
+/**
+ * BA-10: the dates a repeating appointment books, with their count, before it is booked; a date
+ * that clashes is marked, and booking it then needs the conflict resolved or Book Anyway.
+ */
+function SeriesDates({
+  ready,
+  query,
+  timeZone,
+}: {
+  ready: boolean;
+  query: { data?: ConflictResult; isPending: boolean; error: unknown };
+  timeZone: string;
+}) {
+  if (!ready)
+    return (
+      <p className="text-xs text-muted" data-testid="series-dates">
+        Choose the staff, the time and when it ends to see the dates.
+      </p>
+    );
+  if (query.error)
+    return (
+      <p role="alert" className="text-xs text-danger" data-testid="series-dates">
+        {errorMessage(query.error)}
+      </p>
+    );
+  if (query.isPending || !query.data)
+    return (
+      <p className="text-xs text-muted" data-testid="series-dates">
+        Working out the dates…
+      </p>
+    );
+  const dates = query.data.occurrences ?? [];
+  const clashes = query.data.conflicts;
+  const clashing = (o: { startsAt: string; endsAt: string }) =>
+    clashes.some((c) => c.startsAt < o.endsAt && o.startsAt < c.endsAt);
+  const count = dates.filter(clashing).length;
+  return (
+    <div className="flex flex-col gap-1" data-testid="series-dates">
+      <p className="text-xs font-semibold text-heading" data-testid="series-count">
+        {dates.length} appointment{dates.length === 1 ? '' : 's'}
+        {count ? ` · ${count} with a conflict` : ''}
+      </p>
+      <ol className="flex max-h-40 flex-col gap-0.5 overflow-y-auto text-xs text-text">
+        {dates.map((o) => (
+          <li key={o.startsAt} className="flex flex-wrap items-center gap-1">
+            <span>{occurrenceText(o.startsAt, timeZone)}</span>
+            {clashing(o) ? <Badge tone="warning">Conflict</Badge> : null}
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { Prisma } from '@firmivra/db';
+import type { Prisma, TxClient } from '@firmivra/db';
 import {
   ADVISORY_DISCLAIMER,
   isGridFirmRole,
@@ -80,6 +80,14 @@ export const advErrors = {
       details: [{ path, message }],
     }),
 };
+
+/** Locked for edits: finalized, sent, or with the client (B9, B10, BA-13). */
+export const LOCKED_PLAN: readonly string[] = [
+  'FINALIZED',
+  'SENT',
+  'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
+];
 
 // ---------- What the caller may do ----------
 
@@ -228,6 +236,31 @@ export function settleProgress(
   };
 }
 
+/**
+ * Business Advisory Review 3 BA-03: a goal's progress rolled up from its milestones, the average
+ * of their progress (a completed milestone counts 100%, a canceled one not at all). One of two
+ * milestones complete is 50%. Null when nothing changes: the goal has no milestones that count, or
+ * it is completed or canceled (a person decided that). A goal not started that now has progress
+ * is In Progress; the rollup never completes a goal by itself.
+ */
+export function rollupGoalProgress(
+  goal: { status: AdvisoryGoalStatus; progressPercent: number },
+  milestones: { status: AdvisoryGoalStatus; progressPercent: number }[],
+): { status: AdvisoryGoalStatus; progressPercent: number } | null {
+  if (goal.status === 'COMPLETED' || goal.status === 'CANCELLED') return null;
+  const counted = milestones.filter((m) => m.status !== 'CANCELLED');
+  if (!counted.length) return null;
+  const total = counted.reduce(
+    (n, m) => n + (m.status === 'COMPLETED' ? 100 : m.progressPercent),
+    0,
+  );
+  const progressPercent = Math.round(total / counted.length);
+  const status = goal.status === 'NOT_STARTED' && progressPercent > 0 ? 'IN_PROGRESS' : goal.status;
+  if (progressPercent === goal.progressPercent && status === goal.status) return null;
+  // A goal still marked Not Started holds at 0% (the column's rule) until a milestone moves.
+  return { status, progressPercent: status === 'NOT_STARTED' ? 0 : progressPercent };
+}
+
 /** A grouping word (an area, a category) as the columns keep it: lower case with underscores. */
 export function slug(value: string | null | undefined, path: string): string | null | undefined {
   if (value === undefined || value === null) return value;
@@ -260,3 +293,38 @@ export function mergeDocument(
   }
   return out;
 }
+
+/**
+ * When the client approved each version of these plans, by plan and version number. A revision
+ * clears the plan's own approval and a delivered version is never changed, so the audit rows of the
+ * approvals are the lasting record: an approved version stays approved.
+ */
+export async function planApprovals(
+  tx: TxClient,
+  businessId: string,
+  planIds: readonly string[],
+): Promise<Map<string, Map<number, Date>>> {
+  const out = new Map<string, Map<number, Date>>();
+  if (planIds.length === 0) return out;
+  const rows = await tx.auditLog.findMany({
+    where: {
+      businessId,
+      entityType: 'advisory_plan',
+      entityId: { in: [...planIds] },
+      action: 'advisory_plan.client_approved',
+    },
+    orderBy: { createdAt: 'asc' },
+    select: { entityId: true, metadata: true, createdAt: true },
+  });
+  for (const r of rows) {
+    const version = (r.metadata as { version?: unknown } | null)?.version;
+    if (!r.entityId || typeof version !== 'number') continue;
+    const plan = out.get(r.entityId) ?? new Map<number, Date>();
+    out.set(r.entityId, plan.set(version, r.createdAt));
+  }
+  return out;
+}
+
+/** The newest version the client approved, or null. */
+export const newestApproved = (approvals: ReadonlyMap<number, Date> | undefined): number | null =>
+  approvals?.size ? Math.max(...approvals.keys()) : null;

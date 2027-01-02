@@ -111,6 +111,38 @@ function latestOf(trail: AuditRow[]) {
 }
 type Latest = NonNullable<ReturnType<typeof latestOf>>;
 
+/**
+ * Business Advisory Review 3 BA-06: which of these client records the firm invited to the portal
+ * before `before` (a sign-up's time): the newest invitation sent until then was delivered and
+ * not revoked by then. The link went to the record's own email, so Sign-ups can name the Client
+ * ID the invitation was for; linking still waits for a member's checks and decision. Runs in the
+ * firm's scope.
+ */
+export async function invitedBefore(
+  tx: TxClient,
+  clientIds: readonly string[],
+  before: Date,
+): Promise<Set<string>> {
+  if (!clientIds.length) return new Set();
+  const rows = await tx.auditLog.findMany({
+    where: {
+      entityType: 'client',
+      entityId: { in: [...clientIds] },
+      action: { in: Object.values(INVITATION_ACTIONS) },
+      createdAt: { lte: before },
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 500,
+    select: { entityId: true, action: true, metadata: true, actorUserId: true, createdAt: true },
+  });
+  const invited = new Set<string>();
+  for (const id of clientIds) {
+    const latest = latestOf(rows.filter((r) => r.entityId === id));
+    if (latest?.delivered && !latest.revokedAt) invited.add(id);
+  }
+  return invited;
+}
+
 /** The invitation's state, as the client's Portal Access card shows it. */
 function stateOf(latest: Latest, linked: boolean, waiting: boolean): PortalInvitation['state'] {
   if (linked || waiting) return 'ACCEPTED';

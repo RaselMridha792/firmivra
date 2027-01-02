@@ -11,7 +11,13 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import { AdvisoryClientDetail, AdvisoryPlanDetail, AdvisoryReports } from '@firmivra/types';
+import {
+  AdvisoryClientDetail,
+  AdvisoryPlanDetail,
+  AdvisoryReports,
+  ReportDataSourceList,
+  ReportResult,
+} from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -347,6 +353,16 @@ afterAll(async () => {
   await app.close();
 });
 
+/** Central Reports (/business/reports): the Advisory category's source (BA-02). */
+async function central(method: 'get' | 'post', path: string, who: Who, body?: object) {
+  const req = request(app.getHttpServer())
+    [method](`/api/v1/business/reports${path}`)
+    .set('x-business-id', firms.a)
+    .set('x-forwarded-for', viewer())
+    .set('authorization', `Bearer ${await tokenFor(who.email)}`);
+  return body === undefined ? req : req.send(body);
+}
+
 describe('advisory reports', () => {
   it('counts the firm’s live advisory clients, plans, services, goals, recommendations and tasks', async () => {
     const r = await reports(ownerA);
@@ -454,5 +470,90 @@ describe('advisory reports', () => {
     const before = await audits();
     await reports(ownerA);
     expect(await audits()).toBe(before);
+  });
+});
+
+describe('BA-02: reports for one client, and the Advisory plans in central Reports', () => {
+  it('counts one advisory client when it is chosen, and none of another firm’s', async () => {
+    const one = await reports(ownerA, `?advisoryClientId=${adv.a1}`);
+    expect(one.clients.total).toBe(1);
+    expect(one.plans.total).toBe(1);
+    expect(one.advisorWorkload).toHaveLength(1);
+    expect((await reports(ownerA, `?advisoryClientId=${adv.a2}`)).clients.total).toBe(1);
+    expect((await reports(ownerA, `?advisoryClientId=${adv.aB}`)).clients.total).toBe(0);
+    // Staff reach only their own clients, whichever client is asked for.
+    expect((await reports(staffA, `?advisoryClientId=${adv.a2}`)).clients.total).toBe(0);
+    expect((await call('get', '/reports?advisoryClientId=x', ownerA)).status).toBe(400);
+  });
+
+  it('lists each plan with its version and client approval, apart from finalizing', async () => {
+    // a1's plan (finalized and sent, version 1) approved by the client; a2's draft sent for approval.
+    await inFirm('a', async (tx) => {
+      await tx.advisoryPlan.updateMany({
+        where: { advisoryClientId: adv.a1 },
+        data: {
+          clientApprovedAt: new Date(),
+          clientApprovedByUserId: ownerA.id,
+          clientApprovedVersion: 1,
+        },
+      });
+      await tx.advisoryPlan.updateMany({
+        where: { advisoryClientId: adv.a2 },
+        data: { status: 'AWAITING_CLIENT_APPROVAL' },
+      });
+    });
+    const sources = ReportDataSourceList.parse(ok(await central('get', '/sources', ownerA)));
+    const advisory = sources.items.find((x) => x.key === 'advisory');
+    expect(advisory).toMatchObject({ category: 'ADVISORY', dateField: null });
+    const run = async (who: Who, key = 'advisory_plans') =>
+      ReportResult.parse(
+        ok(await central('post', '/run', who, { target: { kind: 'SYSTEM', key } })),
+      );
+    const all = await run(ownerA);
+    expect(all.category).toBe('ADVISORY');
+    const byClient = Object.fromEntries(
+      all.table.rows.map((r) => [
+        r.links.find((l) => l.kind === 'CLIENT')?.id,
+        [
+          r.cells['status'],
+          r.cells['version'],
+          r.cells['clientApproval'],
+          r.cells['approvedVersion'],
+        ],
+      ]),
+    );
+    expect(byClient).toEqual({
+      [clients.c1]: ['SENT', 1, 'APPROVED', 1],
+      [clients.c2]: ['AWAITING_CLIENT_APPROVAL', null, 'PENDING_APPROVAL', null],
+    });
+    // BA-13: sent back by the client, it says so; the type in its own words.
+    await inFirm('a', (tx) =>
+      tx.advisoryPlan.updateMany({
+        where: { advisoryClientId: adv.a2 },
+        data: { status: 'CHANGES_REQUESTED', planType: 'COMPREHENSIVE' },
+      }),
+    );
+    const byType = JSON.stringify(
+      ok(
+        await central('post', '/run', ownerA, {
+          target: { kind: 'SYSTEM', key: 'advisory_plans' },
+          breakdownBy: 'planType',
+        }),
+      ),
+    );
+    expect(byType).toContain('"Comprehensive"');
+    expect(byType).not.toContain('"COMPREHENSIVE"');
+    expect((await run(ownerA)).table.rows.map((r) => r.cells['clientApproval']).sort()).toEqual([
+      'APPROVED',
+      'CHANGES_REQUESTED',
+    ]);
+    // Grouped by the client approval, as the quick report.
+    const grouped = await run(ownerA, 'advisory_plans_by_approval');
+    expect(grouped.definition.groupBy).toBe('clientApproval');
+    // Staff see their own clients' plans only.
+    const staff = await run(staffA);
+    expect(staff.table.rows.map((r) => r.links.find((l) => l.kind === 'CLIENT')?.id)).toEqual([
+      clients.c1,
+    ]);
   });
 });

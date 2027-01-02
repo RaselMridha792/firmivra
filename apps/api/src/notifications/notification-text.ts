@@ -368,6 +368,14 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Business plan approved',
     body: forClient(p, `${text(p, 'title') ?? 'A business plan'} was approved in the portal.`),
   }),
+  // BA-13: never the client's comment: it is read on the plan.
+  'advisory-plan.changes-requested': (p) => ({
+    title: 'Changes requested on a business plan',
+    body: forClient(
+      p,
+      `The client asked for changes to ${text(p, 'title') ?? 'a business plan'} in the portal.`,
+    ),
+  }),
   // Tasks T-D15: the series' title; the series page says which occurrence and why.
   'task.series-failed': (p) => ({
     title: 'Recurring task not created',

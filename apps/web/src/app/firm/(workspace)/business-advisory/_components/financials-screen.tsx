@@ -16,7 +16,8 @@ import {
 import { Lock, Plus, Warning } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorCode } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
@@ -70,17 +71,64 @@ export function BudgetCell({ r }: { r: Row }) {
   );
 }
 
-/** /business-advisory/financial-analysis: revenue, expenses, profit, margin, cash flow and budget vs actual. */
+/** BA-03: the filters kept in the address (and for this tab) so the chosen period stays. */
+const FILTER_KEYS = ['client', 'source', 'from', 'to', 'history'] as const;
+type Filters = Record<(typeof FILTER_KEYS)[number], string>;
+const FILTER_STORE = 'firmivra.ba.financials.filters';
+const filtersOf = (p: URLSearchParams): Filters =>
+  Object.fromEntries(FILTER_KEYS.map((k) => [k, p.get(k) ?? ''])) as Filters;
+const noSubscribe = () => () => {};
+
+/**
+ * /business-advisory/financial-analysis: revenue, expenses, profit, margin, cash flow and budget vs actual.
+ * BA-03: the filters come from the address, else from the ones last used in this tab (read once
+ * the page runs in the browser), so the chosen Financial Period is still selected after opening
+ * a client or another page and coming back.
+ */
 export function FinancialAnalysis() {
+  const params = useSearchParams();
+  const inBrowser = useSyncExternalStore(
+    noSubscribe,
+    () => true,
+    () => false,
+  );
+  const saved = useSyncExternalStore(
+    noSubscribe,
+    () => window.sessionStorage.getItem(FILTER_STORE) ?? '',
+    () => '',
+  );
+  const fromAddress = filtersOf(new URLSearchParams(params.toString()));
+  const initial = FILTER_KEYS.some((k) => fromAddress[k])
+    ? fromAddress
+    : filtersOf(new URLSearchParams(saved));
+  return <FinancialAnalysisView key={inBrowser ? 'browser' : 'server'} initial={initial} />;
+}
+
+function FinancialAnalysisView({ initial }: { initial: Filters }) {
   const { toast, say } = useAct();
+  const router = useRouter();
+  const pathname = usePathname();
   const clients = useApiQuery([...BA_KEY, 'pick-clients'], () =>
     api.advisory.clients({ pageSize: 100 }),
   );
-  const [clientId, setClientId] = useState('');
-  const [source, setSource] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [history, setHistory] = useState(false);
+  const [clientId, setClientId] = useState(initial.client);
+  const [source, setSource] = useState(initial.source);
+  const [from, setFrom] = useState(initial.from);
+  const [to, setTo] = useState(initial.to);
+  const [history, setHistory] = useState(initial.history === '1');
+  // BA-03: the address and this tab keep the filters as they change.
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (clientId) next.set('client', clientId);
+    if (source) next.set('source', source);
+    if (from) next.set('from', from);
+    if (to) next.set('to', to);
+    if (history) next.set('history', '1');
+    const qs = next.toString();
+    window.sessionStorage.setItem(FILTER_STORE, qs);
+    if (qs !== window.location.search.replace(/^\?/, ''))
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [clientId, source, from, to, history, pathname, router]);
   const [page, setPage] = useState(1);
   const [adding, setAdding] = useState(false);
   // A-X09 (B27): the row a correction corrects.
@@ -193,19 +241,25 @@ export function FinancialAnalysis() {
     {
       id: 'correct',
       label: 'Correction',
-      cell: (r) => (
-        <button
-          type="button"
-          className="text-link hover:underline"
-          onClick={() => setCorrecting(r)}
-        >
-          Correct
-          <span className="sr-only">
-            {' '}
-            {r.client.name}, {r.periodStart} to {r.periodEnd}
+      // BA-03: only the current figures of a period can be corrected.
+      cell: (r) =>
+        r.superseded ? (
+          <span className="text-sm text-muted" data-testid="financial-superseded">
+            Replaced
           </span>
-        </button>
-      ),
+        ) : (
+          <button
+            type="button"
+            className="text-link hover:underline"
+            onClick={() => setCorrecting(r)}
+          >
+            Correct
+            <span className="sr-only">
+              {' '}
+              {r.client.name}, {r.periodStart} to {r.periodEnd}
+            </span>
+          </button>
+        ),
     },
   ];
 
@@ -344,6 +398,8 @@ export function FinancialAnalysis() {
       </section>
       {adding ? (
         <AddFiguresDialog
+          {...(clientId ? { advisoryClientId: clientId } : {})}
+          {...(from && to && from <= to ? { period: { start: from, end: to } } : {})}
           onClose={() => setAdding(false)}
           onAdded={(name) => {
             setAdding(false);
@@ -388,11 +444,14 @@ const dollars = (cents: number | null) => (cents === null ? '' : String(cents / 
 export function AddFiguresDialog({
   advisoryClientId: preset,
   correcting,
+  period,
   onClose,
   onAdded,
 }: {
   advisoryClientId?: string;
   correcting?: AdvisoryFinancialRow;
+  /** BA-03: the Financial Period chosen on the list, used for new figures. */
+  period?: { start: string; end: string };
   onClose: () => void;
   onAdded: (clientName: string) => void;
 }) {
@@ -402,10 +461,10 @@ export function AddFiguresDialog({
   );
   const [clientId, setClientId] = useState(preset ?? '');
   const [start, setStart] = useState(
-    () => correcting?.periodStart ?? `${new Date().getFullYear() - 1}-01-01`,
+    () => correcting?.periodStart ?? period?.start ?? `${new Date().getFullYear() - 1}-01-01`,
   );
   const [end, setEnd] = useState(
-    () => correcting?.periodEnd ?? `${new Date().getFullYear() - 1}-12-31`,
+    () => correcting?.periodEnd ?? period?.end ?? `${new Date().getFullYear() - 1}-12-31`,
   );
   const [amounts, setAmounts] = useState<Record<MoneyKey, string>>(() => ({
     revenue: dollars(correcting?.revenueCents ?? null),

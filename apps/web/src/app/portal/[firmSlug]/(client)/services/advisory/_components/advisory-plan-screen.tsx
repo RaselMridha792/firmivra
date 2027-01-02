@@ -1,25 +1,18 @@
 'use client';
 
 import { MY_ADVISORY_PLAN_STATE_LABELS, type MyAdvisoryPlan } from '@firmivra/types';
-import { Badge, Button, Card, Modal } from '@firmivra/ui';
+import { Badge, Button, Card, Modal, Textarea } from '@firmivra/ui';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { AdvisoryPlanContent } from '../../../../../../../components/advisory-plan-content';
+import { LinkDownload, planPdfName } from '../../../../../../../components/link-download';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { useSupportRecord } from '../../../_components/support-record';
-import {
-  AREA,
-  GOAL_STATUS,
-  PLAN_STATE_TONE,
-  REC_STATUS,
-  SERVICE_STATUS,
-  dayText,
-} from './advisory-parts';
-
-const row = 'border-t border-divider py-2 first:border-t-0';
+import { PLAN_STATE_TONE, dayText } from './advisory-parts';
 
 /**
  * BA-CP (Client Portal Review One): /{slug}/services/advisory/plans/{id}, one business plan
@@ -47,7 +40,11 @@ export function AdvisoryPlanScreen() {
 
 function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
   const [approving, setApproving] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [notice, setNotice] = useState('');
+  // BP-10: an earlier version they approved stays theirs while a revision is with them.
+  const earlier =
+    p.approvedVersion && p.approvedVersion.version !== p.version ? p.approvedVersion : null;
   return (
     <>
       <header className="flex flex-wrap items-start gap-3" data-testid="advisory-plan-header">
@@ -57,10 +54,20 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
           </h1>
           <p className="text-sm text-muted">
             {p.businessName ? `${p.businessName} · ` : ''}
+            {p.planType ? `${p.planType} · ` : ''}
             {p.targetYear} · Version {p.version} · Delivered {dayText(p.deliveredAt)}
           </p>
         </div>
-        <Badge tone={PLAN_STATE_TONE[p.state]}>{MY_ADVISORY_PLAN_STATE_LABELS[p.state]}</Badge>
+        <div className="flex flex-col items-end gap-1">
+          <Badge tone={PLAN_STATE_TONE[p.state]}>{MY_ADVISORY_PLAN_STATE_LABELS[p.state]}</Badge>
+          {/* BA-07: this version as a PDF, the same words as here. */}
+          <LinkDownload
+            label="Download PDF"
+            name={`${p.name}, version ${p.version}, as a PDF`}
+            fileName={planPdfName(p.name, p.version)}
+            fetchLink={() => api.myAdvisory(slug).planPdf(p.id)}
+          />
+        </div>
       </header>
       {notice ? (
         <p
@@ -71,9 +78,37 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
           {notice}
         </p>
       ) : null}
-      {p.can.approve || p.approval ? (
+      {p.can.approve || p.approval || p.changeRequest || earlier ? (
         <Card title="Your approval">
-          {p.approval ? (
+          {p.changeRequest ? (
+            <div className="text-sm text-text" data-testid="plan-change-request">
+              <p>
+                You asked for changes to version {p.version} on{' '}
+                {dayText(p.changeRequest.requestedAt)}. Your firm will send you a new version.
+              </p>
+              <p className="mt-2 border-l-2 border-divider pl-3 whitespace-pre-wrap">
+                {p.changeRequest.comment}
+              </p>
+            </div>
+          ) : null}
+          {earlier ? (
+            <div
+              className="mb-3 flex flex-wrap items-center justify-between gap-3 text-sm text-text"
+              data-testid="plan-approved-earlier"
+            >
+              <p>
+                You approved version {earlier.version} on {dayText(earlier.approvedAt)}. It stays
+                your approved plan until you approve a new version.
+              </p>
+              <LinkDownload
+                label={`Download Version ${earlier.version} (PDF)`}
+                name={`${p.name}, version ${earlier.version}, which you approved, as a PDF`}
+                fileName={planPdfName(p.name, earlier.version)}
+                fetchLink={() => api.myAdvisory(slug).planPdf(p.id, { version: earlier.version })}
+              />
+            </div>
+          ) : null}
+          {p.approval && !earlier ? (
             <p className="text-sm text-text" data-testid="plan-approval">
               You approved version {p.approval.version} on {dayText(p.approval.approvedAt)}.
             </p>
@@ -82,108 +117,34 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
             <div className="flex flex-col items-start gap-3" data-testid="plan-approve">
               <p className="text-sm text-text">
                 Your firm sent this plan for your approval. Read it below, then approve it; your
-                firm finalizes it with your approval. If something should change, send your firm a
-                message instead.
+                firm finalizes it with your approval. If something should change, ask for it here:
+                your firm answers with a new version.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button onClick={() => setApproving(true)}>Approve Plan</Button>
-                <Link
-                  href={`/${slug}/messages`}
-                  className="inline-flex min-h-11 items-center px-3 text-sm font-semibold text-link hover:underline"
-                >
-                  Message your firm
-                </Link>
+                {p.can.requestChanges ? (
+                  <Button variant="secondary" onClick={() => setAsking(true)}>
+                    Request Changes
+                  </Button>
+                ) : null}
               </div>
             </div>
           ) : null}
         </Card>
       ) : null}
 
-      <Card title="Your plan">
-        <p className="mb-3 text-sm text-muted" data-testid="read-only-note">
-          Read-only: version {p.version}, exactly as your firm delivered it.
-        </p>
-        {p.summary ? (
-          <p className="text-sm whitespace-pre-wrap text-text" data-testid="plan-summary">
-            {p.summary}
-          </p>
-        ) : null}
-        {p.focusAreas.length ? (
-          <ul className="mt-3 flex flex-col" aria-label="Focus areas" data-testid="plan-focus">
-            {p.focusAreas.map((f) => (
-              <li key={f.area} className={row}>
-                <span className="font-semibold text-heading">{AREA[f.area]}</span>
-                <span className="text-sm text-text">: {f.objective}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </Card>
-
-      <Card title="Goals">
-        {p.goals.length ? (
-          <ul className="flex flex-col" aria-label="Goals" data-testid="plan-goals">
-            {p.goals.map((g) => (
-              <li
-                key={`${g.title}|${g.targetDate ?? ''}|${g.status}`}
-                className={`flex flex-wrap items-center gap-2 ${row}`}
-              >
-                <span className="min-w-0 flex-1 font-semibold text-heading">{g.title}</span>
-                {g.targetDate ? (
-                  <span className="text-sm text-muted">By {dayText(g.targetDate)}</span>
-                ) : null}
-                <Badge tone="info">{GOAL_STATUS[g.status]}</Badge>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted">This version lists no goals.</p>
-        )}
-      </Card>
-
-      <Card title="Recommendations">
-        {p.recommendations.length ? (
-          <ul
-            className="flex flex-col"
-            aria-label="Recommendations"
-            data-testid="plan-recommendations"
-          >
-            {p.recommendations.map((r) => {
-              const [label, tone] = REC_STATUS[r.status];
-              return (
-                <li key={`${r.title}|${r.status}`} className={row}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="min-w-0 flex-1 font-semibold text-heading">{r.title}</span>
-                    <Badge tone={tone}>{label}</Badge>
-                  </div>
-                  {r.rationale ? <p className="mt-1 text-sm text-text">{r.rationale}</p> : null}
-                  {r.impactLabel ? (
-                    <p className="mt-1 text-xs text-muted">Expected: {r.impactLabel}</p>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted">This version shares no recommendations.</p>
-        )}
-      </Card>
-
-      {p.services.length ? (
-        <Card title="Services">
-          <ul className="flex flex-wrap gap-2" aria-label="Services">
-            {p.services.map((s) => (
-              <li key={s.name}>
-                <Badge tone="info">
-                  {s.name} · {SERVICE_STATUS[s.status]}
-                </Badge>
-              </li>
-            ))}
-          </ul>
-        </Card>
+      <AdvisoryPlanContent plan={p} version={p.version} />
+      {asking ? (
+        <ChangesDialog
+          plan={p}
+          slug={slug}
+          onClose={() => setAsking(false)}
+          onDone={() => {
+            setAsking(false);
+            setNotice(`Your request on version ${p.version} was sent. Your firm has been told.`);
+          }}
+        />
       ) : null}
-
-      <p className="text-xs text-muted">{p.disclaimer}</p>
       {approving ? (
         <ApproveDialog
           plan={p}
@@ -196,6 +157,65 @@ function PlanView({ plan: p, slug }: { plan: MyAdvisoryPlan; slug: string }) {
         />
       ) : null}
     </>
+  );
+}
+
+/** BA-13: what should change, kept on exactly the version they read. */
+function ChangesDialog({
+  plan: p,
+  slug,
+  onClose,
+  onDone,
+}: {
+  plan: MyAdvisoryPlan;
+  slug: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [comment, setComment] = useState('');
+  const [tried, setTried] = useState(false);
+  const ask = useApiMutation(
+    () => api.myAdvisory(slug).requestChanges(p.id, { version: p.version, comment }),
+    { invalidate: ['my-advisory', slug] },
+  );
+  return (
+    <Modal
+      open
+      title="Request Changes"
+      subtitle={`${p.name}, version ${p.version}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            disabled={ask.isPending}
+            onClick={() => {
+              setTried(true);
+              if (comment.trim()) ask.mutate(undefined, { onSuccess: onDone });
+            }}
+          >
+            {ask.isPending ? 'Sending…' : 'Send Request'}
+          </Button>
+        </>
+      }
+    >
+      <Textarea
+        label="What should change? *"
+        hint="Your firm reads this next to the version you have open."
+        rows={5}
+        maxLength={2000}
+        value={comment}
+        onChange={(e) => setComment(e.target.value)}
+        {...(tried && !comment.trim() ? { error: 'Say what should change.' } : {})}
+      />
+      {ask.isError ? (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          {errorMessage(ask.error)}
+        </p>
+      ) : null}
+    </Modal>
   );
 }
 

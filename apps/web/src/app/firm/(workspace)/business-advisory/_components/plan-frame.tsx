@@ -2,33 +2,27 @@
 
 import type { AdvisoryPlanDetail } from '@firmivra/types';
 import { Button, Modal, Stepper } from '@firmivra/ui';
-import {
-  ArrowLeft,
-  ArrowRight,
-  CheckCircle,
-  FilePlus,
-  Lightbulb,
-  Quotes,
-  Rocket,
-} from '@phosphor-icons/react';
+import { ArrowLeft, ArrowRight, FilePlus } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
+import { LeaveGuard } from '../../../../../components/leave-guard';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
+import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { ErrorLine } from './ba-dialogs';
-import { BASE, BA_KEY, card, errorText, outlined, primary } from './ba-shared';
+import { BASE, BA_KEY, errorText, outlined, primary } from './ba-shared';
 
 export type WizardStep = 1 | 2 | 3 | 4 | 5;
-export const STEPS: readonly { label: string; hint: string; path: string }[] = [
-  { label: 'Business Profile', hint: 'Basic business information', path: '' },
+export const STEPS: readonly { label: string; path: string }[] = [
+  { label: 'Business Profile', path: '' },
   {
     label: 'Financial & Business Assessment',
-    hint: 'Review financials and current position',
     path: '/assessment',
   },
-  { label: 'Goals & Strategy', hint: 'Define goals and growth strategy', path: '/goals' },
-  { label: 'Action Plan', hint: 'Set milestones and action steps', path: '/action-plan' },
-  { label: 'Review & Save', hint: 'Finalize and generate plan', path: '/review' },
+  { label: 'Goals & Strategy', path: '/goals' },
+  { label: 'Action Plan', path: '/action-plan' },
+  { label: 'Review & Save', path: '/review' },
 ];
 export const stepHref = (planId: string, n: number) =>
   `${BASE}/plans/${planId}/edit${STEPS[n - 1]!.path}`;
@@ -39,6 +33,8 @@ export interface FrameProps {
   step: WizardStep;
   /** Missing while a new plan has not been saved. */
   planId?: string;
+  /** When the plan was last saved. */
+  savedAt?: string | undefined;
   saving: boolean;
   dirty: boolean;
   error?: string | undefined;
@@ -49,12 +45,15 @@ export interface FrameProps {
   onNext: () => void;
   nextLabel?: string;
   nextDisabled?: boolean;
+  /** BP-09: Review & Save has its own next step in place of this button. */
+  hideNext?: boolean;
   children: ReactNode;
 }
 
 export function WizardFrame({
   step,
   planId,
+  savedAt,
   saving,
   dirty,
   error,
@@ -63,14 +62,18 @@ export function WizardFrame({
   onNext,
   nextLabel,
   nextDisabled,
+  hideNext = false,
   children,
 }: FrameProps) {
   const router = useRouter();
   const [leaving, setLeaving] = useState<string>();
+  // BP-13: every other way out (a link of the step, the side menu, closing the tab) asks too.
+  useUnsavedChanges(dirty);
+  const zone = useFirmZone();
   const go = (href: string) => (dirty ? setLeaving(href) : router.push(href));
   const next = STEPS[step];
   const back = step > 1 && planId ? stepHref(planId, step - 1) : `${BASE}/plans`;
-  const finalLabel = nextLabel ?? (next ? `Next: ${next.label}` : 'Finalize Plan');
+  const finalLabel = nextLabel ?? `Next: ${next?.label ?? ''}`;
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="plan-wizard">
@@ -94,9 +97,8 @@ export function WizardFrame({
             <h1 className="font-display text-3xl font-bold text-heading sm:text-4xl">
               {planId ? 'Edit Business Plan' : 'Create Business Plan'}
             </h1>
-            <p className="text-base text-link sm:text-lg">
-              Build a customized plan to help your client grow, become more profitable, and achieve
-              long-term success.
+            <p className="text-sm text-text sm:text-base">
+              Five steps, saved as a draft whenever you want.
             </p>
           </div>
         </div>
@@ -109,22 +111,37 @@ export function WizardFrame({
           >
             Save as Draft
           </button>
-          <button
-            type="button"
-            className={`${primary} min-w-32`}
-            disabled={saving || nextDisabled}
-            onClick={onNext}
-          >
-            {next ? 'Next' : 'Finalize'} <ArrowRight aria-hidden weight="bold" className="size-4" />
-          </button>
+          {hideNext ? null : (
+            <button
+              type="button"
+              className={`${primary} min-w-32`}
+              disabled={saving || nextDisabled}
+              onClick={onNext}
+            >
+              Next <ArrowRight aria-hidden weight="bold" className="size-4" />
+            </button>
+          )}
         </div>
       </header>
+
+      <p className="-mt-3 text-sm text-muted" role="status" data-testid="plan-saved-state">
+        {saving
+          ? 'Saving…'
+          : dirty
+            ? `Not saved yet.${savedAt ? ` Last saved ${zonedWhen(savedAt, zone)}.` : ''}`
+            : savedAt
+              ? `Last saved ${zonedWhen(savedAt, zone)}.`
+              : null}
+      </p>
+      <LeaveGuard />
 
       <Stepper
         variant="wizard"
         label="Business plan steps"
         current={String(step)}
         steps={STEPS.map((s, i) => ({ id: String(i + 1), label: s.label }))}
+        // The guide is the way between the steps, once the plan is saved.
+        {...(planId ? { onStepClick: (n: string) => go(stepHref(planId, Number(n))) } : {})}
       />
 
       {error ? (
@@ -138,80 +155,16 @@ export function WizardFrame({
         </div>
       ) : null}
 
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]">
-        <div className="flex min-w-0 flex-col gap-4">{children}</div>
-        <aside className="flex flex-col gap-4" aria-label="Help">
-          <section className="rounded-xl bg-success-soft p-4" data-testid="quick-tips">
-            <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
-              <Lightbulb aria-hidden weight="fill" className="size-6 text-success" /> Quick Tips
-            </h2>
-            <ul className="flex flex-col gap-2 text-sm text-text">
-              {[
-                ['Be as detailed as possible.', true],
-                ['This information helps us create a more accurate and effective plan.', false],
-                ['You can save and continue later.', true],
-                ['All information is secure and confidential.', false],
-              ].map(([text, bold]) => (
-                <li key={String(text)} className="flex items-start gap-2">
-                  <CheckCircle
-                    aria-hidden
-                    weight="fill"
-                    className="mt-0.5 size-4 shrink-0 text-success"
-                  />
-                  <span className={bold ? 'font-semibold' : ''}>{text}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-          <section className="rounded-xl bg-success-soft p-4" data-testid="whats-next">
-            <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
-              <Rocket aria-hidden weight="fill" className="size-6 text-success" /> What&apos;s Next?
-            </h2>
-            <ol className="flex flex-col gap-3">
-              {STEPS.map((s, i) => {
-                const n = i + 1;
-                const body = (
-                  <>
-                    <span
-                      aria-hidden
-                      className={`flex size-8 shrink-0 items-center justify-center rounded-full border text-sm font-bold ${n === step ? 'border-success bg-success text-on-action' : 'border-muted text-heading'}`}
-                    >
-                      {n}
-                    </span>
-                    <span className="flex flex-col">
-                      <span className="text-sm font-semibold text-heading">
-                        Step {n}: {s.label}
-                      </span>
-                      <span className="text-xs text-muted">{s.hint}</span>
-                    </span>
-                  </>
-                );
-                return (
-                  <li key={s.label} aria-current={n === step ? 'step' : undefined}>
-                    {planId && n !== step ? (
-                      <button
-                        type="button"
-                        onClick={() => go(stepHref(planId, n))}
-                        className="flex w-full items-start gap-3 rounded-lg text-left hover:bg-surface"
-                      >
-                        {body}
-                      </button>
-                    ) : (
-                      <span className="flex items-start gap-3">{body}</span>
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-          <figure className={`${card} flex flex-col items-center gap-2 py-6 text-center`}>
-            <Quotes aria-hidden weight="fill" className="size-10 text-info" />
-            <blockquote className="font-display text-lg text-heading italic">
-              A clear plan today builds a stronger business tomorrow.
-            </blockquote>
-          </figure>
-        </aside>
-      </div>
+      {/* BP-04: one step guide (above) and the full width for the fields. */}
+      <div className="flex min-w-0 flex-col gap-4">{children}</div>
+
+      <details className="rounded-xl bg-success-soft p-4 text-sm" data-testid="quick-tips">
+        <summary className="cursor-pointer font-semibold text-heading">Quick tips</summary>
+        <ul className="mt-2 list-disc pl-5 text-text">
+          <li>Be as detailed as possible: the plan is built from what you enter.</li>
+          <li>Save as Draft at any point and continue later.</li>
+        </ul>
+      </details>
 
       <footer className="flex flex-wrap items-center justify-between gap-3">
         <button type="button" className={`${outlined} min-w-28`} onClick={() => go(back)}>
@@ -224,15 +177,17 @@ export function WizardFrame({
             </>
           )}
         </button>
-        <button
-          type="button"
-          className={`${primary} px-8`}
-          disabled={saving || nextDisabled}
-          onClick={onNext}
-          data-testid="wizard-next"
-        >
-          {finalLabel} <ArrowRight aria-hidden weight="bold" className="size-4" />
-        </button>
+        {hideNext ? null : (
+          <button
+            type="button"
+            className={`${primary} px-8`}
+            disabled={saving || nextDisabled}
+            onClick={onNext}
+            data-testid="wizard-next"
+          >
+            {finalLabel} <ArrowRight aria-hidden weight="bold" className="size-4" />
+          </button>
+        )}
       </footer>
 
       {leaving ? (

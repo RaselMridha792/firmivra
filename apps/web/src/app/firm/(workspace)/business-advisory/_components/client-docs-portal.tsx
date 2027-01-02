@@ -139,6 +139,7 @@ export function ClientDocumentsTab({ advisoryClientId }: { advisoryClientId: str
   const engagements = useAdvisoryEngagements(firmClientId, c?.workstreams ?? []);
   const services = engagements.all;
   const open = engagements.open;
+  const waiting = engagements.waiting;
   const advisory = engagements.ids;
   const { act, ask, toast, say } = useAct();
   // A-X14: Services & Deliverables opens a service's files here (`?serviceId=`, its engagement).
@@ -307,6 +308,17 @@ export function ClientDocumentsTab({ advisoryClientId }: { advisoryClientId: str
           >
             {c.client.name}&apos;s services could not be loaded right now, so nothing can be filed
             or requested here yet.
+          </p>
+        ) : null}
+        {c && engagements.query.isSuccess && waiting.length ? (
+          <p
+            role="status"
+            className="rounded-control bg-warning-soft px-4 py-3 text-sm text-heading"
+            data-testid="services-waiting"
+          >
+            {waiting.join(', ')} {waiting.length === 1 ? 'is' : 'are'} waiting for review, so
+            nothing can be filed or requested for {waiting.length === 1 ? 'it' : 'them'} yet. Accept{' '}
+            {waiting.length === 1 ? 'it' : 'them'} from the client&apos;s profile first.
           </p>
         ) : c && engagements.query.isSuccess && !open.length ? (
           <p

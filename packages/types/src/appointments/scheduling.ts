@@ -609,6 +609,14 @@ export const ConflictResult = z.object({
   alternatives: z.array(z.object({ startsAt: DateTime, endsAt: DateTime })).max(10),
   /** The signed-in person may override (with a reason, audited). */
   canOverride: z.boolean(),
+  /**
+   * Business Advisory Review 3 BA-10: a repeating appointment's series, the booked one first, as
+   * the save makes it (the firm's calendar); left out for one that does not repeat.
+   */
+  occurrences: z
+    .array(z.object({ startsAt: DateTime, endsAt: DateTime }))
+    .max(52)
+    .optional(),
 });
 export type ConflictResult = z.infer<typeof ConflictResult>;
 

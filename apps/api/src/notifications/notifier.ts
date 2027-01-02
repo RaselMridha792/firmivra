@@ -140,6 +140,8 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   'tax-plan.review-requested',
   // B10: a business plan's advisor and sender, when the client approves it in the portal.
   'advisory-plan.client-approved',
+  // BA-13: the same people, when the client asks for changes instead.
+  'advisory-plan.changes-requested',
   // Compliance Review 3 (Send Reminder Now): the deadline's assigned member.
   'compliance-deadline.reminder',
 ]);

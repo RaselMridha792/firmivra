@@ -1,5 +1,6 @@
 import type { TxClient } from '@firmivra/db';
 import {
+  AdvisoryPlanStatus,
   BookkeepingStatus,
   BookkeepingSyncStatus,
   ClientStatus,
@@ -23,7 +24,9 @@ import {
   TaskStatus,
   TaxPlanStatus,
   TaxReturnStatus,
+  planTypeLabel,
 } from '@firmivra/types';
+import { newestApproved, OPEN_GOAL_STATUSES, planApprovals } from '../advisory/advisory.common.js';
 import { readSettings } from '../bookkeeping/bookkeeping-status.service.js';
 import { providerLabel, syncStatusOf } from '../bookkeeping/bookkeeping.shared.js';
 import { DEFAULT_SETTINGS } from '../compliance/compliance.mappers.js';
@@ -787,6 +790,109 @@ const taxPlans: SourceDef = {
         updatedOn: localDay(p.updatedAt, c.timezone),
       },
       links: [link('CLIENT', p.clientId)],
+    }));
+  },
+};
+
+// ---------- Business advisory ----------
+
+/**
+ * Business Advisory Review 3 BA-02: the firm's business plans in central Reports (the Advisory
+ * category), with the client's approval kept apart from finalizing: Approved (the client approved
+ * the current version), Pending approval (sent to the client to approve), or Not requested. A list
+ * of the plans as they stand (archived ones left out), not a period: no date to range by.
+ */
+const advisoryPlans: SourceDef = {
+  key: 'advisory',
+  category: 'ADVISORY',
+  label: 'Advisory plans',
+  description:
+    'Business plans by client, status and advisor, with the current version and the client approval.',
+  dateField: null,
+  defaultColumns: ['client', 'plan', 'status', 'version', 'clientApproval', 'advisor', 'openGoals'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'clientApproval',
+  fields: [
+    field('client', 'Client', 'TEXT', { locked: true }),
+    field('plan', 'Plan', 'TEXT', { groupable: false }),
+    field('planType', 'Plan Type', 'TEXT'),
+    field('targetYear', 'Target Year', 'NUMBER', { aggregatable: false, groupable: true }),
+    field('status', 'Status', 'STATUS', { options: AdvisoryPlanStatus.options }),
+    field('version', 'Current Version', 'NUMBER', { aggregatable: false }),
+    field('clientApproval', 'Client Approval', 'STATUS', {
+      options: ['APPROVED', 'PENDING_APPROVAL', 'CHANGES_REQUESTED', 'NOT_REQUESTED'],
+    }),
+    field('approvedVersion', 'Approved Version', 'NUMBER', { aggregatable: false }),
+    field('advisor', 'Advisor', 'TEXT'),
+    field('openGoals', 'Open Goals', 'NUMBER'),
+    field('createdOn', 'Created', 'DATE', { groupable: false }),
+    field('updatedOn', 'Last Changed', 'DATE', { groupable: false }),
+  ],
+  async load(c) {
+    const rows = await c.tx.advisoryPlan.findMany({
+      where: {
+        businessId: c.businessId,
+        archivedAt: null,
+        advisoryClient: {
+          archivedAt: null,
+          ...(c.reachOnly ? { client: { assignedUserId: c.actor.userId } } : {}),
+        },
+      },
+      take: MAX_ROWS + 1,
+      include: {
+        advisoryClient: {
+          select: {
+            clientId: true,
+            advisorUserId: true,
+            client: { select: { displayName: true } },
+          },
+        },
+        goals: {
+          where: { archivedAt: null, status: { in: [...OPEN_GOAL_STATUSES] } },
+          select: { id: true },
+        },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((p) => p.advisoryClient.advisorUserId),
+    );
+    const approvals = await planApprovals(
+      c.tx,
+      c.businessId,
+      rows.map((p) => p.id),
+    );
+    return rows.map((p) => ({
+      id: p.id,
+      cells: {
+        client: p.advisoryClient.client.displayName,
+        plan: p.name,
+        planType: planTypeLabel(p.planType),
+        targetYear: p.targetYear,
+        status: p.status,
+        version: p.currentVersion || null,
+        clientApproval:
+          // The plan's own approval stands until a revision clears it.
+          p.clientApprovedVersion !== null
+            ? 'APPROVED'
+            : p.status === 'AWAITING_CLIENT_APPROVAL'
+              ? 'PENDING_APPROVAL'
+              : p.status === 'CHANGES_REQUESTED'
+                ? 'CHANGES_REQUESTED'
+                : 'NOT_REQUESTED',
+        // The newest one they approved, also while a revision is written (as the plan list says).
+        approvedVersion: p.clientApprovedVersion ?? newestApproved(approvals.get(p.id)),
+        advisor: p.advisoryClient.advisorUserId
+          ? (names.get(p.advisoryClient.advisorUserId) ?? null)
+          : null,
+        openGoals: p.goals.length,
+        createdOn: localDay(p.createdAt, c.timezone),
+        updatedOn: localDay(p.updatedAt, c.timezone),
+      },
+      links: [link('CLIENT', p.advisoryClient.clientId)],
     }));
   },
 };
@@ -1575,6 +1681,7 @@ export const SOURCES: readonly SourceDef[] = [
   leads,
   taxReturns,
   taxPlans,
+  advisoryPlans,
   deadlines,
   bookkeeping,
   payroll,

@@ -22,6 +22,7 @@ import { AddClientDialog, AddGoalDialog, useMembers } from './ba-dialogs';
 import { FilterSelect, SearchBox, serverPaging, useAct } from './ba-list-kit';
 import { BaShell } from './ba-shell';
 import { ManageIndustriesDialog, useIndustries } from './industries';
+import { ServiceCoverageDialog } from './service-coverage';
 import {
   BASE,
   BA_KEY,
@@ -55,6 +56,8 @@ export function AdvisoryClients() {
   // A-X02: Advisory Admin manages the firm's industry list.
   const industries = useIndustries();
   const [managing, setManaging] = useState(false);
+  // BA-09: the focus categories and offerings in Services & Pricing.
+  const [coverage, setCoverage] = useState(false);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [serviceId, setServiceId] = useState('');
@@ -164,6 +167,15 @@ export function AdvisoryClients() {
           }}
         />
       ) : null}
+      {coverage ? (
+        <ServiceCoverageDialog
+          onClose={() => setCoverage(false)}
+          onAdded={(text) => {
+            setCoverage(false);
+            say(text);
+          }}
+        />
+      ) : null}
       <section
         className={`${card} flex flex-col gap-3`}
         aria-label="Advisory clients"
@@ -222,18 +234,17 @@ export function AdvisoryClients() {
               setPage(1);
             }}
           />
+          <button type="button" className={`${outlined} ml-auto`} onClick={() => setCoverage(true)}>
+            Service Coverage
+          </button>
           {industries.data?.canManage ? (
-            <button
-              type="button"
-              className={`${outlined} ml-auto`}
-              onClick={() => setManaging(true)}
-            >
+            <button type="button" className={outlined} onClick={() => setManaging(true)}>
               Manage Industries
             </button>
           ) : null}
           <button
             type="button"
-            className={`${primary} ${industries.data?.canManage ? '' : 'ml-auto'}`}
+            className={primary}
             disabled={q.isError}
             onClick={() => setDialog({ kind: 'client' })}
           >

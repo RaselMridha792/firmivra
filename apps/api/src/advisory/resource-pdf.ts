@@ -8,28 +8,49 @@ const PAGE = { width: 612, height: 792, margin: 54 };
 const NAVY = rgb(0.06, 0.13, 0.33);
 const GREY = rgb(0.4, 0.42, 0.47);
 
+/** What WinAnsi (Windows-1252) has beyond Latin-1: euro, bullet, trademark, a few letters. */
+const CP1252 = '€‚ƒ„†‡ˆ‰Š‹ŒŽ•˜™š›œžŸ';
+const OUTSIDE = new RegExp(`[^\\x20-\\x7E\\xA0-\\xFF${CP1252}]`, 'gu');
+
 /** The standard fonts draw WinAnsi only: anything else becomes "?" rather than failing. */
-const winAnsi = (s: string) =>
+export const winAnsi = (s: string) =>
   s
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"')
     .replace(/[–—]/g, '-')
     .replace(/…/g, '...')
-    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+    .replace(/\t/g, ' ')
+    .replace(OUTSIDE, '?');
 
-/** `text` broken into lines of at most `width` points. */
-function lines(text: string, font: PDFFont, size: number, width: number): string[] {
-  const out: string[] = [];
-  let line = '';
-  for (const word of winAnsi(text).split(/\s+/).filter(Boolean)) {
-    const next = line ? `${line} ${word}` : word;
-    if (line && font.widthOfTextAtSize(next, size) > width) {
-      out.push(line);
-      line = word;
-    } else line = next;
-  }
-  if (line) out.push(line);
-  return out;
+/**
+ * `text` broken into lines of at most `width` points, keeping the line breaks it was written with
+ * (an empty line is ''). A word wider than a line, such as a web address, goes on over the next.
+ */
+export function lines(text: string, font: PDFFont, size: number, width: number): string[] {
+  const fits = (s: string) => font.widthOfTextAtSize(s, size) <= width;
+  return text
+    .trim()
+    .split(/\r\n?|\n/)
+    .flatMap((part) => {
+      const out: string[] = [];
+      let line = '';
+      for (let word of winAnsi(part).split(/\s+/).filter(Boolean)) {
+        const next = line ? `${line} ${word}` : word;
+        if (fits(next)) {
+          line = next;
+          continue;
+        }
+        if (line) out.push(line);
+        while (!fits(word)) {
+          let n = word.length - 1;
+          while (n > 1 && !fits(word.slice(0, n))) n -= 1;
+          out.push(word.slice(0, n));
+          word = word.slice(n);
+        }
+        line = word;
+      }
+      return line || !out.length ? [...out, line] : out;
+    });
 }
 
 export interface ResourcePdfInput {

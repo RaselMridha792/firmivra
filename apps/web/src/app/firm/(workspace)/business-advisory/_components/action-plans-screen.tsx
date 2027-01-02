@@ -38,6 +38,7 @@ import { useApiQuery } from '../../../../../lib/query';
 import { ErrorLine, useMembers } from './ba-dialogs';
 import { FilterSelect, SearchBox, serverPaging, useAct } from './ba-list-kit';
 import { BaShell } from './ba-shell';
+import { catalogMatches } from './catalog-matches';
 import { PROPOSED_HELP } from './field-help';
 import {
   ACTION_STATUS,
@@ -763,6 +764,12 @@ export function AddRecommendationDialog({
       ...(made.data?.items ?? []).map((r) => r.title),
     ]),
   ].sort((a, b) => a.localeCompare(b));
+  // BA-05: the catalog's matches (services and their packages) to choose from, while typed words
+  // that match nothing stay the recommendation.
+  const typed = useDeferredValue(title);
+  const matches = catalogMatches(services.data ?? [], typed).filter(
+    (m) => m.name.toLowerCase() !== title.trim().toLowerCase(),
+  );
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const save = async () => {
@@ -827,6 +834,29 @@ export function AddRecommendationDialog({
             <option key={t} value={t} />
           ))}
         </datalist>
+        {matches.length ? (
+          <div className="-mt-1 flex flex-col gap-1" data-testid="catalog-matches">
+            <p className="text-xs font-medium text-heading">From your Services &amp; Pricing</p>
+            <ul className="flex flex-col divide-y divide-divider rounded-control border border-border">
+              {matches.map((m) => (
+                <li key={`${m.kind}-${m.name}`}>
+                  <button
+                    type="button"
+                    aria-label={`Use ${m.name}`}
+                    className="flex w-full flex-col items-start px-3 py-2 text-left text-sm hover:bg-canvas"
+                    onClick={() => {
+                      setTitle(m.name);
+                      if (!category.trim() && m.category) setCategory(m.category);
+                    }}
+                  >
+                    <span className="font-medium text-heading">{m.name}</span>
+                    <span className="text-xs text-muted">{m.detail}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <p className="-mt-2 text-xs text-muted">
           Type to search your services and earlier recommendations, or write your own.
         </p>

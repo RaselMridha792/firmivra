@@ -495,6 +495,8 @@ describe('the dashboard', () => {
       'leads',
       'tax_returns',
       'tax_plans',
+      // Business Advisory Review 3 BA-02: the Advisory category's plans (their own clients' only).
+      'advisory',
       'compliance_deadlines',
       'bookkeeping_clients',
       'campaigns',

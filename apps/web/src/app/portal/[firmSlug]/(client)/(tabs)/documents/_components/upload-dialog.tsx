@@ -2,7 +2,14 @@
 
 import { DOCUMENT_ERRORS, megabytes, UPLOAD_LIMITS, type UploadTargets } from '@firmivra/types';
 import { Button, Modal, Select } from '@firmivra/ui';
-import { BriefcaseBusiness, ChevronRight, FileUser, type LucideIcon, X } from 'lucide-react';
+import {
+  BriefcaseBusiness,
+  ChevronRight,
+  FileUser,
+  type LucideIcon,
+  TrendingUp,
+  X,
+} from 'lucide-react';
 import Image from 'next/image';
 import { type FormEvent, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
@@ -13,8 +20,9 @@ import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { uploadFile } from '../../../../../../../lib/upload';
 import { usePortal } from '../../../../layout';
 import lvpLogo from '../../../_components/lvp-logo.png';
+import { kindOfService, reasonTargets, type UploadKind } from './upload-reasons';
 
-type Kind = 'tax' | 'business';
+type Kind = UploadKind;
 /** What a request's "Upload" button opens the form with. */
 export interface Preset {
   serviceId: string;
@@ -61,7 +69,7 @@ export function UploadDialog({
   const kindOf = (t: UploadTargets): Kind | null => {
     if (!preset) return kind;
     // A request's Upload skips the reason: its one service comes from the request (requestTarget).
-    return t.tax.some((s) => s.serviceId === preset.serviceId) ? 'tax' : 'business';
+    return kindOfService(t, preset.serviceId);
   };
   const close = () => {
     setKind(null);
@@ -81,7 +89,7 @@ export function UploadDialog({
                 <UploadForm
                   key={`${chosen}-${preset?.requestId ?? ''}`}
                   slug={slug}
-                  targets={preset ? requestTarget(t, preset) : t[chosen]}
+                  targets={preset ? requestTarget(t, preset) : reasonTargets(t)[chosen]}
                   taxReturns={!preset && chosen === 'tax' ? (t.taxReturns ?? []) : []}
                   maxBytes={documentMaxBytes(t.maxFileSizeMb)}
                   preset={preset}
@@ -104,7 +112,7 @@ export function UploadDialog({
 }
 
 /** The one service a request's file goes to: as listed when it is, else named from the request. */
-function requestTarget(t: UploadTargets, preset: Preset): UploadTargets[Kind] {
+function requestTarget(t: UploadTargets, preset: Preset): UploadTargets['tax'] {
   const listed = [...t.tax, ...t.business].find((s) => s.serviceId === preset.serviceId);
   return [
     {
@@ -126,6 +134,7 @@ function Reasons({
   onClose: () => void;
 }) {
   const { business, branding } = usePortal();
+  const lists = reasonTargets(targets);
   const reasons: [Kind, LucideIcon, string, string][] = [
     [
       'tax',
@@ -139,6 +148,17 @@ function Reasons({
       'Upload more documents for my business services',
       `I am currently working with ${business.name} for a business service (e.g., bookkeeping, payroll, business formation, etc.).`,
     ],
+    // BA-04: offered only to a client with an open Business Development (advisory) service.
+    ...(lists.advisory.length
+      ? [
+          [
+            'advisory',
+            TrendingUp,
+            'Upload documents for my Business Development services',
+            `I am currently working with ${business.name} on business advisory (e.g., a business plan, financial statements, funding, branding, banking or licenses).`,
+          ] as [Kind, LucideIcon, string, string],
+        ]
+      : []),
   ];
   return (
     <div className="grid gap-4">
@@ -171,7 +191,7 @@ function Reasons({
         <button
           key={kind}
           type="button"
-          disabled={targets[kind].length === 0}
+          disabled={lists[kind].length === 0}
           onClick={() => onPick(kind)}
           className="flex items-center gap-4 rounded-card border border-folder-border bg-folder-surface p-4 text-left hover:bg-folder-hover disabled:cursor-not-allowed disabled:opacity-60 md:p-5"
         >
@@ -184,7 +204,7 @@ function Reasons({
               {title}
             </span>
             <span className="block text-base text-text">
-              {targets[kind].length === 0 ? 'You have no open service of this kind.' : text}
+              {lists[kind].length === 0 ? 'You have no open service of this kind.' : text}
             </span>
           </span>
           <ChevronRight aria-hidden className="size-7 shrink-0 text-firm-text" />
@@ -232,7 +252,7 @@ function UploadForm({
   onUploaded,
 }: {
   slug: string;
-  targets: UploadTargets[Kind];
+  targets: UploadTargets['tax'];
   /** Client Portal Review 3 R09: the client's own returns a tax upload may name. */
   taxReturns: NonNullable<UploadTargets['taxReturns']>;
   /** DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB. */

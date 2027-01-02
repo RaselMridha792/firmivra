@@ -170,7 +170,17 @@ export class SchedulingAvailabilityService {
         equipmentIds,
         leadId,
       );
-      return toResult(data, candidate, actor).result;
+      const checked = toResult(data, candidate, actor).result;
+      // BA-10: the series' dates and count, shown before booking.
+      return body.recurrence && body.recurrence.frequency !== 'NONE'
+        ? {
+            ...checked,
+            occurrences: expansion.occurrences.map((x) => ({
+              startsAt: iso(x.start),
+              endsAt: iso(x.end),
+            })),
+          }
+        : checked;
     });
     await this.audit.log(
       'appointment.conflicts_checked',

@@ -70,6 +70,28 @@ interface Fixtures {
 let fixtures: Fixtures | undefined;
 
 /**
+ * Business Advisory Review 3 BA-04: the portal client's Business Development engagement (the My
+ * Services mock's Business Advisory, mocks/engagements.ts), so the Upload Documents pop-up offers
+ * it as its own reason and a file goes to it. Documents only: other mocks' lists are unchanged.
+ */
+const PORTAL_ADVISORY_ID = '0199b6a2-0000-7000-8000-000000000005';
+const portalAdvisory = (clientId: string, id: string): Engagement | undefined =>
+  clientId === firstClientId && id === PORTAL_ADVISORY_ID
+    ? ({
+        ...engagementFixtures()[0]!,
+        id: PORTAL_ADVISORY_ID,
+        title: 'Business Advisory',
+        taxYear: null,
+        status: 'ACTIVE',
+        service: {
+          id: '0199b6a2-0000-7000-8000-0000000000a5',
+          name: 'Business Planning',
+          kind: 'BUSINESS_DEVELOPMENT',
+        },
+      } as Engagement)
+    : undefined;
+
+/**
  * Client 1's files and requests (the signed-in portal client), on R10's mock services: the 2025
  * tax return and bookkeeping are open; the 2024 return is completed.
  */
@@ -575,7 +597,8 @@ function store() {
     view,
     engagement: (clientId: string, serviceId: string): Engagement | undefined =>
       engagementFixtures().find((e) => e.id === serviceId && e.clientId === clientId) ??
-      (serviceEngagement(clientId, serviceId) as Engagement | undefined),
+      (serviceEngagement(clientId, serviceId) as Engagement | undefined) ??
+      portalAdvisory(clientId, serviceId),
     /**
      * The service, category and request an upload or a request names: every 404 (not this
      * client's or firm's) before any 409, as in the API.
@@ -587,7 +610,8 @@ function store() {
       // SH3: or a Payroll or Bookkeeping mock client's engagement (mocks/service-engagements.ts).
       const e =
         engagementFixtures().find((x) => x.id === ids.serviceId && x.clientId === clientId) ??
-        (serviceEngagement(clientId, ids.serviceId) as Engagement | undefined);
+        (serviceEngagement(clientId, ids.serviceId) as Engagement | undefined) ??
+        portalAdvisory(clientId, ids.serviceId);
       const c = ids.categoryId ? categories.find((x) => x.id === ids.categoryId) : null;
       // An item of the portal packet (its service and client), open until the packet is submitted.
       const packetItem =
@@ -1036,7 +1060,10 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     },
     uploadTargets: async () => {
       await mockDelay();
-      const open = engagementFixtures().filter((e) => e.clientId === me && e.status === 'ACTIVE');
+      const open = [
+        ...engagementFixtures().filter((e) => e.clientId === me && e.status === 'ACTIVE'),
+        portalAdvisory(me, PORTAL_ADVISORY_ID)!,
+      ];
       const target = (e: Engagement) => ({
         serviceId: e.id,
         title: e.title,
@@ -1050,6 +1077,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
       return {
         tax: open.filter(isTax).map(target),
         business: open.filter((e) => !isTax(e)).map(target),
+        // BA-04: the Business Development services, as the API lists them.
+        advisory: open.filter((e) => e.service.kind === 'BUSINESS_DEVELOPMENT').map(target),
         maxFileSizeMb: documentLimitMb,
         // R09: the client's own returns, newest year first, as the API lists them.
         taxReturns: myReturns().map((r) => ({ id: r.id, label: r.label, taxYear: r.taxYear })),

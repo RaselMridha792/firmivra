@@ -157,7 +157,14 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
     routes: /\/tax-planning\/resources\/:key(\/send)?$/,
   },
   // Each advisory plan record has a version 1 (cases/advisory.ts).
-  { param: 'version', value: '1', routes: /\/advisory\/plans\/:id\/versions\/:version$/ },
+  { param: 'version', value: '1', routes: /\/advisory\/plans\/:id\/versions\/:version(\/pdf)?$/ },
+  // A picture of the plan's document names a file in the plan's own folder in storage, no record;
+  // another plan's or firm's is 404 (advisory-plan-document.e2e.test.ts).
+  {
+    param: 'pictureId',
+    value: '0199d000-0000-7000-8000-000000000001',
+    routes: /\/advisory\/plans\/:id\/document\/pictures\/:pictureId$/,
+  },
   // A role of the firm (code), not a record: its grid is the firm's own (cases in roles e2e).
   { param: 'role', value: 'MANAGER', routes: /\/business\/roles\/:role\/permissions$/ },
   // A resource of the approved library (kept in code), not a record.

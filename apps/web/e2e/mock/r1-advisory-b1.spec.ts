@@ -113,7 +113,8 @@ test('A-09: advisory reports keep the client and Advisory context, and their car
   await page.getByRole('menuitem', { name: 'Advisory Reports' }).click();
   await expect(page).toHaveURL(new RegExp(`/business-advisory/reports[?]client=${MARCUS}&from=`));
   await expect(page.getByTestId('report-client-context')).toContainText(
-    'The counts below cover every advisory client.',
+    // Business Advisory Review 3 BA-02: the counts are that client's only.
+    'The counts below are for',
     { timeout: 60_000 },
   );
   await expect(page.getByTestId('advisory-reports-library')).toHaveAttribute(

@@ -1,6 +1,11 @@
 'use client';
 
-import type { AdvisoryPlanRow, AdvisoryVersionRow, InternalNote } from '@firmivra/types';
+import {
+  type AdvisoryPlanRow,
+  type AdvisoryVersionRow,
+  type InternalNote,
+  planTypeLabel,
+} from '@firmivra/types';
 import {
   Badge,
   Button,
@@ -47,6 +52,8 @@ import {
   BASE,
   BA_KEY,
   PlanStatusPill,
+  PlanVersionText,
+  VersionApprovalBadge,
   SectionHead,
   card,
   dayText,
@@ -104,7 +111,7 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
       ),
     },
     { id: 'year', label: 'Year', cell: (r) => r.targetYear },
-    { id: 'type', label: 'Type', cell: (r) => r.planType ?? '—' },
+    { id: 'type', label: 'Type', cell: (r) => planTypeLabel(r.planType) ?? '—' },
     {
       id: 'status',
       label: 'Status',
@@ -114,7 +121,8 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
     {
       id: 'version',
       label: 'Version',
-      cell: (r) => (r.currentVersion ? `v${r.currentVersion}` : '—'),
+      // BA-02: with the client's approval, as the plan list shows it.
+      cell: (r) => <PlanVersionText plan={r} />,
     },
     {
       id: 'updated',
@@ -128,7 +136,12 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
       id: 'n',
       label: 'Version',
       className: 'whitespace-nowrap',
-      cell: (v) => <span className="font-semibold text-heading">Version {v.versionNo}</span>,
+      cell: (v) => (
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-heading">Version {v.versionNo}</span>
+          {p ? <VersionApprovalBadge plan={p} versionNo={v.versionNo} /> : null}
+        </span>
+      ),
     },
     {
       id: 'made',
@@ -188,7 +201,7 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
                 <dt className="text-muted">Target year / type</dt>
                 <dd className="text-heading">
                   {p.targetYear}
-                  {p.planType ? ` · ${p.planType}` : ''}
+                  {p.planType ? ` · ${planTypeLabel(p.planType)}` : ''}
                 </dd>
                 <dt className="text-muted">Where it stands</dt>
                 <dd className="text-heading">
@@ -220,7 +233,10 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
                   <SealCheck aria-hidden weight="fill" className="size-4 text-action" /> Review
                   &amp; Finalize
                 </Link>
-                {p.canSend && p.currentVersion > 0 ? (
+                {p.canSend &&
+                p.currentVersion > 0 &&
+                p.status !== 'AWAITING_CLIENT_APPROVAL' &&
+                p.status !== 'CHANGES_REQUESTED' ? (
                   <button type="button" className={outlined} onClick={() => setSending(p)}>
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-4 text-action" /> Send
                     to Client

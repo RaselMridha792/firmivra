@@ -310,6 +310,8 @@ export const NOTIFICATION_EVENTS = {
    * it (the caller names them).
    */
   'advisory-plan.client-approved': { category: 'SERVICES', kind: 'advisory_plan', to: 'staff' },
+  /** BA-13: the client asked for changes to it instead. To the same people. */
+  'advisory-plan.changes-requested': { category: 'SERVICES', kind: 'advisory_plan', to: 'staff' },
   /**
    * Tasks Review Two T-D15: an occurrence of a recurring series could not be made after its
    * retries (FAILED). Owners and Admins only (the series is the record, not the client's). It

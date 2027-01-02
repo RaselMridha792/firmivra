@@ -14,6 +14,7 @@ type Tone = 'info' | 'success' | 'warning' | 'danger' | 'neutral' | 'purple';
 export const PLAN_STATE_TONE: Record<MyAdvisoryPlanState, Tone> = {
   AWAITING_APPROVAL: 'warning',
   APPROVED: 'success',
+  CHANGES_REQUESTED: 'warning',
   DELIVERED: 'info',
   IN_PREPARATION: 'neutral',
 };

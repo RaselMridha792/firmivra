@@ -18,6 +18,7 @@ import {
   UpdateAdvisoryGoalRequest,
   UpdateAdvisoryPlanRequest,
   createAdvisoryClient,
+  createBinaryDownload,
   createRequest,
 } from '../../src/index.js';
 
@@ -328,7 +329,10 @@ describe('goals, action items and settings', () => {
 describe('createAdvisoryClient', () => {
   it('calls the routes in the contract and never sends a business id', async () => {
     const f = fakeFetch({ items: [], total: 0, page: 1, pageSize: 25 });
-    const client = createAdvisoryClient(createRequest({ fetch: f.fn, baseUrl: '/api/v1' }));
+    const client = createAdvisoryClient(
+      createRequest({ fetch: f.fn, baseUrl: '/api/v1' }),
+      createBinaryDownload({ fetch: f.fn, baseUrl: '/api/v1' }),
+    );
     await client.goals({ status: 'AT_RISK', area: 'funding' });
     const url = f.calls[0]?.url ?? '';
     expect(url.startsWith('/api/v1/business/advisory/goals?')).toBe(true);
@@ -339,7 +343,10 @@ describe('createAdvisoryClient', () => {
 
   it('reads the reports, for the firm or one advisor', async () => {
     const f = fakeFetch({});
-    const client = createAdvisoryClient(createRequest({ fetch: f.fn, baseUrl: '/api/v1' }));
+    const client = createAdvisoryClient(
+      createRequest({ fetch: f.fn, baseUrl: '/api/v1' }),
+      createBinaryDownload({ fetch: f.fn, baseUrl: '/api/v1' }),
+    );
     await client.reports().catch(() => undefined);
     await client.reports({ advisorUserId: id }).catch(() => undefined);
     expect(f.calls.map((c) => c.url)).toEqual([
@@ -352,7 +359,10 @@ describe('createAdvisoryClient', () => {
 
   it('refuses bad input before sending anything', async () => {
     const f = fakeFetch({});
-    const client = createAdvisoryClient(createRequest({ fetch: f.fn, baseUrl: '/api/v1' }));
+    const client = createAdvisoryClient(
+      createRequest({ fetch: f.fn, baseUrl: '/api/v1' }),
+      createBinaryDownload({ fetch: f.fn, baseUrl: '/api/v1' }),
+    );
     await expect(client.plan('nope')).rejects.toMatchObject({ status: 400 });
     await expect(client.version(id, 0)).rejects.toMatchObject({ status: 400 });
     await expect(client.updateGoal(id, { status: 'COMPLETED' } as never)).rejects.toMatchObject({

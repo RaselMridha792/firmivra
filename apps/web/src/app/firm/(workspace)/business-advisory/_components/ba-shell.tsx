@@ -129,25 +129,10 @@ export function BaShell({ children }: { children: ReactNode }) {
             <h1 className="font-display text-3xl font-bold text-heading sm:text-4xl">
               Business Advisory &amp; Development
             </h1>
-            <p className="text-base text-link sm:text-lg">
-              Strategic guidance. Sustainable growth. Stronger businesses.
+            <p className="text-sm text-text sm:text-base">
+              Advisory clients, business plans, goals and financial analysis.
             </p>
           </div>
-        </div>
-        <div aria-hidden className="hidden items-stretch gap-5 xl:flex" data-testid="ba-tagline">
-          <span className="flex flex-col font-display text-base leading-tight font-bold tracking-eyebrow text-heading">
-            <span>BUILD</span>
-            <span>PLAN</span>
-            <span>GROW</span>
-            <span>SUCCEED</span>
-          </span>
-          <span className="w-px bg-gold" />
-          <span className="flex flex-col justify-between text-xs font-semibold tracking-eyebrow text-link">
-            <span>BUSINESS STRATEGY</span>
-            <span>FINANCIAL CLARITY</span>
-            <span>OPERATIONAL EFFICIENCY</span>
-            <span>LONG-TERM SUCCESS</span>
-          </span>
         </div>
       </header>
       <Kpis />

@@ -23,6 +23,8 @@ import {
   AdvisoryClientDetail,
   AdvisoryClientPage,
   AdvisoryClientRow,
+  AdvisoryCoverage,
+  AdvisoryCoverageAdded,
   AdvisoryFinancialPage,
   AdvisoryFinancialRow,
   AdvisoryGoalDetail,
@@ -1393,6 +1395,45 @@ describe('goals and milestones', () => {
     expectError(await call('post', `/goals/${id}/archive`, preparerA), 403, 'FORBIDDEN');
   });
 
+  it('BA-03: a goal’s progress rolls up from its milestones (one of two complete is 50%), audited', async () => {
+    const g = await createGoal(shared.a1, {
+      milestones: [{ title: 'Hire estimator' }, { title: 'Open second office' }],
+    });
+    expect(g).toMatchObject({ status: 'NOT_STARTED', progressPercent: 0 });
+    const [m1, m2] = g.milestones;
+    ok(await call('patch', `/milestones/${m1!.id}`, staffA, { status: 'COMPLETED' }));
+    expect(await goal(g.id)).toMatchObject({
+      status: 'IN_PROGRESS',
+      progressPercent: 50,
+      milestonesDone: 1,
+      milestoneCount: 2,
+    });
+    // Partial progress counts; a canceled milestone does not.
+    ok(
+      await call('patch', `/milestones/${m2!.id}`, staffA, {
+        status: 'IN_PROGRESS',
+        progressPercent: 50,
+      }),
+    );
+    expect((await goal(g.id)).progressPercent).toBe(75);
+    ok(await call('patch', `/milestones/${m2!.id}`, staffA, { status: 'CANCELLED' }));
+    expect((await goal(g.id)).progressPercent).toBe(100);
+    // Never completes the goal by itself; a new milestone pulls the average down again.
+    expect((await goal(g.id)).status).toBe('IN_PROGRESS');
+    ok(await call('post', `/goals/${g.id}/milestones`, staffA, { title: 'Sign lease' }), 201);
+    expect((await goal(g.id)).progressPercent).toBe(50);
+    const rolled = (await auditFor(shared.a1)).filter(
+      (r) =>
+        r.action === 'advisory_goal.updated' &&
+        (r.metadata as { from?: string }).from === 'milestones',
+    );
+    expect(rolled.length).toBeGreaterThanOrEqual(4);
+    // A completed goal keeps its 100% whatever its milestones say.
+    ok(await patchGoal(g.id, { status: 'COMPLETED' }));
+    ok(await call('patch', `/milestones/${m1!.id}`, staffA, { status: 'IN_PROGRESS' }));
+    expect(await goal(g.id)).toMatchObject({ status: 'COMPLETED', progressPercent: 100 });
+  });
+
   it('B25: Active, Archived and All goal views; B26: plans are found by the business name', async () => {
     const g = await createGoal(shared.a1, { title: mark('View goal'), targetDate: day(60) });
     ok(await call('post', `/goals/${g.id}/archive`, ownerA));
@@ -2125,6 +2166,22 @@ describe('financial analysis and the Business Health Score', () => {
       ).items.map((r) => r.id);
     expect(await ids('')).toEqual([fixed.id]);
     expect((await ids('&includeSuperseded=true')).sort()).toEqual([fixed.id, wrong.id].sort());
+    // BA-03: the replaced row says so, and only the current figures can be corrected.
+    const all = AdvisoryFinancialPage.parse(
+      ok(await call('get', `/financials?advisoryClientId=${id}&includeSuperseded=true`, ownerA)),
+    ).items;
+    expect(Object.fromEntries(all.map((r) => [r.id, r.superseded]))).toEqual({
+      [fixed.id]: false,
+      [wrong.id]: true,
+    });
+    expectError(
+      await financial(id, {
+        revenueCents: 1_200_000,
+        corrects: { snapshotId: wrong.id, reason: 'Fake: correcting the old row' },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
     // Another period, another client's row, an unknown row or no reason is refused.
     expectError(
       await financial(id, {
@@ -2167,6 +2224,16 @@ describe('financial analysis and the Business Health Score', () => {
     expect([value('action_completion'), value('budget_variance')]).toEqual([null, null]);
     expect(d.health.factors.every((f) => f.label && f.explanation)).toBe(true);
     expect(d.health.factors.reduce((n, f) => n + f.weight, 0)).toBe(100);
+    // BA-12: the score is the weighted mean of exactly the factors it states.
+    const used = d.health.factors.filter((f) => f.value !== null);
+    const weight = used.reduce((n, f) => n + f.weight, 0);
+    expect(d.health.score).toBe(
+      Math.round(used.reduce((n, f) => n + f.weight * f.value!, 0) / weight),
+    );
+    // BA-12: each figure says where it came from and its as-of date.
+    expect(d.kpis.annualRevenueCents?.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(d.kpis.netProfitCents).toMatchObject({ source: 'MANUAL' });
+    expect(d.kpis.netProfitCents?.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
     expect(d.kpis.annualRevenueCents).toMatchObject({
       value: 1_200_000,
@@ -2385,6 +2452,16 @@ describe('plans: finalize, versions and delivery', () => {
         where: { clientId: clients.c2, subject: { startsWith: 'Your business plan' } },
       }),
     );
+    // Written after the version the client opens: the message does not name it.
+    ok(
+      await call('post', '/recommendations', ownerA, {
+        advisoryClientId: shared.a2,
+        planId: id,
+        title: 'Written later (fake)',
+        clientVisible: true,
+      }),
+      201,
+    );
     const preview = AdvisoryPlanSendPreview.parse(
       ok(
         await call('post', `/plans/${id}/send-preview`, adminA, {
@@ -2407,7 +2484,7 @@ describe('plans: finalize, versions and delivery', () => {
     expect(preview.subject).toMatch(/^Your business plan/);
     expect(preview.body).toMatch(/Visible recommendation/);
     expect(preview.body).toMatch(/See you soon/);
-    expect(preview.body).not.toMatch(/Hidden/);
+    expect(preview.body).not.toMatch(/Hidden|Written later/);
     expect(
       await inFirm('a', (tx) =>
         tx.messageThread.count({
@@ -2534,13 +2611,23 @@ describe('the overview, meetings, resources, settings and activity', () => {
 
   it('lists advisory meetings from Appointments, read-only', async () => {
     const upcoming = AdvisoryMeetingPage.parse(ok(await call('get', '/meetings', ownerA)));
-    expect(upcoming.items.map((m) => m.client.id)).toEqual([clients.c1, clients.c2]);
+    // BA-01: the canceled meeting stays on the list, marked Canceled.
+    expect(upcoming.items.map((m) => [m.client.id, m.status])).toEqual([
+      [clients.c1, 'SCHEDULED'],
+      [clients.c1, 'CANCELLED'],
+      [clients.c2, 'SCHEDULED'],
+    ]);
+    // The client's next meeting (the Overview card) skips it.
+    const next = AdvisoryMeetingPage.parse(
+      ok(await call('get', '/meetings?when=upcoming&scheduledOnly=true', ownerA)),
+    );
+    expect(next.items.map((m) => m.status)).toEqual(['SCHEDULED', 'SCHEDULED']);
     expect(upcoming.items[0]).toMatchObject({
       joinUrl: 'https://meet.example.test/fake',
       location: null,
       advisor: { userId: adminA.id },
     });
-    expect(upcoming.items[1]).toMatchObject({
+    expect(upcoming.items[2]).toMatchObject({
       joinUrl: null,
       location: '12 Fake Street',
       businessName: 'Riley Bakery (fake)',
@@ -2550,7 +2637,7 @@ describe('the overview, meetings, resources, settings and activity', () => {
     ).toBe(1);
     expect(
       AdvisoryMeetingPage.parse(ok(await call('get', '/meetings?when=all', ownerA))).total,
-    ).toBe(3);
+    ).toBe(4);
     expect(
       AdvisoryMeetingPage.parse(
         ok(await call('get', `/meetings?advisoryClientId=${shared.a2}&when=all`, ownerA)),
@@ -2976,5 +3063,154 @@ describe('the overview, meetings, resources, settings and activity', () => {
         tx.auditLog.count({ where: { action: 'advisory_settings.updated' } }),
       ),
     ).toBe(1);
+  });
+});
+
+describe('BA-09: service coverage through Services & Pricing', () => {
+  it('shows the nine focus categories and fourteen offerings, and Owner or Admin adds the missing ones once', async () => {
+    // Firm A already has Operations (live) and Staffing (archived), and two of the offerings.
+    const existing = await inFirm('a', async (tx) => {
+      const businessId = firms.a;
+      const ops = await tx.serviceCategory.create({
+        data: { businessId, name: 'operations' },
+        select: { id: true },
+      });
+      const staffing = await tx.serviceCategory.create({
+        data: { businessId, name: 'Staffing', archivedAt: new Date() },
+        select: { id: true },
+      });
+      const growth = await tx.service.create({
+        data: {
+          businessId,
+          kind: 'BUSINESS_DEVELOPMENT',
+          name: 'Growth Strategy',
+          status: 'ACTIVE',
+          categoryId: ops.id,
+        },
+        select: { id: true },
+      });
+      await tx.service.create({
+        data: {
+          businessId,
+          kind: 'BUSINESS_DEVELOPMENT',
+          name: 'Marketing and Sales Strategy',
+          status: 'INACTIVE',
+        },
+      });
+      // A service of another kind already has an offering's name (names are unique in a firm).
+      await tx.service.create({
+        data: { businessId, kind: 'OTHER', name: 'Financial Analysis', status: 'ACTIVE' },
+      });
+      return { ops: ops.id, staffing: staffing.id, growth: growth.id };
+    });
+
+    const read = AdvisoryCoverage.parse(ok(await call('get', '/coverage', staffA)));
+    expect(read.categories).toHaveLength(9);
+    expect(read.offerings).toHaveLength(14);
+    expect(read.canManage).toBe(false);
+    expect(read.categories.find((c) => c.categoryId === existing.ops)).toMatchObject({
+      name: 'operations',
+      state: 'ACTIVE',
+      services: 1,
+    });
+    expect(read.categories.find((c) => c.name === 'Staffing')?.state).toBe('INACTIVE');
+    expect(read.offerings.find((o) => o.name === 'Growth Strategy')).toMatchObject({
+      state: 'ACTIVE',
+      serviceId: existing.growth,
+      category: 'operations',
+      focus: 'Growth Strategy',
+    });
+    expect(read.offerings.find((o) => o.name === 'Marketing and Sales Strategy')?.state).toBe(
+      'INACTIVE',
+    );
+    expect(read.missing).toBe(23 - 2 - 3);
+
+    // Staff read only; no one outside the firm reaches it.
+    expectError(await call('post', '/coverage', staffA, {}), 403, 'FORBIDDEN');
+    expectError(await call('get', '/coverage', undefined), 401, 'UNAUTHENTICATED');
+    expect([403, 404]).toContain((await call('get', '/coverage', ownerB)).status);
+    expect([403, 404]).toContain((await call('post', '/coverage', ownerB, {})).status);
+    expect(
+      AdvisoryCoverage.parse(ok(await call('get', '/coverage', ownerB, undefined, 'b'))).missing,
+    ).toBe(23);
+
+    const added = AdvisoryCoverageAdded.parse(ok(await call('post', '/coverage', adminA, {})));
+    expect(added.addedCategories).toHaveLength(7);
+    expect(added.addedCategories).not.toContain('Operations');
+    expect(added.addedCategories).not.toContain('Staffing');
+    expect(added.addedServices).toHaveLength(11);
+    expect(added.addedServices).not.toContain('Financial Analysis');
+    expect(added.addedServices).not.toContain('Growth Strategy');
+    expect(added.coverage.missing).toBe(0);
+    // An inactive one is the firm's choice: left as it is.
+    expect(
+      added.coverage.offerings.find((o) => o.name === 'Marketing and Sales Strategy')?.state,
+    ).toBe('INACTIVE');
+
+    const made = await inFirm('a', (tx) =>
+      tx.service.findMany({
+        where: { businessId: firms.a, name: { in: added.addedServices } },
+        select: {
+          id: true,
+          name: true,
+          kind: true,
+          status: true,
+          clientVisible: true,
+          pricingType: true,
+          category: { select: { name: true, id: true } },
+        },
+      }),
+    );
+    expect(made).toHaveLength(11);
+    for (const s of made)
+      expect(s).toMatchObject({
+        kind: 'BUSINESS_DEVELOPMENT',
+        status: 'ACTIVE',
+        clientVisible: false,
+        pricingType: 'CUSTOM_QUOTE',
+      });
+    expect(made.find((s) => s.name === 'Logo & Brand Identity')?.category?.name).toBe(
+      'Branding & Website',
+    );
+    expect(made.find((s) => s.name === 'Operational Efficiency')?.category?.id).toBe(existing.ops);
+    // Staffing is archived: an inactive category cannot be chosen, so it goes under none.
+    expect(made.find((s) => s.name === 'Staffing & Organization')?.category).toBeNull();
+    expect(made.find((s) => s.name === 'Custom Advisory Service')?.category?.name).toBe(
+      'General Advisory',
+    );
+
+    // Each added record is audited.
+    const audits = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: {
+          action: { in: ['catalog.service.created', 'catalog.category.created'] },
+          metadata: { path: ['source'], equals: 'advisory_coverage' },
+        },
+        select: { action: true },
+      }),
+    );
+    expect(audits.filter((a) => a.action === 'catalog.service.created')).toHaveLength(11);
+    expect(audits.filter((a) => a.action === 'catalog.category.created')).toHaveLength(7);
+
+    // The advisory forms offer them, under their focus category.
+    const options = AdvisoryServiceOptionList.parse(
+      ok(await call('get', '/services', ownerA)),
+    ).items;
+    expect(options.find((o) => o.name === 'Website & Digital Presence')?.category?.name).toBe(
+      'Branding & Website',
+    );
+
+    // Once: a second add finds nothing missing.
+    const again = AdvisoryCoverageAdded.parse(ok(await call('post', '/coverage', ownerA, {})));
+    expect(again).toMatchObject({ addedCategories: [], addedServices: [] });
+
+    // Firm B is untouched.
+    const inB = await inFirm('b', (tx) =>
+      tx.service.count({ where: { businessId: firms.b, name: { in: added.addedServices } } }),
+    );
+    expect(inB).toBe(0);
+    expect(
+      AdvisoryCoverage.parse(ok(await call('get', '/coverage', ownerB, undefined, 'b'))).missing,
+    ).toBe(23);
   });
 });

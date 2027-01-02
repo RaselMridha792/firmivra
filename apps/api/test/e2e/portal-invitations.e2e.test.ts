@@ -510,3 +510,77 @@ describe('Sign-ups > Invitations (Clients Review Two, N8-09)', () => {
     expect(JSON.stringify(rows)).not.toContain('@');
   });
 });
+
+// Business Advisory Review 3 BA-06: a sign-up after an invitation names the Client ID the
+// invitation was for (an email belongs to one record of the firm). Another record that only shares
+// the phone is a possible false match: nothing is linked or approved until a member records the
+// checks and resolves it.
+describe('BA-06: Sign-ups name the invited Client ID', () => {
+  const detail = async (clientAccountId: string, who = people.ownerA, businessId = ids.firmA) =>
+    request(app.getHttpServer())
+      .get(`/api/v1/client-sign-ups/${clientAccountId}`)
+      .set('x-business-id', businessId)
+      .set('authorization', `Bearer ${await tokenFor(who.email)}`);
+
+  it('marks the invited record only, and holds the request for a member', async () => {
+    const email = `invited-${run}@example.test`;
+    const phone = '(404) 555-0142';
+    const [invited, samePhone] = await inFirm(async (tx) => {
+      const make = (data: {
+        displayName: string;
+        email?: string;
+        phone?: string;
+        assignedUserId?: string;
+      }) =>
+        tx.client
+          .create({ data: { businessId: ids.firmA, ...data }, select: { id: true } })
+          .then((c) => c.id);
+      return [
+        await make({ displayName: 'Invited Example', email, assignedUserId: people.staffA.id }),
+        await make({ displayName: 'Same Phone Example', phone }),
+      ];
+    });
+    // Invited (by the client's Staff member) before the sign-up; the other record never was.
+    // From its own address: the file's other sends used this minute's limit.
+    ok(
+      await request(app.getHttpServer())
+        .post(`/api/v1/business/clients/${invited}/portal-invitation`)
+        .set('x-business-id', ids.firmA)
+        .set('x-forwarded-for', '198.18.6.1, 10.0.0.5')
+        .set('authorization', `Bearer ${await tokenFor(people.staffA.email)}`)
+        .send({ confirm: true }),
+      201,
+    );
+    await login(email, null);
+    const account = await inFirm((tx) =>
+      tx.clientAccount.findFirstOrThrow({
+        where: { email },
+        select: { id: true, clientId: true, userId: true },
+      }),
+    );
+    const db = owner();
+    await runInScope(db, { kind: 'platform' }, (tx) =>
+      tx.user.update({ where: { id: account.userId }, data: { phone } }),
+    );
+    await db.$disconnect();
+    // A verified request, as Sign-ups lists it.
+    await inFirm((tx) =>
+      tx.clientAccount.update({
+        where: { id: account.id },
+        data: { phoneVerifiedAt: new Date() },
+      }),
+    );
+    const body = ok(await detail(account.id)) as {
+      allowedActions: string[];
+      candidates: { clientId: string; invited?: boolean; matchedOn: string[] }[];
+    };
+    const byId = new Map(body.candidates.map((c) => [c.clientId, c]));
+    expect(byId.get(invited)).toMatchObject({ invited: true, matchedOn: ['email'] });
+    expect(byId.get(samePhone)).toMatchObject({ invited: false, matchedOn: ['phone'] });
+    // Never merged automatically: no approval while the matches wait, and no record linked.
+    expect(body.allowedActions).not.toContain('APPROVE');
+    expect(account.clientId).toBeNull();
+    // Another firm reaches none of it.
+    expect((await detail(account.id, people.ownerB, ids.firmB)).status).toBe(404);
+  });
+});
