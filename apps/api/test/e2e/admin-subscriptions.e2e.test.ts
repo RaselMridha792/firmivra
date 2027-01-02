@@ -198,7 +198,6 @@ beforeAll(async () => {
           slug: `subs-${run}-${key}`,
           name,
           status: key === 'pending' ? 'PENDING_SETUP' : 'ACTIVE',
-          activatedAt: key === 'pending' ? null : new Date(),
         },
         select: { id: true },
       });

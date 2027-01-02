@@ -1727,7 +1727,8 @@ function LeaveField({
         defaultValue: saved,
         onBlur: (e) => {
           const value = e.target.value.trim();
-          if (value === saved) return;
+          // Back to the saved text while an own change is on its way: that is a change too.
+          if (value === saved && (shown.own.at(-1) ?? saved) === saved) return;
           setShown((s) => ({ ...s, own: [...s.own, value] }));
           onSave(value || null);
         },

@@ -86,6 +86,8 @@ test('the first press of Add Strategy works while the "You left off" bar shows',
   });
   const add = page.getByRole('button', { name: 'Add Strategy' });
   await expect(add).toBeEnabled();
+  // The mouse presses a place on the screen, so the button must be on it.
+  await add.scrollIntoViewIfNeeded();
   const before = (await add.boundingBox())!;
   await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
   await page.mouse.down();
