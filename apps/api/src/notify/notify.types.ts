@@ -436,10 +436,12 @@ export interface NotifyTemplates {
   // never a field value, document content or a decline or void reason -----
   /**
    * Asks a recipient to sign. `link` is `{PORTAL_BASE_URL}/{slug}/sign#t=<token>`: it carries the
-   * token, so never log it. `message` is the sender's own note (capped at 1000 characters).
+   * token, so never log it. `message` is the sender's own note (capped at 1000 characters);
+   * `subject` the request's own email subject (at most 200), null for the standard one.
    */
   'esign.request': EsignRecipientData & {
     senderName: string;
+    subject: string | null;
     message: string | null;
     /** FS-N12: they signed the original; the document was corrected and they sign again. */
     signAgain?: boolean;

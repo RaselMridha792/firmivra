@@ -202,6 +202,12 @@ function capped(value: string, max: number): string {
 const esignTitle = (data: Pick<EsignNamed, 'title'>): string =>
   capped(required(data, 'title'), 200);
 
+/** The request's own subject on one line, at most 200 characters; '' when there is none. */
+function optionalSubject(data: { subject: string | null }): string {
+  const value = field(data, 'subject');
+  return typeof value === 'string' ? capped(oneLine(value), 200) : '';
+}
+
 /** The sender's own note, or null when there is none; at most 1000 characters. */
 function optionalMessage(data: { message: string | null }): string | null {
   const value = field(data, 'message');
@@ -1440,7 +1446,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const message = optionalMessage(d);
     return {
       channel: 'email',
-      subject: `${firm} asks you to sign "${title}"`,
+      subject: optionalSubject(d) || `${firm} asks you to sign "${title}"`,
       blocks: [
         hello(d),
         text(`${sender} at ${firm} asks you to sign "${title}".`),

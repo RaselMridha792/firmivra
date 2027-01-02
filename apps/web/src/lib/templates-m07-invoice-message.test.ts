@@ -14,6 +14,7 @@ const inv = (over: Partial<Input> = {}): Input => ({
   overdue: false,
   balanceDueCents: 10_000,
   payments: [],
+  offlinePayments: [],
   ...over,
 });
 
@@ -36,6 +37,32 @@ describe('invoiceMessagePurposes', () => {
       'REMINDER',
       'FAILED',
     ]);
+  });
+
+  it('a failed payment is said only while the invoice is open and it is the newest', () => {
+    // Paid with another card after it: the receipt, never the failed payment.
+    const later = inv({
+      status: 'PAID',
+      balanceDueCents: 0,
+      payments: [{ status: 'SUCCEEDED' }, { status: 'FAILED' }],
+    });
+    expect(invoiceMessagePurposes(later)).toEqual(['RECEIPT']);
+    // A newer payment is still settling.
+    expect(
+      invoiceMessagePurposes(inv({ payments: [{ status: 'PENDING' }, { status: 'FAILED' }] })),
+    ).toEqual(['ISSUED', 'REMINDER']);
+  });
+
+  it('a recorded check or cash payment has a receipt; a voided one does not', () => {
+    const kept = { voidedAt: null };
+    const voided = { voidedAt: '2026-12-01T15:00:00.000Z' };
+    expect(
+      invoiceMessagePurposes(
+        inv({ status: 'PAID', balanceDueCents: 0, offlinePayments: [kept, voided] }),
+      ),
+    ).toEqual(['RECEIPT']);
+    expect(invoiceMessagePurposes(inv({ offlinePayments: [kept] }))).toContain('RECEIPT');
+    expect(invoiceMessagePurposes(inv({ offlinePayments: [voided] }))).not.toContain('RECEIPT');
   });
 
   it('a draft, scheduled or canceled invoice has nothing to message about', () => {

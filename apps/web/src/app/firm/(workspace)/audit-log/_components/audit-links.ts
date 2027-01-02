@@ -26,7 +26,7 @@ const PAGES: Record<string, (id: string) => string> = {
   automation_rule: (id) => `/automations/${id}`,
   communication: (id) => `/communications/${id}`,
   // Templates M20: a template's entries, its use among them, open the template.
-  message_template: (id) => `/templates/${id}`,
+  message_template: (id) => `/templates/${id}/edit`,
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

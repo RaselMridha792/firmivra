@@ -38,7 +38,7 @@ test('M18: a service takes an approved agreement, once, and lets it go', async (
   await pick(page, 'Agreement', 'Sample Engagement Agreement');
   await expect(
     agreement.getByRole('link', { name: 'Sample Engagement Agreement' }),
-  ).toHaveAttribute('href', /^\/templates\/[0-9a-f-]+$/);
+  ).toHaveAttribute('href', /^\/templates\/[0-9a-f-]+\/edit$/);
   // Only what was chosen changed.
   await expect(slot(page, 'Intake')).toContainText('No intake template yet.');
 
@@ -66,6 +66,9 @@ test('M18: a package keeps its own templates', async ({ page }) => {
   await expect(card(page)).toContainText('for this package. Nothing is sent or started by itself.');
   await pick(page, 'Agreement', 'Sample Engagement Agreement');
   await expect(slot(page, 'Agreement').getByRole('listitem')).toHaveCount(1);
+  // Its name opens the template itself.
+  await slot(page, 'Agreement').getByRole('link', { name: 'Sample Engagement Agreement' }).click();
+  await expect(page.getByTestId('template-editor')).toBeVisible({ timeout: 60_000 });
 });
 
 test('M18: nothing runs past the screen at phone width', async ({ page }) => {

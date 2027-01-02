@@ -27,6 +27,7 @@ import { reachesLead } from './appointment-party.js';
 import { type AppointmentNotice, AppointmentNotices } from './appointment-notices.js';
 import { WaitlistJob } from './waitlist.job.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { withAppointmentFields } from './appointment-fields.js';
 import { checkAppointmentTemplate, recordAppointmentTemplate } from './appointment-template.js';
 import { type CompleteBody as CompleteSchema, inCalendarYears } from './appointments.input.js';
 import { freeStarts, MINUTE, zonedDate, zonedInstant } from './calendar.js';
@@ -489,6 +490,8 @@ export class AppointmentsService {
    * Cancels the appointment and, for a repeating one (Review 2, R2), the other occurrences its
    * `scope` names: FOLLOWING the scheduled ones after it, SERIES every scheduled one not yet
    * started. All in one change: each is locked, checked and recorded in its history as this one.
+   * Templates M03: an appointment field in the reason (`[Appointment Date]`) is filled from each
+   * occurrence's own; one with no value is refused (400 at `reason`), and nothing is cancelled.
    */
   async cancel(
     businessId: string,
@@ -526,16 +529,25 @@ export class AppointmentsService {
           targetId === current.id
             ? current
             : await this.openForChange(tx, businessId, actor, targetId);
+        const words = reason
+          ? await withAppointmentFields(tx, businessId, before.id, reason)
+          : { text: reason ?? null, open: [] };
+        if (words.open.length > 0) {
+          throw errors.invalidField(
+            'reason',
+            `There is no value for ${words.open.map((f) => `[${f}]`).join(', ')}. Replace or remove it in the reason.`,
+          );
+        }
         const updated = await tx.appointment.update({
           where: { id: before.id },
-          data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: reason ?? null },
+          data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: words.text },
           select: appointmentSelect,
         });
         await this.history.record(tx, 'CANCELLED', updated, {
           by: 'STAFF',
           from: before,
           to: null,
-          reason,
+          reason: words.text,
         });
         out.push(updated);
       }

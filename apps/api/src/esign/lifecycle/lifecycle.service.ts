@@ -238,6 +238,7 @@ export class EsignLifecycleService {
         title: record.title,
         link: `${await this.portal(businessId)}/sign#t=${token}`,
         senderName: sender?.name ?? '',
+        subject: record.emailSubject,
         message: record.emailMessage,
         // Another person never signed the version before the correction.
         ...(r.reSignRequired && !newPerson && { signAgain: true }),

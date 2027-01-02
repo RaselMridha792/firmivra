@@ -154,7 +154,7 @@ function Mapped({
       <span className="flex min-w-0 flex-wrap items-center gap-2">
         {t ? (
           <Link
-            href={`/templates/${link.templateId}`}
+            href={`/templates/${link.templateId}/edit`}
             className="min-w-0 break-words font-medium text-link"
           >
             {name}

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ApiRequestError,
   ClientId,
   DocumentId,
   CreateEsignRequestBody,
@@ -141,8 +142,11 @@ function StartForm({
   );
   const [templateId, setTemplateId] = useState(fromTemplate ?? '');
   // Templates M09: the agreement counts only while its own Firm Sign template stays chosen.
+  const [standardEmail, setStandardEmail] = useState(false);
   const agreementId =
-    fromAgreement && source === 'template' && templateId === fromTemplate ? fromAgreement : '';
+    fromAgreement && !standardEmail && source === 'template' && templateId === fromTemplate
+      ? fromAgreement
+      : '';
   const agreement = useQuery({
     queryKey: ['templates', 'agreement', agreementId],
     queryFn: () => api.templates.get(agreementId),
@@ -212,6 +216,11 @@ function StartForm({
   );
   const pending = create.isPending || use.isPending;
   const error = create.error ?? use.error;
+  // Why the agreement's words cannot be the email; the request can still go with the standard one.
+  const agreementProblem =
+    agreementId && error instanceof ApiRequestError
+      ? error.details?.find((d) => d.path === 'agreementTemplateId')?.message
+      : undefined;
 
   async function opened(made: EsignRequestDetail) {
     let r = made;
@@ -272,7 +281,7 @@ function StartForm({
     return back ? withOrigin(href, back) : href;
   }
 
-  function fromTemplateSubmit() {
+  function fromTemplateSubmit(agreementTemplateId: string) {
     const t = template.data;
     if (!t || t.archivedAt) return;
     const chosen = askedRoles(t.roles).map((r) => {
@@ -290,7 +299,7 @@ function StartForm({
       ...(title.trim() && { title }),
       ...(clientId && { clientId }),
       ...(engagementId && { engagementId }),
-      ...(agreementId && { agreementTemplateId: agreementId }),
+      ...(agreementTemplateId && { agreementTemplateId }),
       roles: given.map((c) => ({
         key: c.r.key,
         ...(c.who && { who: c.who }),
@@ -310,13 +319,13 @@ function StartForm({
     use.mutate(parsed.data, { onSuccess: opened });
   }
 
-  function submit() {
+  function submit(agreementTemplateId = agreementId) {
     setTitleError(undefined);
     setFormError(undefined);
     setRoleErrors({});
     create.reset();
     use.reset();
-    if (source === 'template' && templateId) return fromTemplateSubmit();
+    if (source === 'template' && templateId) return fromTemplateSubmit(agreementTemplateId);
     const parsed = CreateEsignRequestBody.safeParse({
       title,
       source: fromClient && clientId === fromClient ? 'CLIENT_RECORD' : 'TAB',
@@ -529,7 +538,27 @@ function StartForm({
                 ? "The template's documents, fields and settings are copied; the template itself doesn't change. Next you check them and send."
                 : "The signed copy is filed in the client's documents. Next you add the documents and the people who sign."}
           </p>
-          {(formError || error) && (
+          {agreementProblem && (
+            <div
+              role="alert"
+              className="flex flex-col items-start gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm"
+              data-testid="agreement-problem"
+            >
+              <p className="text-danger">{agreementProblem}.</p>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={pending}
+                onClick={() => {
+                  setStandardEmail(true);
+                  submit('');
+                }}
+              >
+                Use the standard email instead
+              </Button>
+            </div>
+          )}
+          {(formError || (error && !agreementProblem)) && (
             <p role="alert" className="text-sm text-danger">
               {formError ?? errorMessage(error, ESIGN_ERRORS)}
             </p>

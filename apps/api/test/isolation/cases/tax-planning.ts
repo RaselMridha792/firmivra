@@ -410,6 +410,7 @@ export const cases: CaseModule['cases'] = {
   },
   [`POST ${BASE}/plans/:id/send`]: {
     params: { id: 'taxPlan' },
+    bodyIds: { messageTemplateId: 'tplActive' },
     body: { channel: 'PORTAL_MESSAGE' },
     expect: 409,
   },

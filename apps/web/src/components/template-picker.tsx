@@ -53,7 +53,8 @@ interface TemplatePickerProps {
   >;
   /**
    * Values the screen holds that are not saved yet (an appointment's new time), by field name.
-   * They win over the saved record's.
+   * They win over the saved record's. A field given as itself (`[Field]`) stays in the words: it
+   * is filled when they go out, and the review says so.
    */
   values?: Record<string, string>;
   onPick: (picked: PickedTemplate) => void;
@@ -71,8 +72,8 @@ interface TemplatePickerProps {
   /** With `onChoose`: what choosing one does, under the title. */
   subtitle?: string;
   /**
-   * M17: who the words go to when that is the firm's own team, not a client. Only the firm's and
-   * the member's own fields are then filled, never a made-up client.
+   * M17: who the words go to when that is the firm's own team, not a client, or more than one
+   * client. Only the firm's and the member's own fields are then filled, never a client's.
    */
   team?: string;
   /** M07: templates that fit what this is about come first, marked Suggested (by name). */
@@ -216,7 +217,13 @@ function PickerDialog({
         }),
       }),
     {
-      onSuccess: (rendered, { id, name }) => setReview({ id, name, rendered }),
+      // A field kept out of a text (`withheld`) is as open as one with no value.
+      onSuccess: ({ withheld = [], ...rendered }, { id, name }) =>
+        setReview({
+          id,
+          name,
+          rendered: { ...rendered, unresolved: [...rendered.unresolved, ...withheld] },
+        }),
     },
   );
   if (review) {
@@ -226,6 +233,7 @@ function PickerDialog({
         team={team}
         channel={channel}
         maxLength={maxLength}
+        later={Object.entries(values ?? {}).flatMap(([k, v]) => (v === `[${k}]` ? [v] : []))}
         emailed={emailed}
         onBack={() => setReview(undefined)}
         onClose={onClose}
@@ -341,6 +349,7 @@ function ReviewStep({
   channel,
   team,
   maxLength,
+  later,
   emailed,
   onBack,
   onClose,
@@ -351,6 +360,8 @@ function ReviewStep({
   channel: string;
   team: string | undefined;
   maxLength: number;
+  /** The fields that stay, as `[Field]`: filled when the words go out. */
+  later: string[];
   emailed?: boolean;
   onBack: () => void;
   onClose: () => void;
@@ -367,6 +378,7 @@ function ReviewStep({
   const left = rendered.unresolved.filter((u) =>
     text.toLowerCase().includes(`[${u.toLowerCase()}]`),
   );
+  const kept = later.filter((f) => text.toLowerCase().includes(f.toLowerCase()));
   return (
     <Modal
       open
@@ -404,6 +416,11 @@ function ReviewStep({
           <p role="alert" className="rounded-lg bg-warning-soft p-3 text-sm text-warning">
             Not filled: {left.map((u) => `[${u}]`).join(', ')}. Replace or remove these to use the
             words.
+          </p>
+        )}
+        {kept.length > 0 && (
+          <p className="text-sm text-muted" data-testid="review-later">
+            Filled in from the appointment when this is sent: {kept.join(', ')}.
           </p>
         )}
         {fitted.cut && (

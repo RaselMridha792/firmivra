@@ -17,6 +17,7 @@ import { sanitize, stripTags } from './html.js';
 import { BUILT_IN_FIELDS, fill, smsLength } from './merge-fields.js';
 import { PLAIN_KINDS } from './templates.common.js';
 import { withClient } from '../appointments/appointment-party.js';
+import { inFullWhere } from '../appointments/calendar-data.js';
 import { logoUrl } from '../settings/logo-checks.js';
 import { firmFooter } from './firm-footer.js';
 
@@ -178,11 +179,16 @@ export class TemplateRenderService {
     put(values, 'Staff Phone', me?.user.phone);
 
     put(values, 'Client Portal Link', this.portal(firm.slug));
-    put(values, 'Portal Message Link', this.portal(firm.slug, '/messages'));
-    put(values, 'Reschedule Link', this.portal(firm.slug, '/appointments'));
-    put(values, 'Document Upload Link', this.portal(firm.slug, '/documents'));
+    // M04: a lead has no sign-in, so the portal's own pages stay open for staff to replace.
+    if (ids.clientId || !ids.leadId) {
+      put(values, 'Portal Message Link', this.portal(firm.slug, '/messages'));
+      put(values, 'Reschedule Link', this.portal(firm.slug, '/appointments'));
+      put(values, 'Document Upload Link', this.portal(firm.slug, '/documents'));
+    }
 
-    if (ids.clientId) await this.client(tx, businessId, actor, ids.clientId, values);
+    if (ids.clientId) {
+      await this.client(tx, businessId, actor, ids.clientId, values, ids.appointmentId);
+    }
     if (ids.signUpId) {
       const s = await this.signUp(tx, businessId, actor, ids.signUpId);
       const [first, ...rest] = s.name.split(' ');
@@ -208,8 +214,17 @@ export class TemplateRenderService {
     return values;
   }
 
-  /** A client the actor may reach: Staff only the clients assigned to them (404 otherwise). */
-  private async reachable(tx: TxClient, businessId: string, actor: ClientsActor, clientId: string) {
+  /**
+   * A client the actor may reach: Staff only the clients assigned to them (404 otherwise). M03: or,
+   * for `appointmentId`, the client of that appointment when the calendar shows it to them in full.
+   */
+  private async reachable(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    clientId: string,
+    appointmentId?: string,
+  ) {
     const client = await tx.client.findFirst({
       where: { businessId, id: clientId },
       select: {
@@ -221,8 +236,14 @@ export class TemplateRenderService {
         profile: { select: { firstName: true, lastName: true } },
       },
     });
-    if (!client || (actor.role === 'STAFF' && client.assignedUserId !== actor.userId)) {
-      throw notFound();
+    if (!client) throw notFound();
+    if (actor.role === 'STAFF' && client.assignedUserId !== actor.userId) {
+      const theirs = appointmentId
+        ? await tx.appointment.count({
+            where: { AND: [{ businessId, id: appointmentId, clientId }, inFullWhere(actor)] },
+          })
+        : 0;
+      if (theirs === 0) throw notFound();
     }
     return client;
   }
@@ -255,7 +276,7 @@ export class TemplateRenderService {
             )?.clientId
           : null);
     if (!clientId) return null;
-    const c = await this.reachable(tx, businessId, actor, clientId);
+    const c = await this.reachable(tx, businessId, actor, clientId, ids.appointmentId);
     return { name: c.displayName, email: c.email ?? null, phone: c.phone ?? null };
   }
 
@@ -333,8 +354,9 @@ export class TemplateRenderService {
     actor: ClientsActor,
     clientId: string,
     values: Values,
+    appointmentId?: string,
   ) {
-    const c = await this.reachable(tx, businessId, actor, clientId);
+    const c = await this.reachable(tx, businessId, actor, clientId, appointmentId);
     const [first, ...rest] = c.displayName.split(' ');
     put(values, 'Client First Name', c.profile?.firstName ?? first);
     put(values, 'Client Last Name', c.profile?.lastName ?? (rest.join(' ') || null));
@@ -366,7 +388,7 @@ export class TemplateRenderService {
     });
     if (!a) throw notFound();
     // P4-1: a template's client fields need a client; a lead's own appointment is refused here.
-    if (!leadId) await this.reachable(tx, businessId, actor, withClient(a).clientId);
+    if (!leadId) await this.reachable(tx, businessId, actor, withClient(a).clientId, id);
     const at = a.timeZone ?? zone;
     put(values, 'Appointment Date', dateIn(at, a.startsAt, 'date'));
     put(values, 'Appointment Time', dateIn(at, a.startsAt, 'time'));

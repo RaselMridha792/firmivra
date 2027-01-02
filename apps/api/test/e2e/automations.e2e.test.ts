@@ -3532,11 +3532,28 @@ describe('Send intake form, through Intake Forms (AU-F27)', () => {
       });
       return f.templateId as string;
     });
+    // M15: its words are the message; the email carries the form's own link under them.
+    const words = await inFirm('a', (tx) =>
+      tx.messageTemplate.create({
+        data: {
+          businessId: firms.a,
+          kind: 'EMAIL',
+          name: mark('Organizer words'),
+          subject: 'Organizer',
+          body: '<p>Please use [Organizer Link].</p>',
+          status: 'ACTIVE',
+          includeInAutomations: true,
+          ownerUserId: ownerA.id,
+        },
+        select: { id: true },
+      }),
+    );
     const send = (formId: string) => ({
       id: 'intake',
       type: 'SEND_INTAKE',
       config: {
         formId,
+        templateId: words.id,
         channel: 'EMAIL',
         subject: 'Your tax organizer, {{client.name}}',
         dueInDays: 10,
@@ -3602,11 +3619,12 @@ describe('Send intake form, through Intake Forms (AU-F27)', () => {
     const intakes = await inFirm('a', (tx) =>
       tx.intake.findMany({
         where: { businessId: firms.a, engagement: { clientId } },
-        select: { id: true, dueOn: true },
+        select: { id: true, dueOn: true, messageBody: true },
       }),
     );
     expect(intakes).toHaveLength(1);
     expect(intakes[0]!.dueOn).not.toBeNull();
+    expect(intakes[0]!.messageBody).toBe('Please use the link below.');
     // Intake's own delivery: the client's bell item for the form.
     expect(
       await inFirm('a', (tx) =>
@@ -4369,6 +4387,50 @@ describe('Create task from a template, text messages, deadlines and services (AU
     expect(await firstMessage(b.clientId)).toBeNull();
   });
 
+  it('M15: the check warns of a template the step could never use', async () => {
+    const warning = async (action: object) => {
+      const preview = AutomationPreview.parse(
+        ok(
+          await call('post', '/rules/validate', ownerA, {
+            definition: clientCreated([{ id: 'x', ...action }]),
+          }),
+        ),
+      );
+      const found = preview.checks.filter((c) => c.code === 'MISSING_TEMPLATE');
+      expect(found.every((c) => c.severity === 'WARN')).toBe(true);
+      return found.map((c) => c.message).join();
+    };
+    const organizer = await approved(
+      'EMAIL',
+      '<p>Hello [Client First Name], your [Tax Year] organizer: [Organizer Link]</p>',
+      { subject: 'Organizer' },
+    );
+    const intake = (config: object) => ({
+      type: 'SEND_INTAKE',
+      config: { formId: randomUUID(), templateId: organizer, ...config },
+    });
+    expect(await warning(intake({ channel: 'PORTAL' }))).toContain('[Tax Year], [Organizer Link]');
+    // An emailed form carries its own link, so only the year has no value.
+    const emailed = await warning(intake({ channel: 'EMAIL' }));
+    expect(emailed).toContain('[Tax Year]');
+    expect(emailed).not.toContain('[Organizer Link]');
+    // The rule's own words win, so the template's are not used.
+    expect(await warning(intake({ channel: 'EMAIL', subject: 'S', message: 'Ours' }))).toBe('');
+
+    const long = await approved('EMAIL', 'word '.repeat(200), { subject: 'Long' });
+    expect(await warning(intake({ templateId: long }))).toContain('500 characters');
+    expect(
+      await warning({
+        type: 'SEND_CLIENT_EMAIL',
+        config: { templateId: long },
+      }),
+    ).toBe('');
+    const steps = await approved('TASK', 'Call about [Service Name]');
+    expect(
+      await warning({ type: 'CREATE_TASK', config: { title: 'T', checklistTemplateId: steps } }),
+    ).toContain('[Service Name]');
+  });
+
   it('M15: an invitation takes its message from a template, and the rule’s own words win', async () => {
     const templateId = await approved('PORTAL_MESSAGE', 'Let us meet, [Client First Name].');
     const invite = (config: object) => ({
@@ -4482,6 +4544,22 @@ describe('Create task from a template, text messages, deadlines and services (AU
         { label: 'Note the outcome', required: false },
       ],
     });
+
+    // Its steps are filled as any other words; a field with no value makes no task.
+    const fields = await approved('TASK', 'Call [Client First Name]\nFile the letter');
+    const filled = await runOnce(task({ checklistTemplateId: fields }), 'Named');
+    expect((await made(filled.step)).taskChecklistItems.map((i) => i.label)).toEqual([
+      'Call Named',
+      'File the letter',
+    ]);
+    const open = await approved('TASK', 'Call about [Service Name]');
+    const raw = await runOnce(task({ checklistTemplateId: open }), 'Nameless');
+    expect(raw.step).toMatchObject({ status: 'FAILED', errorCode: 'TEMPLATE_FIELDS_EMPTY' });
+    expect(
+      await inFirm('a', (tx) =>
+        tx.task.count({ where: { businessId: firms.a, clientId: raw.clientId } }),
+      ),
+    ).toBe(0);
 
     // Not offered to Automations: the check warns, and the step makes no task.
     const off = await approved('TASK', 'A step', { includeInAutomations: false });

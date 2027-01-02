@@ -50,6 +50,8 @@ test('M03: a no-show takes a message to the client from a no-show template, sugg
   await expect(message).toHaveValue('');
   await useFirst(page, dialog, 'Message to client', 'No-Show');
   await expect(message).not.toHaveValue('');
+  // Filled from the appointment's client, whose name is not left open.
+  await expect(message).not.toHaveValue(/\[Client/);
   await expect(dialog.getByTestId('close-template-note')).toContainText('No-Show');
   // Editing the words keeps them, and the template is no longer named.
   await message.fill('Fake: we missed you, please book again.');
@@ -89,7 +91,46 @@ test('M03: a reminder note comes from a reminder template, on one line', async (
     await page.getByRole('checkbox', { name: 'Email Reminder' }).check();
   }
   await expect(email).toBeVisible();
+  // The appointment's own fields stay: they are filled when the reminder goes out, so a visit that
+  // moves never names its old time. The review says so, and does not hold the words for them.
+  await page.locator('[data-testid="use-template"][data-target="Email Reminder note"]').click();
+  await page
+    .getByTestId('template-list')
+    .locator('li')
+    .first()
+    .getByRole('button', { name: /^Use / })
+    .click();
+  await expect(page.getByTestId('review-later')).toContainText('[Appointment Time]');
+  await page.keyboard.press('Escape');
   await useFirst(page, page, 'Email Reminder note', 'Reminder');
-  await expect(email).not.toHaveValue('');
-  expect(await email.inputValue()).not.toContain('\n');
+  const note = await email.inputValue();
+  expect(note).toContain('[Appointment Time]');
+  expect(note).not.toMatch(/\[Client|2026/);
+  expect(note).not.toContain('\n');
+});
+
+test('M03: instructions every attendee sees never take one client’s own details', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-11-14T17:00:00Z'));
+  await page.goto(`${appointment}/edit`);
+  const attendees = page.getByTestId('attendees');
+  await expect(attendees).toBeVisible({ timeout: 60_000 });
+  await attendees.getByRole('textbox', { name: 'Other Attendees' }).fill('Selma');
+  await page
+    .getByTestId('attendee-results')
+    .getByRole('button', { name: /Selma Shields/ })
+    .click();
+  await expect(page.getByText('The other attendees see these too.')).toBeVisible();
+  await page.locator('[data-testid="use-template"][data-target="Client Instructions"]').click();
+  await page
+    .getByTestId('template-list')
+    .getByRole('button', { name: 'Use Appointment Confirmation', exact: true })
+    .click();
+  const review = page.getByTestId('template-review');
+  await expect(review.getByTestId('review-recipient')).toHaveText(
+    'The client and the other attendees',
+  );
+  await expect(review.getByRole('alert')).toContainText('[Client First Name]');
+  await expect(page.getByRole('button', { name: 'Use these words' })).toBeDisabled();
 });

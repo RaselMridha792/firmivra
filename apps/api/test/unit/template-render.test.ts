@@ -184,6 +184,29 @@ describe('plain text', () => {
     expect(toPlainText('<ul><li>One</li><li>Two</li></ul>')).toBe('One\nTwo');
   });
 
+  it('keeps the address of a link and of a button, once when the words are the address', () => {
+    expect(
+      toPlainText(
+        sanitize(
+          '<p>See <a href="https://firm.example.test/a?x=1&amp;y=2" target="_blank"><strong>our guide</strong></a> first.</p>',
+        ).html,
+      ),
+    ).toBe('See our guide: https://firm.example.test/a?x=1&y=2 first.');
+    expect(
+      toPlainText(
+        sanitize(
+          '<p><a class="fv-button" href="https://pay.example.test">Pay Now</a><a class="fv-button" href="https://book.example.test">Book</a></p>',
+        ).html,
+      ),
+    ).toBe('Pay Now: https://pay.example.test Book: https://book.example.test');
+    expect(
+      toPlainText(
+        '<p><a href="https://firm.example.test/">firm.example.test</a>, <a href="mailto:office@firm.example.test">Email us</a>, <a href="tel:5550104000">(555) 010-4000</a></p>',
+      ),
+    ).toBe('firm.example.test, Email us: office@firm.example.test, (555) 010-4000');
+    expect(toPlainText('<p><a href="javascript:alert(1)">Open</a></p>')).toBe('Open');
+  });
+
   it('strips tags from text and keeps the rest', () => {
     expect(stripTags('Hi <b>there</b> <script>x</script>[Client First Name]')).toBe(
       'Hi there [Client First Name]',

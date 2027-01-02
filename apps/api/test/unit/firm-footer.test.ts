@@ -22,6 +22,11 @@ describe('withFirmFooterHtml', () => {
     );
   });
 
+  it('finds the footer in a body that shows part of it as a link', () => {
+    const body = '<p>Fake <a href="https://firm.example.test">Firm</a> · 1 Main St</p>';
+    expect(withFirmFooterHtml(body, { ...firm, disclaimer: null })).toBe(body);
+  });
+
   it('leaves the body as it is when the firm has neither', () => {
     expect(withFirmFooterHtml('<p>Hi</p>', { footer: null, disclaimer: null })).toBe('<p>Hi</p>');
   });

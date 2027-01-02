@@ -73,7 +73,7 @@ import {
   ListLeadMessageThreadsQuery,
   SendLeadMessageRequest,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { MOCK_FAIL_KEY, mockDelay } from '../lib/mock';
 import { intakeMockClient } from './intake-people';
 import { mockMe } from './appointments';
 import {
@@ -503,7 +503,11 @@ interface OutboundRow {
   /** After the send: what happened to each person. */
   results: Map<
     string,
-    { status: 'SENT' | 'SKIPPED'; reason: OutboundExclusion | null; threadId: string | null }
+    {
+      status: 'SENT' | 'SKIPPED' | 'FAILED';
+      reason: OutboundExclusion | null;
+      threadId: string | null;
+    }
   >;
   createdBy: { userId: string; name: string };
   createdAt: string;
@@ -876,12 +880,22 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
     for (const x of rows) if (x !== r) outboundRows.push(x);
     return rows;
   };
+  /** A spec makes every delivery fail with `fv-mock-fail` = "messages.outbound.deliver". */
+  const undelivered = () =>
+    typeof window !== 'undefined' &&
+    (window.sessionStorage.getItem(MOCK_FAIL_KEY) ?? '')
+      .split(',')
+      .includes('messages.outbound.deliver');
   /** Sends one message to each person its channel reaches; the others are skipped. */
   const deliverRow = async (r: OutboundRow) => {
     for (const p of await people(r.clientIds, r.leadIds)) {
       const reason = mockExclusion(p, r.channel);
       if (reason) {
         r.results.set(p.id, { status: 'SKIPPED', reason, threadId: null });
+        continue;
+      }
+      if (undelivered()) {
+        r.results.set(p.id, { status: 'FAILED', reason: null, threadId: null });
         continue;
       }
       let threadId: string | null = null;
@@ -936,7 +950,13 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
         });
       }
     }
-    r.status = 'SENT';
+    // As the API: failed when it reached nobody, partial when a delivery failed.
+    const results = [...r.results.values()].map((x) => x.status);
+    r.status = !results.includes('SENT')
+      ? 'FAILED'
+      : results.includes('FAILED')
+        ? 'PARTIAL'
+        : 'SENT';
     r.completedAt = now();
     r.updatedAt = stamp();
   };

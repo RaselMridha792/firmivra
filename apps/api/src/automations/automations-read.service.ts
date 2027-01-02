@@ -30,6 +30,7 @@ import {
   viewOf,
 } from './logic.js';
 import { loadCandidates } from './matching.js';
+import { templateProblem } from './template-words.js';
 
 export interface AutoCtx {
   tx: TxClient;
@@ -254,7 +255,14 @@ export class AutomationsReadService {
       for (const named of templatesOf(a)) {
         const t = await tx.messageTemplate.findFirst({
           where: { businessId, id: named.id },
-          select: { kind: true, status: true, includeInAutomations: true },
+          select: {
+            kind: true,
+            status: true,
+            includeInAutomations: true,
+            subject: true,
+            body: true,
+            taskTemplateId: true,
+          },
         });
         const path = `actions.${i}.config.${named.key}`;
         if (!t)
@@ -279,6 +287,18 @@ export class AutomationsReadService {
             message: 'The message template is not active or not offered to Automations',
             path,
           });
+        else {
+          // Templates M15: one the step could never use, whoever the client is.
+          const problem = await templateProblem(
+            tx,
+            businessId,
+            a,
+            t,
+            eventOf(def.trigger.event)?.recordKind,
+          );
+          if (problem)
+            out.push({ code: 'MISSING_TEMPLATE', severity: 'WARN', message: problem, path });
+        }
       }
       const tagIds = a.config.tagIds;
       if (Array.isArray(tagIds) && tagIds.length > 0) {

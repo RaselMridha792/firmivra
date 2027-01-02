@@ -2,6 +2,7 @@ import type { TxClient } from '@firmivra/db';
 import type { MessageTemplateKind } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { toPlainText } from '../templates/html.js';
+import { BUILT_IN_FIELDS, fieldsIn } from '../templates/merge-fields.js';
 import type { TemplateRenderService } from '../templates/template-render.service.js';
 import { fill } from './logic.js';
 
@@ -16,6 +17,90 @@ const RECORD_ID = {
   appointment: 'appointmentId',
   task: 'taskId',
 } as const;
+
+/**
+ * What each action takes from its template: the most characters, and the rule's own settings that
+ * win over the template's body and subject (no `subject`: the action never uses the template's).
+ */
+export const TEMPLATE_STEPS = {
+  SEND_CLIENT_MESSAGE: { max: 10_000, body: 'body', subject: 'subject' },
+  SEND_CLIENT_EMAIL: { max: 10_000, body: 'body', subject: 'subject' },
+  SEND_CLIENT_SMS: { max: 1_600, body: 'body' },
+  SEND_INTAKE: { max: 500, body: 'message', subject: 'subject' },
+  REQUEST_DOCUMENTS: { max: 1_000, body: 'instructions', subject: 'title' },
+  SEND_RESOURCE: { max: 2_000, body: 'message' },
+  INVITE_TO_BOOK: { max: 2_000, body: 'message' },
+} as const;
+
+/** An emailed form carries its own link under the words, as the manual send says it. */
+export const intakeValues = (channel: unknown): Record<string, string> =>
+  channel === 'EMAIL' ? { 'Organizer Link': 'the link below' } : {};
+
+/** The fields every client's message can fill, and the ones only its trigger's record gives. */
+const ALWAYS = [
+  ...BUILT_IN_FIELDS.filter((f) => ['CLIENT', 'COMPANY', 'STAFF'].includes(f.group)).map(
+    (f) => f.key,
+  ),
+  'Reschedule Link',
+  'Document Upload Link',
+  'Portal Message Link',
+];
+const BY_RECORD: Record<string, string[]> = {
+  invoice: BUILT_IN_FIELDS.filter((f) => f.group === 'INVOICE').map((f) => f.key),
+  appointment: [
+    'Appointment Date',
+    'Appointment Time',
+    'Appointment Type',
+    'Appointment Location/Link',
+    'Service Name',
+  ],
+  task: ['Task Name', 'Service Name'],
+};
+
+/**
+ * Why an action could never use this template, whoever the client is: a field no automation on this
+ * record fills, or more words than the action takes. Null when it can. Read before a rule turns on,
+ * so the firm does not learn it from failed runs.
+ */
+export async function templateProblem(
+  tx: TxClient,
+  businessId: string,
+  action: { type: string; config: Record<string, unknown> },
+  t: { kind: string; subject: string | null; body: string; taskTemplateId: string | null },
+  recordKind: string | undefined,
+): Promise<string | null> {
+  const step: { max: number; body?: string; subject?: string } | undefined =
+    action.type === 'CREATE_TASK'
+      ? { max: Infinity }
+      : TEMPLATE_STEPS[action.type as keyof typeof TEMPLATE_STEPS];
+  // A Task template that stands for a task template gives that one's steps, not its own words.
+  if (!step || (action.type === 'CREATE_TASK' && t.taskTemplateId)) return null;
+  const body = step.body && action.config[step.body] ? '' : toPlainText(t.body);
+  const subject = step.subject && !action.config[step.subject] ? t.subject : null;
+  if (body.length > step.max)
+    return `The template is longer than this step takes (${step.max.toLocaleString('en-US')} characters), so the step would stop`;
+  const fields = fieldsIn(subject, body);
+  if (fields.length === 0) return null;
+  const custom = await tx.customMergeField.findMany({
+    where: { businessId, fallback: { not: null } },
+    select: { key: true },
+  });
+  const filled = new Set(
+    [
+      ...ALWAYS,
+      ...(BY_RECORD[recordKind ?? ''] ?? []),
+      ...custom.map((c) => c.key),
+      ...(action.type === 'SEND_INTAKE' ? Object.keys(intakeValues(action.config.channel)) : []),
+    ].map((key) => key.toLowerCase()),
+  );
+  // R3-R03: a text never carries a sensitive field.
+  if (t.kind === 'SMS')
+    for (const f of BUILT_IN_FIELDS) if (f.sensitive) filled.delete(f.key.toLowerCase());
+  const empty = fields.filter((f) => !filled.has(f.toLowerCase())).map((f) => `[${f}]`);
+  return empty.length > 0
+    ? `The template uses ${empty.join(', ')}, which this automation cannot fill, so the step would stop`
+    : null;
+}
 
 const refuse = (code: string, detail: string): TemplateWords => ({
   ok: false,
@@ -44,6 +129,8 @@ export async function templateWords(
     /** The kind the action takes; undefined takes any kind (rules saved before kinds were checked). */
     kind?: MessageTemplateKind;
     values: Record<string, string>;
+    /** Library fields the action itself has a value for, by field name. */
+    given?: Record<string, string>;
     own?: { subject?: string | undefined; body?: string | undefined };
     max: number;
   },
@@ -77,7 +164,7 @@ export async function templateWords(
       previewText: null,
       body: use.own?.body ? '' : t.body,
     },
-    values,
+    renderer.withSample(values, use.given),
     false,
   );
   const missing = [...shown.unresolved, ...(shown.withheld ?? [])];

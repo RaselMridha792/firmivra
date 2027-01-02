@@ -148,11 +148,37 @@ export function sanitize(html: string): { html: string; removed: number } {
   return { html: clean, removed };
 }
 
-/** Plain text from HTML (an SMS or a text part): tags go, paragraphs and breaks become lines. */
+const LINK =
+  /<a\s(?:[^>]*?\s)?href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>(?=(<a\s|\w)?)/gi;
+/**
+ * A link or button as its words and its address ("Pay Now: https://..."), the address once when the
+ * words are the address. Only web, mail and phone addresses; one still a [Field] stays to be filled.
+ * The same rule as toPlainText in the web's components/template-text.ts.
+ */
+function linkText(_link: string, double = '', single = '', inner = '', next = ''): string {
+  const words = inner.replace(/<[^>]+>/g, '').replace(/(?:\s|&nbsp;)+/gi, ' ');
+  const href = (double || single).trim();
+  if (!/^(https?:\/\/|mailto:|tel:|\[)/i.test(href)) return words;
+  const address = href.replace(/^tel:/i, '').replace(/^mailto:([^?]*).*$/i, '$1');
+  const bare = (s: string) =>
+    /^tel:/i.test(href) ? s.replace(/\D/g, '') : s.toLowerCase().replace(/^https?:\/\/|\/$/g, '');
+  const label = words.trim();
+  const text =
+    bare(label) === bare(address)
+      ? label
+      : [label.replace(/:$/, ''), address].filter(Boolean).join(': ');
+  return `${/^ /.test(words) ? ' ' : ''}${text}${next || / $/.test(words) ? ' ' : ''}`;
+}
+
+/**
+ * Plain text from HTML (an SMS or a text part): tags go, paragraphs and breaks become lines, and a
+ * link keeps its address.
+ */
 export function toPlainText(html: string): string {
   const withBreaks = html
     .replace(/<\s*br\s*\/?>/gi, '\n')
-    .replace(/<\/\s*(p|div|h[1-4]|li|tr|blockquote)\s*>/gi, '\n');
+    .replace(/<\/\s*(p|div|h[1-4]|li|tr|blockquote)\s*>/gi, '\n')
+    .replace(LINK, linkText);
   return sanitizeHtml(withBreaks, { allowedTags: [], allowedAttributes: {} })
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')

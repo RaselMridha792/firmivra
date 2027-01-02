@@ -44,7 +44,8 @@ const paragraph = (s: string) => escape(s).replace(/\r?\n/g, '<br />');
 
 /** An email's HTML with the firm's footer and disclaimer, each once. */
 export function withFirmFooterHtml(html: string, f: FirmFooter): string {
-  const add = missing(toPlainText(html), f);
+  // The words alone: a link's address is not in the footer as the firm typed it.
+  const add = missing(toPlainText(html.replace(/<a\s[^>]*>/gi, '')), f);
   return [
     html,
     add.footer ? `<p>${paragraph(add.footer)}</p>` : '',

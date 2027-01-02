@@ -28,6 +28,7 @@ import { pageOf, writeListQuery } from '../../../../../lib/list-query';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { TemplateMenu, UseTemplate } from './template-actions';
 import { LIBRARY_VIEW, UUID, viewOf } from './list-view';
+import { useTemplateGrants } from './template-grants';
 import { CategoriesDialog, DialogLead, ImportDialog, PreviewDialog } from './template-dialogs';
 import { TemplateHelp } from './template-help';
 import {
@@ -68,6 +69,7 @@ export function LibraryScreen({ slug }: { slug: string }) {
   // breadcrumb, browser Back and Use's Back open this list as it was left.
   const params = useSearchParams();
   const zone = useFirmZone();
+  const { canCreate } = useTemplateGrants();
   const [initial] = useState(() => viewOf(params, LIBRARY_VIEW));
   const [categoryId, setCategoryId] = useState(
     initial.category === NONE || UUID.test(initial.category) ? initial.category : '',
@@ -331,16 +333,20 @@ export function LibraryScreen({ slug }: { slug: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className={outlined} onClick={() => setDialog('import')}>
-            <UploadSimple aria-hidden weight="bold" className="size-4" /> Import Template
-          </button>
-          <OriginLink
-            href={`/templates/new?kind=${kind}`}
-            className={gold}
-            data-testid="create-template"
-          >
-            <Plus aria-hidden weight="bold" className="size-5" /> Create {meta.noun} Template
-          </OriginLink>
+          {canCreate ? (
+            <>
+              <button type="button" className={outlined} onClick={() => setDialog('import')}>
+                <UploadSimple aria-hidden weight="bold" className="size-4" /> Import Template
+              </button>
+              <OriginLink
+                href={`/templates/new?kind=${kind}`}
+                className={gold}
+                data-testid="create-template"
+              >
+                <Plus aria-hidden weight="bold" className="size-5" /> Create {meta.noun} Template
+              </OriginLink>
+            </>
+          ) : null}
         </div>
       </header>
       {message ? (
@@ -609,17 +615,22 @@ export function LibraryScreen({ slug }: { slug: string }) {
               emptyText={
                 list.isError
                   ? 'We could not load the templates. Try again in a moment.'
-                  : `Create a ${meta.noun} template to get started.`
+                  : canCreate
+                    ? `Create a ${meta.noun} template to get started.`
+                    : 'There is nothing here yet.'
               }
               emptyAction={
-                <OriginLink
-                  href={`/templates/new?kind=${kind}`}
-                  className="inline-flex min-h-11 items-center rounded-control bg-gold px-4 text-sm font-semibold text-on-action"
-                >
-                  Create {meta.noun} Template
-                </OriginLink>
+                canCreate ? (
+                  <OriginLink
+                    href={`/templates/new?kind=${kind}`}
+                    className="inline-flex min-h-11 items-center rounded-control bg-gold px-4 text-sm font-semibold text-on-action"
+                  >
+                    Create {meta.noun} Template
+                  </OriginLink>
+                ) : undefined
               }
-              selection={{ selected, onChange: setSelected }}
+              // M19: the bulk actions (category, tag, archive) need create, as the API asks.
+              selection={canCreate ? { selected, onChange: setSelected } : undefined}
               rowActions={(r) => (
                 <span className="flex items-center gap-2">
                   <button

@@ -190,6 +190,7 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     name: 'Robin Example',
     senderName: 'Sam Staff',
     title: '2025 Form 8879',
+    subject: null,
     message: 'Please sign <b>your</b> return.\nThanks.',
     link: signLink,
   },

@@ -3064,6 +3064,29 @@ describe('R3-M08, M13, M16: the template behind a message, a checklist or a docu
         201,
       ) as { id: string }
     ).id;
+    // Finalized and signed off, so it can also be sent to the client.
+    const step = async (path: string) => {
+      const now = ok(await call('get', `/tax-planning/plans/${plan}`, people.ownerA)) as {
+        etag: string;
+        workflow: { finalizedVersion: number | null };
+      };
+      const version = path === 'staff-approvals' ? { version: now.workflow.finalizedVersion } : {};
+      const res = await call('post', `/tax-planning/plans/${plan}/${path}`, people.ownerA, {
+        ...version,
+        etag: now.etag,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+    };
+    ok(
+      await call('post', `/tax-planning/plans/${plan}/strategies`, people.ownerA, {
+        kind: 'CUSTOM',
+        name: mark('Strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    await step('finalize');
+    await step('staff-approvals');
     thread = (
       ok(
         await call('post', `/clients/${clients.c1}/message-threads`, people.ownerA, {
@@ -3123,6 +3146,15 @@ describe('R3-M08, M13, M16: the template behind a message, a checklist or a docu
       send: () => [
         `/tax-planning/plans/${plan}/requests`,
         { direction: 'FIRM_TO_CLIENT', kind: 'INFORMATION', body: 'Fake words' },
+      ],
+    },
+    {
+      what: 'a tax plan sent to the client',
+      kind: 'PORTAL_MESSAGE',
+      module: 'message_thread',
+      send: () => [
+        `/tax-planning/plans/${plan}/send`,
+        { channel: 'PORTAL_MESSAGE', message: 'Fake words' },
       ],
     },
   ] satisfies { what: string; kind: string; module: string; send: () => [string, object] }[];

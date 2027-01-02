@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ApiRequestError,
   type AppointmentNotice,
   type AppointmentRecord,
   LEAD_APPOINTMENT_OUTCOME_LABELS,
@@ -509,6 +510,7 @@ export function DetailScreen({ id }: { id: string }) {
           name={r.internal ? 'Team Meeting' : r.contact.name}
           // P4-2: a lead's own appointment (its contact is the lead) records an outcome.
           leadId={r.contact.kind === 'LEAD' ? r.contact.id : null}
+          clientId={r.contact.kind === 'CLIENT' ? r.contact.id : null}
           canConvert={r.contact.kind === 'LEAD' && r.contact.leadReach === true}
           timeZone={r.timezone}
           series={r.seriesId !== null}
@@ -662,6 +664,12 @@ const OUTCOME_HINTS: Record<LeadAppointmentOutcome, string> = {
     'A service was chosen. Next, Convert to Client makes them a New client; you can complete intake for them there.',
 };
 
+/** The fields a series' cancellation reason keeps: filled per occurrence when it is cancelled. */
+const OWN_TIME = {
+  'Appointment Date': '[Appointment Date]',
+  'Appointment Time': '[Appointment Time]',
+};
+
 /**
  * Mark Completed, No-Show or Cancel (R12's calls), after asking; Cancel takes a reason. P4-2:
  * completing a lead's own appointment (`leadId`: a lead, no client yet) records its outcome and
@@ -672,6 +680,7 @@ export function CloseModal({
   ask,
   name,
   leadId = null,
+  clientId = null,
   canConvert = false,
   timeZone,
   series = false,
@@ -684,6 +693,8 @@ export function CloseModal({
   /** Review 2 (R2): one of a repeating series: Cancel asks which occurrences. */
   series?: boolean;
   leadId?: string | null;
+  /** Its client, whose name and details fill a template's words. */
+  clientId?: string | null;
   /**
    * The member reaches the lead (its owner, or an Owner or Admin): only they are offered Convert to
    * New client; the appointment's own staff member records the other two (the lead's answer, Nov 18).
@@ -861,8 +872,9 @@ export function CloseModal({
             }}
           />
         ) : null}
-        {ask === 'cancel' || noShowWords ? (
-          // Templates M03: the firm's Appointment templates, those about this action first.
+        {(ask === 'cancel' || noShowWords) && clientId ? (
+          // Templates M03: the firm's Appointment templates, those about this action first. They
+          // are filled from the client, so an appointment without one offers none.
           <div className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-2">
               <TemplatePicker
@@ -874,7 +886,9 @@ export function CloseModal({
                     : 'Message to client, in the missed-appointment email'
                 }
                 maxLength={500}
-                context={{ appointmentId: id }}
+                context={{ appointmentId: id, clientId }}
+                // R2: one reason for several occurrences: each is filled with its own date and time.
+                values={ask === 'cancel' && series ? OWN_TIME : undefined}
                 suggest={ask === 'cancel' ? isCancelWords : isNoShowWords}
                 onPick={(t) => {
                   const words = t.text.slice(0, 500);
@@ -893,7 +907,9 @@ export function CloseModal({
         ) : null}
         {run.error ? (
           <Callout icon={Info} tone="amber" surface="warning" size="compact">
-            {errorMessage(run.error, DETAIL_ERRORS)}
+            {(run.error instanceof ApiRequestError
+              ? run.error.details?.find((d) => d.path === 'reason')?.message
+              : undefined) ?? errorMessage(run.error, DETAIL_ERRORS)}
             {errorCode(run.error) === 'NOT_FOUND'
               ? ' Reload the page to see its current state.'
               : ''}

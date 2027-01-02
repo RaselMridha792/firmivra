@@ -28,7 +28,7 @@ test('M20: the Templates view lists a template use, named and linked to the temp
   await expect(rows.first()).toContainText('message_template.used');
   await expect(rows.first()).toContainText('Appointment Reminder Text');
   const link = rows.first().getByRole('link', { name: 'Open message template' });
-  await expect(link).toHaveAttribute('href', new RegExp(`/templates/${TEMPLATE}`));
+  await expect(link).toHaveAttribute('href', new RegExp(`/templates/${TEMPLATE}/edit`));
   // Only the words' source is recorded: never the words themselves.
   await expect(rows.first()).not.toContainText('Hello');
 });

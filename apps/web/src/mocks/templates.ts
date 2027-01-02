@@ -1115,15 +1115,14 @@ export function createTemplatesMock({
           TAX: true,
           WORKFLOW: !input.taskId,
         };
+        // M04, as the API: a lead has no sign-in, so the portal's own pages have no value for one.
+        const signIn = ['Reschedule Link', 'Document Upload Link', 'Portal Message Link'];
         const unknown = new Set(
           input.live
-            ? FIELD_DEFS.filter(
-                ([group, key]) =>
-                  noRecord[group] &&
-                  !['Client Portal Link', 'Reschedule Link', 'Document Upload Link'].includes(
-                    key,
-                  ) &&
-                  key !== 'Portal Message Link',
+            ? FIELD_DEFS.filter(([group, key]) =>
+                signIn.includes(key)
+                  ? !!input.leadId && !input.clientId
+                  : noRecord[group] && key !== 'Client Portal Link',
               ).map(([, key]) => key)
             : [],
         );

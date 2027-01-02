@@ -35,6 +35,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useFirmZone } from '../../../../../lib/firm-zone';
 import { listReturnHref, markReturning } from '../../../../../lib/list-return';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiQuery } from '../../../../../lib/query';
 import { InvoiceCancelForm } from './invoice-cancel-form';
 import { ReceiptButton } from './receipt-button';
@@ -139,6 +140,7 @@ export function InvoiceDetail({
   const [reminding, setReminding] = useState(false);
   // Templates M07: a message about this invoice from an Invoice & Payment template.
   const [messaging, setMessaging] = useState(false);
+  const may = useMyGrants();
   // Client Portal Review 3 R10: turning off the View or Pay links in emails already sent.
   const [endingLinks, setEndingLinks] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -318,8 +320,8 @@ export function InvoiceDetail({
                 </button>
               ) : null}
             </RequireRole>
-            {/* Templates M07: a message about this invoice, from a template (Staff too). */}
-            {invoiceMessagePurposes(i).length > 0 ? (
+            {/* Templates M07: a message about this invoice, for those who may send messages. */}
+            {may('MESSAGES', 'CREATE') && invoiceMessagePurposes(i).length > 0 ? (
               <button type="button" className={outlined} onClick={() => setMessaging(true)}>
                 <ChatText aria-hidden weight="fill" className="size-5 text-action" /> Message Client
               </button>

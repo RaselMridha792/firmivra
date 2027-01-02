@@ -267,6 +267,7 @@ export class EsignSendService {
           title: record.title,
           link,
           senderName: sender?.name ?? '',
+          subject: record.emailSubject,
           message: record.emailMessage,
           ...(openPixel && { openPixel }),
           ...(r.reSignRequired && { signAgain: true }),

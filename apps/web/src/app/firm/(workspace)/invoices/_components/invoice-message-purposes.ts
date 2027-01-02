@@ -17,12 +17,14 @@ export const INVOICE_MESSAGE_PURPOSES: Record<
 
 type PurposeInput = Pick<Invoice, 'status' | 'overdue' | 'balanceDueCents'> & {
   payments: Pick<Invoice['payments'][number], 'status'>[];
+  offlinePayments: Pick<Invoice['offlinePayments'][number], 'voidedAt'>[];
 };
 
 /**
  * Templates M07: the messages that fit this invoice now. An open invoice: issued, and a reminder
- * before the due date or an overdue notice after it; a successful payment: its receipt; a payment
- * that failed: the failed-payment message. A draft, scheduled or canceled invoice has none.
+ * before the due date or an overdue notice after it; a successful or recorded payment (not a voided
+ * one): its receipt; an open invoice whose newest payment failed: the failed-payment message. A
+ * draft, scheduled or canceled invoice has none.
  */
 export function invoiceMessagePurposes(i: PurposeInput): InvoiceMessagePurpose[] {
   if (i.status === 'DRAFT' || i.status === 'SCHEDULED' || i.status === 'CANCELED') return [];
@@ -31,8 +33,13 @@ export function invoiceMessagePurposes(i: PurposeInput): InvoiceMessagePurpose[]
     out.push('ISSUED');
     if (i.balanceDueCents > 0) out.push(i.overdue ? 'OVERDUE' : 'REMINDER');
   }
-  if (i.payments.some((p) => p.status === 'SUCCEEDED')) out.push('RECEIPT');
-  if (i.payments.some((p) => p.status === 'FAILED')) out.push('FAILED');
+  if (
+    i.payments.some((p) => p.status === 'SUCCEEDED') ||
+    i.offlinePayments.some((p) => !p.voidedAt)
+  )
+    out.push('RECEIPT');
+  // Newest first: a payment after the failed one makes that message untrue.
+  if (i.status === 'OPEN' && i.payments[0]?.status === 'FAILED') out.push('FAILED');
   return out;
 }
 

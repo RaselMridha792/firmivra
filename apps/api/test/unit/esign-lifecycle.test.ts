@@ -316,6 +316,7 @@ describe('correct a recipient', () => {
   it('fixes an external signer in turn: old links fail, a new invitation goes to the new address', async () => {
     const x = outside();
     const { id } = await sentRequest([x]);
+    w.repo.seed(w.a, id, (row) => (row.record.emailSubject = 'Your engagement letter'));
     lc.links.of(w.a).set('old-hash', { requestId: id, recipientId: x.id, tokenVersion: 0 });
     const body = { name: 'Fake fixed', email: 'fixed@example.test' };
 
@@ -329,7 +330,11 @@ describe('correct a recipient', () => {
     expect(lc.findLink(w.a, 'old-hash')).toBeNull();
     const [message] = notify.sent;
     expect([message?.template, message?.to]).toEqual(['esign.request', 'fixed@example.test']);
-    expect(message?.data).toMatchObject({ name: 'Fake fixed', senderName: 'owner-a' });
+    expect(message?.data).toMatchObject({
+      name: 'Fake fixed',
+      senderName: 'owner-a',
+      subject: 'Your engagement letter',
+    });
     expect(lc.findLink(w.a, sha(tokenOf(message!)))).toBe(x.id);
     const events = await w.repo.events(w.a, id);
     expect(events.map((e) => [e.type, e.recipient])).toEqual([

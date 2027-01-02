@@ -599,6 +599,7 @@ function SendDialog({
     channel: 'PORTAL_MESSAGE' | 'EMAIL';
     purpose: 'REVIEW' | 'DELIVERY';
     message?: string;
+    messageTemplateId?: string;
   }) => Promise<void>;
 }) {
   const [purpose, setPurpose] = useState(initial);
@@ -622,7 +623,12 @@ function SendDialog({
       disabled={words.blocked}
       onClose={onClose}
       onSubmit={() =>
-        onSubmit({ channel, purpose, ...(msg.trim() ? { message: msg.trim() } : {}) })
+        onSubmit({
+          channel,
+          purpose,
+          ...(msg.trim() ? { message: msg.trim() } : {}),
+          ...words.sent,
+        })
       }
     >
       <Select

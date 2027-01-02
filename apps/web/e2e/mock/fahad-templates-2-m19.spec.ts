@@ -66,6 +66,39 @@ test('M19: Templates view only uses and favorites templates, and is offered no c
   await expect.poll(() => picker.locator('option').count(), { timeout: 30_000 }).toBeGreaterThan(1);
 });
 
+test('M19: a kind’s own library and the editor follow the same rights', async ({ page }) => {
+  await grants(page, { TEMPLATES: ['VIEW'] });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/templates/library/email'));
+  const table = page.getByTestId('library-table');
+  const row = table.getByRole('link', { name: ROW, exact: true });
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('create-template')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Import Template' })).toHaveCount(0);
+  // No row can be picked, so no bulk Category, Add Tag or Archive.
+  await expect(table.getByRole('checkbox')).toHaveCount(0);
+  await row.click();
+  await expect(page.getByTestId('view-only')).toBeVisible({ timeout: 60_000 });
+  for (const id of ['save-draft', 'save-template'])
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  for (const name of ['Duplicate Template', 'Archive'])
+    await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+});
+
+test('M19: create and edit keep the kind’s library and the editor whole', async ({ page }) => {
+  await grants(page, { TEMPLATES: ['VIEW', 'CREATE', 'EDIT'] });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/templates/library/email'));
+  const table = page.getByTestId('library-table');
+  await expect(page.getByTestId('create-template')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('button', { name: 'Import Template' })).toBeVisible();
+  await expect(table.getByRole('checkbox').first()).toBeVisible();
+  await table.getByRole('link', { name: ROW, exact: true }).click();
+  await expect(page.getByTestId('save-template')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('save-draft')).toBeVisible();
+  await expect(page.getByTestId('view-only')).toHaveCount(0);
+});
+
 test('M19: without Templates view the library does not open', async ({ page }) => {
   await grants(page, { TEMPLATES: [] });
   await page.setViewportSize({ width: 1440, height: 1000 });

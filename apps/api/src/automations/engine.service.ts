@@ -9,7 +9,6 @@ import {
   businessDaysLater,
 } from './business-days.js';
 import { AuditService } from '../audit/audit.service.js';
-import { toPlainText } from '../templates/html.js';
 import { TemplateRenderService } from '../templates/template-render.service.js';
 import { recordTemplateUse } from '../templates/template-use.js';
 import { legacyFirmRole, requestContext, type TenantContext } from '../common/request-context.js';
@@ -44,7 +43,7 @@ import {
 import { mayAct } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { fill, matches, ON_DATE, viewOf } from './logic.js';
-import { templateWords } from './template-words.js';
+import { intakeValues, TEMPLATE_STEPS, templateWords } from './template-words.js';
 import {
   type Candidate,
   type Timing,
@@ -256,11 +255,17 @@ export class AutomationEngine {
   /**
    * Templates Review 3 M15: what Create task takes from the firm's templates. A checklist template
    * (a Task template of the library, active and offered to Automations) stands for a task template,
-   * or gives its own lines as steps. `assigns`: that task template's rule names who gets the task,
-   * so the client's own assignee is not put in its place. Null: the checklist template is not
-   * available any more.
+   * or gives its own lines as steps, filled as every other step's words are (`refused`: a field of
+   * them has no value). `assigns`: that task template's rule names who gets the task, so the
+   * client's own assignee is not put in its place. Null: the checklist template is not available
+   * any more.
    */
-  private async taskTemplates(tx: TxClient, businessId: string, cfg: Record<string, unknown>) {
+  private async taskTemplates(
+    tx: TxClient,
+    businessId: string,
+    cfg: Record<string, unknown>,
+    use: Pick<Parameters<typeof templateWords>[2], 'actor' | 'clientId' | 'record' | 'values'>,
+  ) {
     let taskTemplateId = typeof cfg.taskTemplateId === 'string' ? cfg.taskTemplateId : null;
     let steps: { label: string; required: boolean }[] | undefined;
     let used: { id: string; version: number } | undefined;
@@ -273,7 +278,7 @@ export class AutomationEngine {
           status: 'ACTIVE',
           includeInAutomations: true,
         },
-        select: { id: true, version: true, body: true, taskTemplateId: true },
+        select: { id: true, version: true, taskTemplateId: true },
       });
       if (!t) return null;
       used = { id: t.id, version: t.version };
@@ -285,11 +290,19 @@ export class AutomationEngine {
               select: { checklist: true },
             })
           : null;
-        const lines = Array.isArray(linked?.checklist)
-          ? (linked.checklist as { label: string; required?: boolean }[])
-          : toPlainText(t.body)
-              .split('\n')
-              .map((label) => ({ label, required: false }));
+        let lines: { label: string; required?: boolean }[];
+        if (Array.isArray(linked?.checklist)) lines = linked.checklist as typeof lines;
+        else {
+          const filled = await templateWords(tx, this.renderer, {
+            businessId,
+            ...use,
+            templateId: t.id,
+            kind: 'TASK',
+            max: Infinity,
+          });
+          if (!filled.ok) return { refused: filled };
+          lines = filled.body.split('\n').map((label) => ({ label }));
+        }
         steps = lines
           .map((l) => ({ label: l.label.trim().slice(0, 300), required: l.required ?? false }))
           .filter((l) => l.label !== '')
@@ -303,6 +316,7 @@ export class AutomationEngine {
         })
       : null;
     return {
+      refused: undefined,
       taskTemplateId,
       steps,
       used,
@@ -1378,6 +1392,7 @@ export class AutomationEngine {
         max: number,
         kind: 'PORTAL_MESSAGE' | 'EMAIL' | 'SMS' | 'DOCUMENT_REQUEST' | undefined,
         own: { subject?: string | undefined; body?: string | undefined } = {},
+        given: Record<string, string> = {},
       ) => {
         const templateId = cfg.templateId;
         if (typeof templateId !== 'string') return Promise.resolve(null);
@@ -1390,6 +1405,7 @@ export class AutomationEngine {
             templateId,
             ...(kind ? { kind } : {}),
             values,
+            given,
             own,
             max,
           }),
@@ -1428,7 +1444,12 @@ export class AutomationEngine {
           case 'CREATE_TASK': {
             const dueIn = typeof cfg.dueInDays === 'number' ? cfg.dueInDays : null;
             const checklist = await this.inFirm(businessId, (tx) =>
-              this.taskTemplates(tx, businessId, cfg),
+              this.taskTemplates(tx, businessId, cfg, {
+                actor,
+                clientId: run.clientId as string,
+                record: { kind: run.recordKind ?? '', id: run.recordId },
+                values,
+              }),
             );
             if (!checklist)
               return {
@@ -1437,6 +1458,7 @@ export class AutomationEngine {
                 retryable: false,
                 detail: 'The checklist template is not active or no longer included in automations',
               };
+            if (checklist.refused) return checklist.refused;
             const created = await this.tasks.create(businessId, actor, {
               clientId: run.clientId as string,
               title: (text('title') ?? 'Task').slice(0, 200),
@@ -1476,7 +1498,7 @@ export class AutomationEngine {
                 detail: 'The client has no email address',
               };
             const own = { subject: text('subject'), body: text('body') };
-            const from = await words(10_000, 'PORTAL_MESSAGE', own);
+            const from = await words(TEMPLATE_STEPS.SEND_CLIENT_MESSAGE.max, 'PORTAL_MESSAGE', own);
             if (from && !from.ok) return from;
             const subject = from ? from.subject : own.subject;
             const body = from ? from.body : own.body;
@@ -1502,7 +1524,7 @@ export class AutomationEngine {
                 detail: 'The client is archived',
               };
             const own = { subject: text('subject'), body: text('body') };
-            const from = await words(10_000, 'EMAIL', own);
+            const from = await words(TEMPLATE_STEPS.SEND_CLIENT_EMAIL.max, 'EMAIL', own);
             if (from && !from.ok) return from;
             const subject = from ? from.subject : own.subject;
             const body = from ? from.body : own.body;
@@ -1692,7 +1714,9 @@ export class AutomationEngine {
                 retryable: false,
                 detail: 'The client is archived',
               };
-            const from = await words(1_600, 'SMS', { body: text('body') });
+            const from = await words(TEMPLATE_STEPS.SEND_CLIENT_SMS.max, 'SMS', {
+              body: text('body'),
+            });
             if (from && !from.ok) return from;
             const draft = await this.outbound.create(businessId, actor, {
               channel: 'SMS',
@@ -1830,10 +1854,12 @@ export class AutomationEngine {
                 detail: 'Choose an intake form',
               };
             const days = typeof cfg.dueInDays === 'number' ? cfg.dueInDays : null;
-            const from = await words(500, 'EMAIL', {
-              subject: text('subject'),
-              body: text('message'),
-            });
+            const from = await words(
+              TEMPLATE_STEPS.SEND_INTAKE.max,
+              'EMAIL',
+              { subject: text('subject'), body: text('message') },
+              intakeValues(cfg.channel),
+            );
             if (from && !from.ok) return from;
             const hex = createHash('sha1').update(`intake:${run.id}:${action.id}`).digest('hex');
             const idempotencyKey = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -1892,7 +1918,7 @@ export class AutomationEngine {
                 detail: 'The client has no open service of that kind',
               };
             const days = typeof cfg.dueInDays === 'number' ? cfg.dueInDays : null;
-            const from = await words(1_000, 'DOCUMENT_REQUEST', {
+            const from = await words(TEMPLATE_STEPS.REQUEST_DOCUMENTS.max, 'DOCUMENT_REQUEST', {
               subject: text('title'),
               body: text('instructions'),
             });
@@ -2122,7 +2148,7 @@ export class AutomationEngine {
                 detail: 'Portal resources are for business clients',
               };
             const link = `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${found.firm?.slug ?? ''}/resources/${page}`;
-            const from = await words(2_000, 'PORTAL_MESSAGE', {
+            const from = await words(TEMPLATE_STEPS.SEND_RESOURCE.max, 'PORTAL_MESSAGE', {
               subject: found.item.title,
               body: text('message'),
             });
@@ -2158,7 +2184,7 @@ export class AutomationEngine {
               tx.business.findFirst({ where: { id: businessId }, select: { slug: true } }),
             );
             const link = `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm?.slug ?? ''}/appointments`;
-            const from = await words(2_000, 'PORTAL_MESSAGE', {
+            const from = await words(TEMPLATE_STEPS.INVITE_TO_BOOK.max, 'PORTAL_MESSAGE', {
               subject: text('subject') || 'Book a time with us',
               body: text('message'),
             });

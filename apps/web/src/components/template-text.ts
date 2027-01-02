@@ -7,10 +7,32 @@ const ENTITIES: Record<string, string> = {
   nbsp: ' ',
 };
 
+const LINK =
+  /<a\s(?:[^>]*?\s)?href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>(?=(<a\s|\w)?)/gi;
+/**
+ * A link or button as its words and its address ("Pay Now: https://..."), the address once when the
+ * words are the address. Only web, mail and phone addresses; one still a [Field] stays to be filled.
+ * The same rule as toPlainText in the API's templates/html.ts.
+ */
+function linkText(_link: string, double = '', single = '', inner = '', next = ''): string {
+  const words = inner.replace(/<[^>]+>/g, '').replace(/(?:\s|&nbsp;)+/gi, ' ');
+  const href = (double || single).trim();
+  if (!/^(https?:\/\/|mailto:|tel:|\[)/i.test(href)) return words;
+  const address = href.replace(/^tel:/i, '').replace(/^mailto:([^?]*).*$/i, '$1');
+  const bare = (s: string) =>
+    /^tel:/i.test(href) ? s.replace(/\D/g, '') : s.toLowerCase().replace(/^https?:\/\/|\/$/g, '');
+  const label = words.trim();
+  const text =
+    bare(label) === bare(address)
+      ? label
+      : [label.replace(/:$/, ''), address].filter(Boolean).join(': ');
+  return `${/^ /.test(words) ? ' ' : ''}${text}${next || / $/.test(words) ? ' ' : ''}`;
+}
+
 /**
  * R3-R01: a rendered template body (safe HTML for an email or letter, plain text for an SMS) as
- * plain text for a message box: paragraphs and line breaks kept, list items bulleted, tags
- * dropped and entities decoded. No DOM needed, so it runs anywhere.
+ * plain text for a message box: paragraphs and line breaks kept, list items bulleted, links with
+ * their address, tags dropped and entities decoded. No DOM needed, so it runs anywhere.
  */
 export function toPlainText(html: string): string {
   if (!/<[a-z!/][\s\S]*>/i.test(html)) return html.trim();
@@ -19,6 +41,7 @@ export function toPlainText(html: string): string {
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<li[^>]*>/gi, '• ')
     .replace(/<\/(p|div|li|h[1-6]|tr|ul|ol)>/gi, '\n')
+    .replace(LINK, linkText)
     .replace(/<[^>]+>/g, '')
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
       if (code[0] === '#') {

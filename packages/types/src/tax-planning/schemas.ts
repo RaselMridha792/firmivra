@@ -946,6 +946,8 @@ export const SendPlanRequest = z.strictObject({
    * delivered version and leaves the status as it is.
    */
   purpose: z.enum(['REVIEW', 'DELIVERY']).optional().default('REVIEW'),
+  /** Templates M13: the template the message came from (active, usable, else 404); use recorded. */
+  messageTemplateId: z.uuid().optional(),
 });
 export type SendPlanRequest = z.input<typeof SendPlanRequest>;
 

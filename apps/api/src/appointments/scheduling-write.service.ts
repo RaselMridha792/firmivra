@@ -605,6 +605,9 @@ export class SchedulingWriteService {
       wallTime(updatedZone, Date.parse(to)) - wallTime(originalZone, from.getTime());
     const moveStart = details.startsAt ? shiftOf(before.startsAt, details.startsAt) : null;
     const moveEnd = details.endsAt ? shiftOf(before.endsAt, details.endsAt) : null;
+    // Templates M03: the words of this change name this appointment's own time, and its templates
+    // are recorded on it once: the others get the standard notice with their own date.
+    const { changeMessage: _w, changeTemplateId: _t, usedTemplateIds: _u, ...same } = details;
     for (const o of others) {
       const zone = o.timeZone ?? firmZone;
       const targetZone = details.timezone === undefined ? zone : updatedZone;
@@ -616,7 +619,7 @@ export class SchedulingWriteService {
         return new Date(zonedInstant(targetZone, day, minutes)).toISOString();
       };
       await this.updateOne(businessId, actor, o.id, {
-        ...details,
+        ...same,
         version: versionOf(o.updatedAt),
         ...(moveStart === null ? {} : { startsAt: moved(o.startsAt, moveStart) }),
         ...(moveEnd === null ? {} : { endsAt: moved(o.endsAt, moveEnd) }),

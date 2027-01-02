@@ -1549,6 +1549,19 @@ function FormBody({
             ? (o.offices?.find((x) => x.id === form.officeId)?.name ?? '')
             : ''),
   };
+  // A reminder goes out later, for every visit of a repeat: what the appointment has stays a field
+  // in its note and is filled when the reminder is sent, so a moved visit never names its old time.
+  const reminderValues = Object.fromEntries(
+    Object.entries(templateValues).map(([field, value]) => [
+      field,
+      value || (generating && field === 'Appointment Location/Link') ? `[${field}]` : '',
+    ]),
+  );
+  // One text shown on every visit of a repeat: its own date and time are left for staff to replace.
+  const instructionValues =
+    form.repeat === 'NONE'
+      ? templateValues
+      : { ...templateValues, 'Appointment Date': '', 'Appointment Time': '' };
   const typeName = type?.name ?? '—';
   const staffNames = o.staff.filter((s) => form.staffUserIds.includes(s.userId)).map((s) => s.name);
   const office = o.offices?.find((x) => x.id === form.officeId)?.name;
@@ -2116,6 +2129,7 @@ function FormBody({
               placeholder="Add appointment instructions for the client..."
               rows={3}
               maxLength={2000}
+              hint={form.attendees.length > 0 ? 'The other attendees see these too.' : undefined}
               value={form.clientInstructions}
               onChange={(e) => {
                 set('clientInstructions', e.target.value);
@@ -2131,7 +2145,9 @@ function FormBody({
               channel="Client instructions, shown to the client where you choose below"
               maxLength={2000}
               context={linkClientId ? { clientId: linkClientId } : {}}
-              values={templateValues}
+              // A1: everyone who attends sees them, so one client's own details are never filled in.
+              team={form.attendees.length > 0 ? 'The client and the other attendees' : undefined}
+              values={instructionValues}
               suggest={isAgendaWords}
               onPick={(t) => {
                 set('clientInstructions', t.text.slice(0, 2000));
@@ -2200,7 +2216,10 @@ function FormBody({
             <div className="flex flex-col gap-1" data-testid="change-message">
               <Textarea
                 label="Message about this change (optional)"
-                hint="Added to the email the client gets when the time or place changes. It is not kept on the appointment."
+                // R2, A1: the words name this appointment and its client, so only they get them.
+                hint={`Added to the email the client gets when the time or place changes. It is not kept on the appointment.${
+                  form.attendees.length > 0 ? ' Other attendees get the standard wording.' : ''
+                }${scope === 'THIS' ? '' : ' The other occurrences get the standard wording.'}`}
                 rows={2}
                 maxLength={500}
                 value={changeMessage}
@@ -2454,7 +2473,7 @@ function FormBody({
                       channel={`${label} reminder note, in the reminder the client receives`}
                       maxLength={500}
                       context={linkClientId ? { clientId: linkClientId } : {}}
-                      values={templateValues}
+                      values={reminderValues}
                       suggest={isReminderWords}
                       onPick={(t) => {
                         setReminders({

@@ -1464,6 +1464,9 @@ export class TaxPlansService {
         throw tpErrors.invalidStatus(
           "Deliver to Client comes after the client's approval: use Record Client Approval first",
         );
+      // Templates M13: checked before anything is sent; its use is recorded with the message.
+      if (body.messageTemplateId)
+        await requireUsableTemplate(ctx.tx, businessId, ctx.actor, body.messageTemplateId);
       let kept: { snapshot: Snapshot; asOf: Date | null; layoutFrom?: number };
       if (body.purpose === 'DELIVERY') {
         // The exact version the client approved, as it was kept: implementation work since then
@@ -1572,6 +1575,7 @@ export class TaxPlansService {
         ),
       body: prepared.message,
       repliesEnabled: true,
+      ...(body.messageTemplateId ? { messageTemplateId: body.messageTemplateId } : {}),
     });
     return this.run(businessId, tenant, userId, async (ctx) => {
       await this.read.load(ctx, id);

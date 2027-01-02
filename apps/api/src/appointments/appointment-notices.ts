@@ -30,7 +30,8 @@ export interface NoticeTo {
   noticeKind?: 'RESCHEDULE' | 'CONFIRMED';
   /**
    * Templates M03: the firm's own words for this one notice (a change or a no-show), in place of
-   * the appointment's stored ones; never kept on the appointment.
+   * the appointment's stored ones; never kept on the appointment. Written for its client, so the
+   * other attendees get the standard wording.
    */
   message?: string;
 }
@@ -215,10 +216,10 @@ export class AppointmentNotices {
         id: appointmentId,
         appointmentId,
         ...(to.noticeKind ? { noticeKind: to.noticeKind } : {}),
-        // Review 2 (B7, B9): the firm's own words and the instructions shown in email.
-        ...(await noticeWords(tx, businessId, appointmentId, template)),
-        ...(to.message ? { message: to.message } : {}),
       };
+      // Review 2 (B7, B9): the firm's own words and the instructions shown in email.
+      const words = (attendee: boolean) =>
+        noticeWords(tx, businessId, appointmentId, template, new Date(), 'EMAIL', attendee);
       const out: NotifyMessage<AppointmentNotice>[] = [];
       for (const p of people) {
         const account = await tx.clientAccount.findFirst({
@@ -239,7 +240,8 @@ export class AppointmentNotices {
           data: {
             name: account?.user.name ?? p.client.displayName,
             ...common,
-            ...(p.primary ? {} : { confirmAsk: false }),
+            ...(await words(!p.primary)),
+            ...(p.primary && to.message ? { message: to.message } : {}),
           },
         });
       }

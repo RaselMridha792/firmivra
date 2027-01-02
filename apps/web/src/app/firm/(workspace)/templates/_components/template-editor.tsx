@@ -53,6 +53,7 @@ import {
   structurePayload,
 } from './structure-panel';
 import { ArchiveDialog } from './template-actions';
+import { useTemplateGrants } from './template-grants';
 import { IMAGE_SIZING, useButtonDialog, useContentImages } from './content-tools';
 import { PreviewDialog } from './template-dialogs';
 import { TemplateHelp } from './template-help';
@@ -238,6 +239,10 @@ function Editor({
   const can = useMyGrants();
   // M19: who holds Approve on Templates (by default the Owner and Admins).
   const canActivate = role === 'OWNER' || can('TEMPLATES', 'APPROVE') || saved?.status === 'ACTIVE';
+
+  // M19: a new template, a duplicate, an archive or a restore need create; a saved one needs edit.
+  const { canUse, canCreate, canEdit } = useTemplateGrants();
+  const maySave = saved ? canEdit : canCreate;
 
   // TP-F05: unsaved work asks before it is lost: closing or reloading the tab (the browser's
   // words), the shared Back bar (SH1), and Cancel or the breadcrumb (Stay or Discard).
@@ -472,6 +477,13 @@ function Editor({
       {saved?.status === 'ARCHIVED' ? (
         <p className="rounded-lg bg-info-soft p-3 text-sm text-info">
           This template is archived. Restore it from the library to edit it.
+        </p>
+      ) : null}
+      {canUse && !maySave ? (
+        <p className="rounded-lg bg-info-soft p-3 text-sm text-info" data-testid="view-only">
+          {saved
+            ? 'You can view this template. Your role cannot change it.'
+            : 'Your role cannot create templates.'}
         </p>
       ) : null}
 
@@ -903,7 +915,9 @@ function Editor({
                 <span className="text-xs text-muted">
                   {dayText(v.savedAt)} · {v.savedBy.name}
                 </span>
-                {v.version !== saved.version ? (
+                {v.version === saved.version ? (
+                  <span className="text-xs text-muted">Current</span>
+                ) : canCreate ? (
                   <button
                     type="button"
                     className="text-sm font-medium text-link"
@@ -911,9 +925,7 @@ function Editor({
                   >
                     Restore<span className="sr-only"> version {v.version}</span>
                   </button>
-                ) : (
-                  <span className="text-xs text-muted">Current</span>
-                )}
+                ) : null}
               </li>
             ))}
           </ul>
@@ -977,16 +989,18 @@ function Editor({
           Cancel
         </Link>
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            className={outlined}
-            disabled={save.isPending}
-            onClick={() => doSave('DRAFT')}
-            data-testid="save-draft"
-          >
-            <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save as Draft
-          </button>
-          {saved ? (
+          {maySave ? (
+            <button
+              type="button"
+              className={outlined}
+              disabled={save.isPending}
+              onClick={() => doSave('DRAFT')}
+              data-testid="save-draft"
+            >
+              <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save as Draft
+            </button>
+          ) : null}
+          {saved && canCreate ? (
             <>
               <button
                 type="button"
@@ -1012,17 +1026,19 @@ function Editor({
               ) : null}
             </>
           ) : null}
-          <button
-            type="button"
-            className={gold}
-            disabled={save.isPending || saved?.status === 'ARCHIVED'}
-            onClick={() =>
-              doSave(form.status === 'DRAFT' && !saved && canActivate ? 'ACTIVE' : form.status)
-            }
-            data-testid="save-template"
-          >
-            <FloppyDisk aria-hidden weight="fill" className="size-5" /> Save Template
-          </button>
+          {maySave ? (
+            <button
+              type="button"
+              className={gold}
+              disabled={save.isPending || saved?.status === 'ARCHIVED'}
+              onClick={() =>
+                doSave(form.status === 'DRAFT' && !saved && canActivate ? 'ACTIVE' : form.status)
+              }
+              data-testid="save-template"
+            >
+              <FloppyDisk aria-hidden weight="fill" className="size-5" /> Save Template
+            </button>
+          ) : null}
         </div>
       </footer>
       {preview && saved ? (

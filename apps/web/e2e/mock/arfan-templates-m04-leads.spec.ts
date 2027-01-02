@@ -66,6 +66,33 @@ test('a field the lead has no value for holds the words until it is replaced', a
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
 });
 
+test('a payment field never goes into a text: it holds the words as any unfilled one', async ({
+  page,
+}) => {
+  await page.goto(app('/templates/new?kind=SMS'));
+  await page.getByLabel('Template Name').fill('Fake balance text');
+  await page.getByLabel('Message *').fill('Fake: you owe [Balance Due]. Pay: [Payment Link]');
+  await page.getByTestId('save-template').click();
+  await expect(page).toHaveURL(/\/templates\/[0-9a-f-]{36}\/edit/, { timeout: 60_000 });
+  // Within the app, so the mock keeps the new template.
+  await page.evaluate(
+    (to) =>
+      (
+        window as unknown as { next: { router: { push: (href: string) => void } } }
+      ).next.router.push(to),
+    `/leads/${lead(1)}/communications`,
+  );
+  await page
+    .getByTestId('card-communications')
+    .getByRole('button', { name: 'Send SMS' })
+    .click({ timeout: 60_000 });
+  await page.locator('[data-testid="use-template"][data-target="Lead SMS"]').click();
+  await page.getByRole('button', { name: 'Use Fake balance text', exact: true }).click();
+  const review = page.getByTestId('template-review');
+  await expect(review.getByRole('alert')).toContainText('[Balance Due], [Payment Link]');
+  await expect(page.getByRole('button', { name: 'Use these words' })).toBeDisabled();
+});
+
 test('consultation invite: from the appointment, with its day and time', async ({ page }) => {
   await page.goto(app(`/leads/${lead(4)}/appointments`));
   await page

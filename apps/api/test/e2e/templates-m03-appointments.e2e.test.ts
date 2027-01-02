@@ -12,9 +12,11 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { AppModule } from '../../src/app.module.js';
+import { noticeWords } from '../../src/appointments/notice-words.js';
 import { TokenService } from '../../src/auth/token.service.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { Notifier } from '../../src/notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 
 const fx = inject('fixtures');
@@ -368,5 +370,283 @@ describe('M03: Appointment templates in a cancel, a no-show and a change', () =>
       message: 'x'.repeat(501),
     });
     expect(res.status).toBe(400);
+  });
+});
+
+describe('M03: words that go out later, for other visits or to other attendees', () => {
+  const inA = <T>(fn: Parameters<typeof runInScope<T>>[2]) =>
+    runInScope(db, { kind: 'business', businessId: firms.a.id }, fn);
+  const dayOf = (at: Date) =>
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    }).format(at);
+  /** A client of firm A with a portal login, assigned to its Owner (not to the Staff member). */
+  const portalClient = async (name: string) => {
+    const user = { id: randomUUID(), email: `m03-${randomUUID().slice(0, 8)}@m03.test` };
+    await runInScope(db, { kind: 'platform' }, (tx) =>
+      tx.user.create({ data: { ...user, cognitoSub: user.id, pool: 'CLIENT', name } }),
+    );
+    return inA(async (tx) => {
+      const { id } = await tx.client.create({
+        data: {
+          businessId: firms.a.id,
+          displayName: name,
+          email: user.email,
+          assignedUserId: people.ownerA.id,
+        },
+        select: { id: true },
+      });
+      await tx.clientAccount.create({
+        data: {
+          businessId: firms.a.id,
+          userId: user.id,
+          clientId: id,
+          email: user.email,
+          status: 'ACTIVE',
+        },
+      });
+      return { id, email: user.email, userId: user.id };
+    });
+  };
+  const move = async (id: string, hours: number, body: object = {}) => {
+    const record = await call('get', `/appointments/${id}/record`, 'ownerA');
+    expectStatus(record, 200);
+    const r = record.body as { version: string; startsAt: string; endsAt: string };
+    expectStatus(
+      await call('patch', `/appointments/${id}/details`, 'ownerA', {
+        version: r.version,
+        startsAt: new Date(Date.parse(r.startsAt) + hours * HOUR).toISOString(),
+        endsAt: new Date(Date.parse(r.endsAt) + hours * HOUR).toISOString(),
+        overrideConflicts: { reason: 'Fake test time outside working hours' },
+        ...body,
+      }),
+      200,
+    );
+  };
+  /** A notice of this appointment; a cancellation's email names no id, and each person gets one. */
+  const noticeOf = (template: string, to: string, id: string) => {
+    const sent = outbox.filter((m) => m.template === template && m.to === to);
+    return (sent as { data: Record<string, unknown> }[]).find(
+      (m) => m.data['appointmentId'] === id || template === 'appointment.cancelled',
+    )?.data;
+  };
+
+  it("a reminder note's appointment fields are filled when it is sent, from the time as it is then", async () => {
+    const id = await appointment('a', 200);
+    const notes = {
+      EMAIL: 'See you on [Appointment Date] at [Appointment Time]. Bring [two copies].',
+      SMS: 'Fake plain note, January 12.',
+      PORTAL: 'We meet at [Appointment Location/Link].',
+    };
+    await inA((tx) =>
+      tx.appointmentReminder.createMany({
+        data: Object.entries(notes).map(([channel, note]) => ({
+          businessId: firms.a.id,
+          appointmentId: id,
+          channel: channel as 'EMAIL',
+          offsetMinutes: 1440,
+          note,
+        })),
+      }),
+    );
+    const old = (await statusOf(id)).startsAt;
+    await move(id, 72);
+    const { startsAt } = await statusOf(id);
+    expect(dayOf(startsAt)).not.toBe(dayOf(old));
+    const due = new Date(startsAt.getTime() - 24 * HOUR);
+    const words = (channel: 'EMAIL' | 'SMS' | 'PORTAL', attendee = false) =>
+      inA((tx) =>
+        noticeWords(tx, firms.a.id, id, 'appointment.reminder', due, channel, attendee),
+      ).then((w) => w.message);
+    const time = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(startsAt);
+    expect(await words('EMAIL')).toBe(
+      `See you on ${dayOf(startsAt)} at ${time}. Bring [two copies].`,
+    );
+    // A note already kept as plain text goes out as it is.
+    expect(await words('SMS')).toBe('Fake plain note, January 12.');
+    // No place on the appointment: the standard reminder, never the field itself.
+    expect(await words('PORTAL')).toBeNull();
+    // Written for the appointment's own client: another attendee gets the standard reminder.
+    expect(await words('EMAIL', true)).toBeNull();
+  });
+
+  it('a series: the words of a change go with that visit only; a cancel names each visit’s own date', async () => {
+    const t = await template();
+    const seriesId = await inA(
+      async (tx) =>
+        (
+          await tx.appointmentSeries.create({
+            data: {
+              businessId: firms.a.id,
+              frequency: 'WEEKLY',
+              occurrenceCount: 3,
+              timeZone: 'America/New_York',
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+    const ids = [
+      await appointment('a', 400),
+      await appointment('a', 400 + 7 * 24),
+      await appointment('a', 400 + 14 * 24),
+    ];
+    await inA((tx) =>
+      tx.appointment.updateMany({ where: { id: { in: ids } }, data: { seriesId } }),
+    );
+    await move(ids[0]!, 1, {
+      scope: 'FOLLOWING',
+      changeMessage: 'Fake: now on January 12.',
+      changeTemplateId: t,
+    });
+    const messages = ids.map(
+      (id) =>
+        sentFor('appointment.changed').find(
+          (m) => (m.data as { appointmentId?: string }).appointmentId === id,
+        )?.data as { message?: string | null } | undefined,
+    );
+    expect(messages.map((m) => m?.message ?? null)).toEqual([
+      'Fake: now on January 12.',
+      null,
+      null,
+    ]);
+    expect(messages.every((m) => m !== undefined)).toBe(true);
+    expect(await usesOf('a', t)).toHaveLength(1);
+
+    // A field with no value is refused, and nothing is cancelled.
+    const refused = await call('post', `/appointments/${ids[0]}/cancel`, 'ownerA', {
+      reason: 'We cannot meet at [Appointment Location/Link].',
+      scope: 'SERIES',
+    });
+    expectStatus(refused, 400);
+    expect((await statusOf(ids[0]!)).status).toBe('SCHEDULED');
+
+    expectStatus(
+      await call('post', `/appointments/${ids[0]}/cancel`, 'ownerA', {
+        reason: 'Fake: [Appointment Date] is cancelled.',
+        scope: 'SERIES',
+      }),
+      200,
+    );
+    const rows = await inA((tx) =>
+      tx.appointment.findMany({
+        where: { seriesId },
+        orderBy: { startsAt: 'asc' },
+        select: { startsAt: true, cancelReason: true },
+      }),
+    );
+    expect(rows.map((r) => r.cancelReason)).toEqual(
+      rows.map((r) => `Fake: ${dayOf(r.startsAt)} is cancelled.`),
+    );
+    expect(new Set(rows.map((r) => r.cancelReason)).size).toBe(3);
+  });
+
+  it("the client's words never reach another attendee: they get the standard wording", async () => {
+    const jamie = await portalClient('Jamie Fake');
+    const dana = await portalClient('Dana Fake');
+    const withDana = async (hours: number) => {
+      const id = await appointment('a', hours);
+      await inA(async (tx) => {
+        await tx.appointment.update({ where: { id }, data: { clientId: jamie.id } });
+        await tx.appointmentAttendee.create({
+          data: { businessId: firms.a.id, appointmentId: id, clientId: dana.id },
+        });
+      });
+      return id;
+    };
+    const both = (template: string, id: string, key: 'message' | 'reason') =>
+      [jamie.email, dana.email].map((to) => {
+        const data = noticeOf(template, to, id);
+        expect(
+          data,
+          `${template} to ${to === jamie.email ? 'the client' : 'the attendee'}`,
+        ).toBeDefined();
+        return data![key] ?? null;
+      });
+
+    const changed = await withDana(800);
+    await move(changed, 1, { changeMessage: 'Hello Jamie, we moved it.' });
+    expect(both('appointment.changed', changed, 'message')).toEqual([
+      'Hello Jamie, we moved it.',
+      null,
+    ]);
+
+    const missed = await withDana(-300);
+    expectStatus(
+      await call('post', `/appointments/${missed}/no-show`, 'ownerA', {
+        message: 'Hello Jamie, we missed you.',
+      }),
+      200,
+    );
+    expect(both('appointment.no-show', missed, 'message')).toEqual([
+      'Hello Jamie, we missed you.',
+      null,
+    ]);
+
+    const cancelled = await withDana(900);
+    expectStatus(
+      await call('post', `/appointments/${cancelled}/cancel`, 'ownerA', {
+        reason: 'Hello Jamie, we are closed that day.',
+      }),
+      200,
+    );
+    const reasons = ['Hello Jamie, we are closed that day.', null];
+    expect(both('appointment.cancelled', cancelled, 'reason')).toEqual(reasons);
+
+    // A failed email sent again keeps to it.
+    outbox.length = 0;
+    for (const { userId } of [jamie, dana]) {
+      const delivery = {
+        businessId: firms.a.id,
+        channel: 'EMAIL' as const,
+        notification: { entityId: cancelled, recipientUserId: userId },
+      };
+      const { id, attempts } = await inA(async (tx) => {
+        const row = await tx.notificationDelivery.findFirstOrThrow({ where: delivery });
+        await tx.notificationDelivery.update({
+          where: { id: row.id },
+          data: { status: 'FAILED', sentAt: null, lastError: 'NotifyDeliveryError' },
+        });
+        return row;
+      });
+      expect(await app.get(Notifier).retryDelivery(firms.a.id, id, attempts)).toBe('sent');
+    }
+    expect(both('appointment.cancelled', cancelled, 'reason')).toEqual(reasons);
+  });
+
+  it('Staff fill a template for the client of an appointment they run, and for no other', async () => {
+    const t = await template({
+      body: '<p>Hello [Client Full Name], your visit on [Appointment Date].</p>',
+    });
+    const client = await portalClient('Morgan Fake');
+    const other = await portalClient('Riley Fake');
+    const own = async (clientId: string, staffUserId: string) => {
+      const id = await appointment('a', 1000);
+      await inA((tx) => tx.appointment.update({ where: { id }, data: { clientId, staffUserId } }));
+      return id;
+    };
+    const mine = await own(client.id, people.staffA.id);
+    const owners = await own(client.id, people.ownerA.id);
+    const fill = (body: object) =>
+      call('post', `/templates/${t}/preview`, 'staffA', { live: true, ...body });
+    const filled = await fill({ clientId: client.id, appointmentId: mine });
+    expectStatus(filled, 200);
+    expect(filled.body).toMatchObject({ unresolved: [] });
+    expect((filled.body as { body: string }).body).toContain('Hello Morgan Fake, your visit on ');
+    for (const body of [
+      { clientId: client.id },
+      { clientId: client.id, appointmentId: owners },
+      { clientId: other.id, appointmentId: mine },
+    ]) {
+      expectStatus(await fill(body), 404);
+    }
   });
 });
