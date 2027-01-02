@@ -1406,6 +1406,10 @@ model Membership {
   invoicePayLinksCreated   InvoicePayLink[]       @relation("InvoicePayLinkCreatedBy")
   invoicePayLinksRevoked   InvoicePayLink[]       @relation("InvoicePayLinkRevokedBy")
 
+  // FIR-100: default appointment templates this member last changed, planning resources approved.
+  appointmentTypeTemplatesUpdated AppointmentTypeTemplate[] @relation("AppointmentTypeTemplateUpdatedBy")
+  taxPlanningResourcesApproved    TaxPlanningResource[]     @relation("TaxPlanningResourceApprover")
+
   // R1 (Oct 21): the locations this member is assigned to.
   officesAssigned           FirmOfficeMember[]
   // R1 (Oct 25, R60's request 13): codes sent to verify this member's phone.
@@ -4289,6 +4293,10 @@ model IntakeSubmission {
   signedAt          DateTime? @map("signed_at") @db.Timestamptz(3)
   signerIp          String?   @map("signer_ip") @db.Inet
   signerUserAgent   String?   @map("signer_user_agent")
+  /// FIR-100: the name of the form's service when this version was submitted, up to 200
+  /// characters; locked with the rest of the version, so it is set no later than the submit. Null
+  /// (every version before Jan 2): show the service's name as it is now.
+  serviceName       String?   @map("service_name")
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -4604,7 +4612,9 @@ model AppointmentType {
   servicePackages ServicePackage[]
 
   /// Client Portal Review 3 R16: who clients can book for it; none = every active staff member.
-  staff AppointmentTypeStaff[]
+  staff     AppointmentTypeStaff[]
+  /// Templates M03: its default message templates.
+  templates AppointmentTypeTemplate[]
 
   @@unique([businessId, name])
   @@unique([businessId, id])
@@ -4627,6 +4637,41 @@ model AppointmentTypeStaff {
   @@id([appointmentTypeId, userId])
   @@index([businessId, userId])
   @@map("appointment_type_staff")
+}
+
+/// Templates Review 3 M03: what an appointment message is about. The same words as the
+/// appointment's notice history, and BOOKING.
+enum AppointmentTemplateMoment {
+  BOOKING
+  CONFIRMATION
+  REMINDER
+  RESCHEDULE
+  CANCELLATION
+  NO_SHOW
+}
+
+/// Templates Review 3 M03 (FIR-100): the template an appointment type starts with for a moment and
+/// a channel, at most one for each. No row: no default, as before. It goes with its type or its
+/// template, and never blocks deleting either. That the template is active, and one the member may
+/// use, is for the API to check.
+model AppointmentTypeTemplate {
+  id              String                    @id @default(uuid(7)) @db.Uuid
+  businessId      String                    @map("business_id") @db.Uuid
+  typeId          String                    @map("type_id") @db.Uuid
+  moment          AppointmentTemplateMoment
+  channel         ReminderChannel
+  templateId      String                    @map("template_id") @db.Uuid
+  createdAt       DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  updatedByUserId String?                   @map("updated_by_user_id") @db.Uuid
+
+  type      AppointmentType @relation(fields: [businessId, typeId], references: [businessId, id], onDelete: Cascade)
+  template  MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Cascade)
+  updatedBy Membership?     @relation("AppointmentTypeTemplateUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([businessId, typeId, moment, channel])
+  @@index([businessId, templateId])
+  @@map("appointment_type_templates")
 }
 
 /// Appointments Review 2 (Save as Draft; Rasel's approval through the lead, Nov 14): the
@@ -4732,6 +4777,10 @@ model Appointment {
   // Internal meetings and leads' appointments (client optional) wait for the API: see the PR.
   /// The related service (the screens' Service column).
   serviceId            String?        @map("service_id") @db.Uuid
+  /// FIR-100: the service's name as it was when it was chosen, up to 200 characters, so renaming
+  /// the service does not rename the appointment. Null (every row before Jan 2): show the
+  /// service's name as it is now.
+  serviceName          String?        @map("service_name")
   /// An IANA name; empty means the firm's time zone (business_settings.timezone).
   timeZone             String?        @map("time_zone")
   /// A day-long entry: may run past 12 hours (up to 25, for a daylight saving day).
@@ -7947,6 +7996,8 @@ model MessageTemplate {
   esignLinks       EsignTemplateLink[]
   workflowLinks    TemplateWorkflowLink[]
   serviceLinks     ServiceTemplateLink[]
+  /// M03: the appointment types whose default it is.
+  appointmentTypes AppointmentTypeTemplate[]
 
   taskTemplate            TaskTemplate?            @relation(fields: [businessId, taskTemplateId], references: [businessId, id], onDelete: Restrict)
   documentRequestTemplate DocumentRequestTemplate? @relation(fields: [businessId, documentRequestTemplateId], references: [businessId, id], onDelete: Restrict)
@@ -12715,25 +12766,38 @@ model TaxPlanRequest {
 /// R1 (Nov 14, Review 2 C17, S6): the firm's own planning resources: its edited copy of a
 /// built-in one (catalog_key, at most one per firm and key) or its own. Archived, never deleted.
 model TaxPlanningResource {
-  id              String               @id @default(uuid(7)) @db.Uuid
-  businessId      String               @map("business_id") @db.Uuid
+  id               String               @id @default(uuid(7)) @db.Uuid
+  businessId       String               @map("business_id") @db.Uuid
   /// The built-in resource this edits (catalog.ts key); null for the firm's own.
-  catalogKey      String?              @map("catalog_key")
+  catalogKey       String?              @map("catalog_key")
   /// 1 to 200 characters.
-  title           String
+  title            String
   /// 1 to 100 characters.
-  category        String
-  kind            PlanningResourceKind
+  category         String
+  kind             PlanningResourceKind
   /// Up to 1000 characters: what is sent with it.
-  summary         String?
+  summary          String?
   /// Up to 20000 characters.
-  body            String?
-  clientFacing    Boolean              @default(false) @map("client_facing")
-  archivedAt      DateTime?            @map("archived_at") @db.Timestamptz(3)
-  createdByUserId String?              @map("created_by_user_id") @db.Uuid
-  updatedByUserId String?              @map("updated_by_user_id") @db.Uuid
-  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  body             String?
+  clientFacing     Boolean              @default(false) @map("client_facing")
+  /// FIR-100: what the resource is about and how far it was checked; each null until staff fill it.
+  /// The tax year it is for, 2000 to 2100.
+  taxYear          Int?                 @map("tax_year")
+  /// "FEDERAL" or a two-letter state code.
+  jurisdiction     String?
+  /// Where it comes from (a publication, a link), up to 500 characters.
+  source           String?
+  reviewedOn       DateTime?            @map("reviewed_on") @db.Date
+  /// Who approved it and when: both or neither.
+  approvedAt       DateTime?            @map("approved_at") @db.Timestamptz(3)
+  approvedByUserId String?              @map("approved_by_user_id") @db.Uuid
+  archivedAt       DateTime?            @map("archived_at") @db.Timestamptz(3)
+  createdByUserId  String?              @map("created_by_user_id") @db.Uuid
+  updatedByUserId  String?              @map("updated_by_user_id") @db.Uuid
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  approvedBy Membership? @relation("TaxPlanningResourceApprover", fields: [businessId, approvedByUserId], references: [businessId, userId], onDelete: Restrict)
 
   @@unique([businessId, id])
   @@unique([businessId, catalogKey])

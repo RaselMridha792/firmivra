@@ -96,6 +96,8 @@ describe('seed', () => {
       'esign_corrections',
       // Templates R3-R09: a group share exists only after staff share a template with a group.
       'message_template_group_shares',
+      // Templates M03: an appointment type has no default template until staff choose one.
+      'appointment_type_templates',
       // would be gone (no longer read) within the hour.
       'staff_import_previews',
       // The daily MRR rollup is the platform job's to write; the regular seed has no subscriptions.

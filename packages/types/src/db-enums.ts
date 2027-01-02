@@ -940,6 +940,17 @@ export type AuditActorType = z.infer<typeof AuditActorType>;
 export const SecurityAlertStatus = z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED', 'DISMISSED']);
 export type SecurityAlertStatus = z.infer<typeof SecurityAlertStatus>;
 
+/** Templates Review 3 M03: what an appointment message is about. The same words as the appointment's notice history, and BOOKING. */
+export const AppointmentTemplateMoment = z.enum([
+  'BOOKING',
+  'CONFIRMATION',
+  'REMINDER',
+  'RESCHEDULE',
+  'CANCELLATION',
+  'NO_SHOW',
+]);
+export type AppointmentTemplateMoment = z.infer<typeof AppointmentTemplateMoment>;
+
 /** Where a sign-up verification code was sent. */
 export const VerificationChannel = z.enum(['EMAIL', 'PHONE']);
 export type VerificationChannel = z.infer<typeof VerificationChannel>;
