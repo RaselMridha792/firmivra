@@ -52,7 +52,12 @@ const expectStatus = (res: Response, status: number) =>
 
 let slot = 0;
 /** A scheduled appointment of the firm's client, `hours` from now (negative: started). */
-const appointment = (firm: 'a' | 'b', hours: number) => {
+/** `over`: another client or staff member, set when it is made (the client can never change). */
+const appointment = (
+  firm: 'a' | 'b',
+  hours: number,
+  over: { clientId?: string; staffUserId?: string } = {},
+) => {
   slot += 1;
   const at = Date.now() + hours * HOUR + slot * HOUR;
   const f = firms[firm];
@@ -66,6 +71,7 @@ const appointment = (firm: 'a' | 'b', hours: number) => {
         startsAt: new Date(at),
         endsAt: new Date(at + HOUR / 2),
         locationKind: 'PHONE',
+        ...over,
       },
       select: { id: true },
     });
@@ -553,13 +559,12 @@ describe('M03: words that go out later, for other visits or to other attendees',
     const jamie = await portalClient('Jamie Fake');
     const dana = await portalClient('Dana Fake');
     const withDana = async (hours: number) => {
-      const id = await appointment('a', hours);
-      await inA(async (tx) => {
-        await tx.appointment.update({ where: { id }, data: { clientId: jamie.id } });
-        await tx.appointmentAttendee.create({
+      const id = await appointment('a', hours, { clientId: jamie.id });
+      await inA((tx) =>
+        tx.appointmentAttendee.create({
           data: { businessId: firms.a.id, appointmentId: id, clientId: dana.id },
-        });
-      });
+        }),
+      );
       return id;
     };
     const both = (template: string, id: string, key: 'message' | 'reason') =>
@@ -628,11 +633,8 @@ describe('M03: words that go out later, for other visits or to other attendees',
     });
     const client = await portalClient('Morgan Fake');
     const other = await portalClient('Riley Fake');
-    const own = async (clientId: string, staffUserId: string) => {
-      const id = await appointment('a', 1000);
-      await inA((tx) => tx.appointment.update({ where: { id }, data: { clientId, staffUserId } }));
-      return id;
-    };
+    const own = (clientId: string, staffUserId: string) =>
+      appointment('a', 1000, { clientId, staffUserId });
     const mine = await own(client.id, people.staffA.id);
     const owners = await own(client.id, people.ownerA.id);
     const fill = (body: object) =>
