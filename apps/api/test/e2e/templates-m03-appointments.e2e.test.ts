@@ -27,6 +27,8 @@ const people = { ownerA: person('owner-a'), staffA: person('staff-a'), ownerB: p
 type Who = keyof typeof people;
 const firms = { a: { id: '', client: '' }, b: { id: '', client: '' } };
 const outbox: NotifyMessage[] = [];
+/** True while the mail service is down: each email is refused. */
+let mailDown = false;
 
 let app: INestApplication;
 let appOrigin = '';
@@ -167,7 +169,7 @@ beforeAll(async () => {
     .useValue({
       send: (message: NotifyMessage) => {
         outbox.push(message);
-        return Promise.resolve();
+        return mailDown ? Promise.reject(new Error('Fake: mail is down')) : Promise.resolve();
       },
     })
     .compile();
@@ -596,32 +598,32 @@ describe('M03: words that go out later, for other visits or to other attendees',
       null,
     ]);
 
+    // The mail service is down for this one: both emails fail.
     const cancelled = await withDana(900);
+    mailDown = true;
     expectStatus(
       await call('post', `/appointments/${cancelled}/cancel`, 'ownerA', {
         reason: 'Hello Jamie, we are closed that day.',
       }),
       200,
     );
+    mailDown = false;
     const reasons = ['Hello Jamie, we are closed that day.', null];
     expect(both('appointment.cancelled', cancelled, 'reason')).toEqual(reasons);
 
-    // A failed email sent again keeps to it.
+    // Sent again later, each still has its own words.
     outbox.length = 0;
     for (const { userId } of [jamie, dana]) {
-      const delivery = {
-        businessId: firms.a.id,
-        channel: 'EMAIL' as const,
-        notification: { entityId: cancelled, recipientUserId: userId },
-      };
-      const { id, attempts } = await inA(async (tx) => {
-        const row = await tx.notificationDelivery.findFirstOrThrow({ where: delivery });
-        await tx.notificationDelivery.update({
-          where: { id: row.id },
-          data: { status: 'FAILED', sentAt: null, lastError: 'NotifyDeliveryError' },
-        });
-        return row;
-      });
+      const { id, attempts } = await inA((tx) =>
+        tx.notificationDelivery.findFirstOrThrow({
+          where: {
+            businessId: firms.a.id,
+            channel: 'EMAIL',
+            status: 'FAILED',
+            notification: { entityId: cancelled, recipientUserId: userId },
+          },
+        }),
+      );
       expect(await app.get(Notifier).retryDelivery(firms.a.id, id, attempts)).toBe('sent');
     }
     expect(both('appointment.cancelled', cancelled, 'reason')).toEqual(reasons);

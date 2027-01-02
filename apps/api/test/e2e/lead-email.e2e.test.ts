@@ -528,7 +528,7 @@ describe('a template filled from a lead (POST /business/templates/{id}/preview w
       '<p>[Client Portal Link] [Reschedule Link] [Document Upload Link] [Portal Message Link]</p>',
     );
     const lead = await newLead();
-    await book(lead.id, new Date(Date.now() + 2 * 24 * 60 * 60_000), 'Room one');
+    await book(lead.id, new Date(Date.now() + 3 * 24 * 60 * 60_000), 'Room one');
     const shown = ok(await preview(id, { leadId: lead.id, live: true })) as {
       body: string;
       unresolved: string[];
