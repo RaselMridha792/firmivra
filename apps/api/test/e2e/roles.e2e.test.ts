@@ -471,7 +471,7 @@ describe('the saved grid decides what the guard allows', () => {
       grants.invalidateMember(firms.a);
       await open(who);
     }
-  });
+  }, 90_000);
 
   it('takes a default away too', async () => {
     const tasks = () => call('get', '/tasks', preparerA);

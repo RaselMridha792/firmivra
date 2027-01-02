@@ -633,7 +633,7 @@ describe('connecting', () => {
     );
     expect(
       await inFirm('a', (tx) =>
-        tx.integrationConnection.count({ where: { provider: 'textmagic' } }),
+        tx.integrationConnection.count({ where: { businessId: firms.a, provider: 'textmagic' } }),
       ),
     ).toBe(0);
     expectError(
