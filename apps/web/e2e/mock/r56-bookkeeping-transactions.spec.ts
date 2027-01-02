@@ -228,7 +228,7 @@ test('A report is never approved past an open reconciliation; Mark Report Comple
   const inReview = page.getByRole('row').filter({ hasText: 'In Review' }).first();
   await inReview.getByRole('button', { name: /^Actions for / }).click();
   await page.getByRole('menuitem', { name: 'Approve', exact: true }).click();
-  await expect(page.getByText(/Approve every reconciliation/).first()).toBeVisible();
+  await expect(page.getByText(/reconciliation for every reconciled account/).first()).toBeVisible();
 
   await page.goto(`${app}/bookkeeping`);
   await page.getByRole('button', { name: 'Actions for Green Leaf Café LLC' }).first().click();

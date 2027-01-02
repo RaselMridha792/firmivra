@@ -663,7 +663,13 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
   });
   const [busy, setBusy] = useState(false);
   const day = Number(ownDay) || null;
+  // An empty row is left out; one filled in by half is asked for, never dropped.
   const savedRules = rules.filter((r) => r.match.trim() && r.category.trim());
+  const missing = rules.some((r) => !r.match.trim() !== !r.category.trim())
+    ? 'Fill in both fields of each categorization rule, or remove it.'
+    : cadence === 'CUSTOM' && !Number(months)
+      ? 'Say how many months each report covers.'
+      : null;
   const portalChanges = changedFlags(portal, w.portalDefaults, false);
   const alertChanges = changedFlags(alerts, w.alerts, true);
   // Only what changed is sent, so a save never fixes the firm's defaults on this client.
@@ -791,10 +797,7 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
           <h3 className="text-sm font-semibold text-heading">Categorization rules</h3>
           {rules.length === 0 ? <p className={quiet}>No rules yet.</p> : null}
           {rules.map((r, i) => (
-            <div
-              key={`${r.match}-${i}`}
-              className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]"
-            >
+            <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
               <Input
                 label="Description contains"
                 value={r.match}
@@ -827,8 +830,9 @@ export function SettingsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; on
             <Plus aria-hidden weight="bold" className="size-4" /> Add rule
           </button>
         </div>
+        {missing ? <p className="text-sm text-danger">{missing}</p> : null}
         <Button
-          disabled={busy || Object.keys(changes).length === 0}
+          disabled={busy || missing !== null || Object.keys(changes).length === 0}
           onClick={async () => {
             setBusy(true);
             const saved = await act(

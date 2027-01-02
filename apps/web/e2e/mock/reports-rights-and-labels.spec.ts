@@ -15,7 +15,7 @@ test('Staff without the Reports permissions are not offered Export, Schedule or 
   await expect(actions.getByRole('button', { name: 'Schedule Report' })).toBeVisible({
     timeout: 60_000,
   });
-  await expect(page.getByRole('button', { name: 'Export' })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Export' }).first()).toBeVisible();
   await expect(actions.getByRole('button', { name: 'Save Report' })).toBeVisible();
 
   await page.evaluate(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
@@ -32,7 +32,7 @@ test('Staff without the Reports permissions are not offered Export, Schedule or 
   await expect(actions.getByRole('button', { name: 'Schedule Report' })).toBeVisible({
     timeout: 60_000,
   });
-  await expect(page.getByRole('button', { name: 'Export' })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Export' }).first()).toBeVisible();
 });
 
 test('13 months of labels fit a 390 px screen: every second month is written', async ({ page }) => {

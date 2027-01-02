@@ -491,7 +491,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
   // Library") and its Saved Reports crumb return to that tab, page, search and filters.
   const from = safeOrigin(params.get(ORIGIN_PARAM));
   // RP-F13: Save Changes keeps the report's id; Save As makes a new one.
-  const canSaveChanges = !!savedOne.data?.canEdit && !savedOne.data.archived;
+  const canSaveChanges = may.create && !!savedOne.data?.canEdit && !savedOne.data.archived;
   const saveChanges = async () => {
     const definition = screenDefinition();
     if (!definition || !savedOne.data) return;

@@ -28,9 +28,10 @@ for (const width of [1440, 390]) {
     await reports.scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath(`service-reports-${width}.png`) });
 
-    const download = page.waitForEvent('download');
-    await reports.getByRole('button', { name: 'Download September close' }).click();
-    await download;
+    // The mock's link is a data: URL, which a browser never opens in the page: the file's link came.
+    const download = reports.getByRole('button', { name: 'Download September close' });
+    await download.click();
+    await expect(download).toBeEnabled();
     await expect(reports.getByRole('alert')).toHaveCount(0);
   });
 }

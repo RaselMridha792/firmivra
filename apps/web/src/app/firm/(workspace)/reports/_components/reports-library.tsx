@@ -533,7 +533,7 @@ export function ReportsLibrary() {
                         // RP-F12: only what the caller may do on this report.
                         items: [
                           { label: 'View', onSelect: () => router.push(open(`/reports/${r.id}`)) },
-                          ...(!r.canEdit || r.archived
+                          ...(!may.create || !r.canEdit || r.archived
                             ? []
                             : [
                                 { label: 'Rename', onSelect: () => setRenaming(r) },
@@ -559,7 +559,7 @@ export function ReportsLibrary() {
                           ...(may.export && !r.archived
                             ? [{ label: 'Export CSV', onSelect: () => void exportCsv(r) }]
                             : []),
-                          ...(!r.canEdit
+                          ...(!may.create || !r.canEdit
                             ? []
                             : r.archived
                               ? [

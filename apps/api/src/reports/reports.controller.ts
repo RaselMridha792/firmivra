@@ -286,7 +286,9 @@ export class ReportsController {
     return this.saved.restoreVersion(tenant.businessId, tenant, userId, id, version, body);
   }
 
+  /** A favorite is the member's own mark: who may view the report may set it. */
   @Put('saved/:id/favorite')
+  @Access('REPORTS', 'VIEW')
   favorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -297,6 +299,7 @@ export class ReportsController {
   }
 
   @Delete('saved/:id/favorite')
+  @Access('REPORTS', 'VIEW')
   unfavorite(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,

@@ -2791,10 +2791,9 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
       },
       { method: 'post', path: `${saved}/archive`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
       { method: 'post', path: `${saved}/restore`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
-      // A favourite is the member's own mark, but the grid reads PUT and DELETE as Edit and
-      // Delete, which the Manager's Reports cell does not give. Observed and kept.
-      { method: 'put', path: `${saved}/favorite`, staff: 'ok', manager: 'FORBIDDEN' },
-      { method: 'delete', path: `${saved}/favorite`, staff: 'ok', manager: 'FORBIDDEN' },
+      // A favourite is the member's own mark: viewing the report is enough.
+      { method: 'put', path: `${saved}/favorite`, staff: 'ok', manager: 'ok' },
+      { method: 'delete', path: `${saved}/favorite`, staff: 'ok', manager: 'ok' },
       {
         method: 'post',
         path: '/reports/exports',
