@@ -250,7 +250,7 @@ export function TaskDetailScreen({
             )}
           </p>
         </div>
-        {t ? (
+        {t && !t.readOnly ? (
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Task actions">
             {/* T-D16: a task a series made asks which to change: it, or the series from now on. */}
             {t.series ? (
@@ -352,7 +352,13 @@ export function TaskDetailScreen({
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
       {/* Tasks Review 3 R09: the next action and any blocker, before the details. */}
-      {t ? <NextStepPanel task={t} /> : null}
+      {t && !t.readOnly ? <NextStepPanel task={t} /> : null}
+      {t?.readOnly ? (
+        <p className="text-sm text-muted" role="note" data-testid="task-read-only">
+          You can read and acknowledge this task. Its client is assigned to someone else, so you
+          cannot change it or open the client.
+        </p>
+      ) : null}
       <div className="grid items-start gap-4 lg:grid-cols-2">
         {t ? <AcknowledgmentCard taskId={t.id} /> : null}
         <Card title="Details" testId="detail-info">
@@ -363,9 +369,17 @@ export function TaskDetailScreen({
                   // Review 2 (N05): the client and the related engagement open their records.
                   [
                     'Client',
-                    <OriginLink key="client" href={`/clients/${t.client.id}`} className={linkText}>
-                      {t.client.displayName}
-                    </OriginLink>,
+                    t.readOnly ? (
+                      t.client.displayName
+                    ) : (
+                      <OriginLink
+                        key="client"
+                        href={`/clients/${t.client.id}`}
+                        className={linkText}
+                      >
+                        {t.client.displayName}
+                      </OriginLink>
+                    ),
                   ],
                   ...(t.deadline
                     ? [
@@ -475,7 +489,7 @@ export function TaskDetailScreen({
                       className="size-5"
                       aria-label={c.label}
                       checked={!!c.completedAt}
-                      disabled={t.status !== 'OPEN' || item.isPending}
+                      disabled={!!t.readOnly || t.status !== 'OPEN' || item.isPending}
                       onChange={() =>
                         item.mutate({ itemId: c.id, done: !!c.completedAt }, { onError: fail })
                       }
@@ -509,54 +523,58 @@ export function TaskDetailScreen({
                   ))}
                 </ul>
               )}
-              <p className="text-text">
-                Depends on:{' '}
-                {t.dependsOn ? (
-                  <Link href={`/tasks/${t.dependsOn.id}`} className="text-link">
-                    {t.dependsOn.title}
-                  </Link>
-                ) : (
-                  'No prerequisite'
-                )}
-                {t.blocked ? <Badge tone="danger">Blocked</Badge> : null}
-              </p>
+              {t.readOnly ? null : (
+                <p className="text-text">
+                  Depends on:{' '}
+                  {t.dependsOn ? (
+                    <Link href={`/tasks/${t.dependsOn.id}`} className="text-link">
+                      {t.dependsOn.title}
+                    </Link>
+                  ) : (
+                    'No prerequisite'
+                  )}
+                  {t.blocked ? <Badge tone="danger">Blocked</Badge> : null}
+                </p>
+              )}
               {t.blockedReason ? <p className="text-text">Blocked: {t.blockedReason}</p> : null}
-              <ReminderHistory taskId={id} />
+              {t.readOnly ? null : <ReminderHistory taskId={id} />}
             </div>
           ) : (
             <p className={quiet}>{note}</p>
           )}
         </Card>
-        <Card title="Attachments" testId="detail-attachments">
-          {!t || t.attachments.length === 0 ? (
-            <p className={quiet}>{t ? 'No attachments.' : note}</p>
-          ) : (
-            <ul className="divide-y divide-divider text-sm">
-              {t.attachments.map((a) => (
-                <AttachmentRow
-                  key={a.id}
-                  taskId={id}
-                  taskVisible={t.clientVisible}
-                  attachment={a}
-                  onDone={(text) => done(text)()}
-                  onFail={(e) =>
-                    setMessage({
-                      // R01: a file in Trash or a firm folder says so in the firm's words.
-                      text: errorMessage(e, { ...DOCUMENT_ERRORS, ...TASK_ERRORS }),
-                      tone: 'error',
-                    })
-                  }
-                />
-              ))}
-            </ul>
-          )}
-        </Card>
+        {t?.readOnly ? null : (
+          <Card title="Attachments" testId="detail-attachments">
+            {!t || t.attachments.length === 0 ? (
+              <p className={quiet}>{t ? 'No attachments.' : note}</p>
+            ) : (
+              <ul className="divide-y divide-divider text-sm">
+                {t.attachments.map((a) => (
+                  <AttachmentRow
+                    key={a.id}
+                    taskId={id}
+                    taskVisible={t.clientVisible}
+                    attachment={a}
+                    onDone={(text) => done(text)()}
+                    onFail={(e) =>
+                      setMessage({
+                        // R01: a file in Trash or a firm folder says so in the firm's words.
+                        text: errorMessage(e, { ...DOCUMENT_ERRORS, ...TASK_ERRORS }),
+                        tone: 'error',
+                      })
+                    }
+                  />
+                ))}
+              </ul>
+            )}
+          </Card>
+        )}
         <Card title="Internal Notes (Not Visible to Clients)" testId="detail-notes">
           <p className="whitespace-pre-line text-sm text-text">
             {t?.internalNotes || <span className="text-muted">No internal notes.</span>}
           </p>
         </Card>
-        {t ? <DiscussionCard taskId={t.id} meId={me.user.id} /> : null}
+        {t ? <DiscussionCard taskId={t.id} meId={me.user.id} readOnly={t.readOnly} /> : null}
       </div>
       {dialog === 'scope' && t?.series ? (
         <Modal
@@ -645,7 +663,7 @@ export function TaskDetailScreen({
           }}
         />
       ) : null}
-      {dialog === 'recurring' && t && !t.series ? (
+      {dialog === 'recurring' && t && !t.series && !t.readOnly ? (
         <ConvertDialog
           task={t}
           onClose={() => setDialog(null)}

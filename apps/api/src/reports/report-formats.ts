@@ -1,7 +1,7 @@
 import { deflateRawSync } from 'node:zlib';
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
 import type { ReportKpi, ReportRange } from '@firmivra/types';
-import type { Computed } from './engine.js';
+import { type Computed, todayIn } from './engine.js';
 
 // IP-F23 (Octavia, Oct 27): a report exported as Excel (XLSX) or PDF, alongside CSV. The files
 // hold what the screen's table holds (the same columns, rows and totals); the PDF adds the title,
@@ -294,7 +294,7 @@ export async function toPdf(
   y -= 18;
   text(
     winAnsi(
-      `${info.range.label} (${info.range.from} to ${info.range.to}, ${info.range.timezone}) - generated ${info.generatedAt.toISOString().slice(0, 10)}`,
+      `${info.range.label} (${info.range.from} to ${info.range.to}, ${info.range.timezone}) - generated ${todayIn(info.range.timezone, info.generatedAt)}`,
     ),
     PAGE.margin,
     9,

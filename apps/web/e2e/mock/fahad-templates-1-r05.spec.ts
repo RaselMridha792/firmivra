@@ -26,6 +26,17 @@ test('opening changes nothing; Unsubscribe confirms and keeps essential emails',
   await expect(card.getByRole('status')).toContainText('no longer send you announcement emails');
 });
 
+test('a campaign email’s link opens the same page, with its own words', async ({ page }) => {
+  const token = `0199c0f0-0000-7000-8000-000000000001.0199c0f0-0000-7000-8000-00000000c600${'ab'.repeat(32)}`;
+  await page.goto(page$('lvp', `#token=${token}`));
+  const card = page.getByTestId('announcement-unsubscribe');
+  await expect(card.getByRole('heading', { name: 'Stop These Emails?' })).toBeVisible();
+  await expect(card.getByTestId('essential-notices')).toBeVisible();
+  await card.getByRole('button', { name: 'Unsubscribe' }).click();
+  await expect(card.getByRole('heading', { name: 'You Are Unsubscribed' })).toBeVisible();
+  await expect(card.getByRole('status')).toContainText('no longer send you these emails');
+});
+
 test('a missing or wrong link opens nothing', async ({ page }) => {
   for (const url of [
     page$('lvp', ''),

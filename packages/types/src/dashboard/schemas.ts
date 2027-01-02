@@ -42,7 +42,7 @@ export const DashboardKpis = z.object({
   returnsInProgress: DashboardKpi.optional(),
   /**
    * Tax returns Accepted in the period (Octavia's K5: not Transmitted, not Rejected), as Tax
-   * Returns lists them with Status Accepted and the period's accepted dates; previous: in the
+   * Returns lists them with the period's accepted dates, closed since or not; previous: in the
    * period before.
    */
   acceptedReturns: DashboardKpi.optional(),
@@ -177,7 +177,7 @@ export const DashboardPipeline = z.object({
   inProgress: Count.nullable().optional(),
   /**
    * Tax returns Accepted in the period (K5: not Transmitted, not Rejected), as Tax Returns lists
-   * them with Status Accepted and the period's accepted dates. The stage reads "Accepted".
+   * them with the period's accepted dates, closed since or not. The stage reads "Accepted".
    */
   completed: Count.nullable().optional(),
   /** The period `completed` counts, and its days. */

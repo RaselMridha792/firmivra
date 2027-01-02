@@ -16,9 +16,17 @@ import {
   INTEGRATION_ERROR_TEXTS,
 } from './manage-integration-shared';
 
-/** A connection that has never finished a sync: its first one runs only from its review. */
+/**
+ * A connection that has never finished a sync since it was connected (or connected again): its
+ * first one runs only from its review. As the API, one that left some records out counts as run.
+ */
 export const neverSynced = (detail: IntegrationConnectionDetail | null | undefined) =>
-  !!detail && !detail.lastSyncAt && !detail.health.lastSuccessAt;
+  !!detail &&
+  ![
+    detail.lastSyncAt,
+    detail.health.lastSuccessAt,
+    ...detail.recentRuns.filter((r) => r.status === 'PARTIAL').map((r) => r.createdAt),
+  ].some((at) => at && Date.parse(at) >= Date.parse(detail.connectedAt));
 
 /** The sync button's words: "Run First Sync" before any sync, else "Sync Now". */
 export const syncLabel = (detail: IntegrationConnectionDetail | null | undefined) =>

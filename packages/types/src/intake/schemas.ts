@@ -101,9 +101,9 @@ export const SubmitIntakeRequest = z.strictObject({
   signature: IntakeSignatureInput,
   /**
    * Review Two row 21: the recipient ticked the firm's consent checkbox (Intake Form Settings >
-   * Consent checkbox required; `consentRequired` of MyIntake and LinkIntake). A portal intake or a
-   * lead's link without it while the setting is on: 400 CONSENT_REQUIRED. Kept in the submit's
-   * audit (consent and its time). Begin Online does not ask it.
+   * Consent checkbox required; `consentRequired` of MyIntake, LinkIntake and BeginDraft). A portal
+   * intake, a lead's link or a Begin Online draft without it while the setting is on: 400
+   * CONSENT_REQUIRED. Kept in the submit's audit (consent and its time).
    */
   consent: z.literal(true).optional(),
 });

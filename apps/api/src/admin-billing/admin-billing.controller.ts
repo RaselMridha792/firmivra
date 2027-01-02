@@ -60,15 +60,12 @@ import {
   SetBillingRecurringStatusRequest,
   UpdateBillingSettingsRequest,
   VoidBillingRequest,
-  BillingActionReasonRequest,
   BillingPaymentIssuesPage,
   BillingPaymentIssuesQuery,
   DisputeDecisionRequest,
   PlatformDisputeItem,
   PlatformPaymentAttemptItem,
-  RetryBillingInvoiceRequest,
   SaveDisputeNoteRequest,
-  SendFailureEmailRequest,
   UploadDisputeEvidenceRequest,
 } from '@firmivra/types';
 import { z } from 'zod';
@@ -449,15 +446,6 @@ export class AdminBillingController {
     return this.billing.paymentIssues(query);
   }
 
-  @Post('invoices/:id/retry')
-  @HttpCode(200)
-  retryInvoice(
-    @Param('id', pipe(BillingInvoiceId)) id: string,
-    @Body(pipe(RetryBillingInvoiceRequest)) body: Out<typeof RetryBillingInvoiceRequest>,
-  ) {
-    return this.billing.retryInvoice(id, body);
-  }
-
   @Get('invoices/:id/attempts')
   invoiceAttempts(
     @Param('id', pipe(BillingInvoiceId)) id: string,
@@ -465,37 +453,10 @@ export class AdminBillingController {
     return this.billing.invoiceAttempts(id);
   }
 
-  @Post('invoices/:id/send-failure-email')
-  @HttpCode(200)
-  sendFailureEmail(
-    @Param('id', pipe(BillingInvoiceId)) id: string,
-    @Body(pipe(SendFailureEmailRequest)) body: Out<typeof SendFailureEmailRequest>,
-  ): Promise<BillingOk> {
-    return this.billing.sendFailureEmail(id, body);
-  }
-
   @Post('invoices/:id/contact-firm')
   @HttpCode(200)
   contactFirm(@Param('id', pipe(BillingInvoiceId)) id: string): Promise<BillingOk> {
     return this.billing.contactFirm(id);
-  }
-
-  @Post('firms/:id/suspend')
-  @HttpCode(200)
-  suspendFirm(
-    @Param('id', pipe(BillingFirmId)) id: string,
-    @Body(pipe(BillingActionReasonRequest)) body: Out<typeof BillingActionReasonRequest>,
-  ): Promise<BillingOk> {
-    return this.billing.suspendFirm(id, body);
-  }
-
-  @Post('firms/:id/cancel')
-  @HttpCode(200)
-  cancelFirm(
-    @Param('id', pipe(BillingFirmId)) id: string,
-    @Body(pipe(BillingActionReasonRequest)) body: Out<typeof BillingActionReasonRequest>,
-  ): Promise<BillingOk> {
-    return this.billing.cancelFirm(id, body);
   }
 
   @Get('disputes')

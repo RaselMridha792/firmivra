@@ -519,6 +519,7 @@ function buildPackage(
     serviceCount: items.filter((x) => x.included).length,
     packagePriceCents: priced.packagePriceCents,
     savingsCents: priced.savingsCents,
+    linkLive: true,
     updatedAt: ago(3),
     services: items.map(({ serviceId, included }) => {
       const sv = s.services.find((x) => x.id === serviceId);

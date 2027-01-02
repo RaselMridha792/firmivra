@@ -9,13 +9,22 @@ import {
   type NotificationEvent,
   type NotificationTargetKind,
   notificationLink,
+  type ReminderChannel,
 } from '@firmivra/types';
 import { announcementSettingsIn } from '../client-portal/announcement-policy.js';
-import { mergeValues } from '../communications/merge-values.js';
+import { mergeFirm, mergeValues } from '../communications/merge-values.js';
 import { fill } from '../templates/merge-fields.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
-import { minutesOf, timeOfDayFromDb, zonedInstant } from '../appointments/calendar.js';
-import { leadNotice, noticeWords, portalNoticeWords } from '../appointments/notice-words.js';
+import { minutesOf, timeOfDayFromDb, zonedDate, zonedInstant } from '../appointments/calendar.js';
+import {
+  leadNotice,
+  loginlessReminders,
+  noticeWords,
+  outcomeFor,
+  outcomeOf,
+  portalNoticeWords,
+  type ReminderOutcome,
+} from '../appointments/notice-words.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
@@ -84,6 +93,11 @@ export interface NotifyEventInput {
    */
   toUserIds?: readonly string[];
   /**
+   * Only for blocked-time.created, when a block was saved around appointments, in pieces: the time
+   * that was asked for, and whether the whole firm's. The notice says this, not the one piece.
+   */
+  asked?: { startsAt: Date; endsAt: Date; wholeFirm: boolean };
+  /**
    * Only for an event in CLIENT_NAMED_EVENTS (an announcement's notice, CP-3d), and required
    * there: the client the occurrence is for, among the record's own recipients. The record's
    * loader checks it (a client the announcement wasn't published to reaches nobody).
@@ -105,6 +119,8 @@ export interface NotifyResult {
    * the same `eventKey`; nobody to notify is `{ written: 0 }` without it.
    */
   failed?: true;
+  /** A configured appointment reminder (`channels` given): how it ended on each channel chosen. */
+  reminder?: Partial<Record<ReminderChannel, ReminderOutcome>>;
 }
 
 /**
@@ -140,8 +156,12 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   'tax-plan.review-requested',
   // B10: a business plan's advisor and sender, when the client approves it in the portal.
   'advisory-plan.client-approved',
+  // Settings AV-12: the member whose time was blocked, everyone, or the Owners and Admins.
+  'blocked-time.created',
   // Compliance Review 3 (Send Reminder Now): the deadline's assigned member.
   'compliance-deadline.reminder',
+  // Its past due notice: the assigned member, or the Owners and Admins.
+  'compliance-deadline.past-due',
 ]);
 
 /**
@@ -163,6 +183,7 @@ export const STAFF_EMAIL_EVENTS: ReadonlySet<NotificationEvent> = new Set<Notifi
   'package-order.placed',
   // Compliance Review 3 (Send Reminder Now): the assigned member's reminder.
   'compliance-deadline.reminder',
+  'compliance-deadline.past-due',
 ]);
 
 /** A programming error in the call (unknown event, bad id, a side the event never reaches). */
@@ -285,15 +306,16 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
         where: { businessId, id: clientId },
         select: { displayName: true, email: true, phone: true },
       }),
-      tx.business.findUnique({ where: { id: businessId }, select: { name: true } }),
+      // A title holds no links.
+      mergeFirm(tx, businessId, null),
       tx.customMergeField.findMany({
         where: { businessId },
-        select: { label: true, fallback: true },
+        select: { key: true, label: true, fallback: true },
       }),
     ]);
     const values = mergeValues(
       client ? { name: client.displayName, email: client.email, phone: client.phone } : null,
-      firm?.name ?? '',
+      firm,
       custom,
     );
     const title = short(a.subject ? fill(a.subject, values, 'text').text : null);
@@ -536,6 +558,35 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
   },
   // B10: a business plan the client approved in the portal; the text names the plan (the firm's
   // own words) and the client.
+  blocked_time: async (tx, businessId, id) => {
+    const b = await tx.blockedTime.findFirst({
+      where: { businessId, id },
+      select: {
+        startsAt: true,
+        endsAt: true,
+        kind: true,
+        member: { select: { user: { select: { name: true } } } },
+      },
+    });
+    if (!b) return null;
+    const timeZone = await firmTimeZone(tx, businessId);
+    return {
+      clientId: null,
+      values: {
+        member: b.member ? short(b.member.user.name) : null,
+        startsAt: b.startsAt.toISOString(),
+        endsAt: b.endsAt.toISOString(),
+        timeZone,
+        // Time off is whole days: it ends as the day after its last one starts.
+        ...(b.kind === 'TIME_OFF'
+          ? {
+              firstDay: zonedDate(timeZone, b.startsAt.getTime()),
+              lastDay: zonedDate(timeZone, b.endsAt.getTime() - 1),
+            }
+          : {}),
+      },
+    };
+  },
   advisory_plan: async (tx, businessId, id) => {
     const p = await tx.advisoryPlan.findFirst({
       where: { businessId, id },
@@ -629,6 +680,7 @@ const EMAIL_EVENTS = new Set<NotificationEvent>([
   // Compliance Review 3 (Send Reminder Now): the member's and, when chosen, the client's.
   'compliance-deadline.reminder',
   'compliance-deadline.client-reminder',
+  'compliance-deadline.past-due',
 ] satisfies (NotificationEvent & NotifyTemplate)[]);
 
 /** Whether a recipient gets the event's email copy: a client, or a member for a staff email event. */
@@ -751,14 +803,18 @@ async function stillLive(
     return a !== null && (settings?.announcementsEnabled ?? true);
   }
   // Compliance Review 3: still open and, for the client, still shown to them.
-  if (event === 'compliance-deadline.reminder' || event === 'compliance-deadline.client-reminder') {
+  if (
+    event === 'compliance-deadline.reminder' ||
+    event === 'compliance-deadline.client-reminder' ||
+    event === 'compliance-deadline.past-due'
+  ) {
     const d = await db.complianceDeadline.findFirst({
       where: { businessId, id, archivedAt: null, status: { in: [...OPEN_DEADLINE] } },
       select: { ...officialDueSelect, clientVisible: true },
     });
     return (
       !!d &&
-      (event === 'compliance-deadline.reminder' || d.clientVisible) &&
+      (event !== 'compliance-deadline.client-reminder' || d.clientVisible) &&
       (typeof payload.dueOn !== 'string' || officialDueOnOf(d) === payload.dueOn)
     );
   }
@@ -1003,6 +1059,9 @@ export class Notifier {
     } else if (named !== undefined) {
       throw new NotificationInputError(`${event}: the client is the record's, not the caller's`);
     }
+    const wholeTime = input.asked;
+    if (wholeTime && event !== 'blocked-time.created')
+      throw new NotificationInputError(`${event}: the times are the record's, not the caller's`);
     const skipped = input.excludeUserIds;
     if (skipped !== undefined) {
       if (skipped.length > 50)
@@ -1029,13 +1088,24 @@ export class Notifier {
     const reached: { direct: Copy[]; clients: Copy[] } = { direct: [], clients: [] };
     try {
       written = await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
-        const loaded = await RECORDS[def.kind](
+        const found = await RECORDS[def.kind](
           tx,
           businessId,
           recordId.toLowerCase(),
           named?.toLowerCase(),
         );
-        if (!loaded) return [];
+        if (!found) return [];
+        const loaded = wholeTime
+          ? {
+              ...found,
+              values: {
+                ...found.values,
+                ...(wholeTime.wholeFirm ? { member: null } : {}),
+                freeFrom: wholeTime.startsAt.toISOString(),
+                freeTo: wholeTime.endsAt.toISOString(),
+              },
+            }
+          : found;
         // A3: a waitlist offer is the appointment's own client's, never its attendees'.
         const record =
           event === 'appointment.waitlist-offer' ? { ...loaded, alsoClientIds: [] } : loaded;
@@ -1126,6 +1196,7 @@ export class Notifier {
       this.logger.log(`${what}: nobody to notify`);
 
     const target = { kind: def.kind, id: recordId.toLowerCase() };
+    const withoutLogin: ReminderOutcome[] = [];
     if (mail) {
       // The actor's confirmation has no bell item, so no outbox row: one attempt.
       if (actor.copy?.recipient.email) {
@@ -1152,42 +1223,100 @@ export class Notifier {
         });
       }
       // P4-1: a lead's own appointment has no login to reach: its reminder goes to the lead's
-      // email, without the portal link and never as a text (`leadNotice`).
+      // email, without the portal link and never as a text (`leadNotice`). A client with no login
+      // gets theirs at the client record's email, as the booking's confirmation.
       if (event === 'appointment.reminder' && sides.includes('client')) {
-        await this.sendLeadReminder(businessId, target.id);
+        withoutLogin.push(...(await this.remindWithoutLogin(businessId, target.id, input.at)));
       }
     }
-    if (text && reached.clients.length > 0) {
-      await this.sendTexts(text, businessId, reached.clients, target);
-    }
-    return { written: written.length };
+    const texts =
+      text && reached.clients.length > 0
+        ? await this.sendTexts(text, businessId, reached.clients, target)
+        : [];
+    const asked = event === 'appointment.reminder' && sides.includes('client') && input.channels;
+    if (!asked) return { written: written.length };
+    const mails = mail ? await this.emailOutcomes(businessId, input.eventKey) : [];
+    return {
+      written: written.length,
+      reminder: {
+        ...(bell ? { PORTAL: reached.clients.length > 0 ? 'SENT' : 'NO_LOGIN' } : {}),
+        ...(mail ? { EMAIL: outcomeFor([...mails, ...withoutLogin]) ?? 'NO_EMAIL' } : {}),
+        ...(text ? { SMS: outcomeFor(texts) ?? 'NO_LOGIN' } : {}),
+      },
+    };
   }
 
-  /** P4-1: the lead's reminder of its own appointment, when it has one to get; ids-only log. */
-  private async sendLeadReminder(businessId: string, appointmentId: string): Promise<void> {
+  /** The reminder of a lead's own appointment, or of a client with no login; ids-only log. */
+  private async remindWithoutLogin(
+    businessId: string,
+    appointmentId: string,
+    at?: Date,
+  ): Promise<ReminderOutcome[]> {
+    const failed = (error: unknown): ReminderOutcome => {
+      this.logger.warn(
+        `appointment.reminder for appointment ${appointmentId}: a copy without a login failed (${errorName(error)})`,
+      );
+      return 'NOT_ACCEPTED';
+    };
     try {
-      const message = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+      const scope = { kind: 'business', businessId } as const;
+      const lead = await this.database.withScope(scope, (tx) =>
         leadNotice(tx, businessId, appointmentId, 'appointment.reminder'),
       );
-      if (message) await this.sender.send(message);
+      const link = await this.portalLink(businessId, { kind: 'appointment', id: appointmentId });
+      const messages = lead
+        ? [lead]
+        : await this.database.withScope(scope, (tx) =>
+            loginlessReminders(tx, businessId, appointmentId, link, at),
+          );
+      const out: ReminderOutcome[] = [];
+      for (const message of messages) {
+        if (message) out.push(await this.sender.send(message).then(outcomeOf, failed));
+        else out.push('NO_EMAIL');
+      }
+      return out;
     } catch (error) {
-      this.logger.warn(
-        `appointment.reminder for appointment ${appointmentId}: the lead's copy failed (${errorName(error)})`,
+      return [failed(error)];
+    }
+  }
+
+  /** How the email copies of one occurrence stand in the outbox. */
+  private async emailOutcomes(businessId: string, eventKey?: string): Promise<ReminderOutcome[]> {
+    if (!eventKey) return [];
+    try {
+      const rows = await this.database.forBusiness(businessId).notificationDelivery.findMany({
+        where: { businessId, channel: 'EMAIL', notification: { eventKey } },
+        select: { status: true, lastError: true },
+      });
+      return rows.map((d) =>
+        d.status === 'QUEUED' || d.status === 'FAILED'
+          ? 'NOT_ACCEPTED'
+          : d.status !== 'SKIPPED'
+            ? 'SENT'
+            : d.lastError === 'PREFERENCE_OFF'
+              ? 'TURNED_OFF'
+              : d.lastError === 'LOG_ONLY'
+                ? 'NOT_ACTIVE'
+                : 'NO_EMAIL',
       );
+    } catch (error) {
+      this.logger.warn(`appointment.reminder: outcome not read (${errorName(error)})`);
+      return ['NOT_ACCEPTED'];
     }
   }
 
   /**
    * The text copy, once for each client: only when the firm sends texts and the login has a
-   * phone; NotifyService then skips anyone who has not agreed to texts in the category. Ids only
-   * in the log, never a number.
+   * phone; NotifyService then skips anyone who has not agreed to texts in the category. Returns
+   * how each ended. Ids only in the log, never a number.
    */
   private async sendTexts(
     template: NotifyTemplate,
     businessId: string,
     clients: { recipient: Recipient; values: Payload }[],
     target: { kind: NotificationTargetKind; id: string },
-  ): Promise<void> {
+  ): Promise<ReminderOutcome[]> {
+    const out: ReminderOutcome[] = [];
     try {
       const db = this.database.forBusiness(businessId);
       const settings = await db.messageSettings.findUnique({
@@ -1196,7 +1325,7 @@ export class Notifier {
       });
       if (!settings?.smsEnabled) {
         this.logger.log(`${template} for ${target.kind} ${target.id}: the firm sends no texts`);
-        return;
+        return ['TEXTS_OFF'];
       }
       const phones = await db.user.findMany({
         where: { id: { in: clients.map((c) => c.recipient.userId) } },
@@ -1213,11 +1342,14 @@ export class Notifier {
           : null;
       for (const c of clients) {
         const to = phones.find((p) => p.id === c.recipient.userId)?.phone;
-        if (!to) continue;
+        if (!to) {
+          out.push('NO_PHONE');
+          continue;
+        }
         const v = c.values;
         const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');
         try {
-          await this.sender.send({
+          const sent = await this.sender.send({
             template,
             to,
             businessId,
@@ -1236,17 +1368,21 @@ export class Notifier {
                     }
                   : { title: str('title'), dueOn: str('dueOn') || null, link },
           } as NotifyMessage);
+          out.push(outcomeOf(sent));
         } catch (error) {
           this.logger.warn(
             `${template} for user ${c.recipient.userId} not sent (${errorName(error)})`,
           );
+          out.push('NOT_ACCEPTED');
         }
       }
     } catch (error) {
       this.logger.warn(
         `${template} for ${target.kind} ${target.id} not sent (${errorName(error)})`,
       );
+      out.push('NOT_ACCEPTED');
     }
+    return out;
   }
 
   /** The record's page on the firm's portal, from config (never from the caller). */
@@ -1496,7 +1632,8 @@ export class Notifier {
       const payLink = await this.payLink(template, businessId, recipient, target);
       const data =
         template === 'compliance-deadline.reminder' ||
-        template === 'compliance-deadline.client-reminder'
+        template === 'compliance-deadline.client-reminder' ||
+        template === 'compliance-deadline.past-due'
           ? { name: recipient.name, title: str('title'), dueOn: str('dueOn'), link }
           : template === 'task.reminder'
             ? {

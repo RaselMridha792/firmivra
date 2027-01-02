@@ -47,6 +47,20 @@ describe('attachmentChecks', () => {
   });
 });
 
+describe('attachmentChecks: what an email can carry', () => {
+  it('refuses files on an announcement, and more than 20 MB together on an email', () => {
+    expect(attachmentChecks([file('CLEAN')], 'ANNOUNCEMENT')).toMatchObject([
+      { code: 'ATTACHMENT_NOT_READY', severity: 'BLOCK' },
+    ]);
+    expect(attachmentChecks([], 'ANNOUNCEMENT')).toEqual([]);
+    const big = { ...file('CLEAN'), sizeBytes: 10 * 1024 * 1024 };
+    expect(attachmentChecks([big, big], 'EMAIL')).toEqual([]);
+    expect(attachmentChecks([big, big, file('CLEAN')], 'EMAIL')).toMatchObject([
+      { code: 'ATTACHMENT_NOT_READY', severity: 'BLOCK' },
+    ]);
+  });
+});
+
 describe('CommunicationsScanHandler', () => {
   const setup = (rows: { id: string; attachments: unknown }[]) => {
     const written: unknown[] = [];

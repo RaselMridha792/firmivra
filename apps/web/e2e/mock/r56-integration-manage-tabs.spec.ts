@@ -291,6 +291,10 @@ test('the custom API setup saves, rotates a write-only secret and sends a test',
     'https://hooks.example.test/lvp',
   );
   await expect(setup).toContainText('ends in 9f2c');
+  // What does not work yet says so, and no inbound address is offered.
+  await expect(setup.getByText('Not active yet')).toHaveCount(2);
+  await expect(setup.getByTestId('custom-events-note')).toContainText('only Send Test Event sends');
+  await expect(setup.getByText('Inbound address')).toHaveCount(0);
   await setup.getByLabel('Endpoint URL (https)').fill('http://hooks.example.test/lvp');
   await setup.getByRole('button', { name: 'Save Custom Connection' }).click();
   await expect(setup.getByText('The endpoint must be an https address.')).toBeVisible();

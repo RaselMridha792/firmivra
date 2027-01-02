@@ -11,6 +11,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { NOT_LOADED, Quiet, SettingsCard, SettingsHeader } from '../../_components/settings-parts';
 import { MobileNumberCard } from './mobile-number';
 
@@ -102,6 +103,8 @@ function PreferencesTable({
     },
     { invalidate: PREFERENCES },
   );
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(changed.length > 0 && !saved);
   const set = (
     category: NotificationPreference['category'],
     channel: 'email' | 'sms',

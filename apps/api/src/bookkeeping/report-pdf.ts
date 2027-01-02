@@ -1,5 +1,6 @@
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
 import type { BookkeepingReportFigures } from '@firmivra/types';
+import { todayIn } from '../advisory/advisory.common.js';
 import { type CsvContext, totalLabel } from './report-figures.js';
 
 // Review 3 (RP02): one report version as a PDF statement. It holds the same lines as the CSV and
@@ -93,6 +94,8 @@ export async function reportPdf(
     context: CsvContext;
     version: number;
     generatedAt: Date;
+    /** The firm's, for the day it was generated. */
+    timezone: string;
   },
 ): Promise<Buffer> {
   const doc = await PDFDocument.create();
@@ -145,10 +148,7 @@ export async function reportPdf(
     ['Period', info.context.period],
     ['Basis', info.context.basis],
     ['Source', info.context.source],
-    [
-      'Version',
-      `Version ${info.version}, generated ${info.generatedAt.toISOString().slice(0, 10)}`,
-    ],
+    ['Version', `Version ${info.version}, generated ${todayIn(info.timezone, info.generatedAt)}`],
   ];
   for (const [label, value] of contextLines) {
     draw(label, left, 9, bold, GREY);

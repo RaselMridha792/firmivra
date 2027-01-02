@@ -1,4 +1,6 @@
 'use client';
+import { lockEnd } from './lock-end';
+import { useLockout } from './lockout';
 import { useAuthReady } from './use-auth-ready';
 import { useRouter } from 'next/navigation';
 import { useForm } from 'react-hook-form';
@@ -31,6 +33,7 @@ export function Mfa({
     resolver: zodResolver(MfaRequest),
     defaultValues: { session },
   });
+  const lockout = useLockout('');
   const mutation = useApiMutation(async (body: MfaRequest) => {
     const result = await client.submitMfaCode(body);
     form.resetField('code');
@@ -41,7 +44,8 @@ export function Mfa({
   });
   return (
     <AuthFrame site={site} title={setup ? 'Set up your authenticator' : 'Verify your identity'}>
-      {mutation.isError ? (
+      {lockout.note ? <div className="mt-4">{lockout.note}</div> : null}
+      {mutation.isError && lockEnd(mutation.error, 0) === null ? (
         <p role="alert" className="mt-4 text-sm text-danger">
           {errorMessage(mutation.error)}
         </p>
@@ -49,14 +53,17 @@ export function Mfa({
       <form
         data-testid="mfa-form"
         className="auth-form"
-        onSubmit={form.handleSubmit((body) =>
+        onSubmit={form.handleSubmit((body) => {
+          if (lockout.locked) return;
+          lockout.clear();
           mutation.mutate(body, {
             onError: (error) => {
               form.resetField('code');
+              lockout.start(error, '');
               if (errorCode(error) === 'CHALLENGE_EXPIRED') onBack();
             },
-          }),
-        )}
+          });
+        })}
       >
         <fieldset className="contents" disabled={!ready || mutation.isPending}>
           {setup ? (
@@ -77,7 +84,7 @@ export function Mfa({
           <Button
             type="submit"
             className="auth-submit"
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || lockout.locked}
             aria-busy={mutation.isPending}
           >
             Verify code

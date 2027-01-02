@@ -25,7 +25,7 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import type { NotifyConfig } from '../notify/config.js';
 import { firmImages } from '../notify/email-html.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
-import { mergeValues } from '../communications/merge-values.js';
+import { mergeFirm, mergeValues } from '../communications/merge-values.js';
 import { sanitizeForPortal, toPlainText } from '../templates/html.js';
 import { fill } from '../templates/merge-fields.js';
 import {
@@ -170,24 +170,25 @@ export class PortalAnnouncementsService {
     // Images only from this firm's own email-images address on the portal's host.
     const [firm, custom] = rows.length
       ? await Promise.all([
-          scope.business.findUnique({
-            where: { id: businessId },
-            select: { slug: true, name: true },
-          }),
+          this.db.withScope({ kind: 'business', businessId }, (tx) =>
+            mergeFirm(tx, businessId, this.notify.portalOrigin ?? null),
+          ),
           scope.customMergeField.findMany({
             where: { businessId },
-            select: { label: true, fallback: true },
+            select: { key: true, label: true, fallback: true },
           }),
         ])
       : [null, []];
     const origin = this.notify.portalOrigin;
     const images = origin && firm ? firmImages(origin, firm.slug) : () => false;
     const c = account.client;
-    const values = mergeValues(
-      c ? { name: c.displayName, email: c.email, phone: c.phone } : null,
-      firm?.name ?? '',
-      custom,
-    );
+    const values = firm
+      ? mergeValues(
+          c ? { name: c.displayName, email: c.email, phone: c.phone } : null,
+          firm,
+          custom,
+        )
+      : new Map<string, string>();
     const items = rows.map((r): MyAnnouncement => {
       const html = fill(r.body, values, 'html').text;
       return {

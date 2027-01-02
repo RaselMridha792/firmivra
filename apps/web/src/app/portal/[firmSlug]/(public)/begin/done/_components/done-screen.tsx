@@ -39,7 +39,16 @@ function Tile({ icon, title, children }: { icon: ReactNode; title: string; child
  * (and when the form is unknown). It never moves on by itself; nothing about the submission is
  * read here.
  */
-export function DoneScreen({ firmSlug, formPath }: { firmSlug: string; formPath: string }) {
+export function DoneScreen({
+  firmSlug,
+  formPath,
+  confirmationEmail,
+}: {
+  firmSlug: string;
+  formPath: string;
+  /** Whether the firm sends the visitor a confirmation email. */
+  confirmationEmail: boolean;
+}) {
   const { business } = usePortal();
   const form = beginOnlineFormOfPath(formPath);
   const tax = form !== null && BEGIN_ONLINE_SERVICES[form].success === 'TAX';
@@ -151,13 +160,17 @@ export function DoneScreen({ firmSlug, formPath }: { firmSlug: string; formPath:
           </section>
         )}
 
-        <ul className="mt-5 grid w-full max-w-4xl gap-4 rounded-card bg-folder-surface py-4 sm:grid-cols-3">
-          <Tile
-            icon={<Mail className="size-7" />}
-            title={tax ? 'Keep an Eye on Your Inbox' : 'Check Your Inbox'}
-          >
-            You&apos;ll receive a confirmation email.
-          </Tile>
+        <ul
+          className={`mt-5 grid w-full max-w-4xl gap-4 rounded-card bg-folder-surface py-4 ${confirmationEmail ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}
+        >
+          {confirmationEmail && (
+            <Tile
+              icon={<Mail className="size-7" />}
+              title={tax ? 'Keep an Eye on Your Inbox' : 'Check Your Inbox'}
+            >
+              You&apos;ll receive a confirmation email.
+            </Tile>
+          )}
           <Tile
             icon={<PhoneCall className="size-7" />}
             title={tax ? 'Questions in the Meantime?' : 'Need Assistance?'}

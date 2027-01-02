@@ -15,6 +15,7 @@ import { CheckCircle2, FileText, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { refusedFiles } from '../../../../../lib/refused-files';
 import { uploadFile } from '../../../../../lib/upload';
 
 type State =
@@ -249,11 +250,15 @@ export function RespondScreen() {
           label="Files"
           accept={ACCEPT}
           maxBytes={APPLICATION_RESPONSE_LIMITS.maxBytes}
-          maxFiles={APPLICATION_RESPONSE_LIMITS.maxFiles}
+          maxFiles={APPLICATION_RESPONSE_LIMITS.maxFiles - files.length}
           onFiles={addFiles}
-          onReject={() =>
+          onReject={(rejections) =>
             setError(
-              `Attach PDF, JPG or PNG files up to ${megabytes(APPLICATION_RESPONSE_LIMITS.maxBytes)} each, at most ${APPLICATION_RESPONSE_LIMITS.maxFiles}.`,
+              refusedFiles(rejections, {
+                types: 'PDF, JPG or PNG',
+                maxBytes: APPLICATION_RESPONSE_LIMITS.maxBytes,
+                maxFiles: APPLICATION_RESPONSE_LIMITS.maxFiles,
+              }),
             )
           }
           hints={[

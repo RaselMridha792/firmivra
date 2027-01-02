@@ -13,6 +13,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { AVAILABILITY, CALENDAR, CALENDAR_ERRORS } from '../../../calendar/_components/shared';
 import {
   addDays,
@@ -32,6 +33,13 @@ const BLOCK_ERRORS: Record<string, string> = {
   ...CALENDAR_ERRORS,
   NOTHING_FREE: 'Every part of this time is booked, so nothing was blocked.',
 };
+
+/**
+ * AV-19: Staff read their own availability and the whole firm's blocks, unless they were given
+ * Manage on Appointments: the API then answers every member, the Owner at least.
+ */
+export const readsOwnOnly = (members: readonly MemberAvailability[], manager: boolean): boolean =>
+  !manager && members.length < 2;
 
 /**
  * Time away (holiday, training) for one person or the whole firm, by default for the next three
@@ -76,20 +84,27 @@ export function BlockedTimes({
   const when = (iso: string) =>
     `${dayLabel(localParts(iso, timeZone).date)}, ${timeLabel(iso, timeZone)}`;
   const mine = (block: BlockedTime) => manager || block.member?.userId === me;
+  const ownOnly = readsOwnOnly(members, manager);
 
   return (
     <Card title="Blocked time" className="flex flex-col gap-4">
       <AddBlock members={members} timeZone={timeZone} me={me} manager={manager} />
       <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-3">
-        <Select
-          label="Show"
-          value={who}
-          onChange={(event) => setWho(event.target.value)}
-          options={[
-            { value: EVERYONE, label: 'Everyone' },
-            ...members.map(({ member }) => ({ value: member.userId, label: member.name })),
-          ]}
-        />
+        {ownOnly ? (
+          <p className="text-sm text-muted sm:self-center">
+            Your blocked time and the whole firm’s.
+          </p>
+        ) : (
+          <Select
+            label="Show"
+            value={who}
+            onChange={(event) => setWho(event.target.value)}
+            options={[
+              { value: EVERYONE, label: 'Everyone' },
+              ...members.map(({ member }) => ({ value: member.userId, label: member.name })),
+            ]}
+          />
+        )}
         <Input
           label="From"
           type="date"
@@ -120,7 +135,11 @@ export function BlockedTimes({
                 <span className="min-w-0">
                   <span className="block font-medium text-text">
                     {block.member?.name ?? 'Whole firm'}
-                    {block.reason ? ` · ${block.reason}` : ''}
+                    {block.reason
+                      ? ` · ${block.reason}`
+                      : block.member && !mine(block)
+                        ? ' · Busy'
+                        : ''}
                   </span>
                   <span className="block text-muted">
                     {when(block.startsAt)} – {when(block.endsAt)}
@@ -165,6 +184,8 @@ function AddBlock({
   const [reason, setReason] = useState('');
   const [problem, setProblem] = useState('');
   const [done, setDone] = useState('');
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(!done && !!reason.trim());
   /** The appointments a refused block would cover, while the choice is open. */
   const [clashes, setClashes] = useState<{
     body: CreateBlockedTimeRequest;

@@ -9,6 +9,8 @@ import type {
   BookkeepingReportRow,
   MemberRef,
 } from '@firmivra/types';
+import { todayIn } from '../advisory/advisory.common.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { lockClient } from '../workspaces/common.js';
 import { customDefinitionOf } from './report-custom.js';
@@ -419,6 +421,23 @@ export const toActivity = (
   actor: memberRefOf(names, a.actorUserId),
   createdAt: a.createdAt.toISOString(),
 });
+
+/** The firm's own day now, YYYY-MM-DD: what Bookkeeping calls today. */
+export const firmToday = async (
+  tx: TxClient,
+  businessId: string,
+  now = new Date(),
+): Promise<string> => todayIn(await firmTimeZone(tx, businessId), now);
+
+/** The period's reconciliations that are not approved yet. */
+export const openReconciliations = (
+  tx: TxClient,
+  businessId: string,
+  periodId: string,
+): Promise<number> =>
+  tx.bookkeepingReconciliation.count({
+    where: { businessId, periodId, status: { not: 'APPROVED' } },
+  });
 
 /** Writes one line of an engagement's bookkeeping history, in the caller's transaction. */
 export async function addActivity(

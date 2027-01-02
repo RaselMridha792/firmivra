@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { isActive } from '../../../../components/app-shell/types';
 import { useFirm } from '../../../../components/firm-context';
+import { LeaveGuard } from '../../../../components/leave-guard';
 
 const menu: [label: string, href: string][] = [
   ['Overview', '/settings/overview'],
@@ -50,6 +51,8 @@ export default function SettingsLayout({ children }: { children: ReactNode }) {
   const manager = role === 'OWNER' || role === 'ADMIN';
   return (
     <div className="flex min-w-0 flex-col gap-6 xl:flex-row">
+      {/* CC-8: every Settings form registers its edits (`useUnsavedChanges`); leaving asks. */}
+      <LeaveGuard />
       <nav
         aria-label="Settings"
         className="flex min-w-0 flex-wrap gap-1 xl:w-56 xl:shrink-0 xl:flex-col xl:flex-nowrap"

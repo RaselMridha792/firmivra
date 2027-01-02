@@ -32,11 +32,12 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { uploadFile } from '../../../../../../lib/upload';
 import {
   DeactivateLocationDialog,
@@ -278,7 +279,11 @@ function Form({ location, options }: { location?: LocationProfile; options: Loca
   const [saving, setSaving] = useState(false);
   const [photo, setPhoto] = useState<File>();
   const [leaving, setLeaving] = useState<string>();
-  const [dialog, setDialog] = useState<'reassign' | 'deactivate-manager' | 'deactivate'>();
+  // LOC-Edit-06: back from Create Staff with the new person, straight to Reassign Manager.
+  const preselect = useSearchParams().get('manager') ?? undefined;
+  const [dialog, setDialog] = useState<
+    'reassign' | 'deactivate-manager' | 'deactivate' | undefined
+  >(location && preselect ? 'reassign' : undefined);
   const dirty = JSON.stringify(v) !== JSON.stringify(start) || !!photo;
   const set = (patch: Partial<Values>) => setV((was) => ({ ...was, ...patch }));
   const field = (name: keyof Values) => ({
@@ -296,6 +301,8 @@ function Form({ location, options }: { location?: LocationProfile; options: Loca
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
+  // LOC-Edit-03: the side menu, the Settings menu and the header's links ask too (LeaveGuard).
+  useUnsavedChanges(dirty && !saving);
   const go = (href: string) => (dirty ? setLeaving(href) : router.push(href));
 
   const save = async () => {
@@ -783,6 +790,7 @@ function Form({ location, options }: { location?: LocationProfile; options: Loca
         <ReassignManagerDialog
           location={location}
           members={options.members}
+          preselect={preselect}
           onClose={() => setDialog(undefined)}
           onDone={() => {
             setDialog(undefined);

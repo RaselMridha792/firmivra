@@ -30,6 +30,7 @@ import { ACCESS_LEVELS } from '../../../new/_components/wizard-parts';
 import { ActionModal } from '../../_components/staff-actions';
 import { MEMBER_ERRORS, STATUS_LOOKS, longDate } from '../../_components/staff-parts';
 import { FirmDateTime } from '../../_components/firm-time';
+import { MfaState } from './mfa-state';
 import { Panel } from './panel';
 import { tabHref } from './security-shell';
 
@@ -119,15 +120,6 @@ function restrictions(s: StaffSecurity): string {
   return parts.length ? parts.join('; ') : 'None';
 }
 
-const MFA: Record<
-  StaffSecurity['mfa'],
-  { label: string; tone: 'success' | 'warning' | 'neutral' }
-> = {
-  ENABLED: { label: 'Enabled', tone: 'success' },
-  PENDING: { label: 'Not set up yet', tone: 'warning' },
-  DISABLED: { label: 'Off', tone: 'neutral' },
-};
-
 /** Security Settings: 2FA, Password Last Changed, Account Restrictions, Automatic Logout. */
 export function SecuritySettingsCard({
   id,
@@ -149,9 +141,7 @@ export function SecuritySettingsCard({
     ? [
         [
           'Two-Factor Authentication (2FA)',
-          <Badge key="mfa" tone={MFA[s.mfa].tone} dot>
-            {MFA[s.mfa].label}
-          </Badge>,
+          <MfaState key="mfa" security={s} retry={security.refetch} busy={security.isFetching} />,
           <Link key="e" href={edit} className={button}>
             Edit
           </Link>,

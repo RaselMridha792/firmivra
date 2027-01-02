@@ -25,6 +25,8 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { IntakeAutomations } from '../../src/intake-workspace/intake-automations.js';
+import { IntakeScheduleJobs } from '../../src/intake-workspace/intake-schedule.jobs.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 import { png } from '../unit/esign-engine-fixtures.js';
 import { firmWideVersion, publishFirmWideAgreement, signatureFor } from '../intake-signing.js';
@@ -32,6 +34,8 @@ import { firmWideVersion, publishFirmWideAgreement, signatureFor } from '../inta
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
 const outbox: NotifyMessage[] = [];
+/** The mail service refuses every email while true. */
+let failMail = false;
 const owners = {
   a: { id: randomUUID(), email: `r55-il-owner-a-${run}@r55.test` },
   b: { id: randomUUID(), email: `r55-il-owner-b-${run}@r55.test` },
@@ -212,7 +216,7 @@ beforeAll(async () => {
       select: { templateId: true },
     });
     ids.template = form.templateId as string;
-    for (const key of ['fill', 'sign', 'refuse', 'resend', 'expire', 'read']) {
+    for (const key of ['fill', 'sign', 'refuse', 'resend', 'expire', 'read', 'unsent']) {
       ids[key] = (
         await tx.lead.create({
           data: {
@@ -243,6 +247,7 @@ beforeAll(async () => {
     .overrideProvider(NOTIFY_SERVICE)
     .useValue({
       send: (message: NotifyMessage) => {
+        if (failMail) return Promise.reject(new Error('Throttling'));
         outbox.push(message);
         return Promise.resolve();
       },
@@ -519,6 +524,56 @@ describe("a lead's secure intake link", () => {
   });
 });
 
+describe('a reminder whose email is not sent', () => {
+  it('leaves the lead’s link working, and the scheduled one goes on a later run', async () => {
+    const { id, token } = await sendTo('unsent');
+    const opens = async (t: string) => {
+      viewers += 250;
+      return (await visitor(firms.a.slug).post('/open', { token: t })).status;
+    };
+    const links = () =>
+      outbox.filter(
+        (m) => m.template === 'intake.lead-link' && m.to === `lee-unsent-${run}@lead.test`,
+      );
+    const history = () =>
+      inFirmA(async (tx) =>
+        (
+          await tx.auditLog.findMany({
+            where: { entityId: id, action: { contains: 'reminder' } },
+            select: { action: true, metadata: true },
+          })
+        ).map((a) => [a.action, a.metadata]),
+      );
+    const jobs = app.get(IntakeScheduleJobs);
+    // 3 days after the send, and 20 minutes later.
+    const due = Date.now() + 4_321 * 60_000;
+    const runAt = (ms: number) =>
+      jobs.run('intake-reminders', { now: new Date(ms), businessIds: [firms.a.id] });
+    failMail = true;
+    try {
+      ok(await firmCall('post', `/intakes/${id}/remind`));
+      expect(await opens(token)).toBe(200);
+      await runAt(due);
+    } finally {
+      failMail = false;
+    }
+    expect(await opens(token)).toBe(200);
+    expect(links()).toHaveLength(1);
+    expect(await history()).toEqual([]);
+
+    await runAt(due + 20 * 60_000);
+    await runAt(due + 40 * 60_000);
+    expect(links()).toHaveLength(2);
+    expect(await history()).toEqual([
+      ['intake.first_reminder_sent', { kind: 'FIRST', delivered: true }],
+    ]);
+    const fresh = /#token=([A-Za-z0-9_-]{43})$/.exec(
+      (links()[1]!.data as { link: string }).link,
+    )![1]!;
+    expect(await opens(fresh)).toBe(200);
+  });
+});
+
 describe('Intake Review 2 23-c to 23-f: the Automation Rules at a lead link submit', () => {
   it('links the lead to the existing client of its email (never a second), and makes one follow-up task', async () => {
     const email = `lee-auto-${run}@lead.test`;
@@ -625,5 +680,51 @@ describe('Intake Review 2 23-c to 23-f: the Automation Rules at a lead link subm
         data: { autoCreateClient: false, autoCreateFollowUpTask: false },
       }),
     );
+  });
+
+  it('a client it cannot use is recorded with why, and the follow-up task is still made', async () => {
+    const email = `lee-archived-${run}@lead.test`;
+    const where = { businessId: firms.a.id };
+    ids['archived'] = await inFirmA(async (tx) => {
+      const template = await tx.intakeTemplate.findUniqueOrThrow({
+        where: { id: ids.template },
+        select: { serviceId: true },
+      });
+      await tx.client.create({
+        data: { ...where, displayName: 'Lee Archived (fake)', email, archivedAt: new Date() },
+      });
+      const on = { autoCreateClient: true, autoCreateFollowUpTask: true };
+      await tx.intakeSettings.upsert({ where, create: { ...where, ...on }, update: on });
+      return (
+        await tx.lead.create({
+          data: {
+            ...where,
+            serviceId: template.serviceId,
+            status: 'CONTACTED',
+            submittedAt: new Date(),
+            firstName: 'Lee',
+            lastName: 'Lead archived (fake)',
+            email,
+            phone: '+15550104445',
+          },
+          select: { id: true },
+        })
+      ).id;
+    });
+    const { id } = await sendTo('archived');
+    const result = await app.get(IntakeAutomations).afterSubmit(firms.a.id, id);
+    expect(result).toEqual({ clientId: null, taskId: expect.any(String) });
+    await inFirmA(async (tx) => {
+      const skipped = await tx.auditLog.findMany({
+        where: { entityId: id, action: 'intake.client_auto_skipped' },
+        select: { metadata: true },
+      });
+      expect(skipped).toEqual([{ metadata: { reason: 'CLIENT_ARCHIVED' } }]);
+      expect(await tx.task.count({ where: { ...where, idempotencyKey: id } })).toBe(1);
+      await tx.intakeSettings.update({
+        where,
+        data: { autoCreateClient: false, autoCreateFollowUpTask: false },
+      });
+    });
   });
 });

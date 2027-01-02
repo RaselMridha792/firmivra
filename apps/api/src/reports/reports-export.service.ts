@@ -10,7 +10,7 @@ import { notFound } from '../workspaces/common.js';
 import type { Computed } from './engine.js';
 import { REPORT_FILES, type ReportFiles } from './report-files.js';
 import { REPORT_FILE_TYPES, type ReportFileFormat, toPdf, toXlsx } from './report-formats.js';
-import { canExport, isAdmin, reportErrors, safeFileName } from './reports.common.js';
+import { isAdmin, reportErrors, safeFileName } from './reports.common.js';
 import type { ExportBody } from './reports-input.js';
 import { type Ctx, ReportsService } from './reports.service.js';
 
@@ -110,7 +110,7 @@ export class ReportsExportService {
     userId: string,
     body: Export,
   ): Promise<ReportRunStatusView> {
-    if (!canExport(tenant)) throw reportErrors.exportNotAllowed();
+    if (!(await this.reports.perms(tenant, userId)).export) throw reportErrors.exportNotAllowed();
     return this.generate(businessId, tenant, userId, body.run, body.hiddenColumns, {
       kind: 'EXPORT',
       scheduleId: null,
@@ -318,7 +318,8 @@ export class ReportsExportService {
     const made = run.status === 'SUCCEEDED' ? runFiles(run) : [];
     const file = format ? made.find((f) => f.format === format) : made[0];
     if (!file) throw reportErrors.runNotReady();
-    if (!canExport(tenant) && run.kind === 'EXPORT') throw reportErrors.exportNotAllowed();
+    if (run.kind === 'EXPORT' && !(await this.reports.perms(tenant, userId)).export)
+      throw reportErrors.exportNotAllowed();
     const url = await this.files.presignDownload({
       key: file.s3Key,
       fileName: file.fileName,

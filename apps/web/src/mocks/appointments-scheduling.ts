@@ -284,6 +284,19 @@ function seed(empty: boolean): Store {
                   recipient: `${c?.name[0]?.toLowerCase() ?? 'c'}***@example.test`,
                   status: 'DELIVERED',
                 },
+                // The no-show's text reminder did not go: the login has no phone.
+                ...(status === 'NO_SHOW'
+                  ? [
+                      {
+                        at: new Date(Date.parse(startsAt) - 2 * HOUR).toISOString(),
+                        kind: 'REMINDER' as const,
+                        channel: 'SMS' as const,
+                        recipient: "Client's phone",
+                        status: 'FAILED' as const,
+                        reason: 'NO_PHONE' as const,
+                      },
+                    ]
+                  : []),
               ],
           createdAt: new Date(Date.parse(startsAt) - 7 * 24 * HOUR).toISOString(),
           version: 'v1',
@@ -1246,11 +1259,19 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
           'SMS_UNAVAILABLE',
           'Text reminders are not sent to leads. Use email, or convert the lead to a client.',
         );
-      for (const c of channels) r.notices.push(notice('REMINDER', c));
-      return {
-        sent: r.contact.email ? channels.length : 0,
-        skipped: r.contact.email ? 0 : channels.length,
-      };
+      // As the API: Send Reminder goes by email only; another channel asked for is not sent.
+      const sent = channels.includes('EMAIL') && !!r.contact.email;
+      for (const c of channels)
+        r.notices.push(
+          c === 'EMAIL' && sent
+            ? notice('REMINDER', c)
+            : {
+                ...notice('REMINDER', c),
+                status: 'FAILED',
+                ...(c === 'EMAIL' ? {} : { reason: 'EMAIL_ONLY' as const }),
+              },
+        );
+      return { sent: sent ? 1 : 0, skipped: sent ? 0 : 1 };
     },
     sendReminders: async (body) => {
       await mockDelay();

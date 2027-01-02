@@ -665,6 +665,8 @@ export const BookkeepingClientWorkspace = z.object({
   cadenceMonths: Int.nullable(),
   /** The client's own day, else the firm's. */
   closeTargetDay: Int,
+  /** Whether `closeTargetDay` was set for this client; false while it follows the firm's. */
+  closeTargetDayOwn: z.boolean(),
   nextReportDueOn: CalendarDate.nullable(),
   /**
    * Review 2 (RP03): where this client's P&L comes from: ACCOUNTING_SOFTWARE (the ledger synced

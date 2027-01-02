@@ -473,6 +473,120 @@ describe('the scheduled compliance reminders', () => {
     expect(await under(ids.firmA, a.id)).toBe(2);
   });
 
+  /** The firm's past due switches, put back after. */
+  const withSettings = async (body: object, work: () => Promise<void>) => {
+    await call('patch', '/settings', body);
+    try {
+      await work();
+    } finally {
+      await call('patch', '/settings', { sendPastDueNotice: false, escalateToManager: false });
+    }
+  };
+  const recurring = async (id: string, switches: object) => {
+    const { id: recurrenceId } = await asOwner(ids.firmA, (tx) =>
+      tx.complianceRecurrence.create({
+        data: {
+          businessId: ids.firmA,
+          name: `Fake recurring ${run} ${(n += 1)}`,
+          type: 'TAX_FILING',
+          frequency: 'ANNUAL',
+          startOn: new Date('2031-01-01'),
+          ...switches,
+        },
+      }),
+    );
+    await change(id, { recurrenceId });
+  };
+  const managers = [people.ownerA.email, people.adminA.email].sort();
+
+  it('a past due notice goes to the assigned member once, the day after the due date', async () => {
+    const d = await mk({ reminders: [] });
+    await runAt('2031-05-21');
+    expect(mailed(d)).toEqual([]);
+    await withSettings({ sendPastDueNotice: true }, async () => {
+      await runAt('2031-05-20');
+      // 8 AM in New York: before the firm's reminders go out.
+      await runAt(new Date('2031-05-21T12:00:00Z'));
+      expect(mailed(d)).toEqual([]);
+      await runAt('2031-05-21');
+      await runAt('2031-05-21');
+      await runAt('2031-05-22');
+      await runAt('2031-06-03');
+    });
+    expect(mailed(d)).toEqual([people.staffA.email]);
+    expect((await bells(d.id)).map((b) => [b.type, b.recipientUserId])).toEqual([
+      ['compliance_deadline.past_due', people.staffA.id],
+    ]);
+    expect((await sends(d.id)).map((r) => [r.kind, r.channel, r.status])).toEqual([
+      ['SCHEDULED', 'IN_APP', 'SENT'],
+      ['SCHEDULED', 'EMAIL', 'SENT'],
+    ]);
+    const audits = await asOwner(ids.firmA, (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: d.id, action: 'compliance.deadline.reminder-sent' },
+      }),
+    );
+    expect(audits.map((a) => a.metadata)).toEqual([
+      expect.objectContaining({ notice: 'PAST_DUE', daysPastDue: 1 }),
+    ]);
+  });
+
+  it('a past due notice goes to the Owners and Admins when nobody has the deadline, and never once it is completed', async () => {
+    const open = await mk({ reminders: [], assignedUserId: null });
+    const done = await mk({ reminders: [] });
+    await change(done.id, { status: 'COMPLETED', completedAt: new Date() });
+    const extended = await mk({ reminders: [] });
+    await change(extended.id, {
+      extensionFiledOn: new Date('2031-05-10'),
+      extendedDueOn: new Date('2031-06-20'),
+    });
+    await withSettings({ sendPastDueNotice: true }, async () => {
+      await runAt('2031-05-21');
+    });
+    expect(mailed(open).sort()).toEqual(managers);
+    expect(mailed(done)).toEqual([]);
+    expect(mailed(extended)).toEqual([]);
+  });
+
+  it('escalates to the Owners and Admins after the firm’s number of days, once', async () => {
+    const d = await mk({ reminders: [] });
+    await withSettings({ escalateToManager: true, escalateAfterDays: 4 }, async () => {
+      await runAt('2031-05-23');
+      expect(mailed(d)).toEqual([]);
+      await runAt('2031-05-24');
+      await runAt('2031-05-25');
+      await runAt('2031-06-04');
+    });
+    expect(mailed(d).sort()).toEqual(managers);
+  });
+
+  it('a recurring deadline’s own switches send them while the firm’s are off', async () => {
+    const own = await mk({ reminders: [] });
+    await recurring(own.id, { sendPastDueNotice: true });
+    const none = await mk({ reminders: [] });
+    await recurring(none.id, {});
+    await runAt('2031-05-21');
+    await runAt('2031-05-22');
+    expect(mailed(own)).toEqual([people.staffA.email]);
+    expect(mailed(none)).toEqual([]);
+  });
+
+  it('tells the team of a new recurring deadline once, in the bell only, when it says to', async () => {
+    const told = await mk({ reminders: [] });
+    await recurring(told.id, { notifyTeam: true });
+    const quiet = await mk({ reminders: [] });
+    await recurring(quiet.id, {});
+    await runAt(new Date());
+    await runAt(new Date());
+    const items = await bells(told.id);
+    expect(items.map((b) => b.recipientUserId).sort()).toEqual(
+      [people.ownerA.id, people.adminA.id, people.staffA.id].sort(),
+    );
+    expect(new Set(items.map((b) => b.type))).toEqual(new Set(['compliance_deadline.created']));
+    expect(mailed(told)).toEqual([]);
+    expect(await bells(quiet.id)).toEqual([]);
+  });
+
   it('skip a run while another task holds the lock', async () => {
     const database = app.get<Database>(DATABASE);
     const result = await database.withScope({ kind: 'platform' }, async (tx) => {

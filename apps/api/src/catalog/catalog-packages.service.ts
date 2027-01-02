@@ -134,6 +134,7 @@ const toRow = (p: PackageShape): ServicePackageRow => {
     serviceCount: p.items.length,
     packagePriceCents: pricing.packagePriceCents,
     savingsCents: pricing.savingsCents,
+    linkLive: packagePublicState(p) === 'LIVE',
     updatedAt: iso(p.updatedAt),
   };
 };

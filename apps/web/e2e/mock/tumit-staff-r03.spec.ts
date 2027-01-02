@@ -139,6 +139,34 @@ test('Edit Staff: the workload is an everyday edit, saved by Save Changes', asyn
   await expect(page.getByLabel('Employee ID')).toHaveValue('EMP-0006');
 });
 
+test('Edit Staff: a taken Employee ID is said on its field; the Access Start Date is kept', async ({
+  page,
+}) => {
+  await desktop(page);
+  await openHana(page);
+  const employeeId = page.getByLabel('Employee ID');
+  await employeeId.fill('EMP001');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(
+    page.getByText('Another member at your firm already has this Employee ID.').first(),
+  ).toBeVisible();
+  await expect(employeeId).toHaveAttribute('aria-invalid', 'true');
+
+  await employeeId.fill('EMP006');
+  const access = section(page, 3);
+  await access.getByLabel('Access Start Date').fill('2027-02-01');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(page.getByTestId('edit-saved')).toHaveText('Changes saved for Hana Kim.');
+  await expect(access.getByLabel('Access Start Date')).toHaveValue('2027-02-01');
+  await access.getByRole('button', { name: 'Clear Access Start Date' }).click();
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(access.getByLabel('Access Start Date')).toHaveValue('');
+  // Nothing is emailed about a change yet, and the box says so.
+  const notice = access.getByLabel('Send notification of changes (not active yet)');
+  await expect(notice).toBeDisabled();
+  await expect(notice).not.toBeChecked();
+});
+
 test('Edit Staff: pay and security actions are apart from Save Changes', async ({ page }) => {
   await desktop(page);
   await openHana(page);
@@ -194,12 +222,18 @@ test('Edit Staff: a document is added, opened and archived on its own', async ({
   await openHana(page);
   const docs = section(page, 4);
   await docs.getByLabel('Document type for new files').selectOption({ label: 'NDA' });
-  await docs.locator('input[type=file]').setInputFiles({
-    name: 'Hana_Kim_NDA.pdf',
-    mimeType: 'application/pdf',
-    buffer: Buffer.from('%PDF-1.4 synthetic test file'),
-  });
+  await docs.locator('input[type=file]').setInputFiles([
+    {
+      name: 'Hana_Kim_NDA.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 synthetic test file'),
+    },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('synthetic') },
+  ]);
   await expect(page.getByTestId('documents-note')).toHaveText('1 file added.');
+  await expect(docs.getByRole('alert')).toHaveText(
+    'Not uploaded: notes.txt is not a PDF, JPG, PNG, DOC or DOCX file.',
+  );
   const row = docs.getByTestId('document-row').filter({ hasText: 'Hana_Kim_NDA.pdf' });
   await expect(row).toContainText('NDA');
   await expect(row.getByRole('button', { name: 'View Hana_Kim_NDA.pdf' })).toBeEnabled();

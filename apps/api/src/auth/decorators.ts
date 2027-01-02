@@ -38,8 +38,12 @@ export interface RouteAccess {
 export const Access = (module: PermissionModule, capability?: PermissionCapability) =>
   SetMetadata(ACCESS_KEY, { module, capability } satisfies RouteAccess);
 
+/** Open to every active member whatever their grid says: only for what every firm page needs. */
+export const EveryMember = () => SetMetadata(EVERY_MEMBER_KEY, true);
+
 const PUBLIC_KEY = 'firmivra:public';
 const ACCESS_KEY = 'firmivra:access';
+const EVERY_MEMBER_KEY = 'firmivra:every-member';
 const ROLES_KEY = 'firmivra:roles';
 const BUSINESS_STATUSES_KEY = 'firmivra:business-statuses';
 
@@ -83,6 +87,13 @@ export function accessFor(reflector: Reflector, ctx: ExecutionContext): RouteAcc
     ctx.getHandler(),
     ctx.getClass(),
   ]);
+}
+
+export function isForEveryMember(reflector: Reflector, ctx: ExecutionContext): boolean {
+  return (
+    reflector.getAllAndOverride<boolean>(EVERY_MEMBER_KEY, [ctx.getHandler(), ctx.getClass()]) ===
+    true
+  );
 }
 
 export function rolesFor(reflector: Reflector, ctx: ExecutionContext): Role[] | undefined {

@@ -51,6 +51,104 @@ test('shows the plan, the usage, the billing details and the invoices, and opens
   );
 });
 
+// G-BIL-8: by status as well as by period; another filter starts at its first page.
+test('filters the invoices by status and period, and says when none match', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 1000 });
+  await page.goto(billing);
+  const card = page.getByTestId('billing-invoices');
+  const rows = card.getByRole('table', { name: 'Subscription invoices' }).getByRole('row');
+  await expect(rows).toHaveCount(4, { timeout: 60_000 });
+  const status = card.getByLabel('Invoice status');
+  const period = card.getByLabel('Invoice period');
+  await expect(status.getByRole('option')).toHaveText([
+    'All statuses',
+    'Pending',
+    'Partially Paid',
+    'Paid',
+    'Overdue',
+    'Voided',
+    'Partially Refunded',
+    'Refunded',
+  ]);
+  await status.selectOption('Partially Refunded');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toContainText('INV-1024');
+
+  // Fourteen in all, ten a page: the second page, then another filter shows its first page.
+  await status.selectOption('All statuses');
+  await period.selectOption('All invoices');
+  await expect(rows).toHaveCount(11);
+  await card.getByRole('button', { name: /next/i }).click();
+  await expect(rows).toHaveCount(5);
+  await status.selectOption('Paid');
+  await expect(rows).toHaveCount(11);
+  await expect(rows.nth(1)).toContainText('INV-1026');
+
+  await status.selectOption('Overdue');
+  await expect(card).toContainText('No invoices match the filter');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await card.getByRole('button', { name: 'Show all invoices' }).press('Enter');
+  await expect(rows).toHaveCount(11);
+  await expect(status).toHaveValue('ALL');
+});
+
+// G-BIL-1: a card that did not load says so, with Retry; an empty one never looks like it.
+test('cards that did not load say so, and Retry loads them', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('fv-mock-fail-set')) {
+      sessionStorage.setItem('fv-mock-fail-set', '1');
+      sessionStorage.setItem(
+        'fv-mock-fail',
+        'firmBilling.overview,firmBilling.invoices,firmBilling.invoice',
+      );
+    }
+  });
+  await page.setViewportSize({ width: 390, height: 1000 });
+  await page.goto(billing);
+  for (const id of ['billing-plan', 'billing-usage', 'billing-method', 'billing-details']) {
+    const failed = page.getByTestId(id).getByTestId('not-loaded');
+    await expect(failed).toContainText('Could not load this right now.', { timeout: 60_000 });
+    await expect(failed.getByRole('button', { name: 'Retry' })).toBeVisible();
+  }
+  const invoices = page.getByTestId('billing-invoices');
+  await expect(invoices.getByTestId('not-loaded')).toContainText('Could not load the invoices');
+  await expect(invoices).not.toContainText('No invoices');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  await page.evaluate(() => sessionStorage.setItem('fv-mock-fail', 'firmBilling.invoice'));
+  const retry = page.getByTestId('billing-method').getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('billing-method')).toContainText('No payment method on file');
+  await expect(page.getByTestId('billing-plan')).toContainText('Team Pro');
+  await invoices.getByRole('button', { name: 'Retry' }).click();
+  await expect(invoices.getByRole('row')).toHaveCount(4);
+  await expect(page.getByTestId('not-loaded')).toHaveCount(0);
+
+  // One invoice's window does the same.
+  await page.getByRole('button', { name: 'View INV-1026' }).click();
+  const view = page.getByRole('dialog', { name: 'Invoice' });
+  await expect(view.getByTestId('not-loaded')).toBeVisible();
+  await page.evaluate(() => sessionStorage.removeItem('fv-mock-fail'));
+  await view.getByRole('button', { name: 'Retry' }).click();
+  await expect(view).toContainText('Team Pro (Monthly)');
+});
+
+test('a firm with no invoices reads as empty, not as failed', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('fv-mock-empty', 'firmBilling'));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(billing);
+  const invoices = page.getByTestId('billing-invoices');
+  await invoices.getByLabel('Invoice period').selectOption('All invoices', { timeout: 60_000 });
+  await expect(invoices).toContainText('No invoices yet');
+  await expect(page.getByTestId('billing-plan')).toContainText('not connected');
+  await expect(page.getByTestId('not-loaded')).toHaveCount(0);
+});
+
 test('asks to upgrade: the plan catalog, what blocks a plan, the review, the request status', async ({
   page,
 }) => {

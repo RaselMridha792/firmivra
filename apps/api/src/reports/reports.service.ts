@@ -36,10 +36,9 @@ import {
   CATEGORY_LABELS,
   EMPTY_FILTERS,
   SYSTEM_REPORTS,
-  canExport,
-  canSeeRestricted,
-  canWrite,
   isAdmin,
+  permsOf,
+  type ReportPerms,
   reportErrors,
   systemReport,
   toView,
@@ -57,6 +56,7 @@ import { MAX_ROWS, type Row, SOURCES, type SourceDef, sourceOf, toCatalog } from
 import { INSIGHT_RULES } from './metric-definitions.js';
 import type { z } from 'zod';
 import { auditChanges } from '../audit/audit-changes.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 
 type Run = z.output<typeof RunBody>;
 type Lookup = z.output<typeof LookupQuery>;
@@ -111,13 +111,23 @@ export class ReportsService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    private readonly grants: PermissionGrantsService,
   ) {}
 
   inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
   }
 
+  perms(tenant: TenantContext, userId: string): Promise<ReportPerms> {
+    return permsOf(this.grants, tenant, userId);
+  }
+
+  async requireWrite(tenant: TenantContext, userId: string): Promise<void> {
+    if (!(await this.perms(tenant, userId)).write) throw reportErrors.forbidden();
+  }
+
   async ctx(tx: TxClient, businessId: string, tenant: TenantContext, userId: string): Promise<Ctx> {
+    const { restricted } = await this.perms(tenant, userId);
     const [row, timezone] = await Promise.all([
       tx.reportSettings.findUnique({ where: { businessId } }),
       firmTimeZone(tx, businessId),
@@ -137,17 +147,17 @@ export class ReportsService {
       },
       actor: { userId, role },
       reachOnly: role === 'STAFF',
-      restricted: canSeeRestricted(tenant),
+      restricted,
     };
   }
 
   // ---------- Catalog, sources, lookups ----------
 
-  catalog(tenant: TenantContext): ReportCatalog {
-    const restricted = canSeeRestricted(tenant);
+  async catalog(tenant: TenantContext, userId: string): Promise<ReportCatalog> {
+    const may = await this.perms(tenant, userId);
     const categories = new Map<string, ReportCatalog['categories'][number]>();
     for (const r of SYSTEM_REPORTS) {
-      if (sourceOf(r.dataSource)?.restricted && !restricted) continue;
+      if (sourceOf(r.dataSource)?.restricted && !may.restricted) continue;
       const entry = categories.get(r.category) ?? {
         category: r.category,
         label: CATEGORY_LABELS[r.category],
@@ -162,11 +172,15 @@ export class ReportsService {
       });
       categories.set(r.category, entry);
     }
-    return { categories: [...categories.values()] };
+    return { categories: [...categories.values()], canCreate: may.write, canExport: may.export };
   }
 
-  sources(businessId: string, tenant: TenantContext): Promise<ReportDataSource[]> {
-    const restricted = canSeeRestricted(tenant);
+  async sources(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+  ): Promise<ReportDataSource[]> {
+    const { restricted } = await this.perms(tenant, userId);
     return this.inFirm(businessId, async (tx) => {
       const items: ReportDataSource[] = [];
       for (const s of SOURCES)
@@ -223,7 +237,7 @@ export class ReportsService {
           return rows.map((r) => ({ id: r.id, label: r.displayName }));
         }
         case 'TEAM_MEMBER': {
-          if (!canSeeRestricted(tenant)) return [];
+          if (!(await this.perms(tenant, userId)).restricted) return [];
           const rows = await tx.membership.findMany({
             where: {
               businessId,
@@ -793,7 +807,7 @@ export class ReportsService {
                 ...rv,
                 key: 'total_revenue',
                 label: 'Total Revenue',
-                definition: 'Payments received in the range (collected).',
+                definition: 'Payments received in the range, less refunds (collected).',
                 reportKey: 'revenue_summary',
               }
             : {
@@ -883,19 +897,21 @@ export class ReportsService {
         }),
       );
 
+      const may = await this.perms(tenant, userId);
+      const { categories: quick } = await this.catalog(tenant, userId);
       return {
         range,
         comparisonRange: cmp,
         kpis,
         categories,
-        quickReports: this.catalog(tenant).categories.flatMap((c) => c.reports),
+        quickReports: quick.flatMap((c) => c.reports),
         recent: recent.items,
         scheduled,
         insights,
         generatedAt: new Date().toISOString(),
         stale: false,
-        canCreate: canWrite(tenant),
-        canExport: canExport(tenant),
+        canCreate: may.write,
+        canExport: may.export,
       };
     });
   }

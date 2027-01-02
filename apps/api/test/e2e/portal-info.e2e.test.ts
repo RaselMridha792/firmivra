@@ -48,6 +48,7 @@ beforeAll(async () => {
         portalName: 'R3 Portal',
         portalHeader: 'Welcome to R3',
         welcomeMessage: 'Your documents, in one place.',
+        loginMessage: 'Hello from R3 (fake).',
         // CP-1g: the landing page's button text (the other keeps its default).
         portalSignInLabel: 'Log In',
         contactPhone: '(555) 010-0001',
@@ -183,6 +184,10 @@ describe('GET /portal/{firmSlug}/info', () => {
           signUpLabel: null,
           // Intake Review 2 23-g: no intake settings yet, so the forms carry the firm's branding.
           formBranding: true,
+          // CC-4: the sign-in page's own message; no images were added.
+          faviconUrl: null,
+          loginBackgroundUrl: null,
+          loginMessage: 'Hello from R3 (fake).',
         },
         signUpOpen: true,
         legal: {

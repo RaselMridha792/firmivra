@@ -12,11 +12,13 @@ import type {
   BookkeepingReportVersionRow,
 } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { DATABASE } from '../database/database.module.js';
 import { memberNames } from '../workspaces/common.js';
 import {
   addActivity,
   type BookkeepingActor,
+  firmToday,
   lockProfileOf,
   memberRefOf,
   reachEngagement,
@@ -131,7 +133,12 @@ export class BookkeepingReportVersionsService {
     }
     // Rasel (Nov 10): the Quarterly Review and Year to Date Summary, by their period or label.
     const summary = (SUMMARY_REPORT_TYPES as readonly string[]).includes(r.reportType)
-      ? summaryRange(r.reportType as SummaryReportType, period, r.periodLabel, isoDay(new Date()))
+      ? summaryRange(
+          r.reportType as SummaryReportType,
+          period,
+          r.periodLabel,
+          await firmToday(tx, businessId),
+        )
       : null;
     const range = summary ?? period;
     if (!range || (!summary && !r.period)) return { reason: 'period', period: null };
@@ -922,6 +929,7 @@ export class BookkeepingReportVersionsService {
         title: `${r.engagement.client.displayName} - ${REPORT_NAMES[r.reportType]}`,
         name: r.customName ?? REPORT_NAMES[r.reportType],
         generatedAt: row.generatedAt,
+        timezone: await firmTimeZone(tx, businessId),
       };
     });
   }
@@ -982,6 +990,7 @@ export class BookkeepingReportVersionsService {
       context: v.context,
       version,
       generatedAt: v.generatedAt,
+      timezone: v.timezone,
     });
   }
 }

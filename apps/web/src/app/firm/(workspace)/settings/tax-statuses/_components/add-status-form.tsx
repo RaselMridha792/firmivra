@@ -7,6 +7,7 @@ import { useForm } from 'react-hook-form';
 import { errorMessage } from '../../../../../../lib/errors';
 import { api } from '../../../../../../lib/api';
 import { useApiMutation } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { MAPS_TO_OPTIONS, STATUS_ERRORS, TAX_STATUSES } from './shared';
 
 /** Add a status. The form checks the same schema the API uses (from @firmivra/types). */
@@ -15,6 +16,8 @@ export function AddStatusForm() {
     resolver: zodResolver(CreateTaxStatusRequest),
     defaultValues: { name: '', workflowStatus: null },
   });
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(form.formState.isDirty);
   // 3. Change data from the browser only, then refetch the list.
   const create = useApiMutation((body: CreateTaxStatusRequest) => api.taxStatuses.create(body), {
     invalidate: TAX_STATUSES,

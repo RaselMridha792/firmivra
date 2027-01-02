@@ -25,6 +25,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { retimeSchedules } from '../reports/schedule-rows.js';
 import { TemplateStartersService } from '../templates/template-starters.service.js';
 import {
   type FieldContext,
@@ -134,6 +135,7 @@ export class SettingsService {
           update: settings,
         });
       }
+      if (rest.timezone !== undefined) await retimeSchedules(tx, businessId);
       if (name !== undefined) {
         await tx.business.update({ where: { id: businessId }, data: { name } });
       }

@@ -1,13 +1,16 @@
-import { Injectable } from '@nestjs/common';
-import type { Prisma, TxClient } from '@firmivra/db';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   type BookkeepingAlerts,
   type BookkeepingSettings,
   DEFAULT_CLOSE_CHECKLIST,
   type StatusRules,
 } from '@firmivra/types';
-import { addActivity, iso, statusChangeText } from './bookkeeping.mappers.js';
-import { day, isoDay, nextReportDue, suggestStatus, toDay } from './bookkeeping.shared.js';
+import { DATABASE } from '../database/database.module.js';
+import { errorName } from '../notifications/notifier.js';
+import { SENT_ITEMS } from '../storage/document-records.js';
+import { addActivity, firmToday, iso, statusChangeText } from './bookkeeping.mappers.js';
+import { day, inFirm, nextReportDue, suggestStatus, toDay } from './bookkeeping.shared.js';
 
 /** The firm's bookkeeping settings, or the defaults when it never saved any. */
 export async function readSettings(tx: TxClient, businessId: string): Promise<BookkeepingSettings> {
@@ -38,6 +41,10 @@ export const closeChecklistOf = (settings: Pick<BookkeepingSettings, 'closeCheck
  */
 @Injectable()
 export class BookkeepingStatusService {
+  private readonly logger = new Logger(BookkeepingStatusService.name);
+
+  constructor(@Inject(DATABASE) private readonly database: Database) {}
+
   /** The end of the latest period that was closed or whose report was delivered. */
   async lastCompletedEnd(
     tx: TxClient,
@@ -84,13 +91,33 @@ export class BookkeepingStatusService {
       cadenceMonths: profile.cadenceMonths,
       closeTargetDay: profile.closeTargetDay ?? settings.closeTargetDay,
       lastCompletedEnd: await this.lastCompletedEnd(tx, businessId, profile.engagementId),
-      today: new Date(),
+      today: toDay(await firmToday(tx, businessId)),
     });
     await tx.bookkeepingProfile.update({
       where: { id: profile.id },
       data: { nextReportDueOn: toDay(due.dueOn) },
     });
     await this.refresh(tx, businessId, profile.engagementId, actorUserId, settings);
+  }
+
+  /** Works out one client's status in a transaction of its own; true when it changed. */
+  refreshOne(businessId: string, engagementId: string, now = new Date()): Promise<boolean> {
+    return inFirm(this.database, businessId, async (tx) => {
+      await tx.$executeRaw`SELECT 1 FROM bookkeeping_profiles WHERE business_id = ${businessId}::uuid AND engagement_id = ${engagementId}::uuid FOR NO KEY UPDATE`;
+      return this.refresh(tx, businessId, engagementId, null, undefined, now);
+    });
+  }
+
+  /**
+   * After a document request of this service changed and committed. A failure never undoes that
+   * change: it is logged with ids only, and the scheduled job works the status out later.
+   */
+  async documentsChanged(businessId: string, engagementId: string): Promise<void> {
+    try {
+      await this.refreshOne(businessId, engagementId);
+    } catch (error) {
+      this.logger.warn(`status for service ${engagementId} not refreshed (${errorName(error)})`);
+    }
   }
 
   /** Works out one client's status in the caller's transaction; true when it changed. */
@@ -120,7 +147,7 @@ export class BookkeepingStatusService {
     });
     if (!profile) return false;
     const settings = settingsIn ?? (await readSettings(tx, businessId));
-    const today = isoDay(now);
+    const today = await firmToday(tx, businessId, now);
     const missingCutoff = new Date(
       now.getTime() - (settings.statusRules.missingDocumentsAfterDays ?? 0) * 86_400_000,
     );
@@ -144,6 +171,7 @@ export class BookkeepingStatusService {
           engagementId,
           status: { in: ['REQUESTED', 'REJECTED'] },
           createdAt: { lte: missingCutoff },
+          ...SENT_ITEMS,
         },
       }),
     ]);

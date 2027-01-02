@@ -18,7 +18,13 @@ import {
   type UsersClient,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
-import { addInvitedMember, listStaffRows, liveCustomRoles, staffCounts } from './staff-management';
+import {
+  addInvitedMember,
+  listStaffRows,
+  liveCustomRoles,
+  staffCounts,
+  staffMfa,
+} from './staff-management';
 
 /**
  * Mock data for `api.settingsOverview`, `api.branding` and `api.users` (R42 contract, Settings).
@@ -94,6 +100,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'staff.documents_verified',
                 label: 'Staff documents verified - Hana Kim',
                 tone: 'success',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000002',
@@ -101,6 +108,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'staff.role_changed',
                 label: 'Role changed to Manager - Lena Fischer',
                 tone: 'warning',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000003',
@@ -108,6 +116,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'settings.branding_updated',
                 label: 'Branding settings updated',
                 tone: 'info',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000004',
@@ -115,6 +124,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'staff.invited',
                 label: 'New staff user added - S. Whitley',
                 tone: 'user',
+                actor: 'Mock User',
               },
               {
                 id: '0199c0a1-0000-7000-8000-000000000005',
@@ -122,6 +132,7 @@ export function createSettingsOverviewMock(options: Options = {}): SettingsOverv
                 action: 'system.backup_completed',
                 label: 'System backup completed successfully',
                 tone: 'system',
+                actor: 'Mock User',
               },
             ],
       };
@@ -234,6 +245,12 @@ export function createBrandingMock(options: Options = {}): BrandingClient {
       const b = current();
       if (input.version !== b.version)
         throw fail(409, 'SAVE_CONFLICT', 'Someone saved the branding first');
+      if (input.preferences?.numberFormat && input.preferences.numberFormat !== '1,234.56')
+        throw fail(
+          400,
+          'VALIDATION_FAILED',
+          'Only the 1,234.56 number format is available for now',
+        );
       if (
         input.secondaryColor &&
         input.backgroundColor &&
@@ -311,7 +328,6 @@ export function createBrandingMock(options: Options = {}): BrandingClient {
           sidebarPosition: d.sidebarPosition,
           showLogoText: d.showLogoText,
           roundedCorners: d.roundedCorners,
-          faviconUrl: d.faviconUrl,
         });
       }
       if (groups.includes('LOGIN'))
@@ -359,6 +375,10 @@ export function createUsersMock(options: Options = {}): UsersClient {
         roles: FIRM_ROLES.length + liveCustomRoles(shared),
         customRoles: liveCustomRoles(shared),
       };
+    },
+    mfaEnrollment: async () => {
+      await allowed(options.role);
+      return { checkedAt: new Date().toISOString(), members: staffMfa(shared) };
     },
     // A small CSV in the API's shape; refused as the list is (Owner and Admin).
     export: async () => {

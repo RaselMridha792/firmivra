@@ -301,7 +301,8 @@ test('API & Webhooks: one direction, built-in wording, what it needs, and the tr
   await expect(page.getByText('Built into Firmivra')).toBeVisible();
   await expect(page.getByText('Create the connection here', { exact: true })).toBeVisible();
   const complete = page.getByTestId('setup-complete');
-  await expect(complete).toContainText('Nothing is sent until you set the endpoint and events');
+  await expect(note).toContainText('Not active yet: your choice is saved, but they are not sent.');
+  await expect(complete).toContainText('Events are not sent yet: only Send Test Event');
   await expect(complete).not.toContainText('initial sync');
   await expect(complete).toContainText('Create the connection to complete setup.');
   await expect(complete.getByLabel('Run a connection test after connecting')).toBeVisible();

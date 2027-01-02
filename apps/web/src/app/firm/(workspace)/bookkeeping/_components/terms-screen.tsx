@@ -56,6 +56,7 @@ import {
   card,
   dayText,
   useFirmDateTime,
+  useFirmDayText,
   linkBtn,
   money,
   outlined,
@@ -139,6 +140,7 @@ export function TermsScreen({ id, initialTab }: { id: string; initialTab: TermsT
   const notice: Notice = (text, tone = 'success') => setMessage({ text, tone });
   const { role } = useFirm();
   const manager = managerRole(role);
+  const firmDay = useFirmDayText();
   const qc = useQueryClient();
   const ws = useApiQuery([...BK_KEY, 'client', id], () => api.bookkeeping.getClient(id));
   const page = useApiQuery(KEY(id), () => api.bookkeepingTerms.page(id));
@@ -216,7 +218,7 @@ export function TermsScreen({ id, initialTab }: { id: string; initialTab: TermsT
                 {w.client.displayName} <StatusPill status={w.status} />
               </p>
               <p className="text-sm text-text">
-                {w.plan ?? 'No plan'} · Client since {dayText(w.clientSince.slice(0, 10))}
+                {w.plan ?? 'No plan'} · Client since {firmDay(w.clientSince)}
               </p>
             </div>
           </div>
@@ -596,10 +598,11 @@ function TermsTabView({
                 <Toggle
                   label="Autopay"
                   checked={f.autopay}
-                  disabled={!editable}
+                  // No automatic charge exists yet: it can only be turned off.
+                  disabled={!editable || !f.autopay}
                   onChange={(on) => setF({ ...f, autopay: on })}
                 />
-                Autopay (needs the client&apos;s payment authorization)
+                Autopay (not active yet)
               </label>
             </div>
           </Section>
@@ -911,6 +914,7 @@ function UploadSigned({
 }
 
 function AgreementPreview({ t, clientName }: { t: BookkeepingTerms; clientName: string }) {
+  const firmDay = useFirmDayText();
   return (
     <Section title="Agreement Preview" icon={FileText} testId="terms-preview">
       <div className="rounded-lg border border-divider p-4 text-xs text-text">
@@ -942,7 +946,7 @@ function AgreementPreview({ t, clientName }: { t: BookkeepingTerms; clientName: 
         <div className="mt-6 grid grid-cols-2 gap-4">
           <p className="border-t border-divider pt-1">
             Client Signature
-            {t.documents.signedAt ? ` · signed ${dayText(t.documents.signedAt.slice(0, 10))}` : ''}
+            {t.documents.signedAt ? ` · signed ${firmDay(t.documents.signedAt)}` : ''}
           </p>
           <p className="border-t border-divider pt-1">Date</p>
         </div>
@@ -1130,7 +1134,7 @@ function BillingTab({
     ['Billed', t.billingTiming === 'ADVANCE' ? 'In advance' : 'In arrears'],
     ['Payment due', paymentTermsText(t)],
     ['Preferred payment method', t.preferredPaymentMethod ?? 'Not set'],
-    ['Autopay', t.autopay ? 'On (with the client’s payment authorization)' : 'Off'],
+    ['Autopay', t.autopay ? 'On (not active yet)' : 'Off'],
     ['Monthly fee', money(t.monthlyFeeCents)],
     ['One-time setup fee', money(t.setupFeeCents)],
     [

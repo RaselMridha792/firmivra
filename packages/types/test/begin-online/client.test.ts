@@ -70,6 +70,7 @@ const draft = {
   answers: { firstName: 'Avery', lastName: 'Example', email: 'avery@lvp.test' },
   uploads: [],
   savedSteps: [],
+  consentRequired: true,
   expiresAt: '2026-11-07T09:00:00.000Z',
   updatedAt: at,
 };
@@ -154,11 +155,17 @@ describe('api.beginOnline(firmSlug)', () => {
   });
 
   it('sends a submit without a signature (Appointments Review 4 R10: the server decides)', async () => {
-    const { fn, calls } = fakeFetch(200, { received: true, form: 'ANNUAL_TAX', submittedAt: at });
+    const { fn, calls } = fakeFetch(200, {
+      received: true,
+      form: 'ANNUAL_TAX',
+      submittedAt: at,
+      confirmationEmail: true,
+    });
     await expect(begin(fn).submit('ANNUAL_TAX', { answers: {} })).resolves.toEqual({
       received: true,
       form: 'ANNUAL_TAX',
       submittedAt: at,
+      confirmationEmail: true,
     });
     expect(calls).toEqual([
       {
@@ -170,7 +177,12 @@ describe('api.beginOnline(firmSlug)', () => {
   });
 
   it('an unsigned submit carries the Terms and Privacy acceptance; with a signature it is refused (R10)', async () => {
-    const { fn, calls } = fakeFetch(200, { received: true, form: 'ANNUAL_TAX', submittedAt: at });
+    const { fn, calls } = fakeFetch(200, {
+      received: true,
+      form: 'ANNUAL_TAX',
+      submittedAt: at,
+      confirmationEmail: true,
+    });
     const acceptLegal = { termsVersion: 2, privacyVersion: 1 };
     await begin(fn).submit('ANNUAL_TAX', { answers: {}, acceptLegal });
     expect(calls.map((c) => c.body)).toEqual([{ answers: {}, acceptLegal }]);

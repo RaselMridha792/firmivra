@@ -1,6 +1,7 @@
 // SA-FRM-F03, F04, Y10: a firm's account actions for admin-scope.test.ts, run in this order on one
 // fake firm of their own (Pending Setup): Suspend, Reactivate (back to Pending Setup), Close. Each
-// changes only the firm's status in admin scope and opens no firm scope. SA-FRM-F06: Request
+// changes the firm's status (and its subscription, when it has one) in admin scope and opens no
+// firm scope. SA-FRM-F06: Request
 // Information files a Support ticket to the fixture firm A's Owner, in admin scope too.
 import { randomUUID } from 'node:crypto';
 import { createPrismaClient, runInScope } from '@firmivra/db';

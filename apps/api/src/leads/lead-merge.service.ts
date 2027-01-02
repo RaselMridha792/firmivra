@@ -315,13 +315,7 @@ export class LeadMergeService {
         ['SMS', !!phone && samePhone(phone, merged.phone)],
       ] as const) {
         const status = same
-          ? await carryConsent(
-              tx,
-              businessId,
-              { fromLeadId: merged.id, toLeadId: id },
-              channel,
-              actor.userId,
-            )
+          ? await carryConsent(tx, businessId, merged.id, { leadId: id }, channel, actor.userId)
           : null;
         if (status)
           await this.audit.logIn(

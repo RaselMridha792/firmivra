@@ -246,6 +246,9 @@ export const ReportCatalog = z.object({
   categories: z.array(
     z.object({ category: ReportCategory, label: z.string(), reports: z.array(ReportCatalogItem) }),
   ),
+  /** What the caller may do in Reports: save and schedule, and export. */
+  canCreate: z.boolean(),
+  canExport: z.boolean(),
 });
 export type ReportCatalog = z.infer<typeof ReportCatalog>;
 

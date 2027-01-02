@@ -1708,6 +1708,11 @@ export function createInvoicesMock(
         billingStop: stop,
         // A spec removes the schedule's tax rate with 'firmivra-mock:recurring-tax-removed' = 'on'.
         taxRateRemoved: sessionStorage.getItem('firmivra-mock:recurring-tax-removed') === 'on',
+        // Its stop day has come, for a spec: 'firmivra-mock:recurring-stop-passed' = 'on'.
+        history:
+          stop && sessionStorage.getItem('firmivra-mock:recurring-stop-passed') === 'on'
+            ? [{ action: 'period_skipped_billing_stopped', at: now(), by: null }, ...d.history]
+            : d.history,
         upcoming: stop ? d.upcoming.filter((on) => on < stop.stopsOn) : d.upcoming,
       });
     },

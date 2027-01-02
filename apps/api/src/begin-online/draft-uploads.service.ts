@@ -248,6 +248,7 @@ export class DraftUploadsService {
         draft.leadId,
         done.expiresAt,
         this.drafts.secure,
+        draft.framed,
       );
       return done.file;
     } catch (error) {

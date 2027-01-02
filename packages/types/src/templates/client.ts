@@ -360,9 +360,13 @@ export function createTemplateLinksClient(request: ApiRequest) {
 }
 export type TemplateLinksClient = ReturnType<typeof createTemplateLinksClient>;
 
-/** R3-R05: what an open no-login unsubscribe link says. It never names the client. */
+/**
+ * R3-R05: what an open no-login unsubscribe link says. It never names the client. `CAMPAIGN`: the
+ * link in a campaign email, which stops the firm's campaign emails and does not expire.
+ */
 export const AnnouncementUnsubscribeInfo = z.object({
-  expiresAt: z.iso.datetime(),
+  kind: z.enum(['ANNOUNCEMENT', 'CAMPAIGN']).default('ANNOUNCEMENT'),
+  expiresAt: z.iso.datetime().nullable(),
   firmSlug: z.string().min(1),
 });
 export type AnnouncementUnsubscribeInfo = z.infer<typeof AnnouncementUnsubscribeInfo>;

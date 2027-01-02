@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
 import type { Sender } from '../notify/config.js';
-import type { EmailTransport } from '../notify/transports.js';
+import { EMAIL_TAG, type EmailTransport } from '../notify/transports.js';
+import { escapeHtml } from '../templates/merge-fields.js';
 import {
   type CommunicationProvider,
   type CommunicationProviders,
@@ -85,9 +86,13 @@ export function testRecipients(env: NodeJS.ProcessEnv = process.env): Set<string
   );
 }
 
-/** A plain-text copy of the campaign's HTML for mail clients that show text. */
+/** A plain-text copy of the campaign's HTML for mail clients that show text, its links in full. */
 export function textOf(html: string): string {
   return html
+    .replace(
+      /<a\b[^>]*\bhref="(https?:[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi,
+      (_, href: string, label: string) => (label.trim() === href ? href : `${label} (${href})`),
+    )
     .replace(/<\s*(br|\/p|\/div|\/h[1-6]|\/li|\/tr)\s*\/?>/gi, '\n')
     .replace(/<[^>]*>/g, '')
     .replace(/&nbsp;/g, ' ')
@@ -100,6 +105,14 @@ export function textOf(html: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+/** The inbox's preview line: the first text of the HTML, hidden once the email is open. */
+const withPreview = (html: string, preview: string | null | undefined): string =>
+  preview?.trim()
+    ? `<div style="display:none;max-height:0;overflow:hidden;">${escapeHtml(preview.trim())}</div>${html}`
+    : html;
+
+const ROW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class FirmivraMailProvider implements CommunicationProvider {
   readonly provider = FIRMIVRA_MAIL;
@@ -133,8 +146,21 @@ export class FirmivraMailProvider implements CommunicationProvider {
         to: message.to,
         replyTo: message.replyTo,
         subject: message.subject ?? '',
-        html: message.body,
+        html: withPreview(message.body, message.previewText),
         text: textOf(message.body),
+        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+        ...(message.unsubscribeUrl
+          ? { headers: [{ name: 'List-Unsubscribe', value: `<${message.unsubscribeUrl}>` }] }
+          : {}),
+        // The recipient's row, for its delivered and bounced events; a test send has none.
+        ...(ROW_ID.test(message.reference)
+          ? {
+              tags: [
+                { name: EMAIL_TAG.business, value: message.businessId },
+                { name: EMAIL_TAG.campaign, value: message.reference },
+              ],
+            }
+          : {}),
       });
     } catch (error) {
       // Communications Review 3 R01: the provider's refusal is logged by its kind only (never the

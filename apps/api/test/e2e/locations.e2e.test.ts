@@ -21,6 +21,7 @@ import {
   LocationList,
   LocationOptions,
   LocationProfile,
+  StaffListResponse,
   SchedulingOptions,
   UploadPutTicket,
 } from '@firmivra/types';
@@ -578,6 +579,15 @@ describe('Edit Location and Manage Staff', () => {
     );
     expect(staffed.staff.map((s) => s.userId).sort()).toEqual([mgr2A.id, mgr3A.id].sort());
     expect(staffed.staffCount).toBe(2);
+    // LOC-OV-24: the directory lists the same people by this office; another firm's id finds nobody.
+    const listed = async (who: typeof ownerA, firm?: 'b') =>
+      StaffListResponse.parse(
+        ok(await call('get', `/staff?locationId=${p.id}`, who, undefined, ...(firm ? [firm] : []))),
+      )
+        .items.map((m) => m.userId)
+        .sort();
+    expect(await listed(ownerA)).toEqual([mgr2A.id, mgr3A.id].sort());
+    expect(await listed(ownerB, 'b')).toEqual([]);
     expectError(
       await call('put', `/locations/${p.id}/staff`, ownerA, { staffUserIds: [goneA.id] }),
       400,

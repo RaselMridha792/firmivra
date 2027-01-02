@@ -115,6 +115,8 @@ function Popover({
 }
 
 const SEARCH_LABEL = 'Search clients, locations, or team members';
+/** For those who do not manage the team: clients are all it finds. */
+const CLIENT_SEARCH_LABEL = 'Search clients';
 /** Results show from this many typed characters. */
 const MIN_SEARCH = 2;
 
@@ -167,7 +169,7 @@ function ResultGroup({
 /**
  * Header search (Settings review, Overview item 7): clients, and team members for those who manage
  * the team, as you type; each result opens its record. Enter opens the clients list with the text.
- * Locations join the results when their API exists (R1).
+ * OV-7: offices too, for those who manage them; a result opens the office's profile on Locations.
  */
 export function FirmSearch({ team }: { team: boolean }) {
   const router = useRouter();
@@ -191,10 +193,11 @@ export function FirmSearch({ team }: { team: boolean }) {
   const locations = useQuery({
     queryKey: ['header-search', 'locations', term],
     queryFn: () => api.locations.list({ search: term, limit: 5 }),
-    enabled: ready,
+    enabled: ready && team,
     placeholderData: keepPreviousData,
   });
   const shown = open && ready;
+  const label = team ? SEARCH_LABEL : CLIENT_SEARCH_LABEL;
   return (
     <form
       role="search"
@@ -214,8 +217,8 @@ export function FirmSearch({ team }: { team: boolean }) {
         type="search"
         maxLength={100}
         autoComplete="off"
-        placeholder={`${SEARCH_LABEL}…`}
-        aria-label={SEARCH_LABEL}
+        placeholder={`${label}…`}
+        aria-label={label}
         aria-expanded={shown}
         aria-controls={panelId}
         value={text}
@@ -255,16 +258,18 @@ export function FirmSearch({ team }: { team: boolean }) {
               }))}
             />
           ) : null}
-          <ResultGroup
-            title="Locations"
-            query={locations}
-            rows={(locations.data?.items ?? []).map((loc) => ({
-              id: loc.id,
-              href: `/settings/locations/${loc.id}`,
-              name: loc.name,
-              detail: loc.addressLine1 ?? loc.city ?? null,
-            }))}
-          />
+          {team ? (
+            <ResultGroup
+              title="Locations"
+              query={locations}
+              rows={(locations.data?.items ?? []).map((loc) => ({
+                id: loc.id,
+                href: `/settings/locations?location=${loc.id}`,
+                name: loc.name,
+                detail: loc.addressLine1 ?? loc.city ?? null,
+              }))}
+            />
+          ) : null}
           <button
             type="submit"
             className="mt-1 block w-full rounded-control border-t border-divider px-3 py-2 text-left text-sm font-medium text-link hover:bg-canvas"

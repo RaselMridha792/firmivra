@@ -116,6 +116,7 @@ test('a client draws the signature in Confirm & Sign, clears it, and submits', a
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: 'test-results/sh-confirm-sign-390.png', fullPage: true });
 
+  await page.getByTestId('intake-consent').getByRole('checkbox').check();
   const next = page.getByTestId('intake-next');
   await next.click();
   await expect(page).toHaveURL(/\/begin\/done\?form=quarterly-tax$/, { timeout: 60_000 });

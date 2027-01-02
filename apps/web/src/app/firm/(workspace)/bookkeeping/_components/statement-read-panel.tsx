@@ -296,9 +296,10 @@ export function StatementReadPanel({
           ) : null}
           {counts.missing && transactions ? (
             <p className="text-sm text-text">
-              Lines not in the ledger are not added for you.{' '}
+              Lines not in the ledger are not added for you. Enter them in the client&apos;s
+              accounting software: the next sync brings them to{' '}
               <Link href={transactions} className="font-medium text-link hover:underline">
-                Add them in Transactions
+                Transactions
               </Link>
               .
             </p>

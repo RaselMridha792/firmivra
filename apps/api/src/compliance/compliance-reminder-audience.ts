@@ -12,6 +12,8 @@ export type Channel = (typeof CHANNELS)[number];
 
 export const STAFF_EVENT = 'compliance-deadline.reminder' as const;
 export const CLIENT_EVENT = 'compliance-deadline.client-reminder' as const;
+export const PAST_DUE_EVENT = 'compliance-deadline.past-due' as const;
+export const CREATED_EVENT = 'compliance-deadline.created' as const;
 
 export interface Target extends ReminderRecipient {
   to: 'STAFF' | 'CLIENT';
@@ -106,6 +108,23 @@ export async function reminderAudience(
     },
     clientBlocked: !d.clientVisible ? 'NOT_VISIBLE' : login ? null : 'NO_LOGIN',
   };
+}
+
+/** The firm's active Owners and Admins: who a past due deadline is escalated to. */
+export async function managerTargets(tx: TxClient, businessId: string): Promise<Target[]> {
+  const rows = await tx.membership.findMany({
+    where: { businessId, status: 'ACTIVE', role: { in: ['OWNER', 'ADMIN'] } },
+    select: { userId: true, user: { select: { name: true, email: true } } },
+    orderBy: { createdAt: 'asc' },
+  });
+  return rows.map((m) => ({
+    to: 'STAFF',
+    id: m.userId,
+    userId: m.userId,
+    name: m.user.name,
+    email: m.user.email,
+    channels: [...CHANNELS],
+  }));
 }
 
 /**

@@ -12,14 +12,21 @@ const benefits: Benefit[] = [
   [ShieldCheck, 'Your information is safe', 'We use industry-standard security.'],
 ];
 
-/** /{firm}/sign-in in the sign-up pages' style (no mockup; N03). */
+/**
+ * /{firm}/sign-in in the sign-up pages' style (no mockup; N03), with the firm's own message and
+ * background when it has set them (CC-4).
+ */
 export function SignInScreen() {
-  const { business } = usePortal();
+  const { business, branding } = usePortal();
   return (
     <SignUpFrame
       heading="Welcome Back to Your"
       highlight="Client Portal"
-      intro="Sign in to access your documents, forms, invoices, and messages, all in one secure place."
+      intro={
+        branding.loginMessage ??
+        'Sign in to access your documents, forms, invoices, and messages, all in one secure place.'
+      }
+      backdrop={branding.loginBackgroundUrl}
       benefits={benefits}
     >
       <h1 className="sr-only">Client portal: {business.slug}</h1>

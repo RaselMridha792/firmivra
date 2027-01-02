@@ -34,6 +34,7 @@ test('SA-FRM-F02, F04, Y10: Suspend asks for a reason, Cancel changes nothing, R
   await page.getByRole('menuitem', { name: /^Suspend Account/ }).click();
   const dialog = page.getByRole('dialog', { name: `Suspend ${NORTHSIDE.name}?` });
   await expect(dialog).toContainText(`${NORTHSIDE.name}'s staff and clients can't use`);
+  await expect(dialog).toContainText('Its subscription and recurring invoices pause until then.');
   await dialog.getByRole('button', { name: 'Suspend Account' }).click();
   await expect(dialog.getByLabel('Reason (required)')).toHaveAttribute('aria-invalid', 'true');
   await expect(dialog).toContainText('Enter the reason.');
@@ -118,18 +119,18 @@ test('SA-FRM-Y05, Y08: plan, sort and tab live in the address, and Back from a f
   await expect(page).toHaveURL(admin('/firms?status=ALL&sort=name&order=desc'));
   await expect(first).toContainText('Sample Riverside Tax Co');
 
-  await page.getByLabel('Plan', { exact: true }).selectOption({ label: 'Starter' });
+  await page.getByLabel('Plan', { exact: true }).selectOption({ label: 'SoloFirm' });
   await expect(page.getByTestId('firms-empty')).toBeVisible();
-  await page.getByLabel('Plan', { exact: true }).selectOption({ label: 'Professional' });
-  await expect(page).toHaveURL(admin('/firms?status=ALL&sort=name&order=desc&plan=PROFESSIONAL'));
+  await page.getByLabel('Plan', { exact: true }).selectOption({ label: 'TeamFirm' });
+  await expect(page).toHaveURL(admin('/firms?status=ALL&sort=name&order=desc&plan=TEAMFIRM'));
   await expect(page.locator('table tbody tr')).toHaveCount(2);
   await expect(first).toContainText('Sample Riverside Tax Co');
 
   await page.getByRole('link', { name: 'Open firm Example Northside Accounting LLC' }).click();
   await expect(page.getByTestId('page-title')).toHaveText('Example Northside Accounting LLC');
   await page.getByRole('link', { name: 'Back to Firms' }).click();
-  await expect(page).toHaveURL(admin('/firms?status=ALL&sort=name&order=desc&plan=PROFESSIONAL'));
-  await expect(page.getByLabel('Plan', { exact: true })).toHaveValue('PROFESSIONAL');
+  await expect(page).toHaveURL(admin('/firms?status=ALL&sort=name&order=desc&plan=TEAMFIRM'));
+  await expect(page.getByLabel('Plan', { exact: true })).toHaveValue('TEAMFIRM');
   await expect(page.getByRole('tab', { name: /^All Firms \(/ })).toHaveAttribute(
     'aria-selected',
     'true',

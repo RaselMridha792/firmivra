@@ -41,6 +41,7 @@ import { SectionCard } from '../../new/_components/section-card';
 import {
   ACCESS_LEVELS,
   EMPLOYMENT_TYPES,
+  STAFF_ERRORS,
   TIME_ZONES,
   levelForRole,
 } from '../../new/_components/wizard-parts';
@@ -79,6 +80,8 @@ interface Form {
   role: MembershipRole | '';
   serviceAreas: string[];
   accessLevel: StaffAccessLevel | '';
+  /** The first day they can sign in, apart from the first day of work. */
+  accessStartsOn: string;
   employmentType: StaffEmploymentType | '';
   /** The design's "Start Date": the first day of work (SM11), apart from the hire date. */
   workStartDate: string;
@@ -111,6 +114,7 @@ const EMPTY: Form = {
   role: '',
   serviceAreas: [],
   accessLevel: '',
+  accessStartsOn: '',
   employmentType: '',
   workStartDate: '',
   hireDate: '',
@@ -155,6 +159,7 @@ function fromMember(m: StaffDetail): Form {
     role: m.role,
     serviceAreas: m.serviceAreas,
     accessLevel: m.accessLevel,
+    accessStartsOn: m.accessStartsOn ?? '',
     employmentType: p.employmentType ?? '',
     workStartDate: p.workStartDate ?? '',
     hireDate: p.hireDate ?? '',
@@ -183,6 +188,7 @@ const toAccount = (f: Form) => ({
   role: f.role as MembershipRole,
   serviceAreas: f.serviceAreas,
   accessLevel: f.accessLevel || levelForRole(f.role),
+  accessStartsOn: f.accessStartsOn || null,
 });
 
 const toDetails = (f: Form) => ({
@@ -463,7 +469,6 @@ function EditForm({
   const [form, setForm] = useState<Form>(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [mustChange, setMustChange] = useState<boolean | null>(null);
-  const [notify, setNotify] = useState(true);
   const set = <K extends keyof Form>(field: K, value: Form[K]) => {
     setForm((f) => ({ ...f, [field]: value }));
     setSaved('');
@@ -489,7 +494,6 @@ function EditForm({
           version: m.version,
           ...(body.account ? { account: body.account } : {}),
           ...(body.details ? { details: body.details } : {}),
-          notifyMember: notify,
         });
       }
       // Said here, not in mutate's onSuccess: the refetched version remounts this form first.
@@ -525,7 +529,17 @@ function EditForm({
       setSaved('Nothing has changed yet.');
       return;
     }
-    save.mutate({ account, details, access });
+    save.mutate(
+      { account, details, access },
+      {
+        onError: (e) => {
+          const code = errorCode(e);
+          if (code === 'EMPLOYEE_ID_TAKEN')
+            setErrors({ employeeId: STAFF_ERRORS.EMPLOYEE_ID_TAKEN ?? '' });
+          if (code === 'DUPLICATE_EMAIL') setErrors({ email: STAFF_ERRORS.DUPLICATE_EMAIL ?? '' });
+        },
+      },
+    );
   };
 
   const departments = (o?.departments ?? []).map((d) => ({ value: d.id, label: d.name }));
@@ -974,14 +988,26 @@ function EditForm({
               className="text-sm"
             />
             <Checkbox
-              label="Send notification of changes"
-              disabled={locked}
-              checked={notify}
-              onChange={(e) => setNotify(e.target.checked)}
+              label="Send notification of changes (not active yet)"
+              checked={false}
+              disabled
+              readOnly
               className="text-sm"
             />
           </div>
           <div className="flex min-w-0 flex-col gap-4">
+            <div className="flex min-w-0 flex-col gap-1">
+              <OptionalDate
+                label="Access Start Date"
+                name="Access Start"
+                disabled={locked}
+                value={form.accessStartsOn}
+                onChange={(v) => set('accessStartsOn', v)}
+              />
+              <p className={hint}>
+                They cannot sign in before this day. It does not apply to an Owner.
+              </p>
+            </div>
             <Input
               label="Last Login"
               disabled

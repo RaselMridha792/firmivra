@@ -15,6 +15,7 @@ import {
   BillingInvoiceDetail,
   FirmBillingInvoice,
   FirmBillingInvoicePage,
+  FirmBillingInvoiceStatus,
   FirmBillingOverview,
   FirmBillingRequest,
 } from '@firmivra/types';
@@ -412,6 +413,64 @@ describe('invoices', () => {
       firms.b.id,
     );
     expect(outsider.status).toBe(404);
+  });
+});
+
+describe('the invoices by status', () => {
+  it('lists those whose row shows the status, with the period, and refuses another word', async () => {
+    const partPaid = async (over: Record<string, unknown>) => {
+      const made = await newInvoice({ send: true, emailFirm: false, ...over });
+      const paid = await call(
+        'post',
+        `/admin/billing/invoices/${made.id}/payments`,
+        admin,
+        undefined,
+        { requestId: randomUUID(), amountCents: 1_400, paidOn: t0, method: 'CARD' },
+      );
+      expect([200, 201], JSON.stringify(paid.body)).toContain(paid.status);
+      return made;
+    };
+    const pending = await newInvoice({ send: true, emailFirm: false });
+    const dueToday = await newInvoice({
+      issueDate: plus(-30),
+      dueDate: t0,
+      send: true,
+      emailFirm: false,
+    });
+    const part = await partPaid({});
+    const latePart = await partPaid({ issueDate: plus(-60), dueDate: plus(-1) });
+    const page = async (query: string, who = people.ownerA, firm = firms.a.id) =>
+      FirmBillingInvoicePage.parse(
+        ok(await call('get', `/business/billing/invoices?${query}`, who, firm)),
+      );
+    const ids = (p: FirmBillingInvoicePage) => p.items.map((i) => i.id).sort();
+    const all = await page('range=ALL&pageSize=50');
+    expect(all.total).toBe(all.items.length);
+    for (const status of FirmBillingInvoiceStatus.options) {
+      const only = await page(`range=ALL&pageSize=50&status=${status}`);
+      expect(only.items.every((i) => i.status === status)).toBe(true);
+      expect(ids(only)).toEqual(
+        ids({ ...all, items: all.items.filter((i) => i.status === status) }),
+      );
+      expect(only.total).toBe(only.items.length);
+    }
+    expect(ids(await page('range=ALL&status=PENDING'))).toEqual([pending.id, dueToday.id].sort());
+    expect(ids(await page('range=ALL&status=PARTIALLY_PAID'))).toEqual([part.id]);
+    // The period counts too: the 240 days old overdue one is not in the last 3 months.
+    expect(ids(await page('range=3M&status=OVERDUE'))).toEqual([latePart.id]);
+    expect((await page('range=ALL&status=OVERDUE')).total).toBe(2);
+    expect((await page('range=ALL&status=OVERDUE&pageSize=1&page=2')).items).toHaveLength(1);
+    // Another firm's list holds none of them.
+    expect((await page('range=ALL&status=OVERDUE', people.ownerB, firms.b.id)).total).toBe(0);
+    for (const status of ['DRAFT', 'LATE']) {
+      const bad = await call(
+        'get',
+        `/business/billing/invoices?status=${status}`,
+        people.ownerA,
+        firms.a.id,
+      );
+      expect([bad.status, codeOf(bad)], status).toEqual([400, 'VALIDATION_FAILED']);
+    }
   });
 });
 

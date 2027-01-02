@@ -17,7 +17,6 @@ import { ArrowRight, ArrowSquareOut, CreditCard, Info, LockSimple } from '@phosp
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { LeaveGuard } from '../../../../../../components/leave-guard';
 import { PageState } from '../../../../../../components/page-state';
 import { RequireRole } from '../../../../../../components/require-role';
 import { api } from '../../../../../../lib/api';
@@ -94,8 +93,6 @@ export function PaymentsScreen({ stripe }: StripeOnboardingReturn) {
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      {/* Invoices Review 2 R1-2: leaving with unsaved changes asks first (CP-7.1's guard). */}
-      <LeaveGuard />
       <SettingsHeader
         icon={CreditCard}
         title="Payments"

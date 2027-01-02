@@ -25,6 +25,16 @@ describe('sendSummary', () => {
     );
   });
 
+  it('says who was left out because they unsubscribed', () => {
+    const people = [lead('a', null), lead('b', null), lead('c', null)];
+    expect(sendSummary({ changed: 2, skipped: 1, optedOut: 1 }, people, 'EMAIL')).toBe(
+      'Email sent to 2 leads. 1 was left out (unsubscribed, or the address does not work).',
+    );
+    expect(sendSummary({ changed: 0, skipped: 3, optedOut: 3 }, people, 'EMAIL')).toBe(
+      'Email not sent. 3 were left out (unsubscribed, or the address does not work).',
+    );
+  });
+
   it('names the lead and says plainly when texts are not available yet', () => {
     expect(lead('x', null).name).toBe('Fake Lead x');
     expect(MESSAGE_ERRORS['SMS_UNAVAILABLE']).toMatch(

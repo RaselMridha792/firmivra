@@ -16,13 +16,15 @@ test('an owner changes the profile, branding and client portal', async ({ page }
   const settings = page.getByRole('navigation', { name: 'Settings' });
   await settings.getByRole('link', { name: 'Branding' }).click();
   await expect(page.getByTestId('page-title')).toHaveText('Branding');
-  await page.getByLabel('Accent colour', { exact: true }).fill('#C9A227');
-  await expect(page.getByTestId('brand-preview').getByText('Sign in')).toHaveCSS(
+  await page.getByLabel('Accent Color', { exact: true }).fill('#C9A227');
+  const preview = page.getByTestId('live-preview');
+  await preview.getByRole('tab', { name: 'Client Portal' }).click();
+  await expect(preview.getByText('Sign in', { exact: true }).first()).toHaveCSS(
     'background-color',
     'rgb(201, 162, 39)',
   );
-  await page.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.getByText('Changes saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save Colors & Login Page' }).click();
+  await expect(page.getByTestId('brand-saved')).toHaveText('Changes saved.');
 
   await settings.getByRole('link', { name: 'Client portal' }).click();
   await expect(page.getByTestId('page-title')).toHaveText('Client portal settings');
@@ -39,7 +41,7 @@ test('an owner changes the profile, branding and client portal', async ({ page }
   await settings.getByRole('link', { name: 'Profile' }).click();
   await expect(page.getByLabel('Phone Number')).toHaveValue('(555) 010-0199');
   await settings.getByRole('link', { name: 'Branding' }).click();
-  await expect(page.getByLabel('Accent colour', { exact: true })).toHaveValue('#c9a227');
+  await expect(page.getByLabel('Accent Color', { exact: true })).toHaveValue(/^#c9a227$/i);
 });
 
 test('a bad website is caught before saving', async ({ page }) => {
@@ -73,11 +75,14 @@ test('only changes are sent: an unchanged save says so, a cleared company name i
 });
 
 test('the Live Preview shows an unsaved colour, and Reset asks first', async ({ page }) => {
-  await page.goto(app('/settings/profile'));
+  await page.goto(app('/settings/branding'));
   const preview = page.getByTestId('live-preview');
   await expect(preview).toBeVisible();
-  await page.getByLabel('Company Name').fill('Preview Firm LLC');
-  await expect(preview.getByText('Preview Firm LLC').first()).toBeVisible();
+  await page.getByLabel('Sidebar Color', { exact: true }).fill('#123456');
+  await expect(page.getByTestId('preview-dashboard').locator('> div').first()).toHaveCSS(
+    'background-color',
+    'rgb(18, 52, 86)',
+  );
   await page.getByRole('button', { name: 'Reset to Default Brand Settings' }).click();
   await expect(page.getByRole('dialog', { name: 'Reset to Default Brand Settings' })).toBeVisible();
 });

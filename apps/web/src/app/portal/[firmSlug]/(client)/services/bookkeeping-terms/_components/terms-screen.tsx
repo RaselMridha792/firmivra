@@ -206,7 +206,9 @@ function TermsView({
           {t.preferredPaymentMethod ? (
             <Row label="Payment method">{t.preferredPaymentMethod}</Row>
           ) : null}
-          <Row label="Autopay">{t.autopay ? 'On' : 'Off'}</Row>
+          <Row label="Autopay">
+            {t.autopay ? 'Not active yet: pay each invoice yourself' : 'Off'}
+          </Row>
           {t.lateFeeRule ? (
             <Row label="Late fee">
               {`${money(t.lateFeeRule.amountCents)} after ${t.lateFeeRule.afterDays} days past due`}

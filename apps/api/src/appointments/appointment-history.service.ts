@@ -1,9 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import type { TxClient } from '@firmivra/db';
-import type { AppointmentAction, AppointmentEvent, AppointmentRecord } from '@firmivra/types';
+import {
+  type AppointmentAction,
+  type AppointmentEvent,
+  AppointmentNoticeReason,
+  type AppointmentRecord,
+} from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
 import { APPOINTMENT_NOTICE_SENT, CONFIRMATION_SENT } from './appointment-notices.js';
 import { type AppointmentRow, memberNames } from './calendar-data.js';
+import { REMINDER_NOT_SENT, reminderKey } from './notice-words.js';
 import type { SentNotice } from './scheduling-data.js';
 import {
   AUDIT_ACTIONS,
@@ -62,6 +68,7 @@ export class AppointmentHistory {
   /**
    * Review 2 (B8): the reminders sent by hand (Send Reminder), one notice per channel asked for:
    * SENT when it went out, FAILED when it could not (no sender, a closed or past appointment).
+   * With them, each configured reminder that reached nobody on its channel, with the reason.
    */
   async sentNotices(
     tx: TxClient,
@@ -75,13 +82,32 @@ export class AppointmentHistory {
         entityType: 'appointment',
         entityId: appointment.id,
         // Review 2 (B8): the confirmation (and its request to confirm) too, not only reminders.
-        action: { in: ['appointment.reminder_sent', CONFIRMATION_SENT, APPOINTMENT_NOTICE_SENT] },
+        action: {
+          in: [
+            'appointment.reminder_sent',
+            CONFIRMATION_SENT,
+            APPOINTMENT_NOTICE_SENT,
+            REMINDER_NOT_SENT,
+          ],
+        },
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { createdAt: true, metadata: true, action: true },
     });
-    return rows.flatMap((r) => {
-      const m = (r.metadata ?? {}) as { channels?: unknown; delivered?: unknown; kind?: unknown };
+    const missed = await this.missedReminders(
+      tx,
+      businessId,
+      appointment.id,
+      rows.filter((r) => r.action === REMINDER_NOT_SENT).map((r) => r.metadata),
+    );
+    const others = rows.filter((r) => r.action !== REMINDER_NOT_SENT);
+    const sent = others.flatMap((r) => {
+      const m = (r.metadata ?? {}) as {
+        channels?: unknown;
+        delivered?: unknown;
+        kind?: unknown;
+        reason?: unknown;
+      };
       const kind =
         r.action === CONFIRMATION_SENT
           ? ('CONFIRMATION' as const)
@@ -100,13 +126,72 @@ export class AppointmentHistory {
             kind === 'COMPLETED' ||
             kind === 'NO_SHOW',
         )
-        .map((channel) => ({
-          at: r.createdAt.toISOString(),
-          kind: kind as SentNotice['kind'],
-          channel,
-          status: m.delivered === true ? ('SENT' as const) : ('FAILED' as const),
-        }));
+        .map((channel) => {
+          // Send Reminder goes by email only, whatever else was asked for.
+          const noSender = kind === 'REMINDER' && channel !== 'EMAIL';
+          const went = m.delivered === true && !noSender;
+          const reason = AppointmentNoticeReason.safeParse(noSender ? 'EMAIL_ONLY' : m.reason);
+          return {
+            at: r.createdAt.toISOString(),
+            kind: kind as SentNotice['kind'],
+            channel,
+            status: went ? ('SENT' as const) : ('FAILED' as const),
+            ...(!went && reason.success ? { reason: reason.data } : {}),
+          };
+        });
     });
+    return [...sent, ...missed];
+  }
+
+  /** The configured reminders that did not go; one whose email went on a later try is left out. */
+  private async missedReminders(
+    tx: TxClient,
+    businessId: string,
+    appointmentId: string,
+    metadata: readonly unknown[],
+  ): Promise<SentNotice[]> {
+    const missed = metadata.flatMap((value) => {
+      const m = value as {
+        channel: SentNotice['channel'];
+        offsetMinutes: number;
+        startsAt: string;
+        sentAt: string;
+        reason: unknown;
+      };
+      const reason = AppointmentNoticeReason.safeParse(m.reason);
+      return reason.success
+        ? [
+            {
+              ...m,
+              reason: reason.data,
+              key: reminderKey(appointmentId, m.offsetMinutes, m.startsAt),
+            },
+          ]
+        : [];
+    });
+    const retried = missed.filter((m) => m.channel === 'EMAIL' && m.reason === 'NOT_ACCEPTED');
+    const went = retried.length
+      ? await tx.notificationDelivery.findMany({
+          where: {
+            businessId,
+            channel: 'EMAIL',
+            status: { in: ['SENT', 'DELIVERED', 'BOUNCED'] },
+            notification: { eventKey: { in: retried.map((m) => m.key) } },
+          },
+          select: { notification: { select: { eventKey: true } } },
+        })
+      : [];
+    const later = new Set(went.map((d) => d.notification.eventKey));
+    return missed
+      .filter((m) => !(retried.includes(m) && later.has(m.key)))
+      .map((m) => ({
+        at: m.sentAt,
+        kind: 'REMINDER',
+        channel: m.channel,
+        status: 'FAILED',
+        reason: m.reason,
+        offsetMinutes: m.offsetMinutes,
+      }));
   }
 
   /** R09: the latest automatic intake send outcome, stored as a reason code only. */

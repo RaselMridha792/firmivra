@@ -44,7 +44,12 @@ import { type FilterDraft, type FilterField, conditionsOf, newDraft } from './fi
 import { CustomRangeDialog } from './report-date-controls';
 import { datesFrom } from './report-dates';
 import { unpack } from './report-drafts';
-import { RenameReportDialog, SaveReportDialog, ScheduleReportDialog } from './report-dialogs';
+import {
+  RenameReportDialog,
+  SaveReportDialog,
+  ScheduleReportDialog,
+  useMayChange,
+} from './report-dialogs';
 import { FilterRows } from './report-filters';
 import {
   BarChart,
@@ -102,6 +107,7 @@ const CLIENT_TYPES = [
 export function ReportDetail({ reportId }: { reportId: string }) {
   const router = useRouter();
   const params = useSearchParams();
+  const may = useMayChange();
   // RP-F14 (Octavia, Oct 28): `/reports/custom?d=` is the builder's unsaved definition, run in
   // full with every control; it is saved (Save Report) before it is exported or scheduled.
   const [unsaved] = useState(() =>
@@ -485,7 +491,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
   // Library") and its Saved Reports crumb return to that tab, page, search and filters.
   const from = safeOrigin(params.get(ORIGIN_PARAM));
   // RP-F13: Save Changes keeps the report's id; Save As makes a new one.
-  const canSaveChanges = !!savedOne.data?.canEdit && !savedOne.data.archived;
+  const canSaveChanges = may.create && !!savedOne.data?.canEdit && !savedOne.data.archived;
   const saveChanges = async () => {
     const definition = screenDefinition();
     if (!definition || !savedOne.data) return;
@@ -915,7 +921,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                   },
                 ]}
               />
-              {target.kind === 'DEFINITION' ? null : (
+              {target.kind === 'DEFINITION' || !may.export ? null : (
                 <button type="button" className={subtle} onClick={() => void exportAs('CSV')}>
                   <DownloadSimple aria-hidden weight="bold" className="size-4" /> Export
                 </button>
@@ -975,13 +981,13 @@ export function ReportDetail({ reportId }: { reportId: string }) {
             <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
               Report Actions <ReportHelp area="export" />
             </h2>
-            {target.kind === 'DEFINITION' ? (
+            {target.kind === 'DEFINITION' && may.create ? (
               <p className="mb-2 text-xs text-muted" data-testid="unsaved-note">
                 Not saved yet: save it to export or schedule it.
               </p>
             ) : null}
             <div className="grid grid-cols-2 gap-2">
-              {target.kind === 'DEFINITION' ? null : (
+              {target.kind === 'DEFINITION' || !may.export ? null : (
                 <ActionMenu
                   label="Export"
                   trigger={
@@ -1031,16 +1037,18 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                   </button>
                 </>
               ) : null}
-              <button
-                type="button"
-                className={subtle}
-                disabled={!r}
-                onClick={() => setDialog('save')}
-              >
-                <Bookmark aria-hidden weight="bold" className="size-4" />{' '}
-                {target.kind === 'SAVED' ? 'Save As' : 'Save Report'}
-              </button>
-              {target.kind === 'DEFINITION' ? null : (
+              {may.create ? (
+                <button
+                  type="button"
+                  className={subtle}
+                  disabled={!r}
+                  onClick={() => setDialog('save')}
+                >
+                  <Bookmark aria-hidden weight="bold" className="size-4" />{' '}
+                  {target.kind === 'SAVED' ? 'Save As' : 'Save Report'}
+                </button>
+              ) : null}
+              {target.kind === 'DEFINITION' || !may.create ? null : (
                 <button
                   type="button"
                   className={subtle}

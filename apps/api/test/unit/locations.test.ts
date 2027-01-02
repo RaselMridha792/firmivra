@@ -1,7 +1,7 @@
 // Settings > Locations' rules without a database (R1): who runs a location (its manager or the
 // main location's acting), the plan's allowance and the KPI cards, now-or-later, what a due
 // scheduled change does, the Super Administrator, the job's switch, and the activity rows' words.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LOCATION_DUPLICATE_MESSAGE } from '@firmivra/types';
 import { locationJobsOn } from '../../src/locations/location-actions.job.js';
 import {
@@ -16,7 +16,7 @@ import {
   runnerOf,
   whenOf,
 } from '../../src/locations/locations-common.js';
-import { activityItem } from '../../src/settings/admin-activity.js';
+import { activityItem, actorNamesOf } from '../../src/settings/admin-activity.js';
 import { monthStartOf } from '../../src/settings/settings-overview.service.js';
 
 const OWN = '0190a0a0-0000-7000-8000-000000000001';
@@ -255,6 +255,8 @@ describe('mapLocationDbError', () => {
 describe('activity rows', () => {
   const row = (action: string, metadata: object = {}, entityType = 'firm_office') => ({
     id: '0190a0a0-0000-7000-8000-0000000000aa',
+    actorUserId: null as string | null,
+    actorRole: null as string | null,
     createdAt: new Date('2026-10-21T10:00:00.000Z'),
     action,
     entityType,
@@ -270,6 +272,7 @@ describe('activity rows', () => {
       action: 'firm_office.created',
       label: 'Location added - Fake Auburn Office',
       tone: 'success',
+      actor: null,
     });
     expect(activityItem(row('firm_office.manager_reassigned', { acting: true }), names).label).toBe(
       'Main location manager acting - Fake Auburn Office',
@@ -286,6 +289,50 @@ describe('activity rows', () => {
       label: 'Location deactivation scheduled - Fake Auburn Office',
       tone: 'info',
     });
+  });
+
+  it('says who made the change (OV-17): a member, a client, Firmivra support, or nobody for a job', () => {
+    const people = new Map([['fake-user', 'Fake Owner']]);
+    const by = (actorUserId: string | null, actorRole: string | null = null) =>
+      activityItem({ ...row('firm_office.created'), actorUserId, actorRole }, names, people).actor;
+    expect(by('fake-user', 'OWNER')).toBe('Fake Owner');
+    expect(by('someone-else', 'SUPER_ADMIN')).toBe('Firmivra support');
+    expect(by('someone-else', 'CLIENT')).toBe('A client');
+    expect(by('someone-else')).toBe('Someone outside your team');
+    expect(by(null)).toBeNull();
+  });
+
+  it('names the members and the clients of the firm, clients only when needed', async () => {
+    const found = <T extends { userId: string }>(rows: T[]) =>
+      vi.fn(({ where }: { where: { businessId: string; userId: { in: string[] } } }) => {
+        expect(where.businessId).toBe('fake-firm');
+        return Promise.resolve(rows.filter((r) => where.userId.in.includes(r.userId)));
+      });
+    const clientAccount = {
+      findMany: found([
+        { userId: 'client', client: { displayName: 'Jamie Sample' } },
+        { userId: 'new-client', client: null },
+      ]),
+    };
+    const tx = {
+      membership: {
+        findMany: found([{ userId: 'owner', user: { name: 'Fake Owner' } }]),
+      },
+      clientAccount,
+    };
+    const by = (...ids: string[]) =>
+      actorNamesOf(
+        tx as never,
+        'fake-firm',
+        ids.map((actorUserId) => ({ ...row('document.uploaded'), actorUserId })),
+      );
+    expect([...(await by('owner'))]).toEqual([['owner', 'Fake Owner']]);
+    expect(clientAccount.findMany).not.toHaveBeenCalled();
+    expect([...(await by('owner', 'client', 'new-client', 'support'))]).toEqual([
+      ['owner', 'Fake Owner'],
+      ['client', 'Jamie Sample'],
+      ['new-client', 'A client'],
+    ]);
   });
 
   it('names an action it does not know plainly, with a tone from its verb', () => {

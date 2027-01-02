@@ -7,7 +7,9 @@ import { ArrowRight, Eye, EyeOff } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
+import { lockEnd } from '../../../../../../components/auth/lock-end';
+import { useLockout } from '../../../../../../components/auth/lockout';
 import { useAuthReady } from '../../../../../../components/auth/use-auth-ready';
 import { AUTH_MODE, DEV_USERS, portalAuth, signIn } from '../../../../../../lib/auth';
 import { afterSignIn } from '../../../../../../lib/booking-intent';
@@ -32,6 +34,8 @@ export function SignInForm() {
     resolver: zodResolver(SignInRequest),
     defaultValues: { email: '', password: '' },
   });
+  const typed = useWatch({ control: form.control, name: 'email' }) ?? '';
+  const lockout = useLockout(typed);
   // The shell sends a client the firm has not approved yet on to /sign-up/done. A booking link's
   // type (Appointments Review 2, row 3: this page's ?book=, else the one kept in this browser)
   // opens booking on it instead of home; the page opened before signing in (?next=, an intake
@@ -71,11 +75,16 @@ export function SignInForm() {
         noValidate
         data-testid="sign-in-form"
         className="grid gap-4"
-        onSubmit={form.handleSubmit((body) =>
+        onSubmit={form.handleSubmit((body) => {
+          if (lockout.locked) return;
+          lockout.clear();
           mutation.mutate(() => client.signIn(body), {
-            onError: () => form.resetField('password'),
-          }),
-        )}
+            onError: (error) => {
+              form.resetField('password');
+              lockout.start(error, body.email);
+            },
+          });
+        })}
       >
         <fieldset className="contents" disabled={!ready || mutation.isPending}>
           <Input
@@ -116,12 +125,18 @@ export function SignInForm() {
           >
             Forgot your password?
           </Link>
-          {mutation.isError ? (
+          {lockout.note}
+          {mutation.isError && lockEnd(mutation.error, 0) === null ? (
             <p role="alert" className="text-sm text-danger">
               {errorMessage(mutation.error)}
             </p>
           ) : null}
-          <Button type="submit" className="text-lg" aria-busy={mutation.isPending}>
+          <Button
+            type="submit"
+            className="text-lg"
+            disabled={!ready || mutation.isPending || lockout.locked}
+            aria-busy={mutation.isPending}
+          >
             Sign In <ArrowRight aria-hidden className="size-6" />
           </Button>
         </fieldset>

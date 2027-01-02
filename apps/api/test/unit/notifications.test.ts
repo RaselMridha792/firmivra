@@ -83,6 +83,32 @@ describe('notification text', () => {
     );
   });
 
+  it('AV-12: says blocked time, the free time of a block saved in pieces, and time off in days', () => {
+    const read = (payload: object) =>
+      notificationText('blocked_time.created', 'APPOINTMENTS', payload, 'staff');
+    const piece = {
+      member: 'Sam Staff',
+      startsAt: '2026-10-20T14:00:00.000Z',
+      endsAt: '2026-10-20T17:00:00.000Z',
+      timeZone: 'America/Chicago',
+    };
+    expect(read(piece)).toEqual({
+      title: 'Time blocked',
+      body: 'Sam Staff: Oct 20, 2026, 9:00 AM to Oct 20, 2026, 12:00 PM.',
+    });
+    const asked = { freeFrom: piece.startsAt, freeTo: '2026-10-20T22:00:00.000Z' };
+    expect(read({ ...piece, member: null, ...asked }).body).toBe(
+      'The whole firm: the free time from Oct 20, 2026, 9:00 AM to Oct 20, 2026, 5:00 PM.',
+    );
+    expect(read({ ...piece, firstDay: '2026-10-20', lastDay: '2026-10-24' })).toEqual({
+      title: 'Time off added',
+      body: 'Sam Staff: Oct 20, 2026 to Oct 24, 2026.',
+    });
+    expect(read({ ...piece, firstDay: '2026-10-20', lastDay: '2026-10-20' }).body).toBe(
+      'Sam Staff: Oct 20, 2026.',
+    );
+  });
+
   it('never shows a raw payload: unknown events and odd payloads get plain lines', () => {
     const secret = { body: 'message text', fileName: 'w2.pdf', amount: 1234 };
     expect(notificationText('billing.something_new', 'BILLING', secret, 'client')).toEqual({
@@ -199,6 +225,7 @@ describe('NotifyService and preferences (step 5)', () => {
       forBusiness: () => ({
         business: { findUnique: () => Promise.resolve(null) },
         businessSettings: { findUnique: () => Promise.resolve(null) },
+        businessBrandProfile: { findUnique: () => Promise.resolve(null) },
       }),
     } as never);
     for (const businessId of ["x' OR 1=1 --", FIRM_ID]) {
@@ -378,6 +405,19 @@ describe('Notifier input and failures', () => {
         clientId: CLIENT,
       }),
     ).toEqual({ written: 0 });
+  });
+
+  it('only a blocked time notice takes the time that was asked for', async () => {
+    const { notifier, database } = notifierWith(() => Promise.resolve([]));
+    const base = { businessId: FIRM_ID, recordId: RECORD_ID } as const;
+    const asked = { startsAt: new Date(0), endsAt: new Date(1), wholeFirm: false };
+    await expect(notifier.notify({ ...base, event: 'invoice.sent', asked })).rejects.toBeInstanceOf(
+      NotificationInputError,
+    );
+    expect(database.withScope).not.toHaveBeenCalled();
+    expect(await notifier.notify({ ...base, event: 'blocked-time.created', asked })).toEqual({
+      written: 0,
+    });
   });
 
   it('excludeUserIds: up to 50 UUIDs, for any event; more or a non-UUID is a programming error', async () => {

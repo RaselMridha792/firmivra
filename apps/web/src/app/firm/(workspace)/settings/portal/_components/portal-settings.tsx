@@ -12,7 +12,6 @@ import { ExternalLink, Megaphone } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
-import { LeaveGuard } from '../../../../../../components/leave-guard';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -54,7 +53,6 @@ export function PortalSettings() {
     >
       {(firm) => (
         <div className="flex min-w-0 flex-col gap-4">
-          <LeaveGuard />
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-0 flex-1">
               <Tabs

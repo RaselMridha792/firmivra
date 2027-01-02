@@ -314,6 +314,8 @@ export function createBeginOnlineMock(
       answers: maskIntakeAnswers(definition, d.answers),
       uploads: d.files.map(fileView),
       savedSteps: definition.steps.map((s) => s.key).filter((k) => d.savedSteps.includes(k)),
+      // As the API: the firm asks for consent (the setting's default).
+      consentRequired: true,
       expiresAt: d.expiresAt,
       updatedAt: d.updatedAt,
     });
@@ -395,7 +397,7 @@ export function createBeginOnlineMock(
     start: async (form, body) => {
       await mockDelay();
       const key = parseInput(IntakeFormKey, form);
-      const contact = parseInput(StartBeginDraftRequest, body);
+      const { framed: _framed, ...contact } = parseInput(StartBeginDraftRequest, body);
       firm();
       const definition = mockForm(key);
       if (contact.email.includes('ratelimit')) throw rateLimited();
@@ -492,7 +494,7 @@ export function createBeginOnlineMock(
     submit: async (form, body) => {
       await mockDelay();
       const key = parseInput(IntakeFormKey, form);
-      const { answers, signature, acceptLegal } = parseInput(BeginSubmitRequest, body);
+      const { answers, signature, acceptLegal, consent } = parseInput(BeginSubmitRequest, body);
       firm();
       const d = mine(key);
       // As the API: unsigned only for a service whose agreement is off (Appointments Review 4,
@@ -502,6 +504,8 @@ export function createBeginOnlineMock(
       }
       const definition = mockForm(key);
       if (answers) saveStep(d, definition.steps.at(-1)!.key, answers);
+      // As the API: the answers stay saved, then no consent is a 400.
+      if (!consent) throw fail(400, 'CONSENT_REQUIRED', BEGIN_ONLINE_ERRORS.CONSENT_REQUIRED);
       const kept = keptFiles(definition, d.answers, d.files);
       const clean = answersOrFail(definition, d.answers, {
         mode: 'submit',
@@ -516,7 +520,7 @@ export function createBeginOnlineMock(
       d.answers = clean;
       d.submitted = true;
       d.updatedAt = now();
-      return { received: true, form: key, submittedAt: d.updatedAt };
+      return { received: true, form: key, submittedAt: d.updatedAt, confirmationEmail: true };
     },
   };
   return self;

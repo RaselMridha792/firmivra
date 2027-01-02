@@ -19,16 +19,8 @@ import { AuditService } from '../audit/audit.service.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { isForeignKeyViolation, isUniqueViolation } from '../workspaces/common.js';
 import { diffEntries, type DiffEntryData } from './compliance.diff.js';
-import { type ComplianceActor, iso, loadSettings, txOf } from './compliance.mappers.js';
-import {
-  addDays,
-  day,
-  errors,
-  inFirm,
-  mapComplianceDbError,
-  todayOf,
-  toDay,
-} from './compliance.shared.js';
+import { type ComplianceActor, firmToday, iso, loadSettings, txOf } from './compliance.mappers.js';
+import { addDays, day, errors, inFirm, mapComplianceDbError, toDay } from './compliance.shared.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
 type Import = z.output<typeof ImportComplianceCalendarRequest>;
@@ -170,7 +162,7 @@ export class ComplianceCalendarsService {
   ): Promise<ComplianceCalendarPage> {
     const db = this.tenantPrisma.db;
     const settings = await loadSettings(txOf(db), businessId);
-    const today = todayOf();
+    const today = await firmToday(txOf(db), businessId);
     // CD-F13 (Octavia, Oct 28): verified within the firm's stale-calendar limit, before it, never.
     const limit = addDays(today, -settings.staleCalendarDays);
     const verified: Prisma.ComplianceCalendarWhereInput =
@@ -255,7 +247,7 @@ export class ComplianceCalendarsService {
           needsVerification: entries.filter((e) => e.ruleKind === 'NEEDS_VERIFICATION').length,
         },
         settings.staleCalendarDays,
-        todayOf(),
+        await firmToday(typed, businessId),
       ),
       entries,
     };

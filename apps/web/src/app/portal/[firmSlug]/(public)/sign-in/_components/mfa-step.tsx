@@ -3,6 +3,8 @@
 import type { MfaSetupResponse } from '@firmivra/types';
 import { Button } from '@firmivra/ui';
 import { useState } from 'react';
+import { lockEnd } from '../../../../../../components/auth/lock-end';
+import { useLockout } from '../../../../../../components/auth/lockout';
 import { QrCode } from '../../../../../../components/qr-code';
 import { portalAuth } from '../../../../../../lib/auth';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
@@ -26,6 +28,7 @@ export function MfaStep({
   const { business } = usePortal();
   const [session, setSession] = useState(firstSession);
   const [code, setCode] = useState('');
+  const lockout = useLockout('');
   const submit = useApiMutation(() => portalAuth(business.slug).submitMfaCode({ session, code }));
   return (
     <form
@@ -34,6 +37,8 @@ export function MfaStep({
       className="grid gap-4 text-center"
       onSubmit={(e) => {
         e.preventDefault();
+        if (lockout.locked) return;
+        lockout.clear();
         submit.mutate(undefined, {
           onSuccess: (result) => {
             if (result.status === 'SIGNED_IN') onSignedIn();
@@ -41,6 +46,7 @@ export function MfaStep({
           },
           onError: (error) => {
             setCode('');
+            lockout.start(error, '');
             if (errorCode(error) === 'CHALLENGE_EXPIRED') onBack();
           },
         });
@@ -64,7 +70,8 @@ export function MfaStep({
         disabled={submit.isPending}
         invalid={submit.isError}
       />
-      {submit.isError ? (
+      {lockout.note}
+      {submit.isError && lockEnd(submit.error, 0) === null ? (
         <p role="alert" className="text-sm text-danger">
           {errorMessage(submit.error)}
         </p>
@@ -72,7 +79,7 @@ export function MfaStep({
       <Button
         type="submit"
         className="text-lg"
-        disabled={submit.isPending || code.replace(/\s/g, '').length < 6}
+        disabled={submit.isPending || lockout.locked || code.replace(/\s/g, '').length < 6}
       >
         Verify Code
       </Button>

@@ -6,7 +6,7 @@ import {
   type StaffAuthMethod,
   type StaffSecurity,
 } from '@firmivra/types';
-import { Badge, Button, Checkbox, Input, Radio, Select, Skeleton, Textarea } from '@firmivra/ui';
+import { Button, Checkbox, Input, Radio, Select, Skeleton, Textarea } from '@firmivra/ui';
 import { Desktop, EnvelopeSimple, Key, LockSimple, ShieldCheck } from '@phosphor-icons/react';
 import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../../../lib/api';
@@ -23,6 +23,7 @@ import {
 import { ActionModal } from '../../_components/staff-actions';
 import { MEMBER_ERRORS, longDate } from '../../_components/staff-parts';
 import { useMember } from '../../_components/use-member';
+import { MfaState } from './mfa-state';
 import { Panel } from './panel';
 import { useSecurity } from './security-cards';
 import { SecurityShell } from './security-shell';
@@ -98,15 +99,6 @@ function check(f: Form): Record<string, string> {
   return errors;
 }
 
-const MFA: Record<
-  StaffSecurity['mfa'],
-  { label: string; tone: 'success' | 'warning' | 'neutral' }
-> = {
-  ENABLED: { label: 'Enabled', tone: 'success' },
-  PENDING: { label: 'Not set up yet', tone: 'warning' },
-  DISABLED: { label: 'Off', tone: 'neutral' },
-};
-
 const PANELS = {
   auth: {
     title: 'Sign-in & Authentication',
@@ -125,7 +117,7 @@ const PANELS = {
   },
   recovery: {
     title: 'Recovery & Notifications',
-    subtitle: 'Recovery email and the security notices sent.',
+    subtitle: 'Recovery email and security notices. Not active yet.',
     icon: EnvelopeSimple,
   },
 };
@@ -141,7 +133,14 @@ export function LoginTab({ id }: { id: string }) {
   return (
     <SecurityShell id={id} tab="login">
       {security.data ? (
-        <LoginForm id={id} name={member?.name} security={security.data} enabled={manages} />
+        <LoginForm
+          id={id}
+          name={member?.name}
+          security={security.data}
+          enabled={manages}
+          refresh={security.refetch}
+          refreshing={security.isFetching}
+        />
       ) : (
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
           {Object.values(PANELS).map((p) => (
@@ -164,11 +163,15 @@ function LoginForm({
   name,
   security: s,
   enabled,
+  refresh,
+  refreshing,
 }: {
   id: string;
   name: string | undefined;
   security: StaffSecurity;
   enabled: boolean;
+  refresh: () => unknown;
+  refreshing: boolean;
 }) {
   const [form, setForm] = useState<Form>(() => fromSecurity(s));
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -211,9 +214,7 @@ function LoginForm({
           <Panel {...PANELS.auth} testId="login-authentication">
             {row(
               'Two-Factor Authentication (2FA)',
-              <Badge tone={MFA[s.mfa].tone} dot>
-                {MFA[s.mfa].label}
-              </Badge>,
+              <MfaState security={s} retry={refresh} busy={refreshing} />,
             )}
             <p className={hint}>Two-factor sign-in is always required for staff.</p>
             {row(
@@ -237,8 +238,12 @@ function LoginForm({
             />
             <fieldset className="flex min-w-0 flex-col">
               <legend className="mb-1 text-sm font-medium text-text">
-                Allowed Authentication Methods
+                Allowed Authentication Methods (not active yet)
               </legend>
+              <p className={hint} data-testid="methods-not-active">
+                Not active yet: sign-in always uses the authenticator app. What you choose is saved
+                for later.
+              </p>
               {METHODS.map(([method, label]) => (
                 <Checkbox
                   key={method}
@@ -371,13 +376,15 @@ function LoginForm({
               className="text-sm"
             />
             <Checkbox
-              label="Allow “Remember This Device”"
+              label="Allow “Remember This Device” (not active yet)"
               disabled={off}
               checked={form.allowTrustedDevices}
               onChange={(e) => set('allowTrustedDevices', e.target.checked)}
               className="text-sm"
             />
-            <p className={hint}>Trusted devices still ask for two-factor sign-in.</p>
+            <p className={hint}>
+              Not active yet: every sign-in asks for two-factor. What you choose is saved for later.
+            </p>
           </Panel>
 
           <Panel {...PANELS.recovery} testId="recovery-notifications">
@@ -392,15 +399,16 @@ function LoginForm({
                 onChange={(e) => set('recoveryEmail', e.target.value)}
               />
               <p className={hint}>
-                {s.recoveryEmail
-                  ? s.recoveryEmailVerified
-                    ? 'Verified.'
-                    : 'Not verified yet: they confirm it from the email they receive.'
-                  : 'Used for password recovery if the work email is unavailable.'}
+                Not active yet: saved only. Password recovery uses the work email.
               </p>
             </div>
             <fieldset className="flex min-w-0 flex-col">
-              <legend className="mb-1 text-sm font-medium text-text">Send Notifications For</legend>
+              <legend className="mb-1 text-sm font-medium text-text">
+                Send Notifications For (not active yet)
+              </legend>
+              <p className={hint} data-testid="notices-not-active">
+                Not active yet: these choices change nothing for now. They are saved for later.
+              </p>
               {NOTICES.map(([field, label]) => (
                 <Checkbox
                   key={field}

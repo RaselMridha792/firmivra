@@ -27,6 +27,7 @@ import { hexColor } from '../notify/branding.js';
 
 /** A theme colour as the page's CSS takes it: `#RRGGBB`, or null to derive it from the primary. */
 const themeColor = (value: string | null | undefined): string | null => hexColor(value, '') || null;
+import { brandAssetUrl } from '../settings/brand-assets.service.js';
 import { logoUrl } from '../settings/logo-checks.js';
 
 /** Until the firm sets its own: the navy and gold of the portal mockups. */
@@ -34,9 +35,8 @@ export const DEFAULT_PRIMARY_COLOR = '#1F3A6B';
 /** Until the firm picks its own accent (settings or the setup wizard): the mockups' gold. */
 export const DEFAULT_ACCENT_COLOR = '#C9A227';
 // Prelaunch-N1: the platform support contact the public package pages show until a Super Admin
-// saves the real one in System Settings > General. The phone is a synthetic placeholder; the lead
-// replaces it (in settings or here) before launch.
-export const DEFAULT_PLATFORM_SUPPORT_PHONE = '(404) 555-0100';
+// saves one in System Settings > General: the company phone on the website (apps/web lib/company.ts).
+export const DEFAULT_PLATFORM_SUPPORT_PHONE = '(770) 238-9815';
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 const KIND = { terms: 'TERMS', privacy: 'PRIVACY' } as const;
@@ -159,6 +159,9 @@ export class PortalInfoService {
         select: {
           logoKey: true,
           logoLightKey: true,
+          faviconKey: true,
+          loginBackgroundKey: true,
+          loginMessage: true,
           sidebarSlogan: true,
           sidebarMotto: true,
           brandColor: true,
@@ -229,6 +232,19 @@ export class PortalInfoService {
         signInLabel: settings?.portalSignInLabel ?? null,
         signUpLabel: settings?.portalSignUpLabel ?? null,
         formBranding: intake?.useFirmBranding ?? true,
+        faviconUrl: brandAssetUrl(
+          this.env.PORTAL_BASE_URL,
+          firm.slug,
+          'FAVICON',
+          settings?.faviconKey,
+        ),
+        loginBackgroundUrl: brandAssetUrl(
+          this.env.PORTAL_BASE_URL,
+          firm.slug,
+          'LOGIN_BACKGROUND',
+          settings?.loginBackgroundKey,
+        ),
+        loginMessage: settings?.loginMessage ?? null,
       },
       // Sign-up needs both documents to accept, and the firm's say-so.
       signUpOpen: (settings?.clientSignUpEnabled ?? true) && terms !== null && privacy !== null,

@@ -14,6 +14,7 @@ import { readPdfText } from '../../../../../../components/esign/pdf-text';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { TextArea } from '../../../../setup/_components/fields';
 import { type PdfChoice, PdfPicker } from './agreement-pdf';
 import { otherServicesNamed } from './agreement-service';
@@ -175,6 +176,8 @@ export function AgreementVersionForm({
     else setFromPdf(written === text ? null : { kind: 'offer', text });
   }
   const issues = form.formState.errors;
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(form.formState.isDirty && !publish.isSuccess);
   const next = (current?.version ?? 0) + 1;
 
   return (

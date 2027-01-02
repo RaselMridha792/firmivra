@@ -6,9 +6,14 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { AuditService } from '../audit/audit.service.js';
 import { inJobSlot } from '../common/job-slots.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
-import { REMINDER_EARLY_MINUTES } from '../appointments/notice-words.js';
+import {
+  REMINDER_EARLY_MINUTES,
+  REMINDER_NOT_SENT,
+  reminderKey,
+} from '../appointments/notice-words.js';
 import {
   addDays,
   minutesOf,
@@ -19,7 +24,7 @@ import {
 import { DATABASE } from '../database/database.module.js';
 import type { NotifyConfig } from '../notify/config.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
-import { Notifier } from './notifier.js';
+import { Notifier, type NotifyResult } from './notifier.js';
 
 /**
  * Advisory lock keys (q30: one API task runs a given job at a time). Fixed numbers, one per job,
@@ -62,11 +67,13 @@ export const TASK_REMINDER_LATE_MS = 60 * 60_000;
 /** A days rule with no time of its own fires at this time of day, in the firm's time zone. */
 export const TASK_REMINDER_DEFAULT_TIME = '09:00';
 /** The Notifier reaches at most this many chosen members per call. */
-const CHOSEN_PER_CALL = 20;
+export const CHOSEN_PER_CALL = 20;
 /** A reminder whose notify() failed is left out of the runs this long. */
 export const REMINDER_BACKOFF_MS = 5 * 60_000;
 /** Per firm and run; the rest waits for the next run. */
 const BATCH = 50;
+/** Task reminders read at a time, until the firm has no more to look at. */
+const TASK_REMINDER_PAGE = 2_000;
 /** The lock's transaction is capped at 30 s (MAX_TRANSACTION_MS); a run stops starting work here. */
 const BUDGET_MS = 20_000;
 
@@ -104,6 +111,7 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
     @Inject(DATABASE) private readonly database: Database,
     @Inject(NOTIFY_CONFIG) private readonly config: NotifyConfig,
     private readonly notifier: Notifier,
+    private readonly audit: AuditService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -271,10 +279,11 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
    * reaches its lead by email only, without the portal link (P4-1, `leadNotice`).
    * Once: each row is claimed (`sent_at` set while still empty) before it is sent, so two runs
    * that overlap never send it twice; a send the Notifier could not write is given back (and backs
-   * off REMINDER_BACKOFF_MS). A reschedule clears `sent_at` (the database), so the new time gets
-   * its own. A reminder whose time had already passed when it was set, or when the appointment was
-   * booked or last moved, is never sent: the booking or change notice just told the client, and
-   * Send Reminder is there for "now".
+   * off REMINDER_BACKOFF_MS). One that reached nobody on its channel stays claimed and leaves an
+   * audit row with the reason, so the appointment shows it as not sent. A reschedule clears
+   * `sent_at` (the database), so the new time gets its own. A reminder whose time had already
+   * passed when it was set, or when the appointment was booked or last moved, is never sent: the
+   * booking or change notice just told the client, and Send Reminder is there for "now".
    */
   private async configuredReminders(
     businessId: string,
@@ -346,14 +355,15 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
       });
       if (claimed.length === 0) continue;
       const channels = new Set(claimed.map((r) => r.channel));
-      let failed: boolean;
+      const startsAt = g.startsAt.toISOString();
+      let result: NotifyResult;
       try {
-        const result = await this.notifier.notify({
+        result = await this.notifier.notify({
           businessId,
           event: 'appointment.reminder',
           recordId: g.appointmentId,
           audience: 'client',
-          eventKey: `appointment.reminder:${g.appointmentId}:${g.offsetMinutes}:${g.startsAt.toISOString()}`,
+          eventKey: reminderKey(g.appointmentId, g.offsetMinutes, startsAt),
           // Review 2 (B7): the reminder due at this run is the one whose note goes on the bell.
           at: now,
           channels: {
@@ -362,14 +372,13 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
             sms: channels.has('SMS'),
           },
         });
-        failed = result.failed === true;
       } catch (error) {
         this.logger.warn(
           `appointment reminder for appointment ${g.appointmentId} failed (${error instanceof Error ? error.name : 'Error'})`,
         );
-        failed = true;
+        result = { written: 0, failed: true };
       }
-      if (failed) {
+      if (result.failed) {
         // Given back for a later run (only while this claim stands; a reschedule cleared it).
         await db.appointmentReminder.updateMany({
           where: { businessId, id: { in: claimed.map((r) => r.id) }, sentAt: now },
@@ -379,6 +388,26 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
           this.failedAt.set(`appointment-reminders:row:${r.id}`, now.getTime());
         }
         continue;
+      }
+      for (const { channel } of claimed) {
+        const reason = result.reminder?.[channel] ?? 'SENT';
+        if (reason === 'SENT') continue;
+        await this.audit
+          .log(
+            REMINDER_NOT_SENT,
+            { type: 'appointment', id: g.appointmentId },
+            {
+              channel,
+              offsetMinutes: g.offsetMinutes,
+              startsAt,
+              sentAt: now.toISOString(),
+              reason,
+            },
+            { businessId },
+          )
+          .catch(() =>
+            this.logger.warn(`reminder outcome for appointment ${g.appointmentId} not recorded`),
+          );
       }
       sent += claimed.length;
     }
@@ -534,13 +563,17 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
     let sent = 0;
     for (const businessId of await this.firms(options)) {
       if (Date.now() > stop) break;
-      const found = await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
-        const timeZone = await firmTimeZone(tx, businessId);
-        const today = zonedDate(timeZone, now.getTime());
-        // A reminder fires before its task is due, so only tasks due from yesterday on.
-        const rows = await tx.taskReminder.findMany({
+      const db = this.database.forBusiness(businessId);
+      const timeZone = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+        firmTimeZone(tx, businessId),
+      );
+      const today = zonedDate(timeZone, now.getTime());
+      // A reminder fires before its task is due, so only tasks due from yesterday on.
+      const page = (after: string | undefined) =>
+        db.taskReminder.findMany({
           where: {
             businessId,
+            ...(after ? { id: { gt: after } } : {}),
             task: {
               status: 'OPEN',
               archivedAt: null,
@@ -572,24 +605,25 @@ export class ReminderJobs implements OnApplicationBootstrap, OnModuleDestroy {
             },
           },
           orderBy: { id: 'asc' },
-          take: 2_000,
+          take: TASK_REMINDER_PAGE,
         });
-        return { timeZone, rows };
-      });
-      const due = found.rows
-        .map((r) => {
+      type Reminder = Awaited<ReturnType<typeof page>>[number];
+      const ready: { r: Reminder; dueOn: string; fireAt: number }[] = [];
+      for (let after: string | undefined, more = true; more && Date.now() <= stop;) {
+        const rows = await page(after);
+        for (const r of rows) {
           const dueOn = r.task.dueOn!.toISOString().slice(0, 10);
           // Once per due date: one that went out for this date waits for a new one.
-          if (r.lastFiredFor?.toISOString().slice(0, 10) === dueOn) return null;
-          const fireAt = taskReminderAt(found.timeZone, r, dueOn);
-          if (fireAt === null) return null;
-          if (fireAt > now.getTime() || now.getTime() - fireAt > TASK_REMINDER_LATE_MS) return null;
-          return { r, dueOn, fireAt };
-        })
-        .filter((x): x is NonNullable<typeof x> => x !== null && !backingOff.has(x.r.id))
-        .sort((a, b) => a.fireAt - b.fireAt)
-        .slice(0, BATCH);
-      const db = this.database.forBusiness(businessId);
+          if (r.lastFiredFor?.toISOString().slice(0, 10) === dueOn) continue;
+          const fireAt = taskReminderAt(timeZone, r, dueOn);
+          if (fireAt === null || backingOff.has(r.id)) continue;
+          if (fireAt > now.getTime() || now.getTime() - fireAt > TASK_REMINDER_LATE_MS) continue;
+          ready.push({ r, dueOn, fireAt });
+        }
+        after = rows.at(-1)?.id;
+        more = rows.length === TASK_REMINDER_PAGE;
+      }
+      const due = ready.sort((a, b) => a.fireAt - b.fireAt).slice(0, BATCH);
       for (const { r, dueOn } of due) {
         if (Date.now() > stop) break;
         const t = r.task;

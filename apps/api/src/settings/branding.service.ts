@@ -79,7 +79,7 @@ const settingsSelect = {
   brandingPublishedAt: true,
 } satisfies Prisma.BusinessSettingsSelect;
 
-/** What each Reset group restores (company profile data stays). */
+/** What each Reset group restores (company profile data, the logo and the favicon stay). */
 const RESET: Record<
   BrandingGroup,
   {
@@ -96,7 +96,6 @@ const RESET: Record<
       sidebarPosition: 'LEFT',
       showLogoText: true,
       roundedCorners: true,
-      faviconKey: null,
     },
   },
   LOGIN: { settings: { loginBackgroundKey: null, loginMessage: null } },
@@ -347,14 +346,13 @@ export class BrandingService {
       await ensureBrandRows(tx, businessId);
       const before = await tx.businessSettings.findUniqueOrThrow({
         where: { businessId },
-        select: { brandingVersion: true, faviconKey: true, loginBackgroundKey: true },
+        select: { brandingVersion: true, loginBackgroundKey: true },
       });
       const p = await tx.businessBrandProfile.findUniqueOrThrow({
         where: { businessId },
         select: { emailLogoKey: true, portalLogoKey: true },
       });
       const keys = [
-        groups.includes('THEME') ? before.faviconKey : null,
         groups.includes('LOGIN') ? before.loginBackgroundKey : null,
         groups.includes('EMAIL') ? p.emailLogoKey : null,
         groups.includes('PORTAL') ? p.portalLogoKey : null,

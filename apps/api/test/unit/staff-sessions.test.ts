@@ -1,6 +1,6 @@
 // R55, SM4: the tenant guard's staff sessions. A session the firm ended is 401 SESSION_REVOKED, a
 // failed lookup fails closed, and the session's own writes never fail the request.
-import { UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import type { Request } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@firmivra/db';
@@ -18,25 +18,34 @@ type Rules = { autoLogoutMinutes: number | null; disableOn: Date | null };
 
 function sessions(
   found: () => Promise<unknown>,
-  over: { start?: () => Promise<unknown>; rules?: Rules } = {},
+  over: {
+    start?: () => Promise<unknown>;
+    rules?: Rules;
+    role?: string;
+    accessStartsOn?: Date;
+  } = {},
 ) {
-  const rules = over.rules ?? null;
+  const member = {
+    role: over.role ?? 'STAFF',
+    staffSecurity: over.rules ?? null,
+    staffProfile: over.accessStartsOn ? { accessStartsOn: over.accessStartsOn } : null,
+  };
   const staffSession = {
     // A found row comes with the member's own rules (SM33), as the query selects them.
     findFirst: vi.fn(async () => {
       const row = await found();
-      return row ? { ...(row as object), member: { staffSecurity: rules } } : row;
+      return row ? { ...(row as object), member } : row;
     }),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   };
-  const staffSecuritySettings = { findUnique: vi.fn().mockResolvedValue(rules) };
+  const membership = { findFirst: vi.fn().mockResolvedValue(member) };
   // The firm's time zone (SM33's disable-on date) is read in a scope of its own.
   const zone = { businessSettings: { findUnique: () => Promise.resolve({ timezone: 'UTC' }) } };
   const withScope = vi.fn((_scope: unknown, fn: (tx: unknown) => Promise<unknown>) =>
     String(fn).includes('firmTimeZone') ? fn(zone) : over.start ? over.start() : Promise.resolve(),
   );
   const db = {
-    forBusiness: () => ({ staffSession, staffSecuritySettings }),
+    forBusiness: () => ({ staffSession, membership }),
     withScope,
   } as unknown as Database;
   return { tracker: new StaffSessions(db, {} as AuditService), staffSession, withScope };
@@ -168,5 +177,28 @@ describe('StaffSessions (SM4)', () => {
     await revokedError(first.tracker.check(req, FIRM, 'm1', 'sid-1'));
     const later = sessions(live, { rules: { autoLogoutMinutes: null, disableOn: day(2) } });
     await expect(later.tracker.check(req, FIRM, 'm1', 'sid-1')).resolves.toBeUndefined();
+  });
+
+  it('before the Access Start Date the firm answers 403 with the day; never to its Owner', async () => {
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000);
+    const live = () =>
+      Promise.resolve({ id: 's1', membershipId: 'm1', revokedAt: null, lastActiveAt: new Date() });
+    // With a session already open, and on the first request of a new one.
+    for (const found of [live, () => Promise.resolve(null)]) {
+      const early = sessions(found, { accessStartsOn: day(1) });
+      const e = await early.tracker.check(req, FIRM, 'm1', 'sid-1').catch((err: unknown) => err);
+      expect(e).toBeInstanceOf(ForbiddenException);
+      expect((e as ForbiddenException).getResponse()).toMatchObject({
+        code: 'ACCESS_NOT_STARTED',
+        message: expect.stringContaining('starts on') as string,
+        details: { startsOn: day(1).toISOString().slice(0, 10) },
+      });
+      expect(early.staffSession.updateMany).not.toHaveBeenCalled();
+    }
+    // From that day on, and for an Owner whatever the date.
+    for (const over of [{ accessStartsOn: day(0) }, { accessStartsOn: day(9), role: 'OWNER' }])
+      await expect(
+        sessions(live, over).tracker.check(req, FIRM, 'm1', 'sid-1'),
+      ).resolves.toBeUndefined();
   });
 });

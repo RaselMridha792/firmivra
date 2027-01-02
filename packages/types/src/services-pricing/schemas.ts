@@ -431,6 +431,8 @@ export const ServicePackageRow = z.object({
   serviceCount: z.number().int(),
   packagePriceCents: z.number().int().nullable(),
   savingsCents: z.number().int().nullable(),
+  /** Its public page is open to clients now (`PublicLinkState` LIVE): Company Links, PRF-B5. */
+  linkLive: z.boolean().optional(),
   updatedAt: DateTime,
 });
 export type ServicePackageRow = z.infer<typeof ServicePackageRow>;

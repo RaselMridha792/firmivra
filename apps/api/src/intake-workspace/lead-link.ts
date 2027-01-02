@@ -1,5 +1,5 @@
 import type { Logger } from '@nestjs/common';
-import type { Database } from '@firmivra/db';
+import type { Database, TxClient } from '@firmivra/db';
 import { INTAKE_LINK_PATH } from '@firmivra/types';
 import { newResumeToken } from '../begin-online/drafts.js';
 import type { Env } from '../config/env.js';
@@ -24,6 +24,26 @@ export function newLeadLink(formExpiresAt: Date | null) {
       accessTokenExpiresAt: formExpiresAt ?? new Date(Date.now() + LEAD_LINK_DAYS * 86_400_000),
     },
   };
+}
+
+/**
+ * A new link whose email was not sent goes again, and the link the lead already has works as
+ * before. Nothing changes when a newer link has replaced it meanwhile.
+ */
+export async function restoreLeadLink(
+  db: Pick<TxClient, 'intake'>,
+  businessId: string,
+  intakeId: string,
+  sent: { accessTokenHash: string },
+  before: { accessTokenHash: string | null; accessTokenExpiresAt: Date | null },
+): Promise<void> {
+  await db.intake.updateMany({
+    where: { businessId, id: intakeId, accessTokenHash: sent.accessTokenHash },
+    data: {
+      accessTokenHash: before.accessTokenHash,
+      accessTokenExpiresAt: before.accessTokenExpiresAt,
+    },
+  });
 }
 
 /**

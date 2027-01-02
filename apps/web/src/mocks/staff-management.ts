@@ -83,6 +83,7 @@ import {
   StaffImportRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
+import { worksAt } from './location-staff';
 import { mockUploadTicket } from './upload-ticket';
 
 /**
@@ -178,6 +179,11 @@ const DEPARTMENTS: [string, string][] = [
   ['Marketing', 'Campaigns, website and referrals.'],
   ['Human Resources', 'Hiring, onboarding and staff records.'],
 ];
+
+/** Active, and no authenticator set up yet (Security & Access names them). */
+const NO_MFA = ['Rosa Delgado', 'Theo Grant'];
+/** The sign-in service never answers for this one, to build "Could not check right now". */
+const MFA_UNANSWERED = 'Iris Novak';
 
 /** name, role, status, job title, departments (index), access level */
 const PEOPLE: [
@@ -366,6 +372,8 @@ function seed(empty: boolean): Store {
         ? `2026-10-${String(14 - (i % 6)).padStart(2, '0')}T13:${String(10 + i).padStart(2, '0')}:00.000Z`
         : null;
     const security = baseSecurity(status, role, level);
+    if (NO_MFA.includes(name)) security.mfa = 'DISABLED';
+    if (name === MFA_UNANSWERED) security.mfa = null;
     if (lastLoginAt) {
       security.lastLogin = {
         at: lastLoginAt,
@@ -750,7 +758,8 @@ function toListItem(m: Member): StaffListItem {
     accessLevel: d.accessLevel,
     status: d.status,
     lastLoginAt: d.lastLogin?.at ?? null,
-    mfa: d.mfa,
+    // As the API: a list does not ask the sign-in service.
+    mfa: d.status === 'INVITED' ? 'PENDING' : null,
     invite: d.invite,
     isYou: d.isYou,
   };
@@ -772,6 +781,7 @@ export function listStaffRows(
     role?: MembershipRole;
     customRoleId?: string;
     departmentId?: string;
+    locationId?: string;
   },
 ): StaffListItem[] {
   const s = storeFor(options);
@@ -792,6 +802,7 @@ export function listStaffRows(
         return false;
       }
       if (q.customRoleId && d.customRole?.id !== q.customRoleId) return false;
+      if (q.locationId && !worksAt(q.locationId, d.userId)) return false;
       if (
         q.status &&
         q.status !== 'all' &&
@@ -809,6 +820,17 @@ export function listStaffRows(
     )
     .map(toListItem);
 }
+
+/** Who has two-factor sign-in set up: every active member, by name (`api.users.mfaEnrollment`). */
+export const staffMfa = (options: Options) =>
+  storeFor(options)
+    .members.filter((m) => m.detail.status === 'ACTIVE')
+    .map((m) => ({
+      id: m.detail.id,
+      name: m.detail.name,
+      enabled: m.security.mfa === 'ENABLED',
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
 /** The firm's live custom roles (Users & Roles' Roles count). */
 export function liveCustomRoles(options: Options): number {
@@ -1093,6 +1115,16 @@ export function createStaffMock(options: Options = {}): StaffClient {
   const ownerOrAdmin = () => {
     if (g.role !== 'OWNER' && g.role !== 'ADMIN') throw forbidden();
   };
+  /** As the API: an employee ID belongs to one member of the firm. */
+  const freeEmployeeId = (employeeId: string | null | undefined, memberId?: string) => {
+    const taken = s.members.some(
+      (m) =>
+        m.detail.id !== memberId &&
+        m.detail.profile.employeeId?.toLowerCase() === employeeId?.toLowerCase(),
+    );
+    if (employeeId && taken)
+      throw fail(409, 'EMPLOYEE_ID_TAKEN', 'Another member at this firm has this employee ID');
+  };
   const titleKey = (name: string) => name.trim().toLowerCase();
   const jobTitleView = (t: Store['jobTitles'][number]): StaffJobTitle =>
     copy({
@@ -1228,8 +1260,11 @@ export function createStaffMock(options: Options = {}): StaffClient {
       if (!ROLES_MANAGED_BY[g.role].includes(input.account.role))
         throw fail(403, 'CANNOT_GRANT', 'You cannot give this role');
       // SM17: only your own draft.
-      if (input.draftId && !s.drafts.some((d) => d.id === input.draftId && mine(d)))
-        throw notFound();
+      const draft = s.drafts.find((d) => d.id === input.draftId && mine(d));
+      if (input.draftId && !draft) throw notFound();
+      if (draft?.attachments?.some((f) => f.scanStatus === 'PENDING'))
+        throw fail(409, 'DOCUMENT_NOT_READY', 'A file saved with this draft is being checked');
+      freeEmployeeId(input.details?.employeeId);
       if (input.permissions) {
         checkGrants(input.permissions);
         checkGrantable(s, g.role, newlyGiven(cellsFor(s, input.account.role), input.permissions));
@@ -1245,6 +1280,8 @@ export function createStaffMock(options: Options = {}): StaffClient {
       m.detail.phone = input.account.phone ?? null;
       m.detail.serviceAreas = input.account.serviceAreas ?? [];
       m.detail.accessLevel = input.account.accessLevel ?? 'STANDARD_USER';
+      m.detail.accessStartsOn = input.account.accessStartsOn ?? null;
+      m.detail.profile.employeeId = input.details?.employeeId ?? null;
       if (input.details?.employmentType !== undefined)
         m.detail.profile.employmentType = input.details.employmentType;
       if (input.details?.hireDate !== undefined) m.detail.profile.hireDate = input.details.hireDate;
@@ -1301,6 +1338,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
       g.manageable(m);
       if (input.version !== m.detail.version)
         throw fail(409, 'SAVE_CONFLICT', 'Someone saved this member first');
+      freeEmployeeId(input.details?.employeeId, m.detail.id);
       const a = input.account;
       // A custom role brings the role it is based on; a new role alone takes it away (as the API).
       const custom = a?.customRoleId
@@ -1393,7 +1431,8 @@ export function createStaffMock(options: Options = {}): StaffClient {
 
     security: async (id) => {
       await g.allowed();
-      return copy(g.find(id).security);
+      const { security } = g.find(id);
+      return copy(security.status === 'DEACTIVATED' ? { ...security, mfa: null } : security);
     },
     updateSecurity: async (id, body) => {
       await g.allowed();
@@ -1459,8 +1498,8 @@ export function createStaffMock(options: Options = {}): StaffClient {
       parseInput(StaffSecurityActionRequest, body);
       const m = g.find(id);
       g.manageable(m);
-      m.security.mfa = 'PENDING';
-      m.detail.mfa = 'PENDING';
+      m.security.mfa = 'DISABLED';
+      m.detail.mfa = 'DISABLED';
       return g.result(m, g.signOut(m));
     },
     lock: async (id, body) => {

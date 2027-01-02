@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, ScanStatus } from '@firmivra/db';
 import { AuditService } from '../audit/audit.service.js';
+import { BookkeepingStatusService } from '../bookkeeping/bookkeeping-status.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { Notifier } from '../notifications/notifier.js';
 import { lockRequest } from './document-records.js';
@@ -92,12 +93,14 @@ export class ScanResultsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
+    private readonly status: BookkeepingStatusService,
   ) {}
 
   async recordScanResult(result: ScanResult): Promise<ScanOutcome> {
     const [, businessId, uploadId] = KEY.exec(result.key) ?? [];
     if (!businessId || !uploadId) return 'IGNORED';
-    const { outcome, shared } = await this.record(businessId, uploadId, result);
+    const { outcome, shared, reopened } = await this.record(businessId, uploadId, result);
+    if (reopened) await this.status.documentsChanged(businessId, reopened);
     if (shared) await tellShared(this.notifier, this.logger, { businessId, ...shared });
     return outcome;
   }
@@ -110,6 +113,8 @@ export class ScanResultsService {
   ): Promise<{
     outcome: ScanOutcome;
     shared?: { documentId: string; uploadedByUserId: string | null };
+    /** The service whose document request is open again. */
+    reopened?: string;
   }> {
     return this.database.withScope({ kind: 'business', businessId }, async (tx) => {
       const doc = await tx.document.findFirst({
@@ -117,6 +122,7 @@ export class ScanResultsService {
         select: {
           id: true,
           clientId: true,
+          engagementId: true,
           requestId: true,
           contentType: true,
           direction: true,
@@ -168,6 +174,7 @@ export class ScanResultsService {
         },
         { businessId },
       );
+      let reopened: string | undefined;
       if (next.scan !== 'CLEAN' && doc.requestId && request?.status === 'SUBMITTED') {
         const newest = await tx.document.findFirst({
           where: { businessId, requestId: doc.requestId },
@@ -179,6 +186,7 @@ export class ScanResultsService {
             where: { id: doc.requestId },
             data: { status: 'REQUESTED', statusNote: null },
           });
+          reopened = doc.engagementId;
           await this.audit.logIn(
             tx,
             'document_request.reopened',
@@ -193,7 +201,7 @@ export class ScanResultsService {
         next.scan === 'CLEAN' && doc.direction === 'FIRM_TO_CLIENT'
           ? { documentId: doc.id, uploadedByUserId: doc.uploadedByUserId }
           : undefined;
-      return { outcome: next.unscanned ? 'UNSCANNED' : next.scan, shared };
+      return { outcome: next.unscanned ? 'UNSCANNED' : next.scan, shared, reopened };
     });
   }
 }

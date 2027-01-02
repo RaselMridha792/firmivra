@@ -140,9 +140,17 @@ export const FIRM_BILLING_INVOICE_RANGE_LABELS: Readonly<Record<FirmBillingInvoi
     ALL: 'All invoices',
   };
 
-/** GET /business/billing/invoices: newest first, by invoice date. */
+/** The statuses the list filters by: an issued invoice's (a draft is never listed). */
+export const FirmBillingInvoiceStatus = BillingInvoiceStatus.exclude(['DRAFT']);
+export type FirmBillingInvoiceStatus = z.infer<typeof FirmBillingInvoiceStatus>;
+
+/**
+ * GET /business/billing/invoices: newest first, by invoice date. `status` is the one each row
+ * shows (Overdue is an unpaid invoice past its due date, never also Pending); left out: all.
+ */
 export const FirmBillingInvoicesQuery = z.strictObject({
   range: FirmBillingInvoiceRange.optional().default('6M'),
+  status: FirmBillingInvoiceStatus.optional(),
   page: z.coerce.number().int().min(1).max(1000).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(50).optional().default(10),
 });

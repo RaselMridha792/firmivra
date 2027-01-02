@@ -58,6 +58,16 @@ describe('library schemas', () => {
       shareWithClient: false,
       notifyClient: false,
     });
+    // FD-P2-2: a file names its batch; one over 20 files or 500 MB is refused here too.
+    const inBatch = (files: number, bytes: number) =>
+      CreateLibraryUploadRequest.safeParse({ ...upload, batch: { files, bytes } }).success;
+    const MB = 1024 * 1024;
+    expect([inBatch(20, 500 * MB), inBatch(21, 500 * MB), inBatch(20, 500 * MB + 1)]).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(inBatch(2, upload.sizeBytes - 1)).toBe(false);
     expect(CreateLibraryUploadRequest.safeParse({ ...upload, fileName: 'w2.docx' }).success).toBe(
       false,
     );

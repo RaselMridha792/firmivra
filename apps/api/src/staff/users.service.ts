@@ -6,7 +6,9 @@ import {
   type FirmUser,
   type FirmUserList,
   type MembershipRole,
+  type MfaEnrollment,
   type StaffListItem,
+  type StaffMfaState,
   type UsersSummary,
 } from '@firmivra/types';
 import type { z } from 'zod';
@@ -15,6 +17,7 @@ import { csvRow } from '../bookkeeping/bookkeeping.shared.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import type { UsersQ } from './staff-input.js';
+import { StaffMfaService } from './staff-mfa.service.js';
 import { StaffReadService } from './staff-read.service.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
@@ -31,9 +34,9 @@ const STATUS_TEXT: Record<StaffListItem['status'], string> = {
   LOCKED: 'Locked',
   DEACTIVATED: 'Inactive',
 };
-const MFA_TEXT: Record<StaffListItem['mfa'], string> = {
+const MFA_TEXT: Record<StaffMfaState, string> = {
   ENABLED: 'Enabled',
-  DISABLED: 'Disabled',
+  DISABLED: 'Not set up',
   PENDING: 'Pending',
 };
 
@@ -56,7 +59,7 @@ export const exportLine = (u: FirmUser): string =>
     u.customRole?.name ?? FIRM_ROLE_LABELS[u.role],
     u.company,
     STATUS_TEXT[u.status],
-    MFA_TEXT[u.mfa],
+    u.mfa ? MFA_TEXT[u.mfa] : 'Not checked',
     u.lastLoginAt,
     u.invite?.sentAt ?? null,
   ]);
@@ -74,6 +77,7 @@ export class UsersService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly staff: StaffReadService,
     private readonly audit: AuditService,
+    private readonly mfa: StaffMfaService,
   ) {}
 
   private company(tenant: TenantContext): Promise<string> {
@@ -136,12 +140,26 @@ export class UsersService {
     );
   }
 
+  /** Security & Access' count, and the MFA column here: the active members' real state. */
+  mfaEnrollment(tenant: TenantContext): Promise<MfaEnrollment> {
+    return this.mfa.enrollment(tenant);
+  }
+
   /** Every matching row (all pages) as CSV, audited with the count and the filters used. */
   async export(tenant: TenantContext, userId: string, q: Out<typeof UsersQ>): Promise<string> {
     const lines = [EXPORT_HEADER];
+    // The MFA column says "Not checked" when the sign-in service did not answer.
+    const mfa = new Map<string, StaffMfaState>(
+      await this.mfa.enrollment(tenant).then(
+        (e) => e.members.map((m) => [m.id, m.enabled ? 'ENABLED' : 'DISABLED'] as const),
+        () => [],
+      ),
+    );
     for (let page = 1; ; page++) {
       const batch = await this.list(tenant, userId, { ...q, page, pageSize: PAGE });
-      lines.push(...batch.items.map(exportLine));
+      lines.push(
+        ...batch.items.map((u) => exportLine({ ...u, mfa: u.mfa ?? mfa.get(u.id) ?? null })),
+      );
       if (page * PAGE >= batch.total || !batch.items.length) break;
     }
     const filters = (['search', 'role', 'customRoleId', 'status', 'ids'] as const).filter(

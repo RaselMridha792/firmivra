@@ -6,7 +6,7 @@ import { zonedDate, zonedInstant } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { allowedOf, rowsOf } from '../locations/locations-read.service.js';
-import { activityItem, NOT_ACTIVITY, officeNamesOf } from './admin-activity.js';
+import { activityItem, NOT_ACTIVITY, actorNamesOf, officeNamesOf } from './admin-activity.js';
 
 /** The security events the Overview counts, over this many days. */
 export const SECURITY_ALERT_DAYS = 7;
@@ -125,6 +125,8 @@ export class SettingsOverviewService {
               take: 5,
               select: {
                 id: true,
+                actorUserId: true,
+                actorRole: true,
                 createdAt: true,
                 action: true,
                 entityType: true,
@@ -154,10 +156,11 @@ export class SettingsOverviewService {
           ]);
         const activatedIds = new Set(activated.map((a) => a.entityId));
         const names = await officeNamesOf(tx, businessId, rows);
+        const actors = await actorNamesOf(tx, businessId, rows);
         return {
           staffUsers: { value: staff, addedThisMonth: staffNew },
           securityAlerts: alerts,
-          recentActivity: rows.map((r) => activityItem(r, names)),
+          recentActivity: rows.map((r) => activityItem(r, names, actors)),
           activeLocations: {
             value: active.length,
             addedThisMonth: active.filter(

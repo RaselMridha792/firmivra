@@ -2,7 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { staffPlaceFrom, staffPlaceHref, staffPlaceQuery } from './staff-place';
 
 const DEPARTMENT = '7b1d3c52-0a4e-4f6b-9a57-2f1c8e4d9b10';
-const plain = { search: '', departmentId: '', view: 'all', page: 1, pageSize: 10 } as const;
+const LOCATION = '3f0c7f7e-5d7a-4c55-8a0e-6f0f3f3b2a11';
+const plain = {
+  search: '',
+  departmentId: '',
+  locationId: '',
+  view: 'all',
+  page: 1,
+  pageSize: 10,
+} as const;
 
 describe('the Staff Directory place', () => {
   it('starts plain: every status, page 1, 10 a page', () => {
@@ -21,12 +29,15 @@ describe('the Staff Directory place', () => {
     const place = {
       search: 'bell',
       departmentId: DEPARTMENT,
+      locationId: LOCATION,
       view: 'locked',
       page: 3,
       pageSize: 25,
     } as const;
     const query = staffPlaceQuery(place);
-    expect(query).toBe(`search=bell&department=${DEPARTMENT}&status=locked&page=3&size=25`);
+    expect(query).toBe(
+      `search=bell&department=${DEPARTMENT}&location=${LOCATION}&status=locked&page=3&size=25`,
+    );
     expect(staffPlaceFrom(Object.fromEntries(new URLSearchParams(query)))).toEqual(place);
     expect(staffPlaceHref('/team/directory', place)).toBe(`/team/directory?${query}`);
   });
@@ -36,6 +47,7 @@ describe('the Staff Directory place', () => {
       staffPlaceFrom({
         status: 'nope',
         department: 'not-a-uuid',
+        location: '../x',
         page: '-2',
         size: '7',
         search: ['a', 'b'],

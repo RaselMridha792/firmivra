@@ -45,6 +45,16 @@ function ToKiosk() {
   return <Loading />;
 }
 
+/** FORBIDDEN: the member's role does not include this page. */
+export function NoAccess() {
+  return (
+    <Card data-testid="page-forbidden">
+      <p className="font-medium text-text">You don&apos;t have permission to see this.</p>
+      <p className="mt-1 text-sm text-muted">Ask your firm&apos;s owner if you need access.</p>
+    </Card>
+  );
+}
+
 /**
  * The states every screen needs, in one place: loading, empty, error (with Try again), and by
  * error code: FORBIDDEN is "no permission", NOT_FOUND "not found", BUSINESS_INACTIVE its own
@@ -67,12 +77,7 @@ export function PageState<T>({
     const errorCode = code(query.error);
     if (errorCode === 'BUSINESS_SETUP_REQUIRED') return <ToSetup />;
     if (errorCode === 'FORBIDDEN') {
-      return (
-        <Card data-testid="page-forbidden">
-          <p className="font-medium text-text">You don&apos;t have permission to see this.</p>
-          <p className="mt-1 text-sm text-muted">Ask your firm&apos;s owner if you need access.</p>
-        </Card>
-      );
+      return <NoAccess />;
     }
     if (errorCode === 'NOT_FOUND') {
       return (

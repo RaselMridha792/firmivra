@@ -13,6 +13,7 @@ import { fileSize } from '../../../../../components/message-files';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
+import { refusedFiles } from '../../../../../lib/refused-files';
 import { uploadFile } from '../../../../../lib/upload';
 
 // The reply's files (MSG-F12): the client's own documents the client can see, or a file uploaded
@@ -156,6 +157,7 @@ function AttachDialog({
   const accept = Object.values(UPLOAD_LIMITS.types)
     .flat()
     .filter((e) => types.includes(e.slice(1)));
+  const formats = accept.map((e) => e.slice(1).toUpperCase()).join(', ');
   const isPicked = (id: string) => picked.some((f) => f.documentId === id);
   const toggle = (d: FirmDocument) =>
     setPicked((list) =>
@@ -183,7 +185,8 @@ function AttachDialog({
       }
       await documents.refetch();
     } catch (e) {
-      setProblem(errorMessage(e));
+      // A file refused in the same choice stays named.
+      setProblem((refused) => [refused, errorMessage(e)].filter(Boolean).join(' '));
     }
     setBusy(false);
   };
@@ -276,12 +279,20 @@ function AttachDialog({
               maxFiles={MESSAGE_ATTACHMENTS_MAX - picked.length}
               disabled={busy || !fileUnder || picked.length >= MESSAGE_ATTACHMENTS_MAX}
               hints={[
-                `Accepted formats: ${accept.map((e) => e.slice(1).toUpperCase()).join(', ')}`,
+                `Accepted formats: ${formats}`,
                 `Max size: ${settings.data?.attachmentMaxMb ?? 0} MB per file`,
                 'It is saved in the client’s documents, shared with the client.',
               ]}
               onFiles={(files) => void upload(files)}
-              onReject={() => setProblem('That file’s type or size isn’t allowed.')}
+              onReject={(rejections) =>
+                setProblem(
+                  refusedFiles(rejections, {
+                    types: formats,
+                    maxBytes,
+                    maxFiles: MESSAGE_ATTACHMENTS_MAX,
+                  }),
+                )
+              }
             />
           )}
           {busy ? <p className="text-sm text-muted">Uploading…</p> : null}

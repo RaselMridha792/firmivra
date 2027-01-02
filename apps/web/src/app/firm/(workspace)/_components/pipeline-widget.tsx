@@ -17,8 +17,7 @@ const HREF: Record<(typeof STAGES)[number]['key'], ((d: Days) => string) | null>
   consultation: null,
   intake: () => `/intake-forms?tab=open&${FROM_DASHBOARD}`,
   inProgress: () => `/tax-returns?status=IN_PROGRESS&${FROM_DASHBOARD}`,
-  completed: (d) =>
-    `/tax-returns?status=ACCEPTED&acceptedFrom=${d.from}&acceptedTo=${d.to}&${FROM_DASHBOARD}`,
+  completed: (d) => `/tax-returns?acceptedFrom=${d.from}&acceptedTo=${d.to}&${FROM_DASHBOARD}`,
 };
 
 /** V5: the module each stage's list belongs to; the API leaves a stage out without its view. */

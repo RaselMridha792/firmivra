@@ -1339,6 +1339,61 @@ describe('the run engine', () => {
 });
 
 describe('re-run, logs and export', () => {
+  it('fails a step a restart interrupted, so it can be run again, and leaves one still working', async () => {
+    const live = await createRule(clientCreated([note({ id: 'a' })]), {
+      name: mark('Interrupted'),
+    });
+    ok(await activate(live.id));
+    const running = (key: string) =>
+      inFirm('a', async (tx) => {
+        const v = await tx.automationRuleVersion.findFirstOrThrow({
+          where: { businessId: firms.a, ruleId: live.id },
+          orderBy: { version: 'desc' },
+        });
+        const r = await tx.automationRun.create({
+          data: {
+            businessId: firms.a,
+            ruleId: live.id,
+            ruleVersionId: v.id,
+            status: 'RUNNING',
+            sourceModule: 'CLIENTS',
+            sourceEventKey: `client.created:${clients.c1}:${key}`,
+            clientId: clients.c1,
+            recordKind: 'client',
+            recordId: clients.c1,
+            correlationId: randomUUID(),
+            startedAt: new Date(),
+          },
+        });
+        await tx.automationActionExecution.create({
+          data: {
+            businessId: firms.a,
+            runId: r.id,
+            actionKey: 'a',
+            position: 0,
+            actionType: 'ADD_CLIENT_NOTE',
+            status: 'RUNNING',
+            idempotencyKey: randomUUID(),
+            attempts: 1,
+          },
+        });
+        return r.id;
+      });
+    const stuck = await running('stuck');
+    await engine.runDue(firms.a, new Date());
+    expect((await runDetail(stuck)).actions[0]).toMatchObject({ status: 'RUNNING' });
+    await engine.runDue(firms.a, new Date(Date.now() + 16 * 60_000));
+    const d = await runDetail(stuck);
+    expect(d.status).toBe('FAILED');
+    expect(d.actions[0]).toMatchObject({
+      status: 'FAILED',
+      errorCode: 'INTERRUPTED',
+      retryable: true,
+    });
+    expect(d.retryableActionKeys).toEqual(['a']);
+    ok(await call('post', `/rules/${live.id}/pause`, ownerA, {}));
+  });
+
   it('opens a Partial run of a rule saved in the first shape, action by action (Automations Review 3 R06)', async () => {
     const live = await createRule(clientCreated([note({ id: 'a' })]), {
       name: mark('First shape'),
@@ -4062,6 +4117,71 @@ describe('Invite to book, lead follow-up and approval requests (AU-F27)', () => 
     ok(await call('post', `/rules/${live.id}/pause`, ownerA, {}));
   });
 
+  it('runs when a lead is moved to another stage or given to someone, alone or in bulk', async () => {
+    const mk = async (event: string) => {
+      const r = await createRule(
+        {
+          trigger: { module: 'LEADS', event },
+          actions: [
+            {
+              id: 'follow',
+              type: 'SCHEDULE_LEAD_FOLLOW_UP',
+              config: { followUpType: 'CALL', dueInDays: 2 },
+            },
+          ],
+        },
+        { name: mark(event), category: 'LEADS' },
+      );
+      ok(await activate(r.id));
+      return r.id;
+    };
+    const stage = await mk('lead.stage_changed');
+    const assigned = await mk('lead.assignment_changed');
+    const [one, two, three] = await inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.a, kind: 'OTHER', name: `Moved service ${run}` },
+        select: { id: true },
+      });
+      const made: string[] = [];
+      for (const name of ['One', 'Two', 'Three'])
+        made.push(
+          (
+            await tx.lead.create({
+              data: {
+                businessId: firms.a,
+                serviceId: service.id,
+                firstName: name,
+                lastName: 'Moved (fake)',
+                email: `moved-${name.toLowerCase()}-${run}@lead.test`,
+                status: 'SUBMITTED',
+                submittedAt: new Date(),
+              },
+              select: { id: true },
+            })
+          ).id,
+        );
+      return made as [string, string, string];
+    });
+    const leads = async (method: 'patch' | 'post', path: string, body: object) =>
+      ok(
+        await request(app.getHttpServer())
+          [method](`/api/v1/business/leads${path}`)
+          .set('x-business-id', firms.a)
+          .set('x-forwarded-for', viewer())
+          .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+          .send(body),
+      );
+    await leads('patch', `/${one}`, { stage: 'CONTACTED' });
+    await leads('post', '/bulk', { action: 'STAGE', ids: [two, three], stage: 'CONTACTED' });
+    await leads('post', '/bulk', { action: 'ASSIGN', ids: [three], assignedUserId: staffA.id });
+    expect(await engine.scanRule(firms.a, stage)).toMatchObject({ started: 3 });
+    expect(await engine.scanRule(firms.a, assigned)).toMatchObject({ started: 1 });
+    for (const id of [one, two, three])
+      expect(await stepOfRecord(stage, id)).toMatchObject({ status: 'SUCCESS' });
+    expect(await stepOfRecord(assigned, three)).toMatchObject({ status: 'SUCCESS' });
+    for (const id of [stage, assigned]) ok(await call('post', `/rules/${id}/pause`, ownerA, {}));
+  });
+
   it('asks a reviewer for approval as a pending step, never the owner or the preparer, never twice', async () => {
     const ask = (reviewerUserId: string) => ({
       trigger: { module: 'TAX_RETURNS', event: 'tax_return.created' },
@@ -4247,14 +4367,22 @@ describe('Create task from a template, text messages, deadlines and services (AU
     ok(await pause(live.id));
   });
 
-  it('texts only through Messages: with texting off, nothing is sent and the step says why', async () => {
+  it('a rule that texts clients cannot be activated yet; one already on sends nothing and says why', async () => {
     const live = await createRule(
       clientCreated([
         { id: 'sms', type: 'SEND_CLIENT_SMS', config: { body: 'Hi {{client.firstName}}' } },
       ]),
       { name: mark('Text') },
     );
-    ok(await activate(live.id));
+    const refused = await activate(live.id);
+    expectError(refused, 409, 'NOT_READY');
+    expect(JSON.stringify(refused.body)).toContain('Texts to clients are not active yet');
+    await inFirm('a', (tx) =>
+      tx.automationRule.update({
+        where: { id: live.id },
+        data: { status: 'ACTIVE' },
+      }),
+    );
     const id = await newClient('Texty', { phone: '+15555550123' });
     expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
     const step = await stepFor(live.id, id);

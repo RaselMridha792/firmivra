@@ -152,6 +152,11 @@ export function UploadDocumentScreen() {
   async function upload() {
     if (!clientId) return;
     setBusy(true);
+    // FD-P2-2: the API checks these numbers against the limits; it does not count the files.
+    const batch = {
+      files: files.length,
+      bytes: files.reduce((sum, item) => sum + item.file.size, 0),
+    };
     for (const item of files) {
       if (item.state === 'DONE') continue;
       patchFile(item.key, { state: 'UPLOADING', percent: 0, error: null });
@@ -170,6 +175,7 @@ export function UploadDocumentScreen() {
               reviewerUserId: info.reviewerUserId || null,
               shareWithClient: info.shareWithClient,
               notifyClient: info.shareWithClient && info.notifyClient,
+              batch,
               ...facts,
               fileName: savedName(item.name, item.file.name),
             }),

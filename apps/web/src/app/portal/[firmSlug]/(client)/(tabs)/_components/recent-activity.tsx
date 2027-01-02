@@ -65,8 +65,8 @@ function activityIcon(item: NotificationItem): { glyph: ActivityGlyph; color: st
       return { glyph: 'invoice', color: 'text-success' };
     case 'tax_return':
       return { glyph: 'return', color: portalIconTones.orange };
-    // 'automation_run', 'project_deadline', 'task', 'task_series', 'tax_plan' and 'advisory_plan' are
-    // staff-only (an automation's notice, a member's deadline, a task reminder, a series that
+    // 'automation_run', 'project_deadline', 'task', 'task_series', 'tax_plan', 'advisory_plan' and
+    // 'blocked_time' are staff-only (an automation's notice, a member's deadline, a task reminder, a series that
     // failed, a client's request or approval of a plan): never in the portal.
     case 'engagement':
     case 'automation_run':
@@ -75,6 +75,7 @@ function activityIcon(item: NotificationItem): { glyph: ActivityGlyph; color: st
     case 'task_series':
     case 'tax_plan':
     case 'advisory_plan':
+    case 'blocked_time':
       return { glyph: 'service', color: 'text-firm-text' };
     // A completed signature request is the firm's: never in the portal. So is a firm's integration
     // request (Integrations Review 3, R07); a scheduled report is the firm's too.

@@ -36,7 +36,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { reach as leadReach, toE164, visibleLead } from '../leads/pipeline.shared.js';
-import type { NotifyConfig } from '../notify/config.js';
+import { type NotifyConfig, smsReady } from '../notify/config.js';
 import { NOTIFY_CONFIG } from '../notify/notify.module.js';
 import { NotifyDeliveryError } from '../notify/notify.service.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
@@ -68,6 +68,8 @@ const stale = () =>
   conflict('STALE_VERSION', 'This message changed since you opened it. Reload to see it.');
 /** A schedule at least this far ahead. */
 const LEAD_TIME_MS = 60_000;
+/** A message still sending after this, with nobody sent to since, was cut off by a restart. */
+const INTERRUPTED_AFTER_MS = 15 * 60_000;
 /** MSG-F16: the timeline entry's kind, title (with no subject) and how it went, by channel. */
 const TIMELINE_KIND = { PORTAL: 'MESSAGE', EMAIL: 'EMAIL', SMS: 'SMS' } as const;
 const CHANNEL_TITLE = { PORTAL: 'Portal message', EMAIL: 'Email', SMS: 'Text message' } as const;
@@ -182,8 +184,7 @@ export class OutboundMessagesService {
   }
 
   private smsReady(): boolean {
-    const sms = this.notifyConfig.sms;
-    return !(sms.mode === 'log' && sms.unregistered);
+    return smsReady(this.notifyConfig.sms);
   }
 
   /** The people, all within the actor's reach (404 when any is not). */
@@ -1440,25 +1441,62 @@ export class OutboundMessagesService {
         });
       }
     }
-    const summary = await this.inFirm(businessId, async (tx) => {
-      const rows = await tx.outboundMessageRecipient.findMany({
-        where: { businessId, outboundMessageId: id },
-        select: { status: true },
-      });
-      const sent = rows.filter((x) => x.status === 'SENT').length;
-      const failed = rows.filter((x) => x.status === 'FAILED').length;
-      const status = sent > 0 && failed > 0 ? 'PARTIAL' : sent > 0 ? 'SENT' : 'FAILED';
-      await tx.outboundMessage.update({
-        where: { id },
-        data: { status, completedAt: new Date() },
-      });
-      return { status, sent, failed, skipped: rows.length - sent - failed };
-    });
+    const summary = await this.inFirm(businessId, (tx) => this.complete(tx, businessId, id));
     await this.audit.log(
       'outbound_message.sent',
       { type: 'outbound_message', id },
       { channel: m.channel, ...summary },
     );
+  }
+
+  /** The message's outcome from its recipients'. */
+  private async complete(tx: TxClient, businessId: string, id: string) {
+    const rows = await tx.outboundMessageRecipient.findMany({
+      where: { businessId, outboundMessageId: id },
+      select: { status: true },
+    });
+    const sent = rows.filter((x) => ['SENT', 'DELIVERED', 'READ'].includes(x.status)).length;
+    const failed = rows.filter((x) => x.status === 'FAILED').length;
+    const status = sent > 0 && failed > 0 ? 'PARTIAL' : sent > 0 ? 'SENT' : 'FAILED';
+    await tx.outboundMessage.update({
+      where: { id },
+      data: { status, completedAt: new Date() },
+    });
+    return { status, sent, failed, skipped: rows.length - sent - failed };
+  }
+
+  /**
+   * Messages a restart cut off while sending: nobody on them was sent to for 15 minutes. Whoever
+   * is still queued is marked failed, never sent to again by itself (their copy may have gone).
+   */
+  async failInterrupted(businessId: string, now: Date): Promise<void> {
+    const before = new Date(now.getTime() - INTERRUPTED_AFTER_MS);
+    const done = await this.inFirm(businessId, async (tx) => {
+      const rows = await tx.outboundMessage.findMany({
+        where: {
+          businessId,
+          status: 'SENDING',
+          updatedAt: { lt: before },
+          recipients: { none: { updatedAt: { gte: before } } },
+        },
+        select: { id: true, channel: true },
+        take: 20,
+      });
+      const out: { id: string; metadata: Record<string, unknown> }[] = [];
+      for (const r of rows) {
+        await tx.outboundMessageRecipient.updateMany({
+          where: { businessId, outboundMessageId: r.id, status: 'QUEUED' },
+          data: { status: 'FAILED', lastError: 'interrupted' },
+        });
+        const summary = await this.complete(tx, businessId, r.id);
+        out.push({ id: r.id, metadata: { channel: r.channel, ...summary, interrupted: true } });
+      }
+      return out;
+    });
+    for (const { id, metadata } of done)
+      await this.audit.log('outbound_message.sent', { type: 'outbound_message', id }, metadata, {
+        businessId,
+      });
   }
 
   /**

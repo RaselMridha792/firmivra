@@ -15,6 +15,8 @@ export type StaffView = (typeof STAFF_VIEWS)[number];
 export interface StaffPlace {
   search: string;
   departmentId: string;
+  /** LOC-OV-24: the office whose staff are listed, '' for all. */
+  locationId: string;
   view: StaffView;
   page: number;
   pageSize: number;
@@ -28,11 +30,13 @@ const one = (v: Param) => (typeof v === 'string' ? v : '');
 /** The place an address names; anything unknown or malformed is left at its default. */
 export function staffPlaceFrom(params: Record<string, Param>): StaffPlace {
   const department = one(params['department']);
+  const location = one(params['location']);
   const page = Number(one(params['page']));
   const pageSize = Number(one(params['size']));
   return {
     search: one(params['search']).slice(0, 100),
     departmentId: UUID.test(department) ? department : '',
+    locationId: UUID.test(location) ? location : '',
     view: STAFF_VIEWS.find((v) => v === one(params['status'])) ?? 'all',
     page: Number.isInteger(page) && page > 1 && page <= 10_000 ? page : 1,
     pageSize: STAFF_PAGE_SIZES.includes(pageSize) ? pageSize : (STAFF_PAGE_SIZES[0] ?? 10),
@@ -44,6 +48,7 @@ export function staffPlaceQuery(place: StaffPlace): string {
   const q = new URLSearchParams();
   if (place.search) q.set('search', place.search);
   if (place.departmentId) q.set('department', place.departmentId);
+  if (place.locationId) q.set('location', place.locationId);
   if (place.view !== 'all') q.set('status', place.view);
   if (place.page > 1) q.set('page', String(place.page));
   if (place.pageSize !== STAFF_PAGE_SIZES[0]) q.set('size', String(place.pageSize));

@@ -1,11 +1,10 @@
 'use client';
 
 import type { SecurityAlertItem, UsersSummary } from '@firmivra/types';
-import { Badge, Button, Callout, Skeleton, Table } from '@firmivra/ui';
+import { Badge, Button, Skeleton, Table } from '@firmivra/ui';
 import {
   CheckCircle,
   ClockCountdown,
-  Info,
   Key,
   LockKey,
   PuzzlePiece,
@@ -15,7 +14,7 @@ import {
 import type { UseQueryResult } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -26,6 +25,7 @@ import {
   SettingsCard,
   SettingsHeader,
 } from '../../_components/settings-parts';
+import { MfaCount, MfaNotSetUp, useMfaEnrollment } from '../../_components/mfa-enrollment';
 import { MfaPolicyControl } from './mfa-policy-control';
 
 const when = (iso: string) =>
@@ -153,11 +153,6 @@ export function SecurityScreen() {
               ['Deactivation or password reset', 'Ends every session'],
             ]}
           />
-          <NotInForce testId="sessions-not-in-force">
-            A sign-in still lasts up to 7 days, and there is no idle sign-out or warning yet.
-            Deactivation ends access to your firm at once. A password reset signs out every device
-            within 15 minutes of the new password being set.
-          </NotInForce>
           <CardLink href="/team">Open Staff Management</CardLink>
         </SettingsCard>
 
@@ -265,11 +260,12 @@ export function SecurityScreen() {
 }
 
 /**
- * The firm's staff accounts under the two-factor rule, from Users & Roles' counters. Who has
- * finished setting up an authenticator is not recorded yet (only the sign-in service knows), so
- * that row says so instead of showing 0. A failed call says so, with Retry, never as zero.
+ * The firm's staff accounts under the two-factor rule, from Users & Roles' counters, and who has
+ * finished setting up an authenticator, which the sign-in service answers. A failed call says so,
+ * with Retry, never as zero.
  */
 function MfaAccounts({ summary }: { summary: UseQueryResult<UsersSummary> }) {
+  const enrollment = useMfaEnrollment();
   if (summary.isPending) return <Skeleton className="h-24" />;
   const count = (n: number | undefined) => n ?? 'Could not load';
   return (
@@ -279,9 +275,10 @@ function MfaAccounts({ summary }: { summary: UseQueryResult<UsersSummary> }) {
           ['Method', 'Authenticator app'],
           ['Active staff accounts', count(summary.data?.active)],
           ['Invited, not signed in yet', count(summary.data?.pendingInvitations)],
-          ['Staff with 2FA set up', 'Not recorded yet'],
+          ['Staff with 2FA set up', <MfaCount key="count" query={enrollment} />],
         ]}
       />
+      <MfaNotSetUp query={enrollment} />
       {summary.isError ? (
         <p
           role="alert"
@@ -299,16 +296,5 @@ function MfaAccounts({ summary }: { summary: UseQueryResult<UsersSummary> }) {
         </p>
       ) : null}
     </>
-  );
-}
-
-/** What applies today where the sign-in service does not apply the card's rules yet. */
-function NotInForce({ testId, children }: { testId: string; children: ReactNode }) {
-  return (
-    <div data-testid={testId}>
-      <Callout icon={Info} tone="amber" surface="warning" size="compact" title="Not in force yet">
-        <span>{children}</span>
-      </Callout>
-    </div>
   );
 }

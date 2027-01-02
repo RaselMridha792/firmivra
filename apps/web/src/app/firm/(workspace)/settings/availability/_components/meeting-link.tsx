@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { CALENDAR, CALENDAR_ERRORS } from '../../../calendar/_components/shared';
 
 /**
@@ -31,6 +32,8 @@ export function MeetingLink({
     setProblem(checked.success ? '' : (checked.error.issues[0]?.message ?? 'Check the link.'));
     if (checked.success) save.mutate({ meetingUrl });
   };
+  // CC-8: leaving with this unsaved asks first.
+  useUnsavedChanges(editable && !save.isSuccess && url !== (member.meetingUrl ?? ''));
   const saved = save.data ? save.data.meetingUrl : member.meetingUrl;
 
   return (
@@ -82,8 +85,8 @@ export function MeetingLink({
         </div>
       ) : (
         <p className="text-sm text-text">
-          {saved ? 'A meeting link is set.' : 'No meeting link yet.'} {member.member.name} or an
-          Owner or Admin sets it.
+          {saved || member.meetingUrlHidden ? 'A meeting link is set.' : 'No meeting link yet.'}{' '}
+          {member.member.name} or an Owner or Admin sets it.
         </p>
       )}
     </Card>

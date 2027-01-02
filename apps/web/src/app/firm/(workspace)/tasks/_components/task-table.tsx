@@ -201,7 +201,7 @@ export function TaskTable({
     }
   };
   const statusCell = (t: TaskRow) =>
-    inlineStatus && t.status !== 'CANCELLED' ? (
+    inlineStatus && !t.readOnly && t.status !== 'CANCELLED' ? (
       <select
         aria-label={`Status of ${t.title}`}
         value={t.status === 'DONE' ? 'DONE' : t.progress}
@@ -324,6 +324,7 @@ export function TaskTable({
             restore.mutate(t.id, { onSuccess: done(`${t.title} restored.`), onError: fail }),
         },
       ];
+    if (t.readOnly) return [{ label: 'View', icon: Eye, onSelect: () => go(`/tasks/${t.id}`) }];
     return [
       { label: 'View', icon: Eye, onSelect: () => go(`/tasks/${t.id}`) },
       // T-D04: the record the task is about, as the task page's Related To opens it.

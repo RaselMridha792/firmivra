@@ -170,8 +170,9 @@ export function ActionMenu({
                 aria-disabled={disabled ? true : undefined}
                 onClick={() => {
                   if (disabled) return;
+                  // Focus first: a dialog the choice opens gives it back to the button on close.
+                  if (!submenu) close(true);
                   onSelect();
-                  if (!submenu) close(false);
                 }}
                 className={`flex w-full items-center gap-3 rounded-md px-3 py-1.5 text-left text-sm hover:bg-canvas focus-visible:bg-canvas disabled:cursor-not-allowed disabled:text-muted disabled:hover:bg-transparent ${danger ? 'text-danger' : 'text-text'}`}
               >

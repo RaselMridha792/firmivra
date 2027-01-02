@@ -55,7 +55,11 @@ export type StaffRef = z.infer<typeof StaffRef>;
 export const NamedRef = z.object({ id: z.uuid(), name: z.string() });
 export type NamedRef = z.infer<typeof NamedRef>;
 
-/** The MFA column of Users & Roles and the 2FA row of Security Settings. */
+/**
+ * Two-factor sign-in, as the sign-in service answers: ENABLED (an authenticator is set up) or
+ * DISABLED (none yet); PENDING while the invitation is open. Where it is nullable, null says it was
+ * not checked or could not be: never shown as "off".
+ */
 export const StaffMfaState = z.enum(['ENABLED', 'DISABLED', 'PENDING']);
 export type StaffMfaState = z.infer<typeof StaffMfaState>;
 
@@ -66,6 +70,16 @@ export type StaffMfaState = z.infer<typeof StaffMfaState>;
  */
 export const StaffInvite = z.object({ sentAt: DateTime.nullable(), expiresAt: DateTime });
 export type StaffInvite = z.infer<typeof StaffInvite>;
+
+/**
+ * An emailed invitation whose link has ended: the person stays pending, marked "Expired" with the
+ * day it ended, until someone sends a new one. A link nobody was emailed has not expired for anyone.
+ */
+export const staffInviteExpired = (
+  invite: StaffInvite | null | undefined,
+  now: number,
+): invite is StaffInvite & { sentAt: string } =>
+  !!invite?.sentAt && Date.parse(invite.expiresAt) <= now;
 
 /**
  * Staff Management Review 3, R01: the three states of someone's access, kept apart on every
@@ -109,6 +123,8 @@ const PageSize = z.coerce
 export const StaffListQuery = z.strictObject({
   search: SearchText.optional(),
   departmentId: z.uuid().optional(),
+  /** LOC-OV-24: who works at this office (its Assigned Staff). */
+  locationId: z.uuid().optional(),
   status: StaffStatusFilter.optional().default('all'),
   role: MembershipRole.optional(),
   page: Page,
@@ -132,7 +148,8 @@ export const StaffListItem = z.object({
   status: TeamMemberStatus,
   /** Null until they first sign in; for INVITED the row shows the invite instead. */
   lastLoginAt: DateTime.nullable(),
-  mfa: StaffMfaState,
+  /** Null in the list: it is checked on the member's page (and by `api.users.mfaEnrollment`). */
+  mfa: StaffMfaState.nullable(),
   invite: StaffInvite.nullable(),
   /** The signed-in person: the row hides actions on themselves. */
   isYou: z.boolean(),
@@ -270,7 +287,8 @@ export const StaffDetail = z.object({
   /** "Member since Mar 15, 2024": joined, or invited when not yet joined. */
   memberSince: DateTime,
   profile: StaffProfileDetails,
-  mfa: StaffMfaState,
+  /** Null when it could not be checked, and for anyone but an Owner or Admin. */
+  mfa: StaffMfaState.nullable(),
   lastLogin: StaffLastLogin.nullable(),
   invite: StaffInvite.nullable(),
   /** Owner and Admin only; null for everyone else (the Notes card is then hidden). */
@@ -455,6 +473,8 @@ export type InvitationOutcome = z.infer<typeof InvitationOutcome>;
 export const CreateStaffResponse = z.object({
   staff: StaffDetail,
   invitation: InvitationOutcome,
+  /** How many of the draft's saved files could not be added to the member; left out when none. */
+  filesNotAdded: z.number().int().optional(),
 });
 export type CreateStaffResponse = z.infer<typeof CreateStaffResponse>;
 
@@ -574,7 +594,8 @@ export const StaffSecurity = z.object({
   lastLogin: StaffLastLogin.nullable(),
   /** Always true for staff; shown as "Enabled" once they enrolled (mfa ENABLED). */
   mfaRequired: z.literal(true),
-  mfa: StaffMfaState,
+  /** Null when it could not be checked now, and for a deactivated member (not checked). */
+  mfa: StaffMfaState.nullable(),
   passwordChangedAt: DateTime.nullable(),
   requirePasswordChange: z.boolean(),
   allowedAuthMethods: z.array(StaffAuthMethod),
@@ -921,6 +942,8 @@ export type StaffImportResult = z.infer<typeof StaffImportResult>;
 export const StaffErrorCode = z.enum([
   /** 409: a member or open invite at this firm already has this email (route to that record). */
   'DUPLICATE_EMAIL',
+  /** 409: another member at this firm already has this employee ID. */
+  'EMPLOYEE_ID_TAKEN',
   /** 409: someone saved this member after it was loaded; reload and reapply. */
   'SAVE_CONFLICT',
   /** 409: the grid gives more than the role; resend with acknowledgeEscalation. */
@@ -931,7 +954,7 @@ export const StaffErrorCode = z.enum([
   'PERMISSION_NEEDS_VIEW',
   /** 409: the department or team is not active. */
   'GROUP_INACTIVE',
-  /** 409: the file is still being scanned or failed the scan. */
+  /** 409: the file (or, on create, one saved with the draft) is still being scanned or failed. */
   'DOCUMENT_NOT_READY',
   /** 400: an import preview that expired or belongs to someone else. */
   'IMPORT_PREVIEW_EXPIRED',

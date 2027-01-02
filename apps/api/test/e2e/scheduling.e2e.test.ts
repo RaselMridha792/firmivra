@@ -9,7 +9,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
@@ -34,7 +34,11 @@ import { AppModule } from '../../src/app.module.js';
 import { addDays, minutesOf, zonedDate, zonedInstant } from '../../src/appointments/calendar.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
-import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import {
+  NOTIFY_SERVICE,
+  type NotifyMessage,
+  type NotifyService,
+} from '../../src/notify/notify.types.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -2266,6 +2270,65 @@ describe('send reminder', () => {
     ).toEqual({ sent: 0, skipped: 1 });
   });
 
+  it('goes by email only: a text asked for with it is not listed as sent, nor an email only logged', async () => {
+    const had = await asOwner(ids.firmA, async (tx) => {
+      const before = await tx.messageSettings.findUnique({ where: { businessId: ids.firmA } });
+      await tx.messageSettings.upsert({
+        where: { businessId: ids.firmA },
+        create: { businessId: ids.firmA, smsEnabled: true },
+        update: { smsEnabled: true },
+      });
+      return before;
+    });
+    try {
+      const r = await scheduled({
+        startsAt: at(freshDay(), '10:00'),
+        endsAt: at(nextDay, '10:30'),
+      });
+      const reminders = async () =>
+        exact(AppointmentRecord, await call('get', `/appointments/${r.id}/record`, people.ownerA))
+          .notices.filter((n) => n.kind === 'REMINDER')
+          .map((n) => [n.channel, n.status, n.reason]);
+      const before = outbox.length;
+      expect(
+        exact(
+          RemindersSent,
+          await call('post', `/appointments/${r.id}/send-reminder`, people.ownerA, {
+            channels: ['EMAIL', 'SMS'],
+          }),
+        ),
+      ).toEqual({ sent: 1, skipped: 0 });
+      expect(outbox.slice(before).map((m) => m.template)).toEqual(['appointment.reminder']);
+      expect(await reminders()).toEqual([
+        ['EMAIL', 'SENT', undefined],
+        ['SMS', 'FAILED', 'EMAIL_ONLY'],
+      ]);
+      const spy = vi
+        .spyOn(app.get<NotifyService>(NOTIFY_SERVICE), 'send')
+        .mockResolvedValueOnce({ providerMessageId: null, skipped: 'LOG_ONLY' });
+      try {
+        expect(
+          exact(
+            RemindersSent,
+            await call('post', `/appointments/${r.id}/send-reminder`, people.ownerA, {}),
+          ),
+        ).toEqual({ sent: 0, skipped: 1 });
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await reminders())[0]).toEqual(['EMAIL', 'FAILED', 'NOT_ACTIVE']);
+    } finally {
+      await asOwner(ids.firmA, async (tx) => {
+        if (had)
+          await tx.messageSettings.update({
+            where: { businessId: ids.firmA },
+            data: { smsEnabled: had.smsEnabled },
+          });
+        else await tx.messageSettings.deleteMany({ where: { businessId: ids.firmA } });
+      });
+    }
+  });
+
   it('is 400 SMS_UNAVAILABLE without an SMS sender or a phone, 404 for Staff on others and other firms', async () => {
     const r = await scheduled({ startsAt: at(freshDay(), '10:00'), endsAt: at(nextDay, '10:30') });
     expectError(
@@ -3068,6 +3131,40 @@ describe('availability rules', () => {
       }),
     );
     expect(rows).toBe(0);
+  });
+
+  it('AV-12: new time off is told once, to the member or to the Owners and Admins', async () => {
+    const n = freshDay();
+    const since = new Date();
+    const told = async () => {
+      const rows = await asOwner(ids.firmA, (tx) =>
+        tx.notification.findMany({
+          where: {
+            businessId: ids.firmA,
+            type: 'blocked_time.created',
+            createdAt: { gte: since },
+          },
+          select: { recipientUserId: true, payload: true },
+        }),
+      );
+      expect(JSON.stringify(rows)).not.toContain('PRIVATE-REASON');
+      return rows
+        .map((r) => [r.recipientUserId, (r.payload as { firstDay?: string }).firstDay])
+        .sort();
+    };
+    const week = { from: day(n + 50), to: day(n + 54), reason: 'PRIVATE-REASON' };
+    const later = { from: day(n + 60), to: day(n + 60), reason: 'PRIVATE-REASON' };
+    await save(people.staffA.id, { timeOff: [week] }, people.staffA);
+    const managers = [people.ownerA.id, people.adminA.id].map((id) => [id, week.from]).sort();
+    expect(await told()).toEqual(managers);
+    // The page sends the whole list again: nothing new, then one more period, by the Owner.
+    await save(people.staffA.id, { timeOff: [{ ...week, reason: 'Changed' }] }, people.staffA);
+    expect(await told()).toEqual(managers);
+    await save(people.staffA.id, { timeOff: [week, later] });
+    expect(await told()).toEqual([...managers, [people.staffA.id, later.from]].sort());
+    // Taking time off away tells nobody.
+    await save(people.staffA.id, { timeOff: [] });
+    expect(await told()).toHaveLength(3);
   });
 
   it("Owner and Admin edit anyone's; Staff keep their time off but not their hours, and cannot reach others (403)", async () => {

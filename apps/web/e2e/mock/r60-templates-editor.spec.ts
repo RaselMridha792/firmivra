@@ -86,6 +86,16 @@ test('TP-F06: a file is attached and waits for its virus check; a wrong type or 
     buffer: Buffer.alloc(10 * 1024 * 1024 + 1, 0x25),
   });
   await expect(page.getByText('big.pdf is larger than 10 MB.')).toBeVisible();
+  // Chosen together, the one that was not attached stays named beside the result of the other.
+  await input.setInputFiles([
+    { name: 'second.png', mimeType: 'image/png', buffer: png },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('x') },
+  ]);
+  await expect(page.getByText('Attachment added.')).toBeVisible();
+  await expect(zone.getByText('second.png')).toBeVisible();
+  await expect(zone.getByRole('alert')).toHaveText(
+    'Not uploaded: notes.txt is not a PDF, DOCX, XLSX, JPG or PNG file.',
+  );
 });
 
 test('TP-F11: an active template with Include in Automations saves as a Draft', async ({

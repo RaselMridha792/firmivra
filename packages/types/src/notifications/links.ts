@@ -32,6 +32,7 @@ const FIRM: Record<NotificationTargetKind, ((clientId: string) => string) | stri
   // By its own id (below): the plan's review step.
   tax_plan: null,
   advisory_plan: null,
+  blocked_time: null,
   // CP-3d: announcements are the portal's.
   announcement: null,
   // Firm Sign Review 3: the request detail page, by its own id (below).
@@ -73,6 +74,7 @@ const PORTAL: Record<NotificationTargetKind, string | null> = {
   tax_plan: null,
   // B10: likewise, the client's approval of a business plan.
   advisory_plan: null,
+  blocked_time: null,
   // CP-3d: the Announcements page, where every live one shows in full.
   announcement: '/announcements',
   // A completed request is the firm's; the portal has no page for this kind.
@@ -137,6 +139,7 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
   // P4-8: a client's request or approval opens the plan's Review & Save step.
   if (kind === 'tax_plan') return `/tax-planning/plans/${id}/edit/review`;
   // B10: a client's approval opens the business plan's Review & Save step.
+  if (kind === 'blocked_time') return '/settings/availability';
   if (kind === 'advisory_plan') return `/business-advisory/plans/${id}/edit/review`;
   // T-D15: a series that failed to make a task opens its overview.
   if (kind === 'task_series') return `/tasks/recurring/${id}`;

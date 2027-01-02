@@ -7,6 +7,8 @@ import {
   type EsignStaffEvent,
   type NotifyTemplate,
   type NotifyTemplates,
+  TEAM_TEMPLATES,
+  TEMPLATE_CATEGORY,
   TEMPLATE_SENDER,
 } from './notify.types.js';
 
@@ -950,6 +952,22 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       button('Open the client portal', link(d, 'link', o)),
     ],
   }),
+  'compliance-deadline.past-due': (d, b, o) => ({
+    channel: 'email',
+    subject: `Past due: ${required(d, 'title')}`,
+    blocks: [
+      hello(d),
+      text(`A compliance deadline at ${b.name} is past due and still open.`),
+      {
+        kind: 'facts',
+        rows: [
+          ['Deadline', required(d, 'title')],
+          ['Official due date', calendarDate(required(d, 'dueOn'))],
+        ],
+      },
+      button('Open the deadline', link(d, 'link', o)),
+    ],
+  }),
 
   'project-deadline.reminder': (d, b, o) => ({
     channel: 'email',
@@ -1621,6 +1639,16 @@ function logo(url: string | null): string | null {
 }
 
 /**
+ * CC-5: whether this message carries the firm's own words (its sender name, reply address, header
+ * and footer): its emails to clients. Sign-in, security and code emails stay as they are, and so
+ * do the emails to the firm's own team.
+ */
+export const carriesFirmWords = (template: NotifyTemplate): boolean =>
+  !TEAM_TEMPLATES.has(template) &&
+  TEMPLATE_CATEGORY[template] !== 'ACCOUNT' &&
+  !template.endsWith('-code');
+
+/**
  * Who sent it, and on a message the person can switch off (`canOptOut`, never ALWAYS_SENT) where
  * to do that: NotifyService reads the preferences since R6 step 5.
  */
@@ -1667,7 +1695,7 @@ function htmlBody(blocks: Block[], b: Branding): string {
     .map((block) => {
       switch (block.kind) {
         case 'text':
-          return `<p style="${p}">${escapeHtml(block.text)}</p>`;
+          return `<p style="${p}">${escapeHtml(block.text).replace(/\n/g, '<br>')}</p>`;
         case 'small':
           return `<p style="${p}font-size:14px;color:${INK.muted};">${escapeHtml(block.text)}</p>`;
         case 'code':
@@ -1737,7 +1765,7 @@ function html(subject: string, blocks: Block[], b: Branding, foot: string[]): st
 <tr><td style="padding:24px;color:${INK.text};font:16px/1.5 ${INK.font};">
 ${htmlBody(blocks, b)}
 </td></tr>
-<tr><td style="padding:16px 24px;border-top:1px solid ${INK.border};color:${INK.muted};font:12px/1.5 ${INK.font};">${foot.map(escapeHtml).join('<br>')}</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid ${INK.border};color:${INK.muted};font:12px/1.5 ${INK.font};">${foot.map((t) => escapeHtml(t).replace(/\n/g, '<br>')).join('<br>')}</td></tr>
 </table>
 </td></tr>
 </table>
@@ -1783,12 +1811,24 @@ export function render<T extends NotifyTemplate>(
     return { channel: 'sms', text: oneLine(content.text + optOut) };
   }
   const subject = oneLine(content.subject);
-  const foot = footer(b, template, options.canOptOut === true);
+  // The firm's own header, footer and disclaimer (Settings > Communications) on a client's email.
+  const own = carriesFirmWords(template) ? b.email : undefined;
+  const lines = (value: string | null | undefined) =>
+    (value ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  const blocks = [...lines(own?.header).map(text), ...content.blocks];
+  const foot = [
+    ...lines(own?.footer),
+    ...lines(own?.disclaimer),
+    ...footer(b, template, options.canOptOut === true),
+  ];
   return {
     channel: 'email',
-    fromName: b.name,
+    fromName: senderName(own?.fromName ?? '') || b.name,
     subject,
-    text: plainText(content.blocks, b.name, foot),
-    html: html(subject, content.blocks, b, foot),
+    text: plainText(blocks, b.name, foot),
+    html: html(subject, blocks, b, foot),
   };
 }

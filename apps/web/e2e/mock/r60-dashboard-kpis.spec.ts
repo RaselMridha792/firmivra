@@ -40,7 +40,7 @@ test('each card opens its list filtered to what it counts', async ({ page }) => 
   );
   await expect(card(page, 'Accepted Returns')).toHaveAttribute(
     'href',
-    /^\/tax-returns\?status=ACCEPTED&acceptedFrom=\d{4}-\d{2}-01&acceptedTo=\d{4}-\d{2}-\d{2}&back=dashboard$/,
+    /^\/tax-returns\?acceptedFrom=\d{4}-\d{2}-01&acceptedTo=\d{4}-\d{2}-\d{2}&back=dashboard$/,
   );
   await expect(page.getByText('Completed Returns')).toHaveCount(0);
   await expect(card(page, 'Outstanding Invoices')).toHaveAttribute(
@@ -69,11 +69,10 @@ test('Returns In Progress and Accepted Returns open Tax Returns with those filte
   await backToDashboard(page);
 
   await card(page, 'Accepted Returns').click();
-  await expect(page.getByRole('combobox', { name: 'Status' })).toHaveValue('ACCEPTED', {
-    timeout: 60_000,
-  });
+  // By the day of acceptance, whatever the return's status is now.
   const accepted = page.getByTestId('accepted-filter');
-  await expect(accepted).toContainText('Accepted');
+  await expect(accepted).toContainText('Accepted', { timeout: 60_000 });
+  await expect(page.getByRole('combobox', { name: 'Status' })).toHaveValue('');
   await accepted.getByRole('button', { name: 'Clear the accepted dates' }).click();
   await expect(accepted).toHaveCount(0);
 });

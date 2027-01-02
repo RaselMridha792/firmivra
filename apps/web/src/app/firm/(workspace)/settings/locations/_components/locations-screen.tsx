@@ -64,10 +64,20 @@ export function LocationsScreen() {
   const [manager, setManager] = useState('');
   const [city, setCity] = useState('');
   const [page, setPage] = useState(1);
-  const [chosen, setChosen] = useState<string>();
-  const [open, setOpen] = useState<LocationOpen>(null);
-  // Add and Edit come back with what they did.
+  // Add and Edit come back with what they did; the header search opens an office (OV-7).
   const params = useSearchParams();
+  const found = params.get('location') ?? undefined;
+  const [chosen, setChosen] = useState(found);
+  const [open, setOpen] = useState<LocationOpen>(found ? { kind: 'profile', id: found } : null);
+  // Another result picked while this page is open.
+  const [seen, setSeen] = useState(found);
+  if (found !== seen) {
+    setSeen(found);
+    if (found) {
+      setChosen(found);
+      setOpen({ kind: 'profile', id: found });
+    }
+  }
   const [notice, setNotice] = useState(() => (params.get('saved') ?? '').slice(0, 300));
   const query = useMemo<LocationsQuery>(
     () => ({
@@ -420,6 +430,9 @@ export function LocationsScreen() {
                     </span>
                     <span className="min-w-0 flex-1 text-sm font-semibold text-heading">
                       {a.label}
+                      <span className="block text-xs font-normal text-muted">
+                        by {a.actor ?? 'Firmivra (automatic)'}
+                      </span>
                     </span>
                     <span className="shrink-0 text-right text-xs text-muted">
                       {dayOf(a.at)}

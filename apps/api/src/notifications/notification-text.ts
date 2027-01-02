@@ -363,6 +363,27 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Tax plan sent for your review',
     body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} is waiting for your internal review.`),
   }),
+  // Settings AV-12: whose time and when, in the firm's zone; the reason stays on the page. Time off
+  // is in whole days, and a block saved around appointments says the whole time asked for.
+  'blocked-time.created': (p) => {
+    const who = text(p, 'member') ?? 'The whole firm';
+    const span = (from: string | null, to: string | null) =>
+      [...new Set([from, to])].filter(Boolean).join(' to ');
+    const first = calendarDay(text(p, 'firstDay'));
+    if (first)
+      return {
+        title: 'Time off added',
+        body: `${who}: ${span(first, calendarDay(text(p, 'lastDay')))}.`,
+      };
+    const at = (key: string) => dateTime(text(p, key), text(p, 'timeZone'));
+    const free = at('freeFrom');
+    return {
+      title: 'Time blocked',
+      body: free
+        ? `${who}: the free time from ${span(free, at('freeTo'))}.`
+        : `${who}: ${span(at('startsAt'), at('endsAt'))}.`,
+    };
+  },
   // B10: the business plan's name and its client.
   'advisory-plan.client-approved': (p) => ({
     title: 'Business plan approved',
@@ -395,6 +416,14 @@ const TEXT: Record<NotificationEvent, Writer> = {
   'compliance-deadline.client-reminder': (p) => ({
     title: 'Deadline reminder',
     body: withDue(p, 'A deadline'),
+  }),
+  'compliance-deadline.past-due': (p) => ({
+    title: 'Past due deadline',
+    body: forClient(p, `${text(p, 'title') ?? 'A compliance deadline'} is past due`),
+  }),
+  'compliance-deadline.created': (p) => ({
+    title: 'New compliance deadline',
+    body: forClient(p, withDue(p, 'A compliance deadline')),
   }),
   // Tax Planning Review 2 (Project Deadlines): the deadline's name and when it is due.
   'project-deadline.reminder': (p) => {

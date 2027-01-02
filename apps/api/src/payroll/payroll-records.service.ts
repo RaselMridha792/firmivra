@@ -16,6 +16,7 @@ import {
   type SavePayrollYearEndRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
@@ -169,7 +170,12 @@ const reportFileName = (run: ReportRun, version: number) =>
   `Payroll Report ${day(run.periodStart)} to ${day(run.periodEnd)}${version > 1 ? ` v${version}` : ''}.pdf`;
 
 /** Flow-N8: the run's lines and totals as the report's PDF (money in cents; the writer shows dollars). */
-async function reportPdf(run: ReportRun, lines: ReportLine[], generatedAt: Date): Promise<Buffer> {
+async function reportPdf(
+  run: ReportRun,
+  lines: ReportLine[],
+  generatedAt: Date,
+  timezone: string,
+): Promise<Buffer> {
   const row = (cells: Partial<Record<LineKey, string | number | null>>) => ({
     cells: {
       worker: null,
@@ -217,7 +223,7 @@ async function reportPdf(run: ReportRun, lines: ReportLine[], generatedAt: Date)
       range: {
         from: day(run.periodStart) as string,
         to: day(run.periodEnd) as string,
-        timezone: 'firm time',
+        timezone,
         label: `Pay period ${day(run.periodStart)} to ${day(run.periodEnd)}`,
       },
       kpis: [],
@@ -480,7 +486,7 @@ export class PayrollRecordsService {
     actor: PayrollActor,
     runId: string,
   ): Promise<PayrollReport> {
-    const { run, lines } = await inFirm(this.database, businessId, async (tx) => {
+    const { run, lines, timezone } = await inFirm(this.database, businessId, async (tx) => {
       const run = await tx.payrollRun.findFirst({
         where: { AND: [{ businessId, id: runId }, { payrollClient: reachWhere(actor) }] },
         select: REPORT_RUN_SELECT,
@@ -494,10 +500,10 @@ export class PayrollRecordsService {
         select: REPORT_LINE_SELECT,
         orderBy: [{ worker: { displayName: 'asc' } }, { id: 'asc' }],
       });
-      return { run, lines };
+      return { run, lines, timezone: await firmTimeZone(tx, businessId) };
     });
     const generatedAt = new Date();
-    const bytes = await reportPdf(run, lines, generatedAt);
+    const bytes = await reportPdf(run, lines, generatedAt, timezone);
     const key = `tenant/${businessId}/documents/${randomUUID()}`;
     try {
       await this.files.put(key, bytes, 'application/pdf');

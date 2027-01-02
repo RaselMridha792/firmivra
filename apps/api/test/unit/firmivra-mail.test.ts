@@ -10,7 +10,7 @@ import {
   testRecipients,
   textOf,
 } from '../../src/communications/firmivra-mail.js';
-import type { OutgoingEmail } from '../../src/notify/transports.js';
+import { EMAIL_TAG, type OutgoingEmail } from '../../src/notify/transports.js';
 
 const firm = '11111111-1111-4111-8111-111111111111';
 const team = 'owner@firm.test';
@@ -95,7 +95,42 @@ describe('Firmivra Mail', () => {
     ]).toEqual(['a@example.test', 'b@x.test']);
   });
 
-  it('a plain-text copy of the HTML', () => {
+  it('a plain-text copy of the HTML, its links in full', () => {
     expect(textOf('<h1>Title</h1><p>A&nbsp;b &lt;c&gt;</p><br>end')).toBe('Title\nA b <c>\n\nend');
+    expect(textOf('<p><a href="https://x.test/u?a=1&amp;b=2">Stop</a></p>')).toBe(
+      'Stop (https://x.test/u?a=1&b=2)',
+    );
+    expect(textOf('<a href="https://x.test">https://x.test</a>')).toBe('https://x.test');
+  });
+
+  it('carries the preview line, the files, the unsubscribe header and the recipient’s tags', async () => {
+    const { p, sent } = provider('live');
+    const row = '33333333-3333-4333-8333-333333333333';
+    const attachments = [
+      { fileName: 'guide.pdf', contentType: 'application/pdf', content: Buffer.from('%PDF') },
+    ];
+    await p.send({
+      ...message('client@gmail.com'),
+      previewText: 'Short <hello>',
+      unsubscribeUrl: 'https://portal.test/firm/unsubscribe#token=t',
+      attachments,
+      reference: row,
+    });
+    expect(sent[0]).toMatchObject({
+      attachments,
+      headers: [
+        { name: 'List-Unsubscribe', value: '<https://portal.test/firm/unsubscribe#token=t>' },
+      ],
+      tags: [
+        { name: EMAIL_TAG.business, value: firm },
+        { name: EMAIL_TAG.campaign, value: row },
+      ],
+    });
+    expect(sent[0]!.html).toContain('>Short &lt;hello&gt;</div><p>Hello');
+    expect(sent[0]!.text).not.toContain('Short');
+    // A test send has no recipient row, so no tags.
+    await p.send(message('client@gmail.com'));
+    expect(sent[1]!.tags).toBeUndefined();
+    expect(sent[1]!.headers).toBeUndefined();
   });
 });

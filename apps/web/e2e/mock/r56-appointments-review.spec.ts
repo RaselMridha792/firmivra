@@ -659,3 +659,14 @@ test('Review 3 (R01, R02, R04, R06, R09): Appointments Review 3 fixes in schedul
   await expect(reminders).toContainText(/Reminder · /);
   await expect(reminders).not.toContainText(/No_show|[A-Z]{2,}_[A-Z]/);
 });
+
+test('a reminder that did not go is shown as not sent, with the reason', async ({ page }) => {
+  await page.goto(app('/calendar/0199c0b0-0a10-7000-8000-000000000016'));
+  const line = page
+    .getByTestId('detail-reminders')
+    .getByRole('listitem')
+    .filter({ hasText: /Reminder · sms/ });
+  await expect(line).toContainText("The client's portal login has no phone number.");
+  await expect(line).toContainText('Not sent');
+  await expect(line).not.toContainText('Sent:');
+});

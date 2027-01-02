@@ -101,6 +101,13 @@ export const PortalInfo = z.object({
      * with no logo or colours; the portal itself keeps its branding.
      */
     formBranding: z.boolean().default(true),
+    /**
+     * CC-4 (Settings > Branding): the portal's browser icon, and the sign-in page's background and
+     * message. Public like the logo: the sign-in page shows them before anyone signs in.
+     */
+    faviconUrl: z.url().nullable().default(null),
+    loginBackgroundUrl: z.url().nullable().default(null),
+    loginMessage: z.string().nullable().default(null),
   }),
   /** False when the firm closed sign-ups or has not published Terms and Privacy yet. */
   signUpOpen: z.boolean(),

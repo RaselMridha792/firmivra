@@ -6,7 +6,6 @@ import {
   Copy,
   CreditCard,
   DownloadSimple,
-  Envelope,
   Eye,
   PaperPlaneTilt,
   PencilSimple,
@@ -85,30 +84,6 @@ export function useInvoiceActions(onNotice: (notice: Notice) => void) {
     (invoice: InvoiceRef) => adminBilling.duplicateInvoice(invoice.id),
     { invalidate: ['admin-billing'] },
   );
-  const retryMutation = useApiMutation(
-    (invoice: InvoiceRef) => adminBilling.retryInvoice(invoice.id, { manual: true }),
-    {
-      invalidate: ['admin-billing'],
-      onSuccess: ({ attempt, invoice }) => {
-        onNotice({
-          tone: 'success',
-          message: `Retry attempt ${attempt.attemptNumber} of 4 executed for ${invoice.number} (${attempt.status}).`,
-        });
-      },
-    },
-  );
-  const emailMutation = useApiMutation(
-    (invoice: InvoiceRef) => adminBilling.sendFailureEmail(invoice.id),
-    {
-      invalidate: ['admin-billing'],
-      onSuccess: (_res, invoice) => {
-        onNotice({
-          tone: 'success',
-          message: `Payment failure notice sent for ${invoice.number}.`,
-        });
-      },
-    },
-  );
 
   const open = (kind: NonNullable<Dialog>['kind'], invoice: InvoiceRef) =>
     setDialog({ kind, invoice });
@@ -116,7 +91,14 @@ export function useInvoiceActions(onNotice: (notice: Notice) => void) {
   const send = (invoice: InvoiceRef) =>
     sendMutation.mutate(invoice, {
       onSuccess: (sent) =>
-        onNotice({ tone: 'success', message: `${sent.number} was sent to ${sent.client.email}.` }),
+        onNotice(
+          sent.sendStatus === 'SENT' && sent.emailedTo
+            ? { tone: 'success', message: `${sent.number} was sent to ${sent.emailedTo}.` }
+            : {
+                tone: 'error',
+                message: `${sent.number} was not emailed. Try again, or download it.`,
+              },
+        ),
       onError: fail,
     });
   const download = (invoice: InvoiceRef) =>
@@ -162,21 +144,7 @@ export function useInvoiceActions(onNotice: (notice: Notice) => void) {
     const money: ActionMenuSection = {
       items: [
         ...(can.pay
-          ? [
-              { label: 'Record Payment', icon: CreditCard, onSelect: () => open('pay', invoice) },
-              {
-                label: 'Retry Payment',
-                icon: ArrowCounterClockwise,
-                disabled: retryMutation.isPending ? 'Retrying payment...' : undefined,
-                onSelect: () => void retryMutation.mutateAsync(invoice).catch(fail),
-              },
-              {
-                label: 'Send Failure Notice',
-                icon: Envelope,
-                disabled: emailMutation.isPending ? 'Sending notice...' : undefined,
-                onSelect: () => void emailMutation.mutateAsync(invoice).catch(fail),
-              },
-            ]
+          ? [{ label: 'Record Payment', icon: CreditCard, onSelect: () => open('pay', invoice) }]
           : []),
         ...(can.credit
           ? [{ label: 'Apply Credit Note', icon: Receipt, onSelect: () => open('credit', invoice) }]

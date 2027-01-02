@@ -32,6 +32,7 @@ import { StaffWorkSchedulesController } from './staff-work-schedules.controller.
 import { StaffWorkSchedulesService } from './staff-work-schedules.service.js';
 import { MyPhotoController, StaffPhotoController } from './staff-photo.controller.js';
 import { StaffPhotoService, StaffPhotoTokens } from './staff-photo.service.js';
+import { StaffMfaService } from './staff-mfa.service.js';
 import { StaffPermissionsService } from './staff-permissions.service.js';
 import { StaffReadService } from './staff-read.service.js';
 import { StaffRecordsService } from './staff-records.service.js';
@@ -73,6 +74,7 @@ import { UsersService } from './users.service.js';
     StaffSecurityAdminController,
   ],
   providers: [
+    StaffMfaService,
     StaffReadService,
     StaffWriteService,
     StaffPhotoService,

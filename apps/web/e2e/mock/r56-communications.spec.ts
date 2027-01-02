@@ -90,6 +90,8 @@ test('Composer: switching to a text message counts its parts', async ({ page }) 
   await expect(page.getByTestId('sms-count')).toContainText('text part');
   await page.getByRole('tab', { name: 'Announcement' }).click();
   await expect(page.getByTestId('announcement-window')).toBeVisible();
+  // Files go with an email only, so an announcement offers none.
+  await expect(page.getByTestId('attachments')).toHaveCount(0);
 });
 
 test('Composer: send a test, an unknown field is flagged, a draft can use a template', async ({

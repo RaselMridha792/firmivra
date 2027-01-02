@@ -12,6 +12,7 @@ import {
 import { use, useState } from 'react';
 import { FirmContext } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
+import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { FIRM_SETTINGS } from '../../../setup/_components/shared';
 
@@ -160,6 +161,12 @@ function patches(next: BrandDraft, before: BrandDraft) {
   return { settings, branding };
 }
 
+/** True while something differs from the saved values: typed and put back is not a change. */
+export const draftChanged = (draft: BrandDraft | null, saved: BrandDraft | null): boolean =>
+  !!draft &&
+  !!saved &&
+  (Object.keys(draft) as (keyof BrandDraft)[]).some((k) => draft[k] !== saved[k]);
+
 /** The draft field a contract error belongs to. */
 const fieldOf = (path: PropertyKey | undefined) =>
   path === 'sidebarMotto' ? 'tagline' : String(path ?? 'form');
@@ -179,6 +186,9 @@ export function useBrandDraft() {
   const [saved, setSaved] = useState('');
   const initial = settings.data && branding.data ? fromData(settings.data, branding.data) : null;
   const draft = initial ? { ...initial, ...changes } : null;
+  // CC-8: leaving with unsaved changes asks first; a failed save keeps what was typed.
+  const dirty = draftChanged(draft, initial);
+  useUnsavedChanges(dirty);
   const set = <K extends keyof BrandDraft>(key: K, value: BrandDraft[K]) => {
     setChanges((c) => ({ ...c, [key]: value }));
     setSaved('');
@@ -246,7 +256,7 @@ export function useBrandDraft() {
     errors,
     saved,
     setSaved,
-    dirty: Object.keys(changes).length > 0,
+    dirty,
     discard: () => {
       setChanges({});
       setErrors({});

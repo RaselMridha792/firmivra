@@ -46,6 +46,19 @@ test('the header search finds clients and team members and opens them', async ({
   await expect(page).toHaveURL(firm('/clients?search=jamie'), { timeout: 60_000 });
 });
 
+test('for Staff the header search is about clients only, and nothing keeps loading', async ({
+  page,
+}) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  await page.goto(firm('/'));
+  const box = page.getByRole('searchbox', { name: 'Search clients', exact: true });
+  await expect(box).toHaveAttribute('placeholder', 'Search clients…', { timeout: 60_000 });
+  await box.fill('jamie');
+  const results = page.getByRole('region', { name: 'Search results' });
+  await expect(results.getByRole('link', { name: /Jamie Sample/ })).toBeVisible();
+  await expect(results.getByRole('heading')).toHaveText(['Clients']);
+});
+
 test('Help & Support opens the shared slide-out, from the "?" and the account menu', async ({
   page,
 }) => {

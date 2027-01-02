@@ -2,9 +2,9 @@ import type { Prisma, TxClient } from '@firmivra/db';
 import type { AdminActivityItem, AdminActivityTone } from '@firmivra/types';
 
 // Audit rows as the screens' activity rows (Settings > Overview's Recent Administrative Activity,
-// Settings > Locations' Recent Location Activity): the screen's words and a tone, never a person's
-// name or anything from the row's metadata but ids. A location's own name (not personal data) is
-// added where the row is about one.
+// Settings > Locations' Recent Location Activity): the screen's words, a tone and who did it
+// (OV-17), never anything from the row's metadata but ids. A location's own name is added where the
+// row is about one.
 
 /** The rows an activity list leaves out: reads, and the sign-in machinery's bookkeeping. */
 export const NOT_ACTIVITY: Prisma.AuditLogWhereInput = {
@@ -79,6 +79,8 @@ const toneOf = (action: string): AdminActivityTone => {
 
 export interface ActivityRow {
   id: string;
+  actorUserId: string | null;
+  actorRole: string | null;
   createdAt: Date;
   action: string;
   entityType: string;
@@ -95,10 +97,17 @@ const metaString = (metadata: unknown, key: string): string | null => {
 export const officeOfRow = (row: ActivityRow): string | null =>
   row.entityType === 'firm_office' ? row.entityId : metaString(row.metadata, 'officeId');
 
-/** One audit row as an activity row; `officeNames` gives the location's name by id. */
+/** Who did it, when `actorNamesOf` has no name for them. */
+function unnamed(role: string | null): string {
+  if (role === 'CLIENT') return 'A client';
+  return role === 'SUPER_ADMIN' ? 'Firmivra support' : 'Someone outside your team';
+}
+
+/** One audit row as an activity row; the maps give the location's and the person's name by id. */
 export function activityItem(
   row: ActivityRow,
   officeNames: ReadonlyMap<string, string> = new Map(),
+  actorNames: ReadonlyMap<string, string> = new Map(),
 ): AdminActivityItem {
   const known: [string, AdminActivityTone] = LABELS[row.action] ?? [
     humanize(row.action),
@@ -133,7 +142,34 @@ export function activityItem(
     action: row.action,
     label: name ? `${label} - ${name}` : label,
     tone,
+    actor: row.actorUserId ? (actorNames.get(row.actorUserId) ?? unnamed(row.actorRole)) : null,
   };
+}
+
+/**
+ * The names of the members (former ones included: history stays) and of the clients, from the
+ * portal, who did these.
+ */
+export async function actorNamesOf(
+  tx: TxClient,
+  businessId: string,
+  rows: readonly ActivityRow[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(rows.map((r) => r.actorUserId).filter((id): id is string => !!id))];
+  if (!ids.length) return new Map();
+  const members = await tx.membership.findMany({
+    where: { businessId, userId: { in: ids } },
+    select: { userId: true, user: { select: { name: true } } },
+  });
+  const names = new Map(members.map((m) => [m.userId, m.user.name ?? 'A team member']));
+  const others = ids.filter((id) => !names.has(id));
+  if (!others.length) return names;
+  const clients = await tx.clientAccount.findMany({
+    where: { businessId, userId: { in: others } },
+    select: { userId: true, client: { select: { displayName: true } } },
+  });
+  for (const c of clients) names.set(c.userId, c.client?.displayName ?? 'A client');
+  return names;
 }
 
 /** The names of the locations these rows are about (archived ones included: history stays). */

@@ -83,12 +83,17 @@ const invoice = (n: number, day: string): FirmBillingInvoice => ({
   payments: [{ paidOn: day, amountCents: 9_900, method: 'CARD', status: 'COMPLETED' }],
 });
 
-/** Three paid monthly invoices, built on first use. */
-const invoices = () => [
-  invoice(1026, '2026-10-18'),
-  invoice(1025, '2026-09-18'),
-  invoice(1024, '2026-08-18'),
-];
+/** Fourteen monthly invoices, newest first, all paid but one later partly refunded (INV-1024). */
+const invoices = (): FirmBillingInvoice[] =>
+  Array.from({ length: 14 }, (_, back) => {
+    const on = new Date(Date.UTC(2026, 9 - back, 18)).toISOString().slice(0, 10);
+    const made = invoice(1026 - back, on);
+    return back === 2
+      ? { ...made, status: 'PARTIALLY_REFUNDED' as const, refundedCents: 1_500 }
+      : made;
+  });
+/** How many of them each period holds, whatever the day a test runs. */
+const IN_RANGE = { '3M': 2, '6M': 3, '12M': 9, ALL: 14 } as const;
 
 function overview(empty: boolean): FirmBillingOverview {
   return {
@@ -152,7 +157,9 @@ export function createFirmBillingMock(
     invoices: async (query = {}) => {
       const q = parseInput(FirmBillingInvoicesQuery, query);
       await allowed();
-      const rows = q.range === '3M' ? issued.slice(0, 2) : issued;
+      const rows = issued
+        .slice(0, IN_RANGE[q.range])
+        .filter((i) => !q.status || i.status === q.status);
       const start = (q.page - 1) * q.pageSize;
       return {
         items: rows

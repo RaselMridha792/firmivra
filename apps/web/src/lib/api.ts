@@ -370,12 +370,12 @@ export const api = {
   /** Settings > Users & Roles: the user table, KPIs, export, Invite User (R42 contract). */
   users:
     dev && mocked('users')
-      ? createUsersMock({ role: MOCK_ROLE, empty: mockedEmpty('users') })
+      ? failable('users', createUsersMock({ role: MOCK_ROLE, empty: mockedEmpty('users') }))
       : createUsersClient(request, download),
   /** Settings, the setup wizard, and the firm's Terms and Privacy (docs/api/settings.yaml). */
   settings:
     dev && mocked('settings')
-      ? createSettingsMock({ role: MOCK_ROLE })
+      ? createSettingsMock({ role: MOCK_ROLE, noLegal: mockedEmpty('legal') })
       : createSettingsClient(request),
   /** Settings > Client Portal > Features: the portal tabs on and off; the portal menu reads them. */
   portalTabs:
@@ -415,7 +415,10 @@ export const api = {
   /** Settings > Billing & Subscriptions: the firm's Firmivra plan, usage, invoices and requests. */
   firmBilling:
     dev && mocked('firmBilling')
-      ? createFirmBillingMock({ role: MOCK_ROLE, empty: mockedEmpty('firmBilling') })
+      ? failable(
+          'firmBilling',
+          createFirmBillingMock({ role: MOCK_ROLE, empty: mockedEmpty('firmBilling') }),
+        )
       : createFirmBillingClient(request, options.baseUrl),
   /** Pending client sign-ups, approve and decline (docs/api/client-auth.yaml). */
   clientSignUps:
