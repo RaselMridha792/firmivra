@@ -12,27 +12,27 @@ test('Staff without the Reports permissions are not offered Export, Schedule or 
   await page.goto(`${base}/new-clients-month`);
   const actions = page.getByTestId('report-actions');
   // An Owner has them all.
-  await expect(actions.getByRole('button', { name: 'Schedule Report' })).toBeVisible({
+  await expect(actions.getByRole('button', { name: 'Schedule Report', exact: true })).toBeVisible({
     timeout: 60_000,
   });
-  await expect(page.getByRole('button', { name: 'Export' }).first()).toBeVisible();
-  await expect(actions.getByRole('button', { name: 'Save Report' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Export', exact: true }).first()).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'Save Report', exact: true })).toBeVisible();
 
   await page.evaluate(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
   await page.reload();
   await expect(page.getByTestId('report-table')).toBeVisible({ timeout: 60_000 });
-  await expect(actions.getByRole('button', { name: 'Print' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Export' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Schedule Report' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Save Report' })).toHaveCount(0);
+  await expect(actions.getByRole('button', { name: 'Print', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Export', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Schedule Report', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save Report', exact: true })).toHaveCount(0);
 
   // With the permissions given to that member, they are back.
   await page.evaluate(() => window.sessionStorage.setItem('firmivra-mock:reports-rights', 'on'));
   await page.reload();
-  await expect(actions.getByRole('button', { name: 'Schedule Report' })).toBeVisible({
+  await expect(actions.getByRole('button', { name: 'Schedule Report', exact: true })).toBeVisible({
     timeout: 60_000,
   });
-  await expect(page.getByRole('button', { name: 'Export' }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Export', exact: true }).first()).toBeVisible();
 });
 
 test('13 months of labels fit a 390 px screen: every second month is written', async ({ page }) => {
